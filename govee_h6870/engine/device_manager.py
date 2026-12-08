@@ -640,6 +640,20 @@ class DeviceManager:
 
         self._loop.call_soon_threadsafe(_put)
 
+    def broadcast_wled_status(self, status: dict[str, Any]) -> None:
+        if self._loop is None or not self._subscribers:
+            return
+        event = {"type": "wled_status", "wled": status}
+
+        def _put() -> None:
+            for q in list(self._subscribers):
+                try:
+                    q.put_nowait(event)
+                except asyncio.QueueFull:
+                    pass
+
+        self._loop.call_soon_threadsafe(_put)
+
     def on_music_stream_ended(self) -> None:
         for dev in self.ordered_devices():
             if dev.mode == "music":

@@ -76,7 +76,7 @@ class H6870DdpFpsSensor(H6870BaseEntity, SensorEntity):
 
 
 class H6870MusicStatusSensor(H6870BaseEntity, SensorEntity):
-    """Reports Music Assistant Sendspin connection and live track metadata."""
+    """Reports live audio/external sync status (Sendspin, WLED AudioSync V2, or DDP)."""
 
     _attr_name = "Music Assistant Sync"
     _attr_icon = "mdi:waveform"
@@ -88,11 +88,20 @@ class H6870MusicStatusSensor(H6870BaseEntity, SensorEntity):
     @property
     def native_value(self) -> str:
         sp = self._client.sendspin
-        if not sp.get("enabled", True):
-            return "Disabled"
-        if not sp.get("connected", False):
-            return "Disconnected"
+        wled = self._client.wled
+        if float(self._dev.get("ddp_fps", 0.0)) > 0:
+            return "DDP Pixels (Streaming)"
         if sp.get("streaming"):
             np = " — ".join(x for x in (sp.get("artist"), sp.get("title")) if x)
-            return np or "Streaming"
-        return "Connected (Idle)"
+            return np or "Sendspin (Streaming)"
+        if wled.get("audiosync_streaming") or (
+            self._dev.get("mode") == "music" and str(self._dev.get("effect", "")).startswith("WLED Sync:")
+        ):
+            return "WLED AudioSync (Streaming)"
+        if sp.get("connected"):
+            return "Connected (Idle)" if sp.get("paired") else "Connected (Unpaired)"
+        if wled.get("enabled"):
+            return "WLED Ready (Idle)"
+        if not sp.get("enabled", True):
+            return "Disabled"
+        return "Disconnected"

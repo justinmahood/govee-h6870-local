@@ -466,6 +466,9 @@ function connectWS() {
     } else if (msg.type === 'sendspin_status' && msg.sendspin) {
       sendspinState = msg.sendspin;
       renderUI();
+    } else if (msg.type === 'wled_status' && msg.wled) {
+      wledState = msg.wled;
+      renderUI();
     } else if (msg.type === 'device_update' && msg.device) {
       const idx = devices.findIndex(d => d.id === msg.device.id);
       if (idx >= 0) devices[idx] = msg.device;

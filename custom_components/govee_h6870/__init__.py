@@ -9,7 +9,7 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
 from homeassistant.exceptions import ConfigEntryNotReady
-from homeassistant.helpers import config_validation as cv, device_registry as dr
+from homeassistant.helpers import config_validation as cv, device_registry as dr, entity_registry as er
 
 from .const import (
     CONF_URL,
@@ -34,6 +34,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
 
     client.start_ws()
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = client
+
+    # Retire legacy per-protocol sync switches now replaced by Live Sync Priority select
+    ent_reg = er.async_get(hass)
+    for ent in list(er.async_entries_for_config_entry(ent_reg, entry.entry_id)):
+        if ent.domain == "switch" and (
+            ent.unique_id.endswith("_ddp_enabled")
+            or ent.unique_id.endswith("_music_sync_enabled")
+        ):
+            ent_reg.async_remove(ent.entity_id)
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _async_register_services(hass)

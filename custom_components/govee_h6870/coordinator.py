@@ -28,6 +28,7 @@ class GoveeH6870Client:
         self.palettes: list[str] = []
         self.all_scenes: list[str] = []
         self.sendspin: dict[str, Any] = {}
+        self.wled: dict[str, Any] = {}
 
         self._listeners: set[Callable[[], None]] = set()
         self._new_device_listeners: set[Callable[[dict[str, Any]], None]] = set()
@@ -55,6 +56,7 @@ class GoveeH6870Client:
         self.version = str(info.get("version", ""))
         self.palettes = list(info.get("palettes", []))
         self.sendspin = dict(info.get("sendspin") or {})
+        self.wled = dict(info.get("wled") or {})
         for dev in info.get("devices", []):
             self.devices[dev["id"]] = dev
 
@@ -119,6 +121,8 @@ class GoveeH6870Client:
                 self.all_scenes = list(msg["all_scenes"])
             if msg.get("sendspin"):
                 self.sendspin = dict(msg["sendspin"])
+            if msg.get("wled"):
+                self.wled = dict(msg["wled"])
             for dev in msg.get("devices", []):
                 is_new = dev["id"] not in self.devices
                 self.devices[dev["id"]] = dev
@@ -128,6 +132,9 @@ class GoveeH6870Client:
             self._notify_all()
         elif mtype == "sendspin_status" and "sendspin" in msg:
             self.sendspin = dict(msg["sendspin"])
+            self._notify_all()
+        elif mtype == "wled_status" and "wled" in msg:
+            self.wled = dict(msg["wled"])
             self._notify_all()
         elif mtype == "device_update" and "device" in msg:
             dev = msg["device"]

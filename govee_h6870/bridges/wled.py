@@ -470,6 +470,7 @@ class WledBridge:
 
     def _on_audiosync_packet(self, pkt: dict[str, Any]) -> None:
         now = time.monotonic()
+        was_active = self._audiosync_active
         self._audiosync_last_rx = now
         self._audiosync_active = True
         fft = pkt["fft"]
@@ -483,6 +484,8 @@ class WledBridge:
         self._audio.peak_flash = max(peak, self._audio.peak_flash * 0.78)
         self._audio.downbeat_flash = max(1.0 if pkt["sample_peak"] >= 2 else 0.0, self._audio.downbeat_flash * 0.80)
         self._audio.playing = True
+        if not was_active:
+            self.manager.broadcast_wled_status(self.status_dict())
 
     async def _audiosync_render_loop(self) -> None:
         period = 1.0 / 35.0
@@ -492,6 +495,7 @@ class WledBridge:
                 if (t0 - self._audiosync_last_rx) > 2.5:
                     self._audiosync_active = False
                     self._audio.playing = False
+                    self.manager.broadcast_wled_status(self.status_dict())
                     if not self._is_sendspin_streaming():
                         self.manager.on_music_stream_ended()
                 elif not self._is_sendspin_streaming():
