@@ -5,7 +5,7 @@ WORKDIR /opt/h6870
 
 RUN apk add --no-cache python3 py3-pip py3-cryptography \
  && pip3 install --no-cache-dir --prefer-binary --break-system-packages \
-      "aiohttp>=3.9,<4.0" "aiosendspin>=9.1.1,<10.0"
+      "aiohttp>=3.14.3,<4.0" "aiosendspin>=13.0.0,<14.0"
 
 COPY pyproject.toml ./
 COPY govee_h6870 ./govee_h6870

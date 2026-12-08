@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "govee-h6870"
-version = "0.2.1"
+version = "0.3.0"
 description = "100% local control library, 3D/audio engine, DDP/Art-Net bridge, and Music Assistant Sendspin visualizer for Govee H6870 lights."
 readme = "README.md"
 license = { text = "MIT" }
@@ -13,11 +13,11 @@ dependencies = []
 
 [project.optional-dependencies]
 server = ["aiohttp>=3.9,<4.0"]
-sendspin = ["aiosendspin>=9.1.1,<10.0"]
+sendspin = ["aiosendspin>=13.0.0,<14.0"]
 ble = ["bleak>=0.22", "cryptography>=42.0"]
 all = [
     "aiohttp>=3.9,<4.0",
-    "aiosendspin>=9.1.1,<10.0",
+    "aiosendspin>=13.0.0,<14.0",
     "bleak>=0.22",
     "cryptography>=42.0",
 ]

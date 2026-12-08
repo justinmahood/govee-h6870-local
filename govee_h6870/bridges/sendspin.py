@@ -1,8 +1,9 @@
-"""Music Assistant Sendspin visualizer@v1 + color@v1 + metadata@v1 bridge.
+"""Music Assistant Sendspin visualizer@v1 + color@v1 bridge (aiosendspin 13.x).
 
-Connects directly to Music Assistant's built-in Sendspin server (`ws://localhost:8927/sendspin`),
-receives clock-synchronized FFT spectrum bins, loudness, beat/onset events, and live album-art
-color palettes, and feeds rendered 35 FPS frames into `DeviceManager`.
+Connects directly to Music Assistant's built-in Sendspin server (`ws://localhost:8927/sendspin`)
+as a spec-compliant `Player (type visualizer)` client, receives clock-synchronized FFT spectrum
+bins, loudness, beat/onset events, and live album-art color palettes, and feeds rendered 35 FPS
+frames into `DeviceManager`.
 """
 
 from __future__ import annotations
@@ -218,14 +219,15 @@ class SendspinVisualizerBridge:
             from aiosendspin.models import Roles
             from aiosendspin.models.core import DeviceInfo
             from aiosendspin.models.visualizer import (
-                ClientHelloVisualizerSpectrum,
                 ClientHelloVisualizerSupport,
+                VisualizerSpectrum,
+                VisualizerStatePayload,
             )
             from aiosendspin.noise import (
                 FileClientPairingStore,
                 PSKPairingToken,
                 PairingPsk,
-                encode_token,
+                encode_psk_token,
                 generate_psk,
                 psk_id_for,
             )
@@ -242,16 +244,14 @@ class SendspinVisualizerBridge:
                 store = await FileClientPairingStore.open(self.data_dir / "sendspin_pairing.json")
                 self._store = store
                 cfg = await store.get_pairing_config()
-                if not cfg.pairing_psk_enabled or not cfg.unpaired_access_enabled:
-                    await store.store_pairing_config(
-                        replace(cfg, pairing_psk_enabled=True, unpaired_access_enabled=True)
-                    )
+                if not cfg.unpaired_access_enabled:
+                    await store.store_pairing_config(replace(cfg, unpaired_access_enabled=True))
                 psk = await store.pairing_psk()
                 if psk is None:
                     raw_psk = generate_psk()
                     psk = PairingPsk(psk_id=psk_id_for(raw_psk), psk=raw_psk)
                     await store.set_pairing_psk(psk)
-                self.pairing_token = encode_token(
+                self.pairing_token = encode_psk_token(
                     PSKPairingToken(client_id=ident.peer_id, pairing_psk=psk.psk)
                 )
                 await self._refresh_paired_state()
@@ -260,11 +260,11 @@ class SendspinVisualizerBridge:
                         "Sendspin Pairing Token (paste into Music Assistant): %s",
                         self.pairing_token,
                     )
-                vis = ClientHelloVisualizerSupport(
-                    buffer_capacity=4096,
-                    rate_max=RENDER_FPS,
+                vis_support = ClientHelloVisualizerSupport(buffer_capacity=4096)
+                vis_state = VisualizerStatePayload(
                     types=["loudness", "spectrum", "peak", "beat"],
-                    spectrum=ClientHelloVisualizerSpectrum(
+                    rate_max=RENDER_FPS,
+                    spectrum=VisualizerSpectrum(
                         n_disp_bins=SPECTRUM_BINS,
                         scale="mel",
                         f_min=40,
@@ -274,17 +274,17 @@ class SendspinVisualizerBridge:
                 client = SendspinClient(
                     identity=ident,
                     client_name=self.client_name,
-                    roles=[Roles.VISUALIZER, Roles.COLOR, Roles.METADATA],
+                    roles=[Roles.VISUALIZER, Roles.COLOR],
                     pairing_store=store,
                     device_info=DeviceInfo(
                         product_name="Govee H6870 Tree",
                         manufacturer="Govee Local Engine",
-                        software_version="0.2.1",
+                        software_version="0.3.0",
                     ),
-                    visualizer_support=vis,
+                    visualizer_support=vis_support,
+                    visualizer_state=vis_state,
                 )
                 client.add_visualizer_listener(self._on_visualizer_frames)
-                client.add_metadata_listener(self._on_metadata)
                 client.add_color_listener(self._on_color)
                 client.add_stream_end_listener(self._on_stream_end)
                 client.add_group_update_listener(self._on_group_update)
