@@ -64,10 +64,8 @@ govee-h6870-local/
 
 ## Home Assistant Installation (Add-on + Custom Integration)
 
-> **Before publishing your fork:** Replace `YOUR_USERNAME` in `repository.yaml`, `addon_h6870_engine/config.yaml`, and `custom_components/govee_h6870/manifest.json`.
-
 ### 1. Install the Engine App / Add-on
-1. In Home Assistant: **Settings → Apps (Add-ons) → Store → ⋮ → Repositories** → add your GitHub repo URL.
+1. In Home Assistant: **Settings → Apps (Add-ons) → Store → ⋮ → Repositories** → add `https://github.com/justinmahood/govee-h6870-local`.
 2. Install **Govee H6870 Local Engine**, toggle **Start on boot** and **Show in sidebar** (HA Ingress UI), and click **Start**.
 3. *(Optional / recommended if another Govee integration binds UDP 4002):* Under **Configuration**, add your tree's static IP:
    ```yaml

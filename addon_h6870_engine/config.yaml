@@ -2,7 +2,7 @@ name: "Govee H6870 Local Engine"
 version: "0.2.1"
 slug: "govee_h6870_engine"
 description: "100% local LAN engine for Govee H6870 lights: 243-pixel @ 50 FPS 3D streaming, all 161 built-in scenes, live palette synthesis, DDP/Art-Net bridge, and 3D camera mapper UI."
-url: "https://github.com/YOUR_USERNAME/govee-h6870-local"
+url: "https://github.com/justinmahood/govee-h6870-local"
 arch:
   - aarch64
   - amd64

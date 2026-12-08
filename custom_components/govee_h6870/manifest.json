@@ -1,11 +1,11 @@
 {
   "domain": "govee_h6870",
   "name": "Govee H6870 Local",
-  "codeowners": [],
+  "codeowners": ["@justinmahood"],
   "config_flow": true,
-  "documentation": "https://github.com/YOUR_USERNAME/govee-h6870-local",
+  "documentation": "https://github.com/justinmahood/govee-h6870-local",
   "iot_class": "local_push",
-  "issue_tracker": "https://github.com/YOUR_USERNAME/govee-h6870-local/issues",
+  "issue_tracker": "https://github.com/justinmahood/govee-h6870-local/issues",
   "requirements": [],
   "version": "0.2.1"
 }
