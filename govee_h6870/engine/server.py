@@ -14,6 +14,7 @@ from aiohttp import WSMsgType, web
 from .. import __version__ as VERSION
 from ..bridges.ddp import DdpArtnetReceiver
 from ..bridges.sendspin import SendspinVisualizerBridge
+from ..bridges.wled import WledBridge
 from ..effects.audio import MUSIC_VISUALIZERS
 from ..effects.spatial import STREAM_EFFECTS
 from ..scenes.catalog import PALETTES
@@ -27,6 +28,7 @@ STATIC_DIR = Path(__file__).with_name("static")
 KEY_MANAGER = web.AppKey("manager", DeviceManager)
 KEY_DDP_RX = web.AppKey("ddp_rx", DdpArtnetReceiver)
 KEY_SENDSPIN = web.AppKey("sendspin", SendspinVisualizerBridge)
+KEY_WLED = web.AppKey("wled", WledBridge)
 KEY_OPTIONS = web.AppKey("options", dict)
 
 
@@ -42,6 +44,10 @@ def load_options() -> dict[str, Any]:
         "sendspin_url": os.environ.get("H6870_SENDSPIN_URL", "ws://localhost:8927/sendspin"),
         "sendspin_name": os.environ.get("H6870_SENDSPIN_NAME", "Christmas Tree Lights"),
         "sendspin_latency_ms": int(os.environ.get("H6870_SENDSPIN_LATENCY_MS", "0")),
+        "wled_enabled": os.environ.get("H6870_WLED_ENABLED", "true").lower() != "false",
+        "wled_port": int(os.environ.get("H6870_WLED_PORT", "80")),
+        "wled_mdns": os.environ.get("H6870_WLED_MDNS", "true").lower() != "false",
+        "wled_audiosync_port": int(os.environ.get("H6870_WLED_AUDIOSYNC_PORT", "11988")),
         "devices": [],
     }
     opt_path = Path(os.environ.get("H6870_OPTIONS_FILE", "/data/options.json"))
@@ -76,11 +82,22 @@ def create_app(options: dict[str, Any] | None = None, data_dir: Path | None = No
         enabled=bool(opts.get("sendspin_enabled", True)),
         latency_ms=int(opts.get("sendspin_latency_ms", 0)),
     )
+    wled = WledBridge(
+        manager=manager,
+        enabled=bool(opts.get("wled_enabled", True)),
+        http_port=int(opts.get("wled_port", 80)),
+        fallback_port=int(opts.get("api_port", 8099)),
+        mdns_enabled=bool(opts.get("wled_mdns", True)),
+        audiosync_port=int(opts.get("wled_audiosync_port", 11988)),
+        ddp_port=int(opts.get("ddp_port", 4048)),
+    )
+    wled.set_sendspin_active_check(lambda: sendspin.streaming)
 
     app = web.Application()
     app[KEY_MANAGER] = manager
     app[KEY_DDP_RX] = ddp_rx
     app[KEY_SENDSPIN] = sendspin
+    app[KEY_WLED] = wled
     app[KEY_OPTIONS] = opts
 
     async def on_startup(_app: web.Application) -> None:
@@ -88,8 +105,10 @@ def create_app(options: dict[str, Any] | None = None, data_dir: Path | None = No
         await asyncio.to_thread(manager.initialize_devices)
         ddp_rx.start()
         sendspin.start()
+        await wled.start()
 
     async def on_cleanup(_app: web.Application) -> None:
+        await wled.stop()
         await sendspin.stop()
         ddp_rx.stop()
         manager.close_all()
@@ -116,6 +135,7 @@ def create_app(options: dict[str, Any] | None = None, data_dir: Path | None = No
                 "favorite_scenes": manager.catalog.favorite_labels(),
                 "scene_count": len(manager.catalog.scenes),
                 "sendspin": sendspin.status_dict(),
+                "wled": wled.status_dict(),
                 "devices": manager.list_devices(),
             }
         )
@@ -234,6 +254,7 @@ def create_app(options: dict[str, Any] | None = None, data_dir: Path | None = No
                     "stream_effects": list(STREAM_EFFECTS.keys()),
                     "music_visualizers": MUSIC_VISUALIZERS,
                     "sendspin": sendspin.status_dict(),
+                    "wled": wled.status_dict(),
                     "all_scenes": manager.catalog.all_labels(),
                 }
             )
@@ -287,6 +308,8 @@ def create_app(options: dict[str, Any] | None = None, data_dir: Path | None = No
             web.post("/api/devices/{id}/mapper/solve", handle_mapper_solve),
         ]
     )
+    if wled.enabled:
+        wled.attach_routes(app, include_root=False)
     return app
 
 

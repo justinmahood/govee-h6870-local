@@ -1,6 +1,13 @@
-"""External real-time input bridges (DDP/Art-Net and Music Assistant Sendspin)."""
+"""External real-time input bridges (DDP/Art-Net, Music Assistant Sendspin, and WLED shim)."""
 
 from .ddp import DdpArtnetReceiver
 from .sendspin import RENDER_FPS, SendspinVisualizerBridge
+from .wled import WledBridge, parse_wled_audiosync_v2
 
-__all__ = ["DdpArtnetReceiver", "RENDER_FPS", "SendspinVisualizerBridge"]
+__all__ = [
+    "DdpArtnetReceiver",
+    "RENDER_FPS",
+    "SendspinVisualizerBridge",
+    "WledBridge",
+    "parse_wled_audiosync_v2",
+]

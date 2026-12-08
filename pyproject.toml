@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "govee-h6870"
-version = "0.3.0"
+version = "0.3.1"
 description = "100% local control library, 3D/audio engine, DDP/Art-Net bridge, and Music Assistant Sendspin visualizer for Govee H6870 lights."
 readme = "README.md"
 license = { text = "MIT" }

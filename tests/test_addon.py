@@ -6,6 +6,7 @@ import asyncio
 import json
 from pathlib import Path
 import py_compile
+import struct
 import sys
 import tempfile
 import unittest
@@ -16,6 +17,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from aiohttp.test_utils import AioHTTPTestCase
+from govee_h6870.bridges.wled import WLED_AUDIOSYNC_V2_FMT, parse_wled_audiosync_v2
 from govee_h6870.effects.audio import MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
 from govee_h6870.effects.spatial import STREAM_EFFECTS, export_xlights_xml, generate_cone_spiral
 from govee_h6870.engine.server import create_app
@@ -110,6 +112,30 @@ class TestStaticAndCatalog(unittest.TestCase):
         self.assertEqual(root.attrib["parm1"], "40")
         self.assertEqual(root.attrib["parm2"], "60")
 
+    def test_wled_audiosync_v2_parser(self) -> None:
+        pkt = struct.pack(
+            WLED_AUDIOSYNC_V2_FMT,
+            b"00002\x00",
+            0,
+            0,
+            180.0,
+            127.5,
+            2,
+            0,
+            *([255] * 4 + [128] * 6 + [64] * 6),
+            0,
+            95.0,
+            440.0,
+        )
+        self.assertEqual(len(pkt), 44)
+        parsed = parse_wled_audiosync_v2(pkt)
+        assert parsed is not None
+        self.assertAlmostEqual(parsed["sample_smth"], 127.5, places=2)
+        self.assertEqual(parsed["sample_peak"], 2)
+        self.assertEqual(len(parsed["fft"]), 16)
+        self.assertAlmostEqual(parsed["fft"][0], 1.0)
+        self.assertIsNone(parse_wled_audiosync_v2(b"bad"))
+
 
 class TestAddonServerAPI(AioHTTPTestCase):
     async def get_application(self):
@@ -130,6 +156,10 @@ class TestAddonServerAPI(AioHTTPTestCase):
             "artnet_port": 0,
             "auto_discover": False,
             "sendspin_enabled": False,
+            "wled_enabled": True,
+            "wled_port": 0,
+            "wled_mdns": False,
+            "wled_audiosync_port": 0,
             "devices": [{"ip": "127.0.0.1", "name": "Test Tree"}],
         }
         return create_app(options=opts, data_dir=Path(self._tmpdir.name))
@@ -205,6 +235,25 @@ class TestAddonServerAPI(AioHTTPTestCase):
             self.assertEqual(ev_ma["device"]["music_sensitivity"], 165)
             self.assertEqual(ev_ma["device"]["music_smoothing"], 50)
 
+            # Priority-based sync_source switching (sendspin <-> wled_ddp <-> off)
+            await self.client.post(f"/api/devices/{dev_id}/command", json={"sync_source": "wled_ddp"})
+            ev_wled = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
+            self.assertEqual(ev_wled["device"]["sync_source"], "wled_ddp")
+            self.assertTrue(ev_wled["device"]["ddp_enabled"])
+            self.assertFalse(ev_wled["device"]["music_sync_enabled"])
+
+            await self.client.post(f"/api/devices/{dev_id}/command", json={"sync_source": "off"})
+            ev_off = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
+            self.assertEqual(ev_off["device"]["sync_source"], "off")
+            self.assertFalse(ev_off["device"]["ddp_enabled"])
+            self.assertFalse(ev_off["device"]["music_sync_enabled"])
+
+            await self.client.post(f"/api/devices/{dev_id}/command", json={"sync_source": "sendspin"})
+            ev_sp = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
+            self.assertEqual(ev_sp["device"]["sync_source"], "sendspin")
+            self.assertTrue(ev_sp["device"]["ddp_enabled"])
+            self.assertTrue(ev_sp["device"]["music_sync_enabled"])
+
             await self.client.post(f"/api/devices/{dev_id}/command", json={"effect": "off"})
             ev5 = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
             self.assertEqual(ev5["device"]["mode"], "color")
@@ -214,6 +263,31 @@ class TestAddonServerAPI(AioHTTPTestCase):
         xresp = await self.client.get(f"/api/devices/{dev_id}/xmodel")
         self.assertEqual(xresp.status, 200)
         ET.fromstring(await xresp.text())
+
+        # 5. Virtual WLED JSON API (/json, /json/info, /json/state, /json/si, /json/cfg)
+        winfo = await (await self.client.get("/json/info")).json()
+        self.assertEqual(winfo["brand"], "WLED")
+        self.assertEqual(winfo["leds"]["count"], 250)
+        self.assertEqual(len(winfo["mac"]), 12)
+
+        wfull = await (await self.client.get("/json")).json()
+        self.assertIn("state", wfull)
+        self.assertIn("info", wfull)
+        self.assertGreater(len(wfull["effects"]), 10)
+        self.assertGreater(len(wfull["palettes"]), 5)
+
+        wcfg = await (await self.client.get("/json/cfg")).json()
+        self.assertIn("live", wcfg["if"])
+
+        wpost = await (
+            await self.client.post(
+                "/json/state",
+                json={"on": True, "bri": 204, "v": True, "seg": [{"id": 0, "col": [[10, 200, 50]], "fx": 0}]},
+            )
+        ).json()
+        self.assertTrue(wpost["on"])
+        self.assertEqual(wpost["seg"][0]["col"][0], [10, 200, 50])
+        self.assertEqual(wpost["seg"][0]["fx"], 0)
 
 
 if __name__ == "__main__":

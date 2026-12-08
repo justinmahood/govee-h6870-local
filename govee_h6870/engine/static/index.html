@@ -28,6 +28,11 @@
   button.warn { background: #dc2626; }
   button.chip { background: #1e293b; border: 1px solid var(--border); font-weight: 500; }
   button.chip.selected { background: var(--accent); border-color: var(--accent); }
+  .seg-group { display: flex; width: 100%; background: #0b0f17; border: 1px solid var(--border); border-radius: 9px; padding: 3px; gap: 3px; }
+  .seg-btn { flex: 1; background: transparent; color: var(--muted); border: 0; border-radius: 6px; padding: 7px 10px; font-size: 0.83rem; font-weight: 600; cursor: pointer; }
+  .seg-btn:hover { color: var(--text); }
+  .seg-btn.selected { background: var(--accent); color: #fff; }
+  .info-box { width: 100%; padding: 10px; background: #0e1420; border: 1px solid var(--border); border-radius: 8px; font-size: 0.82rem; color: var(--muted); line-height: 1.45; }
   button:disabled { opacity: 0.45; cursor: not-allowed; }
   input[type="text"], input[type="number"], select { background: #0b0f17; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; font-size: 0.9rem; }
   input[type="range"] { flex: 1; min-width: 140px; }
@@ -49,6 +54,7 @@
       <h1>Govee H6870 Local Engine</h1>
       <span id="statusBadge" class="badge">Connecting...</span>
       <span id="maBadge" class="badge">Music Assistant: connecting...</span>
+      <span id="wledBadge" class="badge">WLED: off</span>
       <span id="ddpBadge" class="badge">DDP: idle</span>
     </div>
     <div class="row" style="margin-top:0">
@@ -72,7 +78,6 @@
           <button id="btnOn" class="ok">Power ON</button>
           <button id="btnOff" class="warn">Power OFF</button>
           <button id="btnStopEffect" class="sec" title="Exit onboard scene or 3D stream and return to solid color">Stop Effect</button>
-          <label style="margin-left:auto"><input type="checkbox" id="chkDdp" /> Allow DDP/Art-Net Bridge</label>
         </div>
         <div class="row">
           <span style="width:82px">Brightness</span>
@@ -105,34 +110,46 @@
       <div class="card">
         <h2>Real-Time 3D &amp; 2D Streaming (243 px @ 30–50 FPS)</h2>
         <div id="streamChips" class="row"></div>
-        <h2 style="margin-top:16px">Music Assistant Visualizer (Sendspin)</h2>
-        <div class="row">
-          <label><input type="checkbox" id="chkMaSync" /> React to Music Assistant</label>
-          <span id="maNowPlaying" style="font-size:0.82rem;color:var(--muted);margin-left:auto"></span>
+        <h2 style="margin-top:16px">Live Audio Sync Priority <span style="font-size:0.76rem;font-weight:400;color:var(--muted)">(WLED HTTP stays online in all modes)</span></h2>
+        <div class="seg-group" id="syncSourceGroup">
+          <button class="seg-btn" data-src="off">Off (Manual)</button>
+          <button class="seg-btn" data-src="sendspin">Sendspin (3D Tree)</button>
+          <button class="seg-btn" data-src="wled_ddp">WLED / DDP</button>
         </div>
-        <div id="musicChips" class="row"></div>
-        <div class="row">
-          <span style="width:92px;font-size:0.86rem">Sensitivity</span>
-          <input id="rngMaSens" type="range" min="10" max="300" step="5" value="100" />
-          <span id="lblMaSens" style="width:62px;text-align:right">100%</span>
-        </div>
-        <div class="row">
-          <span style="width:92px;font-size:0.86rem">Smoothing</span>
-          <input id="rngMaSmooth" type="range" min="0" max="95" step="5" value="35" />
-          <span id="lblMaSmooth" style="width:62px;text-align:right">35%</span>
-        </div>
-        <div class="row">
-          <span style="width:92px;font-size:0.86rem">Sync Offset</span>
-          <input id="rngLatency" type="range" min="-500" max="2000" step="25" value="0" />
-          <span id="lblLatency" style="width:62px;text-align:right">0 ms</span>
-        </div>
-        <div id="maPairBox" class="row" style="margin-top:10px;padding:9px;background:#0e1420;border:1px solid var(--border);border-radius:8px;display:none">
-          <div style="width:100%;font-size:0.8rem;color:var(--muted)">
-            Music Assistant Sendspin Pairing Token — paste into Music Assistant to pair <strong>Christmas Tree Lights</strong>:
+        <div id="syncSourceHint" style="font-size:0.8rem;color:var(--muted);margin-top:6px"></div>
+
+        <div id="sendspinPanel">
+          <div class="row" style="margin-top:6px">
+            <span id="maNowPlaying" style="font-size:0.82rem;color:var(--muted)"></span>
           </div>
-          <input id="txtPairToken" type="text" readonly style="flex:1;min-width:180px;font-family:ui-monospace,monospace;font-size:0.78rem" />
-          <button id="btnCopyToken" class="sec">Copy Token</button>
-          <button id="btnReconnectMa" class="sec" title="Trigger a fresh Sendspin handshake after pasting the token">Reconnect</button>
+          <div id="musicChips" class="row"></div>
+          <div class="row">
+            <span style="width:92px;font-size:0.86rem">Sensitivity</span>
+            <input id="rngMaSens" type="range" min="10" max="300" step="5" value="100" />
+            <span id="lblMaSens" style="width:62px;text-align:right">100%</span>
+          </div>
+          <div class="row">
+            <span style="width:92px;font-size:0.86rem">Smoothing</span>
+            <input id="rngMaSmooth" type="range" min="0" max="95" step="5" value="35" />
+            <span id="lblMaSmooth" style="width:62px;text-align:right">35%</span>
+          </div>
+          <div class="row">
+            <span style="width:92px;font-size:0.86rem">Sync Offset</span>
+            <input id="rngLatency" type="range" min="-500" max="2000" step="25" value="0" />
+            <span id="lblLatency" style="width:62px;text-align:right">0 ms</span>
+          </div>
+          <div id="maPairBox" class="row" style="margin-top:10px;padding:9px;background:#0e1420;border:1px solid var(--border);border-radius:8px;display:none">
+            <div style="width:100%;font-size:0.8rem;color:var(--muted)">
+              Music Assistant Sendspin Pairing Token — paste into Music Assistant to pair <strong>Christmas Tree Lights</strong>:
+            </div>
+            <input id="txtPairToken" type="text" readonly style="flex:1;min-width:180px;font-family:ui-monospace,monospace;font-size:0.78rem" />
+            <button id="btnCopyToken" class="sec">Copy Token</button>
+            <button id="btnReconnectMa" class="sec" title="Trigger a fresh Sendspin handshake after pasting the token">Reconnect</button>
+          </div>
+        </div>
+
+        <div id="wledPanel" class="row" style="display:none;margin-top:8px">
+          <div class="info-box" id="wledInfoBox"></div>
         </div>
         <h2 style="margin-top:16px">Palette Preset</h2>
         <div id="paletteChips" class="row"></div>
@@ -201,6 +218,7 @@ let allScenes = [];
 let streamEffects = [];
 let musicVisualizers = [];
 let sendspinState = {};
+let wledState = {};
 let palettes = [];
 let selectedId = null;
 
@@ -265,6 +283,14 @@ function renderUI() {
   $('btnExitScene').disabled = !(d.on && d.mode === 'scene');
   $('ddpBadge').textContent = d.ddp_fps > 0 ? `DDP LIVE: ${d.ddp_fps} FPS` : (d.ddp_enabled ? 'DDP: listening (4048)' : 'DDP: off');
   $('ddpBadge').className = 'badge' + (d.ddp_fps > 0 ? ' live' : '');
+  if (wledState.enabled) {
+    const mdnsTag = wledState.mdns_active ? ' + mDNS' : '';
+    $('wledBadge').textContent = `WLED: :${wledState.http_port || 80}${mdnsTag}`;
+    $('wledBadge').className = 'badge live';
+  } else {
+    $('wledBadge').textContent = 'WLED: disabled';
+    $('wledBadge').className = 'badge';
+  }
 
   if (sendspinState.streaming) {
     $('maBadge').textContent = `Music Assistant: LIVE (${d.music_visualizer})`;
@@ -282,9 +308,24 @@ function renderUI() {
   if (sendspinState.pairing_token) {
     $('txtPairToken').value = sendspinState.pairing_token;
   }
+  const syncSrc = d.sync_source || (d.music_sync_enabled ? 'sendspin' : (d.ddp_enabled ? 'wled_ddp' : 'off'));
+  $('syncSourceGroup').querySelectorAll('button').forEach(b => {
+    b.classList.toggle('selected', b.dataset.src === syncSrc);
+  });
+  const hints = {
+    off: 'Manual mode — blocks automatic Sendspin and DDP/WLED takeover. WLED HTTP (:80/json) stays available.',
+    sendspin: 'Sendspin 3D visualizers take priority during music; external WLED/DDP (LedFx, xLights) still works whenever music is idle.',
+    wled_ddp: 'Exclusive external WLED / DDP / Art-Net mode (Sendspin paused) for Music Assistant WLED Light Sync, LedFx, or xLights.',
+  };
+  $('syncSourceHint').textContent = hints[syncSrc] || '';
+  $('sendspinPanel').style.display = syncSrc === 'sendspin' ? 'block' : 'none';
+  $('wledPanel').style.display = syncSrc === 'wled_ddp' ? 'flex' : 'none';
+  const wPort = wledState.http_port || 80;
+  const ddpText = d.ddp_fps > 0 ? `<strong style="color:#bbf7d0">Receiving DDP live at ${d.ddp_fps} FPS</strong>` : 'Idle — ready for incoming DDP (UDP 4048) or WLED AudioSync V2 (UDP 11988)';
+  $('wledInfoBox').innerHTML = `<strong>Virtual WLED Ready</strong> (HTTP <code>:${wPort}/json</code>${wledState.mdns_active ? ' · mDNS advertised' : ''})<br>${ddpText}`;
+
   const np = [sendspinState.artist, sendspinState.title].filter(Boolean).join(' — ');
   $('maNowPlaying').textContent = np ? `Now playing: ${np}` : '';
-  $('chkMaSync').checked = !!d.music_sync_enabled;
   const sens = typeof d.music_sensitivity === 'number' ? d.music_sensitivity : 100;
   $('rngMaSens').value = sens; $('lblMaSens').textContent = sens + '%';
   const smooth = typeof d.music_smoothing === 'number' ? d.music_smoothing : 35;
@@ -299,7 +340,6 @@ function renderUI() {
   ).join('');
   $('musicChips').querySelectorAll('button').forEach(b => b.onclick = () => sendCmd({ music_visualizer: b.dataset.vis }));
 
-  $('chkDdp').checked = !!d.ddp_enabled;
   $('rngBri').value = d.brightness; $('lblBri').textContent = d.brightness + '%';
   $('rngKelvin').value = d.kelvin || 2700; $('lblKelvin').textContent = (d.kelvin || 2700) + 'K';
   $('rngSpeed').value = d.speed; $('lblSpeed').textContent = d.speed;
@@ -349,8 +389,9 @@ $('btnOn').onclick = () => sendCmd({ on: true });
 $('btnOff').onclick = () => sendCmd({ on: false });
 $('btnStopEffect').onclick = () => sendCmd({ stop_effect: true });
 $('btnExitScene').onclick = () => sendCmd({ stop_effect: true });
-$('chkDdp').onchange = e => sendCmd({ ddp_enabled: e.target.checked });
-$('chkMaSync').onchange = e => sendCmd({ music_sync_enabled: e.target.checked });
+$('syncSourceGroup').querySelectorAll('button').forEach(b => {
+  b.onclick = () => sendCmd({ sync_source: b.dataset.src });
+});
 $('rngMaSens').oninput = e => $('lblMaSens').textContent = e.target.value + '%';
 $('rngMaSens').onchange = e => sendCmd({ music_sensitivity: +e.target.value });
 $('rngMaSmooth').oninput = e => $('lblMaSmooth').textContent = e.target.value + '%';
@@ -394,6 +435,7 @@ function connectWS() {
       streamEffects = msg.stream_effects || [];
       musicVisualizers = msg.music_visualizers || [];
       sendspinState = msg.sendspin || {};
+      wledState = msg.wled || {};
       palettes = msg.palettes || [];
       renderUI();
     } else if (msg.type === 'sendspin_status' && msg.sendspin) {

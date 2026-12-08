@@ -1,0 +1,633 @@
+"""Virtual WLED controller shim (HTTP JSON API, mDNS `_wled._tcp`, and AudioSync V2 UDP).
+
+Makes the Govee H6870 Local Engine discoverable and controllable as a native 250-LED (or
+multi-strand) WLED controller by:
+  - Music Assistant 2.11+ WLED Audio Sync / DDP Light Sync provider
+  - LedFx, xLights, Hyperion, WLED mobile app, and Home Assistant's WLED integration
+
+Pair with `DdpArtnetReceiver` (UDP 4048) for MA-rendered pixel streaming, and/or receive
+WLED AudioReactive V2 UDP packets (UDP 11988) to drive our 12 3D tree visualizers.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+import socket
+import struct
+import time
+from typing import TYPE_CHECKING, Any
+
+from aiohttp import web
+
+from ..effects.audio import AudioState, MusicEffectEngine
+from ..effects.spatial import LED_COUNT, STREAM_EFFECTS
+from ..protocol.lan import _primary_lan_ip
+from ..scenes.catalog import PALETTES
+
+if TYPE_CHECKING:
+    from ..engine.device_manager import DeviceManager, H6870Device
+
+_LOGGER = logging.getLogger(__name__)
+
+WLED_AUDIOSYNC_MCAST = "239.0.0.1"
+WLED_AUDIOSYNC_PORT = 11988
+WLED_AUDIOSYNC_V2_FMT = "<6s2BffBB16BHff"  # 44 bytes packed
+
+
+def parse_wled_audiosync_v2(data: bytes) -> dict[str, Any] | None:
+    """Parse a 44-byte WLED AudioReactive V2 (`00002`) UDP packet."""
+    if len(data) < 34 or not data.startswith(b"00002"):
+        return None
+    if len(data) >= 44:
+        unpacked = struct.unpack(WLED_AUDIOSYNC_V2_FMT, data[:44])
+        sample_raw = float(unpacked[3])
+        sample_smth = float(unpacked[4])
+        sample_peak = int(unpacked[5])
+        fft_bins = [int(v) for v in unpacked[7:23]]
+    else:
+        # Minimal 34-byte header variant
+        sample_raw, sample_smth, sample_peak, _res = struct.unpack("<ffBB", data[8:18])
+        fft_bins = [int(v) for v in data[18:34]]
+
+    return {
+        "sample_raw": sample_raw,
+        "sample_smth": sample_smth,
+        "sample_peak": sample_peak,
+        "fft": [min(1.0, max(0.0, b / 255.0)) for b in fft_bins],
+    }
+
+
+def _device_mac_hex(dev_id: str) -> str:
+    """Stable 12-hex-char locally-administered MAC identifier for WLED clients."""
+    digest = hashlib.sha256(f"govee-h6870-wled:{dev_id}".encode("utf-8")).hexdigest()
+    # Locally administered unicast prefix `a8` (matches common WLED ESP32 MAC style)
+    return "a8" + digest[:10]
+
+
+class _AudioSyncProtocol(asyncio.DatagramProtocol):
+    def __init__(self, on_packet) -> None:
+        self._on_packet = on_packet
+
+    def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
+        parsed = parse_wled_audiosync_v2(data)
+        if parsed is not None:
+            self._on_packet(parsed)
+
+
+class WledBridge:
+    """Exposes H6870 strands via WLED HTTP JSON API, mDNS `_wled._tcp`, and AudioSync V2."""
+
+    def __init__(
+        self,
+        manager: DeviceManager,
+        enabled: bool = True,
+        http_port: int = 80,
+        fallback_port: int = 8099,
+        mdns_enabled: bool = True,
+        audiosync_port: int = WLED_AUDIOSYNC_PORT,
+        ddp_port: int = 4048,
+    ) -> None:
+        self.manager = manager
+        self.enabled = enabled
+        self.http_port = int(http_port)
+        self.fallback_port = int(fallback_port)
+        self.mdns_enabled = mdns_enabled
+        self.audiosync_port = int(audiosync_port)
+        self.ddp_port = int(ddp_port)
+
+        self._started_at = time.monotonic()
+        self._runner: web.AppRunner | None = None
+        self._bound_port: int = 0
+        self._azc: Any = None
+        self._svc_info: Any = None
+        self._mdns_active: bool = False
+
+        # AudioSync V2 UDP receiver state
+        self._udp_transport: asyncio.DatagramTransport | None = None
+        self._audiosync_active: bool = False
+        self._audiosync_last_rx: float = 0.0
+        self._engines: dict[str, MusicEffectEngine] = {}
+        self._audio = AudioState()
+        self._render_task: asyncio.Task[None] | None = None
+        self._stop = False
+        self._is_sendspin_streaming = lambda: False
+
+    def set_sendspin_active_check(self, fn) -> None:
+        self._is_sendspin_streaming = fn
+
+    @property
+    def active_port(self) -> int:
+        return self._bound_port or self.fallback_port
+
+    def status_dict(self) -> dict[str, Any]:
+        return {
+            "enabled": self.enabled,
+            "http_port": self.active_port,
+            "dedicated_port_bound": self._bound_port > 0,
+            "mdns_active": self._mdns_active,
+            "ddp_port": self.ddp_port,
+            "audiosync_port": self.audiosync_port if self._udp_transport else 0,
+            "audiosync_streaming": self._audiosync_active,
+        }
+
+    # ---------- WLED JSON Model Builders ----------
+
+    def _primary_device(self) -> H6870Device | None:
+        devs = self.manager.ordered_devices()
+        return devs[0] if devs else None
+
+    def build_effects(self) -> list[str]:
+        return ["Solid", *STREAM_EFFECTS.keys(), *self.manager.catalog.favorite_labels()]
+
+    def build_palettes(self) -> list[str]:
+        return list(PALETTES.keys())
+
+    def build_info(self) -> dict[str, Any]:
+        devs = self.manager.ordered_devices()
+        primary = devs[0] if devs else None
+        total_leds = max(1, len(devs)) * LED_COUNT
+        live = any(d.mode == "ddp" and d.ddp_fps > 0 for d in devs)
+        fps = int(round(primary.ddp_fps if (primary and primary.ddp_fps > 0) else (primary.stream_fps if primary else 30)))
+        name = primary.name if primary else "Govee H6870 Tree"
+        mac = _device_mac_hex(primary.id if primary else "h6870")
+        local_ip = _primary_lan_ip() or "127.0.0.1"
+        return {
+            "ver": "0.14.4",
+            "vid": 2406180,
+            "leds": {
+                "count": total_leds,
+                "pwr": 0,
+                "fps": fps,
+                "maxpwr": 0,
+                "maxseg": max(1, len(devs)),
+                "rgbw": False,
+                "wv": False,
+                "cct": True,
+                "lc": 1,
+                "seglc": [1] * max(1, len(devs)),
+            },
+            "str": False,
+            "name": name,
+            "udpport": 21324,
+            "live": live,
+            "liveseg": 0 if live else -1,
+            "lm": "DDP" if live else "",
+            "lip": "",
+            "ws": 0,
+            "fxcount": len(self.build_effects()),
+            "palcount": len(self.build_palettes()),
+            "cpalcount": 0,
+            "maps": [{"id": 0}],
+            "wifi": {"bssid": "", "rssi": -42, "signal": 100, "channel": 1},
+            "fs": {"u": 12, "t": 1000, "pmt": 0},
+            "ndc": 0,
+            "arch": "esp32",
+            "core": "v3.3.6",
+            "lwip": 0,
+            "freeheap": 180000,
+            "uptime": int(time.monotonic() - self._started_at),
+            "opt": 79,
+            "brand": "WLED",
+            "product": "Govee H6870 Local Engine",
+            "mac": mac,
+            "ip": local_ip,
+        }
+
+    def build_state(self) -> dict[str, Any]:
+        devs = self.manager.ordered_devices()
+        primary = devs[0] if devs else None
+        effects = self.build_effects()
+        palettes = self.build_palettes()
+
+        segs: list[dict[str, Any]] = []
+        if not devs:
+            segs.append(
+                {
+                    "id": 0,
+                    "start": 0,
+                    "stop": LED_COUNT,
+                    "len": LED_COUNT,
+                    "grp": 1,
+                    "spc": 0,
+                    "of": 0,
+                    "on": False,
+                    "frz": False,
+                    "bri": 255,
+                    "cct": 127,
+                    "col": [[255, 180, 100], [0, 0, 0], [0, 0, 0]],
+                    "fx": 0,
+                    "sx": 128,
+                    "ix": 128,
+                    "pal": 0,
+                    "c1": 128,
+                    "c2": 128,
+                    "c3": 16,
+                    "sel": True,
+                    "rev": False,
+                    "mi": False,
+                    "o1": False,
+                    "o2": False,
+                    "o3": False,
+                    "si": 0,
+                    "m12": 0,
+                    "n": "Christmas Tree",
+                }
+            )
+        else:
+            for idx, d in enumerate(devs):
+                fx_idx = effects.index(d.effect) if d.effect in effects else 0
+                pal_idx = palettes.index(d.palette) if d.palette in palettes else 0
+                cct_val = max(0, min(255, round((d.kelvin - 2000) * 255 / 7000)))
+                segs.append(
+                    {
+                        "id": idx,
+                        "start": idx * LED_COUNT,
+                        "stop": (idx + 1) * LED_COUNT,
+                        "len": LED_COUNT,
+                        "grp": 1,
+                        "spc": 0,
+                        "of": 0,
+                        "on": bool(d.on),
+                        "frz": False,
+                        "bri": max(1, min(255, round(d.brightness * 255 / 100))),
+                        "cct": cct_val,
+                        "col": [list(d.rgb), [0, 0, 0], [0, 0, 0]],
+                        "fx": fx_idx,
+                        "sx": max(0, min(255, round(d.speed * 255 / 100))),
+                        "ix": 128,
+                        "pal": pal_idx,
+                        "c1": 128,
+                        "c2": 128,
+                        "c3": 16,
+                        "sel": idx == 0,
+                        "rev": bool(d.reverse),
+                        "mi": False,
+                        "o1": False,
+                        "o2": False,
+                        "o3": False,
+                        "si": 0,
+                        "m12": 0,
+                        "n": d.name,
+                    }
+                )
+
+        any_on = any(d.on for d in devs) if devs else False
+        bri = max(1, min(255, round(primary.brightness * 255 / 100))) if primary else 255
+        lor = 0 if (primary is None or primary.ddp_enabled) else 2
+        return {
+            "on": any_on,
+            "bri": bri,
+            "transition": 0,
+            "ps": -1,
+            "pl": -1,
+            "nl": {"on": False, "dur": 60, "mode": 1, "tbri": 0, "rem": -1},
+            "udpn": {"send": False, "recv": True, "sgrp": 1, "rgrp": 1},
+            "lor": lor,
+            "mainseg": 0,
+            "seg": segs,
+        }
+
+    def build_cfg(self) -> dict[str, Any]:
+        primary = self._primary_device()
+        return {
+            "rev": [1, 0],
+            "vid": 2406180,
+            "id": {
+                "mdns": "govee-h6870",
+                "name": primary.name if primary else "Govee H6870 Tree",
+                "inv": "Light",
+            },
+            "hw": {
+                "led": {
+                    "total": max(1, len(self.manager.ordered_devices())) * LED_COUNT,
+                    "maxpwr": 0,
+                    "cct": True,
+                    "fps": primary.stream_fps if primary else 30,
+                }
+            },
+            "if": {
+                "live": {
+                    "en": True,
+                    "mso": False,
+                    "port": self.ddp_port,
+                    "mc": False,
+                    "dmx": {"uni": 0, "seqskip": False, "e131prio": 0, "addr": 1, "mode": 4},
+                    "timeout": 25,
+                    "maxbri": False,
+                    "no-gc": False,
+                    "offset": 0,
+                }
+            },
+            "um": {
+                "AudioReactive": {
+                    "enabled": True,
+                    "sync": {
+                        "port": self.audiosync_port,
+                        "mode": 2,
+                    },
+                }
+            },
+        }
+
+    def build_si(self) -> dict[str, Any]:
+        return {"state": self.build_state(), "info": self.build_info()}
+
+    def build_full(self) -> dict[str, Any]:
+        return {
+            "state": self.build_state(),
+            "info": self.build_info(),
+            "effects": self.build_effects(),
+            "palettes": self.build_palettes(),
+        }
+
+    # ---------- WLED State Mutation ----------
+
+    def apply_wled_state(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Translate a WLED `POST /json/state` JSON payload into DeviceManager commands."""
+        devs = self.manager.ordered_devices()
+        if not devs:
+            return {"success": True}
+
+        effects = self.build_effects()
+        palettes = self.build_palettes()
+
+        # Global fields applied across all managed strands
+        global_cmd: dict[str, Any] = {}
+        if "on" in body:
+            global_cmd["on"] = bool(body["on"])
+        if "bri" in body:
+            global_cmd["brightness"] = max(1, min(100, round(int(body["bri"]) * 100 / 255)))
+        if "lor" in body:
+            # lor=0 allows live DDP/UDP override; lor=1/2 blocks live override
+            global_cmd["ddp_enabled"] = int(body["lor"]) == 0
+
+        segs = body.get("seg")
+        if isinstance(segs, dict):
+            segs = [segs]
+
+        if isinstance(segs, list) and segs:
+            for s in segs:
+                if not isinstance(s, dict):
+                    continue
+                seg_id = int(s.get("id", 0))
+                target = devs[seg_id] if 0 <= seg_id < len(devs) else devs[0]
+                cmd = dict(global_cmd)
+                if "on" in s:
+                    cmd["on"] = bool(s["on"])
+                if "bri" in s:
+                    cmd["brightness"] = max(1, min(100, round(int(s["bri"]) * 100 / 255)))
+                if "sx" in s:
+                    cmd["speed"] = max(0, min(100, round(int(s["sx"]) * 100 / 255)))
+                if "pal" in s:
+                    pi = int(s["pal"])
+                    if 0 <= pi < len(palettes):
+                        cmd["palette"] = palettes[pi]
+                if "fx" in s:
+                    fi = int(s["fx"])
+                    if fi == 0:
+                        cmd["stop_effect"] = True
+                    elif 0 < fi < len(effects):
+                        cmd["effect"] = effects[fi]
+                if "col" in s and isinstance(s["col"], list) and s["col"]:
+                    c0 = s["col"][0]
+                    if isinstance(c0, list) and len(c0) >= 3 and "effect" not in cmd:
+                        cmd["rgb"] = [int(c0[0]) & 0xFF, int(c0[1]) & 0xFF, int(c0[2]) & 0xFF]
+                elif "cct" in s and "effect" not in cmd and "rgb" not in cmd:
+                    cct = max(0, min(255, int(s["cct"])))
+                    cmd["kelvin"] = 2000 + round(cct * 7000 / 255)
+                if cmd:
+                    target.apply_command(cmd)
+        elif global_cmd:
+            for d in devs:
+                d.apply_command(dict(global_cmd))
+
+        if body.get("v"):
+            return self.build_state()
+        return {"success": True}
+
+    # ---------- HTTP Route Registration ----------
+
+    def attach_routes(self, app: web.Application, include_root: bool = False) -> None:
+        async def handle_json(_req: web.Request) -> web.Response:
+            return web.json_response(self.build_full())
+
+        async def handle_json_post(req: web.Request) -> web.Response:
+            body = await req.json()
+            res = await asyncio.to_thread(self.apply_wled_state, body)
+            return web.json_response(res)
+
+        async def handle_info(_req: web.Request) -> web.Response:
+            return web.json_response(self.build_info())
+
+        async def handle_state_get(_req: web.Request) -> web.Response:
+            return web.json_response(self.build_state())
+
+        async def handle_state_post(req: web.Request) -> web.Response:
+            body = await req.json()
+            res = await asyncio.to_thread(self.apply_wled_state, body)
+            return web.json_response(res)
+
+        async def handle_si(_req: web.Request) -> web.Response:
+            return web.json_response(self.build_si())
+
+        async def handle_eff(_req: web.Request) -> web.Response:
+            return web.json_response(self.build_effects())
+
+        async def handle_pal(_req: web.Request) -> web.Response:
+            return web.json_response(self.build_palettes())
+
+        async def handle_cfg(_req: web.Request) -> web.Response:
+            return web.json_response(self.build_cfg())
+
+        async def handle_fxdata(_req: web.Request) -> web.Response:
+            return web.json_response([""] * len(self.build_effects()))
+
+        async def handle_presets(_req: web.Request) -> web.Response:
+            return web.json_response({"0": {}})
+
+        routes: list[web.RouteDef] = [
+            web.get("/json", handle_json),
+            web.post("/json", handle_json_post),
+            web.get("/json/info", handle_info),
+            web.get("/json/state", handle_state_get),
+            web.post("/json/state", handle_state_post),
+            web.get("/json/si", handle_si),
+            web.get("/json/eff", handle_eff),
+            web.get("/json/effects", handle_eff),
+            web.get("/json/pal", handle_pal),
+            web.get("/json/palettes", handle_pal),
+            web.get("/json/fxdata", handle_fxdata),
+            web.get("/json/cfg", handle_cfg),
+            web.get("/presets.json", handle_presets),
+        ]
+        if include_root:
+            routes.append(web.get("/", handle_si))
+        app.add_routes(routes)
+
+    # ---------- WLED AudioSync V2 UDP Receiver ----------
+
+    def _on_audiosync_packet(self, pkt: dict[str, Any]) -> None:
+        now = time.monotonic()
+        self._audiosync_last_rx = now
+        self._audiosync_active = True
+        fft = pkt["fft"]
+        loud = min(1.0, max(0.0, pkt["sample_smth"] / 255.0))
+        self._audio.loudness = loud
+        self._audio.spectrum = fft
+        self._audio.bass = sum(fft[0:4]) / 4.0
+        self._audio.mids = sum(fft[4:10]) / 6.0
+        self._audio.highs = sum(fft[10:16]) / 6.0
+        peak = 1.0 if pkt["sample_peak"] > 0 else 0.0
+        self._audio.peak_flash = max(peak, self._audio.peak_flash * 0.78)
+        self._audio.downbeat_flash = max(1.0 if pkt["sample_peak"] >= 2 else 0.0, self._audio.downbeat_flash * 0.80)
+        self._audio.playing = True
+
+    async def _audiosync_render_loop(self) -> None:
+        period = 1.0 / 35.0
+        while not self._stop:
+            t0 = time.monotonic()
+            if self._audiosync_active:
+                if (t0 - self._audiosync_last_rx) > 2.5:
+                    self._audiosync_active = False
+                    self._audio.playing = False
+                    if not self._is_sendspin_streaming():
+                        self.manager.on_music_stream_ended()
+                elif not self._is_sendspin_streaming():
+                    for dev in self.manager.ordered_devices():
+                        if not dev.ddp_enabled:
+                            continue
+                        eng = self._engines.get(dev.id)
+                        if eng is None:
+                            eng = MusicEffectEngine()
+                            self._engines[dev.id] = eng
+                        leds = eng.render(
+                            dev.music_visualizer,
+                            self._audio,
+                            dev.points_3d,
+                            dev.active_palette_rgb(),
+                            t0,
+                            sensitivity=dev.music_sensitivity / 100.0,
+                            smoothing=dev.music_smoothing / 100.0,
+                            speed=float(dev.speed),
+                        )
+                        dev.push_music_frame(leds)
+            sleep_s = period - (time.monotonic() - t0)
+            await asyncio.sleep(max(0.005, sleep_s))
+
+    # ---------- Lifecycle ----------
+
+    async def start(self) -> None:
+        if not self.enabled:
+            return
+        self._stop = False
+
+        # 1. Optional dedicated HTTP port (default 80) for strict WLED clients
+        if self.http_port > 0 and self.http_port != self.fallback_port:
+            try:
+                wled_app = web.Application()
+                self.attach_routes(wled_app, include_root=True)
+                runner = web.AppRunner(wled_app)
+                await runner.setup()
+                site = web.TCPSite(runner, "0.0.0.0", self.http_port)
+                await site.start()
+                self._runner = runner
+                self._bound_port = self.http_port
+                _LOGGER.info("WLED virtual controller HTTP API listening on http://0.0.0.0:%d/json", self.http_port)
+            except OSError as exc:
+                _LOGGER.warning(
+                    "Could not bind dedicated WLED port %d (%s); WLED /json API still served on port %d",
+                    self.http_port,
+                    exc,
+                    self.fallback_port,
+                )
+
+        # 2. Optional WLED AudioSync V2 UDP listener (multicast 239.0.0.1:11988 + unicast)
+        if self.audiosync_port > 0:
+            try:
+                sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
+                sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+                try:
+                    sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+                except (AttributeError, OSError):
+                    pass
+                sock.bind(("0.0.0.0", self.audiosync_port))
+                try:
+                    mreq = struct.pack("4s4s", socket.inet_aton(WLED_AUDIOSYNC_MCAST), socket.inet_aton("0.0.0.0"))
+                    sock.setsockopt(socket.IPPROTO_IP, socket.IP_ADD_MEMBERSHIP, mreq)
+                except OSError:
+                    pass
+                loop = asyncio.get_running_loop()
+                transport, _ = await loop.create_datagram_endpoint(
+                    lambda: _AudioSyncProtocol(self._on_audiosync_packet),
+                    sock=sock,
+                )
+                self._udp_transport = transport
+                self._render_task = asyncio.create_task(self._audiosync_render_loop(), name="wled-audiosync-render")
+                _LOGGER.info("WLED AudioSync V2 listening on udp://0.0.0.0:%d (multicast %s)", self.audiosync_port, WLED_AUDIOSYNC_MCAST)
+            except OSError as exc:
+                _LOGGER.warning("Could not bind WLED AudioSync UDP port %d: %s", self.audiosync_port, exc)
+
+        # 3. Optional mDNS `_wled._tcp.local.` advertisement
+        if self.mdns_enabled:
+            await self._start_mdns()
+
+    async def _start_mdns(self) -> None:
+        try:
+            from zeroconf import ServiceInfo
+            from zeroconf.asyncio import AsyncZeroconf
+        except ImportError:
+            _LOGGER.debug("zeroconf not installed; skipping _wled._tcp mDNS advertisement")
+            return
+        try:
+            local_ip = _primary_lan_ip()
+            if not local_ip:
+                return
+            primary = self._primary_device()
+            mac = _device_mac_hex(primary.id if primary else "h6870")
+            name = primary.name if primary else "Govee H6870 Tree"
+            svc_name = f"wled-{mac[-6:]}._wled._tcp.local."
+            self._svc_info = ServiceInfo(
+                type_="_wled._tcp.local.",
+                name=svc_name,
+                addresses=[socket.inet_aton(local_ip)],
+                port=self.active_port,
+                properties={"mac": mac, "name": name},
+                server=f"govee-h6870-{mac[-6:]}.local.",
+            )
+            self._azc = AsyncZeroconf()
+            await self._azc.async_register_service(self._svc_info)
+            self._mdns_active = True
+            _LOGGER.info("Advertised WLED mDNS service %s at %s:%d", svc_name, local_ip, self.active_port)
+        except Exception as exc:
+            _LOGGER.warning("WLED mDNS advertisement failed: %s", exc)
+
+    async def stop(self) -> None:
+        self._stop = True
+        if self._render_task:
+            self._render_task.cancel()
+            try:
+                await self._render_task
+            except asyncio.CancelledError:
+                pass
+            self._render_task = None
+        if self._udp_transport:
+            self._udp_transport.close()
+            self._udp_transport = None
+        if self._azc and self._svc_info:
+            try:
+                await self._azc.async_unregister_service(self._svc_info)
+                await self._azc.async_close()
+            except Exception:
+                pass
+        self._azc = None
+        self._svc_info = None
+        self._mdns_active = False
+        if self._runner:
+            try:
+                await self._runner.cleanup()
+            except Exception:
+                pass
+            self._runner = None
+        self._bound_port = 0

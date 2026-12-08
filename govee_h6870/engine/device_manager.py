@@ -80,6 +80,11 @@ class H6870Device:
         self.palette: str = "Default"
         self.custom_colors: list[list[int]] = []
         self.stream_fps: int = max(5, min(self.max_fps, int(default_fps)))
+        # Live audio/pixel sync priority: "off" | "sendspin" | "wled_ddp"
+        #   - sendspin: Sendspin 3D visualizers win during music; DDP/WLED still allowed when idle
+        #   - wled_ddp: Sendspin paused; external WLED/DDP/Art-Net has exclusive control
+        #   - off:      blocks both automatic Sendspin and DDP/WLED takeover
+        self.sync_source: str = "sendspin"
         self.ddp_enabled: bool = True
         self.ddp_fps: float = 0.0
         self._ddp_last_rx: float = 0.0
@@ -168,6 +173,7 @@ class H6870Device:
             "palette": self.palette,
             "custom_colors": self.custom_colors,
             "stream_fps": self.stream_fps,
+            "sync_source": self.sync_source,
             "ddp_enabled": self.ddp_enabled,
             "ddp_fps": round(self.ddp_fps, 1),
             "music_sync_enabled": self.music_sync_enabled,
@@ -242,15 +248,33 @@ class H6870Device:
 
     # ---------- High-Level Commands ----------
 
+    def _set_sync_source(self, source: str) -> None:
+        src = str(source).strip().lower()
+        if src not in ("off", "sendspin", "wled_ddp"):
+            return
+        self.sync_source = src
+        self.music_sync_enabled = src == "sendspin"
+        self.ddp_enabled = src in ("sendspin", "wled_ddp")
+        if not self.ddp_enabled:
+            self.ddp_fps = 0.0
+        if not self.music_sync_enabled and self.mode == "music":
+            self.restore_after_music()
+
     def apply_command(self, cmd: dict[str, Any]) -> dict[str, Any]:
         """Apply a unified state/control command dict from HA or Ingress UI."""
-        if "ddp_enabled" in cmd:
-            self.ddp_enabled = bool(cmd["ddp_enabled"])
-
-        if "music_sync_enabled" in cmd:
-            self.music_sync_enabled = bool(cmd["music_sync_enabled"])
-            if not self.music_sync_enabled and self.mode == "music":
-                self.restore_after_music()
+        if "sync_source" in cmd:
+            self._set_sync_source(str(cmd["sync_source"]))
+        else:
+            if "ddp_enabled" in cmd:
+                if bool(cmd["ddp_enabled"]):
+                    self._set_sync_source("wled_ddp")
+                elif self.sync_source == "wled_ddp":
+                    self._set_sync_source("off")
+            if "music_sync_enabled" in cmd:
+                if bool(cmd["music_sync_enabled"]):
+                    self._set_sync_source("sendspin")
+                elif self.sync_source == "sendspin":
+                    self._set_sync_source("off")
 
         if "music_visualizer" in cmd and cmd["music_visualizer"] in MUSIC_VISUALIZERS:
             self.music_visualizer = str(cmd["music_visualizer"])
@@ -418,6 +442,9 @@ class H6870Device:
 
     def push_external_ddp_frame(self, leds_250: list[RGB]) -> None:
         if not self.ddp_enabled:
+            return
+        # When Sendspin has priority and is actively driving music, ignore conflicting DDP frames
+        if self.sync_source == "sendspin" and self.mode == "music":
             return
         now = time.monotonic()
         min_dt = 1.0 / self.max_fps

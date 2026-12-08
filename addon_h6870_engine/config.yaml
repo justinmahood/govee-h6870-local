@@ -1,5 +1,5 @@
 name: "Govee H6870 Local Engine"
-version: "0.3.0"
+version: "0.3.1"
 slug: "govee_h6870_engine"
 description: "100% local LAN engine for Govee H6870 lights: 243-pixel @ 50 FPS 3D streaming, all 161 built-in scenes, live palette synthesis, DDP/Art-Net bridge, and 3D camera mapper UI."
 url: "https://github.com/justinmahood/govee-h6870-local"
@@ -27,6 +27,10 @@ options:
   sendspin_url: "ws://localhost:8927/sendspin"
   sendspin_name: "Christmas Tree Lights"
   sendspin_latency_ms: 0
+  wled_enabled: true
+  wled_port: 80
+  wled_mdns: true
+  wled_audiosync_port: 11988
   devices: []
 schema:
   api_port: port
@@ -39,6 +43,10 @@ schema:
   sendspin_url: str
   sendspin_name: str
   sendspin_latency_ms: int(-500,2000)
+  wled_enabled: bool
+  wled_port: int(0,65535)
+  wled_mdns: bool
+  wled_audiosync_port: int(0,65535)
   devices:
     - ip: str
       name: str?

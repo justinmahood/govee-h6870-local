@@ -3,7 +3,7 @@
 from .protocol.lan import GoveeDevice, GoveeLanClient, RGB, discover, map_250_to_243
 from .scenes.catalog import PALETTES, SceneCatalog, build_scene_frames
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 __all__ = [
     "GoveeDevice",

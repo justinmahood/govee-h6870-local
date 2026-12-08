@@ -14,6 +14,6 @@ RUN pip3 install --no-cache-dir --no-deps --break-system-packages .
 ENV H6870_DATA_DIR=/data \
     H6870_OPTIONS_FILE=/data/options.json
 
-EXPOSE 8099 4048/udp 6454/udp
+EXPOSE 80 8099 4048/udp 6454/udp 11988/udp
 
 CMD ["python3", "-m", "govee_h6870.engine.server"]

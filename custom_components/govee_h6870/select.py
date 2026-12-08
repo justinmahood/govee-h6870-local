@@ -29,6 +29,7 @@ async def async_setup_entry(
                 [
                     H6870PaletteSelect(client, dev_id),
                     H6870AllScenesSelect(client, dev_id),
+                    H6870SyncSourceSelect(client, dev_id),
                     H6870MusicVisualizerSelect(client, dev_id),
                 ]
             )
@@ -93,6 +94,38 @@ class H6870AllScenesSelect(H6870BaseEntity, SelectEntity):
             await self._client.async_send_command(self._device_id, {"stop_effect": True})
         else:
             await self._client.async_send_command(self._device_id, {"scene": option})
+
+
+_SYNC_LABELS = {
+    "off": "Off (Manual)",
+    "sendspin": "Sendspin (3D Tree)",
+    "wled_ddp": "WLED / DDP (External)",
+}
+_SYNC_BY_LABEL = {v: k for k, v in _SYNC_LABELS.items()}
+
+
+class H6870SyncSourceSelect(H6870BaseEntity, SelectEntity):
+    """Live audio/pixel sync priority (Off, Sendspin 3D Tree, or exclusive WLED/DDP)."""
+
+    _attr_name = "Live Sync Priority"
+    _attr_icon = "mdi:swap-horizontal-circle"
+
+    def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
+        super().__init__(client, device_id)
+        self._attr_unique_id = f"{device_id}_sync_source"
+
+    @property
+    def options(self) -> list[str]:
+        return list(_SYNC_LABELS.values())
+
+    @property
+    def current_option(self) -> str | None:
+        src = str(self._dev.get("sync_source") or "sendspin")
+        return _SYNC_LABELS.get(src, "Off (Manual)")
+
+    async def async_select_option(self, option: str) -> None:
+        src = _SYNC_BY_LABEL.get(option, "off")
+        await self._client.async_send_command(self._device_id, {"sync_source": src})
 
 
 class H6870MusicVisualizerSelect(H6870BaseEntity, SelectEntity):
