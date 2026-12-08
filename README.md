@@ -1,11 +1,13 @@
 # Govee H6870 Local Control Library & Home Assistant Suite
 
+> *Unofficial community project — not affiliated with, endorsed by, or supported by Govee.*
+
 100% local programmatic control for the **Govee H6870** (*Christmas Sparkle String Lights* — 250 RGBWIC UNI-IC LEDs) using the **stock controller** with zero cloud or app dependency:
 
 - **243-pixel @ 50 FPS real-time streaming** over local LAN UDP (`razer` protocol + exact 250→243 physical LED mapper)
 - **All 161 built-in H6870 scenes offline** (`ptReal` over LAN UDP — 0% host CPU once triggered) + **live custom palette & speed synthesis** on `type=5` scenes
 - **Native RGBWIC Kelvin white** (`2000K–9000K`) + **hardware brightness scaling** even during live streaming
-- **Built-in Music Assistant (Sendspin) Audio Visualizer** (`visualizer@v1` + `color@v1` + `metadata@v1`): clock-synchronized 16-band mel spectrum, bass/beat detection, live album-art palette sync, and 5 real-time 3D/2D visualizers (`Beat Scroll`, `3D Bass VU`, `3D Spectrum`, `3D Beat Fireworks`, `Album Pulse`) with automatic prior-state restoration when music pauses/stops
+- **Built-in Music Assistant (Sendspin) Audio Visualizer** (`visualizer@v1` + `color@v1` + `metadata@v1`): clock-synchronized 16-band mel spectrum, bass/beat detection, live album-art palette sync, 12 real-time 3D/2D visualizers, tunable Sensitivity/Smoothing/Sync Offset, and automatic prior-state restoration when music pauses/stops
 - **Built-in DDP (`4048`) & Art-Net (`6454`) bridge** so **LedFx**, **xLights**, and **WLED Sync** can drive the stock H6870 directly
 - **3D Tree Volumetric Engine & Camera Mapper** + **xLights `.xmodel` export**
 - **Home Assistant Add-on (with Ingress Web UI) + thin Local-Push Custom Integration** — all in this single repo, zero MQTT required
