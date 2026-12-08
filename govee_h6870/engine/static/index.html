@@ -112,6 +112,16 @@
         </div>
         <div id="musicChips" class="row"></div>
         <div class="row">
+          <span style="width:92px;font-size:0.86rem">Sensitivity</span>
+          <input id="rngMaSens" type="range" min="10" max="300" step="5" value="100" />
+          <span id="lblMaSens" style="width:62px;text-align:right">100%</span>
+        </div>
+        <div class="row">
+          <span style="width:92px;font-size:0.86rem">Smoothing</span>
+          <input id="rngMaSmooth" type="range" min="0" max="95" step="5" value="35" />
+          <span id="lblMaSmooth" style="width:62px;text-align:right">35%</span>
+        </div>
+        <div class="row">
           <span style="width:92px;font-size:0.86rem">Sync Offset</span>
           <input id="rngLatency" type="range" min="-500" max="2000" step="25" value="0" />
           <span id="lblLatency" style="width:62px;text-align:right">0 ms</span>
@@ -275,6 +285,10 @@ function renderUI() {
   const np = [sendspinState.artist, sendspinState.title].filter(Boolean).join(' — ');
   $('maNowPlaying').textContent = np ? `Now playing: ${np}` : '';
   $('chkMaSync').checked = !!d.music_sync_enabled;
+  const sens = typeof d.music_sensitivity === 'number' ? d.music_sensitivity : 100;
+  $('rngMaSens').value = sens; $('lblMaSens').textContent = sens + '%';
+  const smooth = typeof d.music_smoothing === 'number' ? d.music_smoothing : 35;
+  $('rngMaSmooth').value = smooth; $('lblMaSmooth').textContent = smooth + '%';
   if (typeof sendspinState.latency_ms === 'number') {
     $('rngLatency').value = sendspinState.latency_ms;
     $('lblLatency').textContent = sendspinState.latency_ms + ' ms';
@@ -337,6 +351,10 @@ $('btnStopEffect').onclick = () => sendCmd({ stop_effect: true });
 $('btnExitScene').onclick = () => sendCmd({ stop_effect: true });
 $('chkDdp').onchange = e => sendCmd({ ddp_enabled: e.target.checked });
 $('chkMaSync').onchange = e => sendCmd({ music_sync_enabled: e.target.checked });
+$('rngMaSens').oninput = e => $('lblMaSens').textContent = e.target.value + '%';
+$('rngMaSens').onchange = e => sendCmd({ music_sensitivity: +e.target.value });
+$('rngMaSmooth').oninput = e => $('lblMaSmooth').textContent = e.target.value + '%';
+$('rngMaSmooth').onchange = e => sendCmd({ music_smoothing: +e.target.value });
 $('rngLatency').oninput = e => $('lblLatency').textContent = e.target.value + ' ms';
 $('rngLatency').onchange = e => api('./api/sendspin', { latency_ms: +e.target.value });
 $('btnCopyToken').onclick = async () => {

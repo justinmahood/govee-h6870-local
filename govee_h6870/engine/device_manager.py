@@ -89,6 +89,8 @@ class H6870Device:
         # Music Assistant (Sendspin) audio-reactive sync
         self.music_sync_enabled: bool = True
         self.music_visualizer: str = DEFAULT_VISUALIZER
+        self.music_sensitivity: int = 100   # 10..300%
+        self.music_smoothing: int = 35      # 0..95%
         self._pre_music_state: dict[str, Any] | None = None
         self._music_last_tx: float = 0.0
 
@@ -171,6 +173,8 @@ class H6870Device:
             "music_sync_enabled": self.music_sync_enabled,
             "music_visualizer": self.music_visualizer,
             "music_visualizers": MUSIC_VISUALIZERS,
+            "music_sensitivity": self.music_sensitivity,
+            "music_smoothing": self.music_smoothing,
             "has_camera_map": self.has_camera_map,
             "reverse": self.reverse,
             "effects": self.effect_list(),
@@ -252,6 +256,12 @@ class H6870Device:
             self.music_visualizer = str(cmd["music_visualizer"])
             if self.mode == "music":
                 self.effect = f"Music: {self.music_visualizer}"
+
+        if "music_sensitivity" in cmd:
+            self.music_sensitivity = max(10, min(300, int(cmd["music_sensitivity"])))
+
+        if "music_smoothing" in cmd:
+            self.music_smoothing = max(0, min(95, int(cmd["music_smoothing"])))
 
         if "stream_fps" in cmd:
             self.stream_fps = max(5, min(self.max_fps, int(cmd["stream_fps"])))

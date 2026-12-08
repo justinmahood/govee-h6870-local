@@ -110,7 +110,20 @@ class H6870MusicVisualizerSelect(H6870BaseEntity, SelectEntity):
         return list(
             self._dev.get("music_visualizers")
             or self._client.sendspin.get("visualizers")
-            or ["Beat Scroll", "3D Bass VU", "3D Spectrum", "3D Beat Fireworks", "Album Pulse"]
+            or [
+                "Beat Scroll",
+                "Center Burst",
+                "3D Bass VU",
+                "3D Bass Ripples",
+                "3D Spectrum",
+                "3D Frequency Bands",
+                "3D Beat Fireworks",
+                "3D Candy Spin",
+                "3D Rotating Radar",
+                "3D Sparkle Twinkle",
+                "Beat Strobe & Glow",
+                "Album Pulse",
+            ]
         )
 
     @property

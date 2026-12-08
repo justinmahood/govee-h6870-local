@@ -93,10 +93,14 @@ class TestStaticAndCatalog(unittest.TestCase):
             album_colors=[(255, 40, 80), (40, 200, 255)],
             playing=True,
         )
+        self.assertGreaterEqual(len(MUSIC_VISUALIZERS), 12)
         for vis_name in MUSIC_VISUALIZERS:
-            leds = engine.render(vis_name, audio, pts, [], 1.5)
-            self.assertEqual(len(leds), 250, f"Music visualizer {vis_name} failed")
-            self.assertEqual(len(map_250_to_243(leds)), 243)
+            for sens, smooth in ((0.5, 0.1), (2.0, 0.7)):
+                leds = engine.render(
+                    vis_name, audio, pts, [], 1.5, sensitivity=sens, smoothing=smooth, speed=65.0
+                )
+                self.assertEqual(len(leds), 250, f"Music visualizer {vis_name} failed")
+                self.assertEqual(len(map_250_to_243(leds)), 243)
 
     def test_xlights_xml_valid(self) -> None:
         pts = generate_cone_spiral(250)
@@ -191,6 +195,15 @@ class TestAddonServerAPI(AioHTTPTestCase):
             ev4 = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
             self.assertEqual(ev4["device"]["mode"], "stream")
             self.assertEqual(ev4["device"]["effect"], "3D: Barber")
+
+            await self.client.post(
+                f"/api/devices/{dev_id}/command",
+                json={"music_visualizer": "3D Bass Ripples", "music_sensitivity": 165, "music_smoothing": 50},
+            )
+            ev_ma = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
+            self.assertEqual(ev_ma["device"]["music_visualizer"], "3D Bass Ripples")
+            self.assertEqual(ev_ma["device"]["music_sensitivity"], 165)
+            self.assertEqual(ev_ma["device"]["music_smoothing"], 50)
 
             await self.client.post(f"/api/devices/{dev_id}/command", json={"effect": "off"})
             ev5 = await asyncio.wait_for(ws.receive_json(), timeout=2.0)

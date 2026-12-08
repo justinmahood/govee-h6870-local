@@ -29,6 +29,8 @@ async def async_setup_entry(
                 [
                     H6870SpeedNumber(client, dev_id),
                     H6870FpsNumber(client, dev_id),
+                    H6870MusicSensitivityNumber(client, dev_id),
+                    H6870MusicSmoothingNumber(client, dev_id),
                     H6870MusicLatencyNumber(client, dev_id),
                 ]
             )
@@ -86,6 +88,52 @@ class H6870FpsNumber(H6870BaseEntity, NumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         await self._client.async_send_command(self._device_id, {"stream_fps": int(value)})
+
+
+class H6870MusicSensitivityNumber(H6870BaseEntity, NumberEntity):
+    """Audio reactivity gain (10-300%) for Music Assistant Sendspin visualizers."""
+
+    _attr_name = "Music Sensitivity"
+    _attr_icon = "mdi:equalizer"
+    _attr_native_min_value = 10
+    _attr_native_max_value = 300
+    _attr_native_step = 5
+    _attr_native_unit_of_measurement = "%"
+    _attr_mode = NumberMode.SLIDER
+
+    def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
+        super().__init__(client, device_id)
+        self._attr_unique_id = f"{device_id}_music_sensitivity"
+
+    @property
+    def native_value(self) -> float:
+        return float(self._dev.get("music_sensitivity", 100))
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self._client.async_send_command(self._device_id, {"music_sensitivity": int(value)})
+
+
+class H6870MusicSmoothingNumber(H6870BaseEntity, NumberEntity):
+    """Temporal smoothing (0-95%) for Music Assistant Sendspin visualizers."""
+
+    _attr_name = "Music Smoothing"
+    _attr_icon = "mdi:chart-bell-curve"
+    _attr_native_min_value = 0
+    _attr_native_max_value = 95
+    _attr_native_step = 5
+    _attr_native_unit_of_measurement = "%"
+    _attr_mode = NumberMode.SLIDER
+
+    def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
+        super().__init__(client, device_id)
+        self._attr_unique_id = f"{device_id}_music_smoothing"
+
+    @property
+    def native_value(self) -> float:
+        return float(self._dev.get("music_smoothing", 35))
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self._client.async_send_command(self._device_id, {"music_smoothing": int(value)})
 
 
 class H6870MusicLatencyNumber(H6870BaseEntity, NumberEntity):

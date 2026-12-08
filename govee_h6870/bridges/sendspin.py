@@ -56,7 +56,7 @@ class SendspinVisualizerBridge:
         self.server_name: str = ""
         self.streaming: bool = False
         self.audio = AudioState()
-        self._engine = MusicEffectEngine()
+        self._engines: dict[str, MusicEffectEngine] = {}
 
         self._task: asyncio.Task[None] | None = None
         self._render_task: asyncio.Task[None] | None = None
@@ -379,12 +379,19 @@ class SendspinVisualizerBridge:
                     for dev in self.manager.ordered_devices():
                         if not dev.music_sync_enabled:
                             continue
-                        leds = self._engine.render(
+                        engine = self._engines.get(dev.id)
+                        if engine is None:
+                            engine = MusicEffectEngine()
+                            self._engines[dev.id] = engine
+                        leds = engine.render(
                             dev.music_visualizer,
                             self.audio,
                             dev.points_3d,
                             dev.active_palette_rgb(),
                             t0,
+                            sensitivity=dev.music_sensitivity / 100.0,
+                            smoothing=dev.music_smoothing / 100.0,
+                            speed=float(dev.speed),
                         )
                         dev.push_music_frame(leds)
             sleep_s = period - (time.monotonic() - t0)
