@@ -214,6 +214,8 @@ def create_app(options: dict[str, Any] | None = None, data_dir: Path | None = No
             body = await req.json()
             if "latency_ms" in body:
                 sendspin.set_latency_ms(int(body["latency_ms"]))
+            if body.get("reconnect"):
+                await sendspin.reconnect()
             manager.broadcast_sendspin_status(sendspin.status_dict())
         return web.json_response({"sendspin": sendspin.status_dict()})
 

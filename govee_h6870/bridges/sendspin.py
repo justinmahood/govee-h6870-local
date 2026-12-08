@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import deque
+from dataclasses import replace
 import logging
 from pathlib import Path
 import time
@@ -50,6 +51,8 @@ class SendspinVisualizerBridge:
         self.latency_ms = latency_ms
 
         self.connected: bool = False
+        self.paired: bool = False
+        self.pairing_token: str = ""
         self.server_name: str = ""
         self.streaming: bool = False
         self.audio = AudioState()
@@ -59,6 +62,8 @@ class SendspinVisualizerBridge:
         self._render_task: asyncio.Task[None] | None = None
         self._stop = False
         self._client: Any = None
+        self._store: Any = None
+        self._last_pair_check_t: float = 0.0
         self._frame_queue: deque[tuple[int, Any]] = deque(maxlen=1024)
         self._last_frame_rx_t: float = 0.0
         self._agc_peak: float = 12000.0
@@ -71,6 +76,8 @@ class SendspinVisualizerBridge:
         return {
             "enabled": self.enabled,
             "connected": self.connected,
+            "paired": self.paired,
+            "pairing_token": self.pairing_token,
             "streaming": self.streaming,
             "server_name": self.server_name,
             "url": self.url,
@@ -84,6 +91,29 @@ class SendspinVisualizerBridge:
 
     def set_latency_ms(self, latency_ms: int) -> None:
         self.latency_ms = max(-500, min(2000, int(latency_ms)))
+
+    async def reconnect(self) -> None:
+        """Force a fresh Sendspin handshake (e.g., right after pasting a pairing token)."""
+        if self._client:
+            try:
+                await self._client.disconnect()
+            except Exception:
+                pass
+
+    async def _refresh_paired_state(self) -> bool:
+        if not self._store:
+            return self.paired
+        try:
+            records = await self._store.list_records()
+            now_paired = any(getattr(r, "server_id", None) is not None for r in records)
+            if now_paired != self.paired:
+                self.paired = now_paired
+                if now_paired:
+                    _LOGGER.info("Sendspin client %r is now paired with Music Assistant", self.client_name)
+                self.manager.broadcast_sendspin_status(self.status_dict())
+        except Exception:
+            pass
+        return self.paired
 
     def _load_or_create_identity(self):
         from aiosendspin.noise import Identity, b64url_decode
@@ -191,7 +221,14 @@ class SendspinVisualizerBridge:
                 ClientHelloVisualizerSpectrum,
                 ClientHelloVisualizerSupport,
             )
-            from aiosendspin.noise import FileClientPairingStore
+            from aiosendspin.noise import (
+                FileClientPairingStore,
+                PSKPairingToken,
+                PairingPsk,
+                encode_token,
+                generate_psk,
+                psk_id_for,
+            )
         except ImportError as exc:
             _LOGGER.warning("aiosendspin not installed (%s); Music Assistant sync disabled", exc)
             return
@@ -203,6 +240,26 @@ class SendspinVisualizerBridge:
             try:
                 ident = self._load_or_create_identity()
                 store = await FileClientPairingStore.open(self.data_dir / "sendspin_pairing.json")
+                self._store = store
+                cfg = await store.get_pairing_config()
+                if not cfg.pairing_psk_enabled or not cfg.unpaired_access_enabled:
+                    await store.store_pairing_config(
+                        replace(cfg, pairing_psk_enabled=True, unpaired_access_enabled=True)
+                    )
+                psk = await store.pairing_psk()
+                if psk is None:
+                    raw_psk = generate_psk()
+                    psk = PairingPsk(psk_id=psk_id_for(raw_psk), psk=raw_psk)
+                    await store.set_pairing_psk(psk)
+                self.pairing_token = encode_token(
+                    PSKPairingToken(client_id=ident.peer_id, pairing_psk=psk.psk)
+                )
+                await self._refresh_paired_state()
+                if not self.paired:
+                    _LOGGER.info(
+                        "Sendspin Pairing Token (paste into Music Assistant): %s",
+                        self.pairing_token,
+                    )
                 vis = ClientHelloVisualizerSupport(
                     buffer_capacity=4096,
                     rate_max=RENDER_FPS,
@@ -237,8 +294,14 @@ class SendspinVisualizerBridge:
                 self._client = client
                 self.connected = True
                 self.server_name = getattr(client.server_info, "name", "Music Assistant")
+                await self._refresh_paired_state()
                 backoff = 2.0
-                _LOGGER.info("Connected to Music Assistant Sendspin (%s) as %r", self.server_name, self.client_name)
+                _LOGGER.info(
+                    "Connected to Music Assistant Sendspin (%s) as %r (paired=%s)",
+                    self.server_name,
+                    self.client_name,
+                    self.paired,
+                )
                 self.manager.broadcast_sendspin_status(self.status_dict())
 
                 await disconnected.wait()
@@ -304,6 +367,9 @@ class SendspinVisualizerBridge:
         period = 1.0 / RENDER_FPS
         while not self._stop:
             t0 = time.monotonic()
+            if self.connected and not self.paired and (t0 - self._last_pair_check_t) > 2.0:
+                self._last_pair_check_t = t0
+                await self._refresh_paired_state()
             if self.streaming:
                 if (t0 - self._last_frame_rx_t) > 2.5 and not self._frame_queue:
                     self._on_stream_end(None)

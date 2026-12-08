@@ -116,6 +116,14 @@
           <input id="rngLatency" type="range" min="-500" max="2000" step="25" value="0" />
           <span id="lblLatency" style="width:62px;text-align:right">0 ms</span>
         </div>
+        <div id="maPairBox" class="row" style="margin-top:10px;padding:9px;background:#0e1420;border:1px solid var(--border);border-radius:8px;display:none">
+          <div style="width:100%;font-size:0.8rem;color:var(--muted)">
+            Music Assistant Sendspin Pairing Token — paste into Music Assistant to pair <strong>Christmas Tree Lights</strong>:
+          </div>
+          <input id="txtPairToken" type="text" readonly style="flex:1;min-width:180px;font-family:ui-monospace,monospace;font-size:0.78rem" />
+          <button id="btnCopyToken" class="sec">Copy Token</button>
+          <button id="btnReconnectMa" class="sec" title="Trigger a fresh Sendspin handshake after pasting the token">Reconnect</button>
+        </div>
         <h2 style="margin-top:16px">Palette Preset</h2>
         <div id="paletteChips" class="row"></div>
       </div>
@@ -252,11 +260,17 @@ function renderUI() {
     $('maBadge').textContent = `Music Assistant: LIVE (${d.music_visualizer})`;
     $('maBadge').className = 'badge live';
   } else if (sendspinState.connected) {
-    $('maBadge').textContent = `Music Assistant: connected (${sendspinState.client_name || 'Sendspin'})`;
+    const pTag = sendspinState.paired ? 'paired' : 'unpaired';
+    $('maBadge').textContent = `Music Assistant: connected (${pTag})`;
     $('maBadge').className = 'badge live';
   } else {
     $('maBadge').textContent = sendspinState.enabled === false ? 'Music Assistant: disabled' : 'Music Assistant: disconnected';
     $('maBadge').className = 'badge';
+  }
+  const showPair = !!(sendspinState.pairing_token && !sendspinState.paired);
+  $('maPairBox').style.display = showPair ? 'flex' : 'none';
+  if (sendspinState.pairing_token) {
+    $('txtPairToken').value = sendspinState.pairing_token;
   }
   const np = [sendspinState.artist, sendspinState.title].filter(Boolean).join(' — ');
   $('maNowPlaying').textContent = np ? `Now playing: ${np}` : '';
@@ -325,6 +339,14 @@ $('chkDdp').onchange = e => sendCmd({ ddp_enabled: e.target.checked });
 $('chkMaSync').onchange = e => sendCmd({ music_sync_enabled: e.target.checked });
 $('rngLatency').oninput = e => $('lblLatency').textContent = e.target.value + ' ms';
 $('rngLatency').onchange = e => api('./api/sendspin', { latency_ms: +e.target.value });
+$('btnCopyToken').onclick = async () => {
+  const inp = $('txtPairToken');
+  inp.select();
+  try { await navigator.clipboard.writeText(inp.value); } catch { document.execCommand('copy'); }
+  $('btnCopyToken').textContent = 'Copied!';
+  setTimeout(() => { $('btnCopyToken').textContent = 'Copy Token'; }, 1500);
+};
+$('btnReconnectMa').onclick = () => api('./api/sendspin', { reconnect: true });
 $('rngBri').oninput = e => $('lblBri').textContent = e.target.value + '%';
 $('rngBri').onchange = e => sendCmd({ brightness: +e.target.value });
 $('btnSolid').onclick = () => {
