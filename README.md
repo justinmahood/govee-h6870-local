@@ -1,4 +1,4 @@
-# Govee H6870 Local Control & Home Assistant Suite
+# Govee H6870 Local Control Library & Home Assistant Suite
 
 100% local programmatic control for the **Govee H6870** (*Christmas Sparkle String Lights* — 250 RGBWIC UNI-IC LEDs) using the **stock controller** with zero cloud or app dependency:
 
