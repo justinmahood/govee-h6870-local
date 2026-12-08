@@ -1,0 +1,111 @@
+"""Number platform for Govee H6870 Local (Effect Speed & Streaming FPS)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from homeassistant.components.number import NumberEntity, NumberMode
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+
+from .const import DOMAIN
+from .coordinator import GoveeH6870Client
+from .entity import H6870BaseEntity
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    client: GoveeH6870Client = hass.data[DOMAIN][entry.entry_id]
+    known: set[str] = set()
+
+    def _add_for_device(dev_id: str) -> None:
+        if dev_id not in known:
+            known.add(dev_id)
+            async_add_entities(
+                [
+                    H6870SpeedNumber(client, dev_id),
+                    H6870FpsNumber(client, dev_id),
+                    H6870MusicLatencyNumber(client, dev_id),
+                ]
+            )
+
+    for dev_id in list(client.devices):
+        _add_for_device(dev_id)
+
+    @callback
+    def _on_new_device(dev: dict[str, Any]) -> None:
+        _add_for_device(dev["id"])
+
+    entry.async_on_unload(client.add_new_device_listener(_on_new_device))
+
+
+class H6870SpeedNumber(H6870BaseEntity, NumberEntity):
+    """Controls animation speed (0-100) for both 3D streams and type=5 onboard scenes."""
+
+    _attr_name = "Effect Speed"
+    _attr_icon = "mdi:speedometer"
+    _attr_native_min_value = 0
+    _attr_native_max_value = 100
+    _attr_native_step = 1
+    _attr_mode = NumberMode.SLIDER
+
+    def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
+        super().__init__(client, device_id)
+        self._attr_unique_id = f"{device_id}_speed"
+
+    @property
+    def native_value(self) -> float:
+        return float(self._dev.get("speed", 50))
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self._client.async_send_command(self._device_id, {"speed": int(value)})
+
+
+class H6870FpsNumber(H6870BaseEntity, NumberEntity):
+    """Controls real-time razer streaming frame rate (10-50 FPS)."""
+
+    _attr_name = "Stream FPS"
+    _attr_icon = "mdi:sine-wave"
+    _attr_native_min_value = 10
+    _attr_native_max_value = 50
+    _attr_native_step = 5
+    _attr_native_unit_of_measurement = "FPS"
+    _attr_mode = NumberMode.SLIDER
+
+    def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
+        super().__init__(client, device_id)
+        self._attr_unique_id = f"{device_id}_stream_fps"
+
+    @property
+    def native_value(self) -> float:
+        return float(self._dev.get("stream_fps", 30))
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self._client.async_send_command(self._device_id, {"stream_fps": int(value)})
+
+
+class H6870MusicLatencyNumber(H6870BaseEntity, NumberEntity):
+    """Timing offset (ms) to align Music Assistant Sendspin flashes with room speakers."""
+
+    _attr_name = "Music Sync Latency"
+    _attr_icon = "mdi:timer-sync"
+    _attr_native_min_value = -500
+    _attr_native_max_value = 2000
+    _attr_native_step = 25
+    _attr_native_unit_of_measurement = "ms"
+    _attr_mode = NumberMode.SLIDER
+
+    def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
+        super().__init__(client, device_id)
+        self._attr_unique_id = f"{device_id}_music_latency_ms"
+
+    @property
+    def native_value(self) -> float:
+        return float(self._client.sendspin.get("latency_ms", 0))
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self._client.async_set_sendspin_latency(int(value))

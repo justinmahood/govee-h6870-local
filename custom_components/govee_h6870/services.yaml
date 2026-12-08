@@ -1,0 +1,76 @@
+play_scene:
+  name: Play Built-in Scene
+  description: Trigger any of the 161 offline H6870 built-in scenes autonomously on the controller.
+  fields:
+    scene:
+      name: Scene Name or Code
+      description: Scene name (e.g. "Classic Christmas", "Aurora B") or numeric scene code.
+      required: true
+      example: "Classic Christmas"
+      selector:
+        text:
+    brightness:
+      name: Brightness
+      description: Optional hardware brightness (1-100%).
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 100
+          unit_of_measurement: "%"
+    device_id:
+      name: Device
+      description: Target H6870 device (applies to all discovered H6870s if omitted).
+      required: false
+      selector:
+        device:
+          integration: govee_h6870
+
+play_custom_scene:
+  name: Play Custom Onboard Scene (type=5)
+  description: Synthesize a custom-colored, custom-speed type=5 scene that runs autonomously on the H6870 MCU with zero ongoing traffic.
+  fields:
+    scene:
+      name: Base Scene (type=5)
+      description: A customizable B-series scene (e.g. "Christmas Stripe B", "Rainbow B", "Christmas Bell B").
+      required: true
+      example: "Christmas Stripe B"
+      selector:
+        text:
+    speed:
+      name: Speed
+      description: Animation speed (0-100).
+      required: false
+      default: 50
+      selector:
+        number:
+          min: 0
+          max: 100
+    colors:
+      name: Custom Hex Colors
+      description: List of hex colors (e.g. ["#0080FF", "#FF00C0", "#FFFFFF"]).
+      required: false
+      example:
+        - "#0080FF"
+        - "#FF00C0"
+        - "#FFFFFF"
+      selector:
+        object:
+    brightness:
+      name: Brightness
+      required: false
+      selector:
+        number:
+          min: 1
+          max: 100
+          unit_of_measurement: "%"
+    device_id:
+      name: Device
+      required: false
+      selector:
+        device:
+          integration: govee_h6870
+
+discover:
+  name: Discover H6870 Devices
+  description: Trigger a LAN UDP scan on the H6870 Engine Add-on to detect newly connected strands.

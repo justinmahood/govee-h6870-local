@@ -1,0 +1,20 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to Govee H6870 Local Engine",
+        "description": "Enter the URL of the Govee H6870 Local Engine Add-on (default http://localhost:8099 when running on the same HAOS host).",
+        "data": {
+          "url": "Engine Add-on URL"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not connect to the Govee H6870 Local Engine. Verify the Add-on is started and reachable.",
+      "invalid_response": "Connected, but the endpoint did not return a valid H6870 Engine status."
+    },
+    "abort": {
+      "already_configured": "This Govee H6870 Engine URL is already configured."
+    }
+  }
+}

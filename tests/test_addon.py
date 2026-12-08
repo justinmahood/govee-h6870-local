@@ -1,0 +1,207 @@
+"""Automated unit & HTTP/WebSocket tests for the Govee H6870 Add-on engine & HA manifests."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+import py_compile
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import xml.etree.ElementTree as ET
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from aiohttp.test_utils import AioHTTPTestCase
+from govee_h6870.effects.audio import MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
+from govee_h6870.effects.spatial import STREAM_EFFECTS, export_xlights_xml, generate_cone_spiral
+from govee_h6870.engine.server import create_app
+from govee_h6870.protocol.lan import map_250_to_243, xor_checksum
+from govee_h6870.scenes.catalog import SceneCatalog, build_scene_frames
+
+
+class TestStaticAndCatalog(unittest.TestCase):
+    def test_all_python_files_compile(self) -> None:
+        py_files = [
+            *ROOT.rglob("govee_h6870/**/*.py"),
+            *ROOT.glob("custom_components/govee_h6870/*.py"),
+            *ROOT.rglob("cli/**/*.py"),
+        ]
+        py_files = [f for f in py_files if "__pycache__" not in f.parts]
+        self.assertGreaterEqual(len(py_files), 24)
+        for f in py_files:
+            py_compile.compile(str(f), doraise=True)
+
+    def test_all_json_manifests_valid(self) -> None:
+        json_files = [
+            ROOT / "hacs.json",
+            ROOT / "custom_components/govee_h6870/manifest.json",
+            ROOT / "custom_components/govee_h6870/strings.json",
+            ROOT / "custom_components/govee_h6870/translations/en.json",
+        ]
+        for f in json_files:
+            data = json.loads(f.read_text(encoding="utf-8"))
+            self.assertIsInstance(data, dict)
+
+    def test_scene_catalog_all_161_and_checksums(self) -> None:
+        cat = SceneCatalog()
+        self.assertEqual(len(cat.scenes), 161)
+        for sample_name in ("Twinkle", "Classic Christmas", "Christmas Stripe B"):
+            sc = cat.find(sample_name)
+            self.assertIsNotNone(sc, f"Missing {sample_name}")
+            frames = build_scene_frames(sc)
+            self.assertGreaterEqual(len(frames), 1)
+            for fr in frames:
+                self.assertEqual(len(fr), 20)
+                self.assertEqual(xor_checksum(fr[:19]), fr[19])
+
+    def test_type5_custom_palette_and_speed_mutation(self) -> None:
+        cat = SceneCatalog()
+        sc = cat.find("Christmas Stripe B")
+        assert sc is not None
+        frames = build_scene_frames(sc, speed=50, colors=[(0, 128, 255), (255, 0, 192), (255, 255, 255)])
+        self.assertEqual(len(frames), 3)
+        # First A3 frame should have 0x58 header, updated length 0x11 0x00, speed 0x32, color count 0x03
+        self.assertEqual(frames[0][4], 0x58)
+        self.assertEqual(frames[0][5], 0x11)
+        self.assertEqual(frames[0][10], 50)
+        self.assertEqual(frames[0][14], 3)
+
+    def test_all_stream_effects_and_mapping(self) -> None:
+        pts = generate_cone_spiral(250)
+        for name, builder in STREAM_EFFECTS.items():
+            render = builder(pts, lambda: 50.0, lambda: [(255, 0, 0), (0, 255, 0)])
+            leds = render(1.25)
+            self.assertEqual(len(leds), 250, f"{name} returned wrong LED count")
+            mapped = map_250_to_243(leds)
+            self.assertEqual(len(mapped), 243)
+
+    def test_music_visualizers_render_250_leds(self) -> None:
+        pts = generate_cone_spiral(250)
+        engine = MusicEffectEngine()
+        audio = AudioState(
+            loudness=0.8,
+            bass=0.9,
+            mids=0.6,
+            highs=0.7,
+            spectrum=[0.5] * 16,
+            peak_flash=0.8,
+            downbeat_flash=0.9,
+            album_colors=[(255, 40, 80), (40, 200, 255)],
+            playing=True,
+        )
+        for vis_name in MUSIC_VISUALIZERS:
+            leds = engine.render(vis_name, audio, pts, [], 1.5)
+            self.assertEqual(len(leds), 250, f"Music visualizer {vis_name} failed")
+            self.assertEqual(len(map_250_to_243(leds)), 243)
+
+    def test_xlights_xml_valid(self) -> None:
+        pts = generate_cone_spiral(250)
+        xml_str = export_xlights_xml(pts)
+        root = ET.fromstring(xml_str)
+        self.assertEqual(root.tag, "custommodel")
+        self.assertEqual(root.attrib["parm1"], "40")
+        self.assertEqual(root.attrib["parm2"], "60")
+
+
+class TestAddonServerAPI(AioHTTPTestCase):
+    async def get_application(self):
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self._patcher = patch("govee_h6870.engine.device_manager.GoveeLanClient")
+        mock_cls = self._patcher.start()
+        mock_inst = mock_cls.return_value
+        mock_inst.get_status.return_value = {
+            "onOff": 1,
+            "brightness": 80,
+            "color": {"r": 255, "g": 120, "b": 40},
+            "colorTemInKelvin": 0,
+        }
+        self._mock_client = mock_inst
+        opts = {
+            "api_port": 0,
+            "ddp_port": 0,
+            "artnet_port": 0,
+            "auto_discover": False,
+            "sendspin_enabled": False,
+            "devices": [{"ip": "127.0.0.1", "name": "Test Tree"}],
+        }
+        return create_app(options=opts, data_dir=Path(self._tmpdir.name))
+
+    async def tearDownAsync(self):
+        await super().tearDownAsync()
+        self._patcher.stop()
+        self._tmpdir.cleanup()
+
+    async def test_http_endpoints_and_ws_push(self) -> None:
+        # 1. Ingress UI HTML
+        resp = await self.client.get("/")
+        self.assertEqual(resp.status, 200)
+        text = await resp.text()
+        self.assertIn("Govee H6870 Local Engine", text)
+
+        # 2. Info & scenes
+        info = await (await self.client.get("/api/info")).json()
+        self.assertEqual(info["scene_count"], 161)
+        self.assertEqual(len(info["devices"]), 1)
+        dev_id = info["devices"][0]["id"]
+
+        scenes = await (await self.client.get("/api/scenes")).json()
+        self.assertEqual(len(scenes["scenes"]), 161)
+
+        # 3. WebSocket snapshot + live push when command is issued
+        async with self.client.ws_connect("/ws") as ws:
+            snap = await ws.receive_json()
+            self.assertEqual(snap["type"], "snapshot")
+            self.assertEqual(len(snap["devices"]), 1)
+
+            # Trigger a custom onboard scene via REST -> should push WS device_update
+            cmd_resp = await self.client.post(
+                f"/api/devices/{dev_id}/command",
+                json={"scene": "Christmas Stripe B", "speed": 45, "custom_colors": ["#0080FF", "#FFFFFF"]},
+            )
+            self.assertEqual(cmd_resp.status, 200)
+            ev = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
+            self.assertEqual(ev["type"], "device_update")
+            self.assertEqual(ev["device"]["mode"], "scene")
+            self.assertEqual(ev["device"]["speed"], 45)
+            self.assertTrue(self._mock_client.send_pt_real.called)
+
+            # Exit onboard scene back to solid color via stop_effect
+            await self.client.post(f"/api/devices/{dev_id}/command", json={"stop_effect": True})
+            ev_stop = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
+            self.assertEqual(ev_stop["device"]["mode"], "color")
+            self.assertEqual(ev_stop["device"]["effect"], "")
+
+            # Trigger 3D streaming -> turn off (clears effect) -> turn on (resumes stream) -> exit via effect="off"
+            await self.client.post(f"/api/devices/{dev_id}/command", json={"effect": "3D: Barber"})
+            ev2 = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
+            self.assertEqual(ev2["device"]["mode"], "stream")
+            await asyncio.sleep(0.08)
+
+            await self.client.post(f"/api/devices/{dev_id}/command", json={"on": False})
+            ev3 = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
+            self.assertEqual(ev3["device"]["mode"], "off")
+            self.assertEqual(ev3["device"]["effect"], "")
+            self.assertFalse(ev3["device"]["on"])
+
+            await self.client.post(f"/api/devices/{dev_id}/command", json={"on": True})
+            ev4 = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
+            self.assertEqual(ev4["device"]["mode"], "stream")
+            self.assertEqual(ev4["device"]["effect"], "3D: Barber")
+
+            await self.client.post(f"/api/devices/{dev_id}/command", json={"effect": "off"})
+            ev5 = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
+            self.assertEqual(ev5["device"]["mode"], "color")
+            self.assertEqual(ev5["device"]["effect"], "")
+
+        # 4. xLights export endpoint
+        xresp = await self.client.get(f"/api/devices/{dev_id}/xmodel")
+        self.assertEqual(xresp.status, 200)
+        ET.fromstring(await xresp.text())
+
+
+if __name__ == "__main__":
+    unittest.main()

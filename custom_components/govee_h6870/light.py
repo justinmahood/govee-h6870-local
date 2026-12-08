@@ -1,0 +1,122 @@
+"""Light platform for Govee H6870 Local (On/Off, Brightness, RGB, Kelvin, 3D/Scene Effects)."""
+
+from __future__ import annotations
+
+from typing import Any
+
+from homeassistant.components.light import (
+    ATTR_BRIGHTNESS,
+    ATTR_COLOR_TEMP_KELVIN,
+    ATTR_EFFECT,
+    ATTR_RGB_COLOR,
+    EFFECT_OFF,
+    ColorMode,
+    LightEntity,
+    LightEntityFeature,
+)
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.helpers.entity_platform import AddEntitiesCallback
+
+from .const import DOMAIN
+from .coordinator import GoveeH6870Client
+from .entity import H6870BaseEntity
+
+
+async def async_setup_entry(
+    hass: HomeAssistant,
+    entry: ConfigEntry,
+    async_add_entities: AddEntitiesCallback,
+) -> None:
+    client: GoveeH6870Client = hass.data[DOMAIN][entry.entry_id]
+    known: set[str] = set()
+
+    def _add_for_device(dev_id: str) -> None:
+        if dev_id not in known:
+            known.add(dev_id)
+            async_add_entities([H6870Light(client, dev_id)])
+
+    for dev_id in list(client.devices):
+        _add_for_device(dev_id)
+
+    @callback
+    def _on_new_device(dev: dict[str, Any]) -> None:
+        _add_for_device(dev["id"])
+
+    entry.async_on_unload(client.add_new_device_listener(_on_new_device))
+
+
+class H6870Light(H6870BaseEntity, LightEntity):
+    """Main light entity combining RGB, Kelvin white, 161 scenes, and 3D streaming."""
+
+    _attr_name = None  # Use device name directly
+    _attr_supported_color_modes = {ColorMode.RGB, ColorMode.COLOR_TEMP}
+    _attr_supported_features = LightEntityFeature.EFFECT
+    _attr_min_color_temp_kelvin = 2000
+    _attr_max_color_temp_kelvin = 9000
+
+    def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
+        super().__init__(client, device_id)
+        self._attr_unique_id = f"{device_id}_light"
+
+    @property
+    def is_on(self) -> bool:
+        return bool(self._dev.get("on", False))
+
+    @property
+    def brightness(self) -> int:
+        pct = int(self._dev.get("brightness", 100))
+        return max(1, min(255, round(pct * 255 / 100)))
+
+    @property
+    def color_mode(self) -> ColorMode:
+        if self._dev.get("mode") == "white":
+            return ColorMode.COLOR_TEMP
+        return ColorMode.RGB
+
+    @property
+    def rgb_color(self) -> tuple[int, int, int] | None:
+        rgb = self._dev.get("rgb")
+        if isinstance(rgb, list) and len(rgb) == 3:
+            return (int(rgb[0]), int(rgb[1]), int(rgb[2]))
+        return None
+
+    @property
+    def color_temp_kelvin(self) -> int | None:
+        k = self._dev.get("kelvin")
+        return int(k) if k else None
+
+    @property
+    def effect(self) -> str | None:
+        if not self.is_on:
+            return None
+        eff = self._dev.get("effect")
+        return str(eff) if eff else EFFECT_OFF
+
+    @property
+    def effect_list(self) -> list[str]:
+        effects = [EFFECT_OFF, *self._dev.get("effects", [])]
+        current = self._dev.get("effect")
+        if current and current not in effects:
+            effects.append(str(current))
+        return effects
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        payload: dict[str, Any] = {"on": True}
+        if ATTR_BRIGHTNESS in kwargs:
+            payload["brightness"] = max(1, min(100, round(int(kwargs[ATTR_BRIGHTNESS]) * 100 / 255)))
+        if ATTR_EFFECT in kwargs:
+            eff = str(kwargs[ATTR_EFFECT])
+            if eff.lower() in (EFFECT_OFF, "none", ""):
+                payload["stop_effect"] = True
+            else:
+                payload["effect"] = eff
+        elif ATTR_COLOR_TEMP_KELVIN in kwargs:
+            payload["kelvin"] = int(kwargs[ATTR_COLOR_TEMP_KELVIN])
+        elif ATTR_RGB_COLOR in kwargs:
+            r, g, b = kwargs[ATTR_RGB_COLOR]
+            payload["rgb"] = [int(r), int(g), int(b)]
+        await self._client.async_send_command(self._device_id, payload)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._client.async_send_command(self._device_id, {"on": False})

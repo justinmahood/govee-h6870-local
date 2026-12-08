@@ -1,0 +1,19 @@
+"""Constants for the Govee H6870 Local integration."""
+
+from homeassistant.const import Platform
+
+DOMAIN = "govee_h6870"
+CONF_URL = "url"
+DEFAULT_URL = "http://localhost:8099"
+
+PLATFORMS: list[Platform] = [
+    Platform.LIGHT,
+    Platform.SELECT,
+    Platform.NUMBER,
+    Platform.SWITCH,
+    Platform.SENSOR,
+]
+
+SERVICE_PLAY_SCENE = "play_scene"
+SERVICE_PLAY_CUSTOM_SCENE = "play_custom_scene"
+SERVICE_DISCOVER = "discover"

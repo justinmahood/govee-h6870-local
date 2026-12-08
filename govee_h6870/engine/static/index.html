@@ -1,0 +1,467 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Govee H6870 Local Engine</title>
+<style>
+  :root { color-scheme: dark; --bg:#0d1117; --card:#161b26; --border:#273144; --accent:#2563eb; --ok:#16a34a; --muted:#94a3b8; --text:#e6edf7; }
+  * { box-sizing: border-box; }
+  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 16px; background: var(--bg); color: var(--text); max-width: 1080px; margin-inline: auto; }
+  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
+  h1 { font-size: 1.25rem; margin: 0; }
+  .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 0.78rem; background: #1e293b; color: #cbd5e1; }
+  .badge.live { background: #14532d; color: #bbf7d0; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 14px; border-bottom: 1px solid var(--border); padding-bottom: 10px; flex-wrap: wrap; }
+  .tab { background: #1e293b; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 14px; font-weight: 600; cursor: pointer; }
+  .tab.active { background: var(--accent); border-color: var(--accent); }
+  .panel { display: none; }
+  .panel.active { display: block; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+  @media (max-width: 780px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
+  .card h2 { font-size: 1rem; margin: 0 0 10px; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
+  button { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 8px 13px; font-size: 0.88rem; font-weight: 600; cursor: pointer; }
+  button.sec { background: #334155; }
+  button.ok { background: var(--ok); }
+  button.warn { background: #dc2626; }
+  button.chip { background: #1e293b; border: 1px solid var(--border); font-weight: 500; }
+  button.chip.selected { background: var(--accent); border-color: var(--accent); }
+  button:disabled { opacity: 0.45; cursor: not-allowed; }
+  input[type="text"], input[type="number"], select { background: #0b0f17; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; font-size: 0.9rem; }
+  input[type="range"] { flex: 1; min-width: 140px; }
+  input[type="color"] { width: 38px; height: 32px; border: 1px solid var(--border); border-radius: 6px; background: transparent; padding: 0; cursor: pointer; }
+  .scene-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); gap: 8px; max-height: 430px; overflow: auto; margin-top: 10px; }
+  .scene-btn { text-align: left; background: #101622; border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px; color: var(--text); cursor: pointer; }
+  .scene-btn:hover { border-color: var(--accent); }
+  .scene-btn.selected { border-color: #38bdf8; background: #172554; }
+  .scene-btn .cat { font-size: 0.72rem; color: var(--muted); display: block; }
+  .scene-btn .tag { float: right; font-size: 0.68rem; padding: 1px 6px; border-radius: 4px; background: #1e3a8a; color: #bfdbfe; }
+  video, canvas { width: 100%; border-radius: 8px; background: #000; display: block; }
+  progress { width: 100%; height: 9px; margin-top: 8px; }
+  #mapLog { font-family: ui-monospace, monospace; font-size: 0.78rem; white-space: pre-wrap; background: #090d14; padding: 9px; border-radius: 8px; max-height: 150px; overflow: auto; margin-top: 8px; color: #cbd5e1; }
+</style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Govee H6870 Local Engine</h1>
+      <span id="statusBadge" class="badge">Connecting...</span>
+      <span id="maBadge" class="badge">Music Assistant: connecting...</span>
+      <span id="ddpBadge" class="badge">DDP: idle</span>
+    </div>
+    <div class="row" style="margin-top:0">
+      <select id="devSelect"></select>
+      <button class="sec" id="btnDiscover">Discover LAN</button>
+    </div>
+  </header>
+
+  <div class="tabs">
+    <button class="tab active" data-tab="control">Control &amp; 3D Streams</button>
+    <button class="tab" data-tab="scenes">All 161 Scenes &amp; Palette Studio</button>
+    <button class="tab" data-tab="mapper">3D Camera Mapper &amp; xLights</button>
+  </div>
+
+  <!-- TAB 1: CONTROL & STREAMS -->
+  <div id="tab-control" class="panel active">
+    <div class="grid">
+      <div class="card">
+        <h2>Power, Brightness &amp; RGBWIC</h2>
+        <div class="row">
+          <button id="btnOn" class="ok">Power ON</button>
+          <button id="btnOff" class="warn">Power OFF</button>
+          <button id="btnStopEffect" class="sec" title="Exit onboard scene or 3D stream and return to solid color">Stop Effect</button>
+          <label style="margin-left:auto"><input type="checkbox" id="chkDdp" /> Allow DDP/Art-Net Bridge</label>
+        </div>
+        <div class="row">
+          <span style="width:82px">Brightness</span>
+          <input id="rngBri" type="range" min="1" max="100" value="100" />
+          <span id="lblBri" style="width:42px;text-align:right">100%</span>
+        </div>
+        <div class="row">
+          <span style="width:82px">Solid RGB</span>
+          <input id="colSolid" type="color" value="#ffb464" />
+          <button id="btnSolid" class="sec">Apply RGB</button>
+        </div>
+        <div class="row">
+          <span style="width:82px">White (K)</span>
+          <input id="rngKelvin" type="range" min="2000" max="9000" step="100" value="2700" />
+          <span id="lblKelvin" style="width:52px;text-align:right">2700K</span>
+          <button id="btnWhite" class="sec">Apply White</button>
+        </div>
+        <div class="row">
+          <span style="width:82px">Speed</span>
+          <input id="rngSpeed" type="range" min="0" max="100" value="50" />
+          <span id="lblSpeed" style="width:42px;text-align:right">50</span>
+        </div>
+        <div class="row">
+          <span style="width:82px">Stream FPS</span>
+          <input id="rngFps" type="range" min="10" max="50" value="30" />
+          <span id="lblFps" style="width:42px;text-align:right">30</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Real-Time 3D &amp; 2D Streaming (243 px @ 30–50 FPS)</h2>
+        <div id="streamChips" class="row"></div>
+        <h2 style="margin-top:16px">Music Assistant Visualizer (Sendspin)</h2>
+        <div class="row">
+          <label><input type="checkbox" id="chkMaSync" /> React to Music Assistant</label>
+          <span id="maNowPlaying" style="font-size:0.82rem;color:var(--muted);margin-left:auto"></span>
+        </div>
+        <div id="musicChips" class="row"></div>
+        <div class="row">
+          <span style="width:92px;font-size:0.86rem">Sync Offset</span>
+          <input id="rngLatency" type="range" min="-500" max="2000" step="25" value="0" />
+          <span id="lblLatency" style="width:62px;text-align:right">0 ms</span>
+        </div>
+        <h2 style="margin-top:16px">Palette Preset</h2>
+        <div id="paletteChips" class="row"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- TAB 2: ALL 161 SCENES -->
+  <div id="tab-scenes" class="panel">
+    <div class="card">
+      <h2>All 161 Offline H6870 Built-in Scenes (0% CPU Onboard MCU)</h2>
+      <div class="row">
+        <input id="sceneSearch" type="text" placeholder="Search scenes (e.g. christmas, aurora, twinkle)..." style="flex:1;min-width:200px" />
+        <select id="sceneCat"><option value="">All Categories</option></select>
+        <label><input type="checkbox" id="chkCustomOnly" /> Customizable (type=5) only</label>
+        <button id="btnExitScene" class="warn">Exit Built-in Scene</button>
+      </div>
+      <div class="row" style="margin-top:10px;padding:10px;background:#0e1420;border-radius:8px;">
+        <span style="font-size:0.85rem;color:var(--muted)">Custom Palette Override (for type=5 scenes):</span>
+        <input id="cp1" type="color" value="#0080ff" />
+        <input id="cp2" type="color" value="#ff00c0" />
+        <input id="cp3" type="color" value="#ffffff" />
+        <button id="btnApplyCustomPal" class="sec">Use Custom Colors</button>
+        <button id="btnClearCustomPal" class="sec">Reset to Scene Default</button>
+      </div>
+      <div id="sceneList" class="scene-list"></div>
+    </div>
+  </div>
+
+  <!-- TAB 3: 3D CAMERA MAPPER -->
+  <div id="tab-mapper" class="panel">
+    <div class="grid">
+      <div class="card">
+        <h2>1-Bulb Temporal 3D Camera Mapper</h2>
+        <p style="font-size:0.84rem;color:var(--muted);margin:0 0 8px">Prop your phone steady on a chair/tripod. Capture 2 front angles ~90° apart (0° &amp; 90°, ~30s each), then click Solve &amp; Save.</p>
+        <video id="video" playsinline autoplay muted></video>
+        <progress id="prog" value="0" max="243"></progress>
+        <div class="row">
+          <button id="btnCam">Start Camera</button>
+          <label>Angle (°): <input id="angle" type="number" value="0" min="0" max="359" step="15" style="width:66px" /></label>
+          <label>Thresh: <input id="thresh" type="number" value="45" min="10" max="140" style="width:58px" /></label>
+        </div>
+        <div class="row">
+          <button id="btnCapture" class="ok" disabled>Capture Angle (~30s)</button>
+          <button id="btnResetMap" class="warn">Clear Captures</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>3D Preview &amp; xLights Export</h2>
+        <canvas id="overlay" width="480" height="360"></canvas>
+        <div class="row">
+          <button id="btnSolve" class="ok">Solve &amp; Save 3D Map</button>
+          <button id="btnUseCone" class="sec">Revert to Cone Spiral</button>
+          <button id="btnXmodel" class="sec">Download .xmodel</button>
+        </div>
+        <div id="mapLog">Ready. Open this HA Ingress page on your phone (over HTTPS) for direct camera access.</div>
+      </div>
+    </div>
+  </div>
+
+<script>
+const $ = id => document.getElementById(id);
+let devices = [];
+let allScenes = [];
+let streamEffects = [];
+let musicVisualizers = [];
+let sendspinState = {};
+let palettes = [];
+let selectedId = null;
+
+function relUrl(path) {
+  return new URL(path, window.location.href).toString();
+}
+
+async function api(path, body = null) {
+  const opts = body !== null
+    ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
+    : {};
+  const r = await fetch(relUrl(path), opts);
+  return r.json();
+}
+
+function currentDev() {
+  return devices.find(d => d.id === selectedId) || devices[0] || null;
+}
+
+async function sendCmd(data) {
+  const d = currentDev();
+  if (!d) return;
+  await api(`./api/devices/${encodeURIComponent(d.id)}/command`, data);
+}
+
+// Tabs
+document.querySelectorAll('.tab').forEach(btn => {
+  btn.onclick = () => {
+    document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
+    document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    $('tab-' + btn.dataset.tab).classList.add('active');
+  };
+});
+
+function renderUI() {
+  const sel = $('devSelect');
+  const prev = selectedId || sel.value;
+  sel.innerHTML = devices.map(d => `<option value="${d.id}">${d.name} (${d.ip})</option>`).join('');
+  if (devices.length) {
+    selectedId = devices.some(d => d.id === prev) ? prev : devices[0].id;
+    sel.value = selectedId;
+  }
+  const d = currentDev();
+  if (!d) {
+    $('statusBadge').textContent = 'No H6870 found — click Discover LAN';
+    return;
+  }
+  const modeLabel = {
+    off: 'OFF',
+    color: 'Solid Color',
+    white: `White (${d.kelvin || 2700}K)`,
+    scene: `Onboard Scene · ${d.effect || ''}`,
+    stream: `Add-on Stream · ${d.effect || ''}`,
+    music: `Music Assistant · ${d.music_visualizer || ''}`,
+    ddp: `External DDP (${d.ddp_fps} FPS)`,
+  }[d.mode] || d.mode;
+  $('statusBadge').textContent = `${d.on ? 'ON' : 'OFF'} · ${modeLabel}${d.has_camera_map ? ' · Camera 3D' : ' · Cone 3D'}`;
+  $('statusBadge').className = 'badge' + (d.on ? ' live' : '');
+  const hasActiveEffect = d.on && (d.mode === 'scene' || d.mode === 'stream');
+  $('btnStopEffect').disabled = !hasActiveEffect;
+  $('btnExitScene').disabled = !(d.on && d.mode === 'scene');
+  $('ddpBadge').textContent = d.ddp_fps > 0 ? `DDP LIVE: ${d.ddp_fps} FPS` : (d.ddp_enabled ? 'DDP: listening (4048)' : 'DDP: off');
+  $('ddpBadge').className = 'badge' + (d.ddp_fps > 0 ? ' live' : '');
+
+  if (sendspinState.streaming) {
+    $('maBadge').textContent = `Music Assistant: LIVE (${d.music_visualizer})`;
+    $('maBadge').className = 'badge live';
+  } else if (sendspinState.connected) {
+    $('maBadge').textContent = `Music Assistant: connected (${sendspinState.client_name || 'Sendspin'})`;
+    $('maBadge').className = 'badge live';
+  } else {
+    $('maBadge').textContent = sendspinState.enabled === false ? 'Music Assistant: disabled' : 'Music Assistant: disconnected';
+    $('maBadge').className = 'badge';
+  }
+  const np = [sendspinState.artist, sendspinState.title].filter(Boolean).join(' — ');
+  $('maNowPlaying').textContent = np ? `Now playing: ${np}` : '';
+  $('chkMaSync').checked = !!d.music_sync_enabled;
+  if (typeof sendspinState.latency_ms === 'number') {
+    $('rngLatency').value = sendspinState.latency_ms;
+    $('lblLatency').textContent = sendspinState.latency_ms + ' ms';
+  }
+
+  $('musicChips').innerHTML = (musicVisualizers.length ? musicVisualizers : (d.music_visualizers || [])).map(v =>
+    `<button class="chip ${d.music_visualizer === v ? 'selected' : ''}" data-vis="${v}">${v}</button>`
+  ).join('');
+  $('musicChips').querySelectorAll('button').forEach(b => b.onclick = () => sendCmd({ music_visualizer: b.dataset.vis }));
+
+  $('chkDdp').checked = !!d.ddp_enabled;
+  $('rngBri').value = d.brightness; $('lblBri').textContent = d.brightness + '%';
+  $('rngKelvin').value = d.kelvin || 2700; $('lblKelvin').textContent = (d.kelvin || 2700) + 'K';
+  $('rngSpeed').value = d.speed; $('lblSpeed').textContent = d.speed;
+  $('rngFps').value = d.stream_fps; $('lblFps').textContent = d.stream_fps;
+  if (d.rgb && d.rgb.length === 3) {
+    $('colSolid').value = '#' + d.rgb.map(x => x.toString(16).padStart(2, '0')).join('');
+  }
+
+  $('streamChips').innerHTML = streamEffects.map(e =>
+    `<button class="chip ${d.effect === e ? 'selected' : ''}" data-eff="${e}">${e}</button>`
+  ).join('');
+  $('streamChips').querySelectorAll('button').forEach(b => b.onclick = () => sendCmd({ effect: b.dataset.eff }));
+
+  $('paletteChips').innerHTML = palettes.map(p =>
+    `<button class="chip ${d.palette === p && (!d.custom_colors || !d.custom_colors.length) ? 'selected' : ''}" data-pal="${p}">${p}</button>`
+  ).join('');
+  $('paletteChips').querySelectorAll('button').forEach(b => b.onclick = () => sendCmd({ palette: b.dataset.pal }));
+
+  renderScenes();
+}
+
+function renderScenes() {
+  const q = $('sceneSearch').value.trim().toLowerCase();
+  const cat = $('sceneCat').value;
+  const custOnly = $('chkCustomOnly').checked;
+  const d = currentDev();
+  const active = d ? d.effect : '';
+  const filtered = allScenes.filter(s =>
+    (!cat || s.category === cat) &&
+    (!custOnly || s.customizable) &&
+    (!q || s.name.toLowerCase().includes(q) || s.category.toLowerCase().includes(q))
+  );
+  $('sceneList').innerHTML = filtered.map(s => `
+    <button class="scene-btn ${active === s.label ? 'selected' : ''}" data-label="${s.label.replace(/"/g, '&quot;')}">
+      ${s.customizable ? '<span class="tag">custom</span>' : ''}
+      <strong>${s.name}</strong>
+      <span class="cat">${s.category} · #${s.code}</span>
+    </button>
+  `).join('');
+  $('sceneList').querySelectorAll('button').forEach(b => b.onclick = () => sendCmd({ scene: b.dataset.label }));
+}
+
+// Wire controls
+$('devSelect').onchange = e => { selectedId = e.target.value; renderUI(); };
+$('btnDiscover').onclick = async () => { const r = await api('./api/discover', {}); devices = r.devices || []; renderUI(); };
+$('btnOn').onclick = () => sendCmd({ on: true });
+$('btnOff').onclick = () => sendCmd({ on: false });
+$('btnStopEffect').onclick = () => sendCmd({ stop_effect: true });
+$('btnExitScene').onclick = () => sendCmd({ stop_effect: true });
+$('chkDdp').onchange = e => sendCmd({ ddp_enabled: e.target.checked });
+$('chkMaSync').onchange = e => sendCmd({ music_sync_enabled: e.target.checked });
+$('rngLatency').oninput = e => $('lblLatency').textContent = e.target.value + ' ms';
+$('rngLatency').onchange = e => api('./api/sendspin', { latency_ms: +e.target.value });
+$('rngBri').oninput = e => $('lblBri').textContent = e.target.value + '%';
+$('rngBri').onchange = e => sendCmd({ brightness: +e.target.value });
+$('btnSolid').onclick = () => {
+  const h = $('colSolid').value.slice(1);
+  sendCmd({ rgb: [parseInt(h.slice(0,2),16), parseInt(h.slice(2,4),16), parseInt(h.slice(4,6),16)] });
+};
+$('rngKelvin').oninput = e => $('lblKelvin').textContent = e.target.value + 'K';
+$('btnWhite').onclick = () => sendCmd({ kelvin: +$('rngKelvin').value });
+$('rngSpeed').oninput = e => $('lblSpeed').textContent = e.target.value;
+$('rngSpeed').onchange = e => sendCmd({ speed: +e.target.value });
+$('rngFps').oninput = e => $('lblFps').textContent = e.target.value;
+$('rngFps').onchange = e => sendCmd({ stream_fps: +e.target.value });
+$('sceneSearch').oninput = renderScenes;
+$('sceneCat').onchange = renderScenes;
+$('chkCustomOnly').onchange = renderScenes;
+$('btnApplyCustomPal').onclick = () => sendCmd({ custom_colors: [$('cp1').value, $('cp2').value, $('cp3').value] });
+$('btnClearCustomPal').onclick = () => sendCmd({ palette: 'Default' });
+
+// WebSocket live push
+function connectWS() {
+  const wsUrl = relUrl('./ws').replace(/^http/, 'ws');
+  const ws = new WebSocket(wsUrl);
+  ws.onmessage = ev => {
+    const msg = JSON.parse(ev.data);
+    if (msg.type === 'snapshot') {
+      devices = msg.devices || [];
+      streamEffects = msg.stream_effects || [];
+      musicVisualizers = msg.music_visualizers || [];
+      sendspinState = msg.sendspin || {};
+      palettes = msg.palettes || [];
+      renderUI();
+    } else if (msg.type === 'sendspin_status' && msg.sendspin) {
+      sendspinState = msg.sendspin;
+      renderUI();
+    } else if (msg.type === 'device_update' && msg.device) {
+      const idx = devices.findIndex(d => d.id === msg.device.id);
+      if (idx >= 0) devices[idx] = msg.device;
+      else devices.push(msg.device);
+      renderUI();
+    }
+  };
+  ws.onclose = () => { $('statusBadge').textContent = 'Reconnecting...'; setTimeout(connectWS, 2000); };
+}
+
+// Load full 161-scene catalog once
+api('./api/scenes').then(r => {
+  allScenes = r.scenes || [];
+  const cats = [...new Set(allScenes.map(s => s.category))];
+  $('sceneCat').innerHTML = '<option value="">All Categories</option>' + cats.map(c => `<option value="${c}">${c}</option>`).join('');
+  renderScenes();
+});
+connectWS();
+
+// ---------- 3D Camera Mapper (1-bulb temporal differencing) ----------
+const video = $('video'), overlay = $('overlay'), ctx = overlay.getContext('2d', { willReadFrequently: true });
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const mlog = m => { $('mapLog').textContent += '\n' + m; $('mapLog').scrollTop = $('mapLog').scrollHeight; };
+
+function grabRGB(w, h) { ctx.drawImage(video, 0, 0, w, h); return ctx.getImageData(0, 0, w, h).data; }
+
+function findSinglePeak(img, prev, w, h, thresh) {
+  let best = thresh, bx = -1, by = -1;
+  for (let y = 0; y < h; y += 2) {
+    const row = y * w;
+    for (let x = 0; x < w; x += 2) {
+      const p = (row + x) * 4;
+      const dL = ((img[p]-prev[p]) + (img[p+1]-prev[p+1]) + (img[p+2]-prev[p+2])) / 3;
+      if (dL > best) { best = dL; bx = x; by = y; }
+    }
+  }
+  if (bx < 0) return null;
+  let sx = 0, sy = 0, sw = 0;
+  for (let y = Math.max(0, by-7); y <= Math.min(h-1, by+7); y++) {
+    const row = y * w;
+    for (let x = Math.max(0, bx-7); x <= Math.min(w-1, bx+7); x++) {
+      const p = (row + x) * 4;
+      const dL = ((img[p]-prev[p]) + (img[p+1]-prev[p+1]) + (img[p+2]-prev[p+2])) / 3;
+      if (dL > thresh * 0.5) { sx += x * dL; sy += y * dL; sw += dL; }
+    }
+  }
+  return sw > 0 ? { cx: sx / sw, cy: sy / sw } : null;
+}
+
+$('btnCam').onclick = async () => {
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 480 }, height: { ideal: 360 } }, audio: false });
+    video.srcObject = stream; await video.play();
+    overlay.width = video.videoWidth || 480; overlay.height = video.videoHeight || 360;
+    $('btnCapture').disabled = false;
+    mlog(`Camera ready (${overlay.width}x${overlay.height}).`);
+  } catch (e) { mlog('Camera error: ' + e.message); }
+};
+
+$('btnCapture').onclick = async () => {
+  const d = currentDev(); if (!d) return;
+  $('btnCapture').disabled = true;
+  const ang = parseFloat($('angle').value) || 0, thresh = parseInt($('thresh').value) || 45;
+  const w = overlay.width, h = overlay.height;
+  try {
+    mlog(`Capturing ${ang}° (243 single-bulb frames, keep camera still)...`);
+    await api(`./api/devices/${d.id}/mapper/pattern`, { mode: 'off', arm: true });
+    await sleep(320);
+    let prev = new Uint8ClampedArray(grabRGB(w, h));
+    const bg = document.createElement('canvas'); bg.width = w; bg.height = h;
+    bg.getContext('2d').drawImage(video, 0, 0, w, h);
+    const pts = [];
+    for (let i = 0; i < 243; i++) {
+      await api(`./api/devices/${d.id}/mapper/pattern`, { mode: 'single', k: i });
+      await sleep(115);
+      const img = new Uint8ClampedArray(grabRGB(w, h));
+      const pk = findSinglePeak(img, prev, w, h, thresh);
+      if (pk) pts.push({ index: i, u: (pk.cx / w) * 2 - 1, v: 1 - (pk.cy / h), cx: pk.cx, cy: pk.cy });
+      prev = img; $('prog').value = i + 1;
+      if (i % 15 === 14 || i === 242) {
+        ctx.drawImage(bg, 0, 0);
+        for (const p of pts) {
+          ctx.fillStyle = `hsl(${(p.index/243)*300},100%,55%)`;
+          ctx.beginPath(); ctx.arc(p.cx, p.cy, 2.8, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+    }
+    await api(`./api/devices/${d.id}/mapper/pattern`, { mode: 'off' });
+    await api(`./api/devices/${d.id}/mapper/capture`, { angle_deg: ang, points: pts.map(({index,u,v}) => ({index,u,v})) });
+    mlog(`Saved ${ang}°: ${pts.length} visible LEDs.`);
+    $('angle').value = (ang + 90) % 360;
+  } finally { $('btnCapture').disabled = false; }
+};
+
+$('btnResetMap').onclick = async () => { const d = currentDev(); if (d) { await api(`./api/devices/${d.id}/mapper/reset`, {}); mlog('Cleared pending captures.'); } };
+$('btnUseCone').onclick = async () => { const d = currentDev(); if (d) { await api(`./api/devices/${d.id}/mapper/reset`, { clear_saved: true }); mlog('Reverted to parametric cone spiral.'); } };
+$('btnXmodel').onclick = () => { const d = currentDev(); if (d) window.location.href = relUrl(`./api/devices/${d.id}/xmodel`); };
+$('btnSolve').onclick = async () => {
+  const d = currentDev(); if (!d) return;
+  const r = await api(`./api/devices/${d.id}/mapper/solve`, {});
+  if (r.error) { mlog('Error: ' + r.error); return; }
+  mlog('3D Map saved! ' + JSON.stringify(r.stats));
+};
+</script>
+</body>
+</html>
