@@ -98,8 +98,8 @@ class H6870AllScenesSelect(H6870BaseEntity, SelectEntity):
 
 _SYNC_LABELS = {
     "off": "Off (Manual)",
-    "sendspin": "Sendspin (3D Tree)",
-    "wled_ddp": "WLED / DDP (External)",
+    "sendspin": "Sendspin (Clock + Art)",
+    "wled_ddp": "WLED Sync / DDP",
 }
 _SYNC_BY_LABEL = {v: k for k, v in _SYNC_LABELS.items()}
 

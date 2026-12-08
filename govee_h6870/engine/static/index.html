@@ -33,6 +33,13 @@
   .seg-btn:hover { color: var(--text); }
   .seg-btn.selected { background: var(--accent); color: #fff; }
   .info-box { width: 100%; padding: 10px; background: #0e1420; border: 1px solid var(--border); border-radius: 8px; font-size: 0.82rem; color: var(--muted); line-height: 1.45; }
+  .slider-lbl { width: 112px; font-size: 0.86rem; display: inline-flex; align-items: center; gap: 5px; position: relative; }
+  .tip { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; background: #1e293b; border: 1px solid #3b4b68; color: var(--muted); font-size: 0.7rem; font-weight: 700; cursor: help; flex-shrink: 0; user-select: none; outline: none; }
+  .tip:hover, .tip:focus { background: var(--accent); border-color: var(--accent); color: #fff; }
+  .tip-box { display: none; position: absolute; left: 0; bottom: calc(100% + 8px); width: 270px; max-width: calc(100vw - 48px); padding: 9px 11px; background: #0b1220; border: 1px solid #3b82f6; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.55); color: var(--text); font-size: 0.77rem; font-weight: 400; line-height: 1.45; z-index: 50; pointer-events: none; text-align: left; }
+  .tip-box strong { color: #93c5fd; }
+  .tip-box .dir { display: block; margin-top: 4px; color: #cbd5e1; }
+  .tip:hover .tip-box, .tip:focus .tip-box { display: block; }
   button:disabled { opacity: 0.45; cursor: not-allowed; }
   input[type="text"], input[type="number"], select { background: #0b0f17; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; font-size: 0.9rem; }
   input[type="range"] { flex: 1; min-width: 140px; }
@@ -110,31 +117,48 @@
       <div class="card">
         <h2>Real-Time 3D &amp; 2D Streaming (243 px @ 30–50 FPS)</h2>
         <div id="streamChips" class="row"></div>
-        <h2 style="margin-top:16px">Live Audio Sync Priority <span style="font-size:0.76rem;font-weight:400;color:var(--muted)">(WLED HTTP stays online in all modes)</span></h2>
+        <h2 style="margin-top:16px">Music &amp; External Sync <span style="font-size:0.76rem;font-weight:400;color:var(--muted)">(Virtual WLED :80 stays online in all modes)</span></h2>
         <div class="seg-group" id="syncSourceGroup">
           <button class="seg-btn" data-src="off">Off (Manual)</button>
-          <button class="seg-btn" data-src="sendspin">Sendspin (3D Tree)</button>
-          <button class="seg-btn" data-src="wled_ddp">WLED / DDP</button>
+          <button class="seg-btn" data-src="sendspin">Sendspin (Clock + Art)</button>
+          <button class="seg-btn" data-src="wled_ddp">WLED Sync / DDP</button>
         </div>
         <div id="syncSourceHint" style="font-size:0.8rem;color:var(--muted);margin-top:6px"></div>
 
-        <div id="sendspinPanel">
-          <div class="row" style="margin-top:6px">
+        <div id="wledPanel" class="row" style="display:none;margin-top:8px">
+          <div class="info-box" id="wledInfoBox"></div>
+        </div>
+
+        <div id="audioVizPanel">
+          <div class="row" style="margin-top:10px;justify-content:space-between">
+            <span style="font-size:0.84rem;font-weight:600">3D Audio Visualizers <span style="font-weight:400;color:var(--muted)">(Sendspin &amp; WLED AudioSync)</span></span>
             <span id="maNowPlaying" style="font-size:0.82rem;color:var(--muted)"></span>
+          </div>
+          <div id="ddpBypassNote" style="display:none;font-size:0.78rem;color:#fbbf24;margin-top:4px">
+            External DDP pixel stream active — visualizers below are bypassed while raw pixels pass through.
           </div>
           <div id="musicChips" class="row"></div>
           <div class="row">
-            <span style="width:92px;font-size:0.86rem">Sensitivity</span>
+            <span class="slider-lbl">Sensitivity
+              <span class="tip" tabindex="0" role="button" aria-label="Sensitivity help">?<span class="tip-box"><strong>Audio Sensitivity (10–300%)</strong><br>Scales how strongly visuals react to incoming audio levels &amp; beats.<span class="dir"><strong>← Left (lower):</strong> calmer &amp; subtler — only loud beats hit hard.</span><span class="dir"><strong>→ Right (higher):</strong> punchier &amp; brighter — quiet parts trigger big reactions.</span></span></span>
+            </span>
             <input id="rngMaSens" type="range" min="10" max="300" step="5" value="100" />
             <span id="lblMaSens" style="width:62px;text-align:right">100%</span>
           </div>
           <div class="row">
-            <span style="width:92px;font-size:0.86rem">Smoothing</span>
+            <span class="slider-lbl">Smoothing
+              <span class="tip" tabindex="0" role="button" aria-label="Smoothing help">?<span class="tip-box"><strong>Envelope Smoothing (0–95%)</strong><br>Controls how fast brightness &amp; colors fade out after each beat.<span class="dir"><strong>← Left (0%):</strong> snappy &amp; raw — instant flashes with rapid drop-off.</span><span class="dir"><strong>→ Right (95%):</strong> silky &amp; fluid — reduces flicker with a slow, gliding fade.</span></span></span>
+            </span>
             <input id="rngMaSmooth" type="range" min="0" max="95" step="5" value="35" />
             <span id="lblMaSmooth" style="width:62px;text-align:right">35%</span>
           </div>
+        </div>
+
+        <div id="sendspinPanel">
           <div class="row">
-            <span style="width:92px;font-size:0.86rem">Sync Offset</span>
+            <span class="slider-lbl">Sync Offset
+              <span class="tip" tabindex="0" role="button" aria-label="Sync Offset help">?<span class="tip-box"><strong>Sendspin Clock Offset (−500 to +2000 ms)</strong><br>Aligns the lights with your speakers' audio playback delay.<span class="dir"><strong>← Left (−ms):</strong> fires lights <em>earlier</em> (if lights lag behind the music).</span><span class="dir"><strong>→ Right (+ms):</strong> delays lights <em>later</em> (if lights flash ahead of AirPlay/Sonos/Cast speakers).</span></span></span>
+            </span>
             <input id="rngLatency" type="range" min="-500" max="2000" step="25" value="0" />
             <span id="lblLatency" style="width:62px;text-align:right">0 ms</span>
           </div>
@@ -146,10 +170,6 @@
             <button id="btnCopyToken" class="sec">Copy Token</button>
             <button id="btnReconnectMa" class="sec" title="Trigger a fresh Sendspin handshake after pasting the token">Reconnect</button>
           </div>
-        </div>
-
-        <div id="wledPanel" class="row" style="display:none;margin-top:8px">
-          <div class="info-box" id="wledInfoBox"></div>
         </div>
         <h2 style="margin-top:16px">Palette Preset</h2>
         <div id="paletteChips" class="row"></div>
@@ -313,16 +333,21 @@ function renderUI() {
     b.classList.toggle('selected', b.dataset.src === syncSrc);
   });
   const hints = {
-    off: 'Manual mode — blocks automatic Sendspin and DDP/WLED takeover. WLED HTTP (:80/json) stays available.',
-    sendspin: 'Sendspin 3D visualizers take priority during music; external WLED/DDP (LedFx, xLights) still works whenever music is idle.',
-    wled_ddp: 'Exclusive external WLED / DDP / Art-Net mode (Sendspin paused) for Music Assistant WLED Light Sync, LedFx, or xLights.',
+    off: 'Manual control only — ignores Sendspin, WLED AudioSync, and DDP takeover.',
+    sendspin: 'Sendspin (clock-synced + album art) takes priority for our 3D visualizers; WLED AudioSync & DDP still work whenever Sendspin is idle.',
+    wled_ddp: 'Sendspin paused — driven by MA WLED AudioSync (UDP 11988 → 3D visualizers) or external DDP pixels (UDP 4048, LedFx/xLights passthrough).',
   };
   $('syncSourceHint').textContent = hints[syncSrc] || '';
+  $('audioVizPanel').style.display = syncSrc === 'off' ? 'none' : 'block';
+  $('audioVizPanel').style.opacity = d.ddp_fps > 0 ? '0.55' : '1';
+  $('ddpBypassNote').style.display = d.ddp_fps > 0 ? 'block' : 'none';
   $('sendspinPanel').style.display = syncSrc === 'sendspin' ? 'block' : 'none';
-  $('wledPanel').style.display = syncSrc === 'wled_ddp' ? 'flex' : 'none';
+  $('wledPanel').style.display = (syncSrc === 'wled_ddp' || d.ddp_fps > 0 || wledState.audiosync_streaming) ? 'flex' : 'none';
   const wPort = wledState.http_port || 80;
-  const ddpText = d.ddp_fps > 0 ? `<strong style="color:#bbf7d0">Receiving DDP live at ${d.ddp_fps} FPS</strong>` : 'Idle — ready for incoming DDP (UDP 4048) or WLED AudioSync V2 (UDP 11988)';
-  $('wledInfoBox').innerHTML = `<strong>Virtual WLED Ready</strong> (HTTP <code>:${wPort}/json</code>${wledState.mdns_active ? ' · mDNS advertised' : ''})<br>${ddpText}`;
+  let wledLive = 'Idle — ready for MA WLED AudioSync (UDP 11988) or DDP pixel passthrough (UDP 4048)';
+  if (d.ddp_fps > 0) wledLive = `<strong style="color:#bbf7d0">External DDP Pixel Passthrough LIVE (${d.ddp_fps} FPS)</strong> — external app renders effects`;
+  else if (wledState.audiosync_streaming) wledLive = `<strong style="color:#bbf7d0">MA WLED AudioSync V2 LIVE (UDP ${wledState.audiosync_port || 11988})</strong> — rendering via 3D visualizers below`;
+  $('wledInfoBox').innerHTML = `<strong>Virtual WLED Ready</strong> (HTTP <code>:${wPort}/json</code>${wledState.mdns_active ? ' · mDNS advertised' : ''})<br>${wledLive}`;
 
   const np = [sendspinState.artist, sendspinState.title].filter(Boolean).join(' — ');
   $('maNowPlaying').textContent = np ? `Now playing: ${np}` : '';

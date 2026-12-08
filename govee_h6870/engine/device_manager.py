@@ -480,8 +480,11 @@ class H6870Device:
 
     # ---------- Music Assistant (Sendspin) Audio-Reactive Mode ----------
 
-    def push_music_frame(self, leds_250: list[RGB]) -> None:
-        if not self.music_sync_enabled:
+    def push_music_frame(self, leds_250: list[RGB], source: str = "sendspin") -> None:
+        if source == "wled":
+            if not self.ddp_enabled:
+                return
+        elif not self.music_sync_enabled:
             return
         now = time.monotonic()
         if now - self._music_last_tx < (1.0 / self.max_fps):
@@ -505,7 +508,8 @@ class H6870Device:
             self._client.razer_colors(mapped)
         self._music_last_tx = now
 
-        target_eff = f"Music: {self.music_visualizer}"
+        prefix = "WLED Sync" if source == "wled" else "Music"
+        target_eff = f"{prefix}: {self.music_visualizer}"
         changed = (not self.on) or (self.mode != "music") or (self.effect != target_eff)
         self.on = True
         self.mode = "music"

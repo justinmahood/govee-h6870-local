@@ -512,7 +512,7 @@ class WledBridge:
                             smoothing=dev.music_smoothing / 100.0,
                             speed=float(dev.speed),
                         )
-                        dev.push_music_frame(leds)
+                        dev.push_music_frame(leds, source="wled")
             sleep_s = period - (time.monotonic() - t0)
             await asyncio.sleep(max(0.005, sleep_s))
 
