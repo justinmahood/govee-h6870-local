@@ -34,9 +34,11 @@
   .seg-btn.selected { background: var(--accent); color: #fff; }
   .info-box { width: 100%; padding: 10px; background: #0e1420; border: 1px solid var(--border); border-radius: 8px; font-size: 0.82rem; color: var(--muted); line-height: 1.45; }
   .slider-lbl { width: 112px; font-size: 0.86rem; display: inline-flex; align-items: center; gap: 5px; position: relative; }
+  .tip-wrap { position: relative; display: inline-flex; align-items: center; gap: 5px; }
   .tip { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; background: #1e293b; border: 1px solid #3b4b68; color: var(--muted); font-size: 0.7rem; font-weight: 700; cursor: help; flex-shrink: 0; user-select: none; outline: none; }
   .tip:hover, .tip:focus { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .tip-box { display: none; position: absolute; left: 0; bottom: calc(100% + 8px); width: 270px; max-width: calc(100vw - 48px); padding: 9px 11px; background: #0b1220; border: 1px solid #3b82f6; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.55); color: var(--text); font-size: 0.77rem; font-weight: 400; line-height: 1.45; z-index: 50; pointer-events: none; text-align: left; }
+  .tip-box { display: none; position: absolute; left: 0; bottom: calc(100% + 8px); width: 270px; max-width: calc(100vw - 48px); padding: 9px 11px; background: #0b1220; border: 1px solid #3b82f6; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.55); color: var(--text); font-size: 0.77rem; font-weight: 400; line-height: 1.45; z-index: 60; pointer-events: none; text-align: left; white-space: normal; }
+  .tip-right .tip-box { left: auto; right: 0; }
   .tip-box strong { color: #93c5fd; }
   .tip-box .dir { display: block; margin-top: 4px; color: #cbd5e1; }
   .tip:hover .tip-box, .tip:focus .tip-box { display: block; }
@@ -262,20 +264,28 @@
         <h2>Live 3D Preview &amp; Audio Test Bench</h2>
         <canvas id="desCanvas" width="480" height="360" style="cursor:grab;touch-action:none"></canvas>
         <div class="row">
-          <button id="btnDesTree" class="sec" title="Stream live draft preview straight to your physical tree">Send Live to Tree: OFF</button>
+          <span class="tip-wrap">
+            <button id="btnDesTree" class="sec">Send Live to Tree: OFF</button>
+            <span class="tip" tabindex="0" role="button" aria-label="Send Live to Tree help">?<span class="tip-box"><strong>Send Live to Tree</strong><br>Streams your draft directly to the physical lights in real time (even if Live Sync is Off). Automatically restores your previous light state when turned off or when you leave this tab.</span></span>
+          </span>
           <button id="btnDesPause" class="sec">Pause</button>
           <button id="btnDesSpin" class="chip selected">Auto-Spin</button>
           <button id="btnDesFront" class="chip">Front</button>
           <button id="btnDesTop" class="chip">Top</button>
         </div>
         <div class="row">
-          <span style="width:92px;font-size:0.84rem">Preview Speed</span>
+          <span class="slider-lbl" style="width:120px">Preview Speed
+            <span class="tip" tabindex="0" role="button" aria-label="Preview Speed help">?<span class="tip-box"><strong>Preview Speed (0–100)</strong><br>Simulates your device's Effect Speed slider.<span class="dir"><strong>&larr; Left:</strong> slower motion across all layers.</span><span class="dir"><strong>&rarr; Right:</strong> faster waves, sweeps, and ripples.</span></span></span>
+          </span>
           <input id="rngDesSpeed" type="range" min="0" max="100" value="50" />
           <span id="lblDesSpeed" style="width:42px;text-align:right">50</span>
         </div>
         <div style="margin-top:12px;padding:10px;background:#0e1420;border:1px solid var(--border);border-radius:8px">
           <div class="row" style="margin-top:0;justify-content:space-between">
-            <strong style="font-size:0.84rem">Audio Simulator</strong>
+            <span class="tip-wrap">
+              <strong style="font-size:0.84rem">Audio Simulator</strong>
+              <span class="tip" tabindex="0" role="button" aria-label="Audio Simulator help">?<span class="tip-box"><strong>Audio Test Bench</strong><br>Feeds synthetic bass, mids, highs, and beats into your draft so you can design audio-reactive visualizers without playing music.<span class="dir"><strong>Live Music:</strong> mirrors real Sendspin or WLED AudioSync audio whenever Music Assistant is playing.</span><span class="dir"><strong>Tap Beat / Downbeat:</strong> manually fires a regular beat (<em>peak</em>) or bar-1 accent (<em>downbeat</em>).</span></span></span>
+            </span>
             <span id="desAudioStatus" style="font-size:0.76rem;color:var(--muted)">Synthetic 120 BPM</span>
           </div>
           <div class="row">
@@ -318,13 +328,19 @@
           <button id="btnDesImport" class="sec mini-btn" title="Paste preset JSON">Import JSON</button>
         </div>
         <div class="row">
-          <input id="desName" type="text" placeholder="Preset Name" style="flex:1;min-width:150px" />
-          <select id="desCat" title="Where this preset appears">
-            <option value="music">Music Visualizer</option>
-            <option value="stream">3D Stream</option>
-            <option value="both">Both (Stream + Music)</option>
-          </select>
-          <select id="desPalette" title="Color Palette"></select>
+          <input id="desName" type="text" placeholder="Preset Name" style="flex:1;min-width:140px" />
+          <span class="tip-wrap tip-right">
+            <select id="desCat">
+              <option value="music">Music Visualizer</option>
+              <option value="stream">3D Stream</option>
+              <option value="both">Both (Stream + Music)</option>
+            </select>
+            <span class="tip" tabindex="0" role="button" aria-label="Preset Category help">?<span class="tip-box"><strong>Where This Preset Appears</strong><span class="dir"><strong>Music Visualizer:</strong> appears under 3D Audio Visualizers (Sendspin &amp; WLED AudioSync) and HA's Music Visualizer select.</span><span class="dir"><strong>3D Stream:</strong> appears under Real-Time 3D Streams and HA's Light Effects dropdown.</span><span class="dir"><strong>Both:</strong> available in both lists.</span></span></span>
+          </span>
+          <span class="tip-wrap tip-right">
+            <select id="desPalette"></select>
+            <span class="tip" tabindex="0" role="button" aria-label="Preset Palette help">?<span class="tip-box"><strong>Color Palette</strong><span class="dir"><strong>Default:</strong> follows the tree's currently selected palette (or live album-art colors during Sendspin playback).</span><span class="dir"><strong>Named / Custom Colors:</strong> locks specific colors into this preset.</span></span></span>
+          </span>
         </div>
         <div id="desCustomColsRow" class="row" style="display:none;padding:8px;background:#0e1420;border-radius:8px">
           <span style="font-size:0.78rem;color:var(--muted)">Custom Colors:</span>
@@ -334,7 +350,10 @@
           <input id="dc4" type="color" value="#3399ff" />
         </div>
         <div class="row" style="justify-content:space-between;margin-top:12px">
-          <strong style="font-size:0.86rem">Layers (bottom &rarr; top)</strong>
+          <span class="tip-wrap">
+            <strong style="font-size:0.86rem">Layers (bottom &rarr; top)</strong>
+            <span class="tip" tabindex="0" role="button" aria-label="Layers help">?<span class="tip-box"><strong>Composable Layer Stack</strong><br>Layers render in order from #1 (bottom base) up to #6 (top). Combine a calm base layer (<em>replace</em>) with glowing overlays like ripples or sparkles (<em>add</em>), or use <em>multiply</em> to carve moving masks.</span></span>
+          </span>
           <button id="btnAddLayer" class="sec mini-btn">+ Add Layer</button>
         </div>
         <div id="desLayers"></div>
@@ -992,56 +1011,86 @@ function renderDesLayers() {
     const blendOpts = blends.map(b => `<option value="${b}" ${layer.blend === b ? 'selected' : ''}>Blend: ${b}</option>`).join('');
     const colOpts = ['palette', 'solid', 'album_art'].map(c => `<option value="${c}" ${layer.color_source === c ? 'selected' : ''}>Color: ${c}</option>`).join('');
 
-    const paramsHtml = (gdef.params || []).map(p => {
+    const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    const mkTip = (title, body, right = false) =>
+      `<span class="tip-wrap ${right ? 'tip-right' : ''}"><span class="tip" tabindex="0" role="button" aria-label="${esc(title)} help">?<span class="tip-box"><strong>${esc(title)}</strong><br>${body}</span></span></span>`;
+
+    const axisTipBody =
+      '<span class="dir"><strong>z:</strong> bottom to top height</span>' +
+      '<span class="dir"><strong>angle:</strong> around the tree trunk (0&ndash;360&deg;)</span>' +
+      '<span class="dir"><strong>radius:</strong> center trunk out to branch tips</span>' +
+      '<span class="dir"><strong>spiral:</strong> diagonal candy-cane wrap</span>' +
+      '<span class="dir"><strong>index:</strong> LED 0&rarr;249 along the wire</span>' +
+      '<span class="dir"><strong>sphere / base / center:</strong> 3D bursts or strand scroll origin</span>';
+    const blendTipBody =
+      '<span class="dir"><strong>replace:</strong> paints over layers below</span>' +
+      '<span class="dir"><strong>add:</strong> adds light/glow on top (best for sparkles &amp; ripples)</span>' +
+      '<span class="dir"><strong>screen:</strong> soft luminous blend without harsh clipping</span>' +
+      '<span class="dir"><strong>max:</strong> keeps whichever pixel is brighter</span>' +
+      '<span class="dir"><strong>multiply:</strong> darkens/masks layers below (great for moving cutouts)</span>';
+    const colorTipBody =
+      '<span class="dir"><strong>palette:</strong> samples colors from the preset palette</span>' +
+      '<span class="dir"><strong>solid:</strong> uses a single fixed color picker</span>' +
+      '<span class="dir"><strong>album_art:</strong> uses live track cover colors from Sendspin</span>';
+    const modTipBody =
+      'Dynamically drives a layer parameter using live audio or an automatic LFO wave (e.g. <em>bass &rarr; opacity</em> pulses brightness on beats).' +
+      '<span class="dir"><strong>Min / Max:</strong> output range at quietest vs loudest signal.</span>' +
+      '<span class="dir"><strong>Curve:</strong> <em>linear</em> = proportional, <em>sqrt</em> = boosts quiet sounds, <em>pow2</em> = big hits only.</span>';
+
+    const paramsHtml = (gdef.params || []).map((p, pi) => {
       const val = layer.params && layer.params[p.key] !== undefined ? layer.params[p.key] : p.default;
+      const pTip = p.help ? mkTip(p.label, esc(p.help), pi % 2 === 1) : '';
       if (p.type === 'select') {
-        return `<label class="param-item"><span>${p.label}</span><select class="dl-param" data-i="${idx}" data-k="${p.key}">${p.options.map(o => `<option value="${o}" ${String(val) === o ? 'selected' : ''}>${o}</option>`).join('')}</select></label>`;
+        return `<label class="param-item"><span style="display:inline-flex;align-items:center;gap:4px">${esc(p.label)} ${pTip}</span><select class="dl-param" data-i="${idx}" data-k="${p.key}">${p.options.map(o => `<option value="${o}" ${String(val) === o ? 'selected' : ''}>${o}</option>`).join('')}</select></label>`;
       }
-      return `<label class="param-item"><span>${p.label}: <strong class="pv-${idx}-${p.key}">${val}</strong></span><input class="dl-param" data-i="${idx}" data-k="${p.key}" data-t="${p.type}" type="range" min="${p.min}" max="${p.max}" step="${p.step}" value="${val}" /></label>`;
+      return `<label class="param-item"><span style="display:inline-flex;align-items:center;gap:4px">${esc(p.label)}: <strong class="pv-${idx}-${p.key}">${val}</strong> ${pTip}</span><input class="dl-param" data-i="${idx}" data-k="${p.key}" data-t="${p.type}" type="range" min="${p.min}" max="${p.max}" step="${p.step}" value="${val}" /></label>`;
     }).join('');
 
     const modsHtml = (layer.modulators || []).map((m, mi) => `
       <div class="mod-row">
-        <select class="dm-src" data-i="${idx}" data-m="${mi}">${mSrcs.map(s => `<option value="${s}" ${m.source === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+        <select class="dm-src" data-i="${idx}" data-m="${mi}" title="Signal source (audio feature or LFO)">${mSrcs.map(s => `<option value="${s}" ${m.source === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
         <span>&rarr;</span>
-        <select class="dm-tgt" data-i="${idx}" data-m="${mi}">${mTgts.map(t => `<option value="${t}" ${m.target === t ? 'selected' : ''}>${t}</option>`).join('')}</select>
-        <span>min</span><input class="dm-min" data-i="${idx}" data-m="${mi}" type="number" step="0.05" value="${m.min}" style="width:58px" />
-        <span>max</span><input class="dm-max" data-i="${idx}" data-m="${mi}" type="number" step="0.05" value="${m.max}" style="width:58px" />
-        <select class="dm-crv" data-i="${idx}" data-m="${mi}">${mCurves.map(c => `<option value="${c}" ${m.curve === c ? 'selected' : ''}>${c}</option>`).join('')}</select>
+        <select class="dm-tgt" data-i="${idx}" data-m="${mi}" title="Layer parameter to control">${mTgts.map(t => `<option value="${t}" ${m.target === t ? 'selected' : ''}>${t}</option>`).join('')}</select>
+        <span>min</span><input class="dm-min" data-i="${idx}" data-m="${mi}" type="number" step="0.05" value="${m.min}" style="width:58px" title="Value when signal is 0" />
+        <span>max</span><input class="dm-max" data-i="${idx}" data-m="${mi}" type="number" step="0.05" value="${m.max}" style="width:58px" title="Value when signal is 1" />
+        <select class="dm-crv" data-i="${idx}" data-m="${mi}" title="Response curve: linear, sqrt (boosts quiet), pow2 (peaks only)">${mCurves.map(c => `<option value="${c}" ${m.curve === c ? 'selected' : ''}>${c}</option>`).join('')}</select>
         <button class="warn mini-btn dm-del" data-i="${idx}" data-m="${mi}" title="Remove modulator">&times;</button>
       </div>
     `).join('');
+
+    const genTip = gdef.help ? mkTip(gdef.label || layer.generator, esc(gdef.help), false) : '';
 
     return `
       <div class="layer-card ${layer.enabled === false ? 'muted' : ''}">
         <div class="layer-hdr">
           <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-            <input type="checkbox" class="dl-en" data-i="${idx}" ${layer.enabled !== false ? 'checked' : ''} title="Enable/mute layer" />
+            <input type="checkbox" class="dl-en" data-i="${idx}" ${layer.enabled !== false ? 'checked' : ''} title="Enable or mute this layer" />
             <strong style="font-size:0.82rem">#${idx + 1}</strong>
             <select class="dl-gen" data-i="${idx}">${genOpts}</select>
+            ${genTip}
           </div>
           <div style="display:flex;gap:4px">
-            <button class="sec mini-btn dl-up" data-i="${idx}" ${idx === 0 ? 'disabled' : ''} title="Move down/earlier">&uarr;</button>
-            <button class="sec mini-btn dl-dn" data-i="${idx}" ${idx === desDraft.layers.length - 1 ? 'disabled' : ''} title="Move up/later">&darr;</button>
-            <button class="sec mini-btn dl-dup" data-i="${idx}" ${desDraft.layers.length >= 6 ? 'disabled' : ''} title="Duplicate">Dup</button>
-            <button class="warn mini-btn dl-del" data-i="${idx}" ${desDraft.layers.length <= 1 ? 'disabled' : ''} title="Delete">&times;</button>
+            <button class="sec mini-btn dl-up" data-i="${idx}" ${idx === 0 ? 'disabled' : ''} title="Move earlier in stack (lower layer)">&uarr;</button>
+            <button class="sec mini-btn dl-dn" data-i="${idx}" ${idx === desDraft.layers.length - 1 ? 'disabled' : ''} title="Move later in stack (higher layer)">&darr;</button>
+            <button class="sec mini-btn dl-dup" data-i="${idx}" ${desDraft.layers.length >= 6 ? 'disabled' : ''} title="Duplicate layer">Dup</button>
+            <button class="warn mini-btn dl-del" data-i="${idx}" ${desDraft.layers.length <= 1 ? 'disabled' : ''} title="Delete layer">&times;</button>
           </div>
         </div>
         <div class="row" style="margin-top:6px">
-          ${axisHtml}
-          <select class="dl-blend" data-i="${idx}">${blendOpts}</select>
-          <select class="dl-colsrc" data-i="${idx}">${colOpts}</select>
+          ${axisHtml ? `<span class="tip-wrap">${axisHtml}${mkTip('Geometry Axis', axisTipBody, false)}</span>` : ''}
+          <span class="tip-wrap">${`<select class="dl-blend" data-i="${idx}">${blendOpts}</select>`}${mkTip('Blend Mode', blendTipBody, true)}</span>
+          <span class="tip-wrap tip-right">${`<select class="dl-colsrc" data-i="${idx}">${colOpts}</select>`}${mkTip('Layer Color Source', colorTipBody, true)}</span>
           ${layer.color_source === 'solid' ? `<input type="color" class="dl-solcol" data-i="${idx}" value="${layer.solid_color || '#ffaa44'}" />` : ''}
         </div>
         <div class="row" style="margin-top:6px">
-          <span style="width:60px;font-size:0.78rem;color:var(--muted)">Opacity</span>
+          <span class="tip-wrap" style="width:78px;font-size:0.78rem;color:var(--muted)">Opacity ${mkTip('Layer Opacity', 'Controls how strongly this layer blends onto layers below (0% = invisible, 100% = full strength).', false)}</span>
           <input class="dl-op" data-i="${idx}" type="range" min="0" max="1" step="0.05" value="${layer.opacity}" />
           <span class="op-lbl-${idx}" style="width:38px;text-align:right;font-size:0.78rem">${Math.round(layer.opacity * 100)}%</span>
         </div>
         <div class="param-grid">${paramsHtml}</div>
         <div style="margin-top:8px">
           <div style="display:flex;align-items:center;justify-content:space-between">
-            <span style="font-size:0.76rem;color:var(--muted)">Audio / LFO Modulators (${(layer.modulators || []).length})</span>
+            <span class="tip-wrap" style="font-size:0.76rem;color:var(--muted)">Audio / LFO Modulators (${(layer.modulators || []).length}) ${mkTip('Audio & LFO Modulators', modTipBody, false)}</span>
             <button class="sec mini-btn dl-addmod" data-i="${idx}">+ Modulator</button>
           </div>
           ${modsHtml}
