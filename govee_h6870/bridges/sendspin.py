@@ -140,12 +140,13 @@ class SendspinVisualizerBridge:
         self._pending_peak: float = 0.0
         self._pending_downbeat: float = 0.0
 
-    def status_dict(self) -> dict[str, Any]:
-        return {
+    def status_dict(self, *, include_pairing_token: bool = False) -> dict[str, Any]:
+        pairing_available = bool(self.pairing_token and not self.paired)
+        data: dict[str, Any] = {
             "enabled": self.enabled,
             "connected": self.connected,
             "paired": self.paired,
-            "pairing_token": self.pairing_token,
+            "pairing_available": pairing_available,
             "streaming": self.streaming,
             "server_name": self.server_name,
             "url": self.url,
@@ -156,6 +157,9 @@ class SendspinVisualizerBridge:
             "album_colors": [list(c) for c in self.audio.album_colors],
             "visualizers": MUSIC_VISUALIZERS,
         }
+        if include_pairing_token and pairing_available:
+            data["pairing_token"] = self.pairing_token
+        return data
 
     def set_latency_ms(self, latency_ms: int) -> None:
         self.latency_ms = max(-500, min(2000, int(latency_ms)))
@@ -335,8 +339,8 @@ class SendspinVisualizerBridge:
                 await self._refresh_paired_state()
                 if not self.paired:
                     _LOGGER.info(
-                        "Sendspin Pairing Token (paste into Music Assistant): %s",
-                        self.pairing_token,
+                        "Sendspin client %r is unpaired; copy the pairing token from the Web UI Control tab",
+                        self.client_name,
                     )
                 vis_support = ClientHelloVisualizerSupport(buffer_capacity=4096)
                 vis_state = VisualizerStatePayload(

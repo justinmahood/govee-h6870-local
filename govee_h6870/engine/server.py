@@ -344,8 +344,10 @@ def create_app(
                 sendspin.set_latency_ms(int(body["latency_ms"]))
             if body.get("reconnect"):
                 await sendspin.reconnect()
-            manager.broadcast("sendspin_status", {"sendspin": sendspin.status_dict()})
-        return web.json_response({"sendspin": sendspin.status_dict()})
+            status = sendspin.status_dict()
+            manager.broadcast("sendspin_status", {"sendspin": status})
+            return web.json_response({"sendspin": status})
+        return web.json_response({"sendspin": sendspin.status_dict(include_pairing_token=True)})
 
     async def handle_presets_list(_req: web.Request) -> web.Response:
         return web.json_response(
