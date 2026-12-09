@@ -1,1392 +1,648 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8" />
-<meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Govee H6870 Local Engine</title>
-<style>
-  :root { color-scheme: dark; --bg:#0d1117; --card:#161b26; --border:#273144; --accent:#2563eb; --ok:#16a34a; --muted:#94a3b8; --text:#e6edf7; }
-  * { box-sizing: border-box; }
-  body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; margin: 0; padding: 16px; background: var(--bg); color: var(--text); max-width: 1080px; margin-inline: auto; }
-  header { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 14px; }
-  h1 { font-size: 1.25rem; margin: 0; }
-  .badge { display: inline-block; padding: 3px 10px; border-radius: 999px; font-size: 0.78rem; background: #1e293b; color: #cbd5e1; }
-  .badge.live { background: #14532d; color: #bbf7d0; }
-  .tabs { display: flex; gap: 8px; margin-bottom: 14px; border-bottom: 1px solid var(--border); padding-bottom: 10px; flex-wrap: wrap; }
-  .tab { background: #1e293b; color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 8px 14px; font-weight: 600; cursor: pointer; }
-  .tab.active { background: var(--accent); border-color: var(--accent); }
-  .panel { display: none; }
-  .panel.active { display: block; }
-  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
-  @media (max-width: 780px) { .grid { grid-template-columns: 1fr; } }
-  .card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 14px; }
-  .card h2 { font-size: 1rem; margin: 0 0 10px; }
-  .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-top: 8px; }
-  button { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 8px 13px; font-size: 0.88rem; font-weight: 600; cursor: pointer; }
-  button.sec { background: #334155; }
-  button.ok { background: var(--ok); }
-  button.warn { background: #dc2626; }
-  button.chip { background: #1e293b; border: 1px solid var(--border); font-weight: 500; }
-  button.chip.selected { background: var(--accent); border-color: var(--accent); }
-  .seg-group { display: flex; width: 100%; background: #0b0f17; border: 1px solid var(--border); border-radius: 9px; padding: 3px; gap: 3px; }
-  .seg-btn { flex: 1; background: transparent; color: var(--muted); border: 0; border-radius: 6px; padding: 7px 10px; font-size: 0.83rem; font-weight: 600; cursor: pointer; }
-  .seg-btn:hover { color: var(--text); }
-  .seg-btn.selected { background: var(--accent); color: #fff; }
-  .info-box { width: 100%; padding: 10px; background: #0e1420; border: 1px solid var(--border); border-radius: 8px; font-size: 0.82rem; color: var(--muted); line-height: 1.45; }
-  .slider-lbl { width: 112px; font-size: 0.86rem; display: inline-flex; align-items: center; gap: 5px; position: relative; }
-  .tip-wrap { position: relative; display: inline-flex; align-items: center; gap: 5px; }
-  .tip { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; background: #1e293b; border: 1px solid #3b4b68; color: var(--muted); font-size: 0.7rem; font-weight: 700; cursor: help; flex-shrink: 0; user-select: none; outline: none; }
-  .tip:hover, .tip:focus { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .tip-box { display: none; position: absolute; left: 0; bottom: calc(100% + 8px); width: 270px; max-width: calc(100vw - 48px); padding: 9px 11px; background: #0b1220; border: 1px solid #3b82f6; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.55); color: var(--text); font-size: 0.77rem; font-weight: 400; line-height: 1.45; z-index: 60; pointer-events: none; text-align: left; white-space: normal; }
-  .tip-right .tip-box { left: auto; right: 0; }
-  .tip-box strong { color: #93c5fd; }
-  .tip-box .dir { display: block; margin-top: 4px; color: #cbd5e1; }
-  .tip:hover .tip-box, .tip:focus .tip-box { display: block; }
-  button:disabled { opacity: 0.45; cursor: not-allowed; }
-  input[type="text"], input[type="number"], select { background: #0b0f17; color: var(--text); border: 1px solid var(--border); border-radius: 6px; padding: 7px 10px; font-size: 0.9rem; }
-  input[type="range"] { flex: 1; min-width: 140px; }
-  input[type="color"] { width: 38px; height: 32px; border: 1px solid var(--border); border-radius: 6px; background: transparent; padding: 0; cursor: pointer; }
-  .scene-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(185px, 1fr)); gap: 8px; max-height: 430px; overflow: auto; margin-top: 10px; }
-  .scene-btn { text-align: left; background: #101622; border: 1px solid var(--border); border-radius: 8px; padding: 9px 10px; color: var(--text); cursor: pointer; }
-  .scene-btn:hover { border-color: var(--accent); }
-  .scene-btn.selected { border-color: #38bdf8; background: #172554; }
-  .scene-btn .cat { font-size: 0.72rem; color: var(--muted); display: block; }
-  .scene-btn .tag { float: right; font-size: 0.68rem; padding: 1px 6px; border-radius: 4px; background: #1e3a8a; color: #bfdbfe; }
-  video, canvas { width: 100%; border-radius: 8px; background: #000; display: block; }
-  progress { width: 100%; height: 9px; margin-top: 8px; }
-  #mapLog { font-family: ui-monospace, monospace; font-size: 0.78rem; white-space: pre-wrap; background: #090d14; padding: 9px; border-radius: 8px; max-height: 150px; overflow: auto; margin-top: 8px; color: #cbd5e1; }
-  .layer-card { background: #0e1420; border: 1px solid var(--border); border-radius: 9px; padding: 10px; margin-top: 8px; }
-  .layer-card.muted { opacity: 0.52; }
-  .layer-hdr { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
-  .mini-btn { padding: 4px 8px; font-size: 0.76rem; border-radius: 6px; }
-  .param-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; margin-top: 8px; }
-  @media (max-width: 560px) { .param-grid { grid-template-columns: 1fr; } }
-  .param-item { display: flex; flex-direction: column; gap: 2px; font-size: 0.78rem; color: var(--muted); }
-  .param-item input[type="range"] { min-width: 0; width: 100%; }
-  .mod-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 6px; padding: 6px; background: #090e18; border: 1px solid #1f2a3d; border-radius: 6px; font-size: 0.76rem; }
-  .mod-row select, .mod-row input[type="number"] { padding: 4px 6px; font-size: 0.76rem; }
-  .meter-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 8px; }
-  .meter-col { font-size: 0.72rem; color: var(--muted); }
-  .meter-track { height: 7px; background: #0b0f17; border-radius: 4px; overflow: hidden; margin-top: 3px; border: 1px solid var(--border); }
-  .meter-fill { height: 100%; width: 0%; background: var(--accent); transition: width 45ms linear; }
-</style>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Govee H6870 Local Engine</title>
+  <link rel="stylesheet" href="./static/styles.css" />
 </head>
 <body>
-  <header>
-    <div>
-      <h1>Govee H6870 Local Engine</h1>
-      <span id="statusBadge" class="badge">Connecting...</span>
-      <span id="maBadge" class="badge">Music Assistant: connecting...</span>
-      <span id="wledBadge" class="badge">WLED: off</span>
-      <span id="ddpBadge" class="badge">DDP: idle</span>
-    </div>
-    <div class="row" style="margin-top:0">
-      <select id="devSelect"></select>
-      <button class="sec" id="btnDiscover">Discover LAN</button>
-    </div>
-  </header>
-
-  <div class="tabs">
-    <button class="tab active" data-tab="control">Control &amp; 3D Streams</button>
-    <button class="tab" data-tab="designer">Visualizer Designer</button>
-    <button class="tab" data-tab="scenes">All 161 Scenes &amp; Palette Studio</button>
-    <button class="tab" data-tab="mapper">3D Camera Mapper &amp; xLights</button>
-  </div>
-
-  <!-- TAB 1: CONTROL & STREAMS -->
-  <div id="tab-control" class="panel active">
-    <div class="grid">
-      <div class="card">
-        <h2>Power, Brightness &amp; RGBWIC</h2>
-        <div class="row">
-          <button id="btnOn" class="ok">Power ON</button>
-          <button id="btnOff" class="warn">Power OFF</button>
-          <button id="btnStopEffect" class="sec" title="Exit onboard scene or 3D stream and return to solid color">Stop Effect</button>
-        </div>
-        <div class="row">
-          <span style="width:82px">Brightness</span>
-          <input id="rngBri" type="range" min="1" max="100" value="100" />
-          <span id="lblBri" style="width:42px;text-align:right">100%</span>
-        </div>
-        <div class="row">
-          <span style="width:82px">Solid RGB</span>
-          <input id="colSolid" type="color" value="#ffb464" />
-          <button id="btnSolid" class="sec">Apply RGB</button>
-        </div>
-        <div class="row">
-          <span style="width:82px">White (K)</span>
-          <input id="rngKelvin" type="range" min="2000" max="9000" step="100" value="2700" />
-          <span id="lblKelvin" style="width:52px;text-align:right">2700K</span>
-          <button id="btnWhite" class="sec">Apply White</button>
-        </div>
-        <div class="row">
-          <span style="width:82px">Speed</span>
-          <input id="rngSpeed" type="range" min="0" max="100" value="50" />
-          <span id="lblSpeed" style="width:42px;text-align:right">50</span>
-        </div>
-        <div class="row">
-          <span style="width:82px">Stream FPS</span>
-          <input id="rngFps" type="range" min="10" max="50" value="30" />
-          <span id="lblFps" style="width:42px;text-align:right">30</span>
-        </div>
-      </div>
-
-      <div class="card">
-        <h2>Real-Time 3D &amp; 2D Streaming (243 px @ 30–50 FPS)</h2>
-        <div id="streamChips" class="row"></div>
-        <h2 style="margin-top:16px">Music &amp; External Sync <span style="font-size:0.76rem;font-weight:400;color:var(--muted)">(Virtual WLED :80 stays online in all modes)</span></h2>
-        <div class="seg-group" id="syncSourceGroup">
-          <button class="seg-btn" data-src="off">Off (Manual)</button>
-          <button class="seg-btn" data-src="sendspin">Sendspin (Clock + Art)</button>
-          <button class="seg-btn" data-src="wled_ddp">WLED Sync / DDP</button>
-        </div>
-        <div id="syncSourceHint" style="font-size:0.8rem;color:var(--muted);margin-top:6px"></div>
-
-        <div id="wledPanel" class="row" style="display:none;margin-top:8px">
-          <div class="info-box" id="wledInfoBox"></div>
-        </div>
-
-        <div id="audioVizPanel">
-          <div class="row" style="margin-top:10px;justify-content:space-between">
-            <span style="font-size:0.84rem;font-weight:600">3D Audio Visualizers <span style="font-weight:400;color:var(--muted)">(Sendspin &amp; WLED AudioSync)</span></span>
-            <span id="maNowPlaying" style="font-size:0.82rem;color:var(--muted)"></span>
-          </div>
-          <div id="ddpBypassNote" style="display:none;font-size:0.78rem;color:#fbbf24;margin-top:4px">
-            External DDP pixel stream active — visualizers below are bypassed while raw pixels pass through.
-          </div>
-          <div id="musicChips" class="row"></div>
-          <div class="row">
-            <span class="slider-lbl">Sensitivity
-              <span class="tip" tabindex="0" role="button" aria-label="Sensitivity help">?<span class="tip-box"><strong>Audio Sensitivity (10–300%)</strong><br>Scales how strongly visuals react to incoming audio levels &amp; beats.<span class="dir"><strong>← Left (lower):</strong> calmer &amp; subtler — only loud beats hit hard.</span><span class="dir"><strong>→ Right (higher):</strong> punchier &amp; brighter — quiet parts trigger big reactions.</span></span></span>
+  <div class="app-shell">
+    <!-- Persistent Top Hardware Shell -->
+    <header class="topbar">
+      <div class="topbar-inner">
+        <div class="topbar-row">
+          <div class="brand">
+            <span class="brand-mark" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <polygon points="12 2 4 20 20 20 12 2"></polygon>
+                <line x1="7.5" y1="14" x2="16.5" y2="14"></line>
+                <line x1="9.5" y1="9" x2="14.5" y2="9"></line>
+              </svg>
             </span>
-            <input id="rngMaSens" type="range" min="10" max="300" step="5" value="100" />
-            <span id="lblMaSens" style="width:62px;text-align:right">100%</span>
-          </div>
-          <div class="row">
-            <span class="slider-lbl">Smoothing
-              <span class="tip" tabindex="0" role="button" aria-label="Smoothing help">?<span class="tip-box"><strong>Envelope Smoothing (0–95%)</strong><br>Controls how fast brightness &amp; colors fade out after each beat.<span class="dir"><strong>← Left (0%):</strong> snappy &amp; raw — instant flashes with rapid drop-off.</span><span class="dir"><strong>→ Right (95%):</strong> silky &amp; fluid — reduces flicker with a slow, gliding fade.</span></span></span>
-            </span>
-            <input id="rngMaSmooth" type="range" min="0" max="95" step="5" value="35" />
-            <span id="lblMaSmooth" style="width:62px;text-align:right">35%</span>
-          </div>
-        </div>
-
-        <div id="sendspinPanel">
-          <div class="row">
-            <span class="slider-lbl">Sync Offset
-              <span class="tip" tabindex="0" role="button" aria-label="Sync Offset help">?<span class="tip-box"><strong>Sendspin Clock Offset (−500 to +2000 ms)</strong><br>Aligns the lights with your speakers' audio playback delay.<span class="dir"><strong>← Left (−ms):</strong> fires lights <em>earlier</em> (if lights lag behind the music).</span><span class="dir"><strong>→ Right (+ms):</strong> delays lights <em>later</em> (if lights flash ahead of AirPlay/Sonos/Cast speakers).</span></span></span>
-            </span>
-            <input id="rngLatency" type="range" min="-500" max="2000" step="25" value="0" />
-            <span id="lblLatency" style="width:62px;text-align:right">0 ms</span>
-          </div>
-          <div id="maPairBox" class="row" style="margin-top:10px;padding:9px;background:#0e1420;border:1px solid var(--border);border-radius:8px;display:none">
-            <div style="width:100%;font-size:0.8rem;color:var(--muted)">
-              Music Assistant Sendspin Pairing Token — paste into Music Assistant to pair <strong>Christmas Tree Lights</strong>:
+            <div class="brand-text">
+              <h1>Govee H6870 Local Engine</h1>
+              <span id="wsPill" class="ws-pill">
+                <span class="dot"></span>
+                <span id="wsText">Connecting</span>
+              </span>
             </div>
-            <input id="txtPairToken" type="text" readonly style="flex:1;min-width:180px;font-family:ui-monospace,monospace;font-size:0.78rem" />
-            <button id="btnCopyToken" class="sec">Copy Token</button>
-            <button id="btnReconnectMa" class="sec" title="Trigger a fresh Sendspin handshake after pasting the token">Reconnect</button>
+          </div>
+
+          <div class="device-bar">
+            <select id="devSelect" class="device-select" aria-label="Select Govee H6870 device"></select>
+            <button id="btnDiscover" class="sec" type="button" title="Scan local LAN for Govee H6870 strands">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="2"></circle>
+                <path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49"></path>
+                <path d="M19.07 4.93a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"></path>
+              </svg>
+              <span>Discover LAN</span>
+            </button>
           </div>
         </div>
-        <h2 style="margin-top:16px">Palette Preset</h2>
-        <div id="paletteChips" class="row"></div>
-      </div>
-    </div>
-  </div>
 
-  <!-- TAB 2: ALL 161 SCENES -->
-  <div id="tab-scenes" class="panel">
-    <div class="card">
-      <h2>All 161 Offline H6870 Built-in Scenes (0% CPU Onboard MCU)</h2>
-      <div class="row">
-        <input id="sceneSearch" type="text" placeholder="Search scenes (e.g. christmas, aurora, twinkle)..." style="flex:1;min-width:200px" />
-        <select id="sceneCat"><option value="">All Categories</option></select>
-        <label><input type="checkbox" id="chkCustomOnly" /> Customizable (type=5) only</label>
-        <button id="btnExitScene" class="warn">Exit Built-in Scene</button>
-      </div>
-      <div class="row" style="margin-top:10px;padding:10px;background:#0e1420;border-radius:8px;">
-        <span style="font-size:0.85rem;color:var(--muted)">Custom Palette Override (for type=5 scenes):</span>
-        <input id="cp1" type="color" value="#0080ff" />
-        <input id="cp2" type="color" value="#ff00c0" />
-        <input id="cp3" type="color" value="#ffffff" />
-        <button id="btnApplyCustomPal" class="sec">Use Custom Colors</button>
-        <button id="btnClearCustomPal" class="sec">Reset to Scene Default</button>
-      </div>
-      <div id="sceneList" class="scene-list"></div>
-    </div>
-  </div>
+        <!-- Always-Accessible Hardware Control Bar -->
+        <div class="hw-strip">
+          <button id="btnPowerToggle" class="power-toggle" type="button" aria-pressed="false" title="Toggle tree power">
+            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M18.36 6.64a9 9 0 1 1-12.73 0"></path>
+              <line x1="12" y1="2" x2="12" y2="12"></line>
+            </svg>
+            <span id="powerLabel">OFF</span>
+          </button>
 
-  <!-- TAB 3: 3D CAMERA MAPPER -->
-  <div id="tab-mapper" class="panel">
-    <div class="grid">
-      <div class="card">
-        <h2>1-Bulb Temporal 3D Camera Mapper</h2>
-        <p style="font-size:0.84rem;color:var(--muted);margin:0 0 8px">Prop your phone steady on a chair/tripod. Capture 2 front angles ~90° apart (0° &amp; 90°, ~30s each), then click Solve &amp; Save.</p>
-        <video id="video" playsinline autoplay muted></video>
-        <progress id="prog" value="0" max="243"></progress>
-        <div class="row">
-          <button id="btnCam">Start Camera</button>
-          <label>Angle (°): <input id="angle" type="number" value="0" min="0" max="359" step="15" style="width:66px" /></label>
-          <label>Thresh: <input id="thresh" type="number" value="45" min="10" max="140" style="width:58px" /></label>
-        </div>
-        <div class="row">
-          <button id="btnCapture" class="ok" disabled>Capture Angle (~30s)</button>
-          <button id="btnResetMap" class="warn">Clear Captures</button>
-        </div>
-      </div>
-
-      <div class="card">
-        <h2>3D Preview &amp; xLights Export</h2>
-        <div id="mapMetaBox" class="info-box" style="margin-bottom:8px">Loading active 3D map...</div>
-        <canvas id="overlay" width="480" height="360" style="cursor:grab;touch-action:none"></canvas>
-        <div class="row">
-          <button id="btnViewSpin" class="chip selected" title="Auto-rotate 3D preview">Auto-Spin</button>
-          <button id="btnViewFront" class="chip">Front</button>
-          <button id="btnViewSide" class="chip">Side</button>
-          <button id="btnViewTop" class="chip">Top</button>
-          <button id="btnColorMode" class="chip" title="Toggle LED color: strand order vs capture quality">Color: Strand</button>
-        </div>
-        <div class="row">
-          <button id="btnSolve" class="ok">Solve &amp; Save 3D Map</button>
-          <button id="btnUseCone" class="sec">Revert to Cone Spiral</button>
-          <button id="btnXmodel" class="sec">Download .xmodel</button>
-          <button id="btnMapJson" class="sec">Download .json</button>
-        </div>
-        <div id="mapLog">Ready. Open this HA Ingress page on your phone (over HTTPS) for direct camera access.</div>
-      </div>
-    </div>
-  </div>
-
-  <!-- TAB 4: VISUALIZER & ANIMATION DESIGNER -->
-  <div id="tab-designer" class="panel">
-    <div class="grid">
-      <div class="card">
-        <h2>Live 3D Preview &amp; Audio Test Bench</h2>
-        <canvas id="desCanvas" width="480" height="360" style="cursor:grab;touch-action:none"></canvas>
-        <div class="row">
-          <span class="tip-wrap">
-            <button id="btnDesTree" class="sec">Send Live to Tree: OFF</button>
-            <span class="tip" tabindex="0" role="button" aria-label="Send Live to Tree help">?<span class="tip-box"><strong>Send Live to Tree</strong><br>Streams your draft directly to the physical lights in real time (even if Live Sync is Off). Automatically restores your previous light state when turned off or when you leave this tab.</span></span>
-          </span>
-          <button id="btnDesPause" class="sec">Pause</button>
-          <button id="btnDesSpin" class="chip selected">Auto-Spin</button>
-          <button id="btnDesFront" class="chip">Front</button>
-          <button id="btnDesTop" class="chip">Top</button>
-        </div>
-        <div class="row">
-          <span class="slider-lbl" style="width:120px">Preview Speed
-            <span class="tip" tabindex="0" role="button" aria-label="Preview Speed help">?<span class="tip-box"><strong>Preview Speed (0–100)</strong><br>Simulates your device's Effect Speed slider.<span class="dir"><strong>&larr; Left:</strong> slower motion across all layers.</span><span class="dir"><strong>&rarr; Right:</strong> faster waves, sweeps, and ripples.</span></span></span>
-          </span>
-          <input id="rngDesSpeed" type="range" min="0" max="100" value="50" />
-          <span id="lblDesSpeed" style="width:42px;text-align:right">50</span>
-        </div>
-        <div style="margin-top:12px;padding:10px;background:#0e1420;border:1px solid var(--border);border-radius:8px">
-          <div class="row" style="margin-top:0;justify-content:space-between">
-            <span class="tip-wrap">
-              <strong style="font-size:0.84rem">Audio Simulator</strong>
-              <span class="tip" tabindex="0" role="button" aria-label="Audio Simulator help">?<span class="tip-box"><strong>Audio Test Bench</strong><br>Feeds synthetic bass, mids, highs, and beats into your draft so you can design audio-reactive visualizers without playing music.<span class="dir"><strong>Live Music:</strong> mirrors real Sendspin or WLED AudioSync audio whenever Music Assistant is playing.</span><span class="dir"><strong>Tap Beat / Downbeat:</strong> manually fires a regular beat (<em>peak</em>) or bar-1 accent (<em>downbeat</em>).</span></span></span>
+          <div class="hw-bri">
+            <span class="hw-bri-icon" aria-hidden="true" title="Master Brightness">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="4"></circle>
+                <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+              </svg>
             </span>
-            <span id="desAudioStatus" style="font-size:0.76rem;color:var(--muted)">Synthetic 120 BPM</span>
+            <input id="rngBri" type="range" min="1" max="100" value="100" aria-label="Master brightness" />
+            <span id="lblBri" class="hw-bri-val">100%</span>
+          </div>
+
+          <span class="hw-divider" aria-hidden="true"></span>
+
+          <div class="owner-cluster">
+            <span id="ownerPill" class="owner-pill">
+              <span id="ownerDot" class="dot"></span>
+              <span id="ownerLabel" class="owner-label">Waiting for device...</span>
+            </span>
+            <button id="btnStopEffect" class="warn mini-btn" type="button" disabled title="Stop active stream or onboard scene and return to solid color">
+              Stop
+            </button>
+          </div>
+
+          <div class="health-pills">
+            <button id="pillMap" class="pill-btn" type="button" data-jump="mapper" title="Active 3D geometry map">
+              <span id="pillMapDot" class="dot"></span>
+              <span id="pillMapText">Cone 3D</span>
+            </button>
+            <button id="pillMa" class="pill-btn" type="button" data-jump="control" title="Music Assistant Sendspin status">
+              <span id="pillMaDot" class="dot"></span>
+              <span id="pillMaText">Sendspin</span>
+            </button>
+            <button id="pillWled" class="pill-btn" type="button" data-jump="mapper" title="Virtual WLED HTTP and DDP listener status">
+              <span id="pillWledDot" class="dot"></span>
+              <span id="pillWledText">WLED / DDP</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Primary Navigation -->
+        <nav class="nav-tabs" role="tablist" aria-label="Workspace navigation">
+          <button class="tab active" role="tab" aria-selected="true" data-tab="control" type="button">
+            Control
+          </button>
+          <button class="tab" role="tab" aria-selected="false" data-tab="scenes" type="button">
+            Scenes <span id="tabSceneCount" class="tab-count">161</span>
+          </button>
+          <button class="tab" role="tab" aria-selected="false" data-tab="designer" type="button">
+            Designer
+          </button>
+          <button class="tab" role="tab" aria-selected="false" data-tab="mapper" type="button">
+            3D Map &amp; Setup
+          </button>
+        </nav>
+      </div>
+    </header>
+
+    <!-- ============================================================ -->
+    <!-- TAB 1: CONTROL (LIVE PLAY)                                   -->
+    <!-- ============================================================ -->
+    <section id="tab-control" class="panel active" role="tabpanel">
+      <div class="grid-2">
+        <!-- Left Column: Solid/White/Palette + 3D/2D Streams -->
+        <div class="stack-col">
+          <div class="card">
+            <div class="card-hdr">
+              <div class="card-title-group">
+                <h2>Solid Color &amp; White</h2>
+                <p class="card-sub">Direct RGBWIC hardware output over LAN</p>
+              </div>
+              <div class="row">
+                <button id="btnOn" class="sec mini-btn" type="button">On</button>
+                <button id="btnOff" class="sec mini-btn" type="button">Off</button>
+              </div>
+            </div>
+
+            <div class="section-label">Solid RGB</div>
+            <div class="row">
+              <input id="colSolid" type="color" value="#ffb464" aria-label="Solid RGB color" />
+              <span id="lblHex" class="hex-tag">#FFB464</span>
+              <button id="btnSolid" class="sec" type="button">Apply RGB</button>
+              <div id="quickSwatches" class="swatch-bar" aria-label="Quick color swatches"></div>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="section-label">
+              <span>White Temperature</span>
+              <span id="lblKelvin" class="slider-val" style="width:auto">2700K</span>
+            </div>
+            <div class="row">
+              <input id="rngKelvin" class="kelvin-range" type="range" min="2000" max="9000" step="100" value="2700" aria-label="White color temperature in Kelvin" />
+              <button id="btnWhite" class="sec" type="button">Apply White</button>
+            </div>
+            <div class="row" style="margin-top:8px">
+              <button class="chip mini-btn kelvin-quick" data-k="2200" type="button">2200K Candle</button>
+              <button class="chip mini-btn kelvin-quick" data-k="2700" type="button">2700K Warm</button>
+              <button class="chip mini-btn kelvin-quick" data-k="4000" type="button">4000K Neutral</button>
+              <button class="chip mini-btn kelvin-quick" data-k="6500" type="button">6500K Daylight</button>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="section-label">
+              <span>Active Palette Preset</span>
+              <button type="button" class="tip" data-tip-id="paletteGlobal" aria-label="Palette Preset help">?</button>
+            </div>
+            <div id="paletteChips" class="chip-grid"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-hdr">
+              <div class="card-title-group">
+                <h2>3D &amp; 2D Live Streams</h2>
+                <p class="card-sub">243-pixel real-time spatial rendering on the local engine</p>
+              </div>
+            </div>
+
+            <div id="streamChips" class="effect-grid"></div>
+
+            <div class="divider"></div>
+
+            <div class="slider-row" style="margin-top:0">
+              <span class="slider-lbl">
+                Effect Speed
+                <button type="button" class="tip" data-tip-id="streamSpeed" aria-label="Effect Speed help">?</button>
+              </span>
+              <input id="rngSpeed" type="range" min="0" max="100" value="50" aria-label="Effect speed" />
+              <span id="lblSpeed" class="slider-val">50</span>
+            </div>
+
+            <div class="slider-row">
+              <span class="slider-lbl">
+                Stream FPS
+                <button type="button" class="tip" data-tip-id="streamFps" aria-label="Stream FPS help">?</button>
+              </span>
+              <input id="rngFps" type="range" min="10" max="50" value="30" aria-label="Stream frame rate" />
+              <span id="lblFps" class="slider-val">30 FPS</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- Right Column: Music & External Sync -->
+        <div class="stack-col">
+          <div class="card">
+            <div class="card-hdr">
+              <div class="card-title-group">
+                <h2>
+                  Music &amp; External Sync
+                  <button type="button" class="tip" data-tip-id="syncArbiter" aria-label="Sync priority help">?</button>
+                </h2>
+                <p class="card-sub">Single-owner frame arbiter · Virtual WLED :80 stays reachable in all modes</p>
+              </div>
+            </div>
+
+            <div class="seg-group" id="syncSourceGroup" role="group" aria-label="Live sync priority mode">
+              <button class="seg-btn" data-src="off" type="button">Off (Manual)</button>
+              <button class="seg-btn" data-src="sendspin" type="button">Sendspin (Clock + Art)</button>
+              <button class="seg-btn" data-src="wled_ddp" type="button">WLED Sync / DDP</button>
+            </div>
+            <div id="syncSourceHint" class="card-sub" style="margin-top:8px;line-height:1.45"></div>
+
+            <!-- Virtual WLED / DDP Status Banner -->
+            <div id="wledPanel" style="display:none;margin-top:10px">
+              <div id="wledInfoBox" class="info-box"></div>
+            </div>
+
+            <!-- Sendspin Pairing Prompt -->
+            <div id="maPairBox" class="pair-box">
+              <div class="pair-box-title">
+                Sendspin Pairing Token — paste into Music Assistant to pair <strong id="pairClientName">Christmas Tree Lights</strong>:
+              </div>
+              <div class="row">
+                <input id="txtPairToken" class="mono-input" type="text" readonly style="flex:1;min-width:160px" aria-label="Sendspin pairing token" />
+                <button id="btnCopyToken" class="sec mini-btn" type="button">Copy Token</button>
+                <button id="btnReconnectMa" class="sec mini-btn" type="button" title="Trigger a fresh Sendspin handshake after pasting the token">Reconnect</button>
+              </div>
+            </div>
+
+            <!-- Now Playing + Live Album Art Colors -->
+            <div id="maNowPlayingBar" class="now-playing-bar" style="display:none">
+              <span class="now-playing-meta">
+                <span class="dot ok"></span>
+                <span id="maNowPlaying"></span>
+              </span>
+              <span id="maAlbumSwatches" class="pal-dots" title="Live album-art palette from Sendspin"></span>
+            </div>
+
+            <!-- DDP Passthrough Warning -->
+            <div id="ddpBypassNote" class="info-box warn" style="display:none;margin-top:10px">
+              External DDP pixel stream active. Internal visualizers below are bypassed while raw external pixels pass through.
+            </div>
+
+            <!-- Audio Visualizers & Reactivity Tuning -->
+            <div id="audioVizPanel">
+              <div class="section-label" style="margin-top:14px">
+                <span>3D Audio Visualizers</span>
+                <span style="font-weight:500;text-transform:none;letter-spacing:0">Sendspin &amp; WLED AudioSync</span>
+              </div>
+              <div id="musicChips" class="effect-grid"></div>
+
+              <div class="divider"></div>
+
+              <div class="slider-row" style="margin-top:0">
+                <span class="slider-lbl">
+                  Sensitivity
+                  <button type="button" class="tip" data-tip-id="maSens" aria-label="Sensitivity help">?</button>
+                </span>
+                <input id="rngMaSens" type="range" min="10" max="300" step="5" value="100" aria-label="Audio sensitivity" />
+                <span id="lblMaSens" class="slider-val">100%</span>
+              </div>
+
+              <div class="slider-row">
+                <span class="slider-lbl">
+                  Smoothing
+                  <button type="button" class="tip" data-tip-id="maSmooth" aria-label="Smoothing help">?</button>
+                </span>
+                <input id="rngMaSmooth" type="range" min="0" max="95" step="5" value="35" aria-label="Envelope smoothing" />
+                <span id="lblMaSmooth" class="slider-val">35%</span>
+              </div>
+            </div>
+
+            <!-- Sendspin Clock Offset -->
+            <div id="sendspinPanel">
+              <div class="slider-row">
+                <span class="slider-lbl">
+                  Sync Offset
+                  <button type="button" class="tip" data-tip-id="maLatency" aria-label="Sync Offset help">?</button>
+                </span>
+                <input id="rngLatency" type="range" min="-500" max="2000" step="25" value="0" aria-label="Sendspin clock offset in milliseconds" />
+                <span id="lblLatency" class="slider-val">0 ms</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- TAB 2: ALL 161 ONBOARD SCENES                                -->
+    <!-- ============================================================ -->
+    <section id="tab-scenes" class="panel" role="tabpanel">
+      <div class="card">
+        <div class="card-hdr">
+          <div class="card-title-group">
+            <h2>Onboard H6870 Firmware Scenes</h2>
+            <p class="card-sub">161 hardware-native scenes running directly on the Govee MCU (0% host streaming CPU)</p>
           </div>
           <div class="row">
-            <select id="desAudioMode" style="flex:1">
-              <option value="beat_120">Beat Loop (Kick / Snare / Hat)</option>
-              <option value="bass_drop">Heavy Bass Drop</option>
-              <option value="treble_sparkle">Sparkly Treble</option>
-              <option value="calm">Calm Ambient</option>
-              <option value="live">Live Music (Sendspin / WLED)</option>
-              <option value="manual">Manual Sliders</option>
-            </select>
-            <button id="btnTapBeat" class="sec mini-btn">Tap Beat</button>
-            <button id="btnTapDownbeat" class="sec mini-btn">Tap Downbeat</button>
-          </div>
-          <div id="desBpmRow" class="row">
-            <span style="width:52px;font-size:0.8rem">BPM</span>
-            <input id="rngDesBpm" type="range" min="60" max="180" step="2" value="120" />
-            <span id="lblDesBpm" style="width:42px;text-align:right;font-size:0.8rem">120</span>
-          </div>
-          <div id="desManualBox" style="display:none;margin-top:6px">
-            <div class="row"><span style="width:52px;font-size:0.78rem">Bass</span><input id="rngManBass" type="range" min="0" max="100" value="50" /><span id="lblManBass" style="width:36px;text-align:right;font-size:0.78rem">50%</span></div>
-            <div class="row"><span style="width:52px;font-size:0.78rem">Mids</span><input id="rngManMids" type="range" min="0" max="100" value="40" /><span id="lblManMids" style="width:36px;text-align:right;font-size:0.78rem">40%</span></div>
-            <div class="row"><span style="width:52px;font-size:0.78rem">Highs</span><input id="rngManHighs" type="range" min="0" max="100" value="35" /><span id="lblManHighs" style="width:36px;text-align:right;font-size:0.78rem">35%</span></div>
-          </div>
-          <div class="meter-grid">
-            <div class="meter-col">Bass<div class="meter-track"><div id="mtrBass" class="meter-fill" style="background:#ef4444"></div></div></div>
-            <div class="meter-col">Mids<div class="meter-track"><div id="mtrMids" class="meter-fill" style="background:#22c55e"></div></div></div>
-            <div class="meter-col">Highs<div class="meter-track"><div id="mtrHighs" class="meter-fill" style="background:#38bdf8"></div></div></div>
-            <div class="meter-col">Peak<div class="meter-track"><div id="mtrPeak" class="meter-fill" style="background:#f59e0b"></div></div></div>
+            <span id="sceneCountBadge" class="count-badge">161 scenes</span>
+            <button id="btnExitScene" class="warn mini-btn" type="button" disabled>Exit Scene</button>
           </div>
         </div>
-      </div>
 
-      <div class="card">
-        <h2>Preset &amp; Layer Stack</h2>
-        <div class="row" style="margin-top:0">
-          <select id="desPresetSelect" style="flex:1;min-width:160px"></select>
-          <button id="btnDesNew" class="sec mini-btn">New Blank</button>
-          <button id="btnDesExport" class="sec mini-btn" title="Copy preset JSON to clipboard">Export JSON</button>
-          <button id="btnDesImport" class="sec mini-btn" title="Paste preset JSON">Import JSON</button>
-        </div>
-        <div class="row">
-          <input id="desName" type="text" placeholder="Preset Name" style="flex:1;min-width:140px" />
-          <span class="tip-wrap tip-right">
-            <select id="desCat">
-              <option value="music">Music Visualizer</option>
-              <option value="stream">3D Stream</option>
-              <option value="both">Both (Stream + Music)</option>
+        <div class="scenes-toolbar">
+          <div class="row">
+            <div class="search-wrap">
+              <span class="search-icon" aria-hidden="true">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                  <circle cx="11" cy="11" r="8"></circle>
+                  <line x1="21" y1="21" x2="16.65" y2="16.65"></line>
+                </svg>
+              </span>
+              <input id="sceneSearch" type="text" placeholder="Search scenes (christmas, aurora, twinkle, snow)..." aria-label="Search onboard scenes" />
+              <button id="btnClearSearch" class="search-clear" type="button" aria-label="Clear search">&times;</button>
+            </div>
+            <select id="sceneCat" aria-label="Filter by scene category">
+              <option value="">All Categories</option>
             </select>
-            <span class="tip" tabindex="0" role="button" aria-label="Preset Category help">?<span class="tip-box"><strong>Where This Preset Appears</strong><span class="dir"><strong>Music Visualizer:</strong> appears under 3D Audio Visualizers (Sendspin &amp; WLED AudioSync) and HA's Music Visualizer select.</span><span class="dir"><strong>3D Stream:</strong> appears under Real-Time 3D Streams and HA's Light Effects dropdown.</span><span class="dir"><strong>Both:</strong> available in both lists.</span></span></span>
-          </span>
-          <span class="tip-wrap tip-right">
-            <select id="desPalette"></select>
-            <span class="tip" tabindex="0" role="button" aria-label="Preset Palette help">?<span class="tip-box"><strong>Color Palette</strong><span class="dir"><strong>Default:</strong> follows the tree's currently selected palette (or live album-art colors during Sendspin playback).</span><span class="dir"><strong>Named / Custom Colors:</strong> locks specific colors into this preset.</span></span></span>
-          </span>
+            <label class="check-pill">
+              <input type="checkbox" id="chkCustomOnly" />
+              <span>Colorable (type=5) only</span>
+            </label>
+          </div>
+
+          <div id="sceneCatPills" class="cat-pills" aria-label="Quick category filters"></div>
         </div>
-        <div id="desCustomColsRow" class="row" style="display:none;padding:8px;background:#0e1420;border-radius:8px">
-          <span style="font-size:0.78rem;color:var(--muted)">Custom Colors:</span>
-          <input id="dc1" type="color" value="#ff2244" />
-          <input id="dc2" type="color" value="#22dd66" />
-          <input id="dc3" type="color" value="#ffdd66" />
-          <input id="dc4" type="color" value="#3399ff" />
+
+        <!-- Palette Override Studio (type=5) -->
+        <div id="paletteStudio" class="palette-studio">
+          <div class="row row-between">
+            <div class="row" style="gap:6px">
+              <strong style="font-size:0.84rem">Palette Override Studio (type=5)</strong>
+              <button type="button" class="tip" data-tip-id="type5Studio" aria-label="Palette Override help">?</button>
+              <span id="type5Status" class="card-sub"></span>
+            </div>
+            <div class="row">
+              <input id="cp1" type="color" value="#0080ff" aria-label="Custom color 1" />
+              <input id="cp2" type="color" value="#ff00c0" aria-label="Custom color 2" />
+              <input id="cp3" type="color" value="#ffffff" aria-label="Custom color 3" />
+              <button id="btnApplyCustomPal" class="sec mini-btn" type="button">Apply Custom Colors</button>
+              <button id="btnClearCustomPal" class="ghost mini-btn" type="button">Reset Default</button>
+            </div>
+          </div>
+          <div id="type5Presets" class="chip-grid"></div>
         </div>
-        <div class="row" style="justify-content:space-between;margin-top:12px">
-          <span class="tip-wrap">
-            <strong style="font-size:0.86rem">Layers (bottom &rarr; top)</strong>
-            <span class="tip" tabindex="0" role="button" aria-label="Layers help">?<span class="tip-box"><strong>Composable Layer Stack</strong><br>Layers render in order from #1 (bottom base) up to #6 (top). Combine a calm base layer (<em>replace</em>) with glowing overlays like ripples or sparkles (<em>add</em>), or use <em>multiply</em> to carve moving masks.</span></span>
-          </span>
-          <button id="btnAddLayer" class="sec mini-btn">+ Add Layer</button>
-        </div>
-        <div id="desLayers"></div>
-        <div class="row" style="margin-top:12px">
-          <button id="btnDesSave" class="ok">Save Preset</button>
-          <button id="btnDesSaveApply">Save &amp; Apply</button>
-          <button id="btnDesDelete" class="warn" disabled>Delete</button>
-        </div>
-        <div id="desStatus" style="font-size:0.8rem;color:var(--muted);margin-top:6px"></div>
+
+        <div id="sceneList" class="scene-list" role="list"></div>
       </div>
-    </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- TAB 3: DESIGNER (VISUALIZER STUDIO)                          -->
+    <!-- ============================================================ -->
+    <section id="tab-designer" class="panel" role="tabpanel">
+      <div class="designer-layout">
+        <!-- Stage & Audio Test Bench (Left / Sticky on Desktop) -->
+        <div class="designer-stage-col">
+          <div class="card">
+            <div class="card-hdr" style="margin-bottom:10px">
+              <div class="card-title-group">
+                <h2>Live 3D Stage</h2>
+                <p class="card-sub">25 FPS backend renderer over WebSocket</p>
+              </div>
+              <div class="row">
+                <button id="btnDesPause" class="sec mini-btn" type="button">Pause</button>
+              </div>
+            </div>
+
+            <div class="stage-frame">
+              <canvas id="desCanvas" width="480" height="380"></canvas>
+              <span id="desGeoTag" class="stage-overlay-tl">Cone 3D</span>
+              <span class="stage-overlay-br">Drag to orbit</span>
+            </div>
+
+            <div class="row" style="margin-top:10px">
+              <button id="btnDesTree" class="sec live-tree-btn" type="button">
+                <span id="desTreeDot" class="dot"></span>
+                <span id="desTreeText">Send Live to Tree: OFF</span>
+              </button>
+              <button type="button" class="tip" data-tip-id="desTree" aria-label="Send Live to Tree help">?</button>
+              <div class="row" style="gap:4px">
+                <button id="btnDesSpin" class="chip mini-btn selected" type="button">Spin</button>
+                <button id="btnDesFront" class="chip mini-btn" type="button">Front</button>
+                <button id="btnDesSide" class="chip mini-btn" type="button">Side</button>
+                <button id="btnDesTop" class="chip mini-btn" type="button">Top</button>
+              </div>
+            </div>
+
+            <div class="slider-row">
+              <span class="slider-lbl">
+                Preview Speed
+                <button type="button" class="tip" data-tip-id="desSpeed" aria-label="Preview Speed help">?</button>
+              </span>
+              <input id="rngDesSpeed" type="range" min="0" max="100" value="50" aria-label="Preview speed" />
+              <span id="lblDesSpeed" class="slider-val">50</span>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-hdr" style="margin-bottom:10px">
+              <div class="card-title-group">
+                <h2>
+                  Audio Test Bench
+                  <button type="button" class="tip" data-tip-id="desAudioSim" aria-label="Audio Test Bench help">?</button>
+                </h2>
+              </div>
+              <span id="desAudioStatus" class="count-badge">Synthetic 120 BPM</span>
+            </div>
+
+            <div class="row">
+              <select id="desAudioMode" style="flex:1;min-width:170px" aria-label="Audio simulator source">
+                <option value="beat_120">Beat Loop (Kick / Snare / Hat)</option>
+                <option value="bass_drop">Heavy Bass Drop</option>
+                <option value="treble_sparkle">Sparkly Treble</option>
+                <option value="calm">Calm Ambient</option>
+                <option value="live">Live Music (Sendspin / WLED)</option>
+                <option value="manual">Manual Sliders</option>
+              </select>
+              <button id="btnTapBeat" class="sec mini-btn" type="button">Tap Beat</button>
+              <button id="btnTapDownbeat" class="sec mini-btn" type="button">Downbeat</button>
+            </div>
+
+            <div id="desBpmRow" class="slider-row">
+              <span class="slider-lbl" style="width:52px">BPM</span>
+              <input id="rngDesBpm" type="range" min="60" max="180" step="2" value="120" aria-label="Synthetic audio BPM" />
+              <span id="lblDesBpm" class="slider-val" style="width:42px">120</span>
+            </div>
+
+            <div id="desManualBox" style="display:none;margin-top:6px">
+              <div class="slider-row"><span class="slider-lbl" style="width:52px">Bass</span><input id="rngManBass" type="range" min="0" max="100" value="50" /><span id="lblManBass" class="slider-val" style="width:42px">50%</span></div>
+              <div class="slider-row"><span class="slider-lbl" style="width:52px">Mids</span><input id="rngManMids" type="range" min="0" max="100" value="40" /><span id="lblManMids" class="slider-val" style="width:42px">40%</span></div>
+              <div class="slider-row"><span class="slider-lbl" style="width:52px">Highs</span><input id="rngManHighs" type="range" min="0" max="100" value="35" /><span id="lblManHighs" class="slider-val" style="width:42px">35%</span></div>
+            </div>
+
+            <div class="meter-grid">
+              <div class="meter-col">Sub / Bass<div class="meter-track"><div id="mtrBass" class="meter-fill" style="background:linear-gradient(90deg,#dc2626,#f87171)"></div></div></div>
+              <div class="meter-col">Mids<div class="meter-track"><div id="mtrMids" class="meter-fill" style="background:linear-gradient(90deg,#16a34a,#4ade80)"></div></div></div>
+              <div class="meter-col">Highs<div class="meter-track"><div id="mtrHighs" class="meter-fill" style="background:linear-gradient(90deg,#0284c7,#38bdf8)"></div></div></div>
+              <div class="meter-col">Beat Peak<div class="meter-track"><div id="mtrPeak" class="meter-fill" style="background:linear-gradient(90deg,#d97706,#fbbf24)"></div></div></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Inspector & Layer Stack (Right) -->
+        <div class="card">
+          <div class="card-hdr">
+            <div class="card-title-group">
+              <h2>Preset &amp; Layer Stack</h2>
+              <p class="card-sub">Compose up to 6 layers blended bottom to top with audio/LFO modulators</p>
+            </div>
+            <div class="row" style="gap:5px">
+              <button id="btnDesNew" class="sec mini-btn" type="button">New Blank</button>
+              <button id="btnDesImport" class="sec mini-btn" type="button" title="Paste preset JSON">Import</button>
+              <button id="btnDesExport" class="sec mini-btn" type="button" title="Copy preset JSON to clipboard">Export</button>
+            </div>
+          </div>
+
+          <div class="row">
+            <select id="desPresetSelect" style="flex:1;min-width:180px" aria-label="Load saved preset or starter template"></select>
+          </div>
+
+          <div class="row" style="margin-top:8px">
+            <input id="desName" type="text" placeholder="Preset Name" style="flex:1 1 160px" aria-label="Preset name" />
+            <div class="row" style="gap:5px">
+              <select id="desCat" aria-label="Preset category">
+                <option value="music">Music Visualizer</option>
+                <option value="stream">3D Stream</option>
+                <option value="both">Both (Stream + Music)</option>
+              </select>
+              <button type="button" class="tip" data-tip-id="desCat" aria-label="Preset Category help">?</button>
+            </div>
+            <div class="row" style="gap:5px">
+              <select id="desPalette" aria-label="Preset color palette"></select>
+              <button type="button" class="tip" data-tip-id="desPalette" aria-label="Preset Palette help">?</button>
+            </div>
+          </div>
+
+          <div id="desCustomColsRow" class="row" style="display:none;margin-top:8px;padding:9px 11px;background:var(--bg-well);border:1px solid var(--border-subtle);border-radius:var(--radius-sm)">
+            <span style="font-size:0.78rem;color:var(--text-secondary)">Custom Colors:</span>
+            <input id="dc1" type="color" value="#ff2244" aria-label="Custom preset color 1" />
+            <input id="dc2" type="color" value="#22dd66" aria-label="Custom preset color 2" />
+            <input id="dc3" type="color" value="#ffdd66" aria-label="Custom preset color 3" />
+            <input id="dc4" type="color" value="#3399ff" aria-label="Custom preset color 4" />
+          </div>
+
+          <div class="row" style="margin-top:10px">
+            <button id="btnDesSave" class="ok" type="button">Save Preset</button>
+            <button id="btnDesSaveApply" type="button">Save &amp; Apply</button>
+            <button id="btnDesDelete" class="warn" type="button" disabled style="margin-left:auto">Delete</button>
+          </div>
+          <div id="desStatus" class="status-line"></div>
+
+          <div class="divider"></div>
+
+          <div class="row row-between">
+            <div class="row" style="gap:6px">
+              <strong style="font-size:0.86rem">Layers (bottom &rarr; top)</strong>
+              <span id="desLayerCount" class="count-badge">1 / 6</span>
+              <button type="button" class="tip" data-tip-id="desLayers" aria-label="Layers help">?</button>
+            </div>
+            <button id="btnAddLayer" class="sec mini-btn" type="button">+ Add Layer</button>
+          </div>
+
+          <div id="desLayers"></div>
+        </div>
+      </div>
+    </section>
+
+    <!-- ============================================================ -->
+    <!-- TAB 4: 3D MAP & SETUP                                        -->
+    <!-- ============================================================ -->
+    <section id="tab-mapper" class="panel" role="tabpanel">
+      <div class="stack-col">
+        <div class="grid-2">
+          <!-- Current 3D Map Viewer -->
+          <div class="card">
+            <div class="card-hdr">
+              <div class="card-title-group">
+                <h2>Current 3D LED Map</h2>
+                <p class="card-sub">Coordinates used by all 3D streams, visualizers, and xLights export</p>
+              </div>
+              <span id="mapSourceBadge" class="count-badge">Cone Spiral</span>
+            </div>
+
+            <div id="mapMetaBox" class="info-box" style="margin-bottom:10px">Loading active 3D map...</div>
+
+            <div class="stage-frame">
+              <canvas id="overlay" width="480" height="360"></canvas>
+              <span class="stage-overlay-br">Drag to orbit</span>
+            </div>
+
+            <div class="row" style="margin-top:10px">
+              <button id="btnViewSpin" class="chip mini-btn selected" type="button" title="Auto-rotate 3D preview">Auto-Spin</button>
+              <button id="btnViewFront" class="chip mini-btn" type="button">Front</button>
+              <button id="btnViewSide" class="chip mini-btn" type="button">Side</button>
+              <button id="btnViewTop" class="chip mini-btn" type="button">Top</button>
+              <button id="btnColorMode" class="chip mini-btn" type="button" style="margin-left:auto" title="Toggle LED color: strand order vs capture quality">Color: Strand</button>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="row row-between">
+              <div class="row">
+                <button id="btnXmodel" class="sec" type="button">Download .xmodel</button>
+                <button id="btnMapJson" class="sec" type="button">Download .json</button>
+              </div>
+              <button id="btnUseCone" class="sec" type="button">Revert to Cone Spiral</button>
+            </div>
+          </div>
+
+          <!-- Phone Camera 3D Mapper -->
+          <div class="card">
+            <div class="card-hdr">
+              <div class="card-title-group">
+                <h2>Phone Camera 3D Mapper</h2>
+                <p class="card-sub">1-bulb temporal triangulation directly from your phone browser</p>
+              </div>
+            </div>
+
+            <div class="step-strip">
+              <div class="step-item"><strong>1. Aim Camera</strong>Prop phone steady facing tree center.</div>
+              <div class="step-item"><strong>2. Capture 2+ Views</strong>Scan 0&deg; and 90&deg; (~30s each).</div>
+              <div class="step-item"><strong>3. Solve &amp; Save</strong>Triangulate 250 LED 3D positions.</div>
+            </div>
+
+            <div class="cam-wrap">
+              <video id="video" playsinline autoplay muted></video>
+              <div class="cam-crosshair" aria-hidden="true"><div class="cam-ring"></div></div>
+            </div>
+
+            <div class="prog-wrap">
+              <progress id="prog" value="0" max="243"></progress>
+              <span id="lblProg" class="slider-val" style="width:64px">0 / 243</span>
+            </div>
+
+            <div class="row" style="margin-top:10px">
+              <button id="btnCam" type="button">Start Camera</button>
+              <label class="row" style="gap:5px;font-size:0.8rem;color:var(--text-secondary)">
+                <span>Angle (&deg;)</span>
+                <input id="angle" type="number" value="0" min="0" max="359" step="15" style="width:68px" />
+              </label>
+              <label class="row" style="gap:5px;font-size:0.8rem;color:var(--text-secondary)">
+                <span>Thresh</span>
+                <button type="button" class="tip" data-tip-id="mapThresh" aria-label="Detection threshold help">?</button>
+                <input id="thresh" type="number" value="45" min="10" max="140" style="width:62px" />
+              </label>
+            </div>
+
+            <div class="row" style="margin-top:10px">
+              <button id="btnCapture" class="ok" type="button" disabled>Capture Angle (~30s)</button>
+              <button id="btnSolve" class="sec" type="button">Solve &amp; Save 3D Map</button>
+              <button id="btnResetMap" class="warn mini-btn" type="button" style="margin-left:auto">Clear Captures</button>
+            </div>
+
+            <div id="mapLog">Ready. Open this HA Ingress page on your phone over HTTPS for camera access.</div>
+          </div>
+        </div>
+
+        <!-- Device & Integration Diagnostics -->
+        <div class="card">
+          <div class="card-hdr">
+            <div class="card-title-group">
+              <h2>Device &amp; Integration Diagnostics</h2>
+              <p class="card-sub">Live hardware parameters, Virtual WLED/DDP endpoints, and manual device registration</p>
+            </div>
+            <span id="diagVersion" class="count-badge">v0.3</span>
+          </div>
+
+          <div class="diag-grid">
+            <div class="diag-group">
+              <h3>Active Hardware</h3>
+              <div id="diagHw" class="kv-list"></div>
+            </div>
+            <div class="diag-group">
+              <h3>Virtual WLED &amp; Pixel Bridges</h3>
+              <div id="diagWled" class="kv-list"></div>
+            </div>
+            <div class="diag-group">
+              <h3>Music Assistant Sendspin</h3>
+              <div id="diagSendspin" class="kv-list"></div>
+            </div>
+          </div>
+
+          <div class="divider"></div>
+
+          <div class="row">
+            <span style="font-size:0.8rem;color:var(--text-secondary);font-weight:600">Add Device by LAN IP:</span>
+            <input id="txtAddIp" class="mono-input" type="text" placeholder="192.168.1.50" style="width:155px" aria-label="Device LAN IP address" />
+            <input id="txtAddName" type="text" placeholder="Optional name (e.g. Living Room Tree)" style="flex:1;min-width:170px;max-width:260px" aria-label="Optional device name" />
+            <button id="btnAddDevice" class="sec" type="button">Add Device</button>
+            <span id="addDevStatus" class="card-sub"></span>
+          </div>
+        </div>
+      </div>
+    </section>
   </div>
 
-<script>
-const $ = id => document.getElementById(id);
-let devices = [];
-let allScenes = [];
-let streamEffects = [];
-let musicVisualizers = [];
-let sendspinState = {};
-let wledState = {};
-let palettes = [];
-let selectedId = null;
+  <!-- Viewport-Aware Floating Tooltip Popover -->
+  <div id="uiTooltip" role="tooltip" aria-hidden="true"></div>
 
-function relUrl(path) {
-  return new URL(path, window.location.href).toString();
-}
-
-async function api(path, body = null) {
-  const opts = body !== null
-    ? { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }
-    : {};
-  const r = await fetch(relUrl(path), opts);
-  return r.json();
-}
-
-function currentDev() {
-  return devices.find(d => d.id === selectedId) || devices[0] || null;
-}
-
-async function sendCmd(data) {
-  const d = currentDev();
-  if (!d) return;
-  await api(`./api/devices/${encodeURIComponent(d.id)}/command`, data);
-}
-
-// Tabs
-document.querySelectorAll('.tab').forEach(btn => {
-  btn.onclick = () => {
-    const prevTab = document.querySelector('.tab.active')?.dataset.tab;
-    document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
-    document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
-    btn.classList.add('active');
-    $('tab-' + btn.dataset.tab).classList.add('active');
-    if (btn.dataset.tab === 'mapper') loadCurrentMap();
-    if (btn.dataset.tab === 'designer') openDesigner();
-    else if (prevTab === 'designer') closeDesigner();
-  };
-});
-
-function renderUI() {
-  const sel = $('devSelect');
-  const prev = selectedId || sel.value;
-  sel.innerHTML = devices.map(d => `<option value="${d.id}">${d.name} (${d.ip})</option>`).join('');
-  if (devices.length) {
-    selectedId = devices.some(d => d.id === prev) ? prev : devices[0].id;
-    sel.value = selectedId;
-  }
-  const d = currentDev();
-  if (!d) {
-    $('statusBadge').textContent = 'No H6870 found — click Discover LAN';
-    return;
-  }
-  const modeLabel = {
-    off: 'OFF',
-    color: 'Solid Color',
-    white: `White (${d.kelvin || 2700}K)`,
-    scene: `Onboard Scene · ${d.effect || ''}`,
-    stream: `Add-on Stream · ${d.effect || ''}`,
-    music: `Music Assistant · ${d.music_visualizer || ''}`,
-    ddp: `External DDP (${d.ddp_fps} FPS)`,
-    designer: `Designer · ${d.effect || 'Preview'}`,
-  }[d.mode] || d.mode;
-  $('statusBadge').textContent = `${d.on ? 'ON' : 'OFF'} · ${modeLabel}${d.has_camera_map ? ' · Camera 3D' : ' · Cone 3D'}`;
-  $('statusBadge').className = 'badge' + (d.on ? ' live' : '');
-  const hasActiveEffect = d.on && (d.mode === 'scene' || d.mode === 'stream');
-  $('btnStopEffect').disabled = !hasActiveEffect;
-  $('btnExitScene').disabled = !(d.on && d.mode === 'scene');
-  $('ddpBadge').textContent = d.ddp_fps > 0 ? `DDP LIVE: ${d.ddp_fps} FPS` : (d.ddp_enabled ? 'DDP: listening (4048)' : 'DDP: off');
-  $('ddpBadge').className = 'badge' + (d.ddp_fps > 0 ? ' live' : '');
-  if (wledState.enabled) {
-    const mdnsTag = wledState.mdns_active ? ' + mDNS' : '';
-    $('wledBadge').textContent = `WLED: :${wledState.http_port || 80}${mdnsTag}`;
-    $('wledBadge').className = 'badge live';
-  } else {
-    $('wledBadge').textContent = 'WLED: disabled';
-    $('wledBadge').className = 'badge';
-  }
-
-  if (sendspinState.streaming) {
-    $('maBadge').textContent = `Music Assistant: LIVE (${d.music_visualizer})`;
-    $('maBadge').className = 'badge live';
-  } else if (sendspinState.connected) {
-    const pTag = sendspinState.paired ? 'paired' : 'unpaired';
-    $('maBadge').textContent = `Music Assistant: connected (${pTag})`;
-    $('maBadge').className = 'badge live';
-  } else {
-    $('maBadge').textContent = sendspinState.enabled === false ? 'Music Assistant: disabled' : 'Music Assistant: disconnected';
-    $('maBadge').className = 'badge';
-  }
-  const showPair = !!(sendspinState.pairing_token && !sendspinState.paired);
-  $('maPairBox').style.display = showPair ? 'flex' : 'none';
-  if (sendspinState.pairing_token) {
-    $('txtPairToken').value = sendspinState.pairing_token;
-  }
-  const syncSrc = d.sync_source || (d.music_sync_enabled ? 'sendspin' : (d.ddp_enabled ? 'wled_ddp' : 'off'));
-  $('syncSourceGroup').querySelectorAll('button').forEach(b => {
-    b.classList.toggle('selected', b.dataset.src === syncSrc);
-  });
-  const hints = {
-    off: 'Manual control only — ignores Sendspin, WLED AudioSync, and DDP takeover.',
-    sendspin: 'Sendspin (clock-synced + album art) takes priority for our 3D visualizers; WLED AudioSync & DDP still work whenever Sendspin is idle.',
-    wled_ddp: 'Sendspin paused — driven by MA WLED AudioSync (UDP 11988 → 3D visualizers) or external DDP pixels (UDP 4048, LedFx/xLights passthrough).',
-  };
-  $('syncSourceHint').textContent = hints[syncSrc] || '';
-  $('audioVizPanel').style.display = syncSrc === 'off' ? 'none' : 'block';
-  $('audioVizPanel').style.opacity = d.ddp_fps > 0 ? '0.55' : '1';
-  $('ddpBypassNote').style.display = d.ddp_fps > 0 ? 'block' : 'none';
-  $('sendspinPanel').style.display = syncSrc === 'sendspin' ? 'block' : 'none';
-  $('wledPanel').style.display = (syncSrc === 'wled_ddp' || d.ddp_fps > 0 || wledState.audiosync_streaming) ? 'flex' : 'none';
-  const wPort = wledState.http_port || 80;
-  let wledLive = 'Idle — ready for MA WLED AudioSync (UDP 11988) or DDP pixel passthrough (UDP 4048)';
-  if (d.ddp_fps > 0) wledLive = `<strong style="color:#bbf7d0">External DDP Pixel Passthrough LIVE (${d.ddp_fps} FPS)</strong> — external app renders effects`;
-  else if (wledState.audiosync_streaming) wledLive = `<strong style="color:#bbf7d0">MA WLED AudioSync V2 LIVE (UDP ${wledState.audiosync_port || 11988})</strong> — rendering via 3D visualizers below`;
-  $('wledInfoBox').innerHTML = `<strong>Virtual WLED Ready</strong> (HTTP <code>:${wPort}/json</code>${wledState.mdns_active ? ' · mDNS advertised' : ''})<br>${wledLive}`;
-
-  const np = [sendspinState.artist, sendspinState.title].filter(Boolean).join(' — ');
-  $('maNowPlaying').textContent = np ? `Now playing: ${np}` : '';
-  const sens = typeof d.music_sensitivity === 'number' ? d.music_sensitivity : 100;
-  $('rngMaSens').value = sens; $('lblMaSens').textContent = sens + '%';
-  const smooth = typeof d.music_smoothing === 'number' ? d.music_smoothing : 35;
-  $('rngMaSmooth').value = smooth; $('lblMaSmooth').textContent = smooth + '%';
-  if (typeof sendspinState.latency_ms === 'number') {
-    $('rngLatency').value = sendspinState.latency_ms;
-    $('lblLatency').textContent = sendspinState.latency_ms + ' ms';
-  }
-
-  $('musicChips').innerHTML = (musicVisualizers.length ? musicVisualizers : (d.music_visualizers || [])).map(v =>
-    `<button class="chip ${d.music_visualizer === v ? 'selected' : ''}" data-vis="${v}">${v}</button>`
-  ).join('');
-  $('musicChips').querySelectorAll('button').forEach(b => b.onclick = () => sendCmd({ music_visualizer: b.dataset.vis }));
-
-  $('rngBri').value = d.brightness; $('lblBri').textContent = d.brightness + '%';
-  $('rngKelvin').value = d.kelvin || 2700; $('lblKelvin').textContent = (d.kelvin || 2700) + 'K';
-  $('rngSpeed').value = d.speed; $('lblSpeed').textContent = d.speed;
-  $('rngFps').value = d.stream_fps; $('lblFps').textContent = d.stream_fps;
-  if (d.rgb && d.rgb.length === 3) {
-    $('colSolid').value = '#' + d.rgb.map(x => x.toString(16).padStart(2, '0')).join('');
-  }
-
-  $('streamChips').innerHTML = streamEffects.map(e =>
-    `<button class="chip ${d.effect === e ? 'selected' : ''}" data-eff="${e}">${e}</button>`
-  ).join('');
-  $('streamChips').querySelectorAll('button').forEach(b => b.onclick = () => sendCmd({ effect: b.dataset.eff }));
-
-  $('paletteChips').innerHTML = palettes.map(p =>
-    `<button class="chip ${d.palette === p && (!d.custom_colors || !d.custom_colors.length) ? 'selected' : ''}" data-pal="${p}">${p}</button>`
-  ).join('');
-  $('paletteChips').querySelectorAll('button').forEach(b => b.onclick = () => sendCmd({ palette: b.dataset.pal }));
-
-  renderScenes();
-}
-
-function renderScenes() {
-  const q = $('sceneSearch').value.trim().toLowerCase();
-  const cat = $('sceneCat').value;
-  const custOnly = $('chkCustomOnly').checked;
-  const d = currentDev();
-  const active = d ? d.effect : '';
-  const filtered = allScenes.filter(s =>
-    (!cat || s.category === cat) &&
-    (!custOnly || s.customizable) &&
-    (!q || s.name.toLowerCase().includes(q) || s.category.toLowerCase().includes(q))
-  );
-  $('sceneList').innerHTML = filtered.map(s => `
-    <button class="scene-btn ${active === s.label ? 'selected' : ''}" data-label="${s.label.replace(/"/g, '&quot;')}">
-      ${s.customizable ? '<span class="tag">custom</span>' : ''}
-      <strong>${s.name}</strong>
-      <span class="cat">${s.category} · #${s.code}</span>
-    </button>
-  `).join('');
-  $('sceneList').querySelectorAll('button').forEach(b => b.onclick = () => sendCmd({ scene: b.dataset.label }));
-}
-
-// Wire controls
-$('devSelect').onchange = e => { selectedId = e.target.value; renderUI(); loadCurrentMap(); };
-$('btnDiscover').onclick = async () => { const r = await api('./api/discover', {}); devices = r.devices || []; renderUI(); };
-$('btnOn').onclick = () => sendCmd({ on: true });
-$('btnOff').onclick = () => sendCmd({ on: false });
-$('btnStopEffect').onclick = () => sendCmd({ stop_effect: true });
-$('btnExitScene').onclick = () => sendCmd({ stop_effect: true });
-$('syncSourceGroup').querySelectorAll('button').forEach(b => {
-  b.onclick = () => sendCmd({ sync_source: b.dataset.src });
-});
-$('rngMaSens').oninput = e => $('lblMaSens').textContent = e.target.value + '%';
-$('rngMaSens').onchange = e => sendCmd({ music_sensitivity: +e.target.value });
-$('rngMaSmooth').oninput = e => $('lblMaSmooth').textContent = e.target.value + '%';
-$('rngMaSmooth').onchange = e => sendCmd({ music_smoothing: +e.target.value });
-$('rngLatency').oninput = e => $('lblLatency').textContent = e.target.value + ' ms';
-$('rngLatency').onchange = e => api('./api/sendspin', { latency_ms: +e.target.value });
-$('btnCopyToken').onclick = async () => {
-  const inp = $('txtPairToken');
-  inp.select();
-  try { await navigator.clipboard.writeText(inp.value); } catch { document.execCommand('copy'); }
-  $('btnCopyToken').textContent = 'Copied!';
-  setTimeout(() => { $('btnCopyToken').textContent = 'Copy Token'; }, 1500);
-};
-$('btnReconnectMa').onclick = () => api('./api/sendspin', { reconnect: true });
-$('rngBri').oninput = e => $('lblBri').textContent = e.target.value + '%';
-$('rngBri').onchange = e => sendCmd({ brightness: +e.target.value });
-$('btnSolid').onclick = () => {
-  const h = $('colSolid').value.slice(1);
-  sendCmd({ rgb: [parseInt(h.slice(0,2),16), parseInt(h.slice(2,4),16), parseInt(h.slice(4,6),16)] });
-};
-$('rngKelvin').oninput = e => $('lblKelvin').textContent = e.target.value + 'K';
-$('btnWhite').onclick = () => sendCmd({ kelvin: +$('rngKelvin').value });
-$('rngSpeed').oninput = e => $('lblSpeed').textContent = e.target.value;
-$('rngSpeed').onchange = e => sendCmd({ speed: +e.target.value });
-$('rngFps').oninput = e => $('lblFps').textContent = e.target.value;
-$('rngFps').onchange = e => sendCmd({ stream_fps: +e.target.value });
-$('sceneSearch').oninput = renderScenes;
-$('sceneCat').onchange = renderScenes;
-$('chkCustomOnly').onchange = renderScenes;
-$('btnApplyCustomPal').onclick = () => sendCmd({ custom_colors: [$('cp1').value, $('cp2').value, $('cp3').value] });
-$('btnClearCustomPal').onclick = () => sendCmd({ palette: 'Default' });
-
-// WebSocket live push
-function connectWS() {
-  const wsUrl = relUrl('./ws').replace(/^http/, 'ws');
-  const ws = new WebSocket(wsUrl);
-  ws.onmessage = ev => {
-    const msg = JSON.parse(ev.data);
-    if (msg.type === 'snapshot') {
-      devices = msg.devices || [];
-      streamEffects = msg.stream_effects || [];
-      musicVisualizers = msg.music_visualizers || [];
-      sendspinState = msg.sendspin || {};
-      wledState = msg.wled || {};
-      palettes = msg.palettes || [];
-      renderUI();
-      if (!currentMapData && devices.length) loadCurrentMap();
-    } else if (msg.type === 'sendspin_status' && msg.sendspin) {
-      sendspinState = msg.sendspin;
-      renderUI();
-    } else if (msg.type === 'wled_status' && msg.wled) {
-      wledState = msg.wled;
-      renderUI();
-    } else if (msg.type === 'presets_update') {
-      if (msg.stream_effects) streamEffects = msg.stream_effects;
-      if (msg.music_visualizers) musicVisualizers = msg.music_visualizers;
-      if (msg.presets) {
-        desSavedPresets = msg.presets;
-        renderDesPresetPicker();
-      }
-      renderUI();
-    } else if (msg.type === 'device_update' && msg.device) {
-      const idx = devices.findIndex(d => d.id === msg.device.id);
-      if (idx >= 0) devices[idx] = msg.device;
-      else devices.push(msg.device);
-      renderUI();
-    }
-  };
-  ws.onclose = () => { $('statusBadge').textContent = 'Reconnecting...'; setTimeout(connectWS, 2000); };
-}
-
-// Load full 161-scene catalog once
-api('./api/scenes').then(r => {
-  allScenes = r.scenes || [];
-  const cats = [...new Set(allScenes.map(s => s.category))];
-  $('sceneCat').innerHTML = '<option value="">All Categories</option>' + cats.map(c => `<option value="${c}">${c}</option>`).join('');
-  renderScenes();
-});
-connectWS();
-
-// ---------- 3D Camera Mapper & Interactive 3D Map Preview ----------
-const video = $('video'), overlay = $('overlay'), ctx = overlay.getContext('2d', { willReadFrequently: true });
-const sleep = ms => new Promise(r => setTimeout(r, ms));
-const mlog = m => { $('mapLog').textContent += '\n' + m; $('mapLog').scrollTop = $('mapLog').scrollHeight; };
-
-let currentMapData = null;
-let previewYaw = 0.6;
-let previewPitch = 0.28;
-let previewAutoSpin = true;
-let previewColorMode = 'strand'; // 'strand' | 'quality'
-let isCapturing = false;
-let dragState = null;
-
-async function loadCurrentMap() {
-  const d = currentDev();
-  if (!d) return;
-  try {
-    currentMapData = await api(`./api/devices/${encodeURIComponent(d.id)}/map`);
-    updateMapMetaBox();
-    draw3DMap();
-  } catch (e) {
-    $('mapMetaBox').textContent = 'Failed loading active 3D map: ' + e.message;
-  }
-}
-
-function updateMapMetaBox() {
-  const m = currentMapData;
-  if (!m) return;
-  const pend = (m.pending_captures || []).length
-    ? ` · Pending captures: ${(m.pending_captures || []).map(c => `${c.angle_deg}° (${c.points})`).join(', ')}`
-    : '';
-  if (m.has_camera_map) {
-    const st = m.stats || {};
-    const when = m.saved_at ? new Date(m.saved_at).toLocaleString() : 'saved on disk';
-    $('mapMetaBox').innerHTML =
-      `<strong style="color:#bbf7d0">Saved Camera 3D Map</strong> (${m.led_count} LEDs · ${m.captures_used || '?'} angles · ${when})<br>` +
-      `2+ views: <strong>${st.multi_view_leds ?? '?'}</strong> · 1 view: <strong>${st.single_view_leds ?? '?'}</strong> · Interpolated: <strong>${st.interpolated_leds ?? '?'}</strong>${pend}`;
-  } else {
-    $('mapMetaBox').innerHTML =
-      `<strong>Default Parametric Cone Spiral</strong> (${m.led_count} LEDs · ${m.turns || 11} turns · ${m.top_down ? 'top-down' : 'bottom-up'})<br>` +
-      `Drag preview to inspect wrap geometry, or capture 2+ camera angles on the left to save a custom 3D map.${pend}`;
-  }
-}
-
-function draw3DMap() {
-  if (isCapturing || !currentMapData || !currentMapData.leds) return;
-  const w = overlay.width, h = overlay.height;
-  ctx.fillStyle = '#070b12';
-  ctx.fillRect(0, 0, w, h);
-
-  const cosY = Math.cos(previewYaw), sinY = Math.sin(previewYaw);
-  const cosP = Math.cos(previewPitch), sinP = Math.sin(previewPitch);
-  const scale = Math.min(w, h) * 0.42;
-  const cx = w * 0.5, cy = h * 0.52;
-
-  function project(x, y, z) {
-    const zc = (z - 0.5) * 1.85;
-    const rx = x * cosY - y * sinY;
-    const ry = x * sinY + y * cosY;
-    const rz = zc * cosP - ry * sinP;
-    const depth = zc * sinP + ry * cosP;
-    const persp = 3.2 / (3.2 - depth * 0.65);
-    return { sx: cx + rx * scale * persp, sy: cy - rz * scale * persp, depth, persp };
-  }
-
-  // Subtle base ring + vertical tree axis
-  ctx.strokeStyle = 'rgba(148,163,184,0.18)';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  for (let i = 0; i <= 48; i++) {
-    const a = (i / 48) * Math.PI * 2;
-    const p = project(Math.cos(a), Math.sin(a), 0);
-    if (i === 0) ctx.moveTo(p.sx, p.sy); else ctx.lineTo(p.sx, p.sy);
-  }
-  ctx.stroke();
-  const axBot = project(0, 0, 0), axTop = project(0, 0, 1);
-  ctx.beginPath();
-  ctx.moveTo(axBot.sx, axBot.sy);
-  ctx.lineTo(axTop.sx, axTop.sy);
-  ctx.stroke();
-
-  const leds = currentMapData.leds;
-  const proj = leds.map(l => ({ ...l, ...project(l.x, l.y, l.z) }));
-
-  // Faint strand connection line so wrap order is immediately visible
-  ctx.strokeStyle = 'rgba(148,163,184,0.22)';
-  ctx.lineWidth = 1;
-  ctx.beginPath();
-  proj.forEach((p, idx) => {
-    if (idx === 0) ctx.moveTo(p.sx, p.sy); else ctx.lineTo(p.sx, p.sy);
-  });
-  ctx.stroke();
-
-  // Depth-sorted glowing LEDs
-  const sorted = [...proj].sort((a, b) => a.depth - b.depth);
-  const n = Math.max(1, leds.length - 1);
-  for (const p of sorted) {
-    let color;
-    if (previewColorMode === 'quality' && currentMapData.has_camera_map) {
-      color = p.observed_views >= 2 ? '#22c55e' : (p.observed_views === 1 ? '#38bdf8' : '#f59e0b');
-    } else {
-      const hue = (p.index / n) * 290;
-      color = `hsl(${hue}, 95%, 60%)`;
-    }
-    const r = Math.max(1.8, 2.7 * p.persp);
-    ctx.globalAlpha = Math.max(0.35, Math.min(1, 0.72 + p.depth * 0.25));
-    ctx.fillStyle = color;
-    ctx.beginPath();
-    ctx.arc(p.sx, p.sy, r, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  ctx.globalAlpha = 1;
-
-  // Legend overlay
-  ctx.fillStyle = 'rgba(203,213,225,0.85)';
-  ctx.font = '11px -apple-system, BlinkMacSystemFont, sans-serif';
-  const label = currentMapData.has_camera_map ? 'Camera 3D Map' : 'Cone Spiral';
-  const legend = (previewColorMode === 'quality' && currentMapData.has_camera_map)
-    ? `${label} · Green: 2+ views  Blue: 1 view  Amber: interpolated`
-    : `${label} · Red = LED 0 → Violet = LED ${leds.length - 1} · Drag to rotate`;
-  ctx.fillText(legend, 10, h - 10);
-}
-
-function previewTick() {
-  if (previewAutoSpin && !dragState && !isCapturing && $('tab-mapper').classList.contains('active') && currentMapData) {
-    previewYaw += 0.012;
-    draw3DMap();
-  }
-  requestAnimationFrame(previewTick);
-}
-requestAnimationFrame(previewTick);
-
-overlay.onpointerdown = e => {
-  if (isCapturing) return;
-  dragState = { x: e.clientX, y: e.clientY, yaw: previewYaw, pitch: previewPitch };
-  previewAutoSpin = false;
-  $('btnViewSpin').classList.remove('selected');
-  overlay.style.cursor = 'grabbing';
-  overlay.setPointerCapture(e.pointerId);
-};
-overlay.onpointermove = e => {
-  if (!dragState) return;
-  previewYaw = dragState.yaw + (e.clientX - dragState.x) * 0.012;
-  previewPitch = Math.max(-1.45, Math.min(1.45, dragState.pitch + (e.clientY - dragState.y) * 0.01));
-  draw3DMap();
-};
-overlay.onpointerup = overlay.onpointercancel = () => {
-  dragState = null;
-  overlay.style.cursor = 'grab';
-};
-
-$('btnViewSpin').onclick = () => {
-  previewAutoSpin = !previewAutoSpin;
-  $('btnViewSpin').classList.toggle('selected', previewAutoSpin);
-};
-$('btnViewFront').onclick = () => { previewAutoSpin = false; $('btnViewSpin').classList.remove('selected'); previewYaw = 0; previewPitch = 0.15; draw3DMap(); };
-$('btnViewSide').onclick = () => { previewAutoSpin = false; $('btnViewSpin').classList.remove('selected'); previewYaw = Math.PI / 2; previewPitch = 0.15; draw3DMap(); };
-$('btnViewTop').onclick = () => { previewAutoSpin = false; $('btnViewSpin').classList.remove('selected'); previewYaw = 0; previewPitch = 1.45; draw3DMap(); };
-$('btnColorMode').onclick = () => {
-  previewColorMode = previewColorMode === 'strand' ? 'quality' : 'strand';
-  $('btnColorMode').textContent = previewColorMode === 'strand' ? 'Color: Strand' : 'Color: Quality';
-  draw3DMap();
-};
-$('btnMapJson').onclick = () => {
-  const d = currentDev();
-  if (!d) return;
-  window.open(relUrl(`./api/devices/${encodeURIComponent(d.id)}/map`), '_blank');
-};
-
-function grabRGB(w, h) { ctx.drawImage(video, 0, 0, w, h); return ctx.getImageData(0, 0, w, h).data; }
-
-function findSinglePeak(img, prev, w, h, thresh) {
-  let best = thresh, bx = -1, by = -1;
-  for (let y = 0; y < h; y += 2) {
-    const row = y * w;
-    for (let x = 0; x < w; x += 2) {
-      const p = (row + x) * 4;
-      const dL = ((img[p]-prev[p]) + (img[p+1]-prev[p+1]) + (img[p+2]-prev[p+2])) / 3;
-      if (dL > best) { best = dL; bx = x; by = y; }
-    }
-  }
-  if (bx < 0) return null;
-  let sx = 0, sy = 0, sw = 0;
-  for (let y = Math.max(0, by-7); y <= Math.min(h-1, by+7); y++) {
-    const row = y * w;
-    for (let x = Math.max(0, bx-7); x <= Math.min(w-1, bx+7); x++) {
-      const p = (row + x) * 4;
-      const dL = ((img[p]-prev[p]) + (img[p+1]-prev[p+1]) + (img[p+2]-prev[p+2])) / 3;
-      if (dL > thresh * 0.5) { sx += x * dL; sy += y * dL; sw += dL; }
-    }
-  }
-  return sw > 0 ? { cx: sx / sw, cy: sy / sw } : null;
-}
-
-$('btnCam').onclick = async () => {
-  try {
-    const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment', width: { ideal: 480 }, height: { ideal: 360 } }, audio: false });
-    video.srcObject = stream; await video.play();
-    overlay.width = video.videoWidth || 480; overlay.height = video.videoHeight || 360;
-    $('btnCapture').disabled = false;
-    mlog(`Camera ready (${overlay.width}x${overlay.height}).`);
-  } catch (e) { mlog('Camera error: ' + e.message); }
-};
-
-$('btnCapture').onclick = async () => {
-  const d = currentDev(); if (!d) return;
-  $('btnCapture').disabled = true;
-  isCapturing = true;
-  const ang = parseFloat($('angle').value) || 0, thresh = parseInt($('thresh').value) || 45;
-  const w = overlay.width, h = overlay.height;
-  try {
-    mlog(`Capturing ${ang}° (243 single-bulb frames, keep camera still)...`);
-    await api(`./api/devices/${d.id}/mapper/pattern`, { mode: 'off', arm: true });
-    await sleep(320);
-    let prev = new Uint8ClampedArray(grabRGB(w, h));
-    const bg = document.createElement('canvas'); bg.width = w; bg.height = h;
-    bg.getContext('2d').drawImage(video, 0, 0, w, h);
-    const pts = [];
-    for (let i = 0; i < 243; i++) {
-      await api(`./api/devices/${d.id}/mapper/pattern`, { mode: 'single', k: i });
-      await sleep(115);
-      const img = new Uint8ClampedArray(grabRGB(w, h));
-      const pk = findSinglePeak(img, prev, w, h, thresh);
-      if (pk) pts.push({ index: i, u: (pk.cx / w) * 2 - 1, v: 1 - (pk.cy / h), cx: pk.cx, cy: pk.cy });
-      prev = img; $('prog').value = i + 1;
-      if (i % 15 === 14 || i === 242) {
-        ctx.drawImage(bg, 0, 0);
-        for (const p of pts) {
-          ctx.fillStyle = `hsl(${(p.index/243)*300},100%,55%)`;
-          ctx.beginPath(); ctx.arc(p.cx, p.cy, 2.8, 0, Math.PI * 2); ctx.fill();
-        }
-      }
-    }
-    await api(`./api/devices/${d.id}/mapper/pattern`, { mode: 'off' });
-    await api(`./api/devices/${d.id}/mapper/capture`, { angle_deg: ang, points: pts.map(({index,u,v}) => ({index,u,v})) });
-    mlog(`Saved ${ang}°: ${pts.length} visible LEDs.`);
-    $('angle').value = (ang + 90) % 360;
-  } finally { isCapturing = false; $('btnCapture').disabled = false; loadCurrentMap(); }
-};
-
-$('btnResetMap').onclick = async () => { const d = currentDev(); if (d) { await api(`./api/devices/${d.id}/mapper/reset`, {}); mlog('Cleared pending captures.'); loadCurrentMap(); } };
-$('btnUseCone').onclick = async () => { const d = currentDev(); if (d) { await api(`./api/devices/${d.id}/mapper/reset`, { clear_saved: true }); mlog('Reverted to parametric cone spiral.'); loadCurrentMap(); } };
-$('btnXmodel').onclick = () => { const d = currentDev(); if (d) window.location.href = relUrl(`./api/devices/${d.id}/xmodel`); };
-$('btnSolve').onclick = async () => {
-  const d = currentDev(); if (!d) return;
-  const r = await api(`./api/devices/${d.id}/mapper/solve`, {});
-  if (r.error) { mlog('Error: ' + r.error); return; }
-  mlog('3D Map saved! ' + JSON.stringify(r.stats));
-  loadCurrentMap();
-};
-
-// ---------- Visualizer & Animation Designer ----------
-const desCanvas = $('desCanvas'), desCtx = desCanvas.getContext('2d');
-let desSchema = null;
-let desTemplates = [];
-let desSavedPresets = [];
-let desDraft = null;
-let desEditingSavedId = null;
-let desWs = null;
-let desFrameBytes = null;
-let desSendToTree = false;
-let desPaused = false;
-let desYaw = 0.6, desPitch = 0.25, desAutoSpin = true, desDrag = null;
-
-function deepClone(obj) { return JSON.parse(JSON.stringify(obj)); }
-
-function defaultLayer(gen = 'wave') {
-  const gdef = (desSchema && desSchema.generators && desSchema.generators[gen]) || { axes: ['spiral'], default_axis: 'spiral', params: [] };
-  const params = {};
-  (gdef.params || []).forEach(p => { params[p.key] = p.default; });
-  return {
-    generator: gen,
-    axis: gdef.default_axis || (gdef.axes && gdef.axes[0]) || '',
-    blend: 'replace',
-    opacity: 1.0,
-    enabled: true,
-    color_source: 'palette',
-    solid_color: '#ffaa44',
-    color_offset: 0.0,
-    params,
-    modulators: [],
-  };
-}
-
-async function ensureDesignerLoaded() {
-  if (!currentMapData && devices.length) await loadCurrentMap();
-  if (!desSchema) {
-    const res = await api('./api/presets');
-    desSavedPresets = res.presets || [];
-    desTemplates = res.templates || [];
-    desSchema = res.schema || {};
-    populateDesPalettes();
-    renderDesPresetPicker();
-    if (!desDraft) {
-      loadDraftFrom(desSavedPresets[0] || desTemplates[0] || {
-        id: 'my_custom_viz', name: 'My Custom Visualizer', category: 'both',
-        palette: 'Christmas Classic', custom_colors: [], layers: [defaultLayer('wave')],
-      }, !!desSavedPresets[0]);
-    }
-  } else {
-    populateDesPalettes();
-    renderDesPresetPicker();
-  }
-}
-
-function populateDesPalettes() {
-  const palNames = palettes.length ? palettes : ['Default', 'Christmas Classic', 'Candy Cane', 'Warm Starlight', 'Winter Ice', 'Aurora', 'Cyberpunk', 'Cozy Fireplace'];
-  const cur = $('desPalette').value || (desDraft && (desDraft.custom_colors && desDraft.custom_colors.length ? '__custom__' : desDraft.palette)) || 'Default';
-  $('desPalette').innerHTML = palNames.map(p => `<option value="${p}">${p}</option>`).join('') + '<option value="__custom__">Custom Colors...</option>';
-  $('desPalette').value = cur;
-}
-
-function renderDesPresetPicker() {
-  const sel = $('desPresetSelect');
-  if (!sel) return;
-  let html = '';
-  if (desSavedPresets.length) {
-    html += '<optgroup label="Saved Custom Presets">' +
-      desSavedPresets.map(p => `<option value="saved:${p.id}">${p.name} (${p.category})</option>`).join('') +
-      '</optgroup>';
-  }
-  if (desTemplates.length) {
-    html += '<optgroup label="Starter Templates">' +
-      desTemplates.map(t => `<option value="tpl:${t.id}">${t.name} (${t.category})</option>`).join('') +
-      '</optgroup>';
-  }
-  sel.innerHTML = html;
-  if (desEditingSavedId && desSavedPresets.some(p => p.id === desEditingSavedId)) {
-    sel.value = 'saved:' + desEditingSavedId;
-  }
-}
-
-function loadDraftFrom(obj, isSaved) {
-  desDraft = deepClone(obj);
-  desEditingSavedId = isSaved ? desDraft.id : null;
-  if (!isSaved) {
-    desDraft.id = '';
-    if (!desDraft.name.endsWith(' Copy') && desTemplates.some(t => t.name === desDraft.name)) {
-      desDraft.name = desDraft.name;
-    }
-  }
-  $('desName').value = desDraft.name || '';
-  $('desCat').value = desDraft.category || 'both';
-  const useCustom = Array.isArray(desDraft.custom_colors) && desDraft.custom_colors.length > 0;
-  $('desPalette').value = useCustom ? '__custom__' : (desDraft.palette || 'Default');
-  $('desCustomColsRow').style.display = useCustom ? 'flex' : 'none';
-  if (useCustom) {
-    ['dc1','dc2','dc3','dc4'].forEach((id, i) => { if (desDraft.custom_colors[i]) $(id).value = desDraft.custom_colors[i]; });
-  }
-  $('btnDesDelete').disabled = !desEditingSavedId;
-  renderDesLayers();
-  pushDesignerConfig();
-}
-
-function renderDesLayers() {
-  const box = $('desLayers');
-  if (!desDraft || !desSchema) return;
-  const gens = desSchema.generators || {};
-  const blends = desSchema.blend_modes || ['replace', 'add', 'screen', 'max', 'multiply'];
-  const mSrcs = desSchema.modulator_sources || [];
-  const mTgts = desSchema.modulator_targets || [];
-  const mCurves = desSchema.modulator_curves || ['linear', 'sqrt', 'pow2'];
-
-  box.innerHTML = desDraft.layers.map((layer, idx) => {
-    const gdef = gens[layer.generator] || { axes: [], params: [] };
-    const axes = gdef.axes || [];
-    const genOpts = Object.entries(gens).map(([k, v]) => `<option value="${k}" ${layer.generator === k ? 'selected' : ''}>${v.label || k}</option>`).join('');
-    const axisHtml = axes.length
-      ? `<select class="dl-axis" data-i="${idx}" title="Axis">${axes.map(a => `<option value="${a}" ${layer.axis === a ? 'selected' : ''}>Axis: ${a}</option>`).join('')}</select>`
-      : '';
-    const blendOpts = blends.map(b => `<option value="${b}" ${layer.blend === b ? 'selected' : ''}>Blend: ${b}</option>`).join('');
-    const colOpts = ['palette', 'solid', 'album_art'].map(c => `<option value="${c}" ${layer.color_source === c ? 'selected' : ''}>Color: ${c}</option>`).join('');
-
-    const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
-    const mkTip = (title, body, right = false) =>
-      `<span class="tip-wrap ${right ? 'tip-right' : ''}"><span class="tip" tabindex="0" role="button" aria-label="${esc(title)} help">?<span class="tip-box"><strong>${esc(title)}</strong><br>${body}</span></span></span>`;
-
-    const axisTipBody =
-      '<span class="dir"><strong>z:</strong> bottom to top height</span>' +
-      '<span class="dir"><strong>angle:</strong> around the tree trunk (0&ndash;360&deg;)</span>' +
-      '<span class="dir"><strong>radius:</strong> center trunk out to branch tips</span>' +
-      '<span class="dir"><strong>spiral:</strong> diagonal candy-cane wrap</span>' +
-      '<span class="dir"><strong>index:</strong> LED 0&rarr;249 along the wire</span>' +
-      '<span class="dir"><strong>sphere / base / center:</strong> 3D bursts or strand scroll origin</span>';
-    const blendTipBody =
-      '<span class="dir"><strong>replace:</strong> paints over layers below</span>' +
-      '<span class="dir"><strong>add:</strong> adds light/glow on top (best for sparkles &amp; ripples)</span>' +
-      '<span class="dir"><strong>screen:</strong> soft luminous blend without harsh clipping</span>' +
-      '<span class="dir"><strong>max:</strong> keeps whichever pixel is brighter</span>' +
-      '<span class="dir"><strong>multiply:</strong> darkens/masks layers below (great for moving cutouts)</span>';
-    const colorTipBody =
-      '<span class="dir"><strong>palette:</strong> samples colors from the preset palette</span>' +
-      '<span class="dir"><strong>solid:</strong> uses a single fixed color picker</span>' +
-      '<span class="dir"><strong>album_art:</strong> uses live track cover colors from Sendspin</span>';
-    const modTipBody =
-      'Dynamically drives a layer parameter using live audio or an automatic LFO wave (e.g. <em>bass &rarr; opacity</em> pulses brightness on beats).' +
-      '<span class="dir"><strong>Min / Max:</strong> output range at quietest vs loudest signal.</span>' +
-      '<span class="dir"><strong>Curve:</strong> <em>linear</em> = proportional, <em>sqrt</em> = boosts quiet sounds, <em>pow2</em> = big hits only.</span>';
-
-    const paramsHtml = (gdef.params || []).map((p, pi) => {
-      const val = layer.params && layer.params[p.key] !== undefined ? layer.params[p.key] : p.default;
-      const pTip = p.help ? mkTip(p.label, esc(p.help), pi % 2 === 1) : '';
-      if (p.type === 'select') {
-        return `<label class="param-item"><span style="display:inline-flex;align-items:center;gap:4px">${esc(p.label)} ${pTip}</span><select class="dl-param" data-i="${idx}" data-k="${p.key}">${p.options.map(o => `<option value="${o}" ${String(val) === o ? 'selected' : ''}>${o}</option>`).join('')}</select></label>`;
-      }
-      return `<label class="param-item"><span style="display:inline-flex;align-items:center;gap:4px">${esc(p.label)}: <strong class="pv-${idx}-${p.key}">${val}</strong> ${pTip}</span><input class="dl-param" data-i="${idx}" data-k="${p.key}" data-t="${p.type}" type="range" min="${p.min}" max="${p.max}" step="${p.step}" value="${val}" /></label>`;
-    }).join('');
-
-    const modsHtml = (layer.modulators || []).map((m, mi) => `
-      <div class="mod-row">
-        <select class="dm-src" data-i="${idx}" data-m="${mi}" title="Signal source (audio feature or LFO)">${mSrcs.map(s => `<option value="${s}" ${m.source === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
-        <span>&rarr;</span>
-        <select class="dm-tgt" data-i="${idx}" data-m="${mi}" title="Layer parameter to control">${mTgts.map(t => `<option value="${t}" ${m.target === t ? 'selected' : ''}>${t}</option>`).join('')}</select>
-        <span>min</span><input class="dm-min" data-i="${idx}" data-m="${mi}" type="number" step="0.05" value="${m.min}" style="width:58px" title="Value when signal is 0" />
-        <span>max</span><input class="dm-max" data-i="${idx}" data-m="${mi}" type="number" step="0.05" value="${m.max}" style="width:58px" title="Value when signal is 1" />
-        <select class="dm-crv" data-i="${idx}" data-m="${mi}" title="Response curve: linear, sqrt (boosts quiet), pow2 (peaks only)">${mCurves.map(c => `<option value="${c}" ${m.curve === c ? 'selected' : ''}>${c}</option>`).join('')}</select>
-        <button class="warn mini-btn dm-del" data-i="${idx}" data-m="${mi}" title="Remove modulator">&times;</button>
-      </div>
-    `).join('');
-
-    const genTip = gdef.help ? mkTip(gdef.label || layer.generator, esc(gdef.help), false) : '';
-
-    return `
-      <div class="layer-card ${layer.enabled === false ? 'muted' : ''}">
-        <div class="layer-hdr">
-          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
-            <input type="checkbox" class="dl-en" data-i="${idx}" ${layer.enabled !== false ? 'checked' : ''} title="Enable or mute this layer" />
-            <strong style="font-size:0.82rem">#${idx + 1}</strong>
-            <select class="dl-gen" data-i="${idx}">${genOpts}</select>
-            ${genTip}
-          </div>
-          <div style="display:flex;gap:4px">
-            <button class="sec mini-btn dl-up" data-i="${idx}" ${idx === 0 ? 'disabled' : ''} title="Move earlier in stack (lower layer)">&uarr;</button>
-            <button class="sec mini-btn dl-dn" data-i="${idx}" ${idx === desDraft.layers.length - 1 ? 'disabled' : ''} title="Move later in stack (higher layer)">&darr;</button>
-            <button class="sec mini-btn dl-dup" data-i="${idx}" ${desDraft.layers.length >= 6 ? 'disabled' : ''} title="Duplicate layer">Dup</button>
-            <button class="warn mini-btn dl-del" data-i="${idx}" ${desDraft.layers.length <= 1 ? 'disabled' : ''} title="Delete layer">&times;</button>
-          </div>
-        </div>
-        <div class="row" style="margin-top:6px">
-          ${axisHtml ? `<span class="tip-wrap">${axisHtml}${mkTip('Geometry Axis', axisTipBody, false)}</span>` : ''}
-          <span class="tip-wrap">${`<select class="dl-blend" data-i="${idx}">${blendOpts}</select>`}${mkTip('Blend Mode', blendTipBody, true)}</span>
-          <span class="tip-wrap tip-right">${`<select class="dl-colsrc" data-i="${idx}">${colOpts}</select>`}${mkTip('Layer Color Source', colorTipBody, true)}</span>
-          ${layer.color_source === 'solid' ? `<input type="color" class="dl-solcol" data-i="${idx}" value="${layer.solid_color || '#ffaa44'}" />` : ''}
-        </div>
-        <div class="row" style="margin-top:6px">
-          <span class="tip-wrap" style="width:78px;font-size:0.78rem;color:var(--muted)">Opacity ${mkTip('Layer Opacity', 'Controls how strongly this layer blends onto layers below (0% = invisible, 100% = full strength).', false)}</span>
-          <input class="dl-op" data-i="${idx}" type="range" min="0" max="1" step="0.05" value="${layer.opacity}" />
-          <span class="op-lbl-${idx}" style="width:38px;text-align:right;font-size:0.78rem">${Math.round(layer.opacity * 100)}%</span>
-        </div>
-        <div class="param-grid">${paramsHtml}</div>
-        <div style="margin-top:8px">
-          <div style="display:flex;align-items:center;justify-content:space-between">
-            <span class="tip-wrap" style="font-size:0.76rem;color:var(--muted)">Audio / LFO Modulators (${(layer.modulators || []).length}) ${mkTip('Audio & LFO Modulators', modTipBody, false)}</span>
-            <button class="sec mini-btn dl-addmod" data-i="${idx}">+ Modulator</button>
-          </div>
-          ${modsHtml}
-        </div>
-      </div>
-    `;
-  }).join('');
-
-  // Bind layer events
-  box.querySelectorAll('.dl-en').forEach(el => el.onchange = e => { desDraft.layers[+e.target.dataset.i].enabled = e.target.checked; renderDesLayers(); pushDesignerConfig(); });
-  box.querySelectorAll('.dl-gen').forEach(el => el.onchange = e => {
-    const i = +e.target.dataset.i;
-    const prev = desDraft.layers[i];
-    const fresh = defaultLayer(e.target.value);
-    fresh.blend = prev.blend; fresh.opacity = prev.opacity; fresh.color_source = prev.color_source; fresh.solid_color = prev.solid_color; fresh.modulators = prev.modulators;
-    desDraft.layers[i] = fresh;
-    renderDesLayers(); pushDesignerConfig();
-  });
-  box.querySelectorAll('.dl-axis').forEach(el => el.onchange = e => { desDraft.layers[+e.target.dataset.i].axis = e.target.value; pushDesignerConfig(); });
-  box.querySelectorAll('.dl-blend').forEach(el => el.onchange = e => { desDraft.layers[+e.target.dataset.i].blend = e.target.value; pushDesignerConfig(); });
-  box.querySelectorAll('.dl-colsrc').forEach(el => el.onchange = e => { desDraft.layers[+e.target.dataset.i].color_source = e.target.value; renderDesLayers(); pushDesignerConfig(); });
-  box.querySelectorAll('.dl-solcol').forEach(el => el.oninput = e => { desDraft.layers[+e.target.dataset.i].solid_color = e.target.value; pushDesignerConfig(); });
-  box.querySelectorAll('.dl-op').forEach(el => el.oninput = e => {
-    const i = +e.target.dataset.i, v = parseFloat(e.target.value);
-    desDraft.layers[i].opacity = v;
-    const lbl = box.querySelector(`.op-lbl-${i}`); if (lbl) lbl.textContent = Math.round(v * 100) + '%';
-    pushDesignerConfig();
-  });
-  box.querySelectorAll('.dl-param').forEach(el => {
-    const handler = e => {
-      const i = +e.target.dataset.i, k = e.target.dataset.k, t = e.target.dataset.t;
-      const val = t === 'int' ? parseInt(e.target.value, 10) : (t === 'float' ? parseFloat(e.target.value) : e.target.value);
-      desDraft.layers[i].params[k] = val;
-      const lbl = box.querySelector(`.pv-${i}-${k}`); if (lbl) lbl.textContent = val;
-      pushDesignerConfig();
-    };
-    el.oninput = handler; el.onchange = handler;
-  });
-  box.querySelectorAll('.dl-up').forEach(el => el.onclick = e => { const i = +e.target.dataset.i; if (i > 0) { [desDraft.layers[i-1], desDraft.layers[i]] = [desDraft.layers[i], desDraft.layers[i-1]]; renderDesLayers(); pushDesignerConfig(); } });
-  box.querySelectorAll('.dl-dn').forEach(el => el.onclick = e => { const i = +e.target.dataset.i; if (i < desDraft.layers.length - 1) { [desDraft.layers[i+1], desDraft.layers[i]] = [desDraft.layers[i], desDraft.layers[i+1]]; renderDesLayers(); pushDesignerConfig(); } });
-  box.querySelectorAll('.dl-dup').forEach(el => el.onclick = e => { const i = +e.target.dataset.i; if (desDraft.layers.length < 6) { desDraft.layers.splice(i + 1, 0, deepClone(desDraft.layers[i])); renderDesLayers(); pushDesignerConfig(); } });
-  box.querySelectorAll('.dl-del').forEach(el => el.onclick = e => { const i = +e.target.dataset.i; if (desDraft.layers.length > 1) { desDraft.layers.splice(i, 1); renderDesLayers(); pushDesignerConfig(); } });
-  box.querySelectorAll('.dl-addmod').forEach(el => el.onclick = e => {
-    const i = +e.target.dataset.i;
-    desDraft.layers[i].modulators = desDraft.layers[i].modulators || [];
-    if (desDraft.layers[i].modulators.length < 6) {
-      desDraft.layers[i].modulators.push({ source: 'bass', target: 'opacity', min: 0.15, max: 1.0, curve: 'linear', lfo_hz: 0.4 });
-      renderDesLayers(); pushDesignerConfig();
-    }
-  });
-  box.querySelectorAll('.dm-src').forEach(el => el.onchange = e => { desDraft.layers[+e.target.dataset.i].modulators[+e.target.dataset.m].source = e.target.value; pushDesignerConfig(); });
-  box.querySelectorAll('.dm-tgt').forEach(el => el.onchange = e => { desDraft.layers[+e.target.dataset.i].modulators[+e.target.dataset.m].target = e.target.value; pushDesignerConfig(); });
-  box.querySelectorAll('.dm-min').forEach(el => el.onchange = e => { desDraft.layers[+e.target.dataset.i].modulators[+e.target.dataset.m].min = parseFloat(e.target.value) || 0; pushDesignerConfig(); });
-  box.querySelectorAll('.dm-max').forEach(el => el.onchange = e => { desDraft.layers[+e.target.dataset.i].modulators[+e.target.dataset.m].max = parseFloat(e.target.value) || 1; pushDesignerConfig(); });
-  box.querySelectorAll('.dm-crv').forEach(el => el.onchange = e => { desDraft.layers[+e.target.dataset.i].modulators[+e.target.dataset.m].curve = e.target.value; pushDesignerConfig(); });
-  box.querySelectorAll('.dm-del').forEach(el => el.onclick = e => { desDraft.layers[+e.target.dataset.i].modulators.splice(+e.target.dataset.m, 1); renderDesLayers(); pushDesignerConfig(); });
-}
-
-function collectDraftMeta() {
-  if (!desDraft) return;
-  desDraft.name = $('desName').value.trim() || 'Untitled Preset';
-  desDraft.category = $('desCat').value;
-  if ($('desPalette').value === '__custom__') {
-    desDraft.palette = 'Default';
-    desDraft.custom_colors = [$('dc1').value, $('dc2').value, $('dc3').value, $('dc4').value];
-  } else {
-    desDraft.palette = $('desPalette').value;
-    desDraft.custom_colors = [];
-  }
-}
-
-function pushDesignerConfig() {
-  if (!desWs || desWs.readyState !== 1 || !desDraft) return;
-  collectDraftMeta();
-  const d = currentDev();
-  desWs.send(JSON.stringify({
-    type: 'config',
-    preset: desDraft,
-    device_id: d ? d.id : '',
-    audio_mode: $('desAudioMode').value,
-    bpm: +$('rngDesBpm').value,
-    manual: {
-      bass: +$('rngManBass').value / 100,
-      mids: +$('rngManMids').value / 100,
-      highs: +$('rngManHighs').value / 100,
-      loudness: (+$('rngManBass').value + +$('rngManMids').value + +$('rngManHighs').value) / 300,
-    },
-    send_to_tree: desSendToTree,
-    paused: desPaused,
-    speed: +$('rngDesSpeed').value,
-  }));
-}
-
-async function openDesigner() {
-  await ensureDesignerLoaded();
-  if (desWs && (desWs.readyState === 0 || desWs.readyState === 1)) return;
-  const wsUrl = relUrl('./ws/designer').replace(/^http/, 'ws');
-  desWs = new WebSocket(wsUrl);
-  desWs.binaryType = 'arraybuffer';
-  desWs.onopen = () => pushDesignerConfig();
-  desWs.onmessage = ev => {
-    if (ev.data instanceof ArrayBuffer) {
-      desFrameBytes = new Uint8Array(ev.data);
-      drawDesigner3D();
-    } else {
-      try {
-        const msg = JSON.parse(ev.data);
-        if (msg.type === 'meter') {
-          $('mtrBass').style.width = Math.round((msg.bass || 0) * 100) + '%';
-          $('mtrMids').style.width = Math.round((msg.mids || 0) * 100) + '%';
-          $('mtrHighs').style.width = Math.round((msg.highs || 0) * 100) + '%';
-          $('mtrPeak').style.width = Math.round(Math.max(msg.peak || 0, msg.downbeat || 0) * 100) + '%';
-          if ($('desAudioMode').value === 'live') {
-            $('desAudioStatus').textContent = msg.live_source === 'idle' ? 'Live: idle (play music in MA)' : `Live: ${msg.live_source}`;
-          }
-        } else if (msg.type === 'error') {
-          $('desStatus').textContent = 'Validation error: ' + msg.message;
-        }
-      } catch {}
-    }
-  };
-  desWs.onclose = () => { desWs = null; };
-}
-
-function closeDesigner() {
-  desSendToTree = false;
-  $('btnDesTree').textContent = 'Send Live to Tree: OFF';
-  $('btnDesTree').className = 'sec';
-  if (desWs) {
-    try { desWs.close(); } catch {}
-    desWs = null;
-  }
-}
-window.addEventListener('beforeunload', closeDesigner);
-
-function drawDesigner3D() {
-  const w = desCanvas.width, h = desCanvas.height;
-  desCtx.fillStyle = '#05080f';
-  desCtx.fillRect(0, 0, w, h);
-  const leds = (currentMapData && currentMapData.leds) || [];
-  if (!leds.length) return;
-
-  const cosY = Math.cos(desYaw), sinY = Math.sin(desYaw);
-  const cosP = Math.cos(desPitch), sinP = Math.sin(desPitch);
-  const scale = Math.min(w, h) * 0.43;
-  const cx = w * 0.5, cy = h * 0.52;
-
-  const proj = leds.map(l => {
-    const zc = (l.z - 0.5) * 1.85;
-    const rx = l.x * cosY - l.y * sinY;
-    const ry = l.x * sinY + l.y * cosY;
-    const rz = zc * cosP - ry * sinP;
-    const depth = zc * sinP + ry * cosP;
-    const persp = 3.2 / (3.2 - depth * 0.65);
-    return { index: l.index, sx: cx + rx * scale * persp, sy: cy - rz * scale * persp, depth, persp };
-  }).sort((a, b) => a.depth - b.depth);
-
-  for (const p of proj) {
-    let r = 30, g = 40, b = 55;
-    if (desFrameBytes && desFrameBytes.length >= (p.index + 1) * 3) {
-      const base = p.index * 3;
-      r = desFrameBytes[base]; g = desFrameBytes[base + 1]; b = desFrameBytes[base + 2];
-    }
-    const lum = (r + g + b) / 765;
-    const rad = Math.max(2.0, (2.4 + lum * 2.1) * p.persp);
-    desCtx.fillStyle = `rgb(${r},${g},${b})`;
-    desCtx.beginPath();
-    desCtx.arc(p.sx, p.sy, rad, 0, Math.PI * 2);
-    desCtx.fill();
-  }
-}
-
-function desSpinLoop() {
-  if (desAutoSpin && !desDrag && $('tab-designer').classList.contains('active')) {
-    desYaw += 0.01;
-    if (desFrameBytes) drawDesigner3D();
-  }
-  requestAnimationFrame(desSpinLoop);
-}
-requestAnimationFrame(desSpinLoop);
-
-desCanvas.onpointerdown = e => {
-  desDrag = { x: e.clientX, y: e.clientY, yaw: desYaw, pitch: desPitch };
-  desAutoSpin = false; $('btnDesSpin').classList.remove('selected');
-  desCanvas.style.cursor = 'grabbing'; desCanvas.setPointerCapture(e.pointerId);
-};
-desCanvas.onpointermove = e => {
-  if (!desDrag) return;
-  desYaw = desDrag.yaw + (e.clientX - desDrag.x) * 0.012;
-  desPitch = Math.max(-1.45, Math.min(1.45, desDrag.pitch + (e.clientY - desDrag.y) * 0.01));
-  drawDesigner3D();
-};
-desCanvas.onpointerup = desCanvas.onpointercancel = () => { desDrag = null; desCanvas.style.cursor = 'grab'; };
-
-$('btnDesSpin').onclick = () => { desAutoSpin = !desAutoSpin; $('btnDesSpin').classList.toggle('selected', desAutoSpin); };
-$('btnDesFront').onclick = () => { desAutoSpin = false; $('btnDesSpin').classList.remove('selected'); desYaw = 0; desPitch = 0.15; drawDesigner3D(); };
-$('btnDesTop').onclick = () => { desAutoSpin = false; $('btnDesSpin').classList.remove('selected'); desYaw = 0; desPitch = 1.45; drawDesigner3D(); };
-$('btnDesTree').onclick = () => {
-  desSendToTree = !desSendToTree;
-  $('btnDesTree').textContent = desSendToTree ? 'Send Live to Tree: ON' : 'Send Live to Tree: OFF';
-  $('btnDesTree').className = desSendToTree ? 'ok' : 'sec';
-  pushDesignerConfig();
-};
-$('btnDesPause').onclick = () => {
-  desPaused = !desPaused;
-  $('btnDesPause').textContent = desPaused ? 'Resume' : 'Pause';
-  pushDesignerConfig();
-};
-$('rngDesSpeed').oninput = e => { $('lblDesSpeed').textContent = e.target.value; pushDesignerConfig(); };
-$('desAudioMode').onchange = e => {
-  const m = e.target.value;
-  $('desBpmRow').style.display = ['beat_120', 'bass_drop', 'treble_sparkle'].includes(m) ? 'flex' : 'none';
-  $('desManualBox').style.display = m === 'manual' ? 'block' : 'none';
-  $('desAudioStatus').textContent = m === 'live' ? 'Live Music' : $('desAudioMode').selectedOptions[0].textContent;
-  pushDesignerConfig();
-};
-$('rngDesBpm').oninput = e => { $('lblDesBpm').textContent = e.target.value; pushDesignerConfig(); };
-['Bass', 'Mids', 'Highs'].forEach(k => {
-  $('rngMan' + k).oninput = e => { $('lblMan' + k).textContent = e.target.value + '%'; pushDesignerConfig(); };
-});
-$('btnTapBeat').onclick = () => { if (desWs && desWs.readyState === 1) desWs.send(JSON.stringify({ type: 'tap_beat' })); };
-$('btnTapDownbeat').onclick = () => { if (desWs && desWs.readyState === 1) desWs.send(JSON.stringify({ type: 'tap_downbeat' })); };
-
-$('desPresetSelect').onchange = e => {
-  const v = e.target.value;
-  if (v.startsWith('saved:')) {
-    const p = desSavedPresets.find(x => x.id === v.slice(6));
-    if (p) loadDraftFrom(p, true);
-  } else if (v.startsWith('tpl:')) {
-    const t = desTemplates.find(x => x.id === v.slice(4));
-    if (t) loadDraftFrom(t, false);
-  }
-};
-$('btnDesNew').onclick = () => loadDraftFrom({ id: '', name: 'My Custom Effect', category: 'both', palette: 'Christmas Classic', custom_colors: [], layers: [defaultLayer('wave')] }, false);
-$('desName').oninput = () => pushDesignerConfig();
-$('desCat').onchange = () => pushDesignerConfig();
-$('desPalette').onchange = () => {
-  $('desCustomColsRow').style.display = $('desPalette').value === '__custom__' ? 'flex' : 'none';
-  pushDesignerConfig();
-};
-['dc1', 'dc2', 'dc3', 'dc4'].forEach(id => $(id).oninput = () => pushDesignerConfig());
-$('btnAddLayer').onclick = () => {
-  if (!desDraft || desDraft.layers.length >= 6) return;
-  const nl = defaultLayer('sparkles');
-  nl.blend = 'add';
-  desDraft.layers.push(nl);
-  renderDesLayers(); pushDesignerConfig();
-};
-
-async function saveDesignerPreset(andApply) {
-  collectDraftMeta();
-  const payload = deepClone(desDraft);
-  if (desEditingSavedId) payload.id = desEditingSavedId;
-  else delete payload.id;
-  const r = await api('./api/presets', payload);
-  if (r.error) { $('desStatus').textContent = 'Save failed: ' + r.error; return; }
-  desSavedPresets = r.presets || desSavedPresets;
-  desDraft = deepClone(r.preset);
-  desEditingSavedId = r.preset.id;
-  $('btnDesDelete').disabled = false;
-  renderDesPresetPicker();
-  $('desStatus').textContent = `Saved "${r.preset.name}" — now available in Control tab & Home Assistant.`;
-  if (andApply) {
-    closeDesigner();
-    if (r.preset.category === 'music') await sendCmd({ music_visualizer: r.preset.name });
-    else await sendCmd({ effect: r.preset.name });
-  }
-}
-$('btnDesSave').onclick = () => saveDesignerPreset(false);
-$('btnDesSaveApply').onclick = () => saveDesignerPreset(true);
-$('btnDesDelete').onclick = async () => {
-  if (!desEditingSavedId) return;
-  const resp = await fetch(relUrl(`./api/presets/${encodeURIComponent(desEditingSavedId)}`), { method: 'DELETE' });
-  const r = await resp.json();
-  if (r.error) { $('desStatus').textContent = 'Delete failed: ' + r.error; return; }
-  desSavedPresets = r.presets || [];
-  desEditingSavedId = null;
-  $('btnDesDelete').disabled = true;
-  renderDesPresetPicker();
-  $('desStatus').textContent = 'Deleted preset.';
-};
-$('btnDesExport').onclick = async () => {
-  collectDraftMeta();
-  const txt = JSON.stringify(desDraft, null, 2);
-  try { await navigator.clipboard.writeText(txt); $('desStatus').textContent = 'Copied preset JSON to clipboard.'; }
-  catch { window.prompt('Preset JSON:', txt); }
-};
-$('btnDesImport').onclick = () => {
-  const txt = window.prompt('Paste preset JSON:');
-  if (!txt) return;
-  try {
-    const obj = JSON.parse(txt);
-    loadDraftFrom(obj, false);
-    $('desStatus').textContent = 'Imported draft preset — click Save Preset to persist.';
-  } catch (e) { $('desStatus').textContent = 'Invalid JSON: ' + e.message; }
-};
-</script>
+  <script src="./static/app.js"></script>
 </body>
 </html>

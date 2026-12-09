@@ -1,0 +1,1869 @@
+(() => {
+  'use strict';
+
+  const $ = id => document.getElementById(id);
+
+  // ---------- Application State ----------
+  let devices = [];
+  let allScenes = [];
+  let streamEffects = [];
+  let musicVisualizers = [];
+  let customPresetNames = new Set();
+  let sendspinState = {};
+  let wledState = {};
+  let engineInfo = { version: '', ddp_port: 4048, artnet_port: 6454 };
+  let palettes = [];
+  let selectedId = null;
+  let wsConnected = false;
+
+  // Curated palette RGB previews matching govee_h6870/scenes/catalog.py
+  const PALETTE_SWATCHES = {
+    'Default': null,
+    'Christmas Classic': ['#ff100a', '#0adc23', '#ffaf19', '#ffebbe'],
+    'Candy Cane': ['#ff0a0a', '#ffebd2'],
+    'Warm Starlight': ['#ffa523', '#ffd25a', '#ff7814', '#fff0b9'],
+    'Winter Ice': ['#50b4ff', '#145aff', '#e1f5ff', '#8c50ff'],
+    'Aurora': ['#00ff78', '#00beff', '#7832ff', '#ff28b4'],
+    'Cyberpunk': ['#ff008c', '#00dcff', '#8200ff', '#ffd200'],
+    'Cozy Fireplace': ['#ff2300', '#ff6e00', '#ffb91e', '#b40f00'],
+  };
+
+  const QUICK_RGB_SWATCHES = [
+    { name: 'Warm Gold', hex: '#ffb464' },
+    { name: 'Candle', hex: '#ff7a20' },
+    { name: 'Holiday Red', hex: '#ff1818' },
+    { name: 'Pine Green', hex: '#14dc3c' },
+    { name: 'Ice Cyan', hex: '#38c8ff' },
+    { name: 'Cobalt', hex: '#2563eb' },
+    { name: 'Violet', hex: '#9333ea' },
+    { name: 'Magenta', hex: '#ff20b8' },
+    { name: 'Pure White', hex: '#ffffff' },
+  ];
+
+  // ---------- Helpers ----------
+  function relUrl(path) {
+    return new URL(path, window.location.href).toString();
+  }
+
+  function relWsUrl(path) {
+    return relUrl(path).replace(/^http/, 'ws');
+  }
+
+  function esc(str) {
+    return String(str ?? '')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;')
+      .replace(/"/g, '&quot;');
+  }
+
+  function rgbToHex(rgb) {
+    if (!Array.isArray(rgb) || rgb.length !== 3) return '#ffb464';
+    return '#' + rgb.map(v => Math.max(0, Math.min(255, Number(v) || 0)).toString(16).padStart(2, '0')).join('');
+  }
+
+  function hexToRgb(hex) {
+    const h = String(hex || '').replace(/^#/, '');
+    if (h.length !== 6) return [255, 180, 100];
+    return [parseInt(h.slice(0, 2), 16), parseInt(h.slice(2, 4), 16), parseInt(h.slice(4, 6), 16)];
+  }
+
+  function paletteDotsHtml(name) {
+    const cols = PALETTE_SWATCHES[name];
+    if (!cols) return '<span class="pal-dots"><i class="auto-dot"></i></span>';
+    return '<span class="pal-dots">' + cols.map(c => `<i style="background:${c}"></i>`).join('') + '</span>';
+  }
+
+  async function api(path, body = null, method = null) {
+    const opts = {};
+    if (body !== null) {
+      opts.method = method || 'POST';
+      opts.headers = { 'Content-Type': 'application/json' };
+      opts.body = JSON.stringify(body);
+    } else if (method) {
+      opts.method = method;
+    }
+    const r = await fetch(relUrl(path), opts);
+    return r.json();
+  }
+
+  function currentDev() {
+    return devices.find(d => d.id === selectedId) || devices[0] || null;
+  }
+
+  async function sendCmd(data) {
+    const d = currentDev();
+    if (!d) return;
+    await api(`./api/devices/${encodeURIComponent(d.id)}/command`, data);
+  }
+
+  // ---------- Viewport-Aware Singleton Tooltip Engine ----------
+  const STATIC_TIPS = {
+    paletteGlobal: {
+      title: 'Active Palette Preset',
+      html: 'Color palette shared by 3D/2D live streams, audio visualizers (when not using album art), and customizable type=5 onboard scenes.'
+    },
+    streamSpeed: {
+      title: 'Effect Speed (0–100)',
+      html: 'Controls motion rate for live 3D/2D streams and onboard type=5 scenes.<span class="dir"><strong>&larr; Left:</strong> calm, slow drift.</span><span class="dir"><strong>&rarr; Right:</strong> fast sweeps and chases.</span>'
+    },
+    streamFps: {
+      title: 'Stream Frame Rate (10–50 FPS)',
+      html: 'Target LAN UDP frame rate sent to the H6870 controller.<span class="dir"><strong>30 FPS:</strong> smooth and reliable on busy Wi-Fi.</span><span class="dir"><strong>40–50 FPS:</strong> ultra-fluid motion if your tree has strong Wi-Fi signal.</span>'
+    },
+    syncArbiter: {
+      title: 'Frame Arbiter Priority',
+      html: 'Only one live source drives the 250 LEDs at a time.<span class="dir"><strong>Off (Manual):</strong> blocks automatic audio/DDP takeover; manual controls and WLED HTTP state still work.</span><span class="dir"><strong>Sendspin:</strong> Sendspin (priority 20) &gt; DDP (12) &gt; WLED AudioSync (10).</span><span class="dir"><strong>WLED Sync / DDP:</strong> pauses Sendspin; DDP (15) &gt; WLED AudioSync (10).</span>'
+    },
+    maSens: {
+      title: 'Audio Sensitivity (10–300%)',
+      html: 'Scales how strongly visuals react to incoming audio levels &amp; beats.<span class="dir"><strong>&larr; Left (lower):</strong> calmer &amp; subtler — only loud beats hit hard.</span><span class="dir"><strong>&rarr; Right (higher):</strong> punchier &amp; brighter — quiet parts trigger big reactions.</span>'
+    },
+    maSmooth: {
+      title: 'Envelope Smoothing (0–95%)',
+      html: 'Controls how fast brightness &amp; colors fade out after each beat.<span class="dir"><strong>&larr; Left (0%):</strong> snappy &amp; raw — instant flashes with rapid drop-off.</span><span class="dir"><strong>&rarr; Right (95%):</strong> silky &amp; fluid — reduces flicker with a slow, gliding fade.</span>'
+    },
+    maLatency: {
+      title: 'Sendspin Clock Offset (&minus;500 to +2000 ms)',
+      html: 'Aligns the lights with your speakers\' audio playback delay.<span class="dir"><strong>&larr; Left (&minus;ms):</strong> fires lights <em>earlier</em> (if lights lag behind the music).</span><span class="dir"><strong>&rarr; Right (+ms):</strong> delays lights <em>later</em> (if lights flash ahead of AirPlay/Sonos/Cast speakers).</span>'
+    },
+    type5Studio: {
+      title: 'Palette Override Studio (type=5)',
+      html: 'Scenes marked <em>Colorable</em> use Govee\'s type=5 synthesis format. Pick any 3 colors below to re-color the onboard firmware animation without streaming.'
+    },
+    desTree: {
+      title: 'Send Live to Tree',
+      html: 'Streams your draft directly to the physical lights in real time (even if Live Sync is Off). Automatically restores your previous light state when turned off or when you leave this tab.'
+    },
+    desSpeed: {
+      title: 'Preview Speed (0–100)',
+      html: 'Simulates your device\'s Effect Speed slider.<span class="dir"><strong>&larr; Left:</strong> slower motion across all layers.</span><span class="dir"><strong>&rarr; Right:</strong> faster waves, sweeps, and ripples.</span>'
+    },
+    desAudioSim: {
+      title: 'Audio Test Bench',
+      html: 'Feeds synthetic bass, mids, highs, and beats into your draft so you can design audio-reactive visualizers without playing music.<span class="dir"><strong>Live Music:</strong> mirrors real Sendspin or WLED AudioSync audio whenever Music Assistant is playing.</span><span class="dir"><strong>Tap Beat / Downbeat:</strong> manually fires a regular beat (<em>peak</em>) or bar-1 accent (<em>downbeat</em>).</span>'
+    },
+    desCat: {
+      title: 'Where This Preset Appears',
+      html: '<span class="dir"><strong>Music Visualizer:</strong> appears under 3D Audio Visualizers (Sendspin &amp; WLED AudioSync) and HA\'s Music Visualizer select.</span><span class="dir"><strong>3D Stream:</strong> appears under Real-Time 3D Streams and HA\'s Light Effects dropdown.</span><span class="dir"><strong>Both:</strong> available in both lists.</span>'
+    },
+    desPalette: {
+      title: 'Color Palette',
+      html: '<span class="dir"><strong>Default:</strong> follows the tree\'s currently selected palette (or live album-art colors during Sendspin playback).</span><span class="dir"><strong>Named / Custom Colors:</strong> locks specific colors into this preset.</span>'
+    },
+    desLayers: {
+      title: 'Composable Layer Stack',
+      html: 'Layers render in order from #1 (bottom base) up to #6 (top). Combine a calm base layer (<em>replace</em>) with glowing overlays like ripples or sparkles (<em>add</em>), or use <em>multiply</em> to carve moving masks.'
+    },
+    mapThresh: {
+      title: 'LED Detection Threshold (10–140)',
+      html: 'Brightness delta required to detect a lit bulb against the dark room background.<span class="dir"><strong>Lower (20–35):</strong> helps in bright rooms or dim/distant shots.</span><span class="dir"><strong>Higher (50–80):</strong> rejects stray reflections in dark rooms.</span>'
+    },
+    layerAxis: {
+      title: 'Geometry Axis',
+      html: '<span class="dir"><strong>z:</strong> bottom to top height</span><span class="dir"><strong>angle:</strong> around the tree trunk (0&ndash;360&deg;)</span><span class="dir"><strong>radius:</strong> center trunk out to branch tips</span><span class="dir"><strong>spiral:</strong> diagonal candy-cane wrap</span><span class="dir"><strong>index:</strong> LED 0&rarr;249 along the wire</span><span class="dir"><strong>sphere / base / center:</strong> 3D bursts or strand scroll origin</span>'
+    },
+    layerBlend: {
+      title: 'Blend Mode',
+      html: '<span class="dir"><strong>replace:</strong> paints over layers below</span><span class="dir"><strong>add:</strong> adds light/glow on top (best for sparkles &amp; ripples)</span><span class="dir"><strong>screen:</strong> soft luminous blend without harsh clipping</span><span class="dir"><strong>max:</strong> keeps whichever pixel is brighter</span><span class="dir"><strong>multiply:</strong> darkens/masks layers below (great for moving cutouts)</span>'
+    },
+    layerColor: {
+      title: 'Layer Color Source',
+      html: '<span class="dir"><strong>palette:</strong> samples colors from the preset palette</span><span class="dir"><strong>solid:</strong> uses a single fixed color picker</span><span class="dir"><strong>album_art:</strong> uses live track cover colors from Sendspin</span>'
+    },
+    layerOpacity: {
+      title: 'Layer Opacity',
+      html: 'Controls how strongly this layer blends onto layers below (0% = invisible, 100% = full strength).'
+    },
+    layerMods: {
+      title: 'Audio & LFO Modulators',
+      html: 'Dynamically drives a layer parameter using live audio or an automatic LFO wave (e.g. <em>bass &rarr; opacity</em> pulses brightness on beats).<span class="dir"><strong>Min / Max:</strong> output range at quietest vs loudest signal.</span><span class="dir"><strong>Curve:</strong> <em>linear</em> = proportional, <em>sqrt</em> = boosts quiet sounds, <em>pow2</em> = big hits only.</span>'
+    }
+  };
+
+  const tooltipEl = $('uiTooltip');
+  let activeTipBtn = null;
+  let pinnedTipBtn = null;
+
+  function resolveTipContent(btn) {
+    if (!btn) return null;
+    const id = btn.dataset.tipId;
+    if (id && STATIC_TIPS[id]) return STATIC_TIPS[id];
+    const title = btn.dataset.tipTitle || '';
+    const text = btn.dataset.tipText || '';
+    if (!title && !text) return null;
+    return { title, html: esc(text) };
+  }
+
+  function positionTooltip(btn) {
+    const rect = btn.getBoundingClientRect();
+    const pad = 12;
+    const gap = 8;
+    const tw = tooltipEl.offsetWidth || 280;
+    const th = tooltipEl.offsetHeight || 80;
+
+    let left = rect.left + rect.width / 2 - tw / 2;
+    left = Math.max(pad, Math.min(window.innerWidth - tw - pad, left));
+
+    let top = rect.top - th - gap;
+    if (top < pad) {
+      top = Math.min(window.innerHeight - th - pad, rect.bottom + gap);
+    }
+    tooltipEl.style.left = Math.round(left) + 'px';
+    tooltipEl.style.top = Math.round(top) + 'px';
+  }
+
+  function showTooltip(btn, pin = false) {
+    const content = resolveTipContent(btn);
+    if (!content) return;
+    if (activeTipBtn && activeTipBtn !== btn) activeTipBtn.classList.remove('open');
+    activeTipBtn = btn;
+    if (pin) pinnedTipBtn = btn;
+    btn.classList.add('open');
+    tooltipEl.innerHTML = (content.title ? `<span class="tt-title">${esc(content.title)}</span>` : '') + content.html;
+    tooltipEl.setAttribute('aria-hidden', 'false');
+    tooltipEl.classList.add('visible');
+    positionTooltip(btn);
+  }
+
+  function hideTooltip(force = false) {
+    if (!force && pinnedTipBtn) return;
+    if (activeTipBtn) activeTipBtn.classList.remove('open');
+    activeTipBtn = null;
+    pinnedTipBtn = null;
+    tooltipEl.classList.remove('visible');
+    tooltipEl.setAttribute('aria-hidden', 'true');
+  }
+
+  document.addEventListener('mouseover', e => {
+    const btn = e.target.closest('.tip');
+    if (btn && !pinnedTipBtn) showTooltip(btn, false);
+  });
+  document.addEventListener('mouseout', e => {
+    const btn = e.target.closest('.tip');
+    if (btn && activeTipBtn === btn && !pinnedTipBtn) hideTooltip(false);
+  });
+  document.addEventListener('focusin', e => {
+    const btn = e.target.closest('.tip');
+    if (btn) showTooltip(btn, false);
+  });
+  document.addEventListener('focusout', e => {
+    const btn = e.target.closest('.tip');
+    if (btn && activeTipBtn === btn && !pinnedTipBtn) hideTooltip(false);
+  });
+  document.addEventListener('click', e => {
+    const btn = e.target.closest('.tip');
+    if (btn) {
+      e.preventDefault();
+      e.stopPropagation();
+      if (pinnedTipBtn === btn) hideTooltip(true);
+      else showTooltip(btn, true);
+      return;
+    }
+    if (pinnedTipBtn) hideTooltip(true);
+  });
+  document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') hideTooltip(true);
+  });
+  function syncTopbarOffset() {
+    const hdr = document.querySelector('.topbar');
+    if (hdr) {
+      document.documentElement.style.setProperty('--topbar-h', (Math.ceil(hdr.getBoundingClientRect().height) + 12) + 'px');
+    }
+  }
+  const _hdrEl = document.querySelector('.topbar');
+  if (_hdrEl && typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(syncTopbarOffset).observe(_hdrEl);
+  }
+  window.addEventListener('scroll', () => { if (activeTipBtn) positionTooltip(activeTipBtn); }, true);
+  window.addEventListener('resize', () => {
+    syncTopbarOffset();
+    if (activeTipBtn) positionTooltip(activeTipBtn);
+  });
+  syncTopbarOffset();
+
+  // ---------- Tab Navigation ----------
+  function switchTab(tabName) {
+    const prevTab = document.querySelector('.tab.active')?.dataset.tab;
+    document.querySelectorAll('.tab').forEach(b => {
+      const isMatch = b.dataset.tab === tabName;
+      b.classList.toggle('active', isMatch);
+      b.setAttribute('aria-selected', isMatch ? 'true' : 'false');
+    });
+    document.querySelectorAll('.panel').forEach(p => {
+      p.classList.toggle('active', p.id === 'tab-' + tabName);
+    });
+    hideTooltip(true);
+    if (tabName === 'mapper') loadCurrentMap();
+    if (tabName === 'designer') openDesigner();
+    else if (prevTab === 'designer') closeDesigner();
+  }
+
+  document.querySelectorAll('.tab').forEach(btn => {
+    btn.onclick = () => switchTab(btn.dataset.tab);
+  });
+  document.querySelectorAll('[data-jump]').forEach(btn => {
+    btn.onclick = () => switchTab(btn.dataset.jump);
+  });
+
+  // ---------- Quick Color Swatches & Type=5 Presets ----------
+  function initQuickSwatches() {
+    $('quickSwatches').innerHTML = QUICK_RGB_SWATCHES.map(s =>
+      `<button type="button" class="swatch-dot" style="background:${s.hex}" data-hex="${s.hex}" title="${s.name} (${s.hex})" aria-label="${s.name}"></button>`
+    ).join('');
+    $('quickSwatches').querySelectorAll('button').forEach(b => {
+      b.onclick = () => {
+        $('colSolid').value = b.dataset.hex;
+        $('lblHex').textContent = b.dataset.hex.toUpperCase();
+        sendCmd({ rgb: hexToRgb(b.dataset.hex) });
+      };
+    });
+
+    const type5List = Object.entries(PALETTE_SWATCHES).filter(([k, v]) => k !== 'Default' && Array.isArray(v));
+    $('type5Presets').innerHTML = type5List.map(([name, cols]) => {
+      const c3 = [cols[0], cols[1] || cols[0], cols[2] || cols[1] || cols[0]];
+      return `<button type="button" class="pal-chip mini-btn" data-c1="${c3[0]}" data-c2="${c3[1]}" data-c3="${c3[2]}">${paletteDotsHtml(name)}<span>${esc(name)}</span></button>`;
+    }).join('');
+    $('type5Presets').querySelectorAll('button').forEach(b => {
+      b.onclick = () => {
+        $('cp1').value = b.dataset.c1;
+        $('cp2').value = b.dataset.c2;
+        $('cp3').value = b.dataset.c3;
+        sendCmd({ custom_colors: [b.dataset.c1, b.dataset.c2, b.dataset.c3] });
+      };
+    });
+  }
+
+  // ---------- Main UI Rendering ----------
+  function renderWsPill() {
+    const pill = $('wsPill');
+    const dot = pill.querySelector('.dot');
+    const txt = $('wsText');
+    if (wsConnected) {
+      pill.className = 'ws-pill live';
+      dot.className = 'dot ok';
+      txt.textContent = 'Live';
+    } else {
+      pill.className = 'ws-pill warn';
+      dot.className = 'dot warn';
+      txt.textContent = 'Reconnecting';
+    }
+  }
+
+  function renderDiagnostics(d) {
+    if (engineInfo.version) {
+      $('diagVersion').textContent = 'v' + engineInfo.version;
+    }
+
+    const hwRows = d ? [
+      ['Device', d.name],
+      ['Model / SKU', d.sku || 'H6870'],
+      ['LAN Address', `${d.ip}:4003`],
+      ['LEDs', '250 logical (243 Razer)'],
+      ['3D Geometry', d.has_camera_map ? 'Calibrated Camera 3D' : 'Parametric Cone Spiral'],
+      ['Active Mode', `${d.on ? 'ON' : 'OFF'} / ${d.mode}`],
+    ] : [['Status', 'No H6870 device configured']];
+    $('diagHw').innerHTML = hwRows.map(([k, v]) =>
+      `<div class="kv-row"><span class="kv-k">${esc(k)}</span><span class="kv-v">${esc(v)}</span></div>`
+    ).join('');
+
+    const wPort = wledState.http_port || 80;
+    const wledRows = [
+      ['WLED HTTP API', wledState.enabled ? `:${wPort}/json` : 'Disabled'],
+      ['mDNS Discovery', wledState.mdns_active ? 'Active (_wled._tcp)' : 'Inactive'],
+      ['AudioSync V2', wledState.audiosync_port ? `UDP :${wledState.audiosync_port}${wledState.audiosync_streaming ? ' (LIVE)' : ''}` : 'Off'],
+      ['DDP Receiver', `UDP :${wledState.ddp_port || engineInfo.ddp_port || 4048}${d && d.ddp_fps > 0 ? ` (${d.ddp_fps} FPS)` : ''}`],
+      ['Art-Net', `UDP :${engineInfo.artnet_port || 6454}`],
+    ];
+    $('diagWled').innerHTML = wledRows.map(([k, v]) =>
+      `<div class="kv-row"><span class="kv-k">${esc(k)}</span><span class="kv-v">${esc(v)}</span></div>`
+    ).join('');
+
+    const spRows = [
+      ['Status', sendspinState.enabled === false ? 'Disabled' : (sendspinState.streaming ? 'Streaming Live' : (sendspinState.connected ? 'Connected' : 'Disconnected'))],
+      ['Pairing', sendspinState.paired ? 'Paired' : (sendspinState.pairing_token ? 'Awaiting Token' : 'Unpaired')],
+      ['Client Name', sendspinState.client_name || 'Christmas Tree Lights'],
+      ['Server', sendspinState.server_name || sendspinState.url || '—'],
+      ['Clock Offset', `${sendspinState.latency_ms ?? 0} ms`],
+    ];
+    $('diagSendspin').innerHTML = spRows.map(([k, v]) =>
+      `<div class="kv-row"><span class="kv-k">${esc(k)}</span><span class="kv-v">${esc(v)}</span></div>`
+    ).join('');
+  }
+
+  function renderUI() {
+    renderWsPill();
+    const sel = $('devSelect');
+    const prev = selectedId || sel.value;
+    sel.innerHTML = devices.length
+      ? devices.map(d => `<option value="${esc(d.id)}">${esc(d.name)} (${esc(d.ip)})</option>`).join('')
+      : '<option value="">No device found</option>';
+    if (devices.length) {
+      selectedId = devices.some(d => d.id === prev) ? prev : devices[0].id;
+      sel.value = selectedId;
+    }
+
+    const d = currentDev();
+    renderDiagnostics(d);
+
+    if (!d) {
+      $('ownerLabel').textContent = 'No H6870 found — click Discover LAN';
+      $('ownerPill').className = 'owner-pill';
+      $('ownerDot').className = 'dot warn';
+      $('btnPowerToggle').classList.remove('on');
+      $('btnPowerToggle').setAttribute('aria-pressed', 'false');
+      $('powerLabel').textContent = 'OFF';
+      $('btnStopEffect').disabled = true;
+      $('btnExitScene').disabled = true;
+      return;
+    }
+
+    // Power & Master Brightness in Global Hardware Bar
+    $('btnPowerToggle').classList.toggle('on', !!d.on);
+    $('btnPowerToggle').setAttribute('aria-pressed', d.on ? 'true' : 'false');
+    $('powerLabel').textContent = d.on ? 'ON' : 'OFF';
+    $('rngBri').value = d.brightness;
+    $('lblBri').textContent = d.brightness + '%';
+
+    // Active Owner Pill (Single-Owner FrameArbiter Mental Model)
+    const modeMap = {
+      off: { text: 'Idle · Power OFF', cls: '', dot: '' },
+      color: { text: `Static · Solid RGB`, cls: 'active', dot: 'accent' },
+      white: { text: `Static · White ${d.kelvin || 2700}K`, cls: 'active', dot: 'accent' },
+      scene: { text: `Onboard Scene · ${d.effect || ''}`, cls: 'active', dot: 'accent' },
+      stream: { text: `3D Stream · ${d.effect || ''}`, cls: 'active', dot: 'accent' },
+      music: { text: `Audio Live · ${d.music_visualizer || d.effect || ''}`, cls: 'live-audio', dot: 'ok' },
+      ddp: { text: `WLED / DDP Live · ${d.ddp_fps} FPS`, cls: 'live-ddp', dot: 'warn' },
+      designer: { text: `Designer Preview · ${d.effect || 'Live'}`, cls: 'live-audio', dot: 'ok' },
+    };
+    const mInfo = modeMap[d.mode] || { text: d.mode, cls: '', dot: '' };
+    $('ownerLabel').textContent = mInfo.text;
+    $('ownerPill').className = 'owner-pill' + (mInfo.cls ? ' ' + mInfo.cls : '');
+    $('ownerDot').className = 'dot' + (mInfo.dot ? ' ' + mInfo.dot : '');
+
+    const hasStoppable = d.on && (d.mode === 'scene' || d.mode === 'stream' || d.mode === 'designer');
+    $('btnStopEffect').disabled = !hasStoppable;
+    $('btnExitScene').disabled = !(d.on && d.mode === 'scene');
+
+    // Compact Health Pills
+    $('pillMapText').textContent = d.has_camera_map ? 'Camera 3D' : 'Cone 3D';
+    $('pillMap').className = 'pill-btn' + (d.has_camera_map ? ' live' : '');
+    $('pillMapDot').className = 'dot' + (d.has_camera_map ? ' ok' : '');
+    if ($('desGeoTag')) $('desGeoTag').textContent = d.has_camera_map ? 'Camera 3D' : 'Cone 3D';
+
+    if (sendspinState.streaming) {
+      $('pillMaText').textContent = 'Sendspin LIVE';
+      $('pillMa').className = 'pill-btn live';
+      $('pillMaDot').className = 'dot ok';
+    } else if (sendspinState.connected) {
+      $('pillMaText').textContent = sendspinState.paired ? 'Sendspin Ready' : 'Sendspin Unpaired';
+      $('pillMa').className = 'pill-btn' + (sendspinState.paired ? ' live' : ' warn');
+      $('pillMaDot').className = 'dot' + (sendspinState.paired ? ' ok' : ' warn');
+    } else {
+      $('pillMaText').textContent = sendspinState.enabled === false ? 'Sendspin Off' : 'Sendspin Idle';
+      $('pillMa').className = 'pill-btn';
+      $('pillMaDot').className = 'dot';
+    }
+
+    if (d.ddp_fps > 0) {
+      $('pillWledText').textContent = `DDP ${d.ddp_fps} FPS`;
+      $('pillWled').className = 'pill-btn warn';
+      $('pillWledDot').className = 'dot warn';
+    } else if (wledState.audiosync_streaming) {
+      $('pillWledText').textContent = 'WLED AudioSync';
+      $('pillWled').className = 'pill-btn live';
+      $('pillWledDot').className = 'dot ok';
+    } else if (wledState.enabled) {
+      $('pillWledText').textContent = `WLED :${wledState.http_port || 80}`;
+      $('pillWled').className = 'pill-btn live';
+      $('pillWledDot').className = 'dot ok';
+    } else {
+      $('pillWledText').textContent = d.ddp_enabled ? 'DDP :4048' : 'WLED Off';
+      $('pillWled').className = 'pill-btn';
+      $('pillWledDot').className = 'dot';
+    }
+
+    // Solid RGB & Kelvin & Speed/FPS
+    const hex = rgbToHex(d.rgb);
+    $('colSolid').value = hex;
+    $('lblHex').textContent = hex.toUpperCase();
+    $('rngKelvin').value = d.kelvin || 2700;
+    $('lblKelvin').textContent = (d.kelvin || 2700) + 'K';
+    $('rngSpeed').value = d.speed;
+    $('lblSpeed').textContent = d.speed;
+    $('rngFps').value = d.stream_fps;
+    $('lblFps').textContent = d.stream_fps + ' FPS';
+
+    // Palettes with Color Dots
+    const palList = palettes.length ? palettes : (d.palettes || []);
+    $('paletteChips').innerHTML = palList.map(p => {
+      const active = d.palette === p && (!d.custom_colors || !d.custom_colors.length);
+      return `<button type="button" class="pal-chip ${active ? 'selected' : ''}" data-pal="${esc(p)}">${paletteDotsHtml(p)}<span>${esc(p)}</span></button>`;
+    }).join('');
+    $('paletteChips').querySelectorAll('button').forEach(b => {
+      b.onclick = () => sendCmd({ palette: b.dataset.pal });
+    });
+
+    // 3D & 2D Streams Grid
+    const streams = streamEffects.length ? streamEffects : (d.stream_effects || []);
+    $('streamChips').innerHTML = streams.map(e => {
+      const isSel = d.mode === 'stream' && d.effect === e;
+      const isCust = customPresetNames.has(e);
+      return `<button type="button" class="effect-btn ${isSel ? 'selected' : ''}" data-eff="${esc(e)}">
+        <span>${esc(e)}</span>
+        <span class="row" style="gap:4px;flex-wrap:nowrap">${isCust ? '<span class="custom-tag">Custom</span>' : ''}<span class="eff-dot"></span></span>
+      </button>`;
+    }).join('');
+    $('streamChips').querySelectorAll('button').forEach(b => {
+      b.onclick = () => sendCmd({ effect: b.dataset.eff });
+    });
+
+    // Music & External Sync
+    const syncSrc = d.sync_source || (d.music_sync_enabled ? 'sendspin' : (d.ddp_enabled ? 'wled_ddp' : 'off'));
+    $('syncSourceGroup').querySelectorAll('button').forEach(b => {
+      b.classList.toggle('selected', b.dataset.src === syncSrc);
+    });
+    const hints = {
+      off: 'Manual control only. Sendspin, WLED AudioSync, and DDP takeover are paused.',
+      sendspin: 'Sendspin (clock-synced audio + album art) takes priority for 3D visualizers. WLED AudioSync & DDP still work whenever Sendspin is idle.',
+      wled_ddp: 'Sendspin paused. Driven by WLED AudioSync (UDP 11988) or external DDP pixel passthrough (UDP 4048 from LedFx / xLights).',
+    };
+    $('syncSourceHint').textContent = hints[syncSrc] || '';
+
+    const showPair = !!(sendspinState.pairing_token && !sendspinState.paired);
+    $('maPairBox').style.display = (syncSrc === 'sendspin' && showPair) ? 'flex' : 'none';
+    if (sendspinState.pairing_token) $('txtPairToken').value = sendspinState.pairing_token;
+    if (sendspinState.client_name) $('pairClientName').textContent = sendspinState.client_name;
+
+    const showWledBox = syncSrc === 'wled_ddp' || d.ddp_fps > 0 || wledState.audiosync_streaming;
+    $('wledPanel').style.display = showWledBox ? 'block' : 'none';
+    const wPort = wledState.http_port || 80;
+    let wledLive = 'Idle — ready for WLED AudioSync (UDP 11988) or DDP pixel passthrough (UDP 4048)';
+    let wledBoxCls = 'info-box';
+    if (d.ddp_fps > 0) {
+      wledLive = `<strong>External DDP Passthrough LIVE (${d.ddp_fps} FPS)</strong> — external app is rendering raw pixels`;
+      wledBoxCls = 'info-box warn';
+    } else if (wledState.audiosync_streaming) {
+      wledLive = `<strong>WLED AudioSync V2 LIVE (UDP ${wledState.audiosync_port || 11988})</strong> — rendering through 3D visualizers below`;
+      wledBoxCls = 'info-box ok';
+    }
+    $('wledInfoBox').className = wledBoxCls;
+    $('wledInfoBox').innerHTML = `<strong>Virtual WLED Online</strong> (HTTP <code>:${wPort}/json</code>${wledState.mdns_active ? ' · mDNS' : ''})<br>${wledLive}`;
+
+    const np = [sendspinState.artist, sendspinState.title].filter(Boolean).join(' — ');
+    $('maNowPlayingBar').style.display = np ? 'flex' : 'none';
+    $('maNowPlaying').textContent = np;
+    const albCols = Array.isArray(sendspinState.album_colors) ? sendspinState.album_colors : [];
+    $('maAlbumSwatches').innerHTML = albCols.slice(0, 5).map(c =>
+      `<i style="background:${rgbToHex(c)};width:10px;height:10px"></i>`
+    ).join('');
+
+    $('ddpBypassNote').style.display = d.ddp_fps > 0 ? 'block' : 'none';
+    $('audioVizPanel').style.display = syncSrc === 'off' ? 'none' : 'block';
+    $('audioVizPanel').style.opacity = d.ddp_fps > 0 ? '0.52' : '1';
+    $('sendspinPanel').style.display = syncSrc === 'sendspin' ? 'block' : 'none';
+
+    const sens = typeof d.music_sensitivity === 'number' ? d.music_sensitivity : 100;
+    $('rngMaSens').value = sens;
+    $('lblMaSens').textContent = sens + '%';
+    const smooth = typeof d.music_smoothing === 'number' ? d.music_smoothing : 35;
+    $('rngMaSmooth').value = smooth;
+    $('lblMaSmooth').textContent = smooth + '%';
+    if (typeof sendspinState.latency_ms === 'number') {
+      $('rngLatency').value = sendspinState.latency_ms;
+      $('lblLatency').textContent = sendspinState.latency_ms + ' ms';
+    }
+
+    const visList = musicVisualizers.length ? musicVisualizers : (d.music_visualizers || []);
+    $('musicChips').innerHTML = visList.map(v => {
+      const isSel = d.music_visualizer === v;
+      const isCust = customPresetNames.has(v);
+      return `<button type="button" class="effect-btn ${isSel ? 'selected' : ''}" data-vis="${esc(v)}">
+        <span>${esc(v)}</span>
+        <span class="row" style="gap:4px;flex-wrap:nowrap">${isCust ? '<span class="custom-tag">Custom</span>' : ''}<span class="eff-dot"></span></span>
+      </button>`;
+    }).join('');
+    $('musicChips').querySelectorAll('button').forEach(b => {
+      b.onclick = () => sendCmd({ music_visualizer: b.dataset.vis });
+    });
+
+    // Update type=5 scene studio hint
+    const activeSceneObj = d.mode === 'scene' ? allScenes.find(s => s.label === d.effect) : null;
+    const studioEl = $('paletteStudio');
+    if (activeSceneObj && activeSceneObj.customizable) {
+      studioEl.classList.add('active-type5');
+      $('type5Status').textContent = `Applying to active scene: ${activeSceneObj.name}`;
+    } else if (activeSceneObj) {
+      studioEl.classList.remove('active-type5');
+      $('type5Status').textContent = `${activeSceneObj.name} uses fixed firmware colors — pick any Colorable scene to override.`;
+    } else {
+      studioEl.classList.remove('active-type5');
+      $('type5Status').textContent = 'Select any scene marked Colorable to apply custom 3-color overrides.';
+    }
+
+    renderScenes();
+  }
+
+  // ---------- Scenes Tab ----------
+  function renderCategoryPills(cats) {
+    const activeCat = $('sceneCat').value;
+    const all = ['', ...cats];
+    $('sceneCatPills').innerHTML = all.map(c =>
+      `<button type="button" class="chip mini-btn ${activeCat === c ? 'selected' : ''}" data-cat="${esc(c)}">${c ? esc(c) : 'All'}</button>`
+    ).join('');
+    $('sceneCatPills').querySelectorAll('button').forEach(b => {
+      b.onclick = () => {
+        $('sceneCat').value = b.dataset.cat;
+        renderCategoryPills(cats);
+        renderScenes();
+      };
+    });
+  }
+
+  let sceneCategories = [];
+
+  function renderScenes() {
+    const q = $('sceneSearch').value.trim().toLowerCase();
+    $('btnClearSearch').classList.toggle('visible', q.length > 0);
+    const cat = $('sceneCat').value;
+    const custOnly = $('chkCustomOnly').checked;
+    const d = currentDev();
+    const active = d && d.mode === 'scene' ? d.effect : '';
+
+    const filtered = allScenes.filter(s =>
+      (!cat || s.category === cat) &&
+      (!custOnly || s.customizable) &&
+      (!q || s.name.toLowerCase().includes(q) || s.category.toLowerCase().includes(q) || String(s.code).includes(q))
+    );
+
+    $('sceneCountBadge').textContent = filtered.length === allScenes.length
+      ? `${allScenes.length} scenes`
+      : `${filtered.length} of ${allScenes.length}`;
+    if (allScenes.length) $('tabSceneCount').textContent = String(allScenes.length);
+
+    if (!filtered.length) {
+      $('sceneList').innerHTML = '<div class="info-box" style="grid-column:1/-1">No scenes match your current filter.</div>';
+      return;
+    }
+
+    $('sceneList').innerHTML = filtered.map(s => `
+      <button type="button" class="scene-btn ${active === s.label ? 'selected' : ''}" data-label="${esc(s.label)}">
+        <div class="scene-top">
+          <span class="scene-name">${esc(s.name)}</span>
+          ${s.customizable ? '<span class="scene-badge-custom">Colorable</span>' : ''}
+        </div>
+        <div class="scene-meta">
+          <span>${esc(s.category)}</span>
+          <span class="scene-code">#${s.code}</span>
+        </div>
+      </button>
+    `).join('');
+
+    $('sceneList').querySelectorAll('button').forEach(b => {
+      b.onclick = () => sendCmd({ scene: b.dataset.label });
+    });
+  }
+
+  // ---------- Wire Global & Control Events ----------
+  $('devSelect').onchange = e => {
+    selectedId = e.target.value;
+    renderUI();
+    loadCurrentMap();
+    pushDesignerConfig();
+  };
+
+  $('btnDiscover').onclick = async () => {
+    const btn = $('btnDiscover');
+    btn.disabled = true;
+    try {
+      const r = await api('./api/discover', {});
+      devices = r.devices || [];
+      renderUI();
+    } finally {
+      btn.disabled = false;
+    }
+  };
+
+  $('btnPowerToggle').onclick = () => {
+    const d = currentDev();
+    if (!d) return;
+    sendCmd({ on: !d.on });
+  };
+  $('btnOn').onclick = () => sendCmd({ on: true });
+  $('btnOff').onclick = () => sendCmd({ on: false });
+
+  $('btnStopEffect').onclick = () => {
+    const d = currentDev();
+    if (d && d.mode === 'designer' && desSendToTree) {
+      desSendToTree = false;
+      updateDesTreeBtn();
+      pushDesignerConfig();
+    } else {
+      sendCmd({ stop_effect: true });
+    }
+  };
+  $('btnExitScene').onclick = () => sendCmd({ stop_effect: true });
+
+  $('rngBri').oninput = e => { $('lblBri').textContent = e.target.value + '%'; };
+  $('rngBri').onchange = e => sendCmd({ brightness: +e.target.value });
+
+  $('colSolid').oninput = e => { $('lblHex').textContent = e.target.value.toUpperCase(); };
+  $('colSolid').onchange = e => sendCmd({ rgb: hexToRgb(e.target.value) });
+  $('btnSolid').onclick = () => sendCmd({ rgb: hexToRgb($('colSolid').value) });
+
+  $('rngKelvin').oninput = e => { $('lblKelvin').textContent = e.target.value + 'K'; };
+  $('btnWhite').onclick = () => sendCmd({ kelvin: +$('rngKelvin').value });
+  document.querySelectorAll('.kelvin-quick').forEach(b => {
+    b.onclick = () => {
+      const k = +b.dataset.k;
+      $('rngKelvin').value = k;
+      $('lblKelvin').textContent = k + 'K';
+      sendCmd({ kelvin: k });
+    };
+  });
+
+  $('rngSpeed').oninput = e => { $('lblSpeed').textContent = e.target.value; };
+  $('rngSpeed').onchange = e => sendCmd({ speed: +e.target.value });
+  $('rngFps').oninput = e => { $('lblFps').textContent = e.target.value + ' FPS'; };
+  $('rngFps').onchange = e => sendCmd({ stream_fps: +e.target.value });
+
+  $('syncSourceGroup').querySelectorAll('button').forEach(b => {
+    b.onclick = () => sendCmd({ sync_source: b.dataset.src });
+  });
+
+  $('rngMaSens').oninput = e => { $('lblMaSens').textContent = e.target.value + '%'; };
+  $('rngMaSens').onchange = e => sendCmd({ music_sensitivity: +e.target.value });
+  $('rngMaSmooth').oninput = e => { $('lblMaSmooth').textContent = e.target.value + '%'; };
+  $('rngMaSmooth').onchange = e => sendCmd({ music_smoothing: +e.target.value });
+  $('rngLatency').oninput = e => { $('lblLatency').textContent = e.target.value + ' ms'; };
+  $('rngLatency').onchange = e => api('./api/sendspin', { latency_ms: +e.target.value });
+
+  $('btnCopyToken').onclick = async () => {
+    const inp = $('txtPairToken');
+    inp.select();
+    try { await navigator.clipboard.writeText(inp.value); } catch { document.execCommand('copy'); }
+    $('btnCopyToken').textContent = 'Copied!';
+    setTimeout(() => { $('btnCopyToken').textContent = 'Copy Token'; }, 1500);
+  };
+  $('btnReconnectMa').onclick = () => api('./api/sendspin', { reconnect: true });
+
+  $('sceneSearch').oninput = renderScenes;
+  $('btnClearSearch').onclick = () => { $('sceneSearch').value = ''; renderScenes(); $('sceneSearch').focus(); };
+  $('sceneCat').onchange = () => { renderCategoryPills(sceneCategories); renderScenes(); };
+  $('chkCustomOnly').onchange = renderScenes;
+  $('btnApplyCustomPal').onclick = () => sendCmd({ custom_colors: [$('cp1').value, $('cp2').value, $('cp3').value] });
+  $('btnClearCustomPal').onclick = () => sendCmd({ palette: 'Default' });
+
+  $('btnAddDevice').onclick = async () => {
+    const ip = $('txtAddIp').value.trim();
+    const name = $('txtAddName').value.trim();
+    if (!ip) { $('addDevStatus').textContent = 'Enter a LAN IP address.'; return; }
+    $('addDevStatus').textContent = 'Adding...';
+    try {
+      const payload = { ip };
+      if (name) payload.name = name;
+      const r = await api('./api/devices', payload);
+      if (r.error) {
+        $('addDevStatus').textContent = r.error;
+        return;
+      }
+      if (r.devices) devices = r.devices;
+      if (r.device && r.device.id) selectedId = r.device.id;
+      $('txtAddIp').value = '';
+      $('txtAddName').value = '';
+      $('addDevStatus').textContent = `Added ${r.device ? r.device.name : ip}.`;
+      renderUI();
+      loadCurrentMap();
+    } catch (e) {
+      $('addDevStatus').textContent = 'Failed: ' + e.message;
+    }
+  };
+
+  // ---------- Main WebSocket Connection ----------
+  function syncCustomPresetNames(list) {
+    customPresetNames = new Set((list || []).map(p => p.name));
+  }
+
+  function connectWS() {
+    const ws = new WebSocket(relWsUrl('./ws'));
+    ws.onopen = () => { wsConnected = true; renderWsPill(); };
+    ws.onmessage = ev => {
+      let msg;
+      try { msg = JSON.parse(ev.data); } catch { return; }
+      if (msg.type === 'snapshot') {
+        if (msg.version) engineInfo.version = msg.version;
+        devices = msg.devices || [];
+        streamEffects = msg.stream_effects || [];
+        musicVisualizers = msg.music_visualizers || [];
+        sendspinState = msg.sendspin || {};
+        wledState = msg.wled || {};
+        palettes = msg.palettes || [];
+        if (msg.custom_presets) {
+          syncCustomPresetNames(msg.custom_presets);
+          desSavedPresets = msg.custom_presets;
+          renderDesPresetPicker();
+        }
+        renderUI();
+        if (!currentMapData && devices.length) loadCurrentMap();
+      } else if ((msg.type === 'sendspin_status' || msg.type === 'music_status') && msg.sendspin) {
+        sendspinState = msg.sendspin;
+        renderUI();
+      } else if (msg.type === 'wled_status' && msg.wled) {
+        wledState = msg.wled;
+        renderUI();
+      } else if (msg.type === 'presets_update' || msg.type === 'presets_updated') {
+        if (msg.stream_effects) streamEffects = msg.stream_effects;
+        if (msg.music_visualizers) musicVisualizers = msg.music_visualizers;
+        if (msg.presets) {
+          syncCustomPresetNames(msg.presets);
+          desSavedPresets = msg.presets;
+          renderDesPresetPicker();
+        }
+        renderUI();
+      } else if ((msg.type === 'device_update' || msg.type === 'state') && msg.device) {
+        const idx = devices.findIndex(d => d.id === msg.device.id);
+        if (idx >= 0) devices[idx] = msg.device;
+        else devices.push(msg.device);
+        renderUI();
+      } else if (msg.type === 'mapper_status') {
+        loadCurrentMap();
+      }
+    };
+    ws.onclose = () => {
+      wsConnected = false;
+      renderWsPill();
+      setTimeout(connectWS, 2000);
+    };
+  }
+
+  // ---------- 3D Camera Mapper & Interactive 3D Map Viewer ----------
+  const video = $('video');
+  const overlay = $('overlay');
+  const ctx = overlay.getContext('2d', { willReadFrequently: true });
+  const sleep = ms => new Promise(r => setTimeout(r, ms));
+  const mlog = m => {
+    $('mapLog').textContent += '\n' + m;
+    $('mapLog').scrollTop = $('mapLog').scrollHeight;
+  };
+
+  let currentMapData = null;
+  let previewYaw = 0.6;
+  let previewPitch = 0.28;
+  let previewAutoSpin = true;
+  let previewColorMode = 'strand'; // 'strand' | 'quality'
+  let isCapturing = false;
+  let dragState = null;
+
+  async function loadCurrentMap() {
+    const d = currentDev();
+    if (!d) return;
+    try {
+      currentMapData = await api(`./api/devices/${encodeURIComponent(d.id)}/map`);
+      updateMapMetaBox();
+      draw3DMap();
+    } catch (e) {
+      $('mapMetaBox').textContent = 'Failed loading active 3D map: ' + e.message;
+    }
+  }
+
+  function updateMapMetaBox() {
+    const m = currentMapData;
+    if (!m) return;
+    const pend = (m.pending_captures || []).length
+      ? ` · Pending: ${(m.pending_captures || []).map(c => `${c.angle_deg}° (${c.points})`).join(', ')}`
+      : '';
+    if (m.has_camera_map) {
+      const st = m.stats || {};
+      const when = m.saved_at ? new Date(m.saved_at).toLocaleString() : 'saved on disk';
+      $('mapSourceBadge').textContent = 'Calibrated Camera 3D';
+      $('mapSourceBadge').style.color = 'var(--ok-text)';
+      $('mapSourceBadge').style.borderColor = 'var(--ok-border)';
+      $('mapMetaBox').className = 'info-box ok';
+      $('mapMetaBox').innerHTML =
+        `<strong>Saved Camera 3D Map</strong> (${m.led_count} LEDs · ${m.captures_used || '?'} angles · ${esc(when)})<br>` +
+        `2+ views: <strong>${st.multi_view_leds ?? '?'}</strong> · 1 view: <strong>${st.single_view_leds ?? '?'}</strong> · Interpolated: <strong>${st.interpolated_leds ?? '?'}</strong>${esc(pend)}`;
+    } else {
+      $('mapSourceBadge').textContent = 'Ideal Cone Spiral';
+      $('mapSourceBadge').style.color = '';
+      $('mapSourceBadge').style.borderColor = '';
+      $('mapMetaBox').className = 'info-box';
+      $('mapMetaBox').innerHTML =
+        `<strong>Default Parametric Cone Spiral</strong> (${m.led_count} LEDs · ${m.turns || 11} turns · ${m.top_down ? 'top-down' : 'bottom-up'})<br>` +
+        `Drag the 3D view to inspect wrap geometry, or capture 2+ camera angles on the right to calibrate.${esc(pend)}`;
+    }
+  }
+
+  function draw3DMap() {
+    if (isCapturing || !currentMapData || !currentMapData.leds) return;
+    const w = overlay.width, h = overlay.height;
+    ctx.fillStyle = '#060a12';
+    ctx.fillRect(0, 0, w, h);
+
+    const cosY = Math.cos(previewYaw), sinY = Math.sin(previewYaw);
+    const cosP = Math.cos(previewPitch), sinP = Math.sin(previewPitch);
+    const scale = Math.min(w, h) * 0.42;
+    const cx = w * 0.5, cy = h * 0.52;
+
+    function project(x, y, z) {
+      const zc = (z - 0.5) * 1.85;
+      const rx = x * cosY - y * sinY;
+      const ry = x * sinY + y * cosY;
+      const rz = zc * cosP - ry * sinP;
+      const depth = zc * sinP + ry * cosP;
+      const persp = 3.2 / (3.2 - depth * 0.65);
+      return { sx: cx + rx * scale * persp, sy: cy - rz * scale * persp, depth, persp };
+    }
+
+    // Base ring & vertical center axis
+    ctx.strokeStyle = 'rgba(148,163,184,0.16)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    for (let i = 0; i <= 48; i++) {
+      const a = (i / 48) * Math.PI * 2;
+      const p = project(Math.cos(a), Math.sin(a), 0);
+      if (i === 0) ctx.moveTo(p.sx, p.sy); else ctx.lineTo(p.sx, p.sy);
+    }
+    ctx.stroke();
+    const axBot = project(0, 0, 0), axTop = project(0, 0, 1);
+    ctx.beginPath();
+    ctx.moveTo(axBot.sx, axBot.sy);
+    ctx.lineTo(axTop.sx, axTop.sy);
+    ctx.stroke();
+
+    const leds = currentMapData.leds;
+    const proj = leds.map(l => ({ ...l, ...project(l.x, l.y, l.z) }));
+
+    // Strand order wire
+    ctx.strokeStyle = 'rgba(148,163,184,0.20)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    proj.forEach((p, idx) => {
+      if (idx === 0) ctx.moveTo(p.sx, p.sy); else ctx.lineTo(p.sx, p.sy);
+    });
+    ctx.stroke();
+
+    const sorted = [...proj].sort((a, b) => a.depth - b.depth);
+    const n = Math.max(1, leds.length - 1);
+    for (const p of sorted) {
+      let color;
+      if (previewColorMode === 'quality' && currentMapData.has_camera_map) {
+        color = p.observed_views >= 2 ? '#10b981' : (p.observed_views === 1 ? '#38bdf8' : '#f59e0b');
+      } else {
+        const hue = (p.index / n) * 290;
+        color = `hsl(${hue}, 92%, 60%)`;
+      }
+      const r = Math.max(1.8, 2.7 * p.persp);
+      ctx.globalAlpha = Math.max(0.35, Math.min(1, 0.72 + p.depth * 0.25));
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(p.sx, p.sy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    ctx.fillStyle = 'rgba(203,213,225,0.82)';
+    ctx.font = '11px -apple-system, BlinkMacSystemFont, sans-serif';
+    const label = currentMapData.has_camera_map ? 'Camera 3D' : 'Cone Spiral';
+    const legend = (previewColorMode === 'quality' && currentMapData.has_camera_map)
+      ? `${label} · Green: 2+ views  Blue: 1 view  Amber: interpolated`
+      : `${label} · Red = LED 0 → Violet = LED ${leds.length - 1}`;
+    ctx.fillText(legend, 10, h - 10);
+  }
+
+  function previewTick() {
+    if (previewAutoSpin && !dragState && !isCapturing && $('tab-mapper').classList.contains('active') && currentMapData) {
+      previewYaw += 0.011;
+      draw3DMap();
+    }
+    requestAnimationFrame(previewTick);
+  }
+  requestAnimationFrame(previewTick);
+
+  function setMapCameraActive(activeId) {
+    ['btnViewSpin', 'btnViewFront', 'btnViewSide', 'btnViewTop'].forEach(id => {
+      $(id).classList.toggle('selected', id === activeId);
+    });
+  }
+
+  overlay.onpointerdown = e => {
+    if (isCapturing) return;
+    dragState = { x: e.clientX, y: e.clientY, yaw: previewYaw, pitch: previewPitch };
+    previewAutoSpin = false;
+    setMapCameraActive(null);
+    overlay.style.cursor = 'grabbing';
+    overlay.setPointerCapture(e.pointerId);
+  };
+  overlay.onpointermove = e => {
+    if (!dragState) return;
+    previewYaw = dragState.yaw + (e.clientX - dragState.x) * 0.012;
+    previewPitch = Math.max(-1.45, Math.min(1.45, dragState.pitch + (e.clientY - dragState.y) * 0.01));
+    draw3DMap();
+  };
+  overlay.onpointerup = overlay.onpointercancel = () => {
+    dragState = null;
+    overlay.style.cursor = 'grab';
+  };
+
+  $('btnViewSpin').onclick = () => {
+    previewAutoSpin = !previewAutoSpin;
+    setMapCameraActive(previewAutoSpin ? 'btnViewSpin' : null);
+  };
+  $('btnViewFront').onclick = () => { previewAutoSpin = false; setMapCameraActive('btnViewFront'); previewYaw = 0; previewPitch = 0.15; draw3DMap(); };
+  $('btnViewSide').onclick = () => { previewAutoSpin = false; setMapCameraActive('btnViewSide'); previewYaw = Math.PI / 2; previewPitch = 0.15; draw3DMap(); };
+  $('btnViewTop').onclick = () => { previewAutoSpin = false; setMapCameraActive('btnViewTop'); previewYaw = 0; previewPitch = 1.45; draw3DMap(); };
+  $('btnColorMode').onclick = () => {
+    previewColorMode = previewColorMode === 'strand' ? 'quality' : 'strand';
+    $('btnColorMode').textContent = previewColorMode === 'strand' ? 'Color: Strand' : 'Color: Quality';
+    draw3DMap();
+  };
+  $('btnMapJson').onclick = () => {
+    const d = currentDev();
+    if (!d) return;
+    window.open(relUrl(`./api/devices/${encodeURIComponent(d.id)}/map`), '_blank');
+  };
+  $('btnXmodel').onclick = () => {
+    const d = currentDev();
+    if (d) window.location.href = relUrl(`./api/devices/${encodeURIComponent(d.id)}/xmodel`);
+  };
+
+  function grabRGB(w, h) {
+    ctx.drawImage(video, 0, 0, w, h);
+    return ctx.getImageData(0, 0, w, h).data;
+  }
+
+  function findSinglePeak(img, prev, w, h, thresh) {
+    let best = thresh, bx = -1, by = -1;
+    for (let y = 0; y < h; y += 2) {
+      const row = y * w;
+      for (let x = 0; x < w; x += 2) {
+        const p = (row + x) * 4;
+        const dL = ((img[p] - prev[p]) + (img[p + 1] - prev[p + 1]) + (img[p + 2] - prev[p + 2])) / 3;
+        if (dL > best) { best = dL; bx = x; by = y; }
+      }
+    }
+    if (bx < 0) return null;
+    let sx = 0, sy = 0, sw = 0;
+    for (let y = Math.max(0, by - 7); y <= Math.min(h - 1, by + 7); y++) {
+      const row = y * w;
+      for (let x = Math.max(0, bx - 7); x <= Math.min(w - 1, bx + 7); x++) {
+        const p = (row + x) * 4;
+        const dL = ((img[p] - prev[p]) + (img[p + 1] - prev[p + 1]) + (img[p + 2] - prev[p + 2])) / 3;
+        if (dL > thresh * 0.5) { sx += x * dL; sy += y * dL; sw += dL; }
+      }
+    }
+    return sw > 0 ? { cx: sx / sw, cy: sy / sw } : null;
+  }
+
+  $('btnCam').onclick = async () => {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'environment', width: { ideal: 480 }, height: { ideal: 360 } },
+        audio: false,
+      });
+      video.srcObject = stream;
+      await video.play();
+      overlay.width = video.videoWidth || 480;
+      overlay.height = video.videoHeight || 360;
+      $('btnCapture').disabled = false;
+      mlog(`Camera ready (${overlay.width}x${overlay.height}).`);
+    } catch (e) {
+      mlog('Camera error: ' + e.message);
+    }
+  };
+
+  $('btnCapture').onclick = async () => {
+    const d = currentDev();
+    if (!d) return;
+    $('btnCapture').disabled = true;
+    isCapturing = true;
+    const ang = parseFloat($('angle').value) || 0;
+    const thresh = parseInt($('thresh').value, 10) || 45;
+    const w = overlay.width, h = overlay.height;
+    const devEnc = encodeURIComponent(d.id);
+    try {
+      mlog(`Capturing ${ang}° (243 single-bulb frames, keep camera still)...`);
+      await api(`./api/devices/${devEnc}/mapper/pattern`, { mode: 'off', arm: true });
+      await sleep(320);
+      let prev = new Uint8ClampedArray(grabRGB(w, h));
+      const bg = document.createElement('canvas');
+      bg.width = w; bg.height = h;
+      bg.getContext('2d').drawImage(video, 0, 0, w, h);
+      const pts = [];
+      for (let i = 0; i < 243; i++) {
+        await api(`./api/devices/${devEnc}/mapper/pattern`, { mode: 'single', k: i });
+        await sleep(115);
+        const img = new Uint8ClampedArray(grabRGB(w, h));
+        const pk = findSinglePeak(img, prev, w, h, thresh);
+        if (pk) pts.push({ index: i, u: (pk.cx / w) * 2 - 1, v: 1 - (pk.cy / h), cx: pk.cx, cy: pk.cy });
+        prev = img;
+        $('prog').value = i + 1;
+        $('lblProg').textContent = `${i + 1} / 243`;
+        if (i % 15 === 14 || i === 242) {
+          ctx.drawImage(bg, 0, 0);
+          for (const p of pts) {
+            ctx.fillStyle = `hsl(${(p.index / 243) * 300},100%,55%)`;
+            ctx.beginPath();
+            ctx.arc(p.cx, p.cy, 2.8, 0, Math.PI * 2);
+            ctx.fill();
+          }
+        }
+      }
+      await api(`./api/devices/${devEnc}/mapper/pattern`, { mode: 'off' });
+      await api(`./api/devices/${devEnc}/mapper/capture`, {
+        angle_deg: ang,
+        points: pts.map(({ index, u, v }) => ({ index, u, v })),
+      });
+      mlog(`Saved ${ang}°: ${pts.length} visible LEDs.`);
+      $('angle').value = (ang + 90) % 360;
+    } finally {
+      isCapturing = false;
+      $('btnCapture').disabled = false;
+      loadCurrentMap();
+    }
+  };
+
+  $('btnResetMap').onclick = async () => {
+    const d = currentDev();
+    if (!d) return;
+    await api(`./api/devices/${encodeURIComponent(d.id)}/mapper/reset`, {});
+    $('prog').value = 0;
+    $('lblProg').textContent = '0 / 243';
+    mlog('Cleared pending captures.');
+    loadCurrentMap();
+  };
+
+  $('btnUseCone').onclick = async () => {
+    const d = currentDev();
+    if (!d) return;
+    await api(`./api/devices/${encodeURIComponent(d.id)}/mapper/reset`, { clear_saved: true });
+    mlog('Reverted to parametric cone spiral.');
+    loadCurrentMap();
+  };
+
+  $('btnSolve').onclick = async () => {
+    const d = currentDev();
+    if (!d) return;
+    const r = await api(`./api/devices/${encodeURIComponent(d.id)}/mapper/solve`, {});
+    if (r.error) { mlog('Error: ' + r.error); return; }
+    mlog('3D Map saved! ' + JSON.stringify(r.stats));
+    loadCurrentMap();
+  };
+
+  // ---------- Visualizer & Animation Designer ----------
+  const desCanvas = $('desCanvas');
+  const desCtx = desCanvas.getContext('2d');
+  let desSchema = null;
+  let desTemplates = [];
+  let desSavedPresets = [];
+  let desDraft = null;
+  let desEditingSavedId = null;
+  let desWs = null;
+  let desFrameBytes = null;
+  let desSendToTree = false;
+  let desPaused = false;
+  let desYaw = 0.6, desPitch = 0.25, desAutoSpin = true, desDrag = null;
+
+  function deepClone(obj) { return JSON.parse(JSON.stringify(obj)); }
+
+  function defaultLayer(gen = 'wave') {
+    const gdef = (desSchema && desSchema.generators && desSchema.generators[gen]) || {
+      axes: ['spiral'], default_axis: 'spiral', params: [],
+    };
+    const params = {};
+    (gdef.params || []).forEach(p => { params[p.key] = p.default; });
+    return {
+      generator: gen,
+      axis: gdef.default_axis || (gdef.axes && gdef.axes[0]) || '',
+      blend: 'replace',
+      opacity: 1.0,
+      enabled: true,
+      color_source: 'palette',
+      solid_color: '#ffaa44',
+      color_offset: 0.0,
+      params,
+      modulators: [],
+    };
+  }
+
+  function updateDesTreeBtn() {
+    $('btnDesTree').classList.toggle('live-on', desSendToTree);
+    $('desTreeText').textContent = desSendToTree ? 'Send Live to Tree: ON' : 'Send Live to Tree: OFF';
+    $('desTreeDot').className = 'dot' + (desSendToTree ? ' ok' : '');
+  }
+
+  async function ensureDesignerLoaded() {
+    if (!currentMapData && devices.length) await loadCurrentMap();
+    if (!desSchema) {
+      const res = await api('./api/presets');
+      desSavedPresets = res.presets || [];
+      syncCustomPresetNames(desSavedPresets);
+      desTemplates = res.templates || [];
+      desSchema = res.schema || {};
+      populateDesPalettes();
+      renderDesPresetPicker();
+      if (!desDraft) {
+        loadDraftFrom(desSavedPresets[0] || desTemplates[0] || {
+          id: 'my_custom_viz',
+          name: 'My Custom Visualizer',
+          category: 'both',
+          palette: 'Christmas Classic',
+          custom_colors: [],
+          layers: [defaultLayer('wave')],
+        }, !!desSavedPresets[0]);
+      }
+    } else {
+      populateDesPalettes();
+      renderDesPresetPicker();
+    }
+  }
+
+  function populateDesPalettes() {
+    const palNames = palettes.length
+      ? palettes
+      : ['Default', 'Christmas Classic', 'Candy Cane', 'Warm Starlight', 'Winter Ice', 'Aurora', 'Cyberpunk', 'Cozy Fireplace'];
+    const cur = $('desPalette').value ||
+      (desDraft && (desDraft.custom_colors && desDraft.custom_colors.length ? '__custom__' : desDraft.palette)) ||
+      'Default';
+    $('desPalette').innerHTML = palNames.map(p => `<option value="${esc(p)}">${esc(p)}</option>`).join('') +
+      '<option value="__custom__">Custom Colors...</option>';
+    $('desPalette').value = cur;
+  }
+
+  function renderDesPresetPicker() {
+    const sel = $('desPresetSelect');
+    if (!sel) return;
+    let html = '';
+    if (desSavedPresets.length) {
+      html += '<optgroup label="Saved Custom Presets">' +
+        desSavedPresets.map(p => `<option value="saved:${esc(p.id)}">${esc(p.name)} (${esc(p.category)})</option>`).join('') +
+        '</optgroup>';
+    }
+    if (desTemplates.length) {
+      html += '<optgroup label="Starter Templates">' +
+        desTemplates.map(t => `<option value="tpl:${esc(t.id)}">${esc(t.name)} (${esc(t.category)})</option>`).join('') +
+        '</optgroup>';
+    }
+    sel.innerHTML = html;
+    if (desEditingSavedId && desSavedPresets.some(p => p.id === desEditingSavedId)) {
+      sel.value = 'saved:' + desEditingSavedId;
+    }
+  }
+
+  function loadDraftFrom(obj, isSaved) {
+    desDraft = deepClone(obj);
+    desEditingSavedId = isSaved ? desDraft.id : null;
+    if (!isSaved) desDraft.id = '';
+    $('desName').value = desDraft.name || '';
+    $('desCat').value = desDraft.category || 'both';
+    const useCustom = Array.isArray(desDraft.custom_colors) && desDraft.custom_colors.length > 0;
+    $('desPalette').value = useCustom ? '__custom__' : (desDraft.palette || 'Default');
+    $('desCustomColsRow').style.display = useCustom ? 'flex' : 'none';
+    if (useCustom) {
+      ['dc1', 'dc2', 'dc3', 'dc4'].forEach((id, i) => {
+        if (desDraft.custom_colors[i]) $(id).value = desDraft.custom_colors[i];
+      });
+    }
+    $('btnDesDelete').disabled = !desEditingSavedId;
+    renderDesLayers();
+    pushDesignerConfig();
+  }
+
+  function renderDesLayers() {
+    const box = $('desLayers');
+    if (!desDraft || !desSchema) return;
+    const gens = desSchema.generators || {};
+    const blends = desSchema.blend_modes || ['replace', 'add', 'screen', 'max', 'multiply'];
+    const mSrcs = desSchema.modulator_sources || [];
+    const mTgts = desSchema.modulator_targets || [];
+    const mCurves = desSchema.modulator_curves || ['linear', 'sqrt', 'pow2'];
+
+    $('desLayerCount').textContent = `${desDraft.layers.length} / 6`;
+    $('btnAddLayer').disabled = desDraft.layers.length >= 6;
+
+    box.innerHTML = desDraft.layers.map((layer, idx) => {
+      const gdef = gens[layer.generator] || { axes: [], params: [], help: '' };
+      const axes = gdef.axes || [];
+      const genOpts = Object.entries(gens).map(([k, v]) =>
+        `<option value="${esc(k)}" ${layer.generator === k ? 'selected' : ''}>${esc(v.label || k)}</option>`
+      ).join('');
+      const axisHtml = axes.length
+        ? `<div class="row" style="gap:4px"><select class="dl-axis" data-i="${idx}" aria-label="Geometry axis">${axes.map(a => `<option value="${esc(a)}" ${layer.axis === a ? 'selected' : ''}>Axis: ${esc(a)}</option>`).join('')}</select><button type="button" class="tip" data-tip-id="layerAxis" aria-label="Geometry Axis help">?</button></div>`
+        : '';
+      const blendOpts = blends.map(b => `<option value="${esc(b)}" ${layer.blend === b ? 'selected' : ''}>Blend: ${esc(b)}</option>`).join('');
+      const colOpts = ['palette', 'solid', 'album_art'].map(c => `<option value="${esc(c)}" ${layer.color_source === c ? 'selected' : ''}>Color: ${esc(c)}</option>`).join('');
+
+      const paramsHtml = (gdef.params || []).map(p => {
+        const val = layer.params && layer.params[p.key] !== undefined ? layer.params[p.key] : p.default;
+        const tipBtn = p.help
+          ? `<button type="button" class="tip" data-tip-title="${esc(p.label)}" data-tip-text="${esc(p.help)}" aria-label="${esc(p.label)} help">?</button>`
+          : '';
+        if (p.type === 'select') {
+          return `<label class="param-item">
+            <span class="param-item-head"><span>${esc(p.label)}</span>${tipBtn}</span>
+            <select class="dl-param" data-i="${idx}" data-k="${esc(p.key)}">${p.options.map(o => `<option value="${esc(o)}" ${String(val) === o ? 'selected' : ''}>${esc(o)}</option>`).join('')}</select>
+          </label>`;
+        }
+        return `<label class="param-item">
+          <span class="param-item-head"><span>${esc(p.label)}: <strong class="pv-${idx}-${esc(p.key)}">${val}</strong></span>${tipBtn}</span>
+          <input class="dl-param" data-i="${idx}" data-k="${esc(p.key)}" data-t="${esc(p.type)}" type="range" min="${p.min}" max="${p.max}" step="${p.step}" value="${val}" />
+        </label>`;
+      }).join('');
+
+      const modsHtml = (layer.modulators || []).map((m, mi) => {
+        const isLfo = m.source === 'lfo_sine' || m.source === 'lfo_triangle';
+        return `<div class="mod-row">
+          <select class="dm-src" data-i="${idx}" data-m="${mi}" title="Signal source (audio feature or LFO)">${mSrcs.map(s => `<option value="${esc(s)}" ${m.source === s ? 'selected' : ''}>${esc(s)}</option>`).join('')}</select>
+          <span>&rarr;</span>
+          <select class="dm-tgt" data-i="${idx}" data-m="${mi}" title="Layer parameter to modulate">${mTgts.map(t => `<option value="${esc(t)}" ${m.target === t ? 'selected' : ''}>${esc(t)}</option>`).join('')}</select>
+          <span>min</span><input class="dm-min" data-i="${idx}" data-m="${mi}" type="number" step="0.05" value="${m.min}" title="Value when signal is 0" />
+          <span>max</span><input class="dm-max" data-i="${idx}" data-m="${mi}" type="number" step="0.05" value="${m.max}" title="Value when signal is 1" />
+          <select class="dm-crv" data-i="${idx}" data-m="${mi}" title="Response curve">${mCurves.map(c => `<option value="${esc(c)}" ${m.curve === c ? 'selected' : ''}>${esc(c)}</option>`).join('')}</select>
+          ${isLfo ? `<span>Hz</span><input class="dm-hz" data-i="${idx}" data-m="${mi}" type="number" min="0.05" max="5" step="0.05" value="${m.lfo_hz ?? 0.4}" title="LFO oscillation rate in Hz" />` : ''}
+          <button type="button" class="warn mini-btn dm-del" data-i="${idx}" data-m="${mi}" title="Remove modulator" style="margin-left:auto">&times;</button>
+        </div>`;
+      }).join('');
+
+      const genTipBtn = gdef.help
+        ? `<button type="button" class="tip" data-tip-title="${esc(gdef.label || layer.generator)}" data-tip-text="${esc(gdef.help)}" aria-label="Generator help">?</button>`
+        : '';
+
+      return `
+        <div class="layer-card ${layer.enabled === false ? 'muted' : ''}">
+          <div class="layer-hdr">
+            <div class="row" style="gap:6px">
+              <input type="checkbox" class="dl-en" data-i="${idx}" ${layer.enabled !== false ? 'checked' : ''} title="Enable or mute this layer" aria-label="Enable layer ${idx + 1}" />
+              <span class="layer-num">#${idx + 1}</span>
+              <select class="dl-gen" data-i="${idx}" aria-label="Layer generator">${genOpts}</select>
+              ${genTipBtn}
+            </div>
+            <div class="row" style="gap:4px">
+              <button type="button" class="sec mini-btn icon-btn dl-up" data-i="${idx}" ${idx === 0 ? 'disabled' : ''} title="Move earlier (lower layer)">&uarr;</button>
+              <button type="button" class="sec mini-btn icon-btn dl-dn" data-i="${idx}" ${idx === desDraft.layers.length - 1 ? 'disabled' : ''} title="Move later (higher layer)">&darr;</button>
+              <button type="button" class="sec mini-btn dl-dup" data-i="${idx}" ${desDraft.layers.length >= 6 ? 'disabled' : ''} title="Duplicate layer">Dup</button>
+              <button type="button" class="warn mini-btn icon-btn dl-del" data-i="${idx}" ${desDraft.layers.length <= 1 ? 'disabled' : ''} title="Delete layer">&times;</button>
+            </div>
+          </div>
+
+          ${gdef.help ? `<p class="layer-desc">${esc(gdef.help)}</p>` : ''}
+
+          <div class="layer-routing">
+            ${axisHtml}
+            <div class="row" style="gap:4px">
+              <select class="dl-blend" data-i="${idx}" aria-label="Blend mode">${blendOpts}</select>
+              <button type="button" class="tip" data-tip-id="layerBlend" aria-label="Blend Mode help">?</button>
+            </div>
+            <div class="row" style="gap:4px">
+              <select class="dl-colsrc" data-i="${idx}" aria-label="Color source">${colOpts}</select>
+              <button type="button" class="tip" data-tip-id="layerColor" aria-label="Layer Color Source help">?</button>
+            </div>
+            ${layer.color_source === 'solid' ? `<input type="color" class="dl-solcol" data-i="${idx}" value="${esc(layer.solid_color || '#ffaa44')}" aria-label="Layer solid color" />` : ''}
+          </div>
+
+          <div class="slider-row" style="margin-top:8px">
+            <span class="slider-lbl" style="width:88px">
+              Opacity
+              <button type="button" class="tip" data-tip-id="layerOpacity" aria-label="Layer Opacity help">?</button>
+            </span>
+            <input class="dl-op" data-i="${idx}" type="range" min="0" max="1" step="0.05" value="${layer.opacity}" />
+            <span class="slider-val op-lbl-${idx}" style="width:42px">${Math.round(layer.opacity * 100)}%</span>
+          </div>
+
+          ${paramsHtml ? `<div class="param-grid">${paramsHtml}</div>` : ''}
+
+          <div class="mod-section">
+            <div class="row row-between">
+              <span class="row" style="gap:5px;font-size:0.76rem;color:var(--text-secondary)">
+                <span>Audio / LFO Modulators (${(layer.modulators || []).length})</span>
+                <button type="button" class="tip" data-tip-id="layerMods" aria-label="Modulators help">?</button>
+              </span>
+              <button type="button" class="sec mini-btn dl-addmod" data-i="${idx}" ${(layer.modulators || []).length >= 6 ? 'disabled' : ''}>+ Modulator</button>
+            </div>
+            ${modsHtml}
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    // Bind layer controls
+    box.querySelectorAll('.dl-en').forEach(el => {
+      el.onchange = e => { desDraft.layers[+e.target.dataset.i].enabled = e.target.checked; renderDesLayers(); pushDesignerConfig(); };
+    });
+    box.querySelectorAll('.dl-gen').forEach(el => {
+      el.onchange = e => {
+        const i = +e.target.dataset.i;
+        const prev = desDraft.layers[i];
+        const fresh = defaultLayer(e.target.value);
+        fresh.blend = prev.blend;
+        fresh.opacity = prev.opacity;
+        fresh.color_source = prev.color_source;
+        fresh.solid_color = prev.solid_color;
+        fresh.modulators = prev.modulators;
+        desDraft.layers[i] = fresh;
+        renderDesLayers();
+        pushDesignerConfig();
+      };
+    });
+    box.querySelectorAll('.dl-axis').forEach(el => {
+      el.onchange = e => { desDraft.layers[+e.target.dataset.i].axis = e.target.value; pushDesignerConfig(); };
+    });
+    box.querySelectorAll('.dl-blend').forEach(el => {
+      el.onchange = e => { desDraft.layers[+e.target.dataset.i].blend = e.target.value; pushDesignerConfig(); };
+    });
+    box.querySelectorAll('.dl-colsrc').forEach(el => {
+      el.onchange = e => { desDraft.layers[+e.target.dataset.i].color_source = e.target.value; renderDesLayers(); pushDesignerConfig(); };
+    });
+    box.querySelectorAll('.dl-solcol').forEach(el => {
+      el.oninput = e => { desDraft.layers[+e.target.dataset.i].solid_color = e.target.value; pushDesignerConfig(); };
+    });
+    box.querySelectorAll('.dl-op').forEach(el => {
+      el.oninput = e => {
+        const i = +e.target.dataset.i, v = parseFloat(e.target.value);
+        desDraft.layers[i].opacity = v;
+        const lbl = box.querySelector(`.op-lbl-${i}`);
+        if (lbl) lbl.textContent = Math.round(v * 100) + '%';
+        pushDesignerConfig();
+      };
+    });
+    box.querySelectorAll('.dl-param').forEach(el => {
+      const handler = e => {
+        const i = +e.target.dataset.i, k = e.target.dataset.k, t = e.target.dataset.t;
+        const val = t === 'int' ? parseInt(e.target.value, 10) : (t === 'float' ? parseFloat(e.target.value) : e.target.value);
+        desDraft.layers[i].params[k] = val;
+        const lbl = box.querySelector(`.pv-${i}-${k}`);
+        if (lbl) lbl.textContent = val;
+        pushDesignerConfig();
+      };
+      el.oninput = handler;
+      el.onchange = handler;
+    });
+    box.querySelectorAll('.dl-up').forEach(el => {
+      el.onclick = e => {
+        const i = +e.target.dataset.i;
+        if (i > 0) {
+          [desDraft.layers[i - 1], desDraft.layers[i]] = [desDraft.layers[i], desDraft.layers[i - 1]];
+          renderDesLayers();
+          pushDesignerConfig();
+        }
+      };
+    });
+    box.querySelectorAll('.dl-dn').forEach(el => {
+      el.onclick = e => {
+        const i = +e.target.dataset.i;
+        if (i < desDraft.layers.length - 1) {
+          [desDraft.layers[i + 1], desDraft.layers[i]] = [desDraft.layers[i], desDraft.layers[i + 1]];
+          renderDesLayers();
+          pushDesignerConfig();
+        }
+      };
+    });
+    box.querySelectorAll('.dl-dup').forEach(el => {
+      el.onclick = e => {
+        const i = +e.target.dataset.i;
+        if (desDraft.layers.length < 6) {
+          desDraft.layers.splice(i + 1, 0, deepClone(desDraft.layers[i]));
+          renderDesLayers();
+          pushDesignerConfig();
+        }
+      };
+    });
+    box.querySelectorAll('.dl-del').forEach(el => {
+      el.onclick = e => {
+        const i = +e.target.dataset.i;
+        if (desDraft.layers.length > 1) {
+          desDraft.layers.splice(i, 1);
+          renderDesLayers();
+          pushDesignerConfig();
+        }
+      };
+    });
+    box.querySelectorAll('.dl-addmod').forEach(el => {
+      el.onclick = e => {
+        const i = +e.target.dataset.i;
+        desDraft.layers[i].modulators = desDraft.layers[i].modulators || [];
+        if (desDraft.layers[i].modulators.length < 6) {
+          desDraft.layers[i].modulators.push({ source: 'bass', target: 'opacity', min: 0.15, max: 1.0, curve: 'linear', lfo_hz: 0.4 });
+          renderDesLayers();
+          pushDesignerConfig();
+        }
+      };
+    });
+    box.querySelectorAll('.dm-src').forEach(el => {
+      el.onchange = e => {
+        const i = +e.target.dataset.i, m = +e.target.dataset.m;
+        desDraft.layers[i].modulators[m].source = e.target.value;
+        renderDesLayers();
+        pushDesignerConfig();
+      };
+    });
+    box.querySelectorAll('.dm-tgt').forEach(el => {
+      el.onchange = e => { desDraft.layers[+e.target.dataset.i].modulators[+e.target.dataset.m].target = e.target.value; pushDesignerConfig(); };
+    });
+    box.querySelectorAll('.dm-min').forEach(el => {
+      el.onchange = e => { desDraft.layers[+e.target.dataset.i].modulators[+e.target.dataset.m].min = parseFloat(e.target.value) || 0; pushDesignerConfig(); };
+    });
+    box.querySelectorAll('.dm-max').forEach(el => {
+      el.onchange = e => { desDraft.layers[+e.target.dataset.i].modulators[+e.target.dataset.m].max = parseFloat(e.target.value) || 1; pushDesignerConfig(); };
+    });
+    box.querySelectorAll('.dm-crv').forEach(el => {
+      el.onchange = e => { desDraft.layers[+e.target.dataset.i].modulators[+e.target.dataset.m].curve = e.target.value; pushDesignerConfig(); };
+    });
+    box.querySelectorAll('.dm-hz').forEach(el => {
+      el.onchange = e => { desDraft.layers[+e.target.dataset.i].modulators[+e.target.dataset.m].lfo_hz = parseFloat(e.target.value) || 0.4; pushDesignerConfig(); };
+    });
+    box.querySelectorAll('.dm-del').forEach(el => {
+      el.onclick = e => {
+        desDraft.layers[+e.target.dataset.i].modulators.splice(+e.target.dataset.m, 1);
+        renderDesLayers();
+        pushDesignerConfig();
+      };
+    });
+  }
+
+  function collectDraftMeta() {
+    if (!desDraft) return;
+    desDraft.name = $('desName').value.trim() || 'Untitled Preset';
+    desDraft.category = $('desCat').value;
+    if ($('desPalette').value === '__custom__') {
+      desDraft.palette = 'Default';
+      desDraft.custom_colors = [$('dc1').value, $('dc2').value, $('dc3').value, $('dc4').value];
+    } else {
+      desDraft.palette = $('desPalette').value;
+      desDraft.custom_colors = [];
+    }
+  }
+
+  function pushDesignerConfig() {
+    if (!desWs || desWs.readyState !== 1 || !desDraft) return;
+    collectDraftMeta();
+    const d = currentDev();
+    desWs.send(JSON.stringify({
+      type: 'config',
+      preset: desDraft,
+      device_id: d ? d.id : '',
+      audio_mode: $('desAudioMode').value,
+      bpm: +$('rngDesBpm').value,
+      manual: {
+        bass: +$('rngManBass').value / 100,
+        mids: +$('rngManMids').value / 100,
+        highs: +$('rngManHighs').value / 100,
+        loudness: (+$('rngManBass').value + +$('rngManMids').value + +$('rngManHighs').value) / 300,
+      },
+      send_to_tree: desSendToTree,
+      paused: desPaused,
+      speed: +$('rngDesSpeed').value,
+    }));
+  }
+
+  async function openDesigner() {
+    await ensureDesignerLoaded();
+    if (desWs && (desWs.readyState === 0 || desWs.readyState === 1)) return;
+    desWs = new WebSocket(relWsUrl('./ws/designer'));
+    desWs.binaryType = 'arraybuffer';
+    desWs.onopen = () => pushDesignerConfig();
+    desWs.onmessage = ev => {
+      if (ev.data instanceof ArrayBuffer) {
+        desFrameBytes = new Uint8Array(ev.data);
+        drawDesigner3D();
+      } else {
+        try {
+          const msg = JSON.parse(ev.data);
+          if (msg.type === 'meter') {
+            $('mtrBass').style.width = Math.round((msg.bass || 0) * 100) + '%';
+            $('mtrMids').style.width = Math.round((msg.mids || 0) * 100) + '%';
+            $('mtrHighs').style.width = Math.round((msg.highs || 0) * 100) + '%';
+            $('mtrPeak').style.width = Math.round(Math.max(msg.peak || 0, msg.downbeat || 0) * 100) + '%';
+            if ($('desAudioMode').value === 'live') {
+              $('desAudioStatus').textContent = msg.live_source === 'idle'
+                ? 'Live: idle (play music)'
+                : `Live: ${msg.live_source}`;
+            }
+          } else if (msg.type === 'error') {
+            $('desStatus').textContent = 'Validation error: ' + msg.message;
+          }
+        } catch {}
+      }
+    };
+    desWs.onclose = () => { desWs = null; };
+  }
+
+  function closeDesigner() {
+    desSendToTree = false;
+    updateDesTreeBtn();
+    if (desWs) {
+      try { desWs.close(); } catch {}
+      desWs = null;
+    }
+  }
+  window.addEventListener('beforeunload', closeDesigner);
+
+  function drawDesigner3D() {
+    const w = desCanvas.width, h = desCanvas.height;
+    desCtx.clearRect(0, 0, w, h);
+
+    // Subtle dark stage vignette
+    const grad = desCtx.createRadialGradient(w * 0.5, h * 0.48, 12, w * 0.5, h * 0.5, Math.max(w, h) * 0.62);
+    grad.addColorStop(0, '#0f1626');
+    grad.addColorStop(1, '#05080f');
+    desCtx.fillStyle = grad;
+    desCtx.fillRect(0, 0, w, h);
+
+    const leds = (currentMapData && currentMapData.leds) || [];
+    if (!leds.length) return;
+
+    const cosY = Math.cos(desYaw), sinY = Math.sin(desYaw);
+    const cosP = Math.cos(desPitch), sinP = Math.sin(desPitch);
+    const scale = Math.min(w, h) * 0.43;
+    const cx = w * 0.5, cy = h * 0.52;
+
+    function project(x, y, z) {
+      const zc = (z - 0.5) * 1.85;
+      const rx = x * cosY - y * sinY;
+      const ry = x * sinY + y * cosY;
+      const rz = zc * cosP - ry * sinP;
+      const depth = zc * sinP + ry * cosP;
+      const persp = 3.2 / (3.2 - depth * 0.65);
+      return { sx: cx + rx * scale * persp, sy: cy - rz * scale * persp, depth, persp };
+    }
+
+    // Subtle base ring
+    desCtx.strokeStyle = 'rgba(148,163,184,0.12)';
+    desCtx.lineWidth = 1;
+    desCtx.beginPath();
+    for (let i = 0; i <= 40; i++) {
+      const a = (i / 40) * Math.PI * 2;
+      const p = project(Math.cos(a), Math.sin(a), 0);
+      if (i === 0) desCtx.moveTo(p.sx, p.sy); else desCtx.lineTo(p.sx, p.sy);
+    }
+    desCtx.stroke();
+
+    const proj = leds.map(l => ({ index: l.index, ...project(l.x, l.y, l.z) }))
+      .sort((a, b) => a.depth - b.depth);
+
+    for (const p of proj) {
+      let r = 24, g = 34, b = 48;
+      if (desFrameBytes && desFrameBytes.length >= (p.index + 1) * 3) {
+        const base = p.index * 3;
+        r = desFrameBytes[base];
+        g = desFrameBytes[base + 1];
+        b = desFrameBytes[base + 2];
+      }
+      const lum = (r + g + b) / 765;
+      const rad = Math.max(2.0, (2.3 + lum * 2.2) * p.persp);
+      if (lum > 0.25) {
+        desCtx.fillStyle = `rgba(${r},${g},${b},${(lum * 0.24).toFixed(2)})`;
+        desCtx.beginPath();
+        desCtx.arc(p.sx, p.sy, rad * 2.15, 0, Math.PI * 2);
+        desCtx.fill();
+      }
+      desCtx.fillStyle = `rgb(${r},${g},${b})`;
+      desCtx.beginPath();
+      desCtx.arc(p.sx, p.sy, rad, 0, Math.PI * 2);
+      desCtx.fill();
+    }
+  }
+
+  function desSpinLoop() {
+    if (desAutoSpin && !desDrag && $('tab-designer').classList.contains('active')) {
+      desYaw += 0.01;
+      if (desFrameBytes) drawDesigner3D();
+    }
+    requestAnimationFrame(desSpinLoop);
+  }
+  requestAnimationFrame(desSpinLoop);
+
+  function setDesCameraActive(activeId) {
+    ['btnDesSpin', 'btnDesFront', 'btnDesSide', 'btnDesTop'].forEach(id => {
+      $(id).classList.toggle('selected', id === activeId);
+    });
+  }
+
+  desCanvas.onpointerdown = e => {
+    desDrag = { x: e.clientX, y: e.clientY, yaw: desYaw, pitch: desPitch };
+    desAutoSpin = false;
+    setDesCameraActive(null);
+    desCanvas.style.cursor = 'grabbing';
+    desCanvas.setPointerCapture(e.pointerId);
+  };
+  desCanvas.onpointermove = e => {
+    if (!desDrag) return;
+    desYaw = desDrag.yaw + (e.clientX - desDrag.x) * 0.012;
+    desPitch = Math.max(-1.45, Math.min(1.45, desDrag.pitch + (e.clientY - desDrag.y) * 0.01));
+    drawDesigner3D();
+  };
+  desCanvas.onpointerup = desCanvas.onpointercancel = () => {
+    desDrag = null;
+    desCanvas.style.cursor = 'grab';
+  };
+
+  $('btnDesSpin').onclick = () => { desAutoSpin = !desAutoSpin; setDesCameraActive(desAutoSpin ? 'btnDesSpin' : null); };
+  $('btnDesFront').onclick = () => { desAutoSpin = false; setDesCameraActive('btnDesFront'); desYaw = 0; desPitch = 0.15; drawDesigner3D(); };
+  $('btnDesSide').onclick = () => { desAutoSpin = false; setDesCameraActive('btnDesSide'); desYaw = Math.PI / 2; desPitch = 0.15; drawDesigner3D(); };
+  $('btnDesTop').onclick = () => { desAutoSpin = false; setDesCameraActive('btnDesTop'); desYaw = 0; desPitch = 1.45; drawDesigner3D(); };
+
+  $('btnDesTree').onclick = () => {
+    desSendToTree = !desSendToTree;
+    updateDesTreeBtn();
+    pushDesignerConfig();
+  };
+  $('btnDesPause').onclick = () => {
+    desPaused = !desPaused;
+    $('btnDesPause').textContent = desPaused ? 'Resume' : 'Pause';
+    pushDesignerConfig();
+  };
+  $('rngDesSpeed').oninput = e => { $('lblDesSpeed').textContent = e.target.value; pushDesignerConfig(); };
+
+  $('desAudioMode').onchange = e => {
+    const m = e.target.value;
+    const isRhythmic = ['beat_120', 'bass_drop', 'treble_sparkle'].includes(m);
+    $('desBpmRow').style.display = isRhythmic ? 'flex' : 'none';
+    $('desManualBox').style.display = m === 'manual' ? 'block' : 'none';
+    $('desAudioStatus').textContent = m === 'live'
+      ? 'Live Music'
+      : (isRhythmic ? `Synthetic ${$('rngDesBpm').value} BPM` : $('desAudioMode').selectedOptions[0].textContent);
+    pushDesignerConfig();
+  };
+  $('rngDesBpm').oninput = e => {
+    $('lblDesBpm').textContent = e.target.value;
+    if (['beat_120', 'bass_drop', 'treble_sparkle'].includes($('desAudioMode').value)) {
+      $('desAudioStatus').textContent = `Synthetic ${e.target.value} BPM`;
+    }
+    pushDesignerConfig();
+  };
+  ['Bass', 'Mids', 'Highs'].forEach(k => {
+    $('rngMan' + k).oninput = e => { $('lblMan' + k).textContent = e.target.value + '%'; pushDesignerConfig(); };
+  });
+
+  function pulseBtn(el) {
+    el.classList.remove('tap-flash');
+    void el.offsetWidth;
+    el.classList.add('tap-flash');
+  }
+  $('btnTapBeat').onclick = () => {
+    pulseBtn($('btnTapBeat'));
+    if (desWs && desWs.readyState === 1) desWs.send(JSON.stringify({ type: 'tap_beat' }));
+  };
+  $('btnTapDownbeat').onclick = () => {
+    pulseBtn($('btnTapDownbeat'));
+    if (desWs && desWs.readyState === 1) desWs.send(JSON.stringify({ type: 'tap_downbeat' }));
+  };
+
+  $('desPresetSelect').onchange = e => {
+    const v = e.target.value;
+    if (v.startsWith('saved:')) {
+      const p = desSavedPresets.find(x => x.id === v.slice(6));
+      if (p) loadDraftFrom(p, true);
+    } else if (v.startsWith('tpl:')) {
+      const t = desTemplates.find(x => x.id === v.slice(4));
+      if (t) loadDraftFrom(t, false);
+    }
+  };
+  $('btnDesNew').onclick = () => loadDraftFrom({
+    id: '',
+    name: 'My Custom Effect',
+    category: 'both',
+    palette: 'Christmas Classic',
+    custom_colors: [],
+    layers: [defaultLayer('wave')],
+  }, false);
+  $('desName').oninput = () => pushDesignerConfig();
+  $('desCat').onchange = () => pushDesignerConfig();
+  $('desPalette').onchange = () => {
+    $('desCustomColsRow').style.display = $('desPalette').value === '__custom__' ? 'flex' : 'none';
+    pushDesignerConfig();
+  };
+  ['dc1', 'dc2', 'dc3', 'dc4'].forEach(id => { $(id).oninput = () => pushDesignerConfig(); });
+
+  $('btnAddLayer').onclick = () => {
+    if (!desDraft || desDraft.layers.length >= 6) return;
+    const nl = defaultLayer('sparkles');
+    nl.blend = 'add';
+    desDraft.layers.push(nl);
+    renderDesLayers();
+    pushDesignerConfig();
+  };
+
+  async function saveDesignerPreset(andApply) {
+    collectDraftMeta();
+    const payload = deepClone(desDraft);
+    if (desEditingSavedId) payload.id = desEditingSavedId;
+    else delete payload.id;
+    const r = await api('./api/presets', payload);
+    if (r.error) { $('desStatus').textContent = 'Save failed: ' + r.error; return; }
+    desSavedPresets = r.presets || desSavedPresets;
+    syncCustomPresetNames(desSavedPresets);
+    desDraft = deepClone(r.preset);
+    desEditingSavedId = r.preset.id;
+    $('btnDesDelete').disabled = false;
+    renderDesPresetPicker();
+    $('desStatus').textContent = `Saved "${r.preset.name}" — now available in Control & Home Assistant.`;
+    if (andApply) {
+      if (desSendToTree) {
+        desSendToTree = false;
+        updateDesTreeBtn();
+        pushDesignerConfig();
+        await sleep(80);
+      }
+      if (r.preset.category === 'music') await sendCmd({ music_visualizer: r.preset.name });
+      else await sendCmd({ effect: r.preset.name });
+    }
+  }
+
+  $('btnDesSave').onclick = () => saveDesignerPreset(false);
+  $('btnDesSaveApply').onclick = () => saveDesignerPreset(true);
+  $('btnDesDelete').onclick = async () => {
+    if (!desEditingSavedId) return;
+    const r = await api(`./api/presets/${encodeURIComponent(desEditingSavedId)}`, null, 'DELETE');
+    if (r.error) { $('desStatus').textContent = 'Delete failed: ' + r.error; return; }
+    desSavedPresets = r.presets || [];
+    syncCustomPresetNames(desSavedPresets);
+    desEditingSavedId = null;
+    $('btnDesDelete').disabled = true;
+    renderDesPresetPicker();
+    $('desStatus').textContent = 'Deleted preset.';
+  };
+  $('btnDesExport').onclick = async () => {
+    collectDraftMeta();
+    const txt = JSON.stringify(desDraft, null, 2);
+    try {
+      await navigator.clipboard.writeText(txt);
+      $('desStatus').textContent = 'Copied preset JSON to clipboard.';
+    } catch {
+      window.prompt('Preset JSON:', txt);
+    }
+  };
+  $('btnDesImport').onclick = () => {
+    const txt = window.prompt('Paste preset JSON:');
+    if (!txt) return;
+    try {
+      const obj = JSON.parse(txt);
+      loadDraftFrom(obj, false);
+      $('desStatus').textContent = 'Imported draft preset — click Save Preset to persist.';
+    } catch (e) {
+      $('desStatus').textContent = 'Invalid JSON: ' + e.message;
+    }
+  };
+
+  // ---------- Boot ----------
+  initQuickSwatches();
+
+  api('./api/scenes').then(r => {
+    allScenes = r.scenes || [];
+    sceneCategories = [...new Set(allScenes.map(s => s.category))];
+    $('sceneCat').innerHTML = '<option value="">All Categories</option>' +
+      sceneCategories.map(c => `<option value="${esc(c)}">${esc(c)}</option>`).join('');
+    renderCategoryPills(sceneCategories);
+    renderScenes();
+  }).catch(() => {});
+
+  api('./api/info').then(info => {
+    engineInfo = {
+      version: info.version || engineInfo.version,
+      ddp_port: info.ddp_port ?? 4048,
+      artnet_port: info.artnet_port ?? 6454,
+    };
+    if (info.custom_presets) syncCustomPresetNames(info.custom_presets);
+    renderUI();
+  }).catch(() => {});
+
+  connectWS();
+})();
