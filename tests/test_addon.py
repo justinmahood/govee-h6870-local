@@ -193,11 +193,29 @@ class TestAddonServerAPI(AioHTTPTestCase):
         self._tmpdir.cleanup()
 
     async def test_http_endpoints_and_ws_push(self) -> None:
-        # 1. Ingress UI HTML
+        # 1. Ingress UI HTML & static assets (no-cache + traversal guard)
         resp = await self.client.get("/")
         self.assertEqual(resp.status, 200)
+        self.assertEqual(resp.headers.get("Cache-Control"), "no-cache")
         text = await resp.text()
         self.assertIn("Govee H6870 Local Engine", text)
+        self.assertIn("./static/styles.css", text)
+        self.assertIn("./static/app.js", text)
+
+        css_resp = await self.client.get("/static/styles.css")
+        self.assertEqual(css_resp.status, 200)
+        self.assertIn("text/css", css_resp.content_type)
+        self.assertEqual(css_resp.headers.get("Cache-Control"), "no-cache")
+
+        js_resp = await self.client.get("/static/app.js")
+        self.assertEqual(js_resp.status, 200)
+        self.assertIn("javascript", js_resp.content_type)
+        self.assertEqual(js_resp.headers.get("Cache-Control"), "no-cache")
+
+        missing_resp = await self.client.get("/static/missing.js")
+        self.assertEqual(missing_resp.status, 404)
+        trav_resp = await self.client.get("/static/..%2Fserver.py")
+        self.assertEqual(trav_resp.status, 404)
 
         # 2. Info & scenes
         info = await (await self.client.get("/api/info")).json()
