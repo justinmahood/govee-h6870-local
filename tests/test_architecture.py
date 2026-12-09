@@ -1,0 +1,212 @@
+"""Unit tests for EngineConfig/CLI, atomic persistence, FrameArbiter, and library exports."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+import govee_h6870
+from govee_h6870.engine import (
+    SYNC_POLICIES,
+    DeviceManager,
+    EngineConfig,
+    FrameArbiter,
+    atomic_write_json,
+    atomic_write_text,
+    parse_cli_args,
+)
+
+
+class TestPublicLibrarySurface(unittest.TestCase):
+    def test_top_level_exports_and_py_typed(self) -> None:
+        self.assertTrue((ROOT / "govee_h6870" / "py.typed").is_file())
+        for sym in (
+            "AudioState",
+            "EngineConfig",
+            "GoveeLanClient",
+            "MusicEffectEngine",
+            "PALETTES",
+            "STREAM_EFFECTS",
+            "SceneCatalog",
+            "export_xlights_xml",
+            "generate_cone_spiral",
+            "map_250_to_243",
+            "triangulate_captures",
+        ):
+            self.assertTrue(hasattr(govee_h6870, sym), f"Missing top-level export: {sym}")
+
+
+class TestEngineConfigAndAtomicPersistence(unittest.TestCase):
+    def test_precedence_defaults_file_env_cli(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            opt_file = Path(tmp) / "options.json"
+            opt_file.write_text(
+                json.dumps(
+                    {
+                        "api_port": 8111,
+                        "ddp_port": 4050,
+                        "sendspin_enabled": False,
+                        "wled_port": 8080,
+                        "devices": [{"ip": "10.0.0.10", "name": "Tree A"}],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            env = {
+                "H6870_API_PORT": "8222",
+                "H6870_WLED_MDNS": "false",
+                "H6870_IP": "10.0.0.11",
+                "H6870_DATA_DIR": str(Path(tmp) / "env_data"),
+            }
+            cfg = parse_cli_args(
+                [
+                    "--config",
+                    str(opt_file),
+                    "--port",
+                    "8333",
+                    "--no-wled",
+                    "--no-discover",
+                    "--ip",
+                    "10.0.0.12",
+                    "--data-dir",
+                    str(Path(tmp) / "cli_data"),
+                ],
+                env=env,
+            )
+            # CLI overrides env & file
+            self.assertEqual(cfg.api_port, 8333)
+            self.assertFalse(cfg.wled_enabled)
+            self.assertFalse(cfg.auto_discover)
+            self.assertEqual(cfg.data_dir, Path(tmp) / "cli_data")
+            # Env overrides file
+            self.assertFalse(cfg.wled_mdns)
+            # File overrides defaults
+            self.assertEqual(cfg.ddp_port, 4050)
+            self.assertFalse(cfg.sendspin_enabled)
+            self.assertEqual(cfg.wled_port, 8080)
+            # Devices merged without duplicates from file + env + CLI
+            ips = [d["ip"] for d in cfg.devices]
+            self.assertEqual(ips, ["10.0.0.10", "10.0.0.11", "10.0.0.12"])
+
+    def test_atomic_writes_leave_no_temp_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            p_json = Path(tmp) / "nested" / "state.json"
+            atomic_write_json(p_json, {"ok": True, "count": 250})
+            self.assertEqual(json.loads(p_json.read_text(encoding="utf-8")), {"ok": True, "count": 250})
+
+            p_txt = Path(tmp) / "nested" / "secret.key"
+            atomic_write_text(p_txt, "abc123", encoding="ascii", mode=0o600)
+            self.assertEqual(p_txt.read_text(encoding="ascii"), "abc123")
+
+            leftovers = [f.name for f in p_json.parent.iterdir() if ".tmp." in f.name]
+            self.assertEqual(leftovers, [])
+
+
+class TestFrameArbiterAndDeviceArbitration(unittest.TestCase):
+    def test_arbiter_priority_preemption_ttl_and_release(self) -> None:
+        arb = FrameArbiter(SYNC_POLICIES["sendspin"])
+        t = 100.0
+
+        # WLED AudioSync can acquire when Sendspin is idle
+        self.assertTrue(arb.can_accept("wled_audiosync", now=t))
+        self.assertTrue(arb.try_acquire("wled_audiosync", ttl_s=2.0, now=t))
+        self.assertEqual(arb.active_source(now=t), "wled_audiosync")
+
+        # Sendspin (prio 20) preempts WLED AudioSync (prio 10) and blocks DDP (prio 12)
+        self.assertTrue(arb.try_acquire("sendspin", ttl_s=2.0, now=t + 0.1))
+        self.assertEqual(arb.active_source(now=t + 0.1), "sendspin")
+        self.assertFalse(arb.can_accept("wled_audiosync", now=t + 0.2))
+        self.assertFalse(arb.try_acquire("wled_audiosync", ttl_s=2.0, now=t + 0.2))
+        self.assertFalse(arb.try_acquire("ddp", ttl_s=2.0, now=t + 0.2))
+
+        # Releasing Sendspin immediately yields back to WLED AudioSync (still within TTL)
+        self.assertFalse(arb.release("sendspin", now=t + 0.5))
+        self.assertEqual(arb.active_source(now=t + 0.5), "wled_audiosync")
+
+        # Releasing WLED leaves no active lease -> returns True (restore prior state)
+        self.assertTrue(arb.release("wled_audiosync", now=t + 0.6))
+        self.assertIsNone(arb.active_source(now=t + 0.6))
+
+        # TTL expiration clears stale Sendspin lease automatically
+        self.assertTrue(arb.try_acquire("sendspin", ttl_s=1.0, now=t + 1.0))
+        self.assertFalse(arb.try_acquire("ddp", ttl_s=1.0, now=t + 1.5))
+        self.assertTrue(arb.try_acquire("ddp", ttl_s=1.0, now=t + 2.1))
+        self.assertEqual(arb.active_source(now=t + 2.1), "ddp")
+
+    def test_arbiter_policy_switch_and_custom_bridge(self) -> None:
+        arb = FrameArbiter(SYNC_POLICIES["wled_ddp"])
+        t = 50.0
+        # Sendspin denied in wled_ddp mode
+        self.assertFalse(arb.try_acquire("sendspin", ttl_s=2.0, now=t))
+        # WLED AudioSync allowed; DDP (prio 15) preempts WLED AudioSync (prio 10)
+        self.assertTrue(arb.try_acquire("wled_audiosync", ttl_s=2.0, now=t))
+        self.assertTrue(arb.try_acquire("ddp", ttl_s=2.0, now=t + 0.1))
+        self.assertEqual(arb.active_source(now=t + 0.1), "ddp")
+        # Custom third-party bridge with higher priority works without modifying arbiter policies
+        self.assertTrue(arb.try_acquire("local_mic", ttl_s=2.0, now=t + 0.2, custom_priority=25))
+        self.assertEqual(arb.active_source(now=t + 0.2), "local_mic")
+        # Switching to off revokes everything
+        self.assertTrue(arb.set_policy(SYNC_POLICIES["off"], now=t + 0.3))
+        self.assertFalse(arb.try_acquire("local_mic", ttl_s=2.0, now=t + 0.4, custom_priority=25))
+        self.assertFalse(arb.try_acquire("ddp", ttl_s=2.0, now=t + 0.4))
+
+    def test_device_manager_decoupled_arbitration_and_generic_broadcast(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch("govee_h6870.engine.device_manager.GoveeLanClient") as mock_cls:
+            mock_inst = mock_cls.return_value
+            mock_inst.get_status.return_value = {"onOff": 1, "brightness": 80, "color": {"r": 255, "g": 100, "b": 40}}
+
+            cfg = EngineConfig(auto_discover=False, devices=[{"ip": "127.0.0.1", "name": "Test"}], data_dir=Path(tmp))
+            mgr = DeviceManager(cfg.to_dict(), cfg.data_dir)
+            mgr.initialize_devices()
+            dev = mgr.ordered_devices()[0]
+            leds = [(10, 20, 30)] * 250
+
+            # Start in solid color; Sendspin takes over and blocks WLED AudioSync
+            dev.apply_command({"rgb": [255, 0, 0]})
+            dev.push_music_frame(leds, source="sendspin")
+            self.assertEqual(dev.mode, "music")
+            self.assertTrue(dev.effect.startswith("Music:"))
+
+            dev.push_music_frame(leds, source="wled_audiosync")
+            self.assertTrue(dev.effect.startswith("Music:"))  # Sendspin kept priority
+
+            # Releasing WLED does NOT interrupt Sendspin
+            mgr.release_source("wled_audiosync")
+            self.assertEqual(dev.mode, "music")
+
+            # Releasing Sendspin restores solid color
+            mgr.release_source("sendspin")
+            self.assertEqual(dev.mode, "color")
+
+            # Switching to wled_ddp blocks Sendspin and allows WLED AudioSync
+            dev.apply_command({"sync_source": "wled_ddp"})
+            dev.push_music_frame(leds, source="sendspin")
+            self.assertEqual(dev.mode, "color")
+            dev.push_music_frame(leds, source="wled_audiosync")
+            self.assertEqual(dev.mode, "music")
+            self.assertTrue(dev.effect.startswith("WLED Sync:"))
+
+            # Generic broadcast fan-out delivers custom bridge events to WS subscribers
+            async def _check_pubsub() -> dict:
+                mgr.attach_loop(asyncio.get_running_loop())
+                q = mgr.subscribe()
+                mgr.broadcast("custom_bridge_status", {"custom": {"active": True}})
+                ev = await asyncio.wait_for(q.get(), timeout=1.0)
+                mgr.unsubscribe(q)
+                return ev
+
+            ev = asyncio.run(_check_pubsub())
+            self.assertEqual(ev, {"type": "custom_bridge_status", "custom": {"active": True}})
+            mgr.close_all()
+
+
+if __name__ == "__main__":
+    unittest.main()

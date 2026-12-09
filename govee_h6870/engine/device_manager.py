@@ -22,6 +22,8 @@ from ..effects.spatial import (
 )
 from ..protocol.lan import GoveeLanClient, RGB, discover, map_250_to_243
 from ..scenes.catalog import PALETTES, SceneCatalog, build_scene_frames
+from .arbiter import SYNC_POLICIES, FrameArbiter
+from .config import atomic_write_json
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -86,6 +88,7 @@ class H6870Device:
         #   - off:      blocks both automatic Sendspin and DDP/WLED takeover
         self.sync_source: str = "sendspin"
         self.ddp_enabled: bool = True
+        self._arbiter = FrameArbiter(SYNC_POLICIES[self.sync_source])
         self.ddp_fps: float = 0.0
         self._ddp_last_rx: float = 0.0
         self._ddp_last_tx: float = 0.0
@@ -258,14 +261,15 @@ class H6870Device:
 
     def _set_sync_source(self, source: str) -> None:
         src = str(source).strip().lower()
-        if src not in ("off", "sendspin", "wled_ddp"):
+        if src not in SYNC_POLICIES:
             return
         self.sync_source = src
         self.music_sync_enabled = src == "sendspin"
         self.ddp_enabled = src in ("sendspin", "wled_ddp")
+        revoked = self._arbiter.set_policy(SYNC_POLICIES[src])
         if not self.ddp_enabled:
             self.ddp_fps = 0.0
-        if not self.music_sync_enabled and self.mode == "music":
+        if (revoked or src == "off") and self.mode == "music":
             self.restore_after_music()
 
     def apply_command(self, cmd: dict[str, Any]) -> dict[str, Any]:
@@ -446,15 +450,26 @@ class H6870Device:
         self.mode = "scene"
         self.effect = scene["label"]
 
-    # ---------- DDP / Art-Net External Takeover ----------
+    # ---------- Real-Time Input Arbitration & External Takeover ----------
+
+    @staticmethod
+    def _normalize_source_id(source: str) -> str:
+        return "wled_audiosync" if source == "wled" else source
+
+    def can_accept_source(self, source: str, *, priority: int | None = None) -> bool:
+        """Read-only check whether ``source`` is currently permitted to drive this strand."""
+        return self._arbiter.can_accept(self._normalize_source_id(source), custom_priority=priority)
+
+    def release_realtime_source(self, source: str) -> None:
+        """Release an active bridge's lease and restore prior state if no other source holds one."""
+        src_id = self._normalize_source_id(source)
+        if self._arbiter.release(src_id) and self.mode == "music":
+            self.restore_after_music()
 
     def push_external_ddp_frame(self, leds_250: list[RGB]) -> None:
-        if not self.ddp_enabled:
-            return
-        # When Sendspin has priority and is actively driving music, ignore conflicting DDP frames
-        if self.sync_source == "sendspin" and self.mode == "music":
-            return
         now = time.monotonic()
+        if not self._arbiter.try_acquire("ddp", ttl_s=3.0, now=now):
+            return
         min_dt = 1.0 / self.max_fps
         if now - self._ddp_last_tx < min_dt:
             return
@@ -483,18 +498,23 @@ class H6870Device:
 
     def tick_ddp_idle(self) -> None:
         if self.mode == "ddp" and (time.monotonic() - self._ddp_last_rx) > 3.0 and self.ddp_fps > 0.0:
+            self._arbiter.release("ddp")
             self.ddp_fps = 0.0
             self._notify()
 
-    # ---------- Music Assistant (Sendspin) Audio-Reactive Mode ----------
+    # ---------- Audio-Reactive Visualizer Mode (Sendspin, WLED AudioSync, or Custom) ----------
 
-    def push_music_frame(self, leds_250: list[RGB], source: str = "sendspin") -> None:
-        if source == "wled":
-            if not self.ddp_enabled:
-                return
-        elif not self.music_sync_enabled:
-            return
+    def push_music_frame(
+        self,
+        leds_250: list[RGB],
+        source: str = "sendspin",
+        *,
+        priority: int | None = None,
+    ) -> None:
         now = time.monotonic()
+        src_id = self._normalize_source_id(source)
+        if not self._arbiter.try_acquire(src_id, ttl_s=2.5, now=now, custom_priority=priority):
+            return
         if now - self._music_last_tx < (1.0 / self.max_fps):
             return
         # Save previous state once on entering music mode so we can restore when playback stops
@@ -516,7 +536,7 @@ class H6870Device:
             self._client.razer_colors(mapped)
         self._music_last_tx = now
 
-        prefix = "WLED Sync" if source == "wled" else "Music"
+        prefix = "WLED Sync" if src_id == "wled_audiosync" else ("Music" if src_id == "sendspin" else src_id)
         target_eff = f"{prefix}: {self.music_visualizer}"
         changed = (not self.on) or (self.mode != "music") or (self.effect != target_eff)
         self.on = True
@@ -575,8 +595,7 @@ class H6870Device:
     def mapper_solve(self) -> dict[str, Any]:
         result = triangulate_captures(self._captures, LED_COUNT)
         result["saved_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        self.data_dir.mkdir(parents=True, exist_ok=True)
-        self.map_file.write_text(json.dumps(result, indent=2), encoding="utf-8")
+        atomic_write_json(self.map_file, result)
         self.points_3d = [(p["x"], p["y"], p["z"]) for p in result["leds"]]
         self._map_meta = {
             "saved_at": result["saved_at"],
@@ -658,10 +677,11 @@ class DeviceManager:
     def unsubscribe(self, q: asyncio.Queue[dict[str, Any]]) -> None:
         self._subscribers.discard(q)
 
-    def _broadcast_device(self, dev: H6870Device) -> None:
+    def broadcast(self, event_type: str, payload: dict[str, Any]) -> None:
+        """Thread-safe generic event fan-out to all WebSocket subscribers."""
         if self._loop is None or not self._subscribers:
             return
-        event = {"type": "device_update", "device": dev.to_dict()}
+        event = {"type": event_type, **payload}
 
         def _put() -> None:
             for q in list(self._subscribers):
@@ -671,39 +691,24 @@ class DeviceManager:
                     pass
 
         self._loop.call_soon_threadsafe(_put)
+
+    def _broadcast_device(self, dev: H6870Device) -> None:
+        self.broadcast("device_update", {"device": dev.to_dict()})
 
     def broadcast_sendspin_status(self, status: dict[str, Any]) -> None:
-        if self._loop is None or not self._subscribers:
-            return
-        event = {"type": "sendspin_status", "sendspin": status}
-
-        def _put() -> None:
-            for q in list(self._subscribers):
-                try:
-                    q.put_nowait(event)
-                except asyncio.QueueFull:
-                    pass
-
-        self._loop.call_soon_threadsafe(_put)
+        self.broadcast("sendspin_status", {"sendspin": status})
 
     def broadcast_wled_status(self, status: dict[str, Any]) -> None:
-        if self._loop is None or not self._subscribers:
-            return
-        event = {"type": "wled_status", "wled": status}
+        self.broadcast("wled_status", {"wled": status})
 
-        def _put() -> None:
-            for q in list(self._subscribers):
-                try:
-                    q.put_nowait(event)
-                except asyncio.QueueFull:
-                    pass
-
-        self._loop.call_soon_threadsafe(_put)
+    def release_source(self, source_id: str) -> None:
+        """Release ``source_id``'s real-time lease across all managed devices."""
+        for dev in self.ordered_devices():
+            dev.release_realtime_source(source_id)
 
     def on_music_stream_ended(self) -> None:
-        for dev in self.ordered_devices():
-            if dev.mode == "music":
-                dev.restore_after_music()
+        """Backwards-compatible alias releasing Sendspin's lease."""
+        self.release_source("sendspin")
 
     def _devices_file(self) -> Path:
         return self.data_dir / "devices.json"
@@ -721,7 +726,7 @@ class DeviceManager:
                 }
                 for d in self.ordered_devices()
             ]
-            self._devices_file().write_text(json.dumps(payload, indent=2), encoding="utf-8")
+            atomic_write_json(self._devices_file(), payload)
         except Exception as exc:
             _LOGGER.warning("Failed saving devices.json: %s", exc)
 

@@ -112,10 +112,6 @@ class WledBridge:
         self._audio = AudioState()
         self._render_task: asyncio.Task[None] | None = None
         self._stop = False
-        self._is_sendspin_streaming = lambda: False
-
-    def set_sendspin_active_check(self, fn) -> None:
-        self._is_sendspin_streaming = fn
 
     @property
     def active_port(self) -> int:
@@ -485,7 +481,7 @@ class WledBridge:
         self._audio.downbeat_flash = max(1.0 if pkt["sample_peak"] >= 2 else 0.0, self._audio.downbeat_flash * 0.80)
         self._audio.playing = True
         if not was_active:
-            self.manager.broadcast_wled_status(self.status_dict())
+            self.manager.broadcast("wled_status", {"wled": self.status_dict()})
 
     async def _audiosync_render_loop(self) -> None:
         period = 1.0 / 35.0
@@ -495,12 +491,11 @@ class WledBridge:
                 if (t0 - self._audiosync_last_rx) > 2.5:
                     self._audiosync_active = False
                     self._audio.playing = False
-                    self.manager.broadcast_wled_status(self.status_dict())
-                    if not self._is_sendspin_streaming():
-                        self.manager.on_music_stream_ended()
-                elif not self._is_sendspin_streaming():
+                    self.manager.broadcast("wled_status", {"wled": self.status_dict()})
+                    self.manager.release_source("wled_audiosync")
+                else:
                     for dev in self.manager.ordered_devices():
-                        if not dev.ddp_enabled:
+                        if not dev.can_accept_source("wled_audiosync"):
                             continue
                         eng = self._engines.get(dev.id)
                         if eng is None:
@@ -516,7 +511,7 @@ class WledBridge:
                             smoothing=dev.music_smoothing / 100.0,
                             speed=float(dev.speed),
                         )
-                        dev.push_music_frame(leds, source="wled")
+                        dev.push_music_frame(leds, source="wled_audiosync")
             sleep_s = period - (time.monotonic() - t0)
             await asyncio.sleep(max(0.005, sleep_s))
 
