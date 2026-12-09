@@ -1,6 +1,6 @@
 # govee-h6870-local
 
-Control Govee H6870 Christmas Sparkle String Lights over your LAN using the stock controller. Set power, brightness, RGB, and white temperature, or choose from 161 bundled scenes that run on the strand. The engine can also stream its own animations, react to Music Assistant, or accept frames from tools such as LedFx and xLights.
+Control Govee H6870 Christmas Sparkle String Lights over your LAN using the stock controller. Set power, brightness, RGB, and white temperature on *each bulb individually*, or choose from 161 bundled scenes that run on the strand. The engine can also stream its own animations, react to Music Assistant, or accept frames from tools such as LedFx and xLights.
 
 Enable **LAN Control** in the Govee Home app under the device settings before you start. The engine uses the local network for subsequent control. This is an unofficial project.
 
