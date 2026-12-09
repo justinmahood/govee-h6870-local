@@ -14,9 +14,9 @@ The integration connects to the engine over HTTP and receives state updates over
 
 The light's effect picker includes favorite onboard scenes. Use **Built-in Scene (All 161)** to browse the full catalog. **Stop Effect** returns the strand to its last solid RGB or white setting. Select **Off (Manual)** under **Live Sync Priority** to keep music and external pixel senders from taking over.
 
-The light shows power, brightness, RGB, and white temperature from the strand's last LAN status reply. A change made in the Govee app appears after the next successful poll. The light's `last_seen` attribute gives the time of that reply. Its `engine_mode`, `engine_power`, and `engine_brightness_pct` attributes show what the engine requested. The Active Mode sensor also reports the engine's mode.
+The light shows power, brightness, RGB, and white temperature from the strand's last LAN status reply. A change made in the Govee app appears after the next successful poll. After a light command, the engine requests a fresh reading. The light's `last_seen` attribute shows the latest reply timestamp delivered to Home Assistant. Idle polls refresh the timestamp in the engine's REST API without sending entity updates. Its `engine_mode`, `engine_power`, and `engine_brightness_pct` attributes show what the engine requested. The Active Mode sensor also reports the engine's mode.
 
-A strand starts unavailable until it replies. After three consecutive missed polls its entities become unavailable, and the next reply brings them back. Discovery and Sendspin bridge controls remain available while Home Assistant is connected to the engine and the strand is listed. Live Sync Priority survives engine restarts.
+A strand starts unavailable until it replies. After three consecutive missed polls its entities become unavailable, and the next reply brings them back. Live Sync Priority, the engine diagnostics sensors, discovery, and Sendspin bridge controls remain available while Home Assistant is connected to the engine and the strand is listed. Live Sync Priority survives engine restarts.
 
 ## Actions
 

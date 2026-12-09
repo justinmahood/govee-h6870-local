@@ -12,6 +12,8 @@ class TestHomeAssistantHealth(unittest.TestCase):
         from custom_components.govee_h6870 import coordinator
         from custom_components.govee_h6870.light import H6870Light
 
+        from custom_components.govee_h6870.select import H6870SyncSourceSelect
+
         with patch.object(coordinator, "async_get_clientsession"):
             client = coordinator.GoveeH6870Client(unittest.mock.Mock(spec=HomeAssistant), "http://localhost")
         light = H6870Light(client, "tree")
@@ -24,6 +26,8 @@ class TestHomeAssistantHealth(unittest.TestCase):
         current = {**legacy, "reachable": False, "reported_state": {"on": False}}
         client._handle_ws_message({"type": "device_update", "device": current})
         self.assertFalse(light.available)
+        priority = H6870SyncSourceSelect(client, "tree")
+        self.assertTrue(priority.available)
         self.assertTrue(light.engine_available)
         self.assertFalse(light.is_on)
         self.assertIsNone(light.brightness)
@@ -31,3 +35,4 @@ class TestHomeAssistantHealth(unittest.TestCase):
 
         client._handle_ws_message({"type": "snapshot", "devices": []})
         self.assertFalse(light.engine_available)
+        self.assertFalse(priority.available)

@@ -44,6 +44,8 @@ class TestStrandHealth(unittest.TestCase):
             found = GoveeDevice(ip=ip, sku="H6870", device_id="AA:01")
             with patch("govee_h6870.engine.device_manager.discover", return_value=[found]):
                 manager.run_discovery()
+        self.assertTrue(old.reachable)
+        self.assertEqual(self.client.get_status.call_count, 2)
         restored, = self.start().ordered_devices()
         self.assertEqual((restored.id, restored.ip, restored.name), (old.id, "192.0.2.9", "Original"))
         self.assertEqual(json.loads(path.read_text())[0]["hardware_id"], "AA:01")
@@ -82,3 +84,33 @@ class TestStrandHealth(unittest.TestCase):
         self.client.get_status.return_value = {"onOff": 1, "brightness": "invalid"}
         dev.poll_status_once()
         self.assertEqual(dev.reported_state, last)
+
+    def test_idle_poll_refreshes_timestamp_without_event(self):
+        dev = self.manager._add_device("192.0.2.7")
+        dev.last_seen = "previous reply"
+        with patch.object(dev, "_on_change") as notify:
+            dev.poll_status_once()
+            self.assertNotEqual(dev.last_seen, "previous reply")
+            notify.assert_not_called()
+            self.client.get_status.return_value = None
+            for _ in range(3):
+                dev.poll_status_once(after_command=True)
+            self.assertTrue(dev.reachable)
+            notify.assert_not_called()
+
+    def test_external_power_off_requires_stream_rearm(self):
+        dev = self.manager._add_device("192.0.2.7")
+        dev.mode = "stream"
+        dev._razer_armed = True
+        self.client.get_status.return_value = {"onOff": 0}
+        dev.poll_status_once()
+        dev.apply_command({"on": True})
+        self.client.razer_arm.assert_called_once_with(True)
+
+    def test_corrupt_inventory_error_names_file(self):
+        path = self.directory / "devices.json"
+        for invalid in ("{", "{}"):
+            path.write_text(invalid)
+            with self.assertRaises(ValueError) as error:
+                self.start()
+            self.assertIn(str(path), str(error.exception))

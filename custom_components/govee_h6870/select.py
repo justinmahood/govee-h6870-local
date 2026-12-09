@@ -12,7 +12,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
 from .coordinator import GoveeH6870Client
-from .entity import H6870BaseEntity
+from .entity import H6870BaseEntity, H6870EngineEntity
 
 _SYNC_OPTIONS = ["off", "sendspin", "wled_ddp"]
 _LEGACY_SYNC_ALIASES = {
@@ -122,7 +122,7 @@ class H6870AllScenesSelect(H6870BaseEntity, SelectEntity):
             await self._client.async_send_command(self._device_id, {"scene": option})
 
 
-class H6870SyncSourceSelect(H6870BaseEntity, SelectEntity):
+class H6870SyncSourceSelect(H6870EngineEntity, SelectEntity):
     """Live audio/pixel sync priority (Off, Sendspin 3D Tree, or exclusive WLED/DDP)."""
 
     _attr_entity_category = EntityCategory.CONFIG

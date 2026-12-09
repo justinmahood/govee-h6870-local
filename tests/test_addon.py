@@ -216,6 +216,24 @@ class TestAddonServerAPI(AioHTTPTestCase):
         self._patcher.stop()
         self._tmpdir.cleanup()
 
+    async def test_command_burst_triggers_one_verified_websocket_update(self):
+        async with self.client.ws_connect("/ws") as ws:
+            snapshot = await ws.receive_json()
+            dev = snapshot["devices"][0]
+            self._mock_client.get_status.return_value = {"onOff": 1, "brightness": 75}
+            self._mock_client.get_status.reset_mock()
+            for brightness in (69, 75):
+                response = await self.client.post(
+                    f"/api/devices/{dev['id']}/command", json={"brightness": brightness}
+                )
+                self.assertEqual(response.status, 200)
+            async with asyncio.timeout(3):
+                while True:
+                    event = await ws.receive_json()
+                    if event["device"]["reported_state"]["brightness"] == 75:
+                        break
+            self._mock_client.get_status.assert_called_once()
+
     async def test_busy_device_snapshot_keeps_http_loop_responsive(self) -> None:
         device = (await (await self.client.get("/api/devices")).json())["devices"][0]
         entered = threading.Event()

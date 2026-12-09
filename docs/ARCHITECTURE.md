@@ -71,7 +71,7 @@ The engine listens on TCP `8099` by default. Keep it reachable only from clients
 | `WS /ws` | Initial snapshot, update events, and device commands |
 | `WS /ws/designer` | Designer controls, RGB preview, and meters |
 
-Each device snapshot includes `reported_state` (last valid LAN reply), `last_seen` (UTC timestamp), and `reachable`. The top-level power, color, and mode fields describe engine state. A background worker probes strands in sequence and waits 15 seconds between passes. Three consecutive misses mark a previously reachable strand offline. The engine retains its last reply and continues polling.
+Each device snapshot includes `reported_state` (last valid LAN reply), `last_seen` (UTC timestamp), and `reachable`. The top-level power, color, and mode fields describe engine state. A background worker probes strands in sequence and waits 15 seconds between passes. The engine also requests a readback about 200 ms after a light command and groups commands that arrive during that window. Idle polls refresh the timestamp in REST snapshots. WebSocket clients receive a health update when reachability or the reported state changes. Three consecutive scheduled misses mark a previously reachable strand offline. The engine retains its last reply and continues polling.
 
 `/ws` sends a `snapshot` on connect, followed by events including `device_update`, `presets_update`, `sendspin_status`, and `wled_status`. Clients can send a `command` message with `device_id` and `data`. See [server.py](../govee_h6870/engine/server.py) for payloads.
 

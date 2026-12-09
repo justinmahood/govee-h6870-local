@@ -67,6 +67,7 @@ class H6870Device:
         default_fps: int = 30,
         max_fps: int = 50,
         preset_store: PresetStore | None = None,
+        request_readback: Callable[[H6870Device], None] | None = None,
     ) -> None:
         self.hardware_id: str | None = None
         self.id = device_id
@@ -76,6 +77,7 @@ class H6870Device:
         self.catalog = catalog
         self.data_dir = data_dir
         self._on_change = on_change
+        self._request_readback = request_readback
         self.preset_store = preset_store or PresetStore(data_dir)
         self.reverse = reverse
         self.turns = turns
@@ -168,7 +170,7 @@ class H6870Device:
         self._map_meta = {}
         return generate_cone_spiral(LED_COUNT, turns=self.turns, top_down=self.top_down)
 
-    def poll_status_once(self, *, initial: bool = False) -> None:
+    def poll_status_once(self, *, initial: bool = False, after_command: bool = False, address_changed: bool = False) -> None:
         # Waiting for a UDP reply must not stall frame delivery.
         with _reply_lock:
             try:
@@ -187,11 +189,16 @@ class H6870Device:
 
             with self._state_lock:
                 if reported is None:
+                    if after_command:
+                        return
                     self._missed_polls += 1
                     if self._missed_polls >= 3 and self.reachable:
                         self.reachable = False
                         self._notify()
+                    elif address_changed:
+                        self._notify()
                     return
+                changed = not self.reachable or self.reported_state != reported
                 self._missed_polls = 0
                 self.reachable = True
                 self.last_seen = datetime.now(timezone.utc).isoformat(timespec="seconds")
@@ -205,14 +212,14 @@ class H6870Device:
                         self._last_solid_mode = "white"
                     self._pre_off_mode = self._last_solid_mode
                     self.mode = self._last_solid_mode if self.on else "off"
-                else:
+                elif changed or address_changed:
                     self._notify()
 
     def update_address(self, ip: str) -> None:
         with _reply_lock, self._state_lock, self._io_lock:
             self.ip = self._client.ip = ip
-            self.reachable = False
             self._missed_polls = 0
+        self.poll_status_once(address_changed=True)
 
     def _notify(self) -> None:
         self._on_change(self)
@@ -432,6 +439,8 @@ class H6870Device:
             self.mode = "off"
             self.effect = ""
             self.ddp_fps = 0.0
+            if self._request_readback:
+                self._request_readback(self)
             self._notify()
             return self.to_dict()
 
@@ -515,7 +524,11 @@ class H6870Device:
             manual = False
             if cmd.get("on") and self.reported_state.get("on") is not True:
                 with self._io_lock:
-                    self._client.set_power(True)
+                    if self.mode == "stream":
+                        self._razer_armed = False
+                        self._arm_razer_locked()
+                    else:
+                        self._client.set_power(True)
             if self.mode == "scene" and self.effect and {"speed", "palette", "custom_colors"}.intersection(cmd):
                 scene = self.catalog.find(self.effect)
                 if scene and scene.get("customizable"):
@@ -524,6 +537,8 @@ class H6870Device:
         if manual:
             self._clear_owner()
             self._manual_off = False
+        if self._request_readback and cmd.keys() & {"on", "brightness", "rgb", "kelvin", "effect", "scene", "stop_effect"}:
+            self._request_readback(self)
         self._notify()
         return self.to_dict()
 
@@ -795,6 +810,7 @@ class DeviceManager:
         self.preset_store = PresetStore(self.data_dir)
         self.devices: dict[str, H6870Device] = {}
         self._state_lock = threading.RLock()  # Serialize device registration.
+        self.request_readback: Callable[[H6870Device], None] | None = None
         self._inventory: tuple[H6870Device, ...] = ()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
@@ -897,7 +913,6 @@ class DeviceManager:
                         if persist:
                             self._save_inventory(self._inventory, updated=existing, ip=ip)
                         existing.update_address(ip)
-                        self._broadcast_device(existing)
                     return existing
         for existing in self.ordered_devices():
             if existing.ip == ip:
@@ -923,6 +938,7 @@ class DeviceManager:
             catalog=self.catalog,
             data_dir=self.data_dir,
             on_change=self._broadcast_device,
+            request_readback=self.request_readback,
             sku=sku,
             reverse=reverse,
             turns=turns,
@@ -952,9 +968,9 @@ class DeviceManager:
             try:
                 saved = json.loads(self._devices_file().read_text(encoding="utf-8"))
             except (OSError, ValueError) as exc:
-                raise ValueError("Cannot load existing devices.json") from exc
+                raise ValueError(f"Cannot load {self._devices_file()}") from exc
             if not isinstance(saved, list):
-                raise ValueError("Expected a list in devices.json")
+                raise ValueError(f"Expected a list in {self._devices_file()}")
         entries = []
         for row in saved:
             if isinstance(row, dict) and row.get("ip"):

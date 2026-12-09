@@ -72,3 +72,11 @@ class H6870BaseEntity(Entity):
         if self._unsub:
             self._unsub()
             self._unsub = None
+
+
+class H6870EngineEntity(H6870BaseEntity):
+    """Engine-side configuration or diagnostics for a registered strand."""
+
+    @property
+    def available(self) -> bool:
+        return self.engine_available

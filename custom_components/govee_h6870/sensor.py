@@ -16,7 +16,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
 from .coordinator import GoveeH6870Client
-from .entity import H6870BaseEntity
+from .entity import H6870EngineEntity
 
 _MODE_OPTIONS = ["off", "color", "white", "scene", "stream", "music", "ddp", "designer", "mapper"]
 _MODE_ICONS = {
@@ -83,7 +83,7 @@ async def async_setup_entry(
     entry.async_on_unload(client.add_new_device_listener(_on_new_device))
 
 
-class H6870ModeSensor(H6870BaseEntity, SensorEntity):
+class H6870ModeSensor(H6870EngineEntity, SensorEntity):
     """Reports active engine owner/mode: off, color, white, scene, stream, music, ddp, or designer."""
 
     _attr_device_class = SensorDeviceClass.ENUM
@@ -111,7 +111,7 @@ class H6870ModeSensor(H6870BaseEntity, SensorEntity):
         }
 
 
-class H6870DdpFpsSensor(H6870BaseEntity, SensorEntity):
+class H6870DdpFpsSensor(H6870EngineEntity, SensorEntity):
     """Reports incoming frame rate when driven externally via DDP/Art-Net."""
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -130,7 +130,7 @@ class H6870DdpFpsSensor(H6870BaseEntity, SensorEntity):
         return float(self._dev.get("ddp_fps", 0.0))
 
 
-class H6870MusicStatusSensor(H6870BaseEntity, SensorEntity):
+class H6870MusicStatusSensor(H6870EngineEntity, SensorEntity):
     """Reports finite live audio/external sync status with Now Playing and bridge metadata in attributes."""
 
     _attr_device_class = SensorDeviceClass.ENUM
@@ -187,7 +187,7 @@ class H6870MusicStatusSensor(H6870BaseEntity, SensorEntity):
         }
 
 
-class H6870GeometryMapSensor(H6870BaseEntity, SensorEntity):
+class H6870GeometryMapSensor(H6870EngineEntity, SensorEntity):
     """Diagnostic sensor indicating whether 3D effects use a calibrated camera map or cone spiral."""
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
