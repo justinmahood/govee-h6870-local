@@ -7,6 +7,7 @@ import json
 import logging
 from pathlib import Path
 import time
+from uuid import uuid4
 from typing import Any, Mapping, Sequence
 
 from aiohttp import WSMsgType, web
@@ -96,6 +97,23 @@ def create_app(
     app[KEY_CONFIG] = cfg
     app[KEY_OPTIONS] = opts
 
+    async def lease_watchdog(_app):
+        async def run():
+            while True:
+                await asyncio.sleep(0.25)
+                for dev in manager.ordered_devices():
+                    try:
+                        await asyncio.to_thread(dev.expire_source)
+                    except OSError:
+                        _LOGGER.exception("Could not restore strand %s after lease expiry", dev.id)
+
+        task = asyncio.create_task(run())
+        yield
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+    app.cleanup_ctx.append(lease_watchdog)
+
     async def on_startup(_app: web.Application) -> None:
         manager.attach_loop(asyncio.get_running_loop())
         await asyncio.to_thread(manager.initialize_devices)
@@ -107,7 +125,7 @@ def create_app(
         await wled.stop()
         await sendspin.stop()
         ddp_rx.stop()
-        manager.close_all()
+        await asyncio.to_thread(manager.close_all)
 
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)
@@ -166,7 +184,7 @@ def create_app(
                 "scene_count": len(manager.catalog.scenes),
                 "sendspin": sendspin.status_dict(),
                 "wled": wled.status_dict(),
-                "devices": manager.list_devices(),
+                "devices": await asyncio.to_thread(manager.list_devices),
             }
         )
 
@@ -174,7 +192,7 @@ def create_app(
         return web.json_response({"scenes": manager.catalog.summary_list()})
 
     async def handle_devices(_req: web.Request) -> web.Response:
-        return web.json_response({"devices": manager.list_devices()})
+        return web.json_response({"devices": await asyncio.to_thread(manager.list_devices)})
 
     async def handle_discover(_req: web.Request) -> web.Response:
         devs = await asyncio.to_thread(manager.run_discovery)
@@ -192,7 +210,7 @@ def create_app(
             body.get("name"),
             str(body.get("sku", "H6870")),
         )
-        return web.json_response({"device": dev.to_dict(), "devices": manager.list_devices()})
+        return web.json_response({"device": await asyncio.to_thread(dev.to_dict), "devices": await asyncio.to_thread(manager.list_devices)})
 
     async def handle_command(req: web.Request) -> web.Response:
         dev_id = req.match_info["id"]
@@ -229,12 +247,12 @@ def create_app(
         if not dev:
             return web.json_response({"error": "Device not found"}, status=404)
         body = await req.json()
-        await asyncio.to_thread(
-            dev.mapper_show_pattern,
-            str(body.get("mode", "off")),
-            int(body.get("k", 0)),
-            bool(body.get("arm", False)),
-        )
+        try:
+            await asyncio.to_thread(dev.mapper_show_pattern, str(body.get("mode", "off")),
+                                    int(body.get("k", 0)), bool(body.get("arm", False)),
+                                    "mapper:" + str(body.get("session", "default")))
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=409)
         return web.json_response({"ok": True})
 
     async def handle_mapper_capture(req: web.Request) -> web.Response:
@@ -252,7 +270,7 @@ def create_app(
         body = await req.json() if req.can_read_body else {}
         dev.mapper_reset()
         if body.get("clear_saved"):
-            dev.mapper_clear_saved()
+            await asyncio.to_thread(dev.mapper_clear_saved)
         return web.json_response({"ok": True})
 
     async def handle_mapper_solve(req: web.Request) -> web.Response:
@@ -298,7 +316,7 @@ def create_app(
                 "music_visualizers": _all_music_names(),
             },
         )
-        manager.broadcast_all_devices()
+        await asyncio.to_thread(manager.broadcast_all_devices)
         return web.json_response({"preset": preset.to_dict(), "presets": manager.preset_store.list_dicts()})
 
     async def handle_presets_delete(req: web.Request) -> web.Response:
@@ -315,7 +333,7 @@ def create_app(
                 "music_visualizers": _all_music_names(),
             },
         )
-        manager.broadcast_all_devices()
+        await asyncio.to_thread(manager.broadcast_all_devices)
         return web.json_response({"deleted": removed.id, "presets": manager.preset_store.list_dicts()})
 
     async def handle_ws_designer(req: web.Request) -> web.WebSocketResponse:
@@ -337,14 +355,22 @@ def create_app(
             "paused": False,
             "speed": 50.0,
         }
-        tree_active = False
+        session_source = f"designer:{uuid4()}"
+        target = None
+        stopping = False
+
+        async def release_target() -> None:
+            nonlocal target
+            if target is not None:
+                await asyncio.to_thread(target.release_realtime_source, session_source)
+                target = None
 
         async def render_loop() -> None:
-            nonlocal tree_active
+            nonlocal target
             frame_idx = 0
             period = 1.0 / 25.0
             try:
-                while not ws.closed:
+                while not stopping and not ws.closed:
                     t0 = time.monotonic()
                     if not state["paused"]:
                         dev = manager.devices.get(state["device_id"]) or (
@@ -380,14 +406,22 @@ def create_app(
                             speed_pct=float(state["speed"]),
                         )
 
+                        if state["send_to_tree"] and dev is not None and not dev.on:
+                            state["send_to_tree"] = False
+                            await ws.send_json({
+                                "type": "tree_output",
+                                "enabled": False,
+                                "message": "Turn on the strand to send live frames.",
+                            })
                         if state["send_to_tree"] and dev is not None:
-                            tree_active = True
+                            if target is not dev:
+                                await release_target()
+                                target = dev
                             await asyncio.to_thread(
-                                dev.push_designer_frame, leds, f"Designer: {renderer.preset.name}"
+                                dev.push_designer_frame, leds, f"Designer: {renderer.preset.name}", session_source
                             )
-                        elif tree_active:
-                            tree_active = False
-                            await asyncio.to_thread(manager.release_source, "designer")
+                        else:
+                            await release_target()
 
                         buf = bytearray(LED_COUNT * 3)
                         for i, (r, g, b) in enumerate(leds[:LED_COUNT]):
@@ -411,9 +445,8 @@ def create_app(
                                     "live_source": live_src,
                                 }
                             )
-                    elif tree_active and not state["send_to_tree"]:
-                        tree_active = False
-                        await asyncio.to_thread(manager.release_source, "designer")
+                    else:
+                        await release_target()
 
                     sleep_s = period - (time.monotonic() - t0)
                     await asyncio.sleep(max(0.008, sleep_s))
@@ -445,19 +478,18 @@ def create_app(
                         for k in ("device_id", "audio_mode", "bpm", "manual", "send_to_tree", "paused", "speed"):
                             if k in payload:
                                 state[k] = payload[k]
-                        if not state["send_to_tree"] and tree_active:
-                            tree_active = False
-                            await asyncio.to_thread(manager.release_source, "designer")
                 elif msg.type == WSMsgType.ERROR:
                     break
         finally:
-            loop_task.cancel()
+            stopping = True
             try:
-                await loop_task
+                await asyncio.shield(loop_task)
             except asyncio.CancelledError:
-                pass
-            if tree_active:
-                await asyncio.to_thread(manager.release_source, "designer")
+                # Let the current executor write finish before releasing its lease.
+                await loop_task
+                raise
+            finally:
+                await release_target()
         return ws
 
     async def handle_ws(req: web.Request) -> web.WebSocketResponse:
@@ -470,7 +502,7 @@ def create_app(
                 {
                     "type": "snapshot",
                     "version": VERSION,
-                    "devices": manager.list_devices(),
+                    "devices": await asyncio.to_thread(manager.list_devices),
                     "palettes": list(PALETTES.keys()),
                     "stream_effects": _all_stream_names(),
                     "music_visualizers": _all_music_names(),

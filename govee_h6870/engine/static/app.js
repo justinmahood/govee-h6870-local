@@ -405,6 +405,12 @@
 
     const d = currentDev();
     renderDiagnostics(d);
+    $('btnDesTree').disabled = !d?.on;
+    if (!d?.on && desSendToTree) {
+      desSendToTree = false;
+      pushDesignerConfig();
+    }
+    updateDesTreeBtn();
 
     if (!d) {
       $('ownerLabel').textContent = 'No H6870 found — click Discover LAN';
@@ -434,6 +440,7 @@
       stream: { text: `3D Stream · ${d.effect || ''}`, cls: 'active', dot: 'accent' },
       music: { text: `Audio Live · ${d.music_visualizer || d.effect || ''}`, cls: 'live-audio', dot: 'ok' },
       ddp: { text: `WLED / DDP Live · ${d.ddp_fps} FPS`, cls: 'live-ddp', dot: 'warn' },
+      mapper: { text: 'Camera calibration', cls: 'live-audio', dot: 'ok' },
       designer: { text: `Designer Preview · ${d.effect || 'Live'}`, cls: 'live-audio', dot: 'ok' },
     };
     const mInfo = modeMap[d.mode] || { text: d.mode, cls: '', dot: '' };
@@ -1080,9 +1087,15 @@
     const thresh = parseInt($('thresh').value, 10) || 45;
     const w = overlay.width, h = overlay.height;
     const devEnc = encodeURIComponent(d.id);
+    const session = Array.from(crypto.getRandomValues(new Uint8Array(16)),
+      byte => byte.toString(16).padStart(2, '0')).join('');
+    const mapperRequest = async (action, body) => {
+      const result = await api(`./api/devices/${devEnc}/mapper/${action}`, body);
+      if (result.error) throw new Error(result.error);
+    };
     try {
       mlog(`Capturing ${ang}° (243 single-bulb frames, keep camera still)...`);
-      await api(`./api/devices/${devEnc}/mapper/pattern`, { mode: 'off', arm: true });
+      await mapperRequest('pattern', { mode: 'off', arm: true, session });
       await sleep(320);
       let prev = new Uint8ClampedArray(grabRGB(w, h));
       const bg = document.createElement('canvas');
@@ -1090,7 +1103,7 @@
       bg.getContext('2d').drawImage(video, 0, 0, w, h);
       const pts = [];
       for (let i = 0; i < 243; i++) {
-        await api(`./api/devices/${devEnc}/mapper/pattern`, { mode: 'single', k: i });
+        await mapperRequest('pattern', { mode: 'single', k: i, session });
         await sleep(115);
         const img = new Uint8ClampedArray(grabRGB(w, h));
         const pk = findSinglePeak(img, prev, w, h, thresh);
@@ -1108,14 +1121,17 @@
           }
         }
       }
-      await api(`./api/devices/${devEnc}/mapper/pattern`, { mode: 'off' });
-      await api(`./api/devices/${devEnc}/mapper/capture`, {
+      if (!pts.length) throw new Error('No bulbs detected. Raise strand brightness or lower the threshold.');
+      await mapperRequest('capture', {
         angle_deg: ang,
         points: pts.map(({ index, u, v }) => ({ index, u, v })),
       });
       mlog(`Saved ${ang}°: ${pts.length} visible LEDs.`);
       $('angle').value = (ang + 90) % 360;
+    } catch (err) {
+      mlog(`Capture stopped: ${err.message}`);
     } finally {
+      await api(`./api/devices/${devEnc}/mapper/pattern`, { mode: 'release', session }).catch(() => {});
       isCapturing = false;
       $('btnCapture').disabled = false;
       loadCurrentMap();
@@ -1187,7 +1203,7 @@
 
   function updateDesTreeBtn() {
     $('btnDesTree').classList.toggle('live-on', desSendToTree);
-    $('desTreeText').textContent = desSendToTree ? 'Send Live to Tree: ON' : 'Send Live to Tree: OFF';
+    $('desTreeText').textContent = currentDev()?.on ? (desSendToTree ? 'Send Live to Tree: ON' : 'Send Live to Tree: OFF') : 'Turn on the strand to send live';
     $('desTreeDot').className = 'dot' + (desSendToTree ? ' ok' : '');
   }
 
@@ -1577,6 +1593,10 @@
                 ? 'Live: idle (play music)'
                 : `Live: ${msg.live_source}`;
             }
+          } else if (msg.type === 'tree_output') {
+            desSendToTree = msg.enabled;
+            updateDesTreeBtn();
+            $('desStatus').textContent = msg.message;
           } else if (msg.type === 'error') {
             $('desStatus').textContent = 'Validation error: ' + msg.message;
           }

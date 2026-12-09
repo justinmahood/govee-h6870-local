@@ -126,6 +126,7 @@ class SendspinVisualizerBridge:
         self._engines: dict[str, MusicEffectEngine] = {}
 
         self._task: asyncio.Task[None] | None = None
+        self._release_pending = False
         self._render_task: asyncio.Task[None] | None = None
         self._stop = False
         self._client: Any = None
@@ -207,7 +208,8 @@ class SendspinVisualizerBridge:
         self._stop = True
         for t in (self._task, self._render_task):
             if t:
-                t.cancel()
+                if t is self._task:
+                    t.cancel()
                 try:
                     await t
                 except asyncio.CancelledError:
@@ -218,6 +220,7 @@ class SendspinVisualizerBridge:
             except Exception:
                 pass
             self._client = None
+        await asyncio.to_thread(self.manager.release_source, "sendspin")
         self.connected = False
         self.streaming = False
 
@@ -279,7 +282,7 @@ class SendspinVisualizerBridge:
         self._reset_audio_buffers()
         self.streaming = False
         self.audio.playing = False
-        self.manager.release_source("sendspin")
+        self._release_pending = True
         self.manager.broadcast("sendspin_status", {"sendspin": self.status_dict()})
 
     def _on_group_update(self, payload: Any) -> None:
@@ -438,6 +441,9 @@ class SendspinVisualizerBridge:
         period = 1.0 / RENDER_FPS
         while not self._stop:
             t0 = time.monotonic()
+            if self._release_pending:
+                self._release_pending = False
+                await asyncio.to_thread(self.manager.release_source, "sendspin")
             if self.connected and not self.paired and (t0 - self._last_pair_check_t) > 2.0:
                 self._last_pair_check_t = t0
                 await self._refresh_paired_state()
@@ -448,7 +454,7 @@ class SendspinVisualizerBridge:
                     self._consume_due_frames()
                     self.audio.playing = True
                     for dev in self.manager.ordered_devices():
-                        if not dev.can_accept_source("sendspin"):
+                        if not await asyncio.to_thread(dev.can_accept_source, "sendspin"):
                             continue
                         engine = self._engines.get(dev.id)
                         if engine is None:
@@ -465,6 +471,6 @@ class SendspinVisualizerBridge:
                             speed=float(dev.speed),
                             custom_preset=self.manager.preset_store.find_by_name(dev.music_visualizer),
                         )
-                        dev.push_music_frame(leds, source="sendspin")
+                        await asyncio.to_thread(dev.push_music_frame, leds, source="sendspin")
             sleep_s = period - (time.monotonic() - t0)
             await asyncio.sleep(max(0.005, sleep_s))

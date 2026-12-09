@@ -174,6 +174,30 @@ class TestDesignerServerE2E(AioHTTPTestCase):
         self._patcher.stop()
         self._tmpdir.cleanup()
 
+    async def test_second_designer_disconnect_preserves_first_session(self):
+        devices = (await (await self.client.get("/api/devices")).json())["devices"]
+        path = "/api/devices/" + devices[0]["id"] + "/command"
+        await self.client.post(path, json={"kelvin": 3400})
+
+        async def start(ws):
+            await ws.send_json({"type": "config", "send_to_tree": True})
+            for _ in range(3):
+                await asyncio.wait_for(ws.receive(), timeout=2)
+
+        async def mode():
+            return (await (await self.client.get("/api/devices")).json())["devices"][0]["mode"]
+
+        async with self.client.ws_connect("/ws/designer") as first:
+            await start(first)
+            async with self.client.ws_connect("/ws/designer") as second:
+                await start(second)
+            self.assertEqual(await mode(), "designer")
+        for _ in range(40):
+            if await mode() == "white":
+                break
+            await asyncio.sleep(0.025)
+        self.assertEqual(await mode(), "white")
+
     async def test_presets_crud_and_live_designer_ws_e2e(self) -> None:
         info = await (await self.client.get("/api/info")).json()
         dev_id = info["devices"][0]["id"]

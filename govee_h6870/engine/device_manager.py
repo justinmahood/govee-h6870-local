@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from functools import wraps
 import json
 import logging
 from pathlib import Path
@@ -32,6 +33,15 @@ _LOGGER = logging.getLogger(__name__)
 
 def slugify_id(raw: str) -> str:
     return "".join(ch.lower() if ch.isalnum() else "_" for ch in raw).strip("_")
+
+
+def serialized(method):
+    """Keep lease decisions, hardware transitions and state publication together."""
+    @wraps(method)
+    def locked(self, *args, **kwargs):
+        with self._state_lock:
+            return method(self, *args, **kwargs)
+    return locked
 
 
 class H6870Device:
@@ -67,6 +77,7 @@ class H6870Device:
         self.max_fps = max(10, min(50, int(max_fps)))
 
         self._client = GoveeLanClient(ip)
+        self._state_lock = threading.RLock()
         self._io_lock = threading.Lock()
         self._stream_stop = threading.Event()
         self._stream_thread: threading.Thread | None = None
@@ -75,7 +86,7 @@ class H6870Device:
         # Authoritative state exposed to Home Assistant & Ingress UI
         self.on: bool = True
         self.brightness: int = 100
-        self.mode: str = "color"  # off | color | white | scene | stream | ddp | music
+        self.mode: str = "color"  # off | color | white | scene | stream | ddp | music | designer | mapper
         self.rgb: list[int] = [255, 180, 100]
         self.kelvin: int = 2700
         self.effect: str = ""
@@ -94,8 +105,6 @@ class H6870Device:
         self.ddp_enabled: bool = True
         self._arbiter = FrameArbiter(SYNC_POLICIES[self.sync_source])
         self.ddp_fps: float = 0.0
-        self._ddp_last_rx: float = 0.0
-        self._ddp_last_tx: float = 0.0
         self._ddp_frame_times: list[float] = []
 
         # Music Assistant (Sendspin) audio-reactive sync
@@ -103,10 +112,10 @@ class H6870Device:
         self.music_visualizer: str = DEFAULT_VISUALIZER
         self.music_sensitivity: int = 100   # 10..300%
         self.music_smoothing: int = 35      # 0..95%
-        self._pre_music_state: dict[str, Any] | None = None
-        self._pre_designer_state: dict[str, Any] | None = None
-        self._music_last_tx: float = 0.0
-        self._designer_last_tx: float = 0.0
+        self._manual_off = False
+        self._owner: str | None = None
+        self._baseline: dict[str, Any] | None = None
+        self._last_live_frame: float = 0.0
 
         # 3D coordinates (camera map if present, else parametric cone spiral)
         self._captures: list[dict[str, Any]] = []
@@ -180,6 +189,7 @@ class H6870Device:
         """Unified HA LightEntity effect list: 3D/2D streams + custom presets + curated favorites."""
         return [*self.stream_effect_names(), *self.catalog.favorite_labels()]
 
+    @serialized
     def to_dict(self) -> dict[str, Any]:
         return {
             "id": self.id,
@@ -217,8 +227,9 @@ class H6870Device:
         if self._stream_thread and self._stream_thread.is_alive():
             self._stream_stop.set()
             self._stream_thread.join(timeout=1.5)
+            if self._stream_thread.is_alive() and self._io_lock.locked():
+                raise TimeoutError("Stream worker is still writing to the controller")
         self._stream_thread = None
-        self._stream_stop.clear()
 
     def _disarm_razer_locked(self) -> None:
         if self._razer_armed:
@@ -258,14 +269,17 @@ class H6870Device:
                     speed_pct=float(self.speed),
                 )
 
-        self._stream_stop.clear()
+        stop = threading.Event()
+        self._stream_stop = stop
 
         def worker() -> None:
             with self._io_lock:
+                if stop.is_set():
+                    return
                 self._arm_razer_locked()
             t0 = time.monotonic()
             frames = 0
-            while not self._stream_stop.is_set():
+            while not stop.is_set():
                 interval = 1.0 / max(5, min(self.max_fps, self.stream_fps))
                 elapsed = time.monotonic() - t0
                 leds = renderer(elapsed)
@@ -273,13 +287,13 @@ class H6870Device:
                     leds = list(reversed(leds))
                 mapped = map_250_to_243(leds)
                 with self._io_lock:
-                    if not self._stream_stop.is_set():
+                    if not stop.is_set():
                         self._client.razer_colors(mapped)
                 frames += 1
                 next_t = t0 + frames * interval
                 wait_s = next_t - time.monotonic()
                 if wait_s > 0:
-                    self._stream_stop.wait(wait_s)
+                    stop.wait(wait_s)
                 elif wait_s < -0.5:
                     # Resync clock if FPS changed dramatically
                     t0 = time.monotonic()
@@ -297,12 +311,12 @@ class H6870Device:
         self.sync_source = src
         self.music_sync_enabled = src == "sendspin"
         self.ddp_enabled = src in ("sendspin", "wled_ddp")
-        revoked = self._arbiter.set_policy(SYNC_POLICIES[src])
+        self._arbiter.set_policy(SYNC_POLICIES[src])
         if not self.ddp_enabled:
             self.ddp_fps = 0.0
-        if (revoked or src == "off") and self.mode == "music":
-            self.restore_after_music()
+        self.expire_source()
 
+    @serialized
     def apply_command(self, cmd: dict[str, Any]) -> dict[str, Any]:
         """Apply a unified state/control command dict from HA or Ingress UI."""
         if "sync_source" in cmd:
@@ -354,13 +368,18 @@ class H6870Device:
 
         # Power OFF takes immediate priority
         if "on" in cmd and not bool(cmd["on"]):
-            if self.on and self.mode in ("color", "white", "scene", "stream"):
+            if self._baseline and self._baseline["on"]:
+                self._pre_off_mode = self._baseline["mode"]
+                self._pre_off_effect = self._baseline["effect"]
+            elif self.on and self.mode in ("color", "white", "scene", "stream"):
                 self._pre_off_mode = self.mode
                 self._pre_off_effect = self.effect
             self._stop_stream()
             with self._io_lock:
                 self._disarm_razer_locked()
                 self._client.set_power(False)
+            self._clear_owner()
+            self._manual_off = True
             self.on = False
             self.mode = "off"
             self.effect = ""
@@ -384,6 +403,7 @@ class H6870Device:
 
         # Effect or explicit scene trigger
         target_effect = None if wants_stop_effect else (cmd.get("effect") or cmd.get("scene"))
+        manual = True
         if target_effect:
             eff_str = str(target_effect)
             if eff_str in STREAM_EFFECTS or (
@@ -443,14 +463,16 @@ class H6870Device:
                 if self._pre_off_mode in ("color", "white"):
                     self._last_solid_mode = self._pre_off_mode
                 self._apply_solid_color()
-        elif self.mode == "scene" and self.effect and (
-            "speed" in cmd or "palette" in cmd or "custom_colors" in cmd
-        ):
-            # Re-push type=5 scene immediately when user adjusts speed/palette live!
-            scene = self.catalog.find(self.effect)
-            if scene and scene.get("customizable"):
-                self._play_onboard_scene(scene)
+        else:
+            manual = False
+            if self.mode == "scene" and self.effect and {"speed", "palette", "custom_colors"}.intersection(cmd):
+                scene = self.catalog.find(self.effect)
+                if scene and scene.get("customizable"):
+                    self._play_onboard_scene(scene)
 
+        if manual:
+            self._clear_owner()
+            self._manual_off = False
         self._notify()
         return self.to_dict()
 
@@ -491,139 +513,109 @@ class H6870Device:
     def _normalize_source_id(source: str) -> str:
         return "wled_audiosync" if source == "wled" else source
 
+    @serialized
     def can_accept_source(self, source: str, *, priority: int | None = None) -> bool:
         """Read-only check whether ``source`` is currently permitted to drive this strand."""
-        return self._arbiter.can_accept(self._normalize_source_id(source), custom_priority=priority)
+        return not self._manual_off and self._arbiter.can_accept(self._normalize_source_id(source), custom_priority=priority)
 
-    def release_realtime_source(self, source: str) -> None:
-        """Release an active bridge's lease and restore prior state if no other source holds one."""
-        src_id = self._normalize_source_id(source)
-        released_last = self._arbiter.release(src_id)
-        if src_id == "designer" and self.mode == "designer":
-            self._restore_saved_state(self._pre_designer_state)
-            self._pre_designer_state = None
-            return
-        if released_last and self.mode == "music":
-            self.restore_after_music()
+    def _clear_owner(self) -> None:
+        self._arbiter.clear()
+        self._owner = None
+        self._baseline = None
+        self.ddp_fps = 0.0
+        self._ddp_frame_times.clear()
 
-    def push_designer_frame(self, leds_250: list[RGB], label: str = "Designer Preview") -> None:
-        """Live interactive preview from the Visualizer Designer (highest priority lease)."""
-        now = time.monotonic()
-        if not self._arbiter.try_acquire(
-            "designer", ttl_s=2.0, now=now, custom_priority=30, allow_when_off=True
-        ):
-            return
-        if now - self._designer_last_tx < (1.0 / self.max_fps):
-            return
-        if self.mode != "designer":
-            self._pre_designer_state = {
+    def _take_owner(self, source: str) -> None:
+        if self._owner is None:
+            self._baseline = {
                 "on": self.on,
                 "mode": self.mode,
                 "effect": self.effect,
                 "rgb": list(self.rgb),
                 "kelvin": self.kelvin,
+                "manual_off": self._manual_off,
             }
-        if self._stream_thread and self._stream_thread.is_alive():
-            self._stop_stream()
-        if self.reverse:
-            leds_250 = list(reversed(leds_250))
-        mapped = map_250_to_243(leds_250)
-        with self._io_lock:
-            self._arm_razer_locked()
-            self._client.razer_colors(mapped)
-        self._designer_last_tx = now
+        if self._owner != source:
+            self.ddp_fps = 0.0
+            self._ddp_frame_times.clear()
+        self._owner = source
 
-        changed = (not self.on) or (self.mode != "designer") or (self.effect != label)
-        self.on = True
-        self.mode = "designer"
-        self.effect = label
-        if changed:
-            self._notify()
+    @serialized
+    def release_realtime_source(self, source: str) -> None:
+        source = self._normalize_source_id(source)
+        self._arbiter.release(source)
+        if source == self._owner:
+            successor = self._arbiter.active_source()
+            if successor is not None:
+                self._owner = successor
+                self._last_live_frame = 0.0
+                return
+            baseline = self._baseline
+            self._restore_saved_state(baseline)
+            self._clear_owner()
 
-    def push_external_ddp_frame(self, leds_250: list[RGB]) -> None:
-        now = time.monotonic()
-        if not self._arbiter.try_acquire("ddp", ttl_s=3.0, now=now):
-            return
-        min_dt = 1.0 / self.max_fps
-        if now - self._ddp_last_tx < min_dt:
-            return
-        # Seamlessly pause internal animation loop if running
-        if self._stream_thread and self._stream_thread.is_alive():
-            self._stop_stream()
-        if self.reverse:
-            leds_250 = list(reversed(leds_250))
-        mapped = map_250_to_243(leds_250)
-        with self._io_lock:
-            self._arm_razer_locked()
-            self._client.razer_colors(mapped)
-        self._ddp_last_rx = now
-        self._ddp_last_tx = now
-        self._ddp_frame_times.append(now)
-        cutoff = now - 2.0
-        self._ddp_frame_times = [t for t in self._ddp_frame_times if t >= cutoff]
-        self.ddp_fps = len(self._ddp_frame_times) / 2.0
-
-        changed = (not self.on) or (self.mode != "ddp") or (self.effect != "External DDP")
-        self.on = True
-        self.mode = "ddp"
-        self.effect = "External DDP"
-        if changed:
-            self._notify()
+    @serialized
+    def expire_source(self) -> None:
+        if self._owner and self._arbiter.active_source() != self._owner:
+            self.release_realtime_source(self._owner)
 
     def tick_ddp_idle(self) -> None:
-        if self.mode == "ddp" and (time.monotonic() - self._ddp_last_rx) > 3.0 and self.ddp_fps > 0.0:
-            self._arbiter.release("ddp")
-            self.ddp_fps = 0.0
-            self._notify()
+        """Compatibility entry point for embedded receivers that drive expiry."""
+        self.expire_source()
 
-    # ---------- Audio-Reactive Visualizer Mode (Sendspin, WLED AudioSync, or Custom) ----------
+    @serialized
+    def restore_after_music(self) -> None:
+        if self.mode == "music" and self._owner is not None:
+            self.release_realtime_source(self._owner)
 
-    def push_music_frame(
-        self,
-        leds_250: list[RGB],
-        source: str = "sendspin",
-        *,
-        priority: int | None = None,
-    ) -> None:
+    @serialized
+    def _push_live_frame(self, leds: list[RGB], source: str, mode: str, effect: str,
+                         ttl: float, priority: int | None = None, interactive: bool = False) -> None:
         now = time.monotonic()
-        src_id = self._normalize_source_id(source)
-        if not self._arbiter.try_acquire(src_id, ttl_s=2.5, now=now, custom_priority=priority):
+        if self._manual_off or not self._arbiter.try_acquire(
+            source, ttl_s=ttl, now=now, custom_priority=priority, allow_when_off=interactive
+        ):
             return
-        if now - self._music_last_tx < (1.0 / self.max_fps):
+        if source == self._owner and now - self._last_live_frame < 1.0 / self.max_fps:
             return
-        # Save previous state once on entering music mode so we can restore when playback stops
-        if self.mode != "music":
-            self._pre_music_state = {
-                "on": self.on,
-                "mode": self.mode,
-                "effect": self.effect,
-                "rgb": list(self.rgb),
-                "kelvin": self.kelvin,
-            }
-        if self._stream_thread and self._stream_thread.is_alive():
-            self._stop_stream()
-        if self.reverse:
-            leds_250 = list(reversed(leds_250))
-        mapped = map_250_to_243(leds_250)
+        mapped = map_250_to_243(leds[::-1] if self.reverse else leds)
+        self._take_owner(source)
+        self._stop_stream()
         with self._io_lock:
             self._arm_razer_locked()
             self._client.razer_colors(mapped)
-        self._music_last_tx = now
+        self._last_live_frame = now
+        if mode == "ddp":
+            self._ddp_frame_times.append(now)
+            self._ddp_frame_times = [t for t in self._ddp_frame_times if t >= now - 2.0]
+            self.ddp_fps = len(self._ddp_frame_times) / 2.0
 
-        prefix = "WLED Sync" if src_id == "wled_audiosync" else ("Music" if src_id == "sendspin" else src_id)
-        target_eff = f"{prefix}: {self.music_visualizer}"
-        changed = (not self.on) or (self.mode != "music") or (self.effect != target_eff)
+        changed = not self.on or self.mode != mode or self.effect != effect
         self.on = True
-        self.mode = "music"
-        self.effect = target_eff
+        self.mode = mode
+        self.effect = effect
         if changed:
             self._notify()
+
+    def push_designer_frame(self, leds_250: list[RGB], label: str = "Designer Preview",
+                            source: str = "designer") -> None:
+        self._push_live_frame(leds_250, source, "designer", label, 2.0, priority=30, interactive=True)
+
+    def push_external_ddp_frame(self, leds_250: list[RGB]) -> None:
+        self._push_live_frame(leds_250, "ddp", "ddp", "External DDP", 3.0)
+
+    def push_music_frame(self, leds_250: list[RGB], source: str = "sendspin",
+                         *, priority: int | None = None) -> None:
+        source = self._normalize_source_id(source)
+        prefix = {"wled_audiosync": "WLED Sync", "sendspin": "Music"}.get(source, source)
+        self._push_live_frame(leds_250, source, "music", f"{prefix}: {self.music_visualizer}", 2.5, priority)
 
     def _restore_saved_state(self, prev: dict[str, Any] | None) -> None:
         if not prev:
             return
         if not prev.get("on"):
             self.apply_command({"on": False})
+            self._manual_off = prev["manual_off"]
         elif prev.get("mode") == "scene" and prev.get("effect"):
             self.apply_command({"scene": prev["effect"]})
         elif prev.get("mode") == "stream" and prev.get("effect"):
@@ -636,16 +628,17 @@ class H6870Device:
         elif prev.get("rgb"):
             self.apply_command({"rgb": prev["rgb"]})
 
-    def restore_after_music(self) -> None:
-        if self.mode != "music":
+    @serialized
+    def mapper_show_pattern(self, mode: str, k: int = 0, arm: bool = False,
+                            source: str = "mapper") -> None:
+        if mode == "release":
+            self.release_realtime_source(source)
             return
-        prev = self._pre_music_state
-        self._pre_music_state = None
-        self._restore_saved_state(prev)
-
-    # ---------- 3D Camera Mapper Helpers ----------
-
-    def mapper_show_pattern(self, mode: str, k: int = 0, arm: bool = False) -> None:
+        if not arm and self._owner != source:
+            raise ValueError("Start a calibration session before sending patterns")
+        if not self._arbiter.try_acquire(source, ttl_s=5.0, custom_priority=40, allow_when_off=True):
+            raise ValueError("Another session is controlling the strand")
+        self._take_owner(source)
         self._stop_stream()
         leds: list[RGB] = [(0, 0, 0)] * RAZER_COUNT
         if mode == "all":
@@ -655,7 +648,7 @@ class H6870Device:
         with self._io_lock:
             if arm:
                 self._client.set_power(True)
-                self._client.set_brightness(80)
+                self._client.set_brightness(self.brightness)
                 time.sleep(0.04)
                 self._client.razer_arm(True)
                 self._razer_armed = True
@@ -663,6 +656,12 @@ class H6870Device:
             self._client.razer_colors(leds)
             time.sleep(0.012)
             self._client.razer_colors(leds)
+
+        self.on = True
+        self.mode = "mapper"
+        self.effect = ""
+        if arm:
+            self._notify()
 
     def mapper_add_capture(self, angle_deg: float, points: list[dict[str, Any]]) -> int:
         self._captures = [c for c in self._captures if c["angle_deg"] != angle_deg]
@@ -728,6 +727,7 @@ class H6870Device:
     def export_xmodel(self) -> str:
         return export_xlights_xml(self.points_3d, name=f"{self.name} 3D")
 
+    @serialized
     def close(self) -> None:
         self._stop_stream()
         self._client.close()
@@ -743,7 +743,8 @@ class DeviceManager:
         self.catalog = SceneCatalog()
         self.preset_store = PresetStore(self.data_dir)
         self.devices: dict[str, H6870Device] = {}
-        self.ordered_ids: list[str] = []
+        self._state_lock = threading.RLock()  # Serialize device registration.
+        self._inventory: tuple[H6870Device, ...] = ()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
 
@@ -828,6 +829,7 @@ class DeviceManager:
         except Exception as exc:
             _LOGGER.warning("Failed saving devices.json: %s", exc)
 
+    @serialized
     def _add_device(
         self,
         ip: str,
@@ -864,7 +866,7 @@ class DeviceManager:
             preset_store=self.preset_store,
         )
         self.devices[dev.id] = dev
-        self.ordered_ids.append(dev.id)
+        self._inventory = (*self._inventory, dev)
         if persist:
             self._save_persisted_devices()
         self._broadcast_device(dev)
@@ -916,11 +918,11 @@ class DeviceManager:
         return self.list_devices()
 
     def ordered_devices(self) -> list[H6870Device]:
-        return [self.devices[i] for i in self.ordered_ids if i in self.devices]
+        return list(self._inventory)
 
     def list_devices(self) -> list[dict[str, Any]]:
         return [d.to_dict() for d in self.ordered_devices()]
 
     def close_all(self) -> None:
-        for d in self.devices.values():
+        for d in self.ordered_devices():
             d.close()

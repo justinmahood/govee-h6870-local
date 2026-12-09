@@ -1,187 +1,75 @@
 # Architecture
 
-`govee_h6870` separates its standard-library core (LAN protocol, offline scene catalog, 3D mapping, audio/effect renderers, and declarative preset composer) from the optional aiohttp daemon, protocol bridges, and Home Assistant packaging.
+The engine runs independently of Home Assistant. The browser and Home Assistant integration send commands to the engine and subscribe to state updates. CLI scripts can also use the core library to control a strand directly.
 
 ```mermaid
-flowchart TB
-    subgraph L5["Consumers (optional)"]
-        CLI["Python / CLI (cli/)"]
-        WEB["Web UI & Designer (engine/static/)"]
-        HA["Home Assistant (custom_components/ + addon_h6870_engine/)"]
-        MA["Music Assistant (Sendspin / WLED AudioSync)"]
-        EXT["External Apps (LedFx, xLights, Hyperion, WLED)"]
-    end
-
-    subgraph L4["Bridges & API (govee_h6870.bridges + engine/server.py)"]
-        HTTP["HTTP / WebSocket API (TCP :8099)"]
-        SP["Sendspin Client (WS :8927)"]
-        WLED["Virtual WLED (HTTP :80, mDNS, UDP :11988)"]
-        DDP["DDP & Art-Net Receiver (UDP :4048 / :6454)"]
-    end
-
-    subgraph L3["Engine (govee_h6870.engine)"]
-        CFG["EngineConfig & CLI (config.py)"]
-        ARB["FrameArbiter (arbiter.py)"]
-        PS["PresetStore (presets.py)"]
-        DM["DeviceManager & H6870Device (device_manager.py)"]
-    end
-
-    subgraph L2["Core Library (stdlib only)"]
-        PROTO["Protocol (protocol/lan.py, ble.py)"]
-        SCENES["161 Offline Scenes (scenes/catalog.py)"]
-        FX["3D, Audio & Composer Effects (effects/spatial.py, audio.py, composer.py)"]
-    end
-
-    subgraph L1["Hardware"]
-        HW["Govee H6870 (250 RGBWIC LEDs, LAN UDP :4001 / :4002 / :4003)"]
-    end
-
-    HA --> HTTP
-    WEB --> HTTP
-    MA --> SP
-    MA --> WLED
-    EXT --> WLED
-    EXT --> DDP
-
-    HTTP --> DM
-    SP --> DM
-    WLED --> DM
-    DDP --> DM
-    CFG --> DM
-    ARB <--> DM
-    PS <--> DM
-
-    DM --> FX
-    DM --> SCENES
-    DM --> PROTO
-    CLI --> FX
-    CLI --> SCENES
-    CLI --> PROTO
-
-    PROTO --> HW
+flowchart LR
+    UI["Web UI and Home Assistant"] --> API["HTTP and WebSocket"]
+    API --> Engine["DeviceManager and H6870Device"]
+    Bridges["Sendspin, WLED, DDP and Art-Net"] --> Engine
+    Engine --> Effects["Renderers and scene catalog"]
+    Engine --> LAN["GoveeLanClient"]
+    CLI["Direct CLI and library callers"] --> LAN
+    LAN --> Strand["H6870 controller"]
 ```
 
----
+[Protocol notes](PROTOCOL.md) describe the wire format. [Designer and preset reference](PRESETS.md) covers the composer and preview WebSocket.
 
-## Architectural Boundaries
+## Device state and frame sources
 
-### Downward-only imports
-`protocol/`, `scenes/`, and `effects/` (including `effects/composer.py`) do not import the server, bridges, or `homeassistant`. The core engine modules (`engine/config.py`, `engine/arbiter.py`, `engine/presets.py`, `engine/device_manager.py`) also remain stdlib-only and have no `homeassistant` dependency.
+`DeviceManager` holds the strand registry and publishes updates to WebSocket subscribers. Each `H6870Device` holds the engine's view of the strand, owns its UDP client, and serializes writes through an I/O lock. On registration it tries to read device status. Later state changes generally reflect what the engine has sent to the controller.
 
-### No cross-bridge coupling
-`bridges/sendspin.py`, `bridges/wled.py`, and `bridges/ddp.py` do not import or inspect each other. Each bridge submits frames to `DeviceManager` / `H6870Device` and publishes status updates via `manager.broadcast(event_type, payload)`.
+An onboard scene is uploaded and activated with `ptReal`. The controller then runs the effect. For streamed effects, the engine renders 250 RGB values per strand, maps them to 243 addressable entries, and sends `razer` frames. The default target for built-in streams is 30 FPS and the configurable cap is 50 FPS. Actual throughput depends on the host and workload.
 
-### Single hardware owner & atomic persistence
-In server mode, `DeviceManager` and `H6870Device` own the per-strand UDP `:4003` I/O lock, `razer` arm/disarm lifecycle, frame rate pacing, prior-state restore after audio or Designer preview exits, and atomic file writes (`tmp` + `fsync` + `os.replace` via `atomic_write_json` / `atomic_write_text`) in `<data_dir>`:
+Each strand's `FrameArbiter` gives live inputs priority and time-limited leases.
 
-| File | Purpose |
+| Live Sync Priority | Eligible automatic sources, highest first |
 | --- | --- |
-| `<data_dir>/devices.json` | Persisted strand inventory (ID, IP, name, SKU, geometry options) |
-| `<data_dir>/map_<id>.json` | Saved phone-camera 3D triangulation map for a strand |
-| `<data_dir>/custom_effects.json` | Saved Visualizer Designer JSON presets managed by `PresetStore` |
-| `<data_dir>/sendspin_pairing.json` | Persistent Sendspin peer identity and pairing PSK |
+| `sendspin` (default) | Sendspin (20), DDP/Art-Net (12), WLED AudioSync (10) |
+| `wled_ddp` | DDP/Art-Net (15), WLED AudioSync (10) |
+| `off` | None |
 
-Home Assistant and the Web UI never talk to the H6870 directly; both communicate exclusively with the engine's HTTP/WebSocket API on `:8099`.
+Sendspin and WLED AudioSync renew 2.5-second leases and DDP/Art-Net renews a 3-second lease. Designer can acquire a 2-second lease at priority 30 when **Send Live to Tree** is on, including with sync set to `off`. The sync policy governs live frames. Manual commands, camera calibration patterns, and WLED HTTP control also go through the device engine.
 
----
+The first live source saves the manual setting (power, RGB or white, scene, or stream). Higher-priority inputs can take over without replacing that saved setting. When the active input ends or expires, the next eligible lease holder can resume on its next frame. The engine restores the manual setting when the last live lease ends. Inputs still sending eligible frames can take over again. A manual power-off suppresses live frames until the user turns the strand on or selects a new color or effect.
 
-## Source Arbitration (`FrameArbiter`)
+Designer ownership belongs to the preview session on its selected strand. Camera calibration has priority 40 and holds a renewable five-second lease. The browser releases it when capture finishes. An engine timer checks for abandoned leases even when DDP is disabled.
 
-Each `H6870Device` owns a `FrameArbiter` (`govee_h6870/engine/arbiter.py`) that resolves competing real-time frame sources using priority tables and expiring monotonic TTL leases.
+## Runtime and storage
 
-### Policy Tables (`SYNC_POLICIES`)
+The server uses aiohttp. Local animation loops and the DDP/Art-Net receiver run on worker threads. Sendspin and WLED AudioSync render on the server event loop. The Home Assistant add-on launches the server, and the HACS integration is a client of its REST and WebSocket APIs.
 
-| Sync Mode (`sync_source`) | Allowed Sources & Priorities | Blocked Sources |
-| --- | --- | --- |
-| `sendspin` *(default)* | `sendspin` (`20`) > `ddp` (`12`) > `wled_audiosync` (`10`) | None |
-| `wled_ddp` | `ddp` (`15`) > `wled_audiosync` (`10`) | `sendspin` |
-| `off` | None (automatic live takeover disabled) | `sendspin`, `ddp`, `wled_audiosync` |
+The package has no mandatory dependencies. Install `[server]` for HTTP, WebSocket, and Virtual WLED discovery, `[sendspin]` for Music Assistant's Sendspin protocol, or `[ble]` for direct Bluetooth control. The browser assets are served from `govee_h6870/engine/static/`.
 
-### Lease TTLs & Interactive Designer Override
-
-| Source ID | Priority | Lease TTL | Notes |
-| --- | --- | --- | --- |
-| `designer` | `30` (`custom_priority`, `allow_when_off=True`) | `2.0 s` | Acquired when **Send Live to Tree** is enabled over `/ws/designer`. Preempts all other live sources even when `sync_source` is `off`, and restores `_pre_designer_state` when disabled or disconnected. |
-| `sendspin` | `20` (in `sendspin` policy) | `2.5 s` | Saves `_pre_music_state` on entry and restores prior power/scene/stream/color state on lease release. |
-| `ddp` | `12` (`sendspin`) / `15` (`wled_ddp`) | `3.0 s` | Driven by DDP (`UDP 4048`) or Art-Net (`UDP 6454`). Idle timeout releases lease after 3s of no packets. |
-| `wled_audiosync` | `10` | `2.5 s` | Driven by WLED AudioReactive V2 packets (`UDP 11988`), rendering through `MusicEffectEngine`. |
-
-Additional custom sources can acquire leases by passing `custom_priority` without modifying existing bridges. Virtual WLED HTTP `/json/state` remains available in all sync modes.
-
----
-
-## Package Matrix
-
-| Component | Path | Extra / Dependencies | Notes |
-| --- | --- | --- | --- |
-| Core LAN, scenes & effects | `govee_h6870/protocol/lan.py`, `scenes/`, `effects/{spatial,audio,composer}.py` | stdlib only (`py.typed`) | Installed by `pip install .` |
-| Direct BLE GATT | `govee_h6870/protocol/ble.py` | `[ble]` (`bleak`, `cryptography`) | Optional |
-| Engine core | `govee_h6870/engine/{config,arbiter,presets,device_manager}.py` | stdlib only | Embeddable |
-| Static Web UI | `govee_h6870/engine/static/{index.html,styles.css,app.js}` | Served by `server.py` | Vanilla HTML/CSS/JS, no build step |
-| Server & WLED/DDP bridges | `govee_h6870/engine/server.py`, `bridges/{ddp,wled}.py` | `[server]` (`aiohttp`, `zeroconf`) | `govee-h6870-server` CLI entrypoint |
-| Sendspin bridge | `govee_h6870/bridges/sendspin.py` | `[sendspin]` (`aiosendspin`) | Disable via `--no-sendspin` |
-| Home Assistant Add-on | `addon_h6870_engine/{Dockerfile,config.yaml,build.yaml,DOCS.md}` | Home Assistant Supervisor | Thin Docker wrapper running `govee_h6870.engine.server` |
-| Home Assistant Integration | `custom_components/govee_h6870/` | Home Assistant Core | Platforms: `light`, `select`, `number`, `sensor`, `button` |
-
----
-
-## HTTP & WebSocket API (`govee_h6870/engine/server.py`)
-
-### Engine & UI Endpoints (`:8099`)
-
-| Method & Path | Purpose |
+| File under the data directory | Contents |
 | --- | --- |
-| `GET /` | Serves `engine/static/index.html` (Web UI & HA Ingress entrypoint) |
-| `GET /static/{filename}` | Serves static assets (`styles.css`, `app.js`, `.svg`, `.html`) from `engine/static/` |
-| `WS /ws` | Full state snapshot on connect + real-time pub/sub push (`device_update`, `presets_update`, `sendspin_status`, `wled_status`) and command dispatch |
-| `WS /ws/designer` | Live 25 FPS `ComposedEffectRenderer` preview stream (750-byte RGB binary frames + meter telemetry JSON) and optional `send_to_tree` hardware takeover |
-| `GET /api/info` | Engine metadata, version, ports, stream/visualizer lists, custom presets, palettes, favorite scenes, bridge statuses, and devices |
-| `GET /api/scenes` | Summary list of all 161 offline onboard scenes |
-| `GET /api/presets` | Saved custom presets, 6 built-in starter templates, and `GENERATOR_SCHEMA` metadata |
-| `POST /api/presets` | Validates and atomically saves a custom `EffectPreset` (broadcasts `presets_update`) |
-| `DELETE /api/presets/{id}` | Deletes a saved preset and resets any device referencing it |
-| `GET /api/devices` | Lists all managed H6870 strands and current state |
-| `POST /api/devices` | Manually registers an H6870 strand by LAN `ip` (plus optional `device_id`, `name`, `sku`) |
-| `POST /api/discover` | Runs a LAN UDP discovery scan and returns updated device list |
-| `GET / POST /api/sendspin` | Reads Sendspin status, updates `latency_ms`, or triggers `reconnect` |
-| `POST /api/devices/{id}/command` | Applies a unified state/control command dict (`on`, `brightness`, `rgb`, `kelvin`, `effect`, `scene`, `stop_effect`, `speed`, `palette`, `custom_colors`, `stream_fps`, `sync_source`, `music_visualizer`, `music_sensitivity`, `music_smoothing`) |
-| `GET /api/devices/{id}/map` | Returns active 3D coordinates (`cone` or `camera`), metadata, and pending captures |
-| `GET /api/devices/{id}/xmodel` | Downloads an xLights 3D `.xmodel` XML file for the strand |
-| `POST /api/devices/{id}/mapper/pattern` | Displays calibration patterns (`off`, `all`, `single` index `k`) during phone camera mapping |
-| `POST /api/devices/{id}/mapper/capture` | Submits 2D bulb centroids for a capture `angle_deg` |
-| `POST /api/devices/{id}/mapper/reset` | Clears pending captures (and optionally saved camera map if `clear_saved: true`) |
-| `POST /api/devices/{id}/mapper/solve` | Triangulates captures into 250 3D LED coordinates and saves `map_<id>.json` |
+| `devices.json` | Strand addresses, names, SKUs, and geometry settings |
+| `map_<id>.json` | Saved camera reconstruction for a strand |
+| `custom_effects.json` | User presets |
+| `sendspin_pairing.json` | Pairing identity and credentials |
 
-### Virtual WLED Endpoints (`:80` and mounted on `:8099`)
+The write helpers flush a temporary file and replace the destination. Live settings such as a strand's sync priority are kept in memory.
 
-When `wled_enabled` is true, `WledBridge` serves the WLED JSON API on `wled_port` (default `80`) and mounts the `/json*` routes on the main `:8099` app as well:
-- `GET / POST /json`, `GET /json/info`, `GET / POST /json/state`, `GET /json/si`
-- `GET /json/eff`, `GET /json/effects`, `GET /json/pal`, `GET /json/palettes`, `GET /json/fxdata`, `GET /json/cfg`, `GET /presets.json`
+Configuration is applied in order from built-in defaults to options file, environment variables, and command-line flags. Select the JSON options file with `--config` or `H6870_OPTIONS_FILE`. The default path is `/data/options.json`. Supply `--ip`, `H6870_IP`, or `GOVEE_H6870_IP` to seed device addresses.
 
----
+## API
 
-## Configuration Precedence & Usage Modes
+The engine listens on TCP `8099` by default. Keep it reachable only from clients you trust. The direct listener accepts commands without authentication.
 
-### Standalone Server Configuration
-`EngineConfig.from_sources()` loads settings with strict precedence:
-1. Dataclass defaults (`EngineConfig`)
-2. JSON options file (`--config <PATH>`, `H6870_OPTIONS_FILE`, or `/data/options.json`)
-3. `H6870_*` environment variables (plus `H6870_IP` / `GOVEE_H6870_IP` convenience device seed)
-4. CLI flags (`govee-h6870-server --help`)
+| Method and path | Purpose |
+| --- | --- |
+| `GET /`, `GET /static/{filename}` | Web interface and assets |
+| `GET /api/info`, `GET /api/scenes` | Engine metadata, bridge status, and scene catalog |
+| `GET /api/devices`, `POST /api/devices` | List strands or register one by IP |
+| `POST /api/discover` | Scan the LAN for strands |
+| `POST /api/devices/{id}/command` | Set power, brightness, RGB, white temperature, scene, effect, palette, speed, or sync settings |
+| `GET /api/devices/{id}/map`, `GET /api/devices/{id}/xmodel` | Read the geometry or download an xLights model |
+| `POST /api/devices/{id}/mapper/{pattern,capture,reset,solve}` | Run the camera calibration steps |
+| `GET /api/sendspin`, `POST /api/sendspin` | Read bridge status, change latency, or reconnect |
+| `GET /api/presets`, `POST /api/presets`, `DELETE /api/presets/{id}` | List, save, or delete user presets |
+| `WS /ws` | Initial snapshot, update events, and device commands |
+| `WS /ws/designer` | Designer controls, RGB preview, and meters |
 
-### Library Only
+`/ws` sends a `snapshot` on connect, followed by events including `device_update`, `presets_update`, `sendspin_status`, and `wled_status`. Clients can send a `command` message with `device_id` and `data`. See [server.py](../govee_h6870/engine/server.py) for payloads.
 
-```python
-from govee_h6870 import GoveeLanClient, SceneCatalog, build_scene_frames, discover
-
-devices = discover()
-client = GoveeLanClient(devices[0].ip)
-scene = SceneCatalog().find("Classic Christmas")
-client.set_power(True)
-client.send_pt_real(build_scene_frames(scene))
-```
-
-### Home Assistant Deployment
-`addon_h6870_engine/` packages `govee-h6870` into an Alpine Python container that reads `/data/options.json` and runs `python3 -m govee_h6870.engine.server`. `custom_components/govee_h6870/` connects to `:8099` over REST and WebSocket (`local_push`) to expose all 5 HA entity platforms (`light`, `select`, `number`, `sensor`, `button`) and 4 services (`play_scene`, `play_custom_scene`, `stop_effect`, `discover`).
-
-See [docs/PROTOCOL.md](PROTOCOL.md) for wire-level LAN, `razer`, `ptReal`, and BLE specifications, and [docs/PRESETS.md](PRESETS.md) for the Visualizer Designer schema.
+With Virtual WLED enabled, its `/json` routes are available on the engine port and, when configured, a separate HTTP port. Use `GET /json/info` for device information and `GET /json/state` or `POST /json/state` to read or change state. See [wled.py](../govee_h6870/bridges/wled.py) for the compatibility routes.
