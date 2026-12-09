@@ -253,9 +253,9 @@ class GoveeLanClient:
             listen_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
         except (AttributeError, OSError):
             pass
-        listen_sock.bind(("", LISTEN_PORT))
-        listen_sock.settimeout(timeout)
         try:
+            listen_sock.bind(("", LISTEN_PORT))
+            listen_sock.settimeout(timeout)
             self.send_raw({"msg": {"cmd": "devStatus", "data": {}}})
             deadline = time.monotonic() + timeout
             while time.monotonic() < deadline:
@@ -269,8 +269,9 @@ class GoveeLanClient:
                     parsed = json.loads(data.decode("utf-8", errors="replace").rstrip("\x00"))
                 except json.JSONDecodeError:
                     continue
-                if parsed.get("msg", {}).get("cmd") == "devStatus":
-                    return parsed["msg"].get("data", {})
+                msg = parsed.get("msg") if isinstance(parsed, dict) else None
+                if isinstance(msg, dict) and msg.get("cmd") == "devStatus":
+                    return msg.get("data", {})
         finally:
             listen_sock.close()
         return None

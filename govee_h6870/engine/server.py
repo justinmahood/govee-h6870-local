@@ -32,6 +32,8 @@ from .device_manager import DeviceManager
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 _LOGGER = logging.getLogger("h6870.server")
 
+STATUS_POLL_INTERVAL = 15.0
+
 STATIC_DIR = Path(__file__).with_name("static")
 
 KEY_MANAGER = web.AppKey("manager", DeviceManager)
@@ -113,6 +115,30 @@ def create_app(
         await asyncio.gather(task, return_exceptions=True)
 
     app.cleanup_ctx.append(lease_watchdog)
+
+    async def status_monitor(_app):
+        stopped = asyncio.Event()
+
+        async def run():
+            while True:
+                try:
+                    await asyncio.wait_for(stopped.wait(), STATUS_POLL_INTERVAL)
+                    return
+                except TimeoutError:
+                    pass
+                for dev in manager.ordered_devices():
+                    if stopped.is_set():
+                        return
+                    await asyncio.to_thread(dev.poll_status_once)
+
+        task = asyncio.create_task(run(), name="strand-status")
+        try:
+            yield
+        finally:
+            stopped.set()
+            await task
+
+    app.cleanup_ctx.append(status_monitor)
 
     async def on_startup(_app: web.Application) -> None:
         manager.attach_loop(asyncio.get_running_loop())
