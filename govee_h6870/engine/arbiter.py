@@ -85,13 +85,14 @@ class FrameArbiter:
         *,
         now: float | None = None,
         custom_priority: int | None = None,
+        allow_when_off: bool = False,
     ) -> bool:
         """Read-only check whether ``source_id`` would win arbitration right now."""
         t = time.monotonic() if now is None else now
         self._prune(t)
         if source_id in self._policy:
             prio = self._policy[source_id]
-        elif custom_priority is not None and len(self._policy) > 0:
+        elif custom_priority is not None and (len(self._policy) > 0 or allow_when_off):
             prio = int(custom_priority)
         else:
             return False
@@ -104,6 +105,7 @@ class FrameArbiter:
         ttl_s: float = 2.5,
         now: float | None = None,
         custom_priority: int | None = None,
+        allow_when_off: bool = False,
     ) -> bool:
         """Attempt to acquire or refresh a lease for ``source_id``.
 
@@ -115,8 +117,8 @@ class FrameArbiter:
 
         if source_id in self._policy:
             prio = self._policy[source_id]
-        elif custom_priority is not None and len(self._policy) > 0:
-            # Allow custom third-party bridges whenever live sync is not turned off
+        elif custom_priority is not None and (len(self._policy) > 0 or allow_when_off):
+            # Allow custom third-party bridges (or interactive designer preview)
             prio = int(custom_priority)
         else:
             return False

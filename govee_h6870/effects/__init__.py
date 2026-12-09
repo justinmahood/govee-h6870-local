@@ -7,6 +7,17 @@ from .audio import (
     AudioState,
     MusicEffectEngine,
 )
+from .composer import (
+    BLEND_MODES,
+    GENERATOR_SCHEMA,
+    STARTER_TEMPLATES,
+    ComposedEffectRenderer,
+    EffectPreset,
+    LayerSpec,
+    ModulatorSpec,
+    SyntheticAudioGenerator,
+    designer_schema_dict,
+)
 from .spatial import (
     LED_COUNT,
     RAZER_COUNT,
@@ -22,15 +33,24 @@ from .spatial import (
 
 __all__ = [
     "AudioState",
+    "BLEND_MODES",
+    "ComposedEffectRenderer",
     "DEFAULT_VISUALIZER",
+    "EffectPreset",
+    "GENERATOR_SCHEMA",
     "LED_COUNT",
+    "LayerSpec",
     "MUSIC_VISUALIZERS",
+    "ModulatorSpec",
     "MusicEffectEngine",
     "Point3D",
     "RAZER_COUNT",
     "SPECTRUM_BINS",
+    "STARTER_TEMPLATES",
     "STREAM_EFFECTS",
+    "SyntheticAudioGenerator",
     "clamp8",
+    "designer_schema_dict",
     "export_xlights_xml",
     "generate_cone_spiral",
     "lerp_palette",
