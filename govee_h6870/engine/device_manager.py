@@ -101,6 +101,7 @@ class H6870Device:
 
         # 3D coordinates (camera map if present, else parametric cone spiral)
         self._captures: list[dict[str, Any]] = []
+        self._map_meta: dict[str, Any] = {}
         self.has_camera_map: bool = False
         self.points_3d: list[Point3D] = self._load_points_3d()
 
@@ -118,10 +119,17 @@ class H6870Device:
                 leds = data.get("leds", [])
                 if len(leds) == LED_COUNT:
                     self.has_camera_map = True
+                    self._map_meta = {
+                        "saved_at": data.get("saved_at"),
+                        "captures_used": data.get("captures_used"),
+                        "stats": data.get("stats"),
+                        "observed_views": [int(p.get("observed_views", 0)) for p in leds],
+                    }
                     return [(float(p["x"]), float(p["y"]), float(p["z"])) for p in leds]
             except Exception as exc:
                 _LOGGER.warning("Failed loading camera map %s: %s", self.map_file, exc)
         self.has_camera_map = False
+        self._map_meta = {}
         return generate_cone_spiral(LED_COUNT, turns=self.turns, top_down=self.top_down)
 
     def poll_status_once(self) -> None:
@@ -566,9 +574,16 @@ class H6870Device:
 
     def mapper_solve(self) -> dict[str, Any]:
         result = triangulate_captures(self._captures, LED_COUNT)
+        result["saved_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.map_file.write_text(json.dumps(result, indent=2), encoding="utf-8")
         self.points_3d = [(p["x"], p["y"], p["z"]) for p in result["leds"]]
+        self._map_meta = {
+            "saved_at": result["saved_at"],
+            "captures_used": result.get("captures_used"),
+            "stats": result.get("stats"),
+            "observed_views": [int(p.get("observed_views", 0)) for p in result["leds"]],
+        }
         self.has_camera_map = True
         self._notify()
         return result
@@ -577,8 +592,39 @@ class H6870Device:
         if self.map_file.is_file():
             self.map_file.unlink()
         self.points_3d = generate_cone_spiral(LED_COUNT, turns=self.turns, top_down=self.top_down)
+        self._map_meta = {}
         self.has_camera_map = False
         self._notify()
+
+    def get_map_info(self) -> dict[str, Any]:
+        obs = self._map_meta.get("observed_views") or []
+        leds = [
+            {
+                "index": i,
+                "x": round(x, 4),
+                "y": round(y, 4),
+                "z": round(z, 4),
+                "observed_views": int(obs[i]) if i < len(obs) else 0,
+            }
+            for i, (x, y, z) in enumerate(self.points_3d)
+        ]
+        return {
+            "device_id": self.id,
+            "name": self.name,
+            "source": "camera" if self.has_camera_map else "cone",
+            "has_camera_map": self.has_camera_map,
+            "led_count": len(leds),
+            "saved_at": self._map_meta.get("saved_at"),
+            "captures_used": self._map_meta.get("captures_used"),
+            "stats": self._map_meta.get("stats"),
+            "turns": self.turns,
+            "top_down": self.top_down,
+            "pending_captures": [
+                {"angle_deg": c["angle_deg"], "points": len(c.get("points", []))}
+                for c in self._captures
+            ],
+            "leds": leds,
+        }
 
     def export_xmodel(self) -> str:
         return export_xlights_xml(self.points_3d, name=f"{self.name} 3D")

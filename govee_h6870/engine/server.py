@@ -188,6 +188,12 @@ def create_app(options: dict[str, Any] | None = None, data_dir: Path | None = No
             headers={"Content-Disposition": f'attachment; filename="{dev.id}_3d.xmodel"'},
         )
 
+    async def handle_device_map(req: web.Request) -> web.Response:
+        dev = manager.devices.get(req.match_info["id"])
+        if not dev:
+            return web.json_response({"error": "Device not found"}, status=404)
+        return web.json_response(dev.get_map_info())
+
     async def handle_mapper_pattern(req: web.Request) -> web.Response:
         dev = manager.devices.get(req.match_info["id"])
         if not dev:
@@ -301,6 +307,7 @@ def create_app(options: dict[str, Any] | None = None, data_dir: Path | None = No
             web.get("/api/sendspin", handle_sendspin),
             web.post("/api/sendspin", handle_sendspin),
             web.post("/api/devices/{id}/command", handle_command),
+            web.get("/api/devices/{id}/map", handle_device_map),
             web.get("/api/devices/{id}/xmodel", handle_xmodel),
             web.post("/api/devices/{id}/mapper/pattern", handle_mapper_pattern),
             web.post("/api/devices/{id}/mapper/capture", handle_mapper_capture),

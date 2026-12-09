@@ -220,11 +220,20 @@
 
       <div class="card">
         <h2>3D Preview &amp; xLights Export</h2>
-        <canvas id="overlay" width="480" height="360"></canvas>
+        <div id="mapMetaBox" class="info-box" style="margin-bottom:8px">Loading active 3D map...</div>
+        <canvas id="overlay" width="480" height="360" style="cursor:grab;touch-action:none"></canvas>
+        <div class="row">
+          <button id="btnViewSpin" class="chip selected" title="Auto-rotate 3D preview">Auto-Spin</button>
+          <button id="btnViewFront" class="chip">Front</button>
+          <button id="btnViewSide" class="chip">Side</button>
+          <button id="btnViewTop" class="chip">Top</button>
+          <button id="btnColorMode" class="chip" title="Toggle LED color: strand order vs capture quality">Color: Strand</button>
+        </div>
         <div class="row">
           <button id="btnSolve" class="ok">Solve &amp; Save 3D Map</button>
           <button id="btnUseCone" class="sec">Revert to Cone Spiral</button>
           <button id="btnXmodel" class="sec">Download .xmodel</button>
+          <button id="btnMapJson" class="sec">Download .json</button>
         </div>
         <div id="mapLog">Ready. Open this HA Ingress page on your phone (over HTTPS) for direct camera access.</div>
       </div>
@@ -271,6 +280,7 @@ document.querySelectorAll('.tab').forEach(btn => {
     document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
     btn.classList.add('active');
     $('tab-' + btn.dataset.tab).classList.add('active');
+    if (btn.dataset.tab === 'mapper') loadCurrentMap();
   };
 });
 
@@ -408,7 +418,7 @@ function renderScenes() {
 }
 
 // Wire controls
-$('devSelect').onchange = e => { selectedId = e.target.value; renderUI(); };
+$('devSelect').onchange = e => { selectedId = e.target.value; renderUI(); loadCurrentMap(); };
 $('btnDiscover').onclick = async () => { const r = await api('./api/discover', {}); devices = r.devices || []; renderUI(); };
 $('btnOn').onclick = () => sendCmd({ on: true });
 $('btnOff').onclick = () => sendCmd({ on: false });
@@ -463,6 +473,7 @@ function connectWS() {
       wledState = msg.wled || {};
       palettes = msg.palettes || [];
       renderUI();
+      if (!currentMapData && devices.length) loadCurrentMap();
     } else if (msg.type === 'sendspin_status' && msg.sendspin) {
       sendspinState = msg.sendspin;
       renderUI();
@@ -488,10 +499,174 @@ api('./api/scenes').then(r => {
 });
 connectWS();
 
-// ---------- 3D Camera Mapper (1-bulb temporal differencing) ----------
+// ---------- 3D Camera Mapper & Interactive 3D Map Preview ----------
 const video = $('video'), overlay = $('overlay'), ctx = overlay.getContext('2d', { willReadFrequently: true });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const mlog = m => { $('mapLog').textContent += '\n' + m; $('mapLog').scrollTop = $('mapLog').scrollHeight; };
+
+let currentMapData = null;
+let previewYaw = 0.6;
+let previewPitch = 0.28;
+let previewAutoSpin = true;
+let previewColorMode = 'strand'; // 'strand' | 'quality'
+let isCapturing = false;
+let dragState = null;
+
+async function loadCurrentMap() {
+  const d = currentDev();
+  if (!d) return;
+  try {
+    currentMapData = await api(`./api/devices/${encodeURIComponent(d.id)}/map`);
+    updateMapMetaBox();
+    draw3DMap();
+  } catch (e) {
+    $('mapMetaBox').textContent = 'Failed loading active 3D map: ' + e.message;
+  }
+}
+
+function updateMapMetaBox() {
+  const m = currentMapData;
+  if (!m) return;
+  const pend = (m.pending_captures || []).length
+    ? ` · Pending captures: ${(m.pending_captures || []).map(c => `${c.angle_deg}° (${c.points})`).join(', ')}`
+    : '';
+  if (m.has_camera_map) {
+    const st = m.stats || {};
+    const when = m.saved_at ? new Date(m.saved_at).toLocaleString() : 'saved on disk';
+    $('mapMetaBox').innerHTML =
+      `<strong style="color:#bbf7d0">Saved Camera 3D Map</strong> (${m.led_count} LEDs · ${m.captures_used || '?'} angles · ${when})<br>` +
+      `2+ views: <strong>${st.multi_view_leds ?? '?'}</strong> · 1 view: <strong>${st.single_view_leds ?? '?'}</strong> · Interpolated: <strong>${st.interpolated_leds ?? '?'}</strong>${pend}`;
+  } else {
+    $('mapMetaBox').innerHTML =
+      `<strong>Default Parametric Cone Spiral</strong> (${m.led_count} LEDs · ${m.turns || 11} turns · ${m.top_down ? 'top-down' : 'bottom-up'})<br>` +
+      `Drag preview to inspect wrap geometry, or capture 2+ camera angles on the left to save a custom 3D map.${pend}`;
+  }
+}
+
+function draw3DMap() {
+  if (isCapturing || !currentMapData || !currentMapData.leds) return;
+  const w = overlay.width, h = overlay.height;
+  ctx.fillStyle = '#070b12';
+  ctx.fillRect(0, 0, w, h);
+
+  const cosY = Math.cos(previewYaw), sinY = Math.sin(previewYaw);
+  const cosP = Math.cos(previewPitch), sinP = Math.sin(previewPitch);
+  const scale = Math.min(w, h) * 0.42;
+  const cx = w * 0.5, cy = h * 0.52;
+
+  function project(x, y, z) {
+    const zc = (z - 0.5) * 1.85;
+    const rx = x * cosY - y * sinY;
+    const ry = x * sinY + y * cosY;
+    const rz = zc * cosP - ry * sinP;
+    const depth = zc * sinP + ry * cosP;
+    const persp = 3.2 / (3.2 - depth * 0.65);
+    return { sx: cx + rx * scale * persp, sy: cy - rz * scale * persp, depth, persp };
+  }
+
+  // Subtle base ring + vertical tree axis
+  ctx.strokeStyle = 'rgba(148,163,184,0.18)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  for (let i = 0; i <= 48; i++) {
+    const a = (i / 48) * Math.PI * 2;
+    const p = project(Math.cos(a), Math.sin(a), 0);
+    if (i === 0) ctx.moveTo(p.sx, p.sy); else ctx.lineTo(p.sx, p.sy);
+  }
+  ctx.stroke();
+  const axBot = project(0, 0, 0), axTop = project(0, 0, 1);
+  ctx.beginPath();
+  ctx.moveTo(axBot.sx, axBot.sy);
+  ctx.lineTo(axTop.sx, axTop.sy);
+  ctx.stroke();
+
+  const leds = currentMapData.leds;
+  const proj = leds.map(l => ({ ...l, ...project(l.x, l.y, l.z) }));
+
+  // Faint strand connection line so wrap order is immediately visible
+  ctx.strokeStyle = 'rgba(148,163,184,0.22)';
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  proj.forEach((p, idx) => {
+    if (idx === 0) ctx.moveTo(p.sx, p.sy); else ctx.lineTo(p.sx, p.sy);
+  });
+  ctx.stroke();
+
+  // Depth-sorted glowing LEDs
+  const sorted = [...proj].sort((a, b) => a.depth - b.depth);
+  const n = Math.max(1, leds.length - 1);
+  for (const p of sorted) {
+    let color;
+    if (previewColorMode === 'quality' && currentMapData.has_camera_map) {
+      color = p.observed_views >= 2 ? '#22c55e' : (p.observed_views === 1 ? '#38bdf8' : '#f59e0b');
+    } else {
+      const hue = (p.index / n) * 290;
+      color = `hsl(${hue}, 95%, 60%)`;
+    }
+    const r = Math.max(1.8, 2.7 * p.persp);
+    ctx.globalAlpha = Math.max(0.35, Math.min(1, 0.72 + p.depth * 0.25));
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(p.sx, p.sy, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
+
+  // Legend overlay
+  ctx.fillStyle = 'rgba(203,213,225,0.85)';
+  ctx.font = '11px -apple-system, BlinkMacSystemFont, sans-serif';
+  const label = currentMapData.has_camera_map ? 'Camera 3D Map' : 'Cone Spiral';
+  const legend = (previewColorMode === 'quality' && currentMapData.has_camera_map)
+    ? `${label} · Green: 2+ views  Blue: 1 view  Amber: interpolated`
+    : `${label} · Red = LED 0 → Violet = LED ${leds.length - 1} · Drag to rotate`;
+  ctx.fillText(legend, 10, h - 10);
+}
+
+function previewTick() {
+  if (previewAutoSpin && !dragState && !isCapturing && $('tab-mapper').classList.contains('active') && currentMapData) {
+    previewYaw += 0.012;
+    draw3DMap();
+  }
+  requestAnimationFrame(previewTick);
+}
+requestAnimationFrame(previewTick);
+
+overlay.onpointerdown = e => {
+  if (isCapturing) return;
+  dragState = { x: e.clientX, y: e.clientY, yaw: previewYaw, pitch: previewPitch };
+  previewAutoSpin = false;
+  $('btnViewSpin').classList.remove('selected');
+  overlay.style.cursor = 'grabbing';
+  overlay.setPointerCapture(e.pointerId);
+};
+overlay.onpointermove = e => {
+  if (!dragState) return;
+  previewYaw = dragState.yaw + (e.clientX - dragState.x) * 0.012;
+  previewPitch = Math.max(-1.45, Math.min(1.45, dragState.pitch + (e.clientY - dragState.y) * 0.01));
+  draw3DMap();
+};
+overlay.onpointerup = overlay.onpointercancel = () => {
+  dragState = null;
+  overlay.style.cursor = 'grab';
+};
+
+$('btnViewSpin').onclick = () => {
+  previewAutoSpin = !previewAutoSpin;
+  $('btnViewSpin').classList.toggle('selected', previewAutoSpin);
+};
+$('btnViewFront').onclick = () => { previewAutoSpin = false; $('btnViewSpin').classList.remove('selected'); previewYaw = 0; previewPitch = 0.15; draw3DMap(); };
+$('btnViewSide').onclick = () => { previewAutoSpin = false; $('btnViewSpin').classList.remove('selected'); previewYaw = Math.PI / 2; previewPitch = 0.15; draw3DMap(); };
+$('btnViewTop').onclick = () => { previewAutoSpin = false; $('btnViewSpin').classList.remove('selected'); previewYaw = 0; previewPitch = 1.45; draw3DMap(); };
+$('btnColorMode').onclick = () => {
+  previewColorMode = previewColorMode === 'strand' ? 'quality' : 'strand';
+  $('btnColorMode').textContent = previewColorMode === 'strand' ? 'Color: Strand' : 'Color: Quality';
+  draw3DMap();
+};
+$('btnMapJson').onclick = () => {
+  const d = currentDev();
+  if (!d) return;
+  window.open(relUrl(`./api/devices/${encodeURIComponent(d.id)}/map`), '_blank');
+};
 
 function grabRGB(w, h) { ctx.drawImage(video, 0, 0, w, h); return ctx.getImageData(0, 0, w, h).data; }
 
@@ -531,6 +706,7 @@ $('btnCam').onclick = async () => {
 $('btnCapture').onclick = async () => {
   const d = currentDev(); if (!d) return;
   $('btnCapture').disabled = true;
+  isCapturing = true;
   const ang = parseFloat($('angle').value) || 0, thresh = parseInt($('thresh').value) || 45;
   const w = overlay.width, h = overlay.height;
   try {
@@ -560,17 +736,18 @@ $('btnCapture').onclick = async () => {
     await api(`./api/devices/${d.id}/mapper/capture`, { angle_deg: ang, points: pts.map(({index,u,v}) => ({index,u,v})) });
     mlog(`Saved ${ang}°: ${pts.length} visible LEDs.`);
     $('angle').value = (ang + 90) % 360;
-  } finally { $('btnCapture').disabled = false; }
+  } finally { isCapturing = false; $('btnCapture').disabled = false; loadCurrentMap(); }
 };
 
-$('btnResetMap').onclick = async () => { const d = currentDev(); if (d) { await api(`./api/devices/${d.id}/mapper/reset`, {}); mlog('Cleared pending captures.'); } };
-$('btnUseCone').onclick = async () => { const d = currentDev(); if (d) { await api(`./api/devices/${d.id}/mapper/reset`, { clear_saved: true }); mlog('Reverted to parametric cone spiral.'); } };
+$('btnResetMap').onclick = async () => { const d = currentDev(); if (d) { await api(`./api/devices/${d.id}/mapper/reset`, {}); mlog('Cleared pending captures.'); loadCurrentMap(); } };
+$('btnUseCone').onclick = async () => { const d = currentDev(); if (d) { await api(`./api/devices/${d.id}/mapper/reset`, { clear_saved: true }); mlog('Reverted to parametric cone spiral.'); loadCurrentMap(); } };
 $('btnXmodel').onclick = () => { const d = currentDev(); if (d) window.location.href = relUrl(`./api/devices/${d.id}/xmodel`); };
 $('btnSolve').onclick = async () => {
   const d = currentDev(); if (!d) return;
   const r = await api(`./api/devices/${d.id}/mapper/solve`, {});
   if (r.error) { mlog('Error: ' + r.error); return; }
   mlog('3D Map saved! ' + JSON.stringify(r.stats));
+  loadCurrentMap();
 };
 </script>
 </body>

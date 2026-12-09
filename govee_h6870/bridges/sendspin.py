@@ -9,8 +9,8 @@ frames into `DeviceManager`.
 from __future__ import annotations
 
 import asyncio
-from collections import deque
 from dataclasses import replace
+import heapq
 import logging
 from pathlib import Path
 import time
@@ -29,7 +29,72 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-RENDER_FPS = 35
+RENDER_FPS = 40
+
+# Calibrated to Sendspin's dB-linear uint16 (-60..0 dB) features and 16-band log spectrum
+# (43..9259 Hz), matching WLED's perceptual scaling and pink-noise compensation.
+SENDSPIN_BASE_GAIN_DB = 6.0
+SENDSPIN_LOUDNESS_OFFSET_DB = -4.0
+SENDSPIN_SPECTRUM_OFFSET_DB = 3.0
+SENDSPIN_NOISE_GATE = 0.02
+SENDSPIN_PEAK_MIN_STRENGTH = 70  # uint8 (0..255) onset threshold
+SENDSPIN_BAND_DIVISOR = 4.5
+SENDSPIN_PINK_NOISE_DB: tuple[float, ...] = (
+    4.61,
+    4.66,
+    4.76,
+    5.01,
+    4.51,
+    3.86,
+    3.81,
+    4.24,
+    5.06,
+    4.19,
+    5.11,
+    6.28,
+    7.85,
+    10.50,
+    16.69,
+    19.60,
+)
+
+
+def decode_sendspin_dbu16(value: int, gain_db: float) -> float:
+    """Convert Sendspin's dB-linear uint16 (-60..0 dB) to gain-boosted linear amplitude [0..1]."""
+    if value <= 0:
+        return 0.0
+    norm = max(0.0, min(1.0, float(value) / 65535.0))
+    db = norm * 60.0 - 60.0
+    amp = 10.0 ** (db / 20.0)
+    boosted = amp * (10.0 ** (gain_db / 20.0))
+    return max(0.0, min(1.0, boosted))
+
+
+def decode_sendspin_loudness(loudness: int, gain_db: float = SENDSPIN_BASE_GAIN_DB) -> float:
+    """Decode Sendspin uint16 loudness to perceptual [0..1] energy with noise gate."""
+    amp = decode_sendspin_dbu16(loudness, gain_db + SENDSPIN_LOUDNESS_OFFSET_DB)
+    if amp < SENDSPIN_NOISE_GATE:
+        return 0.0
+    return min(1.0, amp**0.5)
+
+
+def decode_sendspin_spectrum(bins: list[int], gain_db: float = SENDSPIN_BASE_GAIN_DB) -> list[float]:
+    """Decode Sendspin 16-bin log spectrum uint16s with pink-noise EQ & sqrt curve -> [0..1]."""
+    out = [0.0] * SPECTRUM_BINS
+    for i, raw in enumerate(bins[:SPECTRUM_BINS]):
+        band_gain = gain_db + SENDSPIN_SPECTRUM_OFFSET_DB + SENDSPIN_PINK_NOISE_DB[i]
+        amp = decode_sendspin_dbu16(raw, band_gain)
+        if amp >= SENDSPIN_NOISE_GATE:
+            boost = 0.85 + (i / SENDSPIN_BAND_DIVISOR)
+            out[i] = min(1.0, (amp**0.5) * boost)
+    return out
+
+
+def decode_sendspin_peak(peak_strength: int) -> float:
+    """Decode Sendspin uint8 (0..255) onset peak strength to [0..1] flash intensity."""
+    if peak_strength < SENDSPIN_PEAK_MIN_STRENGTH:
+        return 0.0
+    return min(1.0, max(0.0, float(peak_strength) / 220.0))
 
 
 class SendspinVisualizerBridge:
@@ -65,11 +130,11 @@ class SendspinVisualizerBridge:
         self._client: Any = None
         self._store: Any = None
         self._last_pair_check_t: float = 0.0
-        self._frame_queue: deque[tuple[int, Any]] = deque(maxlen=1024)
+        self._frame_heap: list[tuple[int, int, Any]] = []
+        self._heap_seq: int = 0
         self._last_frame_rx_t: float = 0.0
-        self._agc_peak: float = 12000.0
-        self._raw_loudness: float = 0.0
-        self._raw_spec: list[float] = [0.0] * SPECTRUM_BINS
+        self._decoded_loudness: float = 0.0
+        self._decoded_spec: list[float] = [0.0] * SPECTRUM_BINS
         self._pending_peak: float = 0.0
         self._pending_downbeat: float = 0.0
 
@@ -169,7 +234,10 @@ class SendspinVisualizerBridge:
                 play_us = self._client.compute_play_time(fr.timestamp_us) + self.latency_ms * 1000
             else:
                 play_us = self._client.now_us()
-            self._frame_queue.append((play_us, fr))
+            if len(self._frame_heap) >= 2048:
+                heapq.heappop(self._frame_heap)
+            self._heap_seq += 1
+            heapq.heappush(self._frame_heap, (play_us, self._heap_seq, fr))
 
     def _on_metadata(self, payload: Any) -> None:
         meta = getattr(payload, "metadata", None)
@@ -200,8 +268,18 @@ class SendspinVisualizerBridge:
             self.audio.album_colors = extracted
             self.manager.broadcast_sendspin_status(self.status_dict())
 
+    def _reset_audio_buffers(self) -> None:
+        self._frame_heap.clear()
+        self._decoded_loudness = 0.0
+        self._decoded_spec = [0.0] * SPECTRUM_BINS
+        self._pending_peak = 0.0
+        self._pending_downbeat = 0.0
+
+    def _on_stream_clear(self, _roles: Any) -> None:
+        self._reset_audio_buffers()
+
     def _on_stream_end(self, _roles: Any) -> None:
-        self._frame_queue.clear()
+        self._reset_audio_buffers()
         self.streaming = False
         self.audio.playing = False
         self.manager.on_music_stream_ended()
@@ -266,9 +344,9 @@ class SendspinVisualizerBridge:
                     rate_max=RENDER_FPS,
                     spectrum=VisualizerSpectrum(
                         n_disp_bins=SPECTRUM_BINS,
-                        scale="mel",
-                        f_min=40,
-                        f_max=12000,
+                        scale="log",
+                        f_min=43,
+                        f_max=9259,
                     ),
                 )
                 client = SendspinClient(
@@ -279,13 +357,14 @@ class SendspinVisualizerBridge:
                     device_info=DeviceInfo(
                         product_name="Govee H6870 Tree",
                         manufacturer="Govee Local Engine",
-                        software_version="0.3.0",
+                        software_version="0.3.1",
                     ),
                     visualizer_support=vis_support,
                     visualizer_state=vis_state,
                 )
                 client.add_visualizer_listener(self._on_visualizer_frames)
                 client.add_color_listener(self._on_color)
+                client.add_stream_clear_listener(self._on_stream_clear)
                 client.add_stream_end_listener(self._on_stream_end)
                 client.add_group_update_listener(self._on_group_update)
                 client.add_disconnect_listener(lambda: disconnected.set())
@@ -330,34 +409,29 @@ class SendspinVisualizerBridge:
         if not self._client:
             return
         now_us = self._client.now_us()
-        while self._frame_queue and self._frame_queue[0][0] <= now_us:
-            play_us, fr = self._frame_queue.popleft()
+        while self._frame_heap and self._frame_heap[0][0] <= now_us:
+            play_us, _seq, fr = heapq.heappop(self._frame_heap)
             if now_us - play_us > 400_000:
                 continue
             if fr.loudness is not None:
-                self._raw_loudness = float(fr.loudness)
-                self._agc_peak = max(self._agc_peak * 0.996, self._raw_loudness, 4000.0)
+                self._decoded_loudness = decode_sendspin_loudness(int(fr.loudness))
             if fr.spectrum:
-                n = min(len(fr.spectrum), SPECTRUM_BINS)
-                for i in range(n):
-                    v = float(fr.spectrum[i])
-                    self._raw_spec[i] = v
-                    self._agc_peak = max(self._agc_peak * 0.999, v, 4000.0)
+                self._decoded_spec = decode_sendspin_spectrum(list(fr.spectrum))
             if fr.peak_strength is not None:
-                self._pending_peak = max(self._pending_peak, min(1.0, float(fr.peak_strength) / 32768.0))
+                self._pending_peak = max(self._pending_peak, decode_sendspin_peak(int(fr.peak_strength)))
             if fr.is_downbeat is not None:
                 if fr.is_downbeat:
                     self._pending_downbeat = 1.0
+                    self._pending_peak = max(self._pending_peak, 0.85)
                 else:
-                    self._pending_peak = max(self._pending_peak, 0.7)
+                    self._pending_peak = max(self._pending_peak, 0.70)
 
-        denom = max(3500.0, self._agc_peak)
-        self.audio.loudness = min(1.0, self._raw_loudness / denom)
-        spec_norm = [min(1.0, v / denom) for v in self._raw_spec]
-        self.audio.spectrum = spec_norm
-        self.audio.bass = sum(spec_norm[0:4]) / 4.0
-        self.audio.mids = sum(spec_norm[4:10]) / 6.0
-        self.audio.highs = sum(spec_norm[10:16]) / 6.0
+        spec = self._decoded_spec
+        self.audio.loudness = self._decoded_loudness
+        self.audio.spectrum = list(spec)
+        self.audio.bass = sum(spec[0:4]) / 4.0
+        self.audio.mids = sum(spec[4:10]) / 6.0
+        self.audio.highs = sum(spec[10:16]) / 6.0
         self.audio.peak_flash = max(self._pending_peak, self.audio.peak_flash * 0.78)
         self.audio.downbeat_flash = max(self._pending_downbeat, self.audio.downbeat_flash * 0.80)
         self._pending_peak = 0.0
@@ -371,7 +445,7 @@ class SendspinVisualizerBridge:
                 self._last_pair_check_t = t0
                 await self._refresh_paired_state()
             if self.streaming:
-                if (t0 - self._last_frame_rx_t) > 2.5 and not self._frame_queue:
+                if (t0 - self._last_frame_rx_t) > 2.5 and not self._frame_heap:
                     self._on_stream_end(None)
                 else:
                     self._consume_due_frames()

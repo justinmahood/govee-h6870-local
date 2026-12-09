@@ -17,6 +17,11 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from aiohttp.test_utils import AioHTTPTestCase
+from govee_h6870.bridges.sendspin import (
+    decode_sendspin_loudness,
+    decode_sendspin_peak,
+    decode_sendspin_spectrum,
+)
 from govee_h6870.bridges.wled import WLED_AUDIOSYNC_V2_FMT, parse_wled_audiosync_v2
 from govee_h6870.effects.audio import MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
 from govee_h6870.effects.spatial import STREAM_EFFECTS, export_xlights_xml, generate_cone_spiral
@@ -135,6 +140,24 @@ class TestStaticAndCatalog(unittest.TestCase):
         self.assertEqual(len(parsed["fft"]), 16)
         self.assertAlmostEqual(parsed["fft"][0], 1.0)
         self.assertIsNone(parse_wled_audiosync_v2(b"bad"))
+
+    def test_sendspin_dbu16_and_peak_decoding(self) -> None:
+        # Silence & noise gate
+        self.assertEqual(decode_sendspin_loudness(0), 0.0)
+        self.assertEqual(decode_sendspin_loudness(1000), 0.0)
+        # Typical program level (~-15 dB => ~49151) produces strong perceptual energy
+        mid_loud = decode_sendspin_loudness(49151)
+        self.assertGreater(mid_loud, 0.4)
+        self.assertLessEqual(mid_loud, 1.0)
+        # Pink-noise EQ boosts high bins relative to bass bins at equal dB input
+        spec = decode_sendspin_spectrum([32768] * 16)
+        self.assertEqual(len(spec), 16)
+        self.assertGreater(spec[15], spec[0])
+        # Peak strength is uint8 (0..255): below gate is 0, strong hit reaches ~1.0
+        self.assertEqual(decode_sendspin_peak(0), 0.0)
+        self.assertEqual(decode_sendspin_peak(50), 0.0)
+        self.assertGreater(decode_sendspin_peak(160), 0.65)
+        self.assertEqual(decode_sendspin_peak(255), 1.0)
 
 
 class TestAddonServerAPI(AioHTTPTestCase):
@@ -259,7 +282,14 @@ class TestAddonServerAPI(AioHTTPTestCase):
             self.assertEqual(ev5["device"]["mode"], "color")
             self.assertEqual(ev5["device"]["effect"], "")
 
-        # 4. xLights export endpoint
+        # 4. Active 3D map inspection & xLights export endpoints
+        mresp = await self.client.get(f"/api/devices/{dev_id}/map")
+        self.assertEqual(mresp.status, 200)
+        mdata = await mresp.json()
+        self.assertEqual(mdata["source"], "cone")
+        self.assertEqual(mdata["led_count"], 250)
+        self.assertEqual(len(mdata["leds"]), 250)
+
         xresp = await self.client.get(f"/api/devices/{dev_id}/xmodel")
         self.assertEqual(xresp.status, 200)
         ET.fromstring(await xresp.text())
