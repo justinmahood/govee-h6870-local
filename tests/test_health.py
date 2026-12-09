@@ -1,0 +1,116 @@
+"""Persistent identity and status observations for a local strand."""
+
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+from govee_h6870.engine.device_manager import DeviceManager
+from govee_h6870.protocol.lan import GoveeDevice
+
+
+class TestStrandHealth(unittest.TestCase):
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.transport = self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
+        self.client = self.transport.return_value
+        self.client.get_status.return_value = {"onOff": 1, "brightness": 67}
+        self.options = {"auto_discover": False}
+        self.manager = self.start()
+
+    def start(self):
+        manager = DeviceManager(self.options, self.directory)
+        manager.initialize_devices()
+        self.addCleanup(manager.close_all)
+        return manager
+
+    def test_restart_preserves_entity_map_and_policy_with_static_seed(self):
+        dev = self.manager._add_device("192.0.2.7", "named_tree")
+        dev.apply_command({"sync_source": "off"})
+        dev.map_file.write_text(json.dumps({"leds": [{"x": 0, "y": 0, "z": 0}] * 250}))
+        self.options["devices"] = [{"ip": dev.ip, "name": "Renamed"}]
+        restored, = self.start().ordered_devices()
+        self.assertEqual((restored.id, restored.name, restored.sync_source), ("named_tree", "Renamed", "off"))
+        self.assertTrue(restored.has_camera_map)
+        self.assertFalse(restored.can_accept_source("ddp"))
+
+    def test_legacy_inventory_adopts_discovery_identity_across_address_change(self):
+        path = self.directory / "devices.json"
+        path.write_text(json.dumps([{"ip": "192.0.2.7", "name": "Original"}]))
+        manager = self.start()
+        old, = manager.ordered_devices()
+        for ip in (old.ip, "192.0.2.9"):
+            found = GoveeDevice(ip=ip, sku="H6870", device_id="AA:01")
+            with patch("govee_h6870.engine.device_manager.discover", return_value=[found]):
+                manager.run_discovery()
+        self.assertTrue(old.reachable)
+        self.assertEqual(self.client.get_status.call_count, 2)
+        restored, = self.start().ordered_devices()
+        self.assertEqual((restored.id, restored.ip, restored.name), (old.id, "192.0.2.9", "Original"))
+        self.assertEqual(json.loads(path.read_text())[0]["hardware_id"], "AA:01")
+
+    def test_missing_replies_and_recovery_preserve_last_observation(self):
+        self.client.get_status.return_value = None
+        dev = self.manager._add_device("192.0.2.7")
+        self.assertFalse(dev.reachable)
+        self.assertIsNone(dev.last_seen)
+        self.assertEqual(dev.reported_state, {})
+        self.client.get_status.return_value = {"onOff": 0, "brightness": 67}
+        dev.poll_status_once()
+        seen = dev.last_seen
+        self.assertTrue(dev.reachable)
+        dev.apply_command({"brightness": 82})
+        self.assertEqual(dev.reported_state, {"on": False, "brightness": 67})
+        self.client.get_status.return_value = None
+        for _ in range(2):
+            dev.poll_status_once()
+            self.assertTrue(dev.reachable)
+        dev.poll_status_once()
+        self.assertFalse(dev.reachable)
+        self.assertEqual(dev.last_seen, seen)
+        self.client.get_status.return_value = {"onOff": 1, "brightness": 82}
+        dev.poll_status_once()
+        self.assertTrue(dev.reachable)
+        self.assertEqual(dev.reported_state, {"on": True, "brightness": 82})
+
+    def test_readback_during_scene_preserves_owner_and_ignores_invalid_status(self):
+        dev = self.manager._add_device("192.0.2.7")
+        scene = dev.apply_command({"scene": "Classic Christmas"})["effect"]
+        self.client.get_status.return_value = {"onOff": 1, "colorTemInKelvin": 3000}
+        dev.poll_status_once()
+        self.assertEqual((dev.mode, dev.effect), ("scene", scene))
+        last = dev.reported_state
+        self.client.get_status.return_value = {"onOff": 1, "brightness": "invalid"}
+        dev.poll_status_once()
+        self.assertEqual(dev.reported_state, last)
+
+    def test_idle_poll_refreshes_timestamp_without_event(self):
+        dev = self.manager._add_device("192.0.2.7")
+        dev.last_seen = "previous reply"
+        with patch.object(dev, "_on_change") as notify:
+            dev.poll_status_once()
+            self.assertNotEqual(dev.last_seen, "previous reply")
+            notify.assert_not_called()
+            self.client.get_status.return_value = None
+            for _ in range(3):
+                dev.poll_status_once(after_command=True)
+            self.assertTrue(dev.reachable)
+            notify.assert_not_called()
+
+    def test_external_power_off_requires_stream_rearm(self):
+        dev = self.manager._add_device("192.0.2.7")
+        dev.mode = "stream"
+        dev._razer_armed = True
+        self.client.get_status.return_value = {"onOff": 0}
+        dev.poll_status_once()
+        dev.apply_command({"on": True})
+        self.client.razer_arm.assert_called_once_with(True)
+
+    def test_corrupt_inventory_error_names_file(self):
+        path = self.directory / "devices.json"
+        for invalid in ("{", "{}"):
+            path.write_text(invalid)
+            with self.assertRaises(ValueError) as error:
+                self.start()
+            self.assertIn(str(path), str(error.exception))

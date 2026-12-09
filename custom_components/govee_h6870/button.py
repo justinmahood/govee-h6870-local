@@ -69,6 +69,10 @@ class H6870DiscoverButton(H6870BaseEntity, ButtonEntity):
         super().__init__(client, device_id)
         self._attr_unique_id = f"{device_id}_discover"
 
+    @property
+    def available(self) -> bool:
+        return self.engine_available
+
     async def async_press(self) -> None:
         await self._client.async_discover()
 
@@ -86,7 +90,7 @@ class H6870ReconnectSendspinButton(H6870BaseEntity, ButtonEntity):
 
     @property
     def available(self) -> bool:
-        return super().available and self._client.sendspin.get("enabled", True) is not False
+        return self.engine_available and self._client.sendspin.get("enabled", True) is not False
 
     async def async_press(self) -> None:
         await self._client.async_reconnect_sendspin()

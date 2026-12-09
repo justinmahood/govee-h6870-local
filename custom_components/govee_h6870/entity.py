@@ -42,8 +42,12 @@ class H6870BaseEntity(Entity):
         return self._client.devices.get(self._device_id, {})
 
     @property
-    def available(self) -> bool:
+    def engine_available(self) -> bool:
         return self._client.connected and self._device_id in self._client.devices
+
+    @property
+    def available(self) -> bool:
+        return self.engine_available and self._dev.get("reachable", True)
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -68,3 +72,11 @@ class H6870BaseEntity(Entity):
         if self._unsub:
             self._unsub()
             self._unsub = None
+
+
+class H6870EngineEntity(H6870BaseEntity):
+    """Engine-side configuration or diagnostics for a registered strand."""
+
+    @property
+    def available(self) -> bool:
+        return self.engine_available

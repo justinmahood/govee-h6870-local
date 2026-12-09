@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime, timezone
 from functools import wraps
 import json
 import logging
@@ -29,6 +30,10 @@ from .config import atomic_write_json
 from .presets import PresetStore
 
 _LOGGER = logging.getLogger(__name__)
+
+
+# Discovery and status replies arrive on the same fixed UDP port.
+_reply_lock = threading.Lock()
 
 
 def slugify_id(raw: str) -> str:
@@ -62,7 +67,9 @@ class H6870Device:
         default_fps: int = 30,
         max_fps: int = 50,
         preset_store: PresetStore | None = None,
+        request_readback: Callable[[H6870Device], None] | None = None,
     ) -> None:
+        self.hardware_id: str | None = None
         self.id = device_id
         self.ip = ip
         self.name = name
@@ -70,6 +77,7 @@ class H6870Device:
         self.catalog = catalog
         self.data_dir = data_dir
         self._on_change = on_change
+        self._request_readback = request_readback
         self.preset_store = preset_store or PresetStore(data_dir)
         self.reverse = reverse
         self.turns = turns
@@ -124,7 +132,19 @@ class H6870Device:
         self.points_3d: list[Point3D] = self._load_points_3d()
 
         # Sync initial state from device if reachable
-        self.poll_status_once()
+        self.reachable = False
+        self.last_seen: str | None = None
+        self.reported_state: dict[str, Any] = {}
+        self._missed_polls = 0
+        self._settings_file = data_dir / f"settings_{device_id}.json"
+        if self._settings_file.is_file():
+            try:
+                settings = json.loads(self._settings_file.read_text(encoding="utf-8"))
+                if isinstance(settings, dict):
+                    self._set_sync_source(settings.get("sync_source", "sendspin"), persist=False)
+            except (OSError, ValueError) as exc:
+                _LOGGER.warning("Could not read preferences for %s: %s", self.id, exc)
+        self.poll_status_once(initial=True)
 
     @property
     def map_file(self) -> Path:
@@ -150,26 +170,56 @@ class H6870Device:
         self._map_meta = {}
         return generate_cone_spiral(LED_COUNT, turns=self.turns, top_down=self.top_down)
 
-    def poll_status_once(self) -> None:
-        try:
-            st = self._client.get_status(timeout=1.0)
-            if st:
-                self.on = bool(st.get("onOff", 1))
-                self.brightness = max(1, min(100, int(st.get("brightness", 100))))
-                col = st.get("color") or {}
-                if col:
-                    self.rgb = [int(col.get("r", 255)), int(col.get("g", 255)), int(col.get("b", 255))]
-                k = int(st.get("colorTemInKelvin", 0))
-                if k > 0:
-                    self.kelvin = k
-                    self._last_solid_mode = "white"
-                    self.mode = "white" if self.on else "off"
-                elif not self.on:
-                    self.mode = "off"
-                if self.mode in ("color", "white"):
-                    self._pre_off_mode = self.mode
-        except Exception:
-            pass
+    def poll_status_once(self, *, initial: bool = False, after_command: bool = False, address_changed: bool = False) -> None:
+        # Waiting for a UDP reply must not stall frame delivery.
+        with _reply_lock:
+            try:
+                raw = self._client.get_status(timeout=1.0)
+                if not isinstance(raw, dict) or raw.get("onOff") not in (0, 1):
+                    raise ValueError("missing power status")
+                reported = {"on": bool(raw["onOff"])}
+                if "brightness" in raw:
+                    reported["brightness"] = max(1, min(100, int(raw["brightness"])))
+                if "colorTemInKelvin" in raw:
+                    reported["kelvin"] = int(raw["colorTemInKelvin"])
+                if raw.get("color"):
+                    reported["rgb"] = [int(raw["color"][c]) for c in ("r", "g", "b")]
+            except (OSError, ValueError, TypeError, KeyError):
+                reported = None
+
+            with self._state_lock:
+                if reported is None:
+                    if after_command:
+                        return
+                    self._missed_polls += 1
+                    if self._missed_polls >= 3 and self.reachable:
+                        self.reachable = False
+                        self._notify()
+                    elif address_changed:
+                        self._notify()
+                    return
+                changed = not self.reachable or self.reported_state != reported
+                self._missed_polls = 0
+                self.reachable = True
+                self.last_seen = datetime.now(timezone.utc).isoformat(timespec="seconds")
+                self.reported_state = reported
+                if initial:
+                    self.on = reported["on"]
+                    self.brightness = reported.get("brightness", self.brightness)
+                    self.rgb = reported.get("rgb", self.rgb)
+                    if reported.get("kelvin", 0) > 0:
+                        self.kelvin = reported["kelvin"]
+                        self._last_solid_mode = "white"
+                    self._pre_off_mode = self._last_solid_mode
+                    self.mode = self._last_solid_mode if self.on else "off"
+                elif changed or address_changed:
+                    self._notify()
+
+    def update_address(self, ip: str) -> None:
+        with _reply_lock, self._state_lock, self._io_lock:
+            self.ip = self._client.ip = ip
+            self._missed_polls = 0
+        self.poll_status_once(address_changed=True)
 
     def _notify(self) -> None:
         self._on_change(self)
@@ -196,6 +246,9 @@ class H6870Device:
             "name": self.name,
             "ip": self.ip,
             "sku": self.sku,
+            "reachable": self.reachable,
+            "last_seen": self.last_seen,
+            "reported_state": dict(self.reported_state),
             "on": self.on,
             "brightness": self.brightness,
             "mode": self.mode,
@@ -304,10 +357,12 @@ class H6870Device:
 
     # ---------- High-Level Commands ----------
 
-    def _set_sync_source(self, source: str) -> None:
+    def _set_sync_source(self, source: str, *, persist: bool = True) -> None:
         src = str(source).strip().lower()
         if src not in SYNC_POLICIES:
             return
+        if persist and self.sync_source != src:
+            atomic_write_json(self._settings_file, {"sync_source": src})
         self.sync_source = src
         self.music_sync_enabled = src == "sendspin"
         self.ddp_enabled = src in ("sendspin", "wled_ddp")
@@ -384,6 +439,8 @@ class H6870Device:
             self.mode = "off"
             self.effect = ""
             self.ddp_fps = 0.0
+            if self._request_readback:
+                self._request_readback(self)
             self._notify()
             return self.to_dict()
 
@@ -465,6 +522,13 @@ class H6870Device:
                 self._apply_solid_color()
         else:
             manual = False
+            if cmd.get("on") and self.reported_state.get("on") is not True:
+                with self._io_lock:
+                    if self.mode == "stream":
+                        self._razer_armed = False
+                        self._arm_razer_locked()
+                    else:
+                        self._client.set_power(True)
             if self.mode == "scene" and self.effect and {"speed", "palette", "custom_colors"}.intersection(cmd):
                 scene = self.catalog.find(self.effect)
                 if scene and scene.get("customizable"):
@@ -473,6 +537,8 @@ class H6870Device:
         if manual:
             self._clear_owner()
             self._manual_off = False
+        if self._request_readback and cmd.keys() & {"on", "brightness", "rgb", "kelvin", "effect", "scene", "stop_effect"}:
+            self._request_readback(self)
         self._notify()
         return self.to_dict()
 
@@ -744,6 +810,7 @@ class DeviceManager:
         self.preset_store = PresetStore(self.data_dir)
         self.devices: dict[str, H6870Device] = {}
         self._state_lock = threading.RLock()  # Serialize device registration.
+        self.request_readback: Callable[[H6870Device], None] | None = None
         self._inventory: tuple[H6870Device, ...] = ()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
@@ -812,22 +879,19 @@ class DeviceManager:
     def _devices_file(self) -> Path:
         return self.data_dir / "devices.json"
 
-    def _save_persisted_devices(self) -> None:
-        try:
-            payload = [
-                {
-                    "ip": d.ip,
-                    "name": d.name,
-                    "sku": d.sku,
-                    "reverse": d.reverse,
-                    "turns": d.turns,
-                    "top_down": d.top_down,
-                }
-                for d in self.ordered_devices()
-            ]
-            atomic_write_json(self._devices_file(), payload)
-        except Exception as exc:
-            _LOGGER.warning("Failed saving devices.json: %s", exc)
+    def _save_inventory(self, devices: tuple[H6870Device, ...], *,
+                        updated: H6870Device | None = None, **changes: Any) -> None:
+        rows = []
+        for dev in devices:
+            row = {
+                "device_id": dev.id, "hardware_id": dev.hardware_id,
+                "ip": dev.ip, "name": dev.name, "sku": dev.sku,
+                "reverse": dev.reverse, "turns": dev.turns, "top_down": dev.top_down,
+            }
+            if dev is updated:
+                row.update(changes)
+            rows.append(row)
+        atomic_write_json(self._devices_file(), rows)
 
     @serialized
     def _add_device(
@@ -840,15 +904,32 @@ class DeviceManager:
         turns: float = 11.0,
         top_down: bool = False,
         persist: bool = True,
+        hardware_id: str | None = None,
     ) -> H6870Device:
-        # Match existing by IP
-        for existing in self.devices.values():
+        if hardware_id:
+            for existing in self.ordered_devices():
+                if existing.hardware_id == hardware_id:
+                    if existing.ip != ip:
+                        if persist:
+                            self._save_inventory(self._inventory, updated=existing, ip=ip)
+                        existing.update_address(ip)
+                    return existing
+        for existing in self.ordered_devices():
             if existing.ip == ip:
+                if hardware_id and existing.hardware_id is None:
+                    if persist:
+                        self._save_inventory(self._inventory, updated=existing, hardware_id=hardware_id)
+                    existing.hardware_id = hardware_id
                 return existing
         suffix = (device_id or ip).replace(":", "").replace(".", "")[-4:].lower()
-        dev_id = slugify_id(device_id or f"h6870_{suffix}")
+        stem = slugify_id(device_id or f"h6870_{suffix}")
+        dev_id = stem
         if dev_id in self.devices:
-            dev_id = f"{dev_id}_{suffix}"
+            dev_id = f"{stem}_{suffix}"
+            index = 2
+            while dev_id in self.devices:
+                dev_id = f"{stem}_{suffix}_{index}"
+                index += 1
         dev_name = name or f"Govee {sku} ({suffix.upper()})"
         dev = H6870Device(
             device_id=dev_id,
@@ -857,6 +938,7 @@ class DeviceManager:
             catalog=self.catalog,
             data_dir=self.data_dir,
             on_change=self._broadcast_device,
+            request_readback=self.request_readback,
             sku=sku,
             reverse=reverse,
             turns=turns,
@@ -865,56 +947,60 @@ class DeviceManager:
             max_fps=int(self.options.get("max_fps", 50)),
             preset_store=self.preset_store,
         )
-        self.devices[dev.id] = dev
-        self._inventory = (*self._inventory, dev)
+        dev.hardware_id = hardware_id
+        inventory = (*self._inventory, dev)
         if persist:
-            self._save_persisted_devices()
+            try:
+                self._save_inventory(inventory)
+            except OSError:
+                dev.close()
+                raise
+        self.devices[dev.id] = dev
+        self._inventory = inventory
         self._broadcast_device(dev)
         _LOGGER.info("Registered %s at %s (id=%s)", dev.name, dev.ip, dev.id)
         return dev
 
     def initialize_devices(self) -> list[dict[str, Any]]:
-        for cfg in self.options.get("devices") or []:
-            ip = cfg.get("ip")
-            if ip:
-                self._add_device(
-                    ip=ip,
-                    name=cfg.get("name"),
-                    reverse=bool(cfg.get("reverse", False)),
-                    turns=float(cfg.get("turns", 11.0)),
-                    top_down=bool(cfg.get("top_down", False)),
-                    persist=False,
-                )
+        configured = {d["ip"]: d for d in (self.options.get("devices") or []) if d.get("ip")}
+        saved = []
         if self._devices_file().is_file():
             try:
                 saved = json.loads(self._devices_file().read_text(encoding="utf-8"))
-                for cfg in saved if isinstance(saved, list) else []:
-                    ip = cfg.get("ip")
-                    if ip:
-                        self._add_device(
-                            ip=ip,
-                            name=cfg.get("name"),
-                            sku=cfg.get("sku", "H6870"),
-                            reverse=bool(cfg.get("reverse", False)),
-                            turns=float(cfg.get("turns", 11.0)),
-                            top_down=bool(cfg.get("top_down", False)),
-                            persist=False,
-                        )
-            except Exception as exc:
-                _LOGGER.warning("Failed loading saved devices.json: %s", exc)
+            except (OSError, ValueError) as exc:
+                raise ValueError(f"Cannot load {self._devices_file()}") from exc
+            if not isinstance(saved, list):
+                raise ValueError(f"Expected a list in {self._devices_file()}")
+        entries = []
+        for row in saved:
+            if isinstance(row, dict) and row.get("ip"):
+                entry = {**row, **configured.pop(row["ip"], {})}
+                if row.get("device_id"):
+                    entry["device_id"] = row["device_id"]
+                entries.append(entry)
+        for cfg in [*entries, *configured.values()]:
+            self._add_device(
+                ip=cfg["ip"], device_id=cfg.get("device_id"), hardware_id=cfg.get("hardware_id"),
+                name=cfg.get("name"), sku=cfg.get("sku", "H6870"),
+                reverse=bool(cfg.get("reverse", False)), turns=float(cfg.get("turns", 11.0)),
+                top_down=bool(cfg.get("top_down", False)), persist=False,
+            )
+        if self.devices:
+            self._save_inventory(self._inventory)
         if self.options.get("auto_discover", True):
             self.run_discovery()
         return self.list_devices()
 
     def run_discovery(self, timeout: float = 2.5) -> list[dict[str, Any]]:
         try:
-            found = discover(timeout=timeout)
+            with _reply_lock:
+                found = discover(timeout=timeout)
         except OSError as exc:
             _LOGGER.warning("LAN discovery failed: %s", exc)
             return self.list_devices()
         for d in found:
             if not d.sku or d.sku.upper().startswith("H687") or not self.devices:
-                self._add_device(ip=d.ip, device_id=d.device_id, sku=d.sku or "H6870")
+                self._add_device(ip=d.ip, device_id=d.device_id, hardware_id=d.device_id, sku=d.sku or "H6870")
         return self.list_devices()
 
     def ordered_devices(self) -> list[H6870Device]:

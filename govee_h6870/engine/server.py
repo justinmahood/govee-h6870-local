@@ -27,10 +27,12 @@ from ..effects.composer import (
 from ..effects.spatial import LED_COUNT, STREAM_EFFECTS, generate_cone_spiral
 from ..scenes.catalog import PALETTES
 from .config import EngineConfig, parse_cli_args
-from .device_manager import DeviceManager
+from .device_manager import DeviceManager, H6870Device
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 _LOGGER = logging.getLogger("h6870.server")
+
+STATUS_POLL_INTERVAL = 15.0
 
 STATIC_DIR = Path(__file__).with_name("static")
 
@@ -113,6 +115,58 @@ def create_app(
         await asyncio.gather(task, return_exceptions=True)
 
     app.cleanup_ctx.append(lease_watchdog)
+
+    async def status_monitor(_app):
+        stopped = asyncio.Event()
+        loop = asyncio.get_running_loop()
+        pending: dict[H6870Device, None] = {}
+        wake = asyncio.Event()
+
+        def enqueue(dev):
+            if not stopped.is_set():
+                pending[dev] = None
+                wake.set()
+
+        manager.request_readback = lambda dev: loop.call_soon_threadsafe(enqueue, dev)
+
+        async def read_after_commands():
+            while True:
+                await wake.wait()
+                if stopped.is_set():
+                    return
+                # Allow hardware to settle and coalesce a burst of slider commands.
+                await asyncio.sleep(0.2)
+                batch = list(pending)
+                pending.clear()
+                wake.clear()
+                for dev in batch:
+                    if stopped.is_set():
+                        return
+                    await asyncio.to_thread(dev.poll_status_once, after_command=True)
+
+
+        async def run():
+            while True:
+                try:
+                    await asyncio.wait_for(stopped.wait(), STATUS_POLL_INTERVAL)
+                    return
+                except TimeoutError:
+                    pass
+                for dev in manager.ordered_devices():
+                    if stopped.is_set():
+                        return
+                    await asyncio.to_thread(dev.poll_status_once)
+
+        task = asyncio.create_task(run(), name="strand-status")
+        commands = asyncio.create_task(read_after_commands(), name="strand-command-readback")
+        try:
+            yield
+        finally:
+            stopped.set()
+            wake.set()
+            await asyncio.gather(task, commands)
+
+    app.cleanup_ctx.append(status_monitor)
 
     async def on_startup(_app: web.Application) -> None:
         manager.attach_loop(asyncio.get_running_loop())

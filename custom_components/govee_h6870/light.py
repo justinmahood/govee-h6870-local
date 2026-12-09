@@ -64,35 +64,48 @@ class H6870Light(H6870BaseEntity, LightEntity):
         self._attr_unique_id = f"{device_id}_light"
 
     @property
-    def is_on(self) -> bool:
-        return bool(self._dev.get("on", False))
+    def _reported(self) -> dict[str, Any]:
+        # Older engines expose only the engine's state at the top level.
+        return self._dev.get("reported_state", self._dev)
 
     @property
-    def brightness(self) -> int:
-        pct = max(1, min(100, int(self._dev.get("brightness", 100))))
-        return value_to_brightness(BRIGHTNESS_SCALE, pct)
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {
+            "last_seen": self._dev.get("last_seen"),
+            "engine_mode": self._dev.get("mode"),
+            "engine_power": self._dev.get("on"),
+            "engine_brightness_pct": self._dev.get("brightness"),
+        }
+
+    @property
+    def is_on(self) -> bool | None:
+        return self._reported.get("on")
+
+    @property
+    def brightness(self) -> int | None:
+        pct = self._reported.get("brightness")
+        return None if pct is None else value_to_brightness(BRIGHTNESS_SCALE, int(pct))
 
     @property
     def color_mode(self) -> ColorMode:
-        if self._dev.get("mode") == "white":
-            return ColorMode.COLOR_TEMP
-        return ColorMode.RGB
+        if "reported_state" in self._dev:
+            white = self._reported.get("kelvin", 0) > 0
+        else:
+            white = self._dev.get("mode") == "white"
+        return ColorMode.COLOR_TEMP if white else ColorMode.RGB
 
     @property
     def rgb_color(self) -> tuple[int, int, int] | None:
-        if self.color_mode != ColorMode.RGB:
-            return None
-        rgb = self._dev.get("rgb")
-        if isinstance(rgb, list) and len(rgb) == 3:
-            return (int(rgb[0]), int(rgb[1]), int(rgb[2]))
+        rgb = self._reported.get("rgb")
+        if self.color_mode == ColorMode.RGB and isinstance(rgb, list) and len(rgb) == 3:
+            return rgb[0], rgb[1], rgb[2]
         return None
 
     @property
     def color_temp_kelvin(self) -> int | None:
-        if self.color_mode != ColorMode.COLOR_TEMP:
-            return None
-        k = self._dev.get("kelvin")
-        return int(k) if k else None
+        if self.color_mode == ColorMode.COLOR_TEMP:
+            return self._reported.get("kelvin")
+        return None
 
     @property
     def effect(self) -> str | None:

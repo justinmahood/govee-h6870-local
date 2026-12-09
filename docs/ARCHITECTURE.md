@@ -43,12 +43,13 @@ The package has no mandatory dependencies. Install `[server]` for HTTP, WebSocke
 
 | File under the data directory | Contents |
 | --- | --- |
-| `devices.json` | Strand addresses, names, SKUs, and geometry settings |
+| `devices.json` | Stable strand IDs, hardware IDs learned during discovery, addresses, names, SKUs, and geometry settings |
+| `settings_<id>.json` | Strand's live sync priority |
 | `map_<id>.json` | Saved camera reconstruction for a strand |
 | `custom_effects.json` | User presets |
 | `sendspin_pairing.json` | Pairing identity and credentials |
 
-The write helpers flush a temporary file and replace the destination. Live settings such as a strand's sync priority are kept in memory.
+The write helpers flush a temporary file and replace the destination. Discovery associates a hardware ID with the existing strand at its current address. Once recorded, that ID lets the engine follow a DHCP address change while retaining the entity ID and camera map. Inventories from older releases that contain only addresses and names use the same address-derived IDs as before.
 
 Configuration is applied in order from built-in defaults to options file, environment variables, and command-line flags. Select the JSON options file with `--config` or `H6870_OPTIONS_FILE`. The default path is `/data/options.json`. Supply `--ip`, `H6870_IP`, or `GOVEE_H6870_IP` to seed device addresses.
 
@@ -69,6 +70,8 @@ The engine listens on TCP `8099` by default. Keep it reachable only from clients
 | `GET /api/presets`, `POST /api/presets`, `DELETE /api/presets/{id}` | List, save, or delete user presets |
 | `WS /ws` | Initial snapshot, update events, and device commands |
 | `WS /ws/designer` | Designer controls, RGB preview, and meters |
+
+Each device snapshot includes `reported_state` (last valid LAN reply), `last_seen` (UTC timestamp), and `reachable`. The top-level power, color, and mode fields describe engine state. A background worker probes strands in sequence and waits 15 seconds between passes. The engine also requests a readback about 200 ms after a light command and groups commands that arrive during that window. Idle polls refresh the timestamp in REST snapshots. WebSocket clients receive a health update when reachability or the reported state changes. Three consecutive scheduled misses mark a previously reachable strand offline. The engine retains its last reply and continues polling.
 
 `/ws` sends a `snapshot` on connect, followed by events including `device_update`, `presets_update`, `sendspin_status`, and `wled_status`. Clients can send a `command` message with `device_id` and `data`. See [server.py](../govee_h6870/engine/server.py) for payloads.
 

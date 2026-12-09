@@ -361,7 +361,9 @@
       ['LAN Address', `${d.ip}:4003`],
       ['LEDs', '250 logical (243 Razer)'],
       ['3D Geometry', d.has_camera_map ? 'Calibrated Camera 3D' : 'Parametric Cone Spiral'],
-      ['Active Mode', `${d.on ? 'ON' : 'OFF'} / ${d.mode}`],
+      ['Controller', d.reachable === undefined ? 'Unknown' : d.reachable ? 'Reachable' : 'Unavailable'],
+      ['Last status reply', d.last_seen ? new Date(d.last_seen).toLocaleString() : 'None'],
+      ['Engine mode', `${d.on ? 'ON' : 'OFF'} / ${d.mode}`],
     ] : [['Status', 'No H6870 device configured']];
     $('diagHw').innerHTML = hwRows.map(([k, v]) =>
       `<div class="kv-row"><span class="kv-k">${esc(k)}</span><span class="kv-v">${esc(v)}</span></div>`

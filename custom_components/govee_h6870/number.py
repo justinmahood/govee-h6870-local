@@ -158,7 +158,7 @@ class H6870MusicLatencyNumber(H6870BaseEntity, NumberEntity):
 
     @property
     def available(self) -> bool:
-        return super().available and self._client.sendspin.get("enabled", True) is not False
+        return self.engine_available and self._client.sendspin.get("enabled", True) is not False
 
     @property
     def native_value(self) -> float:

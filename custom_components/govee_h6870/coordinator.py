@@ -147,9 +147,7 @@ class GoveeH6870Client:
             try:
                 async with self.session.ws_connect(ws_url, heartbeat=30.0) as ws:
                     _LOGGER.info("Connected to Govee H6870 Engine WS at %s", ws_url)
-                    self.connected = True
                     backoff = 2.0
-                    self._notify_all()
                     async for msg in ws:
                         if msg.type == aiohttp.WSMsgType.TEXT:
                             self._handle_ws_message(msg.json())
@@ -169,6 +167,7 @@ class GoveeH6870Client:
     def _handle_ws_message(self, msg: dict[str, Any]) -> None:
         mtype = msg.get("type")
         if mtype == "snapshot":
+            self.connected = True
             self.version = str(msg.get("version", self.version))
             if msg.get("palettes"):
                 self.palettes = list(msg["palettes"])
@@ -184,7 +183,11 @@ class GoveeH6870Client:
                 self.sendspin = dict(msg["sendspin"])
             if msg.get("wled"):
                 self.wled = dict(msg["wled"])
-            for dev in msg.get("devices", []):
+            devices = msg.get("devices", [])
+            current_ids = {dev["id"] for dev in devices}
+            for missing in self.devices.keys() - current_ids:
+                del self.devices[missing]
+            for dev in devices:
                 self._upsert_device(dev)
             self._notify_all()
         elif mtype == "sendspin_status" and "sendspin" in msg:
