@@ -10,6 +10,8 @@
   let musicVisualizers = [];
   let customPresetNames = new Set();
   let sendspinState = {};
+  let cachedPairingToken = '';
+  let pairingTokenLoading = false;
   let wledState = {};
   let engineInfo = { version: '', ddp_port: 4048, artnet_port: 6454 };
   let palettes = [];
@@ -383,7 +385,7 @@
 
     const spRows = [
       ['Status', sendspinState.enabled === false ? 'Disabled' : (sendspinState.streaming ? 'Streaming Live' : (sendspinState.connected ? 'Connected' : 'Disconnected'))],
-      ['Pairing', sendspinState.paired ? 'Paired' : (sendspinState.pairing_token ? 'Awaiting Token' : 'Unpaired')],
+      ['Pairing', sendspinState.paired ? 'Paired' : ((sendspinState.pairing_available || sendspinState.pairing_token) ? 'Awaiting Token' : 'Unpaired')],
       ['Client Name', sendspinState.client_name || 'Christmas Tree Lights'],
       ['Server', sendspinState.server_name || sendspinState.url || '—'],
       ['Clock Offset', `${sendspinState.latency_ms ?? 0} ms`],
@@ -539,9 +541,29 @@
     };
     $('syncSourceHint').textContent = hints[syncSrc] || '';
 
-    const showPair = !!(sendspinState.pairing_token && !sendspinState.paired);
+    const hasPairToken = !!(sendspinState.pairing_available || sendspinState.pairing_token);
+    const showPair = hasPairToken && !sendspinState.paired;
     $('maPairBox').style.display = (syncSrc === 'sendspin' && showPair) ? 'flex' : 'none';
-    if (sendspinState.pairing_token) $('txtPairToken').value = sendspinState.pairing_token;
+    if (sendspinState.paired || !hasPairToken) {
+      cachedPairingToken = '';
+      $('txtPairToken').value = '';
+    } else if (sendspinState.pairing_token) {
+      cachedPairingToken = sendspinState.pairing_token;
+      $('txtPairToken').value = cachedPairingToken;
+    } else if (syncSrc === 'sendspin' && showPair) {
+      if (cachedPairingToken) {
+        $('txtPairToken').value = cachedPairingToken;
+      } else if (!pairingTokenLoading) {
+        pairingTokenLoading = true;
+        api('./api/sendspin').then(res => {
+          const tok = res?.sendspin?.pairing_token || '';
+          if (tok && !sendspinState.paired) {
+            cachedPairingToken = tok;
+            $('txtPairToken').value = tok;
+          }
+        }).catch(() => {}).finally(() => { pairingTokenLoading = false; });
+      }
+    }
     if (sendspinState.client_name) $('pairClientName').textContent = sendspinState.client_name;
 
     const showWledBox = syncSrc === 'wled_ddp' || d.ddp_fps > 0 || wledState.audiosync_streaming;

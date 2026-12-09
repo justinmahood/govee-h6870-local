@@ -216,6 +216,35 @@ class TestAddonServerAPI(AioHTTPTestCase):
         self._patcher.stop()
         self._tmpdir.cleanup()
 
+    async def test_sendspin_pairing_token_scoped_to_unpaired_endpoint(self) -> None:
+        from govee_h6870.engine.server import KEY_SENDSPIN
+
+        sendspin = self.app[KEY_SENDSPIN]
+        sendspin.pairing_token = "SP:TESTTOKEN123"
+        sendspin.paired = False
+
+        # /api/info and /ws snapshots must not leak pairing_token
+        info = await (await self.client.get("/api/info")).json()
+        self.assertTrue(info["sendspin"]["pairing_available"])
+        self.assertNotIn("pairing_token", info["sendspin"])
+
+        async with self.client.ws_connect("/ws") as ws:
+            snap = await ws.receive_json()
+            self.assertTrue(snap["sendspin"]["pairing_available"])
+            self.assertNotIn("pairing_token", snap["sendspin"])
+
+        # GET /api/sendspin exposes the token only while unpaired; POST does not
+        sp_get = await (await self.client.get("/api/sendspin")).json()
+        self.assertEqual(sp_get["sendspin"]["pairing_token"], "SP:TESTTOKEN123")
+        sp_post = await (await self.client.post("/api/sendspin", json={"latency_ms": 25})).json()
+        self.assertNotIn("pairing_token", sp_post["sendspin"])
+
+        # Once paired, GET /api/sendspin omits the token as well
+        sendspin.paired = True
+        sp_paired = await (await self.client.get("/api/sendspin")).json()
+        self.assertFalse(sp_paired["sendspin"]["pairing_available"])
+        self.assertNotIn("pairing_token", sp_paired["sendspin"])
+
     async def test_command_burst_triggers_one_verified_websocket_update(self):
         async with self.client.ws_connect("/ws") as ws:
             snapshot = await ws.receive_json()
