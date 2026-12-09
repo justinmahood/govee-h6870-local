@@ -22,6 +22,7 @@ from ..effects.audio import (
     AudioState,
     MusicEffectEngine,
 )
+from ..engine.config import atomic_write_text
 from ..protocol.lan import RGB
 
 if TYPE_CHECKING:
@@ -176,7 +177,7 @@ class SendspinVisualizerBridge:
                 self.paired = now_paired
                 if now_paired:
                     _LOGGER.info("Sendspin client %r is now paired with Music Assistant", self.client_name)
-                self.manager.broadcast_sendspin_status(self.status_dict())
+                self.manager.broadcast("sendspin_status", {"sendspin": self.status_dict()})
         except Exception:
             pass
         return self.paired
@@ -192,11 +193,7 @@ class SendspinVisualizerBridge:
             except Exception as exc:
                 _LOGGER.warning("Regenerating unreadable Sendspin identity: %s", exc)
         ident = Identity.generate()
-        path.write_text(ident.private_b64u, encoding="ascii")
-        try:
-            path.chmod(0o600)
-        except OSError:
-            pass
+        atomic_write_text(path, ident.private_b64u, encoding="ascii", mode=0o600)
         return ident
 
     def start(self) -> None:
@@ -253,7 +250,7 @@ class SendspinVisualizerBridge:
             self.audio.artist = artist
             changed = True
         if changed:
-            self.manager.broadcast_sendspin_status(self.status_dict())
+            self.manager.broadcast("sendspin_status", {"sendspin": self.status_dict()})
 
     def _on_color(self, payload: Any) -> None:
         col = getattr(payload, "color", None)
@@ -266,7 +263,7 @@ class SendspinVisualizerBridge:
                 extracted.append((int(val[0]), int(val[1]), int(val[2])))
         if extracted:
             self.audio.album_colors = extracted
-            self.manager.broadcast_sendspin_status(self.status_dict())
+            self.manager.broadcast("sendspin_status", {"sendspin": self.status_dict()})
 
     def _reset_audio_buffers(self) -> None:
         self._frame_heap.clear()
@@ -282,8 +279,8 @@ class SendspinVisualizerBridge:
         self._reset_audio_buffers()
         self.streaming = False
         self.audio.playing = False
-        self.manager.on_music_stream_ended()
-        self.manager.broadcast_sendspin_status(self.status_dict())
+        self.manager.release_source("sendspin")
+        self.manager.broadcast("sendspin_status", {"sendspin": self.status_dict()})
 
     def _on_group_update(self, payload: Any) -> None:
         pb = getattr(payload, "playback_state", None)
@@ -381,7 +378,7 @@ class SendspinVisualizerBridge:
                     self.client_name,
                     self.paired,
                 )
-                self.manager.broadcast_sendspin_status(self.status_dict())
+                self.manager.broadcast("sendspin_status", {"sendspin": self.status_dict()})
 
                 await disconnected.wait()
             except asyncio.CancelledError:
@@ -398,7 +395,7 @@ class SendspinVisualizerBridge:
                     except Exception:
                         pass
                 self._client = None
-                self.manager.broadcast_sendspin_status(self.status_dict())
+                self.manager.broadcast("sendspin_status", {"sendspin": self.status_dict()})
 
             if self._stop:
                 return
@@ -451,7 +448,7 @@ class SendspinVisualizerBridge:
                     self._consume_due_frames()
                     self.audio.playing = True
                     for dev in self.manager.ordered_devices():
-                        if not dev.music_sync_enabled:
+                        if not dev.can_accept_source("sendspin"):
                             continue
                         engine = self._engines.get(dev.id)
                         if engine is None:
@@ -467,6 +464,6 @@ class SendspinVisualizerBridge:
                             smoothing=dev.music_smoothing / 100.0,
                             speed=float(dev.speed),
                         )
-                        dev.push_music_frame(leds)
+                        dev.push_music_frame(leds, source="sendspin")
             sleep_s = period - (time.monotonic() - t0)
             await asyncio.sleep(max(0.005, sleep_s))

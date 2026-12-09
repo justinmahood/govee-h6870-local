@@ -5,9 +5,8 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 from pathlib import Path
-from typing import Any
+from typing import Any, Mapping, Sequence
 
 from aiohttp import WSMsgType, web
 
@@ -18,6 +17,7 @@ from ..bridges.wled import WledBridge
 from ..effects.audio import MUSIC_VISUALIZERS
 from ..effects.spatial import STREAM_EFFECTS
 from ..scenes.catalog import PALETTES
+from .config import EngineConfig, parse_cli_args
 from .device_manager import DeviceManager
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -29,75 +29,63 @@ KEY_MANAGER = web.AppKey("manager", DeviceManager)
 KEY_DDP_RX = web.AppKey("ddp_rx", DdpArtnetReceiver)
 KEY_SENDSPIN = web.AppKey("sendspin", SendspinVisualizerBridge)
 KEY_WLED = web.AppKey("wled", WledBridge)
+KEY_CONFIG = web.AppKey("config", EngineConfig)
 KEY_OPTIONS = web.AppKey("options", dict)
 
 
 def load_options() -> dict[str, Any]:
-    defaults: dict[str, Any] = {
-        "api_port": int(os.environ.get("H6870_API_PORT", "8099")),
-        "ddp_port": int(os.environ.get("H6870_DDP_PORT", "4048")),
-        "artnet_port": int(os.environ.get("H6870_ARTNET_PORT", "6454")),
-        "default_fps": int(os.environ.get("H6870_DEFAULT_FPS", "30")),
-        "max_fps": int(os.environ.get("H6870_MAX_FPS", "50")),
-        "auto_discover": os.environ.get("H6870_AUTO_DISCOVER", "true").lower() != "false",
-        "sendspin_enabled": os.environ.get("H6870_SENDSPIN_ENABLED", "true").lower() != "false",
-        "sendspin_url": os.environ.get("H6870_SENDSPIN_URL", "ws://localhost:8927/sendspin"),
-        "sendspin_name": os.environ.get("H6870_SENDSPIN_NAME", "Christmas Tree Lights"),
-        "sendspin_latency_ms": int(os.environ.get("H6870_SENDSPIN_LATENCY_MS", "0")),
-        "wled_enabled": os.environ.get("H6870_WLED_ENABLED", "true").lower() != "false",
-        "wled_port": int(os.environ.get("H6870_WLED_PORT", "80")),
-        "wled_mdns": os.environ.get("H6870_WLED_MDNS", "true").lower() != "false",
-        "wled_audiosync_port": int(os.environ.get("H6870_WLED_AUDIOSYNC_PORT", "11988")),
-        "devices": [],
-    }
-    opt_path = Path(os.environ.get("H6870_OPTIONS_FILE", "/data/options.json"))
-    if opt_path.is_file():
-        try:
-            loaded = json.loads(opt_path.read_text(encoding="utf-8"))
-            defaults.update(loaded)
-        except Exception as exc:
-            _LOGGER.warning("Failed reading %s: %s", opt_path, exc)
-    env_ip = os.environ.get("H6870_IP")
-    if env_ip and not any(d.get("ip") == env_ip for d in defaults["devices"]):
-        defaults["devices"].append({"ip": env_ip})
-    return defaults
+    """Return engine options as a plain dict (thin wrapper around ``EngineConfig.from_sources``)."""
+    return EngineConfig.from_sources().to_dict()
 
 
-def create_app(options: dict[str, Any] | None = None, data_dir: Path | None = None) -> web.Application:
-    opts = options if options is not None else load_options()
-    default_data_dir = "/data" if Path("/data").is_dir() else "/tmp/h6870_data"
-    ddir = data_dir if data_dir is not None else Path(os.environ.get("H6870_DATA_DIR", default_data_dir))
+def create_app(
+    options: EngineConfig | Mapping[str, Any] | None = None,
+    data_dir: Path | None = None,
+) -> web.Application:
+    if isinstance(options, EngineConfig):
+        cfg = options
+        if data_dir is not None:
+            cfg = EngineConfig.from_mapping(cfg.to_dict(), data_dir=data_dir)
+    elif options is not None:
+        cfg = EngineConfig.from_mapping(options, data_dir=data_dir)
+    else:
+        cfg = EngineConfig.from_sources()
+        if data_dir is not None:
+            cfg = EngineConfig.from_mapping(cfg.to_dict(), data_dir=data_dir)
+
+    opts = cfg.to_dict()
+    ddir = cfg.data_dir
 
     manager = DeviceManager(opts, ddir)
     ddp_rx = DdpArtnetReceiver(
         manager,
-        ddp_port=int(opts.get("ddp_port", 4048)),
-        artnet_port=int(opts.get("artnet_port", 6454)),
+        ddp_port=cfg.ddp_port,
+        artnet_port=cfg.artnet_port,
     )
     sendspin = SendspinVisualizerBridge(
         manager=manager,
-        url=str(opts.get("sendspin_url", "ws://localhost:8927/sendspin")),
-        client_name=str(opts.get("sendspin_name", "Christmas Tree Lights")),
+        url=cfg.sendspin_url,
+        client_name=cfg.sendspin_name,
         data_dir=ddir,
-        enabled=bool(opts.get("sendspin_enabled", True)),
-        latency_ms=int(opts.get("sendspin_latency_ms", 0)),
+        enabled=cfg.sendspin_enabled,
+        latency_ms=cfg.sendspin_latency_ms,
     )
     wled = WledBridge(
         manager=manager,
-        enabled=bool(opts.get("wled_enabled", True)),
-        http_port=int(opts.get("wled_port", 80)),
-        fallback_port=int(opts.get("api_port", 8099)),
-        mdns_enabled=bool(opts.get("wled_mdns", True)),
-        audiosync_port=int(opts.get("wled_audiosync_port", 11988)),
-        ddp_port=int(opts.get("ddp_port", 4048)),
+        enabled=cfg.wled_enabled,
+        http_port=cfg.wled_port,
+        fallback_port=cfg.api_port,
+        mdns_enabled=cfg.wled_mdns,
+        audiosync_port=cfg.wled_audiosync_port,
+        ddp_port=cfg.ddp_port,
     )
-    wled.set_sendspin_active_check(lambda: sendspin.streaming)
 
     app = web.Application()
     app[KEY_MANAGER] = manager
     app[KEY_DDP_RX] = ddp_rx
     app[KEY_SENDSPIN] = sendspin
     app[KEY_WLED] = wled
+    app[KEY_CONFIG] = cfg
     app[KEY_OPTIONS] = opts
 
     async def on_startup(_app: web.Application) -> None:
@@ -242,7 +230,7 @@ def create_app(options: dict[str, Any] | None = None, data_dir: Path | None = No
                 sendspin.set_latency_ms(int(body["latency_ms"]))
             if body.get("reconnect"):
                 await sendspin.reconnect()
-            manager.broadcast_sendspin_status(sendspin.status_dict())
+            manager.broadcast("sendspin_status", {"sendspin": sendspin.status_dict()})
         return web.json_response({"sendspin": sendspin.status_dict()})
 
     async def handle_ws(req: web.Request) -> web.WebSocketResponse:
@@ -320,11 +308,15 @@ def create_app(options: dict[str, Any] | None = None, data_dir: Path | None = No
     return app
 
 
-def main() -> None:
-    opts = load_options()
-    port = int(opts.get("api_port", 8099))
-    _LOGGER.info("Starting Govee H6870 Local Engine on http://0.0.0.0:%d", port)
-    web.run_app(create_app(opts), host="0.0.0.0", port=port, print=None)
+def main(argv: Sequence[str] | None = None) -> None:
+    cfg = parse_cli_args(argv)
+    _LOGGER.info(
+        "Starting Govee H6870 Local Engine on http://%s:%d (data_dir=%s)",
+        cfg.api_host,
+        cfg.api_port,
+        cfg.data_dir,
+    )
+    web.run_app(create_app(cfg), host=cfg.api_host, port=cfg.api_port, print=None)
 
 
 if __name__ == "__main__":
