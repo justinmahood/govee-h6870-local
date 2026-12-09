@@ -125,7 +125,7 @@ def create_app(
         await wled.stop()
         await sendspin.stop()
         ddp_rx.stop()
-        manager.close_all()
+        await asyncio.to_thread(manager.close_all)
 
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)
@@ -184,7 +184,7 @@ def create_app(
                 "scene_count": len(manager.catalog.scenes),
                 "sendspin": sendspin.status_dict(),
                 "wled": wled.status_dict(),
-                "devices": manager.list_devices(),
+                "devices": await asyncio.to_thread(manager.list_devices),
             }
         )
 
@@ -192,7 +192,7 @@ def create_app(
         return web.json_response({"scenes": manager.catalog.summary_list()})
 
     async def handle_devices(_req: web.Request) -> web.Response:
-        return web.json_response({"devices": manager.list_devices()})
+        return web.json_response({"devices": await asyncio.to_thread(manager.list_devices)})
 
     async def handle_discover(_req: web.Request) -> web.Response:
         devs = await asyncio.to_thread(manager.run_discovery)
@@ -210,7 +210,7 @@ def create_app(
             body.get("name"),
             str(body.get("sku", "H6870")),
         )
-        return web.json_response({"device": dev.to_dict(), "devices": manager.list_devices()})
+        return web.json_response({"device": await asyncio.to_thread(dev.to_dict), "devices": await asyncio.to_thread(manager.list_devices)})
 
     async def handle_command(req: web.Request) -> web.Response:
         dev_id = req.match_info["id"]
@@ -270,7 +270,7 @@ def create_app(
         body = await req.json() if req.can_read_body else {}
         dev.mapper_reset()
         if body.get("clear_saved"):
-            dev.mapper_clear_saved()
+            await asyncio.to_thread(dev.mapper_clear_saved)
         return web.json_response({"ok": True})
 
     async def handle_mapper_solve(req: web.Request) -> web.Response:
@@ -316,7 +316,7 @@ def create_app(
                 "music_visualizers": _all_music_names(),
             },
         )
-        manager.broadcast_all_devices()
+        await asyncio.to_thread(manager.broadcast_all_devices)
         return web.json_response({"preset": preset.to_dict(), "presets": manager.preset_store.list_dicts()})
 
     async def handle_presets_delete(req: web.Request) -> web.Response:
@@ -333,7 +333,7 @@ def create_app(
                 "music_visualizers": _all_music_names(),
             },
         )
-        manager.broadcast_all_devices()
+        await asyncio.to_thread(manager.broadcast_all_devices)
         return web.json_response({"deleted": removed.id, "presets": manager.preset_store.list_dicts()})
 
     async def handle_ws_designer(req: web.Request) -> web.WebSocketResponse:
@@ -406,6 +406,13 @@ def create_app(
                             speed_pct=float(state["speed"]),
                         )
 
+                        if state["send_to_tree"] and dev is not None and not dev.on:
+                            state["send_to_tree"] = False
+                            await ws.send_json({
+                                "type": "tree_output",
+                                "enabled": False,
+                                "message": "Turn on the strand to send live frames.",
+                            })
                         if state["send_to_tree"] and dev is not None:
                             if target is not dev:
                                 await release_target()
@@ -476,7 +483,11 @@ def create_app(
         finally:
             stopping = True
             try:
+                await asyncio.shield(loop_task)
+            except asyncio.CancelledError:
+                # Let the current executor write finish before releasing its lease.
                 await loop_task
+                raise
             finally:
                 await release_target()
         return ws
@@ -491,7 +502,7 @@ def create_app(
                 {
                     "type": "snapshot",
                     "version": VERSION,
-                    "devices": manager.list_devices(),
+                    "devices": await asyncio.to_thread(manager.list_devices),
                     "palettes": list(PALETTES.keys()),
                     "stream_effects": _all_stream_names(),
                     "music_visualizers": _all_music_names(),

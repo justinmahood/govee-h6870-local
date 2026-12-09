@@ -492,10 +492,10 @@ class WledBridge:
                     self._audiosync_active = False
                     self._audio.playing = False
                     self.manager.broadcast("wled_status", {"wled": self.status_dict()})
-                    self.manager.release_source("wled_audiosync")
+                    await asyncio.to_thread(self.manager.release_source, "wled_audiosync")
                 else:
                     for dev in self.manager.ordered_devices():
-                        if not dev.can_accept_source("wled_audiosync"):
+                        if not await asyncio.to_thread(dev.can_accept_source, "wled_audiosync"):
                             continue
                         eng = self._engines.get(dev.id)
                         if eng is None:
@@ -512,7 +512,7 @@ class WledBridge:
                             speed=float(dev.speed),
                             custom_preset=self.manager.preset_store.find_by_name(dev.music_visualizer),
                         )
-                        dev.push_music_frame(leds, source="wled_audiosync")
+                        await asyncio.to_thread(dev.push_music_frame, leds, source="wled_audiosync")
             sleep_s = period - (time.monotonic() - t0)
             await asyncio.sleep(max(0.005, sleep_s))
 
@@ -606,12 +606,12 @@ class WledBridge:
     async def stop(self) -> None:
         self._stop = True
         if self._render_task:
-            self._render_task.cancel()
             try:
                 await self._render_task
             except asyncio.CancelledError:
                 pass
             self._render_task = None
+            await asyncio.to_thread(self.manager.release_source, "wled_audiosync")
         if self._udp_transport:
             self._udp_transport.close()
             self._udp_transport = None

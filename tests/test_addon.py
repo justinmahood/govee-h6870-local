@@ -9,6 +9,7 @@ import py_compile
 import struct
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 import xml.etree.ElementTree as ET
@@ -214,6 +215,30 @@ class TestAddonServerAPI(AioHTTPTestCase):
         await super().tearDownAsync()
         self._patcher.stop()
         self._tmpdir.cleanup()
+
+    async def test_busy_device_snapshot_keeps_http_loop_responsive(self) -> None:
+        device = (await (await self.client.get("/api/devices")).json())["devices"][0]
+        entered = threading.Event()
+        release = threading.Event()
+
+        def delay_write(*_args, **_kwargs):
+            entered.set()
+            self.assertTrue(release.wait(3))
+
+        self._mock_client.set_color.side_effect = delay_write
+        command = asyncio.create_task(self.client.post(
+            f"/api/devices/{device['id']}/command", json={"rgb": [1, 2, 3]}
+        ))
+        try:
+            self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+            snapshot = asyncio.create_task(self.client.get("/api/devices"))
+            response = await asyncio.wait_for(self.client.get("/api/scenes"), 1)
+            self.assertEqual(response.status, 200)
+            self.assertFalse(snapshot.done())
+        finally:
+            release.set()
+            self.assertEqual((await command).status, 200)
+        self.assertEqual((await snapshot).status, 200)
 
     async def test_http_endpoints_and_ws_push(self) -> None:
         # 1. Ingress UI HTML & static assets (no-cache + traversal guard)

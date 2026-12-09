@@ -226,9 +226,10 @@ class H6870Device:
     def _stop_stream(self) -> None:
         if self._stream_thread and self._stream_thread.is_alive():
             self._stream_stop.set()
-            self._stream_thread.join()
+            self._stream_thread.join(timeout=1.5)
+            if self._stream_thread.is_alive() and self._io_lock.locked():
+                raise TimeoutError("Stream worker is still writing to the controller")
         self._stream_thread = None
-        self._stream_stop.clear()
 
     def _disarm_razer_locked(self) -> None:
         if self._razer_armed:
@@ -268,14 +269,17 @@ class H6870Device:
                     speed_pct=float(self.speed),
                 )
 
-        self._stream_stop.clear()
+        stop = threading.Event()
+        self._stream_stop = stop
 
         def worker() -> None:
             with self._io_lock:
+                if stop.is_set():
+                    return
                 self._arm_razer_locked()
             t0 = time.monotonic()
             frames = 0
-            while not self._stream_stop.is_set():
+            while not stop.is_set():
                 interval = 1.0 / max(5, min(self.max_fps, self.stream_fps))
                 elapsed = time.monotonic() - t0
                 leds = renderer(elapsed)
@@ -283,13 +287,13 @@ class H6870Device:
                     leds = list(reversed(leds))
                 mapped = map_250_to_243(leds)
                 with self._io_lock:
-                    if not self._stream_stop.is_set():
+                    if not stop.is_set():
                         self._client.razer_colors(mapped)
                 frames += 1
                 next_t = t0 + frames * interval
                 wait_s = next_t - time.monotonic()
                 if wait_s > 0:
-                    self._stream_stop.wait(wait_s)
+                    stop.wait(wait_s)
                 elif wait_s < -0.5:
                     # Resync clock if FPS changed dramatically
                     t0 = time.monotonic()
@@ -541,6 +545,11 @@ class H6870Device:
         source = self._normalize_source_id(source)
         self._arbiter.release(source)
         if source == self._owner:
+            successor = self._arbiter.active_source()
+            if successor is not None:
+                self._owner = successor
+                self._last_live_frame = 0.0
+                return
             baseline = self._baseline
             self._restore_saved_state(baseline)
             self._clear_owner()
@@ -734,7 +743,8 @@ class DeviceManager:
         self.catalog = SceneCatalog()
         self.preset_store = PresetStore(self.data_dir)
         self.devices: dict[str, H6870Device] = {}
-        self.ordered_ids: list[str] = []
+        self._state_lock = threading.RLock()  # Serialize device registration.
+        self._inventory: tuple[H6870Device, ...] = ()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
 
@@ -819,6 +829,7 @@ class DeviceManager:
         except Exception as exc:
             _LOGGER.warning("Failed saving devices.json: %s", exc)
 
+    @serialized
     def _add_device(
         self,
         ip: str,
@@ -855,7 +866,7 @@ class DeviceManager:
             preset_store=self.preset_store,
         )
         self.devices[dev.id] = dev
-        self.ordered_ids.append(dev.id)
+        self._inventory = (*self._inventory, dev)
         if persist:
             self._save_persisted_devices()
         self._broadcast_device(dev)
@@ -907,11 +918,11 @@ class DeviceManager:
         return self.list_devices()
 
     def ordered_devices(self) -> list[H6870Device]:
-        return [self.devices[i] for i in self.ordered_ids if i in self.devices]
+        return list(self._inventory)
 
     def list_devices(self) -> list[dict[str, Any]]:
         return [d.to_dict() for d in self.ordered_devices()]
 
     def close_all(self) -> None:
-        for d in self.devices.values():
+        for d in self.ordered_devices():
             d.close()

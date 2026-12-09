@@ -59,6 +59,19 @@ class TestOwnership(unittest.TestCase):
         self.dev.release_realtime_source("designer:first")
         self.assertEqual((self.dev.mode, self.dev.effect), ("scene", scene))
 
+    def test_preview_release_hands_back_to_music_without_disarming(self):
+        self.dev.push_music_frame(self.frame)
+        self.dev.push_designer_frame(self.frame)
+        self.client.reset_mock()
+        self.dev.release_realtime_source("designer")
+        self.assertFalse(self.client.mock_calls)
+        self.dev.push_music_frame(self.frame)
+        self.assertEqual(self.dev.mode, "music")
+        self.client.razer_arm.assert_not_called()
+        self.dev.release_realtime_source("sendspin")
+        self.assertEqual(self.dev.mode, "color")
+        self.client.razer_arm.assert_called_once_with(False)
+
     def test_ddp_timeout_and_policy_change_restore_white(self):
         self.dev.apply_command({"kelvin": 3200})
         with patch("time.monotonic", return_value=10):
@@ -83,6 +96,30 @@ class TestOwnership(unittest.TestCase):
         self.dev.release_realtime_source("designer")
         self.assertEqual((self.dev.mode, self.dev.effect), ("stream", effect))
         self.assertTrue(self.dev._stream_thread.is_alive())
+
+    def test_stalled_renderer_cannot_write_after_stream_replacement(self):
+        entered = threading.Event()
+        resume = threading.Event()
+
+        def stalled_renderer(_elapsed):
+            entered.set()
+            resume.wait(5)
+            return self.frame
+
+        with patch.dict("govee_h6870.engine.device_manager.STREAM_EFFECTS",
+                        {"stalled": lambda *_: stalled_renderer}):
+            self.dev.apply_command({"effect": "stalled"})
+            try:
+                self.assertTrue(entered.wait(2))
+                worker = self.dev._stream_thread
+                self.dev.apply_command({"rgb": [1, 2, 3]})
+                self.dev.push_external_ddp_frame(self.frame)
+                self.client.razer_colors.assert_called_once()
+            finally:
+                resume.set()
+            worker.join(2)
+            self.assertFalse(worker.is_alive())
+            self.client.razer_colors.assert_called_once()
 
     def test_calibration_session_preempts_inputs_and_expires(self):
         with patch("time.monotonic", return_value=10):
