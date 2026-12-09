@@ -58,7 +58,10 @@ govee-h6870-local/
 ## Home Assistant Setup
 
 ### 1. Install the Add-on
-1. In Home Assistant: **Settings -> Apps (Add-ons) -> Store -> Repositories** and add `https://github.com/justinmahood/govee-h6870-local`.
+
+[![Add Add-on Repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjustinmahood%2Fgovee-h6870-local)
+
+1. Click the button above (or go to **Settings -> Apps (Add-ons) -> Store -> Repositories** and add `https://github.com/justinmahood/govee-h6870-local`).
 2. Install **Govee H6870 Local Engine**, enable **Start on boot** and **Show in sidebar**, and click **Start**.
 3. If another Govee integration binds UDP `4002`, configure a static device IP under **Configuration**:
    ```yaml
@@ -74,11 +77,17 @@ docker run --network host -v h6870_data:/data govee-h6870-engine
 ```
 
 ### 2. Install the Integration
-- **HACS:** HACS -> Integrations -> Custom repositories -> add this repo (Category: *Integration*) -> Download -> Restart Home Assistant.
+
+[![Open repository in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=justinmahood&repository=govee-h6870-local&category=integration)
+
+- **HACS:** Click the button above (or add this repo as a custom Integration repository in HACS), click **Download**, and restart Home Assistant.
 - **Manual:** Copy `custom_components/govee_h6870` to `/config/custom_components/govee_h6870` and restart Home Assistant.
 
 ### 3. Configure the Integration
-1. **Settings -> Devices & Services -> Add Integration -> Govee H6870 Local**.
+
+[![Add Integration in Home Assistant](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=govee_h6870)
+
+1. Click the button above (or go to **Settings -> Devices & Services -> Add Integration -> Govee H6870 Local**).
 2. Leave the URL at `http://localhost:8099` (or enter your engine host) and submit.
 3. Exposed entities per strand:
    - `light.*`: power, brightness, RGB, Kelvin (`2000K-9000K`), and effect picker (`Off`, 3D/2D streams, built-in scenes)
