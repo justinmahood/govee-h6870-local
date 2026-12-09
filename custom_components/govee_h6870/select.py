@@ -1,4 +1,4 @@
-"""Select platform for Govee H6870 Local (Palette presets & full 161-scene catalog)."""
+"""Select platform for Govee H6870 Local (Palette, 161 Onboard Scenes, Sync Priority, Visualizers)."""
 
 from __future__ import annotations
 
@@ -6,12 +6,25 @@ from typing import Any
 
 from homeassistant.components.select import SelectEntity
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
 from .coordinator import GoveeH6870Client
 from .entity import H6870BaseEntity
+
+_SYNC_OPTIONS = ["off", "sendspin", "wled_ddp"]
+_LEGACY_SYNC_ALIASES = {
+    "off (manual)": "off",
+    "sendspin (clock + art)": "sendspin",
+    "wled sync / ddp": "wled_ddp",
+}
+_SYNC_ICONS = {
+    "off": "mdi:sync-off",
+    "sendspin": "mdi:music-circle",
+    "wled_ddp": "mdi:lan-connect",
+}
 
 
 async def async_setup_entry(
@@ -47,7 +60,7 @@ async def async_setup_entry(
 class H6870PaletteSelect(H6870BaseEntity, SelectEntity):
     """Selects a color palette for 3D streams and customizable type=5 onboard scenes."""
 
-    _attr_name = "Palette"
+    _attr_translation_key = "palette"
     _attr_icon = "mdi:palette"
 
     def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
@@ -63,6 +76,19 @@ class H6870PaletteSelect(H6870BaseEntity, SelectEntity):
         pal = self._dev.get("palette", "Default")
         return pal if pal in self.options else None
 
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        raw_cols = self._dev.get("custom_colors") or []
+        hex_cols = [
+            f"#{int(c[0]):02X}{int(c[1]):02X}{int(c[2]):02X}"
+            for c in raw_cols
+            if isinstance(c, (list, tuple)) and len(c) == 3
+        ]
+        return {
+            "custom_colors_active": bool(hex_cols),
+            "custom_colors": hex_cols,
+        }
+
     async def async_select_option(self, option: str) -> None:
         await self._client.async_send_command(self._device_id, {"palette": option})
 
@@ -70,7 +96,7 @@ class H6870PaletteSelect(H6870BaseEntity, SelectEntity):
 class H6870AllScenesSelect(H6870BaseEntity, SelectEntity):
     """Browse and trigger any of all 161 offline H6870 built-in scenes."""
 
-    _attr_name = "Built-in Scene (All 161)"
+    _attr_translation_key = "all_scenes"
     _attr_icon = "mdi:sparkles"
 
     def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
@@ -96,42 +122,36 @@ class H6870AllScenesSelect(H6870BaseEntity, SelectEntity):
             await self._client.async_send_command(self._device_id, {"scene": option})
 
 
-_SYNC_LABELS = {
-    "off": "Off (Manual)",
-    "sendspin": "Sendspin (Clock + Art)",
-    "wled_ddp": "WLED Sync / DDP",
-}
-_SYNC_BY_LABEL = {v: k for k, v in _SYNC_LABELS.items()}
-
-
 class H6870SyncSourceSelect(H6870BaseEntity, SelectEntity):
     """Live audio/pixel sync priority (Off, Sendspin 3D Tree, or exclusive WLED/DDP)."""
 
-    _attr_name = "Live Sync Priority"
-    _attr_icon = "mdi:swap-horizontal-circle"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_translation_key = "sync_source"
+    _attr_options = _SYNC_OPTIONS
 
     def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
         super().__init__(client, device_id)
         self._attr_unique_id = f"{device_id}_sync_source"
 
     @property
-    def options(self) -> list[str]:
-        return list(_SYNC_LABELS.values())
+    def icon(self) -> str:
+        return _SYNC_ICONS.get(self.current_option or "off", "mdi:swap-horizontal-circle")
 
     @property
     def current_option(self) -> str | None:
         src = str(self._dev.get("sync_source") or "sendspin")
-        return _SYNC_LABELS.get(src, "Off (Manual)")
+        return src if src in _SYNC_OPTIONS else "off"
 
     async def async_select_option(self, option: str) -> None:
-        src = _SYNC_BY_LABEL.get(option, "off")
+        normalized = option.strip().lower()
+        src = normalized if normalized in _SYNC_OPTIONS else _LEGACY_SYNC_ALIASES.get(normalized, "off")
         await self._client.async_send_command(self._device_id, {"sync_source": src})
 
 
 class H6870MusicVisualizerSelect(H6870BaseEntity, SelectEntity):
-    """Selects which audio-reactive visualizer renders during Music Assistant playback."""
+    """Selects which audio-reactive visualizer renders during Sendspin or WLED AudioSync playback."""
 
-    _attr_name = "Music Visualizer"
+    _attr_translation_key = "music_visualizer"
     _attr_icon = "mdi:music-note"
 
     def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
@@ -142,6 +162,7 @@ class H6870MusicVisualizerSelect(H6870BaseEntity, SelectEntity):
     def options(self) -> list[str]:
         return list(
             self._dev.get("music_visualizers")
+            or self._client.music_visualizers
             or self._client.sendspin.get("visualizers")
             or [
                 "Beat Scroll",

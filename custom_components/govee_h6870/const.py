@@ -11,8 +11,10 @@ PLATFORMS: list[Platform] = [
     Platform.SELECT,
     Platform.NUMBER,
     Platform.SENSOR,
+    Platform.BUTTON,
 ]
 
 SERVICE_PLAY_SCENE = "play_scene"
 SERVICE_PLAY_CUSTOM_SCENE = "play_custom_scene"
+SERVICE_STOP_EFFECT = "stop_effect"
 SERVICE_DISCOVER = "discover"

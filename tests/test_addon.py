@@ -49,9 +49,32 @@ class TestStaticAndCatalog(unittest.TestCase):
             ROOT / "custom_components/govee_h6870/strings.json",
             ROOT / "custom_components/govee_h6870/translations/en.json",
         ]
+        parsed: dict[str, dict] = {}
         for f in json_files:
             data = json.loads(f.read_text(encoding="utf-8"))
             self.assertIsInstance(data, dict)
+            parsed[f.name] = data
+
+        # strings.json and translations/en.json must stay identical
+        self.assertEqual(parsed["strings.json"], parsed["en.json"])
+
+        # Every entity translation_key across HA platforms must exist in strings.json
+        strings_entity = parsed["strings.json"].get("entity", {})
+        expected_keys = {
+            "sensor": ("active_mode", "live_sync_status", "ddp_fps", "geometry_map"),
+            "select": ("palette", "all_scenes", "sync_source", "music_visualizer"),
+            "number": ("effect_speed", "stream_fps", "sensitivity", "smoothing", "sendspin_sync_offset"),
+            "button": ("stop_effect", "discover_lan", "reconnect_sendspin"),
+        }
+        for platform, keys in expected_keys.items():
+            self.assertIn(platform, strings_entity)
+            for k in keys:
+                self.assertIn(k, strings_entity[platform], f"Missing translation for {platform}.{k}")
+
+        # Required service translations and reconfigure flow strings
+        self.assertIn("reconfigure", parsed["strings.json"]["config"]["step"])
+        for svc in ("play_scene", "play_custom_scene", "stop_effect", "discover"):
+            self.assertIn(svc, parsed["strings.json"]["services"])
 
     def test_scene_catalog_all_161_and_checksums(self) -> None:
         cat = SceneCatalog()

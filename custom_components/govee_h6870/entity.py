@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlparse
 
 from homeassistant.core import callback
 from homeassistant.helpers.device_registry import DeviceInfo
@@ -10,6 +11,19 @@ from homeassistant.helpers.entity import Entity
 
 from .const import DOMAIN
 from .coordinator import GoveeH6870Client
+
+_LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
+
+
+def _public_configuration_url(base_url: str) -> str | None:
+    """Return configuration_url only if it is reachable from other LAN devices (non-loopback)."""
+    try:
+        host = (urlparse(base_url).hostname or "").strip().lower()
+    except ValueError:
+        return None
+    if not host or host in _LOOPBACK_HOSTS:
+        return None
+    return base_url
 
 
 class H6870BaseEntity(Entity):
@@ -38,9 +52,9 @@ class H6870BaseEntity(Entity):
             identifiers={(DOMAIN, self._device_id)},
             name=d.get("name", f"Govee H6870 ({self._device_id})"),
             manufacturer="Govee",
-            model=f"{d.get('sku', 'H6870')} (Local Engine)",
+            model=str(d.get("sku", "H6870")),
             sw_version=self._client.version or None,
-            configuration_url=self._client.base_url,
+            configuration_url=_public_configuration_url(self._client.base_url),
         )
 
     async def async_added_to_hass(self) -> None:
