@@ -34,9 +34,11 @@
   .seg-btn.selected { background: var(--accent); color: #fff; }
   .info-box { width: 100%; padding: 10px; background: #0e1420; border: 1px solid var(--border); border-radius: 8px; font-size: 0.82rem; color: var(--muted); line-height: 1.45; }
   .slider-lbl { width: 112px; font-size: 0.86rem; display: inline-flex; align-items: center; gap: 5px; position: relative; }
+  .tip-wrap { position: relative; display: inline-flex; align-items: center; gap: 5px; }
   .tip { display: inline-flex; align-items: center; justify-content: center; width: 16px; height: 16px; border-radius: 50%; background: #1e293b; border: 1px solid #3b4b68; color: var(--muted); font-size: 0.7rem; font-weight: 700; cursor: help; flex-shrink: 0; user-select: none; outline: none; }
   .tip:hover, .tip:focus { background: var(--accent); border-color: var(--accent); color: #fff; }
-  .tip-box { display: none; position: absolute; left: 0; bottom: calc(100% + 8px); width: 270px; max-width: calc(100vw - 48px); padding: 9px 11px; background: #0b1220; border: 1px solid #3b82f6; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.55); color: var(--text); font-size: 0.77rem; font-weight: 400; line-height: 1.45; z-index: 50; pointer-events: none; text-align: left; }
+  .tip-box { display: none; position: absolute; left: 0; bottom: calc(100% + 8px); width: 270px; max-width: calc(100vw - 48px); padding: 9px 11px; background: #0b1220; border: 1px solid #3b82f6; border-radius: 8px; box-shadow: 0 8px 24px rgba(0,0,0,0.55); color: var(--text); font-size: 0.77rem; font-weight: 400; line-height: 1.45; z-index: 60; pointer-events: none; text-align: left; white-space: normal; }
+  .tip-right .tip-box { left: auto; right: 0; }
   .tip-box strong { color: #93c5fd; }
   .tip-box .dir { display: block; margin-top: 4px; color: #cbd5e1; }
   .tip:hover .tip-box, .tip:focus .tip-box { display: block; }
@@ -53,6 +55,20 @@
   video, canvas { width: 100%; border-radius: 8px; background: #000; display: block; }
   progress { width: 100%; height: 9px; margin-top: 8px; }
   #mapLog { font-family: ui-monospace, monospace; font-size: 0.78rem; white-space: pre-wrap; background: #090d14; padding: 9px; border-radius: 8px; max-height: 150px; overflow: auto; margin-top: 8px; color: #cbd5e1; }
+  .layer-card { background: #0e1420; border: 1px solid var(--border); border-radius: 9px; padding: 10px; margin-top: 8px; }
+  .layer-card.muted { opacity: 0.52; }
+  .layer-hdr { display: flex; align-items: center; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+  .mini-btn { padding: 4px 8px; font-size: 0.76rem; border-radius: 6px; }
+  .param-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px; margin-top: 8px; }
+  @media (max-width: 560px) { .param-grid { grid-template-columns: 1fr; } }
+  .param-item { display: flex; flex-direction: column; gap: 2px; font-size: 0.78rem; color: var(--muted); }
+  .param-item input[type="range"] { min-width: 0; width: 100%; }
+  .mod-row { display: flex; flex-wrap: wrap; align-items: center; gap: 5px; margin-top: 6px; padding: 6px; background: #090e18; border: 1px solid #1f2a3d; border-radius: 6px; font-size: 0.76rem; }
+  .mod-row select, .mod-row input[type="number"] { padding: 4px 6px; font-size: 0.76rem; }
+  .meter-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6px; margin-top: 8px; }
+  .meter-col { font-size: 0.72rem; color: var(--muted); }
+  .meter-track { height: 7px; background: #0b0f17; border-radius: 4px; overflow: hidden; margin-top: 3px; border: 1px solid var(--border); }
+  .meter-fill { height: 100%; width: 0%; background: var(--accent); transition: width 45ms linear; }
 </style>
 </head>
 <body>
@@ -72,6 +88,7 @@
 
   <div class="tabs">
     <button class="tab active" data-tab="control">Control &amp; 3D Streams</button>
+    <button class="tab" data-tab="designer">Visualizer Designer</button>
     <button class="tab" data-tab="scenes">All 161 Scenes &amp; Palette Studio</button>
     <button class="tab" data-tab="mapper">3D Camera Mapper &amp; xLights</button>
   </div>
@@ -240,6 +257,116 @@
     </div>
   </div>
 
+  <!-- TAB 4: VISUALIZER & ANIMATION DESIGNER -->
+  <div id="tab-designer" class="panel">
+    <div class="grid">
+      <div class="card">
+        <h2>Live 3D Preview &amp; Audio Test Bench</h2>
+        <canvas id="desCanvas" width="480" height="360" style="cursor:grab;touch-action:none"></canvas>
+        <div class="row">
+          <span class="tip-wrap">
+            <button id="btnDesTree" class="sec">Send Live to Tree: OFF</button>
+            <span class="tip" tabindex="0" role="button" aria-label="Send Live to Tree help">?<span class="tip-box"><strong>Send Live to Tree</strong><br>Streams your draft directly to the physical lights in real time (even if Live Sync is Off). Automatically restores your previous light state when turned off or when you leave this tab.</span></span>
+          </span>
+          <button id="btnDesPause" class="sec">Pause</button>
+          <button id="btnDesSpin" class="chip selected">Auto-Spin</button>
+          <button id="btnDesFront" class="chip">Front</button>
+          <button id="btnDesTop" class="chip">Top</button>
+        </div>
+        <div class="row">
+          <span class="slider-lbl" style="width:120px">Preview Speed
+            <span class="tip" tabindex="0" role="button" aria-label="Preview Speed help">?<span class="tip-box"><strong>Preview Speed (0–100)</strong><br>Simulates your device's Effect Speed slider.<span class="dir"><strong>&larr; Left:</strong> slower motion across all layers.</span><span class="dir"><strong>&rarr; Right:</strong> faster waves, sweeps, and ripples.</span></span></span>
+          </span>
+          <input id="rngDesSpeed" type="range" min="0" max="100" value="50" />
+          <span id="lblDesSpeed" style="width:42px;text-align:right">50</span>
+        </div>
+        <div style="margin-top:12px;padding:10px;background:#0e1420;border:1px solid var(--border);border-radius:8px">
+          <div class="row" style="margin-top:0;justify-content:space-between">
+            <span class="tip-wrap">
+              <strong style="font-size:0.84rem">Audio Simulator</strong>
+              <span class="tip" tabindex="0" role="button" aria-label="Audio Simulator help">?<span class="tip-box"><strong>Audio Test Bench</strong><br>Feeds synthetic bass, mids, highs, and beats into your draft so you can design audio-reactive visualizers without playing music.<span class="dir"><strong>Live Music:</strong> mirrors real Sendspin or WLED AudioSync audio whenever Music Assistant is playing.</span><span class="dir"><strong>Tap Beat / Downbeat:</strong> manually fires a regular beat (<em>peak</em>) or bar-1 accent (<em>downbeat</em>).</span></span></span>
+            </span>
+            <span id="desAudioStatus" style="font-size:0.76rem;color:var(--muted)">Synthetic 120 BPM</span>
+          </div>
+          <div class="row">
+            <select id="desAudioMode" style="flex:1">
+              <option value="beat_120">Beat Loop (Kick / Snare / Hat)</option>
+              <option value="bass_drop">Heavy Bass Drop</option>
+              <option value="treble_sparkle">Sparkly Treble</option>
+              <option value="calm">Calm Ambient</option>
+              <option value="live">Live Music (Sendspin / WLED)</option>
+              <option value="manual">Manual Sliders</option>
+            </select>
+            <button id="btnTapBeat" class="sec mini-btn">Tap Beat</button>
+            <button id="btnTapDownbeat" class="sec mini-btn">Tap Downbeat</button>
+          </div>
+          <div id="desBpmRow" class="row">
+            <span style="width:52px;font-size:0.8rem">BPM</span>
+            <input id="rngDesBpm" type="range" min="60" max="180" step="2" value="120" />
+            <span id="lblDesBpm" style="width:42px;text-align:right;font-size:0.8rem">120</span>
+          </div>
+          <div id="desManualBox" style="display:none;margin-top:6px">
+            <div class="row"><span style="width:52px;font-size:0.78rem">Bass</span><input id="rngManBass" type="range" min="0" max="100" value="50" /><span id="lblManBass" style="width:36px;text-align:right;font-size:0.78rem">50%</span></div>
+            <div class="row"><span style="width:52px;font-size:0.78rem">Mids</span><input id="rngManMids" type="range" min="0" max="100" value="40" /><span id="lblManMids" style="width:36px;text-align:right;font-size:0.78rem">40%</span></div>
+            <div class="row"><span style="width:52px;font-size:0.78rem">Highs</span><input id="rngManHighs" type="range" min="0" max="100" value="35" /><span id="lblManHighs" style="width:36px;text-align:right;font-size:0.78rem">35%</span></div>
+          </div>
+          <div class="meter-grid">
+            <div class="meter-col">Bass<div class="meter-track"><div id="mtrBass" class="meter-fill" style="background:#ef4444"></div></div></div>
+            <div class="meter-col">Mids<div class="meter-track"><div id="mtrMids" class="meter-fill" style="background:#22c55e"></div></div></div>
+            <div class="meter-col">Highs<div class="meter-track"><div id="mtrHighs" class="meter-fill" style="background:#38bdf8"></div></div></div>
+            <div class="meter-col">Peak<div class="meter-track"><div id="mtrPeak" class="meter-fill" style="background:#f59e0b"></div></div></div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Preset &amp; Layer Stack</h2>
+        <div class="row" style="margin-top:0">
+          <select id="desPresetSelect" style="flex:1;min-width:160px"></select>
+          <button id="btnDesNew" class="sec mini-btn">New Blank</button>
+          <button id="btnDesExport" class="sec mini-btn" title="Copy preset JSON to clipboard">Export JSON</button>
+          <button id="btnDesImport" class="sec mini-btn" title="Paste preset JSON">Import JSON</button>
+        </div>
+        <div class="row">
+          <input id="desName" type="text" placeholder="Preset Name" style="flex:1;min-width:140px" />
+          <span class="tip-wrap tip-right">
+            <select id="desCat">
+              <option value="music">Music Visualizer</option>
+              <option value="stream">3D Stream</option>
+              <option value="both">Both (Stream + Music)</option>
+            </select>
+            <span class="tip" tabindex="0" role="button" aria-label="Preset Category help">?<span class="tip-box"><strong>Where This Preset Appears</strong><span class="dir"><strong>Music Visualizer:</strong> appears under 3D Audio Visualizers (Sendspin &amp; WLED AudioSync) and HA's Music Visualizer select.</span><span class="dir"><strong>3D Stream:</strong> appears under Real-Time 3D Streams and HA's Light Effects dropdown.</span><span class="dir"><strong>Both:</strong> available in both lists.</span></span></span>
+          </span>
+          <span class="tip-wrap tip-right">
+            <select id="desPalette"></select>
+            <span class="tip" tabindex="0" role="button" aria-label="Preset Palette help">?<span class="tip-box"><strong>Color Palette</strong><span class="dir"><strong>Default:</strong> follows the tree's currently selected palette (or live album-art colors during Sendspin playback).</span><span class="dir"><strong>Named / Custom Colors:</strong> locks specific colors into this preset.</span></span></span>
+          </span>
+        </div>
+        <div id="desCustomColsRow" class="row" style="display:none;padding:8px;background:#0e1420;border-radius:8px">
+          <span style="font-size:0.78rem;color:var(--muted)">Custom Colors:</span>
+          <input id="dc1" type="color" value="#ff2244" />
+          <input id="dc2" type="color" value="#22dd66" />
+          <input id="dc3" type="color" value="#ffdd66" />
+          <input id="dc4" type="color" value="#3399ff" />
+        </div>
+        <div class="row" style="justify-content:space-between;margin-top:12px">
+          <span class="tip-wrap">
+            <strong style="font-size:0.86rem">Layers (bottom &rarr; top)</strong>
+            <span class="tip" tabindex="0" role="button" aria-label="Layers help">?<span class="tip-box"><strong>Composable Layer Stack</strong><br>Layers render in order from #1 (bottom base) up to #6 (top). Combine a calm base layer (<em>replace</em>) with glowing overlays like ripples or sparkles (<em>add</em>), or use <em>multiply</em> to carve moving masks.</span></span>
+          </span>
+          <button id="btnAddLayer" class="sec mini-btn">+ Add Layer</button>
+        </div>
+        <div id="desLayers"></div>
+        <div class="row" style="margin-top:12px">
+          <button id="btnDesSave" class="ok">Save Preset</button>
+          <button id="btnDesSaveApply">Save &amp; Apply</button>
+          <button id="btnDesDelete" class="warn" disabled>Delete</button>
+        </div>
+        <div id="desStatus" style="font-size:0.8rem;color:var(--muted);margin-top:6px"></div>
+      </div>
+    </div>
+  </div>
+
 <script>
 const $ = id => document.getElementById(id);
 let devices = [];
@@ -276,11 +403,14 @@ async function sendCmd(data) {
 // Tabs
 document.querySelectorAll('.tab').forEach(btn => {
   btn.onclick = () => {
+    const prevTab = document.querySelector('.tab.active')?.dataset.tab;
     document.querySelectorAll('.tab').forEach(b => b.classList.remove('active'));
     document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
     btn.classList.add('active');
     $('tab-' + btn.dataset.tab).classList.add('active');
     if (btn.dataset.tab === 'mapper') loadCurrentMap();
+    if (btn.dataset.tab === 'designer') openDesigner();
+    else if (prevTab === 'designer') closeDesigner();
   };
 });
 
@@ -305,6 +435,7 @@ function renderUI() {
     stream: `Add-on Stream · ${d.effect || ''}`,
     music: `Music Assistant · ${d.music_visualizer || ''}`,
     ddp: `External DDP (${d.ddp_fps} FPS)`,
+    designer: `Designer · ${d.effect || 'Preview'}`,
   }[d.mode] || d.mode;
   $('statusBadge').textContent = `${d.on ? 'ON' : 'OFF'} · ${modeLabel}${d.has_camera_map ? ' · Camera 3D' : ' · Cone 3D'}`;
   $('statusBadge').className = 'badge' + (d.on ? ' live' : '');
@@ -479,6 +610,14 @@ function connectWS() {
       renderUI();
     } else if (msg.type === 'wled_status' && msg.wled) {
       wledState = msg.wled;
+      renderUI();
+    } else if (msg.type === 'presets_update') {
+      if (msg.stream_effects) streamEffects = msg.stream_effects;
+      if (msg.music_visualizers) musicVisualizers = msg.music_visualizers;
+      if (msg.presets) {
+        desSavedPresets = msg.presets;
+        renderDesPresetPicker();
+      }
       renderUI();
     } else if (msg.type === 'device_update' && msg.device) {
       const idx = devices.findIndex(d => d.id === msg.device.id);
@@ -748,6 +887,505 @@ $('btnSolve').onclick = async () => {
   if (r.error) { mlog('Error: ' + r.error); return; }
   mlog('3D Map saved! ' + JSON.stringify(r.stats));
   loadCurrentMap();
+};
+
+// ---------- Visualizer & Animation Designer ----------
+const desCanvas = $('desCanvas'), desCtx = desCanvas.getContext('2d');
+let desSchema = null;
+let desTemplates = [];
+let desSavedPresets = [];
+let desDraft = null;
+let desEditingSavedId = null;
+let desWs = null;
+let desFrameBytes = null;
+let desSendToTree = false;
+let desPaused = false;
+let desYaw = 0.6, desPitch = 0.25, desAutoSpin = true, desDrag = null;
+
+function deepClone(obj) { return JSON.parse(JSON.stringify(obj)); }
+
+function defaultLayer(gen = 'wave') {
+  const gdef = (desSchema && desSchema.generators && desSchema.generators[gen]) || { axes: ['spiral'], default_axis: 'spiral', params: [] };
+  const params = {};
+  (gdef.params || []).forEach(p => { params[p.key] = p.default; });
+  return {
+    generator: gen,
+    axis: gdef.default_axis || (gdef.axes && gdef.axes[0]) || '',
+    blend: 'replace',
+    opacity: 1.0,
+    enabled: true,
+    color_source: 'palette',
+    solid_color: '#ffaa44',
+    color_offset: 0.0,
+    params,
+    modulators: [],
+  };
+}
+
+async function ensureDesignerLoaded() {
+  if (!currentMapData && devices.length) await loadCurrentMap();
+  if (!desSchema) {
+    const res = await api('./api/presets');
+    desSavedPresets = res.presets || [];
+    desTemplates = res.templates || [];
+    desSchema = res.schema || {};
+    populateDesPalettes();
+    renderDesPresetPicker();
+    if (!desDraft) {
+      loadDraftFrom(desSavedPresets[0] || desTemplates[0] || {
+        id: 'my_custom_viz', name: 'My Custom Visualizer', category: 'both',
+        palette: 'Christmas Classic', custom_colors: [], layers: [defaultLayer('wave')],
+      }, !!desSavedPresets[0]);
+    }
+  } else {
+    populateDesPalettes();
+    renderDesPresetPicker();
+  }
+}
+
+function populateDesPalettes() {
+  const palNames = palettes.length ? palettes : ['Default', 'Christmas Classic', 'Candy Cane', 'Warm Starlight', 'Winter Ice', 'Aurora', 'Cyberpunk', 'Cozy Fireplace'];
+  const cur = $('desPalette').value || (desDraft && (desDraft.custom_colors && desDraft.custom_colors.length ? '__custom__' : desDraft.palette)) || 'Default';
+  $('desPalette').innerHTML = palNames.map(p => `<option value="${p}">${p}</option>`).join('') + '<option value="__custom__">Custom Colors...</option>';
+  $('desPalette').value = cur;
+}
+
+function renderDesPresetPicker() {
+  const sel = $('desPresetSelect');
+  if (!sel) return;
+  let html = '';
+  if (desSavedPresets.length) {
+    html += '<optgroup label="Saved Custom Presets">' +
+      desSavedPresets.map(p => `<option value="saved:${p.id}">${p.name} (${p.category})</option>`).join('') +
+      '</optgroup>';
+  }
+  if (desTemplates.length) {
+    html += '<optgroup label="Starter Templates">' +
+      desTemplates.map(t => `<option value="tpl:${t.id}">${t.name} (${t.category})</option>`).join('') +
+      '</optgroup>';
+  }
+  sel.innerHTML = html;
+  if (desEditingSavedId && desSavedPresets.some(p => p.id === desEditingSavedId)) {
+    sel.value = 'saved:' + desEditingSavedId;
+  }
+}
+
+function loadDraftFrom(obj, isSaved) {
+  desDraft = deepClone(obj);
+  desEditingSavedId = isSaved ? desDraft.id : null;
+  if (!isSaved) {
+    desDraft.id = '';
+    if (!desDraft.name.endsWith(' Copy') && desTemplates.some(t => t.name === desDraft.name)) {
+      desDraft.name = desDraft.name;
+    }
+  }
+  $('desName').value = desDraft.name || '';
+  $('desCat').value = desDraft.category || 'both';
+  const useCustom = Array.isArray(desDraft.custom_colors) && desDraft.custom_colors.length > 0;
+  $('desPalette').value = useCustom ? '__custom__' : (desDraft.palette || 'Default');
+  $('desCustomColsRow').style.display = useCustom ? 'flex' : 'none';
+  if (useCustom) {
+    ['dc1','dc2','dc3','dc4'].forEach((id, i) => { if (desDraft.custom_colors[i]) $(id).value = desDraft.custom_colors[i]; });
+  }
+  $('btnDesDelete').disabled = !desEditingSavedId;
+  renderDesLayers();
+  pushDesignerConfig();
+}
+
+function renderDesLayers() {
+  const box = $('desLayers');
+  if (!desDraft || !desSchema) return;
+  const gens = desSchema.generators || {};
+  const blends = desSchema.blend_modes || ['replace', 'add', 'screen', 'max', 'multiply'];
+  const mSrcs = desSchema.modulator_sources || [];
+  const mTgts = desSchema.modulator_targets || [];
+  const mCurves = desSchema.modulator_curves || ['linear', 'sqrt', 'pow2'];
+
+  box.innerHTML = desDraft.layers.map((layer, idx) => {
+    const gdef = gens[layer.generator] || { axes: [], params: [] };
+    const axes = gdef.axes || [];
+    const genOpts = Object.entries(gens).map(([k, v]) => `<option value="${k}" ${layer.generator === k ? 'selected' : ''}>${v.label || k}</option>`).join('');
+    const axisHtml = axes.length
+      ? `<select class="dl-axis" data-i="${idx}" title="Axis">${axes.map(a => `<option value="${a}" ${layer.axis === a ? 'selected' : ''}>Axis: ${a}</option>`).join('')}</select>`
+      : '';
+    const blendOpts = blends.map(b => `<option value="${b}" ${layer.blend === b ? 'selected' : ''}>Blend: ${b}</option>`).join('');
+    const colOpts = ['palette', 'solid', 'album_art'].map(c => `<option value="${c}" ${layer.color_source === c ? 'selected' : ''}>Color: ${c}</option>`).join('');
+
+    const esc = s => String(s || '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+    const mkTip = (title, body, right = false) =>
+      `<span class="tip-wrap ${right ? 'tip-right' : ''}"><span class="tip" tabindex="0" role="button" aria-label="${esc(title)} help">?<span class="tip-box"><strong>${esc(title)}</strong><br>${body}</span></span></span>`;
+
+    const axisTipBody =
+      '<span class="dir"><strong>z:</strong> bottom to top height</span>' +
+      '<span class="dir"><strong>angle:</strong> around the tree trunk (0&ndash;360&deg;)</span>' +
+      '<span class="dir"><strong>radius:</strong> center trunk out to branch tips</span>' +
+      '<span class="dir"><strong>spiral:</strong> diagonal candy-cane wrap</span>' +
+      '<span class="dir"><strong>index:</strong> LED 0&rarr;249 along the wire</span>' +
+      '<span class="dir"><strong>sphere / base / center:</strong> 3D bursts or strand scroll origin</span>';
+    const blendTipBody =
+      '<span class="dir"><strong>replace:</strong> paints over layers below</span>' +
+      '<span class="dir"><strong>add:</strong> adds light/glow on top (best for sparkles &amp; ripples)</span>' +
+      '<span class="dir"><strong>screen:</strong> soft luminous blend without harsh clipping</span>' +
+      '<span class="dir"><strong>max:</strong> keeps whichever pixel is brighter</span>' +
+      '<span class="dir"><strong>multiply:</strong> darkens/masks layers below (great for moving cutouts)</span>';
+    const colorTipBody =
+      '<span class="dir"><strong>palette:</strong> samples colors from the preset palette</span>' +
+      '<span class="dir"><strong>solid:</strong> uses a single fixed color picker</span>' +
+      '<span class="dir"><strong>album_art:</strong> uses live track cover colors from Sendspin</span>';
+    const modTipBody =
+      'Dynamically drives a layer parameter using live audio or an automatic LFO wave (e.g. <em>bass &rarr; opacity</em> pulses brightness on beats).' +
+      '<span class="dir"><strong>Min / Max:</strong> output range at quietest vs loudest signal.</span>' +
+      '<span class="dir"><strong>Curve:</strong> <em>linear</em> = proportional, <em>sqrt</em> = boosts quiet sounds, <em>pow2</em> = big hits only.</span>';
+
+    const paramsHtml = (gdef.params || []).map((p, pi) => {
+      const val = layer.params && layer.params[p.key] !== undefined ? layer.params[p.key] : p.default;
+      const pTip = p.help ? mkTip(p.label, esc(p.help), pi % 2 === 1) : '';
+      if (p.type === 'select') {
+        return `<label class="param-item"><span style="display:inline-flex;align-items:center;gap:4px">${esc(p.label)} ${pTip}</span><select class="dl-param" data-i="${idx}" data-k="${p.key}">${p.options.map(o => `<option value="${o}" ${String(val) === o ? 'selected' : ''}>${o}</option>`).join('')}</select></label>`;
+      }
+      return `<label class="param-item"><span style="display:inline-flex;align-items:center;gap:4px">${esc(p.label)}: <strong class="pv-${idx}-${p.key}">${val}</strong> ${pTip}</span><input class="dl-param" data-i="${idx}" data-k="${p.key}" data-t="${p.type}" type="range" min="${p.min}" max="${p.max}" step="${p.step}" value="${val}" /></label>`;
+    }).join('');
+
+    const modsHtml = (layer.modulators || []).map((m, mi) => `
+      <div class="mod-row">
+        <select class="dm-src" data-i="${idx}" data-m="${mi}" title="Signal source (audio feature or LFO)">${mSrcs.map(s => `<option value="${s}" ${m.source === s ? 'selected' : ''}>${s}</option>`).join('')}</select>
+        <span>&rarr;</span>
+        <select class="dm-tgt" data-i="${idx}" data-m="${mi}" title="Layer parameter to control">${mTgts.map(t => `<option value="${t}" ${m.target === t ? 'selected' : ''}>${t}</option>`).join('')}</select>
+        <span>min</span><input class="dm-min" data-i="${idx}" data-m="${mi}" type="number" step="0.05" value="${m.min}" style="width:58px" title="Value when signal is 0" />
+        <span>max</span><input class="dm-max" data-i="${idx}" data-m="${mi}" type="number" step="0.05" value="${m.max}" style="width:58px" title="Value when signal is 1" />
+        <select class="dm-crv" data-i="${idx}" data-m="${mi}" title="Response curve: linear, sqrt (boosts quiet), pow2 (peaks only)">${mCurves.map(c => `<option value="${c}" ${m.curve === c ? 'selected' : ''}>${c}</option>`).join('')}</select>
+        <button class="warn mini-btn dm-del" data-i="${idx}" data-m="${mi}" title="Remove modulator">&times;</button>
+      </div>
+    `).join('');
+
+    const genTip = gdef.help ? mkTip(gdef.label || layer.generator, esc(gdef.help), false) : '';
+
+    return `
+      <div class="layer-card ${layer.enabled === false ? 'muted' : ''}">
+        <div class="layer-hdr">
+          <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap">
+            <input type="checkbox" class="dl-en" data-i="${idx}" ${layer.enabled !== false ? 'checked' : ''} title="Enable or mute this layer" />
+            <strong style="font-size:0.82rem">#${idx + 1}</strong>
+            <select class="dl-gen" data-i="${idx}">${genOpts}</select>
+            ${genTip}
+          </div>
+          <div style="display:flex;gap:4px">
+            <button class="sec mini-btn dl-up" data-i="${idx}" ${idx === 0 ? 'disabled' : ''} title="Move earlier in stack (lower layer)">&uarr;</button>
+            <button class="sec mini-btn dl-dn" data-i="${idx}" ${idx === desDraft.layers.length - 1 ? 'disabled' : ''} title="Move later in stack (higher layer)">&darr;</button>
+            <button class="sec mini-btn dl-dup" data-i="${idx}" ${desDraft.layers.length >= 6 ? 'disabled' : ''} title="Duplicate layer">Dup</button>
+            <button class="warn mini-btn dl-del" data-i="${idx}" ${desDraft.layers.length <= 1 ? 'disabled' : ''} title="Delete layer">&times;</button>
+          </div>
+        </div>
+        <div class="row" style="margin-top:6px">
+          ${axisHtml ? `<span class="tip-wrap">${axisHtml}${mkTip('Geometry Axis', axisTipBody, false)}</span>` : ''}
+          <span class="tip-wrap">${`<select class="dl-blend" data-i="${idx}">${blendOpts}</select>`}${mkTip('Blend Mode', blendTipBody, true)}</span>
+          <span class="tip-wrap tip-right">${`<select class="dl-colsrc" data-i="${idx}">${colOpts}</select>`}${mkTip('Layer Color Source', colorTipBody, true)}</span>
+          ${layer.color_source === 'solid' ? `<input type="color" class="dl-solcol" data-i="${idx}" value="${layer.solid_color || '#ffaa44'}" />` : ''}
+        </div>
+        <div class="row" style="margin-top:6px">
+          <span class="tip-wrap" style="width:78px;font-size:0.78rem;color:var(--muted)">Opacity ${mkTip('Layer Opacity', 'Controls how strongly this layer blends onto layers below (0% = invisible, 100% = full strength).', false)}</span>
+          <input class="dl-op" data-i="${idx}" type="range" min="0" max="1" step="0.05" value="${layer.opacity}" />
+          <span class="op-lbl-${idx}" style="width:38px;text-align:right;font-size:0.78rem">${Math.round(layer.opacity * 100)}%</span>
+        </div>
+        <div class="param-grid">${paramsHtml}</div>
+        <div style="margin-top:8px">
+          <div style="display:flex;align-items:center;justify-content:space-between">
+            <span class="tip-wrap" style="font-size:0.76rem;color:var(--muted)">Audio / LFO Modulators (${(layer.modulators || []).length}) ${mkTip('Audio & LFO Modulators', modTipBody, false)}</span>
+            <button class="sec mini-btn dl-addmod" data-i="${idx}">+ Modulator</button>
+          </div>
+          ${modsHtml}
+        </div>
+      </div>
+    `;
+  }).join('');
+
+  // Bind layer events
+  box.querySelectorAll('.dl-en').forEach(el => el.onchange = e => { desDraft.layers[+e.target.dataset.i].enabled = e.target.checked; renderDesLayers(); pushDesignerConfig(); });
+  box.querySelectorAll('.dl-gen').forEach(el => el.onchange = e => {
+    const i = +e.target.dataset.i;
+    const prev = desDraft.layers[i];
+    const fresh = defaultLayer(e.target.value);
+    fresh.blend = prev.blend; fresh.opacity = prev.opacity; fresh.color_source = prev.color_source; fresh.solid_color = prev.solid_color; fresh.modulators = prev.modulators;
+    desDraft.layers[i] = fresh;
+    renderDesLayers(); pushDesignerConfig();
+  });
+  box.querySelectorAll('.dl-axis').forEach(el => el.onchange = e => { desDraft.layers[+e.target.dataset.i].axis = e.target.value; pushDesignerConfig(); });
+  box.querySelectorAll('.dl-blend').forEach(el => el.onchange = e => { desDraft.layers[+e.target.dataset.i].blend = e.target.value; pushDesignerConfig(); });
+  box.querySelectorAll('.dl-colsrc').forEach(el => el.onchange = e => { desDraft.layers[+e.target.dataset.i].color_source = e.target.value; renderDesLayers(); pushDesignerConfig(); });
+  box.querySelectorAll('.dl-solcol').forEach(el => el.oninput = e => { desDraft.layers[+e.target.dataset.i].solid_color = e.target.value; pushDesignerConfig(); });
+  box.querySelectorAll('.dl-op').forEach(el => el.oninput = e => {
+    const i = +e.target.dataset.i, v = parseFloat(e.target.value);
+    desDraft.layers[i].opacity = v;
+    const lbl = box.querySelector(`.op-lbl-${i}`); if (lbl) lbl.textContent = Math.round(v * 100) + '%';
+    pushDesignerConfig();
+  });
+  box.querySelectorAll('.dl-param').forEach(el => {
+    const handler = e => {
+      const i = +e.target.dataset.i, k = e.target.dataset.k, t = e.target.dataset.t;
+      const val = t === 'int' ? parseInt(e.target.value, 10) : (t === 'float' ? parseFloat(e.target.value) : e.target.value);
+      desDraft.layers[i].params[k] = val;
+      const lbl = box.querySelector(`.pv-${i}-${k}`); if (lbl) lbl.textContent = val;
+      pushDesignerConfig();
+    };
+    el.oninput = handler; el.onchange = handler;
+  });
+  box.querySelectorAll('.dl-up').forEach(el => el.onclick = e => { const i = +e.target.dataset.i; if (i > 0) { [desDraft.layers[i-1], desDraft.layers[i]] = [desDraft.layers[i], desDraft.layers[i-1]]; renderDesLayers(); pushDesignerConfig(); } });
+  box.querySelectorAll('.dl-dn').forEach(el => el.onclick = e => { const i = +e.target.dataset.i; if (i < desDraft.layers.length - 1) { [desDraft.layers[i+1], desDraft.layers[i]] = [desDraft.layers[i], desDraft.layers[i+1]]; renderDesLayers(); pushDesignerConfig(); } });
+  box.querySelectorAll('.dl-dup').forEach(el => el.onclick = e => { const i = +e.target.dataset.i; if (desDraft.layers.length < 6) { desDraft.layers.splice(i + 1, 0, deepClone(desDraft.layers[i])); renderDesLayers(); pushDesignerConfig(); } });
+  box.querySelectorAll('.dl-del').forEach(el => el.onclick = e => { const i = +e.target.dataset.i; if (desDraft.layers.length > 1) { desDraft.layers.splice(i, 1); renderDesLayers(); pushDesignerConfig(); } });
+  box.querySelectorAll('.dl-addmod').forEach(el => el.onclick = e => {
+    const i = +e.target.dataset.i;
+    desDraft.layers[i].modulators = desDraft.layers[i].modulators || [];
+    if (desDraft.layers[i].modulators.length < 6) {
+      desDraft.layers[i].modulators.push({ source: 'bass', target: 'opacity', min: 0.15, max: 1.0, curve: 'linear', lfo_hz: 0.4 });
+      renderDesLayers(); pushDesignerConfig();
+    }
+  });
+  box.querySelectorAll('.dm-src').forEach(el => el.onchange = e => { desDraft.layers[+e.target.dataset.i].modulators[+e.target.dataset.m].source = e.target.value; pushDesignerConfig(); });
+  box.querySelectorAll('.dm-tgt').forEach(el => el.onchange = e => { desDraft.layers[+e.target.dataset.i].modulators[+e.target.dataset.m].target = e.target.value; pushDesignerConfig(); });
+  box.querySelectorAll('.dm-min').forEach(el => el.onchange = e => { desDraft.layers[+e.target.dataset.i].modulators[+e.target.dataset.m].min = parseFloat(e.target.value) || 0; pushDesignerConfig(); });
+  box.querySelectorAll('.dm-max').forEach(el => el.onchange = e => { desDraft.layers[+e.target.dataset.i].modulators[+e.target.dataset.m].max = parseFloat(e.target.value) || 1; pushDesignerConfig(); });
+  box.querySelectorAll('.dm-crv').forEach(el => el.onchange = e => { desDraft.layers[+e.target.dataset.i].modulators[+e.target.dataset.m].curve = e.target.value; pushDesignerConfig(); });
+  box.querySelectorAll('.dm-del').forEach(el => el.onclick = e => { desDraft.layers[+e.target.dataset.i].modulators.splice(+e.target.dataset.m, 1); renderDesLayers(); pushDesignerConfig(); });
+}
+
+function collectDraftMeta() {
+  if (!desDraft) return;
+  desDraft.name = $('desName').value.trim() || 'Untitled Preset';
+  desDraft.category = $('desCat').value;
+  if ($('desPalette').value === '__custom__') {
+    desDraft.palette = 'Default';
+    desDraft.custom_colors = [$('dc1').value, $('dc2').value, $('dc3').value, $('dc4').value];
+  } else {
+    desDraft.palette = $('desPalette').value;
+    desDraft.custom_colors = [];
+  }
+}
+
+function pushDesignerConfig() {
+  if (!desWs || desWs.readyState !== 1 || !desDraft) return;
+  collectDraftMeta();
+  const d = currentDev();
+  desWs.send(JSON.stringify({
+    type: 'config',
+    preset: desDraft,
+    device_id: d ? d.id : '',
+    audio_mode: $('desAudioMode').value,
+    bpm: +$('rngDesBpm').value,
+    manual: {
+      bass: +$('rngManBass').value / 100,
+      mids: +$('rngManMids').value / 100,
+      highs: +$('rngManHighs').value / 100,
+      loudness: (+$('rngManBass').value + +$('rngManMids').value + +$('rngManHighs').value) / 300,
+    },
+    send_to_tree: desSendToTree,
+    paused: desPaused,
+    speed: +$('rngDesSpeed').value,
+  }));
+}
+
+async function openDesigner() {
+  await ensureDesignerLoaded();
+  if (desWs && (desWs.readyState === 0 || desWs.readyState === 1)) return;
+  const wsUrl = relUrl('./ws/designer').replace(/^http/, 'ws');
+  desWs = new WebSocket(wsUrl);
+  desWs.binaryType = 'arraybuffer';
+  desWs.onopen = () => pushDesignerConfig();
+  desWs.onmessage = ev => {
+    if (ev.data instanceof ArrayBuffer) {
+      desFrameBytes = new Uint8Array(ev.data);
+      drawDesigner3D();
+    } else {
+      try {
+        const msg = JSON.parse(ev.data);
+        if (msg.type === 'meter') {
+          $('mtrBass').style.width = Math.round((msg.bass || 0) * 100) + '%';
+          $('mtrMids').style.width = Math.round((msg.mids || 0) * 100) + '%';
+          $('mtrHighs').style.width = Math.round((msg.highs || 0) * 100) + '%';
+          $('mtrPeak').style.width = Math.round(Math.max(msg.peak || 0, msg.downbeat || 0) * 100) + '%';
+          if ($('desAudioMode').value === 'live') {
+            $('desAudioStatus').textContent = msg.live_source === 'idle' ? 'Live: idle (play music in MA)' : `Live: ${msg.live_source}`;
+          }
+        } else if (msg.type === 'error') {
+          $('desStatus').textContent = 'Validation error: ' + msg.message;
+        }
+      } catch {}
+    }
+  };
+  desWs.onclose = () => { desWs = null; };
+}
+
+function closeDesigner() {
+  desSendToTree = false;
+  $('btnDesTree').textContent = 'Send Live to Tree: OFF';
+  $('btnDesTree').className = 'sec';
+  if (desWs) {
+    try { desWs.close(); } catch {}
+    desWs = null;
+  }
+}
+window.addEventListener('beforeunload', closeDesigner);
+
+function drawDesigner3D() {
+  const w = desCanvas.width, h = desCanvas.height;
+  desCtx.fillStyle = '#05080f';
+  desCtx.fillRect(0, 0, w, h);
+  const leds = (currentMapData && currentMapData.leds) || [];
+  if (!leds.length) return;
+
+  const cosY = Math.cos(desYaw), sinY = Math.sin(desYaw);
+  const cosP = Math.cos(desPitch), sinP = Math.sin(desPitch);
+  const scale = Math.min(w, h) * 0.43;
+  const cx = w * 0.5, cy = h * 0.52;
+
+  const proj = leds.map(l => {
+    const zc = (l.z - 0.5) * 1.85;
+    const rx = l.x * cosY - l.y * sinY;
+    const ry = l.x * sinY + l.y * cosY;
+    const rz = zc * cosP - ry * sinP;
+    const depth = zc * sinP + ry * cosP;
+    const persp = 3.2 / (3.2 - depth * 0.65);
+    return { index: l.index, sx: cx + rx * scale * persp, sy: cy - rz * scale * persp, depth, persp };
+  }).sort((a, b) => a.depth - b.depth);
+
+  for (const p of proj) {
+    let r = 30, g = 40, b = 55;
+    if (desFrameBytes && desFrameBytes.length >= (p.index + 1) * 3) {
+      const base = p.index * 3;
+      r = desFrameBytes[base]; g = desFrameBytes[base + 1]; b = desFrameBytes[base + 2];
+    }
+    const lum = (r + g + b) / 765;
+    const rad = Math.max(2.0, (2.4 + lum * 2.1) * p.persp);
+    desCtx.fillStyle = `rgb(${r},${g},${b})`;
+    desCtx.beginPath();
+    desCtx.arc(p.sx, p.sy, rad, 0, Math.PI * 2);
+    desCtx.fill();
+  }
+}
+
+function desSpinLoop() {
+  if (desAutoSpin && !desDrag && $('tab-designer').classList.contains('active')) {
+    desYaw += 0.01;
+    if (desFrameBytes) drawDesigner3D();
+  }
+  requestAnimationFrame(desSpinLoop);
+}
+requestAnimationFrame(desSpinLoop);
+
+desCanvas.onpointerdown = e => {
+  desDrag = { x: e.clientX, y: e.clientY, yaw: desYaw, pitch: desPitch };
+  desAutoSpin = false; $('btnDesSpin').classList.remove('selected');
+  desCanvas.style.cursor = 'grabbing'; desCanvas.setPointerCapture(e.pointerId);
+};
+desCanvas.onpointermove = e => {
+  if (!desDrag) return;
+  desYaw = desDrag.yaw + (e.clientX - desDrag.x) * 0.012;
+  desPitch = Math.max(-1.45, Math.min(1.45, desDrag.pitch + (e.clientY - desDrag.y) * 0.01));
+  drawDesigner3D();
+};
+desCanvas.onpointerup = desCanvas.onpointercancel = () => { desDrag = null; desCanvas.style.cursor = 'grab'; };
+
+$('btnDesSpin').onclick = () => { desAutoSpin = !desAutoSpin; $('btnDesSpin').classList.toggle('selected', desAutoSpin); };
+$('btnDesFront').onclick = () => { desAutoSpin = false; $('btnDesSpin').classList.remove('selected'); desYaw = 0; desPitch = 0.15; drawDesigner3D(); };
+$('btnDesTop').onclick = () => { desAutoSpin = false; $('btnDesSpin').classList.remove('selected'); desYaw = 0; desPitch = 1.45; drawDesigner3D(); };
+$('btnDesTree').onclick = () => {
+  desSendToTree = !desSendToTree;
+  $('btnDesTree').textContent = desSendToTree ? 'Send Live to Tree: ON' : 'Send Live to Tree: OFF';
+  $('btnDesTree').className = desSendToTree ? 'ok' : 'sec';
+  pushDesignerConfig();
+};
+$('btnDesPause').onclick = () => {
+  desPaused = !desPaused;
+  $('btnDesPause').textContent = desPaused ? 'Resume' : 'Pause';
+  pushDesignerConfig();
+};
+$('rngDesSpeed').oninput = e => { $('lblDesSpeed').textContent = e.target.value; pushDesignerConfig(); };
+$('desAudioMode').onchange = e => {
+  const m = e.target.value;
+  $('desBpmRow').style.display = ['beat_120', 'bass_drop', 'treble_sparkle'].includes(m) ? 'flex' : 'none';
+  $('desManualBox').style.display = m === 'manual' ? 'block' : 'none';
+  $('desAudioStatus').textContent = m === 'live' ? 'Live Music' : $('desAudioMode').selectedOptions[0].textContent;
+  pushDesignerConfig();
+};
+$('rngDesBpm').oninput = e => { $('lblDesBpm').textContent = e.target.value; pushDesignerConfig(); };
+['Bass', 'Mids', 'Highs'].forEach(k => {
+  $('rngMan' + k).oninput = e => { $('lblMan' + k).textContent = e.target.value + '%'; pushDesignerConfig(); };
+});
+$('btnTapBeat').onclick = () => { if (desWs && desWs.readyState === 1) desWs.send(JSON.stringify({ type: 'tap_beat' })); };
+$('btnTapDownbeat').onclick = () => { if (desWs && desWs.readyState === 1) desWs.send(JSON.stringify({ type: 'tap_downbeat' })); };
+
+$('desPresetSelect').onchange = e => {
+  const v = e.target.value;
+  if (v.startsWith('saved:')) {
+    const p = desSavedPresets.find(x => x.id === v.slice(6));
+    if (p) loadDraftFrom(p, true);
+  } else if (v.startsWith('tpl:')) {
+    const t = desTemplates.find(x => x.id === v.slice(4));
+    if (t) loadDraftFrom(t, false);
+  }
+};
+$('btnDesNew').onclick = () => loadDraftFrom({ id: '', name: 'My Custom Effect', category: 'both', palette: 'Christmas Classic', custom_colors: [], layers: [defaultLayer('wave')] }, false);
+$('desName').oninput = () => pushDesignerConfig();
+$('desCat').onchange = () => pushDesignerConfig();
+$('desPalette').onchange = () => {
+  $('desCustomColsRow').style.display = $('desPalette').value === '__custom__' ? 'flex' : 'none';
+  pushDesignerConfig();
+};
+['dc1', 'dc2', 'dc3', 'dc4'].forEach(id => $(id).oninput = () => pushDesignerConfig());
+$('btnAddLayer').onclick = () => {
+  if (!desDraft || desDraft.layers.length >= 6) return;
+  const nl = defaultLayer('sparkles');
+  nl.blend = 'add';
+  desDraft.layers.push(nl);
+  renderDesLayers(); pushDesignerConfig();
+};
+
+async function saveDesignerPreset(andApply) {
+  collectDraftMeta();
+  const payload = deepClone(desDraft);
+  if (desEditingSavedId) payload.id = desEditingSavedId;
+  else delete payload.id;
+  const r = await api('./api/presets', payload);
+  if (r.error) { $('desStatus').textContent = 'Save failed: ' + r.error; return; }
+  desSavedPresets = r.presets || desSavedPresets;
+  desDraft = deepClone(r.preset);
+  desEditingSavedId = r.preset.id;
+  $('btnDesDelete').disabled = false;
+  renderDesPresetPicker();
+  $('desStatus').textContent = `Saved "${r.preset.name}" — now available in Control tab & Home Assistant.`;
+  if (andApply) {
+    closeDesigner();
+    if (r.preset.category === 'music') await sendCmd({ music_visualizer: r.preset.name });
+    else await sendCmd({ effect: r.preset.name });
+  }
+}
+$('btnDesSave').onclick = () => saveDesignerPreset(false);
+$('btnDesSaveApply').onclick = () => saveDesignerPreset(true);
+$('btnDesDelete').onclick = async () => {
+  if (!desEditingSavedId) return;
+  const resp = await fetch(relUrl(`./api/presets/${encodeURIComponent(desEditingSavedId)}`), { method: 'DELETE' });
+  const r = await resp.json();
+  if (r.error) { $('desStatus').textContent = 'Delete failed: ' + r.error; return; }
+  desSavedPresets = r.presets || [];
+  desEditingSavedId = null;
+  $('btnDesDelete').disabled = true;
+  renderDesPresetPicker();
+  $('desStatus').textContent = 'Deleted preset.';
+};
+$('btnDesExport').onclick = async () => {
+  collectDraftMeta();
+  const txt = JSON.stringify(desDraft, null, 2);
+  try { await navigator.clipboard.writeText(txt); $('desStatus').textContent = 'Copied preset JSON to clipboard.'; }
+  catch { window.prompt('Preset JSON:', txt); }
+};
+$('btnDesImport').onclick = () => {
+  const txt = window.prompt('Paste preset JSON:');
+  if (!txt) return;
+  try {
+    const obj = JSON.parse(txt);
+    loadDraftFrom(obj, false);
+    $('desStatus').textContent = 'Imported draft preset — click Save Preset to persist.';
+  } catch (e) { $('desStatus').textContent = 'Invalid JSON: ' + e.message; }
 };
 </script>
 </body>

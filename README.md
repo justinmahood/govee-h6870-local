@@ -8,7 +8,7 @@
 
 Local LAN and BLE control for the Govee H6870 (*Christmas Sparkle String Lights*, 250 RGBWIC UNI-IC LEDs) using the stock controller, with no cloud or Govee app required.
 
-Docs: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | [docs/PROTOCOL.md](docs/PROTOCOL.md)
+Docs: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | [docs/PRESETS.md](docs/PRESETS.md) | [docs/PROTOCOL.md](docs/PROTOCOL.md)
 
 ## Quickstart
 
@@ -66,6 +66,7 @@ client.send_pt_real(build_scene_frames(scene))
 - Native RGBWIC white temperature (`2000K-9000K`) and hardware brightness scaling during streaming
 - Music Assistant audio sync via Sendspin (`visualizer@v1` + `color@v1`, dB-linear 16-band log spectrum, pink-noise EQ, beats/downbeats, album colors) or WLED AudioSync V2 (`UDP 11988`), driving 12 built-in 3D/2D visualizers
 - Virtual WLED controller (`:80/json` + mDNS) and DDP (`4048`) / Art-Net (`6454`) receiver for LedFx, xLights, Hyperion, and WLED apps
+- Interactive **Visualizer Designer** (layered JSON presets with 10 generators, 5 blend modes, audio/LFO modulators, live 3D preview, and synthetic beat test bench)
 - 3D cone spiral, multi-angle phone camera mapper, interactive 3D preview, and xLights `.xmodel` / `.json` export
 - Direct encrypted BLE support (`e7 01`/`e7 02` AES-ECB+RC4 handshake, 250-LED `a4` DIY uploads, capture decryptor)
 
@@ -97,16 +98,16 @@ govee-h6870-local/
 │   ├── py.typed
 │   ├── protocol/                   # lan.py (stdlib LAN/razer/ptReal), ble.py (optional BLE)
 │   ├── scenes/                     # catalog.py + scenes_h6870_raw.json (161 offline scenes)
-│   ├── effects/                    # spatial.py (3D map/xmodel/11 streams), audio.py (12 visualizers)
+│   ├── effects/                    # spatial.py (3D map/xmodel/11 streams), audio.py (12 visualizers), composer.py
 │   ├── bridges/                    # ddp.py, wled.py (:80 + mDNS + AudioSync V2), sendspin.py
-│   └── engine/                     # config.py, arbiter.py, device_manager.py, server.py, static/
+│   └── engine/                     # config.py, arbiter.py, presets.py, device_manager.py, server.py, static/
 ├── addon_h6870_engine/             # HA Add-on Docker wrapper (config.yaml, build.yaml, Dockerfile)
 ├── custom_components/govee_h6870/  # Thin HACS integration (REST + WebSocket push)
 ├── cli/                            # Standalone CLI scripts importing `govee_h6870`
 ├── scripts/                        # deploy_ha.sh, start_ledfx.sh
-├── docs/                           # ARCHITECTURE.md, PROTOCOL.md
+├── docs/                           # ARCHITECTURE.md, PRESETS.md, PROTOCOL.md
 ├── exports/                        # Govee_H6870_Tree_3D.xmodel
-└── tests/                          # test_addon.py, test_architecture.py
+└── tests/                          # test_addon.py, test_architecture.py, test_composer.py
 ```
 
 ## Home Assistant Details

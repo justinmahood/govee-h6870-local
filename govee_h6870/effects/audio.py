@@ -72,6 +72,7 @@ class MusicEffectEngine:
         self._env_mids: float = 0.0
         self._env_highs: float = 0.0
         self._env_spec: list[float] = [0.0] * SPECTRUM_BINS
+        self._custom_renderers: dict[str, Any] = {}
 
     def _shape_audio(
         self,
@@ -121,10 +122,22 @@ class MusicEffectEngine:
         sensitivity: float = 1.0,
         smoothing: float = 0.35,
         speed: float = 50.0,
+        custom_preset: Any | None = None,
     ) -> list[RGB]:
         dt = 0.03 if self._last_render_t <= 0 else min(0.15, max(0.005, now - self._last_render_t))
         self._last_render_t = now
         shaped = self._shape_audio(audio, sensitivity, smoothing)
+        if custom_preset is not None:
+            from .composer import ComposedEffectRenderer
+
+            rend = self._custom_renderers.get(custom_preset.id)
+            if rend is None:
+                rend = ComposedEffectRenderer(custom_preset)
+                self._custom_renderers[custom_preset.id] = rend
+            else:
+                rend.update_preset(custom_preset)
+            return rend.render(points, now, palette=palette, audio=shaped, speed_pct=float(speed))
+
         eff_pal = palette or audio.album_colors or PALETTES["Christmas Classic"]
         spd = max(0.25, min(2.5, 0.35 + (float(speed) / 100.0) * 1.65))
 

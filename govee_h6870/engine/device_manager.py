@@ -11,6 +11,7 @@ import time
 from typing import Any, Callable
 
 from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS
+from ..effects.composer import ComposedEffectRenderer
 from ..effects.spatial import (
     LED_COUNT,
     RAZER_COUNT,
@@ -24,6 +25,7 @@ from ..protocol.lan import GoveeLanClient, RGB, discover, map_250_to_243
 from ..scenes.catalog import PALETTES, SceneCatalog, build_scene_frames
 from .arbiter import SYNC_POLICIES, FrameArbiter
 from .config import atomic_write_json
+from .presets import PresetStore
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -49,6 +51,7 @@ class H6870Device:
         top_down: bool = False,
         default_fps: int = 30,
         max_fps: int = 50,
+        preset_store: PresetStore | None = None,
     ) -> None:
         self.id = device_id
         self.ip = ip
@@ -57,6 +60,7 @@ class H6870Device:
         self.catalog = catalog
         self.data_dir = data_dir
         self._on_change = on_change
+        self.preset_store = preset_store or PresetStore(data_dir)
         self.reverse = reverse
         self.turns = turns
         self.top_down = top_down
@@ -100,7 +104,9 @@ class H6870Device:
         self.music_sensitivity: int = 100   # 10..300%
         self.music_smoothing: int = 35      # 0..95%
         self._pre_music_state: dict[str, Any] | None = None
+        self._pre_designer_state: dict[str, Any] | None = None
         self._music_last_tx: float = 0.0
+        self._designer_last_tx: float = 0.0
 
         # 3D coordinates (camera map if present, else parametric cone spiral)
         self._captures: list[dict[str, Any]] = []
@@ -164,9 +170,15 @@ class H6870Device:
             return [(c[0], c[1], c[2]) for c in self.custom_colors]
         return list(PALETTES.get(self.palette, []))
 
+    def stream_effect_names(self) -> list[str]:
+        return [*STREAM_EFFECTS.keys(), *self.preset_store.stream_names()]
+
+    def music_visualizer_names(self) -> list[str]:
+        return [*MUSIC_VISUALIZERS, *self.preset_store.music_names()]
+
     def effect_list(self) -> list[str]:
-        """Unified HA LightEntity effect list: 3D/2D streams + curated favorites."""
-        return [*STREAM_EFFECTS.keys(), *self.catalog.favorite_labels()]
+        """Unified HA LightEntity effect list: 3D/2D streams + custom presets + curated favorites."""
+        return [*self.stream_effect_names(), *self.catalog.favorite_labels()]
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -189,12 +201,13 @@ class H6870Device:
             "ddp_fps": round(self.ddp_fps, 1),
             "music_sync_enabled": self.music_sync_enabled,
             "music_visualizer": self.music_visualizer,
-            "music_visualizers": MUSIC_VISUALIZERS,
+            "music_visualizers": self.music_visualizer_names(),
             "music_sensitivity": self.music_sensitivity,
             "music_smoothing": self.music_smoothing,
             "has_camera_map": self.has_camera_map,
             "reverse": self.reverse,
             "effects": self.effect_list(),
+            "stream_effects": self.stream_effect_names(),
             "palettes": list(PALETTES.keys()),
         }
 
@@ -225,8 +238,26 @@ class H6870Device:
 
     def _start_stream(self, effect_name: str) -> None:
         self._stop_stream()
-        builder = STREAM_EFFECTS[effect_name]
-        renderer = builder(self.points_3d, lambda: float(self.speed), self.active_palette_rgb)
+        if effect_name in STREAM_EFFECTS:
+            builder = STREAM_EFFECTS[effect_name]
+            renderer = builder(self.points_3d, lambda: float(self.speed), self.active_palette_rgb)
+        else:
+            preset = self.preset_store.find_by_name(effect_name)
+            if preset is None:
+                raise ValueError(f"Unknown stream effect: {effect_name!r}")
+            comp = ComposedEffectRenderer(preset)
+
+            def renderer(elapsed: float) -> list[RGB]:
+                latest = self.preset_store.get(preset.id)
+                if latest is not None:
+                    comp.update_preset(latest)
+                return comp.render(
+                    self.points_3d,
+                    elapsed,
+                    palette=self.active_palette_rgb(),
+                    speed_pct=float(self.speed),
+                )
+
         self._stream_stop.clear()
 
         def worker() -> None:
@@ -288,10 +319,11 @@ class H6870Device:
                 elif self.sync_source == "sendspin":
                     self._set_sync_source("off")
 
-        if "music_visualizer" in cmd and cmd["music_visualizer"] in MUSIC_VISUALIZERS:
+        if "music_visualizer" in cmd and cmd["music_visualizer"] in self.music_visualizer_names():
             self.music_visualizer = str(cmd["music_visualizer"])
             if self.mode == "music":
-                self.effect = f"Music: {self.music_visualizer}"
+                prefix = "WLED Sync" if self.effect.startswith("WLED Sync:") else "Music"
+                self.effect = f"{prefix}: {self.music_visualizer}"
 
         if "music_sensitivity" in cmd:
             self.music_sensitivity = max(10, min(300, int(cmd["music_sensitivity"])))
@@ -354,7 +386,10 @@ class H6870Device:
         target_effect = None if wants_stop_effect else (cmd.get("effect") or cmd.get("scene"))
         if target_effect:
             eff_str = str(target_effect)
-            if eff_str in STREAM_EFFECTS:
+            if eff_str in STREAM_EFFECTS or (
+                self.preset_store.find_by_name(eff_str) is not None
+                and self.preset_store.find_by_name(eff_str).category in ("stream", "both")  # type: ignore[union-attr]
+            ):
                 self.on = True
                 self.mode = "stream"
                 self.effect = eff_str
@@ -393,7 +428,7 @@ class H6870Device:
         elif wants_stop_effect:
             self._apply_solid_color()
         elif "on" in cmd and bool(cmd["on"]) and not self.on:
-            if self._pre_off_mode == "stream" and self._pre_off_effect in STREAM_EFFECTS:
+            if self._pre_off_mode == "stream" and self._pre_off_effect in self.stream_effect_names():
                 self.on = True
                 self.mode = "stream"
                 self.effect = self._pre_off_effect
@@ -463,8 +498,47 @@ class H6870Device:
     def release_realtime_source(self, source: str) -> None:
         """Release an active bridge's lease and restore prior state if no other source holds one."""
         src_id = self._normalize_source_id(source)
-        if self._arbiter.release(src_id) and self.mode == "music":
+        released_last = self._arbiter.release(src_id)
+        if src_id == "designer" and self.mode == "designer":
+            self._restore_saved_state(self._pre_designer_state)
+            self._pre_designer_state = None
+            return
+        if released_last and self.mode == "music":
             self.restore_after_music()
+
+    def push_designer_frame(self, leds_250: list[RGB], label: str = "Designer Preview") -> None:
+        """Live interactive preview from the Visualizer Designer (highest priority lease)."""
+        now = time.monotonic()
+        if not self._arbiter.try_acquire(
+            "designer", ttl_s=2.0, now=now, custom_priority=30, allow_when_off=True
+        ):
+            return
+        if now - self._designer_last_tx < (1.0 / self.max_fps):
+            return
+        if self.mode != "designer":
+            self._pre_designer_state = {
+                "on": self.on,
+                "mode": self.mode,
+                "effect": self.effect,
+                "rgb": list(self.rgb),
+                "kelvin": self.kelvin,
+            }
+        if self._stream_thread and self._stream_thread.is_alive():
+            self._stop_stream()
+        if self.reverse:
+            leds_250 = list(reversed(leds_250))
+        mapped = map_250_to_243(leds_250)
+        with self._io_lock:
+            self._arm_razer_locked()
+            self._client.razer_colors(mapped)
+        self._designer_last_tx = now
+
+        changed = (not self.on) or (self.mode != "designer") or (self.effect != label)
+        self.on = True
+        self.mode = "designer"
+        self.effect = label
+        if changed:
+            self._notify()
 
     def push_external_ddp_frame(self, leds_250: list[RGB]) -> None:
         now = time.monotonic()
@@ -545,11 +619,7 @@ class H6870Device:
         if changed:
             self._notify()
 
-    def restore_after_music(self) -> None:
-        if self.mode != "music":
-            return
-        prev = self._pre_music_state
-        self._pre_music_state = None
+    def _restore_saved_state(self, prev: dict[str, Any] | None) -> None:
         if not prev:
             return
         if not prev.get("on"):
@@ -557,11 +627,21 @@ class H6870Device:
         elif prev.get("mode") == "scene" and prev.get("effect"):
             self.apply_command({"scene": prev["effect"]})
         elif prev.get("mode") == "stream" and prev.get("effect"):
-            self.apply_command({"effect": prev["effect"]})
+            if prev["effect"] in self.stream_effect_names():
+                self.apply_command({"effect": prev["effect"]})
+            else:
+                self._apply_solid_color()
         elif prev.get("mode") == "white" and prev.get("kelvin"):
             self.apply_command({"kelvin": prev["kelvin"]})
         elif prev.get("rgb"):
             self.apply_command({"rgb": prev["rgb"]})
+
+    def restore_after_music(self) -> None:
+        if self.mode != "music":
+            return
+        prev = self._pre_music_state
+        self._pre_music_state = None
+        self._restore_saved_state(prev)
 
     # ---------- 3D Camera Mapper Helpers ----------
 
@@ -661,6 +741,7 @@ class DeviceManager:
         self.data_dir = data_dir
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.catalog = SceneCatalog()
+        self.preset_store = PresetStore(self.data_dir)
         self.devices: dict[str, H6870Device] = {}
         self.ordered_ids: list[str] = []
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -705,6 +786,23 @@ class DeviceManager:
         """Release ``source_id``'s real-time lease across all managed devices."""
         for dev in self.ordered_devices():
             dev.release_realtime_source(source_id)
+
+    def broadcast_all_devices(self) -> None:
+        for dev in self.ordered_devices():
+            self._broadcast_device(dev)
+
+    def on_preset_deleted(self, preset_name: str) -> None:
+        """Reset any device referencing a deleted custom preset."""
+        for dev in self.ordered_devices():
+            changed = False
+            if dev.music_visualizer == preset_name:
+                dev.music_visualizer = DEFAULT_VISUALIZER
+                changed = True
+            if dev.mode == "stream" and dev.effect == preset_name:
+                dev.apply_command({"stop_effect": True})
+                changed = False  # apply_command already notified
+            if changed:
+                self._broadcast_device(dev)
 
     def on_music_stream_ended(self) -> None:
         """Backwards-compatible alias releasing Sendspin's lease."""
@@ -763,6 +861,7 @@ class DeviceManager:
             top_down=top_down,
             default_fps=int(self.options.get("default_fps", 30)),
             max_fps=int(self.options.get("max_fps", 50)),
+            preset_store=self.preset_store,
         )
         self.devices[dev.id] = dev
         self.ordered_ids.append(dev.id)

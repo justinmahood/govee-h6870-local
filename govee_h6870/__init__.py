@@ -1,6 +1,13 @@
 """Govee H6870 local control library, 3D/audio engine, and bridges."""
 
 from .effects.audio import AudioState, DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, MusicEffectEngine
+from .effects.composer import (
+    ComposedEffectRenderer,
+    EffectPreset,
+    LayerSpec,
+    ModulatorSpec,
+    SyntheticAudioGenerator,
+)
 from .effects.spatial import (
     LED_COUNT,
     RAZER_COUNT,
@@ -18,12 +25,16 @@ __version__ = "0.3.1"
 
 __all__ = [
     "AudioState",
+    "ComposedEffectRenderer",
     "DEFAULT_VISUALIZER",
+    "EffectPreset",
     "EngineConfig",
     "GoveeDevice",
     "GoveeLanClient",
     "LED_COUNT",
+    "LayerSpec",
     "MUSIC_VISUALIZERS",
+    "ModulatorSpec",
     "MusicEffectEngine",
     "PALETTES",
     "Point3D",
@@ -31,6 +42,7 @@ __all__ = [
     "RGB",
     "STREAM_EFFECTS",
     "SceneCatalog",
+    "SyntheticAudioGenerator",
     "__version__",
     "build_scene_frames",
     "discover",

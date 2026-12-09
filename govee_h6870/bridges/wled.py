@@ -510,6 +510,7 @@ class WledBridge:
                             sensitivity=dev.music_sensitivity / 100.0,
                             smoothing=dev.music_smoothing / 100.0,
                             speed=float(dev.speed),
+                            custom_preset=self.manager.preset_store.find_by_name(dev.music_visualizer),
                         )
                         dev.push_music_frame(leds, source="wled_audiosync")
             sleep_s = period - (time.monotonic() - t0)
