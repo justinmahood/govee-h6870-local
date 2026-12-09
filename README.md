@@ -2,18 +2,72 @@
 
 > Unofficial community project; not affiliated with or supported by Govee.
 
+[![Add Add-on Repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjustinmahood%2Fgovee-h6870-local)
+[![Open repository in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=justinmahood&repository=govee-h6870-local&category=integration)
+[![Add Integration in Home Assistant](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=govee_h6870)
+
 Local LAN and BLE control for the Govee H6870 (*Christmas Sparkle String Lights*, 250 RGBWIC UNI-IC LEDs) using the stock controller, with no cloud or Govee app required.
+
+Docs: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | [docs/PROTOCOL.md](docs/PROTOCOL.md)
+
+## Quickstart
+
+Before starting, enable **LAN Control** once for your H6870 in the Govee app (or via `cli/ble.py`).
+
+### Home Assistant (Add-on + HACS)
+
+1. **Add the add-on repository** using the first button above (or **Settings -> Apps (Add-ons) -> Store -> Repositories** -> `https://github.com/justinmahood/govee-h6870-local`), then install and start **Govee H6870 Local Engine** with **Start on boot** and **Show in sidebar** enabled.
+   - If another Govee integration binds UDP `4002`, set a static device IP under **Configuration**:
+     ```yaml
+     devices:
+       - ip: <DEVICE_IP>
+         name: Christmas Tree
+     ```
+2. **Install the integration** using the HACS button above (or copy `custom_components/govee_h6870` to `/config/custom_components/govee_h6870`) and restart Home Assistant.
+3. **Add the integration** using the third button above (or **Settings -> Devices & Services -> Add Integration -> Govee H6870 Local**) with the default URL `http://localhost:8099`.
+4. *(Optional)* **Pair Music Assistant:** copy the `SP:0...` pairing token from the sidebar panel into Music Assistant, then group `Christmas Tree Lights` with your active speaker(s).
+
+### Standalone Server (macOS, Linux, Raspberry Pi, Docker)
+
+```bash
+pip install "govee-h6870[server] @ git+https://github.com/justinmahood/govee-h6870-local.git"
+govee-h6870-server --port 8099 --data-dir ./state --no-sendspin
+```
+
+Or with Docker:
+
+```bash
+docker build -f addon_h6870_engine/Dockerfile -t govee-h6870-engine .
+docker run --network host -v h6870_data:/data govee-h6870-engine
+```
+
+Open `http://localhost:8099` for the Web UI, 3D Camera Mapper, and Virtual WLED (`:80/json` + mDNS) / DDP (`4048`) endpoints.
+
+### Python Library Only (No Server, No Home Assistant)
+
+```bash
+pip install "git+https://github.com/justinmahood/govee-h6870-local.git"
+```
+
+```python
+from govee_h6870 import GoveeLanClient, SceneCatalog, build_scene_frames, discover
+
+devices = discover()
+client = GoveeLanClient(devices[0].ip)
+scene = SceneCatalog().find("Classic Christmas")
+client.set_power(True)
+client.send_pt_real(build_scene_frames(scene))
+```
+
+## Features
 
 - Real-time streaming up to 50 FPS over LAN UDP (`razer` protocol with 250-to-243 physical LED mapping)
 - All 161 built-in H6870 scenes offline over LAN UDP (`ptReal`), including custom palette and speed patching for `type=5` scenes
 - Native RGBWIC white temperature (`2000K-9000K`) and hardware brightness scaling during streaming
-- Music Assistant audio sync via Sendspin (`visualizer@v1` + `color@v1`, dB-linear 16-band log spectrum, pink-noise EQ, beats/downbeats, album colors) or WLED AudioSync V2 (`UDP 11988`), with 12 built-in 3D/2D visualizers
+- Music Assistant audio sync via Sendspin (`visualizer@v1` + `color@v1`, dB-linear 16-band log spectrum, pink-noise EQ, beats/downbeats, album colors) or WLED AudioSync V2 (`UDP 11988`), driving 12 built-in 3D/2D visualizers
 - Virtual WLED controller (`:80/json` + mDNS) and DDP (`4048`) / Art-Net (`6454`) receiver for LedFx, xLights, Hyperion, and WLED apps
 - 3D cone spiral, multi-angle phone camera mapper, interactive 3D preview, and xLights `.xmodel` / `.json` export
-- Installable Python library (`govee-h6870`, stdlib-only core), standalone server CLI (`govee-h6870-server`), and optional Home Assistant Add-on + HACS integration
 - Direct encrypted BLE support (`e7 01`/`e7 02` AES-ECB+RC4 handshake, 250-LED `a4` DIY uploads, capture decryptor)
-
-Docs: [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | [docs/PROTOCOL.md](docs/PROTOCOL.md)
 
 ## Architecture
 
@@ -55,56 +109,21 @@ govee-h6870-local/
 └── tests/                          # test_addon.py, test_architecture.py
 ```
 
-## Home Assistant Setup
+## Home Assistant Details
 
-### 1. Install the Add-on
+Each configured H6870 strand exposes:
 
-[![Add Add-on Repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjustinmahood%2Fgovee-h6870-local)
+- `light.*`: power, brightness, RGB, Kelvin (`2000K-9000K`), and effect picker (`Off`, 3D/2D streams, built-in scenes)
+- `select.*`: `Palette`, `Built-in Scene (All 161)`, `Live Sync Priority`, `Music Visualizer`
+- `number.*`: `Effect Speed` (`0-100`), `Stream FPS` (`10-50`), `Music Sensitivity` (`10-300%`), `Music Smoothing` (`0-95%`), `Music Sync Latency` (`-500..2000 ms`)
+- `sensor.*`: `Active Mode`, `DDP Stream FPS`, `Music Assistant Sync`
+- Services: `govee_h6870.play_scene`, `govee_h6870.play_custom_scene`, `govee_h6870.discover`
 
-1. Click the button above (or go to **Settings -> Apps (Add-ons) -> Store -> Repositories** and add `https://github.com/justinmahood/govee-h6870-local`).
-2. Install **Govee H6870 Local Engine**, enable **Start on boot** and **Show in sidebar**, and click **Start**.
-3. If another Govee integration binds UDP `4002`, configure a static device IP under **Configuration**:
-   ```yaml
-   devices:
-     - ip: <DEVICE_IP>
-       name: Christmas Tree
-   ```
+**Music Assistant modes:**
+- **Sendspin (Clock + Art)** (default): connects to `ws://localhost:8927/sendspin`, renders 12 visualizers at 40 FPS with beats/downbeats and live album art colors (when Palette is `Default`), and restores the prior scene/color/power state when stopped.
+- **WLED Sync / DDP**: pauses Sendspin so Music Assistant's WLED Audio Sync (`UDP 11988`) or external DDP/Art-Net pixel apps (`UDP 4048`/`6454`) have exclusive control. Virtual WLED HTTP (`:80/json`) stays online in all modes.
 
-For plain Docker without HAOS:
-```bash
-docker build -f addon_h6870_engine/Dockerfile -t govee-h6870-engine .
-docker run --network host -v h6870_data:/data govee-h6870-engine
-```
-
-### 2. Install the Integration
-
-[![Open repository in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=justinmahood&repository=govee-h6870-local&category=integration)
-
-- **HACS:** Click the button above (or add this repo as a custom Integration repository in HACS), click **Download**, and restart Home Assistant.
-- **Manual:** Copy `custom_components/govee_h6870` to `/config/custom_components/govee_h6870` and restart Home Assistant.
-
-### 3. Configure the Integration
-
-[![Add Integration in Home Assistant](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=govee_h6870)
-
-1. Click the button above (or go to **Settings -> Devices & Services -> Add Integration -> Govee H6870 Local**).
-2. Leave the URL at `http://localhost:8099` (or enter your engine host) and submit.
-3. Exposed entities per strand:
-   - `light.*`: power, brightness, RGB, Kelvin (`2000K-9000K`), and effect picker (`Off`, 3D/2D streams, built-in scenes)
-   - `select.*`: `Palette`, `Built-in Scene (All 161)`, `Live Sync Priority`, `Music Visualizer`
-   - `number.*`: `Effect Speed` (`0-100`), `Stream FPS` (`10-50`), `Music Sensitivity` (`10-300%`), `Music Smoothing` (`0-95%`), `Music Sync Latency` (`-500..2000 ms`)
-   - `sensor.*`: `Active Mode`, `DDP Stream FPS`, `Music Assistant Sync`
-   - Services: `govee_h6870.play_scene`, `govee_h6870.play_custom_scene`, `govee_h6870.discover`
-
-### 4. Music Assistant Sync
-The engine connects to Music Assistant's Sendspin server (`ws://localhost:8927/sendspin`) as `Christmas Tree Lights` (configurable via `sendspin_name`):
-
-1. Copy the `SP:0...` pairing token from the sidebar UI into Music Assistant.
-2. Group `Christmas Tree Lights` with your active speaker(s) and start playback.
-3. The strand runs at 40 FPS during playback and restores its prior scene/color/power state when stopped.
-4. Choose from 12 visualizers and adjust Sensitivity, Smoothing, and Sync Offset; leaving Palette on `Default` uses live album art colors. To use Music Assistant's WLED Audio Sync (`UDP 11988`) or external DDP apps (`UDP 4048`) instead, switch `Live Sync Priority` to `WLED Sync / DDP`.
-
-## Standalone CLI & Library Usage
+## CLI Examples
 
 ```bash
 # Optional: set GOVEE_H6870_IP=<DEVICE_IP> (or put it in .env) to omit --ip
@@ -137,7 +156,7 @@ pip install -e ".[server,sendspin]"
 # Run tests
 python3 -m unittest discover -s tests -v
 
-# Run standalone server (no Home Assistant needed)
+# Run standalone server locally
 govee-h6870-server --port 8099 --data-dir ./state --no-sendspin
 
 # Deploy add-on + integration to Home Assistant OS over SSH
