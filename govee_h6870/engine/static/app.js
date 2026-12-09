@@ -434,6 +434,7 @@
       stream: { text: `3D Stream · ${d.effect || ''}`, cls: 'active', dot: 'accent' },
       music: { text: `Audio Live · ${d.music_visualizer || d.effect || ''}`, cls: 'live-audio', dot: 'ok' },
       ddp: { text: `WLED / DDP Live · ${d.ddp_fps} FPS`, cls: 'live-ddp', dot: 'warn' },
+      mapper: { text: 'Camera calibration', cls: 'live-audio', dot: 'ok' },
       designer: { text: `Designer Preview · ${d.effect || 'Live'}`, cls: 'live-audio', dot: 'ok' },
     };
     const mInfo = modeMap[d.mode] || { text: d.mode, cls: '', dot: '' };
@@ -1080,9 +1081,10 @@
     const thresh = parseInt($('thresh').value, 10) || 45;
     const w = overlay.width, h = overlay.height;
     const devEnc = encodeURIComponent(d.id);
+    const session = crypto.randomUUID();
     try {
       mlog(`Capturing ${ang}° (243 single-bulb frames, keep camera still)...`);
-      await api(`./api/devices/${devEnc}/mapper/pattern`, { mode: 'off', arm: true });
+      await api(`./api/devices/${devEnc}/mapper/pattern`, { mode: 'off', arm: true, session });
       await sleep(320);
       let prev = new Uint8ClampedArray(grabRGB(w, h));
       const bg = document.createElement('canvas');
@@ -1090,7 +1092,7 @@
       bg.getContext('2d').drawImage(video, 0, 0, w, h);
       const pts = [];
       for (let i = 0; i < 243; i++) {
-        await api(`./api/devices/${devEnc}/mapper/pattern`, { mode: 'single', k: i });
+        await api(`./api/devices/${devEnc}/mapper/pattern`, { mode: 'single', k: i, session });
         await sleep(115);
         const img = new Uint8ClampedArray(grabRGB(w, h));
         const pk = findSinglePeak(img, prev, w, h, thresh);
@@ -1108,7 +1110,6 @@
           }
         }
       }
-      await api(`./api/devices/${devEnc}/mapper/pattern`, { mode: 'off' });
       await api(`./api/devices/${devEnc}/mapper/capture`, {
         angle_deg: ang,
         points: pts.map(({ index, u, v }) => ({ index, u, v })),
@@ -1116,6 +1117,7 @@
       mlog(`Saved ${ang}°: ${pts.length} visible LEDs.`);
       $('angle').value = (ang + 90) % 360;
     } finally {
+      await api(`./api/devices/${devEnc}/mapper/pattern`, { mode: 'release', session }).catch(() => {});
       isCapturing = false;
       $('btnCapture').disabled = false;
       loadCurrentMap();

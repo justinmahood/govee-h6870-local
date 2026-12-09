@@ -18,7 +18,7 @@ from .const import DOMAIN
 from .coordinator import GoveeH6870Client
 from .entity import H6870BaseEntity
 
-_MODE_OPTIONS = ["off", "color", "white", "scene", "stream", "music", "ddp", "designer"]
+_MODE_OPTIONS = ["off", "color", "white", "scene", "stream", "music", "ddp", "designer", "mapper"]
 _MODE_ICONS = {
     "off": "mdi:power-off",
     "color": "mdi:palette",
@@ -27,6 +27,7 @@ _MODE_ICONS = {
     "stream": "mdi:cube-outline",
     "music": "mdi:music",
     "ddp": "mdi:lan-connect",
+    "mapper": "mdi:camera",
     "designer": "mdi:pencil-ruler",
 }
 

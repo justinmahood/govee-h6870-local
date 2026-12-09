@@ -1,0 +1,99 @@
+"""Transitions that involve more than one input on the same strand."""
+
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import tempfile
+import threading
+import unittest
+from unittest.mock import patch
+
+from govee_h6870.engine.device_manager import DeviceManager
+
+
+class TestOwnership(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        transport = self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
+        self.client = transport.return_value
+        self.client.get_status.return_value = {"onOff": 1}
+        self.manager = DeviceManager({}, Path(directory))
+        self.dev = self.manager._add_device("127.0.0.1")
+        self.addCleanup(self.manager.close_all)
+        self.frame = [(12, 34, 56)] * 250
+
+    def test_power_off_while_frame_is_being_sent(self):
+        sending = threading.Event()
+        finish = threading.Event()
+
+        def wait_for_send(_frame):
+            sending.set()
+            self.assertTrue(finish.wait(2))
+
+        self.client.razer_colors.side_effect = wait_for_send
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            frame = pool.submit(self.dev.push_external_ddp_frame, self.frame)
+            self.assertTrue(sending.wait(2))
+            off = pool.submit(self.dev.apply_command, {"on": False})
+            finish.set()
+            frame.result()
+            off.result()
+
+        self.client.reset_mock()
+        self.dev.push_external_ddp_frame(self.frame)
+        self.dev.push_music_frame(self.frame)
+        self.dev.push_designer_frame(self.frame)
+        self.assertEqual(self.dev.mode, "off")
+        self.assertFalse(self.client.mock_calls)
+        self.dev.apply_command({"on": True})
+        self.dev.push_music_frame(self.frame)
+        self.assertEqual(self.dev.mode, "music")
+
+    def test_nested_preview_disconnect_restores_scene(self):
+        scene = self.dev.apply_command({"scene": "Classic Christmas"})["effect"]
+        self.dev.push_music_frame(self.frame)
+        self.dev.push_designer_frame(self.frame, "first", "designer:first")
+        self.dev.push_designer_frame(self.frame, "second", "designer:second")
+        self.dev.release_realtime_source("designer:second")
+        self.dev.release_realtime_source("sendspin")
+        self.assertEqual(self.dev.effect, "first")
+        self.dev.release_realtime_source("designer:first")
+        self.assertEqual((self.dev.mode, self.dev.effect), ("scene", scene))
+
+    def test_ddp_timeout_and_policy_change_restore_white(self):
+        self.dev.apply_command({"kelvin": 3200})
+        with patch("time.monotonic", return_value=10):
+            self.dev.push_external_ddp_frame(self.frame)
+        with patch("time.monotonic", return_value=14):
+            self.dev.expire_source()
+        self.assertEqual(self.dev.mode, "white")
+        self.assertEqual(self.dev.ddp_fps, 0)
+        self.client.razer_arm.assert_called_with(False)
+        self.dev.push_external_ddp_frame(self.frame)
+        self.dev.apply_command({"sync_source": "off"})
+        self.assertEqual((self.dev.mode, self.dev.kelvin), ("white", 3200))
+
+    def test_stream_resumes_after_nested_preemption(self):
+        effect = self.dev.stream_effect_names()[0]
+        self.dev.apply_command({"effect": effect})
+        original = self.dev._stream_thread
+        self.dev.push_music_frame(self.frame)
+        self.assertFalse(original.is_alive())
+        self.dev.push_designer_frame(self.frame)
+        self.dev.release_realtime_source("sendspin")
+        self.dev.release_realtime_source("designer")
+        self.assertEqual((self.dev.mode, self.dev.effect), ("stream", effect))
+        self.assertTrue(self.dev._stream_thread.is_alive())
+
+    def test_calibration_session_preempts_inputs_and_expires(self):
+        with patch("time.monotonic", return_value=10):
+            self.dev.mapper_show_pattern("off", arm=True, source="mapper:first")
+            with self.assertRaises(ValueError):
+                self.dev.mapper_show_pattern("off", arm=True, source="mapper:second")
+            self.dev.push_designer_frame(self.frame)
+            self.dev.mapper_show_pattern("release", source="mapper:second")
+            self.assertEqual(self.dev.mode, "mapper")
+        with patch("time.monotonic", return_value=16):
+            self.dev.expire_source()
+        self.assertEqual(self.dev.mode, "color")
+        with self.assertRaises(ValueError):
+            self.dev.mapper_show_pattern("single", 1, source="mapper:first")

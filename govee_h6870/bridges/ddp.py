@@ -8,7 +8,6 @@ import select
 import socket
 import struct
 import threading
-import time
 
 from typing import TYPE_CHECKING
 
@@ -146,7 +145,6 @@ class DdpArtnetReceiver:
 
         def run() -> None:
             sock_list = list(sockets.keys())
-            last_tick = time.monotonic()
             try:
                 while not self._stop.is_set():
                     readable, _, _ = select.select(sock_list, [], [], 0.2)
@@ -161,11 +159,6 @@ class DdpArtnetReceiver:
                                 self._handle_ddp(data, addr, s)
                             else:
                                 self._handle_artnet(data)
-                    now = time.monotonic()
-                    if now - last_tick >= 1.0:
-                        for d in self.manager.ordered_devices():
-                            d.tick_ddp_idle()
-                        last_tick = now
             finally:
                 for s in sock_list:
                     s.close()

@@ -37,7 +37,8 @@
           "stream": "3D Stream",
           "music": "Music Visualizer",
           "ddp": "WLED / DDP Live",
-          "designer": "Designer Preview"
+          "designer": "Designer Preview",
+          "mapper": "Camera Calibration"
         }
       },
       "live_sync_status": {

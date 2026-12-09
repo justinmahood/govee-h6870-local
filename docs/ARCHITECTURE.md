@@ -29,9 +29,11 @@ Each strand's `FrameArbiter` gives live inputs priority and time-limited leases.
 | `wled_ddp` | DDP/Art-Net (15), WLED AudioSync (10) |
 | `off` | None |
 
-Sendspin and WLED AudioSync renew 2.5-second leases and DDP/Art-Net renews a 3-second lease. Designer can acquire a 2-second lease at priority 30 when **Send Live to Tree** is on, including with sync set to `off`. The sync policy governs live frames. Manual commands, camera calibration patterns, and WLED HTTP control go through separate command paths.
+Sendspin and WLED AudioSync renew 2.5-second leases and DDP/Art-Net renews a 3-second lease. Designer can acquire a 2-second lease at priority 30 when **Send Live to Tree** is on, including with sync set to `off`. The sync policy governs live frames. Manual commands, camera calibration patterns, and WLED HTTP control also go through the device engine.
 
-A lease determines eligibility to send frames. State restoration depends on the source's exit path. For example, DDP idle handling clears its reported frame rate without restoring a previous scene. When troubleshooting, check both the configured priority and the current mode of the strand.
+The first live source saves the manual setting (power, RGB or white, scene, or stream). Higher-priority inputs can take over without replacing that saved setting. When the active input ends or expires, the engine restores the manual setting. Inputs still sending eligible frames can take over again. A manual power-off suppresses live frames until the user turns the strand on or selects a new color or effect.
+
+Designer ownership belongs to the preview session on its selected strand. Camera calibration has priority 40 and holds a renewable five-second lease. The browser releases it when capture finishes. An engine timer checks for abandoned leases even when DDP is disabled.
 
 ## Runtime and storage
 

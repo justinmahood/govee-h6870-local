@@ -31,6 +31,7 @@ class SourceLease:
     source_id: str
     priority: int
     expires_at: float
+    allow_when_off: bool = False
 
 
 class FrameArbiter:
@@ -72,6 +73,8 @@ class FrameArbiter:
         self._policy = dict(policy)
         # Drop any leases not permitted by the new policy and refresh surviving priorities
         for sid in list(self._leases):
+            if self._leases[sid].allow_when_off:
+                continue
             if sid not in self._policy:
                 del self._leases[sid]
             else:
@@ -96,7 +99,7 @@ class FrameArbiter:
             prio = int(custom_priority)
         else:
             return False
-        return not any(sid != source_id and lease.priority > prio for sid, lease in self._leases.items())
+        return not any(sid != source_id and lease.priority >= prio for sid, lease in self._leases.items())
 
     def try_acquire(
         self,
@@ -110,7 +113,7 @@ class FrameArbiter:
         """Attempt to acquire or refresh a lease for ``source_id``.
 
         Returns True iff ``source_id`` is allowed by the current policy and no
-        other active lease has strictly higher priority.
+        other active lease has equal or higher priority.
         """
         t = time.monotonic() if now is None else now
         self._prune(t)
@@ -124,13 +127,14 @@ class FrameArbiter:
             return False
 
         for sid, lease in self._leases.items():
-            if sid != source_id and lease.priority > prio:
+            if sid != source_id and lease.priority >= prio:
                 return False
 
         self._leases[source_id] = SourceLease(
             source_id=source_id,
             priority=prio,
             expires_at=t + max(0.1, float(ttl_s)),
+            allow_when_off=allow_when_off,
         )
         return True
 
