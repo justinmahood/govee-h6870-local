@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 from pathlib import Path
+import time
 from typing import Any, Mapping, Sequence
 
 from aiohttp import WSMsgType, web
@@ -14,8 +15,15 @@ from .. import __version__ as VERSION
 from ..bridges.ddp import DdpArtnetReceiver
 from ..bridges.sendspin import SendspinVisualizerBridge
 from ..bridges.wled import WledBridge
-from ..effects.audio import MUSIC_VISUALIZERS
-from ..effects.spatial import STREAM_EFFECTS
+from ..effects.audio import AudioState, MUSIC_VISUALIZERS
+from ..effects.composer import (
+    STARTER_TEMPLATES,
+    ComposedEffectRenderer,
+    EffectPreset,
+    SyntheticAudioGenerator,
+    designer_schema_dict,
+)
+from ..effects.spatial import LED_COUNT, STREAM_EFFECTS, generate_cone_spiral
 from ..scenes.catalog import PALETTES
 from .config import EngineConfig, parse_cli_args
 from .device_manager import DeviceManager
@@ -110,6 +118,12 @@ def create_app(
         html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
         return web.Response(text=html, content_type="text/html")
 
+    def _all_stream_names() -> list[str]:
+        return [*STREAM_EFFECTS.keys(), *manager.preset_store.stream_names()]
+
+    def _all_music_names() -> list[str]:
+        return [*MUSIC_VISUALIZERS, *manager.preset_store.music_names()]
+
     async def handle_info(_req: web.Request) -> web.Response:
         return web.json_response(
             {
@@ -117,8 +131,9 @@ def create_app(
                 "version": VERSION,
                 "ddp_port": int(opts.get("ddp_port", 4048)),
                 "artnet_port": int(opts.get("artnet_port", 6454)),
-                "stream_effects": list(STREAM_EFFECTS.keys()),
-                "music_visualizers": MUSIC_VISUALIZERS,
+                "stream_effects": _all_stream_names(),
+                "music_visualizers": _all_music_names(),
+                "custom_presets": manager.preset_store.list_dicts(),
                 "palettes": list(PALETTES.keys()),
                 "favorite_scenes": manager.catalog.favorite_labels(),
                 "scene_count": len(manager.catalog.scenes),
@@ -233,6 +248,191 @@ def create_app(
             manager.broadcast("sendspin_status", {"sendspin": sendspin.status_dict()})
         return web.json_response({"sendspin": sendspin.status_dict()})
 
+    async def handle_presets_list(_req: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "presets": manager.preset_store.list_dicts(),
+                "templates": STARTER_TEMPLATES,
+                "schema": designer_schema_dict(),
+            }
+        )
+
+    async def handle_presets_save(req: web.Request) -> web.Response:
+        body = await req.json()
+        try:
+            preset = await asyncio.to_thread(manager.preset_store.save, body)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        manager.broadcast(
+            "presets_update",
+            {
+                "presets": manager.preset_store.list_dicts(),
+                "stream_effects": _all_stream_names(),
+                "music_visualizers": _all_music_names(),
+            },
+        )
+        manager.broadcast_all_devices()
+        return web.json_response({"preset": preset.to_dict(), "presets": manager.preset_store.list_dicts()})
+
+    async def handle_presets_delete(req: web.Request) -> web.Response:
+        pid = req.match_info["id"]
+        removed = await asyncio.to_thread(manager.preset_store.delete, pid)
+        if removed is None:
+            return web.json_response({"error": f"Preset {pid!r} not found"}, status=404)
+        await asyncio.to_thread(manager.on_preset_deleted, removed.name)
+        manager.broadcast(
+            "presets_update",
+            {
+                "presets": manager.preset_store.list_dicts(),
+                "stream_effects": _all_stream_names(),
+                "music_visualizers": _all_music_names(),
+            },
+        )
+        manager.broadcast_all_devices()
+        return web.json_response({"deleted": removed.id, "presets": manager.preset_store.list_dicts()})
+
+    async def handle_ws_designer(req: web.Request) -> web.WebSocketResponse:
+        """Live 25 FPS backend-rendered preview stream (750-byte RGB frames) for the Designer UI."""
+        ws = web.WebSocketResponse(heartbeat=30.0)
+        await ws.prepare(req)
+
+        default_preset = EffectPreset.from_dict(STARTER_TEMPLATES[0])
+        renderer = ComposedEffectRenderer(default_preset)
+        synth = SyntheticAudioGenerator()
+        fallback_pts = generate_cone_spiral(LED_COUNT)
+
+        state: dict[str, Any] = {
+            "device_id": "",
+            "audio_mode": "beat_120",
+            "bpm": 120.0,
+            "manual": {"bass": 0.5, "mids": 0.4, "highs": 0.35, "loudness": 0.45},
+            "send_to_tree": False,
+            "paused": False,
+            "speed": 50.0,
+        }
+        tree_active = False
+
+        async def render_loop() -> None:
+            nonlocal tree_active
+            frame_idx = 0
+            period = 1.0 / 25.0
+            try:
+                while not ws.closed:
+                    t0 = time.monotonic()
+                    if not state["paused"]:
+                        dev = manager.devices.get(state["device_id"]) or (
+                            manager.ordered_devices()[0] if manager.ordered_devices() else None
+                        )
+                        pts = dev.points_3d if dev is not None else fallback_pts
+                        pal = dev.active_palette_rgb() if dev is not None else []
+                        amode = str(state["audio_mode"])
+                        live_src = "synth"
+                        if amode == "live":
+                            if sendspin.streaming:
+                                aud = sendspin.audio
+                                live_src = "sendspin"
+                            elif wled._audiosync_active:
+                                aud = wled._audio
+                                live_src = "wled"
+                            else:
+                                aud = AudioState()
+                                live_src = "idle"
+                        else:
+                            aud = synth.sample(
+                                amode,
+                                t0,
+                                bpm=float(state["bpm"]),
+                                manual=state["manual"],
+                            )
+
+                        leds = renderer.render(
+                            pts,
+                            t0,
+                            palette=pal,
+                            audio=aud,
+                            speed_pct=float(state["speed"]),
+                        )
+
+                        if state["send_to_tree"] and dev is not None:
+                            tree_active = True
+                            await asyncio.to_thread(
+                                dev.push_designer_frame, leds, f"Designer: {renderer.preset.name}"
+                            )
+                        elif tree_active:
+                            tree_active = False
+                            await asyncio.to_thread(manager.release_source, "designer")
+
+                        buf = bytearray(LED_COUNT * 3)
+                        for i, (r, g, b) in enumerate(leds[:LED_COUNT]):
+                            base = i * 3
+                            buf[base] = r
+                            buf[base + 1] = g
+                            buf[base + 2] = b
+                        await ws.send_bytes(bytes(buf))
+
+                        frame_idx += 1
+                        if frame_idx % 3 == 0:
+                            await ws.send_json(
+                                {
+                                    "type": "meter",
+                                    "loudness": round(aud.loudness, 3),
+                                    "bass": round(aud.bass, 3),
+                                    "mids": round(aud.mids, 3),
+                                    "highs": round(aud.highs, 3),
+                                    "peak": round(aud.peak_flash, 3),
+                                    "downbeat": round(aud.downbeat_flash, 3),
+                                    "live_source": live_src,
+                                }
+                            )
+                    elif tree_active and not state["send_to_tree"]:
+                        tree_active = False
+                        await asyncio.to_thread(manager.release_source, "designer")
+
+                    sleep_s = period - (time.monotonic() - t0)
+                    await asyncio.sleep(max(0.008, sleep_s))
+            except (asyncio.CancelledError, ConnectionResetError):
+                return
+            except Exception as exc:
+                _LOGGER.debug("Designer preview loop stopped: %s", exc)
+
+        loop_task = asyncio.create_task(render_loop(), name="designer-preview")
+        try:
+            async for msg in ws:
+                if msg.type == WSMsgType.TEXT:
+                    try:
+                        payload = json.loads(msg.data)
+                    except json.JSONDecodeError:
+                        continue
+                    mtype = payload.get("type", "config")
+                    if mtype == "tap_beat":
+                        synth.tap_beat()
+                    elif mtype == "tap_downbeat":
+                        synth.tap_downbeat()
+                    elif mtype == "config":
+                        if isinstance(payload.get("preset"), dict):
+                            try:
+                                p = EffectPreset.from_dict(payload["preset"])
+                                renderer.update_preset(p)
+                            except ValueError as exc:
+                                await ws.send_json({"type": "error", "message": str(exc)})
+                        for k in ("device_id", "audio_mode", "bpm", "manual", "send_to_tree", "paused", "speed"):
+                            if k in payload:
+                                state[k] = payload[k]
+                        if not state["send_to_tree"] and tree_active:
+                            tree_active = False
+                            await asyncio.to_thread(manager.release_source, "designer")
+                elif msg.type == WSMsgType.ERROR:
+                    break
+        finally:
+            loop_task.cancel()
+            try:
+                await loop_task
+            except asyncio.CancelledError:
+                pass
+            if tree_active:
+                await asyncio.to_thread(manager.release_source, "designer")
+        return ws
+
     async def handle_ws(req: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(heartbeat=30.0)
         await ws.prepare(req)
@@ -245,8 +445,9 @@ def create_app(
                     "version": VERSION,
                     "devices": manager.list_devices(),
                     "palettes": list(PALETTES.keys()),
-                    "stream_effects": list(STREAM_EFFECTS.keys()),
-                    "music_visualizers": MUSIC_VISUALIZERS,
+                    "stream_effects": _all_stream_names(),
+                    "music_visualizers": _all_music_names(),
+                    "custom_presets": manager.preset_store.list_dicts(),
                     "sendspin": sendspin.status_dict(),
                     "wled": wled.status_dict(),
                     "all_scenes": manager.catalog.all_labels(),
@@ -287,8 +488,12 @@ def create_app(
         [
             web.get("/", handle_index),
             web.get("/ws", handle_ws),
+            web.get("/ws/designer", handle_ws_designer),
             web.get("/api/info", handle_info),
             web.get("/api/scenes", handle_scenes),
+            web.get("/api/presets", handle_presets_list),
+            web.post("/api/presets", handle_presets_save),
+            web.delete("/api/presets/{id}", handle_presets_delete),
             web.get("/api/devices", handle_devices),
             web.post("/api/devices", handle_add_device),
             web.post("/api/discover", handle_discover),
