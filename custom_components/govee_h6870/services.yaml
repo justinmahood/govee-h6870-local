@@ -1,6 +1,12 @@
 play_scene:
   name: Play Built-in Scene
   description: Trigger any of the 161 offline H6870 built-in scenes autonomously on the controller.
+  target:
+    entity:
+      integration: govee_h6870
+      domain: light
+    device:
+      integration: govee_h6870
   fields:
     scene:
       name: Scene Name or Code
@@ -18,17 +24,16 @@ play_scene:
           min: 1
           max: 100
           unit_of_measurement: "%"
-    device_id:
-      name: Device
-      description: Target H6870 device (applies to all discovered H6870s if omitted).
-      required: false
-      selector:
-        device:
-          integration: govee_h6870
 
 play_custom_scene:
   name: Play Custom Onboard Scene (type=5)
   description: Synthesize a custom-colored, custom-speed type=5 scene that runs autonomously on the H6870 MCU with zero ongoing traffic.
+  target:
+    entity:
+      integration: govee_h6870
+      domain: light
+    device:
+      integration: govee_h6870
   fields:
     scene:
       name: Base Scene (type=5)
@@ -46,10 +51,29 @@ play_custom_scene:
         number:
           min: 0
           max: 100
-    colors:
-      name: Custom Hex Colors
-      description: List of hex colors (e.g. ["#0080FF", "#FF00C0", "#FFFFFF"]).
+    color_1:
+      name: Color 1
+      description: Primary custom color (visual picker).
       required: false
+      selector:
+        color_rgb:
+    color_2:
+      name: Color 2
+      description: Secondary custom color (visual picker).
+      required: false
+      selector:
+        color_rgb:
+    color_3:
+      name: Color 3
+      description: Accent custom color (visual picker).
+      required: false
+      selector:
+        color_rgb:
+    colors:
+      name: Custom Color List (Advanced)
+      description: Optional list of hex strings or RGB tuples (overrides Color 1-3 if set).
+      required: false
+      advanced: true
       example:
         - "#0080FF"
         - "#FF00C0"
@@ -58,18 +82,23 @@ play_custom_scene:
         object:
     brightness:
       name: Brightness
+      description: Optional hardware brightness (1-100%).
       required: false
       selector:
         number:
           min: 1
           max: 100
           unit_of_measurement: "%"
-    device_id:
-      name: Device
-      required: false
-      selector:
-        device:
-          integration: govee_h6870
+
+stop_effect:
+  name: Stop Effect
+  description: Exit any active onboard scene or 3D stream and return the lights to solid color.
+  target:
+    entity:
+      integration: govee_h6870
+      domain: light
+    device:
+      integration: govee_h6870
 
 discover:
   name: Discover H6870 Devices

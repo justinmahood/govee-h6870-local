@@ -17,10 +17,14 @@ from homeassistant.components.light import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
+from homeassistant.util.color import brightness_to_value, value_to_brightness
 
 from .const import DOMAIN
 from .coordinator import GoveeH6870Client
 from .entity import H6870BaseEntity
+
+BRIGHTNESS_SCALE = (1, 100)
+_EXTERNAL_EFFECT_PREFIXES = ("Music:", "WLED Sync:", "Designer:", "DDP")
 
 
 async def async_setup_entry(
@@ -65,8 +69,8 @@ class H6870Light(H6870BaseEntity, LightEntity):
 
     @property
     def brightness(self) -> int:
-        pct = int(self._dev.get("brightness", 100))
-        return max(1, min(255, round(pct * 255 / 100)))
+        pct = max(1, min(100, int(self._dev.get("brightness", 100))))
+        return value_to_brightness(BRIGHTNESS_SCALE, pct)
 
     @property
     def color_mode(self) -> ColorMode:
@@ -76,6 +80,8 @@ class H6870Light(H6870BaseEntity, LightEntity):
 
     @property
     def rgb_color(self) -> tuple[int, int, int] | None:
+        if self.color_mode != ColorMode.RGB:
+            return None
         rgb = self._dev.get("rgb")
         if isinstance(rgb, list) and len(rgb) == 3:
             return (int(rgb[0]), int(rgb[1]), int(rgb[2]))
@@ -83,6 +89,8 @@ class H6870Light(H6870BaseEntity, LightEntity):
 
     @property
     def color_temp_kelvin(self) -> int | None:
+        if self.color_mode != ColorMode.COLOR_TEMP:
+            return None
         k = self._dev.get("kelvin")
         return int(k) if k else None
 
@@ -104,11 +112,15 @@ class H6870Light(H6870BaseEntity, LightEntity):
     async def async_turn_on(self, **kwargs: Any) -> None:
         payload: dict[str, Any] = {"on": True}
         if ATTR_BRIGHTNESS in kwargs:
-            payload["brightness"] = max(1, min(100, round(int(kwargs[ATTR_BRIGHTNESS]) * 100 / 255)))
+            pct = round(brightness_to_value(BRIGHTNESS_SCALE, int(kwargs[ATTR_BRIGHTNESS])))
+            payload["brightness"] = max(1, min(100, pct))
         if ATTR_EFFECT in kwargs:
             eff = str(kwargs[ATTR_EFFECT])
             if eff.lower() in (EFFECT_OFF, "none", ""):
                 payload["stop_effect"] = True
+            elif eff.startswith(_EXTERNAL_EFFECT_PREFIXES):
+                # Synthetic display label for an active external/live driver — keep current driver active
+                pass
             else:
                 payload["effect"] = eff
         elif ATTR_COLOR_TEMP_KELVIN in kwargs:

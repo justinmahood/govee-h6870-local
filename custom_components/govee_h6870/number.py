@@ -1,4 +1,4 @@
-"""Number platform for Govee H6870 Local (Effect Speed & Streaming FPS)."""
+"""Number platform for Govee H6870 Local (Effect Speed, Stream FPS, and Audio Reactivity Tuning)."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ from typing import Any
 
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTime
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
@@ -48,7 +49,7 @@ async def async_setup_entry(
 class H6870SpeedNumber(H6870BaseEntity, NumberEntity):
     """Controls animation speed (0-100) for both 3D streams and type=5 onboard scenes."""
 
-    _attr_name = "Effect Speed"
+    _attr_translation_key = "effect_speed"
     _attr_icon = "mdi:speedometer"
     _attr_native_min_value = 0
     _attr_native_max_value = 100
@@ -70,11 +71,12 @@ class H6870SpeedNumber(H6870BaseEntity, NumberEntity):
 class H6870FpsNumber(H6870BaseEntity, NumberEntity):
     """Controls real-time razer streaming frame rate (10-50 FPS)."""
 
-    _attr_name = "Stream FPS"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_translation_key = "stream_fps"
     _attr_icon = "mdi:sine-wave"
     _attr_native_min_value = 10
     _attr_native_max_value = 50
-    _attr_native_step = 5
+    _attr_native_step = 1
     _attr_native_unit_of_measurement = "FPS"
     _attr_mode = NumberMode.SLIDER
 
@@ -91,14 +93,15 @@ class H6870FpsNumber(H6870BaseEntity, NumberEntity):
 
 
 class H6870MusicSensitivityNumber(H6870BaseEntity, NumberEntity):
-    """Audio reactivity gain (10-300%) for Music Assistant Sendspin visualizers."""
+    """Audio reactivity gain (10-300%) for Sendspin & WLED AudioSync visualizers."""
 
-    _attr_name = "Music Sensitivity"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_translation_key = "sensitivity"
     _attr_icon = "mdi:equalizer"
     _attr_native_min_value = 10
     _attr_native_max_value = 300
     _attr_native_step = 5
-    _attr_native_unit_of_measurement = "%"
+    _attr_native_unit_of_measurement = PERCENTAGE
     _attr_mode = NumberMode.SLIDER
 
     def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
@@ -114,14 +117,15 @@ class H6870MusicSensitivityNumber(H6870BaseEntity, NumberEntity):
 
 
 class H6870MusicSmoothingNumber(H6870BaseEntity, NumberEntity):
-    """Temporal smoothing (0-95%) for Music Assistant Sendspin visualizers."""
+    """Temporal envelope smoothing (0-95%) for Sendspin & WLED AudioSync visualizers."""
 
-    _attr_name = "Music Smoothing"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_translation_key = "smoothing"
     _attr_icon = "mdi:chart-bell-curve"
     _attr_native_min_value = 0
     _attr_native_max_value = 95
     _attr_native_step = 5
-    _attr_native_unit_of_measurement = "%"
+    _attr_native_unit_of_measurement = PERCENTAGE
     _attr_mode = NumberMode.SLIDER
 
     def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
@@ -137,19 +141,24 @@ class H6870MusicSmoothingNumber(H6870BaseEntity, NumberEntity):
 
 
 class H6870MusicLatencyNumber(H6870BaseEntity, NumberEntity):
-    """Timing offset (ms) to align Music Assistant Sendspin flashes with room speakers."""
+    """Clock offset (ms) to align Sendspin visual flashes with room speakers."""
 
-    _attr_name = "Music Sync Latency"
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_translation_key = "sendspin_sync_offset"
     _attr_icon = "mdi:timer-sync"
     _attr_native_min_value = -500
     _attr_native_max_value = 2000
     _attr_native_step = 25
-    _attr_native_unit_of_measurement = "ms"
+    _attr_native_unit_of_measurement = UnitOfTime.MILLISECONDS
     _attr_mode = NumberMode.SLIDER
 
     def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
         super().__init__(client, device_id)
         self._attr_unique_id = f"{device_id}_music_latency_ms"
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._client.sendspin.get("enabled", True) is not False
 
     @property
     def native_value(self) -> float:

@@ -7,6 +7,13 @@
         "data": {
           "url": "Engine Add-on URL"
         }
+      },
+      "reconfigure": {
+        "title": "Reconfigure Govee H6870 Local Engine",
+        "description": "Update the URL of your Govee H6870 Local Engine without removing existing devices or automations.",
+        "data": {
+          "url": "Engine Add-on URL"
+        }
       }
     },
     "error": {
@@ -14,7 +21,153 @@
       "invalid_response": "Connected, but the endpoint did not return a valid H6870 Engine status."
     },
     "abort": {
-      "already_configured": "This Govee H6870 Engine URL is already configured."
+      "already_configured": "This Govee H6870 Engine URL is already configured.",
+      "reconfigure_successful": "Updated Govee H6870 Local Engine connection."
+    }
+  },
+  "entity": {
+    "sensor": {
+      "active_mode": {
+        "name": "Active Mode",
+        "state": {
+          "off": "Off",
+          "color": "Solid Color",
+          "white": "White",
+          "scene": "Onboard Scene",
+          "stream": "3D Stream",
+          "music": "Music Visualizer",
+          "ddp": "WLED / DDP Live",
+          "designer": "Designer Preview"
+        }
+      },
+      "live_sync_status": {
+        "name": "Live Sync Status",
+        "state": {
+          "ddp_live": "DDP Pixels Live",
+          "wled_audiosync": "WLED AudioSync Live",
+          "sendspin_streaming": "Sendspin Streaming",
+          "sendspin_ready": "Sendspin Ready",
+          "sendspin_unpaired": "Sendspin Unpaired",
+          "wled_ready": "WLED Ready",
+          "disconnected": "Disconnected",
+          "disabled": "Disabled"
+        }
+      },
+      "ddp_fps": {
+        "name": "DDP Stream FPS"
+      },
+      "geometry_map": {
+        "name": "3D Geometry Map",
+        "state": {
+          "cone": "Cone Spiral",
+          "camera": "Camera 3D Map"
+        }
+      }
+    },
+    "select": {
+      "palette": {
+        "name": "Palette"
+      },
+      "all_scenes": {
+        "name": "Built-in Scene (All 161)"
+      },
+      "sync_source": {
+        "name": "Live Sync Priority",
+        "state": {
+          "off": "Off (Manual)",
+          "sendspin": "Sendspin (Clock + Art)",
+          "wled_ddp": "WLED Sync / DDP"
+        }
+      },
+      "music_visualizer": {
+        "name": "Music Visualizer"
+      }
+    },
+    "number": {
+      "effect_speed": {
+        "name": "Effect Speed"
+      },
+      "stream_fps": {
+        "name": "Stream FPS"
+      },
+      "sensitivity": {
+        "name": "Sensitivity"
+      },
+      "smoothing": {
+        "name": "Smoothing"
+      },
+      "sendspin_sync_offset": {
+        "name": "Sendspin Sync Offset"
+      }
+    },
+    "button": {
+      "stop_effect": {
+        "name": "Stop Effect"
+      },
+      "discover_lan": {
+        "name": "Discover LAN Devices"
+      },
+      "reconnect_sendspin": {
+        "name": "Reconnect Sendspin"
+      }
+    }
+  },
+  "services": {
+    "play_scene": {
+      "name": "Play Built-in Scene",
+      "description": "Trigger any of the 161 offline H6870 built-in scenes autonomously on the controller.",
+      "fields": {
+        "scene": {
+          "name": "Scene Name or Code",
+          "description": "Scene name (e.g. Classic Christmas, Aurora B) or numeric scene code."
+        },
+        "brightness": {
+          "name": "Brightness",
+          "description": "Optional hardware brightness (1-100%)."
+        }
+      }
+    },
+    "play_custom_scene": {
+      "name": "Play Custom Onboard Scene (type=5)",
+      "description": "Synthesize a custom-colored, custom-speed type=5 scene that runs autonomously on the H6870 MCU.",
+      "fields": {
+        "scene": {
+          "name": "Base Scene (type=5)",
+          "description": "A customizable B-series scene (e.g. Christmas Stripe B, Rainbow B)."
+        },
+        "speed": {
+          "name": "Speed",
+          "description": "Animation speed (0-100)."
+        },
+        "color_1": {
+          "name": "Color 1",
+          "description": "Primary custom color."
+        },
+        "color_2": {
+          "name": "Color 2",
+          "description": "Secondary custom color."
+        },
+        "color_3": {
+          "name": "Color 3",
+          "description": "Accent custom color."
+        },
+        "colors": {
+          "name": "Custom Color List (Advanced)",
+          "description": "Optional list of hex strings or RGB tuples (overrides Color 1-3 if set)."
+        },
+        "brightness": {
+          "name": "Brightness",
+          "description": "Optional hardware brightness (1-100%)."
+        }
+      }
+    },
+    "stop_effect": {
+      "name": "Stop Effect",
+      "description": "Exit any active onboard scene or 3D stream and return the lights to solid color."
+    },
+    "discover": {
+      "name": "Discover H6870 Devices",
+      "description": "Trigger a LAN UDP scan on the H6870 Engine Add-on to detect newly connected strands."
     }
   }
 }

@@ -1,17 +1,55 @@
-"""Sensor platform for Govee H6870 Local (Active Mode & DDP Incoming FPS)."""
+"""Sensor platform for Govee H6870 Local (Active Mode, Live Sync Status, DDP FPS, 3D Map)."""
 
 from __future__ import annotations
 
 from typing import Any
 
-from homeassistant.components.sensor import SensorEntity, SensorStateClass
+from homeassistant.components.sensor import (
+    SensorDeviceClass,
+    SensorEntity,
+    SensorStateClass,
+)
 from homeassistant.config_entries import ConfigEntry
+from homeassistant.const import EntityCategory
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
 from .coordinator import GoveeH6870Client
 from .entity import H6870BaseEntity
+
+_MODE_OPTIONS = ["off", "color", "white", "scene", "stream", "music", "ddp", "designer"]
+_MODE_ICONS = {
+    "off": "mdi:power-off",
+    "color": "mdi:palette",
+    "white": "mdi:white-balance-sunny",
+    "scene": "mdi:auto-fix",
+    "stream": "mdi:cube-outline",
+    "music": "mdi:music",
+    "ddp": "mdi:lan-connect",
+    "designer": "mdi:pencil-ruler",
+}
+
+_SYNC_STATUS_OPTIONS = [
+    "ddp_live",
+    "wled_audiosync",
+    "sendspin_streaming",
+    "sendspin_ready",
+    "sendspin_unpaired",
+    "wled_ready",
+    "disconnected",
+    "disabled",
+]
+_SYNC_STATUS_ICONS = {
+    "ddp_live": "mdi:lan-connect",
+    "wled_audiosync": "mdi:waveform",
+    "sendspin_streaming": "mdi:music-circle",
+    "sendspin_ready": "mdi:music-note",
+    "sendspin_unpaired": "mdi:link-variant-off",
+    "wled_ready": "mdi:access-point-network",
+    "disconnected": "mdi:lan-disconnect",
+    "disabled": "mdi:sync-off",
+}
 
 
 async def async_setup_entry(
@@ -30,6 +68,7 @@ async def async_setup_entry(
                     H6870ModeSensor(client, dev_id),
                     H6870DdpFpsSensor(client, dev_id),
                     H6870MusicStatusSensor(client, dev_id),
+                    H6870GeometryMapSensor(client, dev_id),
                 ]
             )
 
@@ -44,27 +83,42 @@ async def async_setup_entry(
 
 
 class H6870ModeSensor(H6870BaseEntity, SensorEntity):
-    """Reports active engine mode: off, color, white, scene, stream, or ddp."""
+    """Reports active engine owner/mode: off, color, white, scene, stream, music, ddp, or designer."""
 
-    _attr_name = "Active Mode"
-    _attr_icon = "mdi:state-machine"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = _MODE_OPTIONS
+    _attr_translation_key = "active_mode"
 
     def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
         super().__init__(client, device_id)
         self._attr_unique_id = f"{device_id}_mode"
 
     @property
+    def icon(self) -> str:
+        return _MODE_ICONS.get(self.native_value or "off", "mdi:state-machine")
+
+    @property
     def native_value(self) -> str | None:
-        return self._dev.get("mode")
+        mode = self._dev.get("mode")
+        return str(mode) if mode in _MODE_OPTIONS else None
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        return {
+            "effect": self._dev.get("effect") or None,
+            "ip": self._dev.get("ip"),
+        }
 
 
 class H6870DdpFpsSensor(H6870BaseEntity, SensorEntity):
     """Reports incoming frame rate when driven externally via DDP/Art-Net."""
 
-    _attr_name = "DDP Stream FPS"
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_translation_key = "ddp_fps"
     _attr_icon = "mdi:chart-line"
     _attr_native_unit_of_measurement = "FPS"
     _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_suggested_display_precision = 1
 
     def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
         super().__init__(client, device_id)
@@ -76,32 +130,78 @@ class H6870DdpFpsSensor(H6870BaseEntity, SensorEntity):
 
 
 class H6870MusicStatusSensor(H6870BaseEntity, SensorEntity):
-    """Reports live audio/external sync status (Sendspin, WLED AudioSync V2, or DDP)."""
+    """Reports finite live audio/external sync status with Now Playing and bridge metadata in attributes."""
 
-    _attr_name = "Music Assistant Sync"
-    _attr_icon = "mdi:waveform"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = _SYNC_STATUS_OPTIONS
+    _attr_translation_key = "live_sync_status"
 
     def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
         super().__init__(client, device_id)
         self._attr_unique_id = f"{device_id}_music_status"
 
     @property
+    def icon(self) -> str:
+        return _SYNC_STATUS_ICONS.get(self.native_value or "disconnected", "mdi:waveform")
+
+    @property
     def native_value(self) -> str:
         sp = self._client.sendspin
         wled = self._client.wled
         if float(self._dev.get("ddp_fps", 0.0)) > 0:
-            return "DDP Pixels (Streaming)"
+            return "ddp_live"
         if sp.get("streaming"):
-            np = " — ".join(x for x in (sp.get("artist"), sp.get("title")) if x)
-            return np or "Sendspin (Streaming)"
+            return "sendspin_streaming"
         if wled.get("audiosync_streaming") or (
             self._dev.get("mode") == "music" and str(self._dev.get("effect", "")).startswith("WLED Sync:")
         ):
-            return "WLED AudioSync (Streaming)"
+            return "wled_audiosync"
         if sp.get("connected"):
-            return "Connected (Idle)" if sp.get("paired") else "Connected (Unpaired)"
+            return "sendspin_ready" if sp.get("paired") else "sendspin_unpaired"
         if wled.get("enabled"):
-            return "WLED Ready (Idle)"
+            return "wled_ready"
         if not sp.get("enabled", True):
-            return "Disabled"
-        return "Disconnected"
+            return "disabled"
+        return "disconnected"
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        sp = self._client.sendspin
+        wled = self._client.wled
+        artist = sp.get("artist") or None
+        title = sp.get("title") or None
+        now_playing = " — ".join(x for x in (artist, title) if x) or None
+        return {
+            "now_playing": now_playing,
+            "artist": artist,
+            "title": title,
+            "server_name": sp.get("server_name") or None,
+            "paired": bool(sp.get("paired", False)),
+            "client_name": sp.get("client_name") or None,
+            "wled_enabled": bool(wled.get("enabled", False)),
+            "wled_http_port": wled.get("http_port"),
+            "audiosync_streaming": bool(wled.get("audiosync_streaming", False)),
+            "ddp_fps": float(self._dev.get("ddp_fps", 0.0)),
+            "sync_source": self._dev.get("sync_source"),
+        }
+
+
+class H6870GeometryMapSensor(H6870BaseEntity, SensorEntity):
+    """Diagnostic sensor indicating whether 3D effects use a calibrated camera map or cone spiral."""
+
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = ["cone", "camera"]
+    _attr_translation_key = "geometry_map"
+
+    def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
+        super().__init__(client, device_id)
+        self._attr_unique_id = f"{device_id}_geometry_map"
+
+    @property
+    def icon(self) -> str:
+        return "mdi:camera-iris" if self.native_value == "camera" else "mdi:cone"
+
+    @property
+    def native_value(self) -> str:
+        return "camera" if self._dev.get("has_camera_map") else "cone"

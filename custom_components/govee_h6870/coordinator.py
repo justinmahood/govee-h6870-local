@@ -9,6 +9,7 @@ from typing import Any
 
 import aiohttp
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 _LOGGER = logging.getLogger(__name__)
@@ -27,6 +28,9 @@ class GoveeH6870Client:
         self.devices: dict[str, dict[str, Any]] = {}
         self.palettes: list[str] = []
         self.all_scenes: list[str] = []
+        self.stream_effects: list[str] = []
+        self.music_visualizers: list[str] = []
+        self.custom_presets: list[dict[str, Any]] = []
         self.sendspin: dict[str, Any] = {}
         self.wled: dict[str, Any] = {}
 
@@ -47,20 +51,71 @@ class GoveeH6870Client:
         for cb in list(self._listeners):
             cb()
 
+    def _upsert_device(self, dev: dict[str, Any]) -> None:
+        dev_id = dev["id"]
+        is_new = dev_id not in self.devices
+        self.devices[dev_id] = dev
+        if is_new:
+            for cb in list(self._new_device_listeners):
+                cb(dev)
+
+    async def _async_post_json(
+        self,
+        path: str,
+        payload: dict[str, Any],
+        *,
+        timeout_s: float = 10.0,
+    ) -> dict[str, Any]:
+        """POST JSON to the engine and surface engine errors cleanly as HomeAssistantError."""
+        url = f"{self.base_url}{path}"
+        try:
+            async with self.session.post(
+                url,
+                json=payload,
+                timeout=aiohttp.ClientTimeout(total=timeout_s),
+            ) as resp:
+                if resp.status >= 400:
+                    detail = f"HTTP {resp.status}"
+                    try:
+                        err_body = await resp.json()
+                        if isinstance(err_body, dict) and err_body.get("error"):
+                            detail = str(err_body["error"])
+                    except Exception:
+                        txt = (await resp.text()).strip()
+                        if txt:
+                            detail = txt[:200]
+                    raise HomeAssistantError(f"Govee H6870 Engine rejected command: {detail}")
+                return await resp.json()
+        except HomeAssistantError:
+            raise
+        except (aiohttp.ClientError, TimeoutError) as exc:
+            raise HomeAssistantError(
+                f"Could not communicate with Govee H6870 Engine at {self.base_url}: {exc}"
+            ) from exc
+
     async def async_fetch_initial(self) -> dict[str, Any]:
         """Fetch /api/info and /api/scenes on setup to populate initial devices before WS connects."""
-        async with self.session.get(f"{self.base_url}/api/info", timeout=aiohttp.ClientTimeout(total=10)) as resp:
+        async with self.session.get(
+            f"{self.base_url}/api/info",
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as resp:
             resp.raise_for_status()
             info = await resp.json()
 
         self.version = str(info.get("version", ""))
         self.palettes = list(info.get("palettes", []))
+        self.stream_effects = list(info.get("stream_effects", []))
+        self.music_visualizers = list(info.get("music_visualizers", []))
+        self.custom_presets = list(info.get("custom_presets", []))
         self.sendspin = dict(info.get("sendspin") or {})
         self.wled = dict(info.get("wled") or {})
         for dev in info.get("devices", []):
             self.devices[dev["id"]] = dev
 
-        async with self.session.get(f"{self.base_url}/api/scenes", timeout=aiohttp.ClientTimeout(total=10)) as resp:
+        async with self.session.get(
+            f"{self.base_url}/api/scenes",
+            timeout=aiohttp.ClientTimeout(total=10),
+        ) as resp:
             if resp.status == 200:
                 sc = await resp.json()
                 self.all_scenes = [s["label"] for s in sc.get("scenes", [])]
@@ -119,16 +174,18 @@ class GoveeH6870Client:
                 self.palettes = list(msg["palettes"])
             if msg.get("all_scenes"):
                 self.all_scenes = list(msg["all_scenes"])
+            if msg.get("stream_effects"):
+                self.stream_effects = list(msg["stream_effects"])
+            if msg.get("music_visualizers"):
+                self.music_visualizers = list(msg["music_visualizers"])
+            if "custom_presets" in msg:
+                self.custom_presets = list(msg.get("custom_presets") or [])
             if msg.get("sendspin"):
                 self.sendspin = dict(msg["sendspin"])
             if msg.get("wled"):
                 self.wled = dict(msg["wled"])
             for dev in msg.get("devices", []):
-                is_new = dev["id"] not in self.devices
-                self.devices[dev["id"]] = dev
-                if is_new:
-                    for cb in list(self._new_device_listeners):
-                        cb(dev)
+                self._upsert_device(dev)
             self._notify_all()
         elif mtype == "sendspin_status" and "sendspin" in msg:
             self.sendspin = dict(msg["sendspin"])
@@ -136,40 +193,52 @@ class GoveeH6870Client:
         elif mtype == "wled_status" and "wled" in msg:
             self.wled = dict(msg["wled"])
             self._notify_all()
+        elif mtype == "presets_update":
+            if "stream_effects" in msg:
+                self.stream_effects = list(msg["stream_effects"] or [])
+            if "music_visualizers" in msg:
+                self.music_visualizers = list(msg["music_visualizers"] or [])
+            if "presets" in msg:
+                self.custom_presets = list(msg["presets"] or [])
+            for dev in self.devices.values():
+                if self.stream_effects:
+                    old_streams = set(dev.get("stream_effects") or [])
+                    favorites = [e for e in (dev.get("effects") or []) if e not in old_streams]
+                    dev["stream_effects"] = list(self.stream_effects)
+                    dev["effects"] = [*self.stream_effects, *favorites]
+                if self.music_visualizers:
+                    dev["music_visualizers"] = list(self.music_visualizers)
+            self._notify_all()
         elif mtype == "device_update" and "device" in msg:
-            dev = msg["device"]
-            is_new = dev["id"] not in self.devices
-            self.devices[dev["id"]] = dev
-            if is_new:
-                for cb in list(self._new_device_listeners):
-                    cb(dev)
+            self._upsert_device(msg["device"])
             self._notify_all()
 
     async def async_send_command(self, device_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        url = f"{self.base_url}/api/devices/{device_id}/command"
-        async with self.session.post(url, json=payload, timeout=aiohttp.ClientTimeout(total=10)) as resp:
-            resp.raise_for_status()
-            data = await resp.json()
+        data = await self._async_post_json(f"/api/devices/{device_id}/command", payload)
         dev = data.get("device")
         if dev:
-            self.devices[dev["id"]] = dev
+            self._upsert_device(dev)
             self._notify_all()
         return data
 
     async def async_discover(self) -> list[dict[str, Any]]:
-        url = f"{self.base_url}/api/discover"
-        async with self.session.post(url, json={}, timeout=aiohttp.ClientTimeout(total=15)) as resp:
-            resp.raise_for_status()
-            data = await resp.json()
-        return data.get("devices", [])
+        data = await self._async_post_json("/api/discover", {}, timeout_s=15.0)
+        found = list(data.get("devices", []))
+        for dev in found:
+            if isinstance(dev, dict) and "id" in dev:
+                self._upsert_device(dev)
+        self._notify_all()
+        return found
 
     async def async_set_sendspin_latency(self, latency_ms: int) -> dict[str, Any]:
-        url = f"{self.base_url}/api/sendspin"
-        async with self.session.post(
-            url, json={"latency_ms": int(latency_ms)}, timeout=aiohttp.ClientTimeout(total=10)
-        ) as resp:
-            resp.raise_for_status()
-            data = await resp.json()
+        data = await self._async_post_json("/api/sendspin", {"latency_ms": int(latency_ms)})
+        if "sendspin" in data:
+            self.sendspin = dict(data["sendspin"])
+            self._notify_all()
+        return data
+
+    async def async_reconnect_sendspin(self) -> dict[str, Any]:
+        data = await self._async_post_json("/api/sendspin", {"reconnect": True})
         if "sendspin" in data:
             self.sendspin = dict(data["sendspin"])
             self._notify_all()

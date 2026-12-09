@@ -18,10 +18,23 @@ from .const import (
     SERVICE_DISCOVER,
     SERVICE_PLAY_CUSTOM_SCENE,
     SERVICE_PLAY_SCENE,
+    SERVICE_STOP_EFFECT,
 )
 from .coordinator import GoveeH6870Client
 
 _LOGGER = logging.getLogger(__name__)
+
+_TARGET_SCHEMA_FIELDS = {
+    vol.Optional("entity_id"): vol.Any(cv.string, [cv.string]),
+    vol.Optional("device_id"): vol.Any(cv.string, [cv.string]),
+    vol.Optional("area_id"): vol.Any(cv.string, [cv.string]),
+    vol.Optional("label_id"): vol.Any(cv.string, [cv.string]),
+}
+
+_RGB_COLOR_VALIDATOR = vol.All(
+    [vol.All(vol.Coerce(int), vol.Range(min=0, max=255))],
+    vol.Length(min=3, max=3),
+)
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -55,37 +68,88 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     client: GoveeH6870Client | None = hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
     if client:
         await client.async_stop()
+    if unload_ok and not hass.data.get(DOMAIN):
+        for svc in (SERVICE_PLAY_SCENE, SERVICE_PLAY_CUSTOM_SCENE, SERVICE_STOP_EFFECT, SERVICE_DISCOVER):
+            if hass.services.has_service(DOMAIN, svc):
+                hass.services.async_remove(DOMAIN, svc)
     return unload_ok
 
 
+def _as_str_list(raw: Any) -> list[str]:
+    if not raw:
+        return []
+    if isinstance(raw, str):
+        return [raw]
+    return [str(x) for x in raw if x]
+
+
 def _resolve_target_devices(hass: HomeAssistant, call: ServiceCall) -> list[tuple[GoveeH6870Client, str]]:
-    """Resolve explicit device_id or HA device_registry IDs (or all devices if omitted)."""
+    """Resolve HA service targets (entity_id, device_id, area_id, label_id) or all devices if omitted."""
     clients: list[GoveeH6870Client] = list(hass.data.get(DOMAIN, {}).values())
-    requested = call.data.get("device_id")
-    if not requested:
+    req_devices = _as_str_list(call.data.get("device_id"))
+    req_entities = _as_str_list(call.data.get("entity_id"))
+    req_areas = set(_as_str_list(call.data.get("area_id")))
+    req_labels = set(_as_str_list(call.data.get("label_id")))
+
+    if not (req_devices or req_entities or req_areas or req_labels):
         return [(c, dev_id) for c in clients for dev_id in c.devices]
 
-    targets: list[tuple[GoveeH6870Client, str]] = []
     dev_reg = dr.async_get(hass)
-    ids = [requested] if isinstance(requested, str) else list(requested)
-    for item in ids:
-        # Check direct engine device id
-        matched = False
+    ent_reg = er.async_get(hass)
+    matched_ha_dev_ids: set[str] = set()
+    results: list[tuple[GoveeH6870Client, str]] = []
+    seen: set[tuple[int, str]] = set()
+
+    def _add(client: GoveeH6870Client, dev_id: str) -> None:
+        key = (id(client), dev_id)
+        if key not in seen:
+            seen.add(key)
+            results.append((client, dev_id))
+
+    # 1. Direct engine IDs or HA Device Registry IDs
+    for item in req_devices:
+        direct_hit = False
         for c in clients:
             if item in c.devices:
-                targets.append((c, item))
-                matched = True
-        if matched:
+                _add(c, item)
+                direct_hit = True
+        if not direct_hit:
+            matched_ha_dev_ids.add(item)
+
+    # 2. Entities -> parent HA device IDs
+    for eid in req_entities:
+        ent = ent_reg.async_get(eid)
+        if ent and ent.device_id:
+            matched_ha_dev_ids.add(ent.device_id)
+
+    # 3. Areas & Labels -> matching HA devices and entities
+    if req_areas or req_labels:
+        for reg_dev in dev_reg.devices.values():
+            if not any(dom == DOMAIN for dom, _ in reg_dev.identifiers):
+                continue
+            if req_areas and reg_dev.area_id in req_areas:
+                matched_ha_dev_ids.add(reg_dev.id)
+            if req_labels and (getattr(reg_dev, "labels", set()) & req_labels):
+                matched_ha_dev_ids.add(reg_dev.id)
+        for ent in ent_reg.entities.values():
+            if ent.platform != DOMAIN or not ent.device_id:
+                continue
+            if req_areas and ent.area_id in req_areas:
+                matched_ha_dev_ids.add(ent.device_id)
+            if req_labels and (getattr(ent, "labels", set()) & req_labels):
+                matched_ha_dev_ids.add(ent.device_id)
+
+    for ha_dev_id in matched_ha_dev_ids:
+        reg_entry = dev_reg.async_get(ha_dev_id)
+        if not reg_entry:
             continue
-        # Check HA Device Registry ID
-        reg_entry = dev_reg.async_get(item)
-        if reg_entry:
-            for dom, ident in reg_entry.identifiers:
-                if dom == DOMAIN:
-                    for c in clients:
-                        if ident in c.devices:
-                            targets.append((c, ident))
-    return targets
+        for dom, ident in reg_entry.identifiers:
+            if dom == DOMAIN:
+                for c in clients:
+                    if ident in c.devices:
+                        _add(c, ident)
+
+    return results
 
 
 def _async_register_services(hass: HomeAssistant) -> None:
@@ -105,10 +169,22 @@ def _async_register_services(hass: HomeAssistant) -> None:
             payload["speed"] = int(call.data["speed"])
         if "colors" in call.data:
             payload["custom_colors"] = list(call.data["colors"])
+        else:
+            picked = [
+                list(call.data[k])
+                for k in ("color_1", "color_2", "color_3")
+                if k in call.data
+            ]
+            if picked:
+                payload["custom_colors"] = picked
         if "brightness" in call.data:
             payload["brightness"] = int(call.data["brightness"])
         for client, dev_id in _resolve_target_devices(hass, call):
             await client.async_send_command(dev_id, payload)
+
+    async def handle_stop_effect(call: ServiceCall) -> None:
+        for client, dev_id in _resolve_target_devices(hass, call):
+            await client.async_send_command(dev_id, {"stop_effect": True})
 
     async def handle_discover(_call: ServiceCall) -> None:
         for client in list(hass.data.get(DOMAIN, {}).values()):
@@ -120,8 +196,8 @@ def _async_register_services(hass: HomeAssistant) -> None:
         handle_play_scene,
         schema=vol.Schema(
             {
+                **_TARGET_SCHEMA_FIELDS,
                 vol.Required("scene"): cv.string,
-                vol.Optional("device_id"): vol.Any(cv.string, [cv.string]),
                 vol.Optional("brightness"): vol.All(vol.Coerce(int), vol.Range(min=1, max=100)),
             }
         ),
@@ -133,13 +209,23 @@ def _async_register_services(hass: HomeAssistant) -> None:
         handle_play_custom_scene,
         schema=vol.Schema(
             {
+                **_TARGET_SCHEMA_FIELDS,
                 vol.Required("scene"): cv.string,
                 vol.Optional("speed"): vol.All(vol.Coerce(int), vol.Range(min=0, max=100)),
+                vol.Optional("color_1"): _RGB_COLOR_VALIDATOR,
+                vol.Optional("color_2"): _RGB_COLOR_VALIDATOR,
+                vol.Optional("color_3"): _RGB_COLOR_VALIDATOR,
                 vol.Optional("colors"): [vol.Any(cv.string, [vol.Coerce(int)])],
                 vol.Optional("brightness"): vol.All(vol.Coerce(int), vol.Range(min=1, max=100)),
-                vol.Optional("device_id"): vol.Any(cv.string, [cv.string]),
             }
         ),
+    )
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_STOP_EFFECT,
+        handle_stop_effect,
+        schema=vol.Schema({**_TARGET_SCHEMA_FIELDS}),
     )
 
     hass.services.async_register(DOMAIN, SERVICE_DISCOVER, handle_discover)
