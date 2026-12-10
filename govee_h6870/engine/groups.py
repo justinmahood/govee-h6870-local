@@ -559,6 +559,11 @@ class StrandGroup:
         if mode == "release":
             self._dispatch_parallel(devs, lambda _i, d: d.mapper_show_pattern("release", source=source))
             return
+        if arm:
+            self._stop_stream()
+        if mode in ("off", "clear"):
+            self._dispatch_parallel(devs, lambda _i, d: d.mapper_show_pattern("off", arm=arm, source=source))
+            return
         if mode == "all":
             self._dispatch_parallel(devs, lambda _i, d: d.mapper_show_pattern("all", arm=arm, source=source))
             return

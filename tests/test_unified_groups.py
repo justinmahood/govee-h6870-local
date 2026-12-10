@@ -261,10 +261,15 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         self.assertTrue(got_1500, "Expected 1500-byte binary RGB frame for 500-LED unified group")
         await dws.close()
 
-        # Joint 500-LED calibration pattern, capture, and solve
+        # Joint 500-LED calibration pattern (matching UI flow: off+arm -> single -> release), capture, and solve
+        p0 = await self.client.post(
+            f"/api/groups/{gid}/mapper/pattern",
+            json={"mode": "off", "arm": True, "session": "s1"},
+        )
+        self.assertEqual(p0.status, 200)
         p1 = await self.client.post(
             f"/api/groups/{gid}/mapper/pattern",
-            json={"mode": "single", "k": 10, "arm": True, "session": "s1"},
+            json={"mode": "single", "k": 10, "arm": False, "session": "s1"},
         )
         self.assertEqual(p1.status, 200)
         p2 = await self.client.post(
