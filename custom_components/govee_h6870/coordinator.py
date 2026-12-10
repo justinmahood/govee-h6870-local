@@ -315,3 +315,23 @@ class GoveeH6870Client:
             self.sendspin = dict(data["sendspin"])
             self._notify_all()
         return data
+
+    async def async_arm_speech(
+        self,
+        target_id: str,
+        *,
+        is_group: bool = False,
+        mood: str = "cheerful",
+        ttl_s: float = 25.0,
+        disarm: bool = False,
+    ) -> dict[str, Any]:
+        path = f"/api/groups/{target_id}/speech/arm" if is_group else f"/api/devices/{target_id}/speech/arm"
+        payload: dict[str, Any] = {"disarm": True} if disarm else {"mood": mood, "ttl_s": float(ttl_s)}
+        data = await self._async_post_json(path, payload)
+        if is_group and data.get("group"):
+            self._upsert_group(data["group"])
+            self._notify_all()
+        elif not is_group and data.get("device"):
+            self._upsert_device(data["device"])
+            self._notify_all()
+        return data

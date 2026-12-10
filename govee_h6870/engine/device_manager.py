@@ -12,7 +12,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, AudioState
+from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState
 from ..effects.composer import ComposedEffectRenderer
 from ..effects.spatial import (
     LED_COUNT,
@@ -125,6 +125,7 @@ class H6870Device:
         self.music_visualizer: str = DEFAULT_VISUALIZER
         self.music_sensitivity: int = 100   # 10..300%
         self.music_smoothing: int = 35      # 0..95%
+        self._speech_override: dict[str, Any] | None = None
         self._manual_off = False
         self._owner: str | None = None
         self._baseline: dict[str, Any] | None = None
@@ -299,6 +300,8 @@ class H6870Device:
             "music_visualizers": self.music_visualizer_names(),
             "music_sensitivity": self.music_sensitivity,
             "music_smoothing": self.music_smoothing,
+            "speech_active": self.active_speech_mood() is not None,
+            "speech_mood": self.active_speech_mood() or "",
             "has_camera_map": self.has_camera_map,
             "front_yaw_deg": self.front_yaw_deg,
             "reverse": self.reverse,
@@ -637,12 +640,42 @@ class H6870Device:
     def _normalize_source_id(source: str) -> str:
         return "wled_audiosync" if source == "wled" else source
 
+    def active_speech_mood(self, now: float | None = None) -> str | None:
+        ov = self._speech_override
+        if not ov:
+            return None
+        t = time.monotonic() if now is None else now
+        if t > float(ov.get("expires_at", 0.0)):
+            self._speech_override = None
+            return None
+        return str(ov.get("mood", "cheerful"))
+
+    @serialized
+    def arm_speech(self, mood: str = "cheerful", ttl_s: float = 25.0) -> dict[str, Any]:
+        clean_mood = str(mood or "cheerful").strip().lower()
+        if clean_mood not in SPEECH_MOODS:
+            clean_mood = "cheerful"
+        ttl = max(5.0, min(120.0, float(ttl_s)))
+        self._speech_override = {"mood": clean_mood, "expires_at": time.monotonic() + ttl}
+        self._notify()
+        return self.to_dict()
+
+    @serialized
+    def disarm_speech(self) -> dict[str, Any]:
+        if self._speech_override is not None:
+            self._speech_override = None
+            self._notify()
+        return self.to_dict()
+
     @serialized
     def can_accept_source(self, source: str, *, priority: int | None = None) -> bool:
         """Read-only check whether ``source`` is currently permitted to drive this strand."""
         if self._closed:
             return False
-        return not self._manual_off and self._arbiter.can_accept(self._normalize_source_id(source), custom_priority=priority)
+        norm = self._normalize_source_id(source)
+        if norm == "sendspin" and self.active_speech_mood() is not None:
+            return True
+        return not self._manual_off and self._arbiter.can_accept(norm, custom_priority=priority)
 
     def _restore_dimmed_brightness(self, target_brightness: int | None = None) -> None:
         """Restore hardware brightness if structured-light calibration temporarily dimmed it."""
@@ -685,6 +718,9 @@ class H6870Device:
             return
         source = self._normalize_source_id(source)
         self._arbiter.release(source)
+        had_speech = self._speech_override is not None
+        if source == "sendspin":
+            self._speech_override = None
         if source == self._owner:
             successor = self._arbiter.active_source()
             if successor is not None:
@@ -695,6 +731,8 @@ class H6870Device:
             baseline = self._baseline
             self._restore_saved_state(baseline)
             self._clear_owner()
+        elif had_speech and source == "sendspin":
+            self._notify()
 
     @serialized
     def expire_source(self) -> None:
@@ -712,12 +750,13 @@ class H6870Device:
 
     @serialized
     def _push_live_frame(self, leds: list[RGB], source: str, mode: str, effect: str,
-                         ttl: float, priority: int | None = None, interactive: bool = False) -> bool:
+                         ttl: float, priority: int | None = None, interactive: bool = False,
+                         allow_when_off: bool = False) -> bool:
         if self._closed:
             return False
         now = time.monotonic()
-        if self._manual_off or not self._arbiter.try_acquire(
-            source, ttl_s=ttl, now=now, custom_priority=priority, allow_when_off=interactive
+        if (self._manual_off and not allow_when_off) or not self._arbiter.try_acquire(
+            source, ttl_s=ttl, now=now, custom_priority=priority, allow_when_off=(interactive or allow_when_off)
         ):
             return False
         if source == self._owner and now - self._last_live_frame < 1.0 / self.max_fps:
@@ -752,9 +791,17 @@ class H6870Device:
         ttl: float = 2.5,
         priority: int = 18,
         interactive: bool = True,
+        allow_when_off: bool = False,
     ) -> bool:
         return self._push_live_frame(
-            leds_250, source, mode, label, ttl, priority=priority, interactive=interactive
+            leds_250,
+            source,
+            mode,
+            label,
+            ttl,
+            priority=priority,
+            interactive=interactive,
+            allow_when_off=allow_when_off,
         )
 
     def push_designer_frame(self, leds_250: list[RGB], label: str = "Designer Preview",
@@ -765,10 +812,20 @@ class H6870Device:
         self._push_live_frame(leds_250, "ddp", "ddp", "External DDP", 3.0)
 
     def push_music_frame(self, leds_250: list[RGB], source: str = "sendspin",
-                         *, priority: int | None = None) -> None:
+                         *, priority: int | None = None, allow_when_off: bool = False,
+                         label: str | None = None) -> None:
         source = self._normalize_source_id(source)
         prefix = {"wled_audiosync": "WLED Sync", "sendspin": "Music"}.get(source, source)
-        self._push_live_frame(leds_250, source, "music", f"{prefix}: {self.music_visualizer}", 2.5, priority)
+        eff_label = label or f"{prefix}: {self.music_visualizer}"
+        self._push_live_frame(
+            leds_250,
+            source,
+            "music",
+            eff_label,
+            2.5,
+            priority,
+            allow_when_off=allow_when_off,
+        )
 
     def _restore_saved_state(self, prev: dict[str, Any] | None) -> None:
         if not prev:

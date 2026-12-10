@@ -474,9 +474,16 @@ class SendspinVisualizerBridge:
                         if engine is None:
                             engine = MusicEffectEngine()
                             self._engines[dev.id] = engine
+                        speech_mood = dev.active_speech_mood() if hasattr(dev, "active_speech_mood") else None
+                        is_speech = speech_mood is not None
+                        if is_speech and getattr(dev, "_speech_override", None) is not None:
+                            dev._speech_override["expires_at"] = max(
+                                float(dev._speech_override["expires_at"]),
+                                time.monotonic() + 3.5,
+                            )
                         pts = dev.render_points() if hasattr(dev, "render_points") else dev.points_3d
                         leds = engine.render(
-                            dev.music_visualizer,
+                            "3D Singing Tree" if is_speech else dev.music_visualizer,
                             self.audio,
                             pts,
                             dev.active_palette_rgb(),
@@ -484,10 +491,19 @@ class SendspinVisualizerBridge:
                             sensitivity=dev.music_sensitivity / 100.0,
                             smoothing=dev.music_smoothing / 100.0,
                             speed=float(dev.speed),
-                            custom_preset=self.manager.preset_store.find_by_name(dev.music_visualizer),
+                            custom_preset=None if is_speech else self.manager.preset_store.find_by_name(dev.music_visualizer),
+                            speech_mode=is_speech,
+                            speech_mood=speech_mood or "cheerful",
                         )
                         try:
-                            await asyncio.to_thread(dev.push_music_frame, leds, source="sendspin")
+                            await asyncio.to_thread(
+                                dev.push_music_frame,
+                                leds,
+                                source="sendspin",
+                                priority=32 if is_speech else None,
+                                allow_when_off=is_speech,
+                                label=f"Speaking: {speech_mood}" if is_speech else None,
+                            )
                         except OSError as exc:
                             _LOGGER.debug("Sendspin frame skipped for %s: %s", dev.id, exc)
             sleep_s = period - (time.monotonic() - t0)

@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from aiohttp.test_utils import AioHTTPTestCase
-from govee_h6870.effects.audio import MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
+from govee_h6870.effects.audio import MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState, MusicEffectEngine
 from govee_h6870.effects.composer import ComposedEffectRenderer, EffectPreset, STARTER_TEMPLATES
 from govee_h6870.effects.spatial import (
     LED_COUNT,
@@ -240,6 +240,26 @@ class TestUnifiedSpatialAndAudio(unittest.TestCase):
         f_rot = face_fn(0.101)
         self.assertNotEqual(f_front, f_rot)
 
+        # Verify all speech moods render cleanly and differ visually under speech_mode=True
+        mood_frames: dict[str, list[tuple[int, int, int]]] = {}
+        for mood in SPEECH_MOODS:
+            eng_m = MusicEffectEngine()
+            for step in range(4):
+                fr = eng_m.render(
+                    "Beat Scroll",  # speech_mode must override normal visualizer
+                    loud,
+                    pts_500,
+                    pal_a,
+                    now=2.2 + step * 0.04,
+                    speech_mode=True,
+                    speech_mood=mood,
+                )
+            self.assertEqual(len(fr), 500)
+            mood_frames[mood] = fr
+        self.assertNotEqual(mood_frames["cheerful"], mood_frames["santa"])
+        self.assertNotEqual(mood_frames["cheerful"], mood_frames["mischievous"])
+        self.assertNotEqual(mood_frames["cheerful"], mood_frames["sleepy"])
+
 
 class TestUnifiedGroupsServer(AioHTTPTestCase):
     async def get_application(self):
@@ -402,6 +422,34 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         claimed = await asyncio.to_thread(mgr.push_music_audio_groups, audio, "sendspin", time.monotonic())
         self.assertEqual(claimed, {d0, d1})
         await asyncio.to_thread(mgr.release_source, "sendspin")
+
+        # Speech override: start 3D: Gyroid, arm santa speech, send Sendspin audio, verify baseline restores!
+        rgyr = await self.client.post(f"/api/groups/{gid}/command", json={"effect": "3D: Gyroid", "music_visualizer": "Beat Scroll"})
+        self.assertEqual(rgyr.status, 200)
+        rarm = await self.client.post(f"/api/groups/{gid}/speech/arm", json={"mood": "santa", "ttl_s": 20})
+        self.assertEqual(rarm.status, 200)
+        self.assertTrue((await rarm.json())["group"]["speech_active"])
+        claimed_sp = await asyncio.to_thread(mgr.push_music_audio_groups, audio, "sendspin", time.monotonic())
+        self.assertEqual(claimed_sp, {d0, d1})
+        grp_live = mgr.groups[gid].to_dict()
+        self.assertEqual(grp_live["mode"], "music")
+        self.assertIn("Speaking (", grp_live["effect"])
+        await asyncio.to_thread(mgr.release_source, "sendspin")
+        grp_restored = mgr.groups[gid].to_dict()
+        self.assertFalse(grp_restored["speech_active"])
+        self.assertEqual(grp_restored["mode"], "stream")
+        self.assertEqual(grp_restored["effect"], "3D: Gyroid")
+
+        # Device speech arm/disarm endpoint and /api/speech/options check
+        rdarm = await self.client.post(f"/api/devices/{d0}/speech/arm", json={"mood": "mischievous", "ttl_s": 15})
+        self.assertEqual(rdarm.status, 200)
+        self.assertTrue((await rdarm.json())["device"]["speech_active"])
+        rddis = await self.client.post(f"/api/devices/{d0}/speech/arm", json={"disarm": True})
+        self.assertEqual(rddis.status, 200)
+        self.assertFalse((await rddis.json())["device"]["speech_active"])
+        ropts = await self.client.get("/api/speech/options")
+        self.assertEqual(ropts.status, 200)
+        self.assertIn("moods", await ropts.json())
 
         # Turn off group
         roff = await self.client.post(f"/api/groups/{gid}/command", json={"on": False})

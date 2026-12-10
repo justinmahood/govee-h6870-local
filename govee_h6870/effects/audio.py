@@ -37,6 +37,7 @@ MUSIC_VISUALIZERS = [
 
 DEFAULT_VISUALIZER = "Beat Scroll"
 SPECTRUM_BINS = 16
+SPEECH_MOODS: tuple[str, ...] = ("cheerful", "santa", "mischievous", "surprised", "sleepy")
 
 
 @dataclass
@@ -160,6 +161,8 @@ class MusicEffectEngine:
         smoothing: float = 0.35,
         speed: float = 50.0,
         custom_preset: Any | None = None,
+        speech_mode: bool = False,
+        speech_mood: str = "cheerful",
     ) -> list[RGB]:
         dt = 0.03 if self._last_render_t <= 0 else min(0.15, max(0.005, now - self._last_render_t))
         self._last_render_t = now
@@ -178,8 +181,17 @@ class MusicEffectEngine:
         eff_pal = palette or audio.album_colors or PALETTES["Christmas Classic"]
         spd = max(0.25, min(2.5, 0.35 + (float(speed) / 100.0) * 1.65))
 
-        if effect_name == "3D Singing Tree":
-            return self._render_singing_tree(shaped, points, eff_pal, now, dt, spd)
+        if speech_mode or effect_name == "3D Singing Tree":
+            return self._render_singing_tree(
+                shaped,
+                points,
+                eff_pal,
+                now,
+                dt,
+                spd,
+                speech_mode=speech_mode,
+                speech_mood=speech_mood,
+            )
         if effect_name == "Center Burst":
             return self._render_center_burst(shaped, len(points), eff_pal, spd)
         if effect_name == "3D Bass VU":
@@ -513,33 +525,51 @@ class MusicEffectEngine:
         now: float,
         dt: float,
         spd: float,
+        *,
+        speech_mode: bool = False,
+        speech_mood: str = "cheerful",
     ) -> list[RGB]:
-        """Expressive 3D singing tree face whose mouth articulates in sync with live vocals/audio."""
+        """Expressive 3D singing/talking tree face synchronized to live vocals or TTS speech."""
         key = (len(points), round(points[0][0], 4), round(points[0][1], 4)) if points else (0, 0.0, 0.0)
         if self._face_frame_key != key:
             self._face_frame = compute_face_frame(points)
             self._face_frame_key = key
 
+        mood = speech_mood.strip().lower() if isinstance(speech_mood, str) else "cheerful"
+        if mood not in SPEECH_MOODS:
+            mood = "cheerful"
+
         # Extract vocal-band energy (mid frequencies ~250 Hz - 3.5 kHz + loudness)
         spec_vocal = 0.0
         if len(audio.spectrum) >= 11:
-            spec_vocal = sum(audio.spectrum[3:10]) / 7.0
+            bins = audio.spectrum[2:11] if speech_mode else audio.spectrum[3:10]
+            spec_vocal = sum(bins) / len(bins)
         raw_vocal = max(
             audio.mids * 0.65 + audio.loudness * 0.35,
             spec_vocal * 0.78 + audio.loudness * 0.22,
         )
-        if not audio.playing and raw_vocal < 0.06:
+        if not audio.playing and raw_vocal < 0.05:
             raw_vocal = 0.0
 
-        # Slowly adapting quiet-floor tracker so continuous background sound still lets syllables close
-        floor_rate = min(1.0, dt * (0.45 if raw_vocal > self._vocal_floor else 2.2))
-        self._vocal_floor += (min(0.45, raw_vocal * 0.58) - self._vocal_floor) * floor_rate
-        artic = max(0.0, (raw_vocal - self._vocal_floor * 0.65) / max(0.22, 1.0 - self._vocal_floor * 0.65))
-        target_open = min(1.0, (artic ** 0.85) * 1.18 + audio.peak_flash * 0.22)
+        if speech_mode:
+            # Speech-tuned envelope: crisp word pauses and snappy syllable articulation
+            if raw_vocal < 0.055:
+                target_open = 0.0
+            else:
+                norm_v = max(0.0, (raw_vocal - 0.055) / 0.62)
+                boost = 1.25 if mood == "surprised" else 1.05
+                target_open = min(1.0, (norm_v ** 0.78) * boost + audio.peak_flash * 0.16)
+            att = min(1.0, dt * 36.0)
+            rel = min(1.0, dt * 19.0)
+        else:
+            # Music-tuned envelope: adaptive quiet floor so vocals stand out over backing tracks
+            floor_rate = min(1.0, dt * (0.45 if raw_vocal > self._vocal_floor else 2.2))
+            self._vocal_floor += (min(0.45, raw_vocal * 0.58) - self._vocal_floor) * floor_rate
+            artic = max(0.0, (raw_vocal - self._vocal_floor * 0.65) / max(0.22, 1.0 - self._vocal_floor * 0.65))
+            target_open = min(1.0, (artic ** 0.85) * 1.18 + audio.peak_flash * 0.22)
+            att = min(1.0, dt * 26.0 * max(0.6, spd * 0.7))
+            rel = min(1.0, dt * 11.0 * max(0.6, spd * 0.7))
 
-        # Crisp syllable attack, smooth natural lip closure
-        att = min(1.0, dt * 26.0 * max(0.6, spd * 0.7))
-        rel = min(1.0, dt * 11.0 * max(0.6, spd * 0.7))
         rate = att if target_open >= self._mouth_env else rel
         self._mouth_env += (target_open - self._mouth_env) * rate
 
@@ -551,30 +581,68 @@ class MusicEffectEngine:
             self._next_blink_t = now + self._rng.uniform(3.0, 5.4)
         blink_age = now - self._blink_start_t
         blink = math.sin((blink_age / 0.19) * math.pi) if 0.0 <= blink_age <= 0.19 else 0.0
+        blink_l = blink
+        blink_r = blink
 
-        # Subtle curious gaze & beat-reactive eyebrow lift / blush / pine glow
-        look_x = 0.045 * math.sin(now * 0.42 * max(0.5, spd * 0.6))
+        # Subtle curious gaze & mood-driven expression styling
+        look_x = 0.045 * math.sin(now * 0.48 * max(0.5, spd * 0.6))
         look_z = 0.015 * math.sin(now * 0.68 + 0.6) + 0.014 * audio.downbeat_flash
-        brow_lift = min(0.052, audio.downbeat_flash * 0.042 + self._mouth_env * 0.022)
+        brow_lift = min(0.052, audio.downbeat_flash * 0.042 + self._mouth_env * 0.025)
         blush = min(1.0, 0.15 + self._mouth_env * 0.65 + audio.bass * 0.25)
         bg_pulse = min(1.0, audio.bass * 0.7 + audio.downbeat_flash * 0.35)
+        smile = 0.75
 
-        mouth_rgb = pal[0] if pal else (255, 190, 28)
-        brow_rgb = pal[1] if len(pal) >= 2 else (90, 215, 255)
+        eye_rgb: RGB = (115, 245, 255)
+        mouth_rgb: RGB = pal[0] if (pal and not speech_mode) else (255, 190, 28)
+        inner_rgb: RGB = (255, 65, 115)
+        brow_rgb: RGB = pal[1] if (len(pal) >= 2 and not speech_mode) else (90, 215, 255)
+
+        if speech_mode:
+            if mood == "santa":
+                eye_rgb = (255, 248, 225)
+                mouth_rgb = (255, 210, 45)
+                inner_rgb = (255, 45, 45)
+                brow_rgb = (255, 240, 200)
+                smile = 0.95
+                brow_lift = min(0.055, 0.020 + self._mouth_env * 0.032)
+            elif mood == "mischievous":
+                eye_rgb = (90, 255, 210)
+                mouth_rgb = (255, 40, 175)
+                inner_rgb = (255, 205, 40)
+                brow_rgb = (180, 110, 255)
+                wink_cyc = now % 4.2
+                if 2.1 <= wink_cyc <= 2.52:
+                    blink_r = max(blink_r, math.sin(((wink_cyc - 2.1) / 0.42) * math.pi))
+            elif mood == "surprised":
+                eye_rgb = (165, 250, 255)
+                mouth_rgb = (255, 215, 40)
+                inner_rgb = (255, 85, 60)
+                brow_rgb = (130, 235, 255)
+                brow_lift = max(0.042, brow_lift)
+                smile = 0.25
+            elif mood == "sleepy":
+                eye_rgb = (255, 205, 115)
+                mouth_rgb = (255, 135, 55)
+                inner_rgb = (220, 75, 40)
+                brow_rgb = (255, 180, 90)
+                blink_l = max(0.45, blink_l)
+                blink_r = max(0.45, blink_r)
+                smile = 0.55
+
         return render_3d_face(
             points,
             face_frame=self._face_frame,
             mouth_open=self._mouth_env,
-            smile=0.72,
-            blink_l=blink,
-            blink_r=blink,
+            smile=smile,
+            blink_l=blink_l,
+            blink_r=blink_r,
             look_x=look_x,
             look_z=look_z,
             brow_lift=brow_lift,
             blush=blush,
             bg_pulse=bg_pulse,
-            eye_rgb=(115, 245, 255),
+            eye_rgb=eye_rgb,
             mouth_rgb=mouth_rgb,
-            inner_mouth_rgb=(255, 65, 115),
+            inner_mouth_rgb=inner_rgb,
             brow_rgb=brow_rgb,
         )

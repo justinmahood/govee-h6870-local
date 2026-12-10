@@ -22,6 +22,8 @@
   let yawTimer = null;
   let yawPending = null;
   let yawTargetBase = '';
+  let talkMood = 'cheerful';
+  let speechOptions = { available: false, tts_entities: [], media_players: [], moods: ['cheerful', 'santa', 'mischievous', 'surprised', 'sleepy'], prefs: {} };
   let liveMapper = null;
 
   // Curated palette RGB previews matching govee_h6870/scenes/catalog.py
@@ -154,6 +156,10 @@
     maLatency: {
       title: 'Sendspin Clock Offset (&minus;500 to +2000 ms)',
       html: 'Aligns the lights with your speakers\' audio playback delay.<span class="dir"><strong>&larr; Left (&minus;ms):</strong> fires lights <em>earlier</em> (if lights lag behind the music).</span><span class="dir"><strong>&rarr; Right (+ms):</strong> delays lights <em>later</em> (if lights flash ahead of AirPlay/Sonos/Cast speakers).</span>'
+    },
+    talkTree: {
+      title: 'Make the Tree Talk (HA TTS + Sendspin)',
+      html: 'Generates speech using your Home Assistant TTS engine and plays it as a Music Assistant announcement.<span class="dir"><strong>Tip:</strong> Pick your Music Assistant <em>Sync Group</em> (e.g. Main Floor) so the tree lights sync tightly with the speaker without clearing your music queue.</span>'
     },
     type5Studio: {
       title: 'Palette Override Studio (type=5)',
@@ -901,6 +907,17 @@
     $('rngFps').value = d.stream_fps;
     $('lblFps').textContent = d.stream_fps + ' FPS';
 
+    // Live speech active badge on Talk card
+    const talkBadge = $('talkStatusBadge');
+    if (talkBadge) {
+      if (d.speech_active) {
+        talkBadge.style.display = 'inline-flex';
+        talkBadge.textContent = d.speech_mood ? `Speaking (${d.speech_mood})...` : 'Speaking...';
+      } else {
+        talkBadge.style.display = 'none';
+      }
+    }
+
     // Palettes with Color Dots
     const palList = palettes.length ? palettes : (d.palettes || []);
     $('paletteChips').innerHTML = palList.map(p => {
@@ -1208,6 +1225,136 @@
     setTimeout(() => { $('btnCopyToken').textContent = 'Copy Token'; }, 1500);
   };
   $('btnReconnectMa').onclick = () => api('./api/sendspin', { reconnect: true });
+
+  // ---------- Make the Tree Talk (HA TTS + Music Assistant) ----------
+  const MOOD_LABELS = {
+    cheerful: 'Cheerful',
+    santa: 'Santa',
+    mischievous: 'Mischievous',
+    surprised: 'Surprised',
+    sleepy: 'Sleepy',
+  };
+
+  function renderTalkMoods() {
+    const moods = speechOptions.moods || ['cheerful', 'santa', 'mischievous', 'surprised', 'sleepy'];
+    $('talkMoodChips').innerHTML = moods.map(m =>
+      `<button type="button" class="chip mini-btn ${talkMood === m ? 'selected' : ''}" data-mood="${esc(m)}">${esc(MOOD_LABELS[m] || m)}</button>`
+    ).join('');
+    $('talkMoodChips').querySelectorAll('button').forEach(b => {
+      b.onclick = () => {
+        talkMood = b.dataset.mood;
+        renderTalkMoods();
+      };
+    });
+  }
+
+  function updateTalkSpeakerHint() {
+    const sel = $('selTalkSpeaker');
+    const hint = $('talkHint');
+    if (!speechOptions.available) {
+      hint.textContent = 'Home Assistant API not available in standalone mode. Use the govee_h6870.speak service in Home Assistant.';
+      return;
+    }
+    const chosen = (speechOptions.media_players || []).find(p => p.entity_id === sel.value);
+    if (chosen && chosen.is_ma && !chosen.is_group) {
+      hint.textContent = 'Tip: pick a Music Assistant Sync Group (e.g. Main Floor) instead of a solo speaker so the tree stays synced.';
+    } else if (chosen && chosen.is_ma && chosen.is_group) {
+      hint.textContent = 'Synced via Music Assistant announcement overlay — preserves your active music queue.';
+    } else {
+      hint.textContent = '';
+    }
+  }
+
+  async function loadSpeechOptions() {
+    try {
+      const data = await api('./api/speech/options');
+      speechOptions = data;
+      const prefs = data.prefs || {};
+      if (prefs.mood && (data.moods || []).includes(prefs.mood)) talkMood = prefs.mood;
+      renderTalkMoods();
+
+      const selSpk = $('selTalkSpeaker');
+      const players = data.media_players || [];
+      if (!players.length) {
+        selSpk.innerHTML = '<option value="">No speakers found</option>';
+      } else {
+        selSpk.innerHTML = players.map(p => {
+          const tag = p.is_ma && p.is_group ? ' (MA Sync Group)' : (p.is_ma ? ' (MA Player)' : '');
+          return `<option value="${esc(p.entity_id)}">${esc(p.name + tag)}</option>`;
+        }).join('');
+        if (prefs.media_player_entity_id && players.some(p => p.entity_id === prefs.media_player_entity_id)) {
+          selSpk.value = prefs.media_player_entity_id;
+        }
+      }
+
+      const selTts = $('selTalkTts');
+      const engines = data.tts_entities || [];
+      if (!engines.length) {
+        selTts.innerHTML = '<option value="">No HA TTS voices found</option>';
+      } else {
+        selTts.innerHTML = engines.map(t => `<option value="${esc(t.entity_id)}">${esc(t.name)}</option>`).join('');
+        if (prefs.tts_entity_id && engines.some(t => t.entity_id === prefs.tts_entity_id)) {
+          selTts.value = prefs.tts_entity_id;
+        }
+      }
+
+      if (typeof prefs.use_pre_announce === 'boolean') {
+        $('chkTalkNoChime').checked = !prefs.use_pre_announce;
+      }
+      $('btnTalkSpeak').disabled = !data.available || !players.length || !engines.length;
+      updateTalkSpeakerHint();
+    } catch (e) {
+      $('talkHint').textContent = 'Could not load HA speakers/voices: ' + e.message;
+    }
+  }
+
+  async function triggerTreeSpeak(overrideMsg, overrideMood) {
+    const msg = (overrideMsg !== undefined ? overrideMsg : $('txtTalkMsg').value).trim();
+    if (!msg) return;
+    const mood = overrideMood || talkMood;
+    if (overrideMood) {
+      talkMood = overrideMood;
+      renderTalkMoods();
+    }
+    const btn = $('btnTalkSpeak');
+    const hint = $('talkHint');
+    btn.disabled = true;
+    btn.textContent = 'Speaking...';
+    hint.textContent = '';
+    try {
+      const res = await api('./api/speech/say', {
+        target_id: selectedId || '',
+        message: msg,
+        mood,
+        media_player_entity_id: $('selTalkSpeaker').value,
+        tts_entity_id: $('selTalkTts').value,
+        use_pre_announce: !$('chkTalkNoChime').checked,
+      });
+      hint.textContent = `Sent via ${res.method} (${MOOD_LABELS[mood] || mood} mood).`;
+    } catch (e) {
+      hint.textContent = 'Speak failed: ' + e.message;
+    } finally {
+      btn.disabled = false;
+      btn.textContent = 'Speak';
+    }
+  }
+
+  $('btnTalkSpeak').onclick = () => triggerTreeSpeak();
+  $('txtTalkMsg').onkeydown = e => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      triggerTreeSpeak();
+    }
+  };
+  $('selTalkSpeaker').onchange = updateTalkSpeakerHint;
+  $('btnTalkRefresh').onclick = loadSpeechOptions;
+  document.querySelectorAll('.talk-quick').forEach(b => {
+    b.onclick = () => {
+      $('txtTalkMsg').value = b.dataset.msg;
+      triggerTreeSpeak(b.dataset.msg, b.dataset.mood);
+    };
+  });
+  renderTalkMoods();
 
   $('sceneSearch').oninput = renderScenes;
   $('btnClearSearch').onclick = () => { $('sceneSearch').value = ''; renderScenes(); $('sceneSearch').focus(); };
@@ -2769,5 +2916,6 @@
     renderUI();
   }).catch(() => {});
 
+  loadSpeechOptions();
   connectWS();
 })();
