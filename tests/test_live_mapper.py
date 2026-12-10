@@ -16,8 +16,11 @@ sys.path.insert(0, str(ROOT))
 
 from aiohttp.test_utils import AioHTTPTestCase
 from govee_h6870.effects.mapper_sfm import (
+    RB_COLORS,
     SYMBOL_COLORS,
+    SYNC_GREEN,
     SYNC_WHITE,
+    RedBlueCodebook,
     TernaryCodebook,
     solve_sfm_keyframes,
 )
@@ -170,6 +173,34 @@ class TestTernaryCodebook(unittest.TestCase):
         self.assertEqual(len(cb3.codewords), 729)
         self.assertEqual(cb3.decode(cb3.codewords[728]), (728, 1.0))
 
+    def test_red_blue_green_sync_codebook(self) -> None:
+        cb1 = RedBlueCodebook(243)
+        self.assertEqual(cb1.slots, 13)
+        self.assertEqual(cb1.total_frames, 14)
+
+        cb2 = RedBlueCodebook(486)
+        self.assertEqual(cb2.slots, 14)
+        self.assertEqual(cb2.total_frames, 15)
+        self.assertEqual(cb2.to_client_dict()["scheme"], "rb_green_sync")
+        self.assertTrue(all(c == SYNC_GREEN for c in cb2.frame_colors_for_slot(0)))
+        self.assertEqual(cb2.frame_colors_for_slot(1)[12], RB_COLORS[cb2.codewords[12][0]])
+
+        for idx in (0, 17, 242, 243, 485):
+            w = cb2.codewords[idx]
+            self.assertGreaterEqual(sum(w), 4)
+            self.assertGreaterEqual(cb2.slots - sum(w), 4)
+            self.assertEqual(cb2.decode(w), (idx, 1.0))
+            for pos in range(cb2.slots):
+                mut = list(w)
+                mut[pos] = 1 - mut[pos]
+                self.assertEqual(cb2.decode(mut), (idx, 0.8))
+                era: list[int | None] = list(w)
+                era[pos] = None
+                self.assertEqual(cb2.decode(era), (idx, 0.9))
+
+        self.assertIsNone(cb2.decode([0] * cb2.slots))
+        self.assertIsNone(cb2.decode([1] * cb2.slots))
+
 
 class TestCornerTreeSfMSolver(unittest.TestCase):
     def test_500_led_interleaved_corner_tree_reconstruction(self) -> None:
@@ -313,7 +344,8 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
             self.assertEqual(started["type"], "started", started)
             self.assertEqual(started["led_count"], 500)
             self.assertEqual(started["razer_count"], 486)
-            self.assertEqual(started["codebook"]["slots"], 9)
+            self.assertEqual(started["codebook"]["slots"], 14)
+            self.assertEqual(started["codebook"]["scheme"], "rb_green_sync")
 
             # Wait for at least one beacon slot message
             slot_msg = await ws.receive_json(timeout=5.0)

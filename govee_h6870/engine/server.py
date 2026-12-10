@@ -25,7 +25,7 @@ from ..effects.composer import (
     SyntheticAudioGenerator,
     designer_schema_dict,
 )
-from ..effects.mapper_sfm import TernaryCodebook, solve_sfm_keyframes
+from ..effects.mapper_sfm import RedBlueCodebook, TernaryCodebook, solve_sfm_keyframes
 from ..effects.spatial import LED_COUNT, RAZER_COUNT, STREAM_EFFECTS, generate_cone_spiral
 from ..scenes.catalog import PALETTES
 from .config import EngineConfig, parse_cli_args
@@ -760,10 +760,10 @@ def create_app(
         active_target: Any = None
         strand_count = 1
         led_count = LED_COUNT
-        codebook: TernaryCodebook | None = None
+        codebook: RedBlueCodebook | None = None
         beacon_task: asyncio.Task[None] | None = None
         preview_task: asyncio.Task[None] | None = None
-        slot_ms = 210
+        slot_ms = 185
         keyframes: list[dict[str, Any]] = []
         seen_obs_counts: dict[int, int] = {}
         stopping = False
@@ -807,8 +807,10 @@ def create_app(
         async def beacon_loop() -> None:
             nonlocal stopping
             assert active_target is not None and codebook is not None
-            total_slots = codebook.slots + 1
+            total_slots = codebook.total_frames
             burst = 0
+            loop = asyncio.get_running_loop()
+            next_tick = loop.time()
             try:
                 while not stopping and not ws.closed:
                     for slot in range(total_slots):
@@ -830,6 +832,9 @@ def create_app(
                                 await ws.send_json({"type": "error", "message": str(exc)})
                             stopping = True
                             return
+                        now_t = loop.time()
+                        if is_first:
+                            next_tick = now_t
                         await ws.send_json(
                             {
                                 "type": "slot",
@@ -837,12 +842,13 @@ def create_app(
                                 "slot": slot,
                                 "total_slots": total_slots,
                                 "slot_ms": slot_ms,
+                                "server_ms": round(now_t * 1000.0, 1),
                             }
                         )
-                        dur_s = max(0.10, min(0.50, slot_ms / 1000.0))
-                        # Send one redundant UDP packet after 22ms to eliminate Wi-Fi drops
-                        if dur_s >= 0.11:
-                            await asyncio.sleep(0.022)
+                        dur_s = max(0.11, min(0.50, slot_ms / 1000.0))
+                        next_tick = max(now_t + 0.06, next_tick + dur_s)
+                        if next_tick - now_t >= 0.08:
+                            await asyncio.sleep(0.025)
                             if stopping or ws.closed:
                                 return
                             try:
@@ -855,9 +861,9 @@ def create_app(
                                 )
                             except (ValueError, OSError):
                                 pass
-                            await asyncio.sleep(max(0.05, dur_s - 0.022))
-                        else:
-                            await asyncio.sleep(dur_s)
+                        rem = next_tick - loop.time()
+                        if rem > 0.005:
+                            await asyncio.sleep(rem)
                     burst += 1
             except asyncio.CancelledError:
                 return
@@ -893,8 +899,8 @@ def create_app(
                         strand_count = 1
                     led_count = strand_count * LED_COUNT
                     total_razer = strand_count * RAZER_COUNT
-                    slot_ms = max(110, min(400, int(payload.get("slot_ms", 170))))
-                    codebook = TernaryCodebook(total_razer)
+                    slot_ms = max(120, min(400, int(payload.get("slot_ms", 185))))
+                    codebook = RedBlueCodebook(total_razer)
                     await ws.send_json(
                         {
                             "type": "started",

@@ -8,7 +8,7 @@ placed in a room corner with limited viewing arcs (< 180 deg) and heavy occlusio
 from __future__ import annotations
 
 import math
-from typing import Any
+from typing import Any, Sequence
 
 from ..protocol.lan import RGB
 from .spatial import LED_COUNT, RAZER_COUNT, Point3D, razer_index_to_physical_250
@@ -133,9 +133,115 @@ class TernaryCodebook:
     def to_client_dict(self) -> dict[str, Any]:
         """Compact JSON representation so the browser can decode tracks live at 30 FPS."""
         return {
+            "scheme": "rgb_ternary",
             "count": self.count,
             "slots": self.slots,
             "total_frames": self.slots + 1,  # slot 0 = Sync White + slots 1..slots RGB
+            "codewords": ["".join(str(x) for x in w) for w in self.codewords],
+        }
+
+
+# Moderate RGB intensities reduce 100%-brightness sensor bloom & neighbor bleed on dense trees
+SYNC_GREEN: RGB = (0, 130, 0)
+RB_COLORS: tuple[RGB, RGB] = (
+    (160, 0, 0),  # symbol 0: pure Red
+    (0, 0, 195),  # symbol 1: pure Blue
+)
+
+
+class RedBlueCodebook:
+    """Shortened binary Hamming [n, k, d=3]_2 codebook with pure-Green Sync + Red/Blue data slots.
+
+    Red vs Blue gives ~20x Bayer-channel separation on webcams/phones (zero Green<->Blue
+    crosstalk), while pure-Green Slot 0 provides a self-synchronizing global greenness pulse
+    that auto-calibrates arbitrary camera + Wi-Fi + reverse-proxy latency per burst.
+    """
+
+    def __init__(self, count: int) -> None:
+        if count < 1:
+            raise ValueError("count must be >= 1")
+        self.count = int(count)
+        if self.count <= 400:
+            k, r = 9, 4   # [13, 9, 3]_2 -> 441 balanced codewords
+        elif self.count <= 900:
+            k, r = 10, 4  # [14, 10, 3]_2 -> 925 balanced codewords
+        else:
+            k, r = 11, 5  # [16, 11, 3]_2 -> 1800+ balanced codewords
+
+        self.slots = k + r
+        self.total_frames = self.slots + 1
+        pcols = [v for v in range(1, 1 << r) if bin(v).count("1") >= 2][:k]
+        if len(pcols) < k:
+            raise ValueError("Insufficient Hamming parity columns")
+
+        words: list[tuple[int, ...]] = []
+        for m in range(1 << k):
+            p = 0
+            for j in range(k):
+                if (m >> j) & 1:
+                    p ^= pcols[j]
+            bits = tuple(
+                [((m >> j) & 1) for j in range(k)] + [((p >> j) & 1) for j in range(r)]
+            )
+            ones = sum(bits)
+            trans = sum(1 for a, b in zip(bits, bits[1:]) if a != b)
+            if ones >= 4 and (self.slots - ones) >= 4 and trans >= 4:
+                words.append(bits)
+                if len(words) >= self.count:
+                    break
+
+        if len(words) < self.count:
+            raise ValueError(f"Requested {self.count} codewords, only generated {len(words)}")
+
+        self.codewords: list[tuple[int, ...]] = words
+        self._exact: dict[tuple[int, ...], int] = {w: i for i, w in enumerate(words)}
+        self._one_err: dict[tuple[int, ...], int] = {}
+        for i, w in enumerate(words):
+            for pos in range(self.slots):
+                mut = w[:pos] + (1 - w[pos],) + w[pos + 1 :]
+                self._one_err[mut] = i
+
+    def frame_colors_for_slot(self, slot: int) -> list[RGB]:
+        """Return the Razer-indexed RGB frame for slot 0..slots (slot 0 = Sync Green)."""
+        if slot == 0:
+            return [SYNC_GREEN] * self.count
+        s_idx = slot - 1
+        if not (0 <= s_idx < self.slots):
+            raise ValueError(f"slot {slot} out of range 0..{self.slots}")
+        return [RB_COLORS[self.codewords[i][s_idx]] for i in range(self.count)]
+
+    def decode(self, symbols: Sequence[int | None]) -> tuple[int, float] | None:
+        """Decode a binary slot sequence (len == self.slots) of {0, 1, None}."""
+        if len(symbols) != self.slots:
+            return None
+        erasure_pos = [i for i, v in enumerate(symbols) if v is None]
+        if len(erasure_pos) > 1:
+            return None
+        if len(erasure_pos) == 1:
+            pos = erasure_pos[0]
+            matches: list[int] = []
+            for alt in (0, 1):
+                cand = tuple(alt if i == pos else int(symbols[i]) for i in range(self.slots))  # type: ignore[arg-type]
+                hit = self._exact.get(cand)
+                if hit is not None:
+                    matches.append(hit)
+            return (matches[0], 0.9) if len(matches) == 1 else None
+
+        key = tuple(int(v) for v in symbols)  # type: ignore[arg-type]
+        hit = self._exact.get(key)
+        if hit is not None:
+            return (hit, 1.0)
+        hit1 = self._one_err.get(key)
+        if hit1 is not None:
+            return (hit1, 0.8)
+        return None
+
+    def to_client_dict(self) -> dict[str, Any]:
+        return {
+            "scheme": "rb_green_sync",
+            "count": self.count,
+            "slots": self.slots,
+            "total_frames": self.total_frames,
             "codewords": ["".join(str(x) for x in w) for w in self.codewords],
         }
 

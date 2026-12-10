@@ -5,12 +5,15 @@
    * Continuous Handheld Live-Video 3D LED Mapper
    *
    * Zero-ceremony AR scanning pipeline:
-   * 1. Engine cycles a GF(3) error-correcting RGB beacon (Sync White + 9-10 RGB slots, ~1.7s/burst)
-   *    with redundant UDP delivery so every LED stays brightly lit on every frame.
-   * 2. Browser runs 4-point-median local-contrast blob detection with auto-adaptive thresholding
-   *    and unclipped halo chroma extraction at 30 FPS.
-   * 3. 4-DOF similarity optical flow (translation + scale + roll) keeps LED tracks persistently
-   *    glued to physical bulbs across bursts while GF(3) ECC continuously verifies & discovers IDs.
+   * 1. Engine cycles a Green-Sync + Balanced Red/Blue Binary Hamming [n, k, d=3]_2 beacon
+   *    (1 pure-Green Sync slot + 13-14 pure Red/Blue data slots, ~2.6s/burst) with steady
+   *    monotonic pacing and moderate RGB intensity to prevent sensor bloom.
+   * 2. Browser detects bright point-source LEDs with tight Gaussian-weighted unclipped core
+   *    chroma (zero bookshelf/wall false positives, zero dense-neighbor color bleed) and tracks
+   *    them continuously at 30 FPS via 4-DOF similarity optical flow.
+   * 3. Each completed burst auto-calibrates exact camera + Wi-Fi + proxy latency (20-420ms)
+   *    by cross-correlating the pure-Green Sync flash in the video stream, then retro-slices
+   *    every track's history using self-calibrating per-bulb log(R/B) midpoint decoding.
    * 4. Every physical LED paints itself live on the video (white -> sky blue -> glowing emerald)
    *    as its 3D coordinates lock in.
    */
@@ -18,14 +21,17 @@
   function buildDecoder(cb) {
     const slots = cb.slots;
     const words = cb.codewords || [];
+    const isBinary = cb.scheme === 'rb_green_sync';
+    const alphabet = isBinary ? ['0', '1'] : ['0', '1', '2'];
     const exact = new Map();
     const oneErr = new Map();
+
     for (let i = 0; i < words.length; i++) {
       const w = words[i];
       exact.set(w, i);
       for (let pos = 0; pos < slots; pos++) {
         const orig = w[pos];
-        for (const alt of ['0', '1', '2']) {
+        for (const alt of alphabet) {
           if (alt === orig) continue;
           const mut = w.slice(0, pos) + alt + w.slice(pos + 1);
           oneErr.set(mut, i);
@@ -47,7 +53,7 @@
       if (erasures === 1) {
         let hit = -1;
         let hitCount = 0;
-        for (const alt of ['0', '1', '2']) {
+        for (const alt of alphabet) {
           let key = '';
           for (let i = 0; i < slots; i++) key += i === erasePos ? alt : String(syms[i]);
           const idx = exact.get(key);
@@ -66,7 +72,7 @@
       return null;
     }
 
-    return { slots, decode };
+    return { slots, isBinary, decode };
   }
 
   function median(arr) {
@@ -75,7 +81,6 @@
     return s[s.length >> 1];
   }
 
-  /** Fast median of 4 numbers (average of middle two, zero allocations). */
   function median4(a, b, c, d) {
     let t;
     if (a > b) { t = a; a = b; b = t; }
@@ -86,9 +91,8 @@
   }
 
   /**
-   * Auto-adaptive local-contrast point-source blob detector + unclipped halo chroma extractor.
-   * Uses 4-point ring median to reject bright window edges, walls, and large lamps while keeping
-   * tightly packed tree LEDs even when one ring point lands on an adjacent bulb.
+   * Bright point-source LED detector + tight Gaussian-weighted unclipped core chroma extractor.
+   * Rejects dim room edges/bookshelves (peak >= 100) and avoids dense-neighbor color bleed (r <= 4).
    */
   function detectBlobs(data, w, h, manualThresh) {
     const n = w * h;
@@ -101,7 +105,6 @@
     const ring = 7;
     const ringW = ring * w;
 
-    // Auto-calibrate threshold from sparse local-contrast noise floor when manualThresh <= 0
     let thresh = manualThresh;
     if (!thresh || thresh <= 0) {
       const samples = [];
@@ -117,14 +120,15 @@
       if (samples.length >= 16) {
         samples.sort((a, b) => a - b);
         const p85 = samples[Math.floor(samples.length * 0.85)];
-        thresh = Math.max(20, Math.min(44, Math.round(p85 * 2.1 + 10)));
+        thresh = Math.max(26, Math.min(48, Math.round(p85 * 2.2 + 14)));
       } else {
-        thresh = 26;
+        thresh = 32;
       }
     }
 
     const cands = [];
-    const peakFloor = thresh + 18;
+    // Real lit LEDs are bright (>100); dim room reflections/bookshelves fall below this floor
+    const peakFloor = Math.max(96, thresh + 36);
     for (let y = ring; y < h - ring; y += 2) {
       const row = y * w;
       for (let x = ring; x < w - ring; x += 2) {
@@ -135,7 +139,6 @@
         const contrast = v - bg;
         if (contrast < thresh) continue;
 
-        // Refine to exact local maximum within 5x5 neighborhood
         let bx = x, by = y, bv = v;
         for (let dy = -2; dy <= 2; dy++) {
           const r2 = (y + dy) * w;
@@ -151,8 +154,8 @@
     cands.sort((a, b) => b.score - a.score);
 
     const blobs = [];
-    const minDist2 = 32;
-    const maxBlobs = 560;
+    const minDist2 = 30;
+    const maxBlobs = 520;
     const ringOffsets = [
       [-7, 0], [7, 0], [0, -7], [0, 7],
       [-5, -5], [5, -5], [-5, 5], [5, 5],
@@ -182,18 +185,18 @@
       bgG /= Math.max(1, bgN);
       bgB /= Math.max(1, bgN);
 
-      // Sub-pixel centroid (r=3) & unclipped halo chroma (r=6 so bloomed LEDs keep pure hue)
+      // Sub-pixel centroid (r=3) + tight Gaussian-weighted unclipped chroma (r <= 4)
       let sx = 0, sy = 0, sw = 0;
       let hR = 0, hG = 0, hB = 0, hW = 0;
       let aR = 0, aG = 0, aB = 0, aW = 0;
 
-      for (let dy = -6; dy <= 6; dy++) {
+      for (let dy = -4; dy <= 4; dy++) {
         const py = cy0 + dy;
         if (py < 0 || py >= h) continue;
         const row = py * w;
-        for (let dx = -6; dx <= 6; dx++) {
+        for (let dx = -4; dx <= 4; dx++) {
           const d2 = dx * dx + dy * dy;
-          if (d2 > 37) continue;
+          if (d2 > 17) continue;
           const px = cx0 + dx;
           if (px < 0 || px >= w) continue;
           const p = (row + px) * 4;
@@ -202,7 +205,7 @@
           const dg = Math.max(0, g - bgG);
           const db = Math.max(0, b - bgB);
           const dm = Math.max(dr, dg, db);
-          if (dm < 11) continue;
+          if (dm < 12) continue;
 
           if (d2 <= 10) {
             sx += px * dm;
@@ -210,12 +213,13 @@
             sw += dm;
           }
 
-          aR += dr; aG += dg; aB += db; aW += 1;
+          const gw = 1.0 / (1.0 + d2 * 0.35);
+          aR += dr * gw; aG += dg * gw; aB += db * gw; aW += gw;
 
           const maxCh = Math.max(r, g, b);
           const sat = maxCh - Math.min(r, g, b);
-          if (maxCh < 248 || sat > 30) {
-            const wgt = 0.4 + sat / 170.0;
+          if (maxCh < 248 || sat > 28) {
+            const wgt = gw * (0.4 + sat / 160.0);
             hR += dr * wgt;
             hG += dg * wgt;
             hB += db * wgt;
@@ -226,19 +230,18 @@
 
       const fx = sw > 0 ? sx / sw : cx0;
       const fy = sw > 0 ? sy / sw : cy0;
-      const useHalo = hW >= 1.4;
+      const useHalo = hW >= 0.6;
       const dR = useHalo ? hR / hW : (aW > 0 ? aR / aW : 0);
       const dG = useHalo ? hG / hW : (aW > 0 ? aG / aW : 0);
       const dB = useHalo ? hB / hW : (aW > 0 ? aB / aW : 0);
 
-      blobs.push({ x: fx, y: fy, score: c.score, dR, dG, dB });
+      blobs.push({ x: fx, y: fy, score: c.score, peak: c.peak, dR, dG, dB });
     }
     return blobs;
   }
 
   /**
    * 4-DOF Similarity Optical Flow (translation + scale + roll) between existing tracks and new blobs.
-   * Handles fast handheld sweeps (up to 72px/frame), stepping closer/farther, and wrist tilt.
    */
   function estimateMotion(tracks, blobs) {
     const dxs = [];
@@ -266,7 +269,6 @@
     const gx = dxs.length >= 5 ? median(dxs) : 0;
     const gy = dys.length >= 5 ? median(dys) : 0;
 
-    // Refine 4-DOF similarity around median translation using inliers within 28px
     const inliers = [];
     const inlR2 = 28 * 28;
     for (let i = 0; i < coarsePairs.length; i++) {
@@ -276,11 +278,7 @@
     }
 
     if (inliers.length < 10) {
-      return {
-        tx: gx,
-        ty: gy,
-        predict: (x, y) => [x + gx, y + gy],
-      };
+      return { tx: gx, ty: gy, predict: (x, y) => [x + gx, y + gy] };
     }
 
     let mx0 = 0, my0 = 0, mx1 = 0, my1 = 0;
@@ -300,24 +298,15 @@
     }
 
     if (den < 250) {
-      return {
-        tx: gx,
-        ty: gy,
-        predict: (x, y) => [x + gx, y + gy],
-      };
+      return { tx: gx, ty: gy, predict: (x, y) => [x + gx, y + gy] };
     }
 
-    let a = numA / den;
-    let b = numB / den;
+    const a = numA / den;
+    const b = numB / den;
     const sc = Math.hypot(a, b);
     const rot = Math.atan2(b, a);
-    // Clamp to physically plausible per-frame scale & rotation
     if (sc < 0.92 || sc > 1.08 || Math.abs(rot) > 0.14) {
-      return {
-        tx: gx,
-        ty: gy,
-        predict: (x, y) => [x + gx, y + gy],
-      };
+      return { tx: gx, ty: gy, predict: (x, y) => [x + gx, y + gy] };
     }
 
     return {
@@ -330,9 +319,6 @@
     };
   }
 
-  /**
-   * Creates a LiveVideoMapper controller wired to the fullscreen viewfinder & callbacks.
-   */
   window.createLiveVideoMapper = function createLiveVideoMapper(opts) {
     const {
       video,
@@ -356,69 +342,72 @@
     let running = false;
     let rafId = 0;
     let decoder = null;
-    let totalSlots = 10;
+    let totalSlots = 15;
     let totalRazer = 243;
     let curBurst = -1;
     let curSlot = -1;
-    let curSlotAt = 0;
-    let curSlotMs = 170;
+    let curSlotMs = 185;
+    let clockOffsetMs = null; // min(localNow - serverMs) removes WS/proxy jitter
+    let slotHistory = [];     // { burst, slot, at }
+    let frameGreenness = [];  // { t, score } for Green-Sync auto-lag calibration
+    let finalizedBursts = new Set();
+    let calibratedLagMs = 135;
+
     let tracks = [];
     let nextTrackId = 1;
     let totalKeyframes = 0;
-    let ledViews = new Map(); // razerIdx -> number of keyframes seen
+    let ledViews = new Map();
     let latestArcDeg = 0;
     let latestMultiView = 0;
     let flowAccumX = 0;
     let flowAccumY = 0;
     let lastKeyframeSentAt = 0;
     let lastProgressEmitAt = 0;
+    let lastFrameSampleAt = 0;
 
-    function makeTrack(b) {
+    function makeTrack(b, now) {
       return {
         id: nextTrackId++,
         x: b.x,
         y: b.y,
-        midX: b.x,
-        midY: b.y,
-        midSet: false,
         missed: 0,
         knownId: null,
         verifiedAt: 0,
         verifyConf: 0,
-        wR: Math.max(14, b.dR),
-        wG: Math.max(14, b.dG),
-        wB: Math.max(14, b.dB),
-        wN: 1,
-        slotR: new Float32Array(totalSlots),
-        slotG: new Float32Array(totalSlots),
-        slotB: new Float32Array(totalSlots),
-        slotN: new Uint16Array(totalSlots),
+        seenRed: false,
+        seenBlue: false,
+        seenGreen: false,
+        isDynamic: false,
+        // Time-windowed history of [t, x, y, dR, dG, dB] over last 6 seconds
+        hist: [[now, b.x, b.y, b.dR, b.dG, b.dB]],
       };
     }
 
-    function resetBurstAccumulators() {
-      const surviving = [];
-      for (let i = 0; i < tracks.length; i++) {
-        const tr = tracks[i];
-        if (tr.missed > 6) continue;
-        tr.midX = tr.x;
-        tr.midY = tr.y;
-        tr.midSet = false;
-        tr.wR = 0; tr.wG = 0; tr.wB = 0; tr.wN = 0;
-        tr.slotR.fill(0);
-        tr.slotG.fill(0);
-        tr.slotB.fill(0);
-        tr.slotN.fill(0);
-        surviving.push(tr);
-      }
-      tracks = surviving;
-    }
-
-    function updateTracksWithBlobs(blobs, slot, settled, now, w, h) {
-      if (!tracks.length) {
-        if (blobs.length) {
-          for (let bi = 0; bi < blobs.length; bi++) tracks.push(makeTrack(blobs[bi]));
+    function updateTracksWithBlobs(blobs, now, w, h) {
+      // Record global greenness across top saturated blobs (ignores white daylight background spots)
+      if (blobs.length >= 4) {
+        let sumG = 0;
+        let gCnt = 0;
+        for (let i = 0; i < blobs.length; i++) {
+          const b = blobs[i];
+          const mx = Math.max(b.dR, b.dG, b.dB);
+          const mn = Math.min(b.dR, b.dG, b.dB);
+          if (mx >= 28 && (mx - mn) / mx >= 0.25) {
+            sumG += b.dG - Math.max(b.dR, b.dB);
+            gCnt++;
+          }
         }
+        if (gCnt >= 4) {
+          frameGreenness.push({ t: now, score: sumG / gCnt });
+          const cutoffG = now - 6500;
+          while (frameGreenness.length > 600 || (frameGreenness.length && frameGreenness[0].t < cutoffG)) {
+            frameGreenness.shift();
+          }
+        }
+      }
+
+      if (!tracks.length) {
+        for (let bi = 0; bi < blobs.length; bi++) tracks.push(makeTrack(blobs[bi], now));
         return;
       }
 
@@ -428,18 +417,17 @@
 
       const usedBlob = new Uint8Array(blobs.length);
       const matchR2 = 18 * 18;
-      const midSlot = Math.ceil((totalSlots - 1) / 2);
 
-      // Match verified tracks first so known LEDs never get stolen by new noise blobs
       const order = new Array(tracks.length);
       for (let i = 0; i < tracks.length; i++) order[i] = i;
       order.sort((ia, ib) => {
-        const aKnown = tracks[ia].knownId !== null ? 1 : 0;
-        const bKnown = tracks[ib].knownId !== null ? 1 : 0;
-        if (aKnown !== bKnown) return bKnown - aKnown;
+        const aK = tracks[ia].knownId !== null ? 2 : (tracks[ia].isDynamic ? 1 : 0);
+        const bK = tracks[ib].knownId !== null ? 2 : (tracks[ib].isDynamic ? 1 : 0);
+        if (aK !== bK) return bK - aK;
         return tracks[ia].missed - tracks[ib].missed;
       });
 
+      const histCutoff = now - 6000;
       for (let oi = 0; oi < order.length; oi++) {
         const tr = tracks[order[oi]];
         if (tr.missed > 6) continue;
@@ -458,53 +446,53 @@
           tr.x = b.x;
           tr.y = b.y;
           tr.missed = 0;
-          if (slot === midSlot && settled && !tr.midSet) {
-            tr.midX = b.x;
-            tr.midY = b.y;
-            tr.midSet = true;
+          tr.hist.push([now, b.x, b.y, b.dR, b.dG, b.dB]);
+          while (tr.hist.length > 500 || (tr.hist.length && tr.hist[0][0] < histCutoff)) {
+            tr.hist.shift();
           }
-          if (settled && slot === 0) {
-            tr.wR += b.dR; tr.wG += b.dG; tr.wB += b.dB; tr.wN += 1;
-          } else if (settled && slot >= 1 && slot < totalSlots) {
-            tr.slotR[slot] += b.dR;
-            tr.slotG[slot] += b.dG;
-            tr.slotB[slot] += b.dB;
-            tr.slotN[slot] += 1;
+          // Only mark as a real LED once it exhibits >= 2 distinct primary colors (rejects static spill!)
+          const mx = Math.max(b.dR, b.dG, b.dB);
+          if (mx >= 32) {
+            if (b.dR > b.dB * 1.45 && b.dR > b.dG * 1.25) tr.seenRed = true;
+            else if (b.dB > b.dR * 1.45 && b.dB > b.dG * 1.15) tr.seenBlue = true;
+            else if (b.dG > b.dR * 1.35 && b.dG > b.dB * 1.25) tr.seenGreen = true;
+            if ((tr.seenRed && tr.seenBlue) || (tr.seenGreen && (tr.seenRed || tr.seenBlue))) {
+              tr.isDynamic = true;
+            }
           }
         } else {
           tr.x = px;
           tr.y = py;
           tr.missed++;
-          // Drop stale unverified ID if occluded for too long
-          if (tr.missed > 4 && tr.knownId !== null && (now - tr.verifiedAt) > 2500) {
+          if (tr.missed > 5 && tr.knownId !== null && (now - tr.verifiedAt) > 3000) {
             tr.knownId = null;
           }
         }
       }
 
-      // Seed newly revealed bulbs during Sync White (slot 0) or whenever track list is sparse
-      if ((slot === 0 && settled) || tracks.length < 20) {
-        for (let bi = 0; bi < blobs.length; bi++) {
-          if (usedBlob[bi]) continue;
-          if (tracks.length >= 640) break;
-          tracks.push(makeTrack(blobs[bi]));
-        }
+      // Prune dead tracks & seed newly visible bulbs
+      if (tracks.length > 420) {
+        tracks = tracks.filter(tr => tr.missed <= 6);
+      }
+      for (let bi = 0; bi < blobs.length; bi++) {
+        if (usedBlob[bi]) continue;
+        if (tracks.length >= 640) break;
+        tracks.push(makeTrack(blobs[bi], now));
       }
 
-      // Mid-motion bonus keyframe: if user moves smoothly with >= 28 freshly ECC-verified tracks,
-      // emit a tracked intermediate viewpoint so brisk walks still produce dense 3D overlap!
+      // Mid-motion tracked keyframe when moving briskly with >= 28 freshly verified LEDs
       const shiftDist = Math.hypot(flowAccumX, flowAccumY);
       if (
         ws && ws.readyState === 1 &&
         totalKeyframes >= 1 &&
-        (now - lastKeyframeSentAt) >= 750 &&
+        (now - lastKeyframeSentAt) >= 850 &&
         shiftDist >= w * 0.085
       ) {
         const byIdx = new Map();
         for (let i = 0; i < tracks.length; i++) {
           const tr = tracks[i];
           if (tr.knownId === null || tr.missed > 0) continue;
-          if ((now - tr.verifiedAt) > 2200) continue;
+          if ((now - tr.verifiedAt) > 3200) continue;
           if (tr.x < 4 || tr.x > w - 4 || tr.y < 4 || tr.y > h - 4) continue;
           if (!byIdx.has(tr.knownId)) {
             byIdx.set(tr.knownId, {
@@ -530,73 +518,196 @@
       }
     }
 
+    /**
+     * Retro-slice a completed burst using auto-calibrated Green-Sync lag + exact slot timestamps.
+     */
     function finalizeBurst(burstId, w, h, now) {
       if (!decoder || !tracks.length || !ws || ws.readyState !== 1) return;
-      const numSlots = decoder.slots;
+      if (finalizedBursts.has(burstId)) return;
+      finalizedBursts.add(burstId);
 
-      const allWR = [], allWG = [], allWB = [];
-      for (const tr of tracks) {
-        if (tr.wN > 0) {
-          allWR.push(tr.wR / tr.wN);
-          allWG.push(tr.wG / tr.wN);
-          allWB.push(tr.wB / tr.wN);
+      // Gather exact slot start/end timestamps for burstId (slots 0..totalSlots-1)
+      const bSlots = slotHistory.filter(s => s.burst === burstId).sort((a, b) => a.slot - b.slot);
+      if (bSlots.length < totalSlots) return;
+      const nextS0 = slotHistory.find(s => s.burst === burstId + 1 && s.slot === 0);
+      const nextS1 = slotHistory.find(s => s.burst === burstId + 1 && s.slot === 1);
+      const endOfBurst = nextS0 ? nextS0.at : (bSlots[bSlots.length - 1].at + curSlotMs);
+
+      const bounds = [];
+      for (let i = 0; i < bSlots.length; i++) {
+        const ts = bSlots[i].at;
+        const te = i + 1 < bSlots.length ? bSlots[i + 1].at : endOfBurst;
+        bounds.push({ slot: bSlots[i].slot, ts, te, dur: Math.max(60, te - ts) });
+      }
+      const bStart = bounds[0].ts;
+      const bEnd = bounds[bounds.length - 1].te;
+      const nextS0End = nextS1 ? nextS1.at : (endOfBurst + curSlotMs);
+
+      // Step 1: Auto-calibrate exact cameraLagMs by cross-correlating global Greenness against Slot 0 (opening + closing)!
+      let bestLag = calibratedLagMs;
+      let bestScore = -1e9;
+      for (let lag = 20; lag <= 420; lag += 10) {
+        let inSum = 0, inN = 0, outSum = 0, outN = 0;
+        const s0aStart = bounds[0].ts + lag + 0.18 * bounds[0].dur;
+        const s0aEnd = bounds[0].te + lag - 0.10 * bounds[0].dur;
+        const s0bStart = endOfBurst + lag + 0.18 * Math.max(60, nextS0End - endOfBurst);
+        const s0bEnd = nextS0End + lag - 0.10 * Math.max(60, nextS0End - endOfBurst);
+        const dataStart = bounds[1].ts + lag + 0.15 * bounds[1].dur;
+        const dataEnd = bEnd + lag - 0.10 * bounds[bounds.length - 1].dur;
+
+        for (let i = 0; i < frameGreenness.length; i++) {
+          const fg = frameGreenness[i];
+          if ((fg.t >= s0aStart && fg.t <= s0aEnd) || (fg.t >= s0bStart && fg.t <= s0bEnd)) {
+            inSum += fg.score;
+            inN++;
+          } else if (fg.t >= dataStart && fg.t <= dataEnd) {
+            outSum += fg.score;
+            outN++;
+          }
+        }
+        if (inN >= 2 && outN >= 6) {
+          const sc = (inSum / inN) - (outSum / outN);
+          if (sc > bestScore) {
+            bestScore = sc;
+            bestLag = lag;
+          }
         }
       }
-      const gWR = Math.max(16, median(allWR) || 100);
-      const gWG = Math.max(16, median(allWG) || 100);
-      const gWB = Math.max(16, median(allWB) || 100);
+      if (bestScore > 6) {
+        calibratedLagMs = bestLag;
+      }
 
+      const lag = calibratedLagMs;
+      const midTime = 0.5 * (bStart + bEnd) + lag;
+      const numSlots = decoder.slots;
       const bestByIndex = new Map();
-      for (const tr of tracks) {
-        const wR = tr.wN > 0 ? 0.55 * Math.max(14, tr.wR / tr.wN) + 0.45 * gWR : gWR;
-        const wG = tr.wN > 0 ? 0.55 * Math.max(14, tr.wG / tr.wN) + 0.45 * gWG : gWG;
-        const wB = tr.wN > 0 ? 0.55 * Math.max(14, tr.wB / tr.wN) + 0.45 * gWB : gWB;
 
-        const syms = new Array(numSlots);
-        let missing = 0;
-        for (let s = 1; s <= numSlots; s++) {
-          const n = tr.slotN[s];
-          if (n === 0) {
-            syms[s - 1] = null;
-            missing++;
-            continue;
+      for (let ti = 0; ti < tracks.length; ti++) {
+        const tr = tracks[ti];
+        const hist = tr.hist;
+        if (hist.length < numSlots) continue;
+
+        const sR = new Float32Array(numSlots + 1);
+        const sG = new Float32Array(numSlots + 1);
+        const sB = new Float32Array(numSlots + 1);
+        const sN = new Uint16Array(numSlots + 1);
+        let midX = tr.x, midY = tr.y, bestMidDt = 1e9;
+
+        for (let hi = 0; hi < hist.length; hi++) {
+          const [ft, fx, fy, dr, dg, db] = hist[hi];
+          if (ft < bStart + lag - 20 || ft > bEnd + lag + 20) continue;
+          const dtMid = Math.abs(ft - midTime);
+          if (dtMid < bestMidDt) {
+            bestMidDt = dtMid;
+            midX = fx;
+            midY = fy;
           }
-          const nr = (tr.slotR[s] / n) / wR;
-          const ng = (tr.slotG[s] / n) / wG;
-          const nb = (tr.slotB[s] / n) / wB;
-          const vals = [nr, ng, nb];
-          let hi = 0;
-          if (vals[1] > vals[hi]) hi = 1;
-          if (vals[2] > vals[hi]) hi = 2;
-          const hiVal = vals[hi];
-          const secVal = Math.max(vals[(hi + 1) % 3], vals[(hi + 2) % 3]);
-          if (hiVal >= 0.16 && hiVal / (secVal + 0.02) >= 1.14) {
-            syms[s - 1] = hi;
-          } else {
-            syms[s - 1] = null;
-            missing++;
+          // Find matching slot interior
+          for (let bi = 0; bi < bounds.length; bi++) {
+            const bd = bounds[bi];
+            if (ft >= bd.ts + lag + 0.22 * bd.dur && ft <= bd.te + lag - 0.10 * bd.dur) {
+              const s = bd.slot;
+              sR[s] += dr;
+              sG[s] += dg;
+              sB[s] += db;
+              sN[s] += 1;
+              break;
+            }
           }
         }
-        if (missing > 1) continue;
-        const dec = decoder.decode(syms);
+
+        // Self-calibrating per-bulb Red/Blue binary Hamming decoder
+        const scores = new Array(numSlots);
+        const validScores = [];
+        let missing = 0;
+        for (let s = 1; s <= numSlots; s++) {
+          const cnt = sN[s];
+          if (cnt === 0) {
+            scores[s - 1] = null;
+            missing++;
+          } else {
+            const sc = Math.log((sR[s] / cnt + 8.0) / (sB[s] / cnt + 8.0));
+            scores[s - 1] = sc;
+            validScores.push(sc);
+          }
+        }
+        if (missing > 1 || validScores.length < numSlots - 1) continue;
+
+        validScores.sort((a, b) => a - b);
+        const k = Math.min(3, Math.floor(validScores.length / 3));
+        let loSum = 0, hiSum = 0;
+        for (let i = 0; i < k; i++) {
+          loSum += validScores[i];
+          hiSum += validScores[validScores.length - 1 - i];
+        }
+        const loMean = loSum / k;
+        const hiMean = hiSum / k;
+        const span = hiMean - loMean;
+        // Static objects (bookshelf, lamp, wall) have near-zero Red<->Blue swing!
+        if (span < 0.42) continue;
+
+        const mid = 0.5 * (loMean + hiMean);
+        const deadband = 0.08 * span;
+        const syms = new Array(numSlots);
+        let lowMarginIdx = -1;
+        let lowMarginVal = 1e9;
+        let erasures = 0;
+
+        for (let i = 0; i < numSlots; i++) {
+          const sc = scores[i];
+          if (sc === null) {
+            syms[i] = null;
+            erasures++;
+            continue;
+          }
+          const margin = Math.abs(sc - mid);
+          if (margin < lowMarginVal) {
+            lowMarginVal = margin;
+            lowMarginIdx = i;
+          }
+          if (margin < deadband) {
+            syms[i] = null;
+            erasures++;
+          } else {
+            // 0 = Red (sc > mid), 1 = Blue (sc < mid)
+            syms[i] = sc > mid ? 0 : 1;
+          }
+        }
+
+        let dec = erasures <= 1 ? decoder.decode(syms) : null;
+        // Soft-decision fallback: if 0 erasures failed exact/1-err, try hard bits without deadband
+        if (!dec && erasures > 1 && missing <= 1) {
+          const hard = scores.map(sc => (sc === null ? null : (sc > mid ? 0 : 1)));
+          dec = decoder.decode(hard);
+        }
+        // Soft-decision erasure on single weakest-margin bit if exact/1-err failed
+        if (!dec && erasures === 0 && lowMarginIdx >= 0) {
+          const soft = syms.slice();
+          soft[lowMarginIdx] = null;
+          dec = decoder.decode(soft);
+        }
         if (!dec) continue;
 
-        // Glue the verified LED identity directly onto this persistent track!
         tr.knownId = dec.index;
         tr.verifiedAt = now;
         tr.verifyConf = dec.conf;
+        tr.isDynamic = true;
 
-        const px = tr.midSet ? tr.midX : tr.x;
-        const py = tr.midSet ? tr.midY : tr.y;
         const prev = bestByIndex.get(dec.index);
         if (!prev || dec.conf > prev.conf) {
           bestByIndex.set(dec.index, {
             index: dec.index,
-            u: Number(((px / w) * 2 - 1).toFixed(5)),
-            v: Number((1 - (py / h)).toFixed(5)),
+            u: Number(((midX / w) * 2 - 1).toFixed(5)),
+            v: Number((1 - (midY / h)).toFixed(5)),
             conf: dec.conf,
           });
         }
+      }
+
+      // Prune old slot history
+      const slotCut = now - 7000;
+      if (slotHistory.length > 80) {
+        slotHistory = slotHistory.filter(s => s.at >= slotCut);
       }
 
       const decoded = Array.from(bestByIndex.values());
@@ -605,7 +716,6 @@
         lastKeyframeSentAt = now;
         flowAccumX = 0;
         flowAccumY = 0;
-        // Optimistically update local view counts so pins turn blue/emerald immediately
         for (const p of decoded) {
           ledViews.set(p.index, (ledViews.get(p.index) || 0) + 1);
         }
@@ -615,15 +725,14 @@
           aspect: w / h,
           points: decoded,
         }));
-        onLog?.(`View #${totalKeyframes}: ${decoded.length} LEDs decoded.`);
+        onLog?.(`View #${totalKeyframes}: ${decoded.length} LEDs decoded (auto-lag ${lag}ms, green-sync ${bestScore.toFixed(0)}).`);
       } else {
-        onLog?.(`Burst #${burstId + 1}: ${decoded.length} LEDs decoded.`);
+        onLog?.(`Burst #${burstId + 1}: ${decoded.length} LEDs decoded (auto-lag ${lag}ms, green-sync ${bestScore.toFixed(0)}).`);
       }
     }
 
-    function computeProgressInfo(visibleBlobs) {
-      // Corner trees only expose ~55-75% of all bulbs, so scale progress cleanly against visible half+
-      const targetLocked = Math.max(40, Math.round(totalRazer * 0.52));
+    function computeProgressInfo(visibleLeds) {
+      const targetLocked = Math.max(40, Math.round(totalRazer * 0.50));
       const locked = Math.max(
         latestMultiView,
         Array.from(ledViews.values()).filter(v => v >= 2).length
@@ -637,12 +746,15 @@
       if (curSlot < 0) {
         label = 'Starting tree lights…';
         phase = 'arming';
-      } else if (visibleBlobs < 8 && seenAny === 0) {
+      } else if (visibleLeds < 8 && seenAny === 0) {
         label = 'Point camera at your tree';
         phase = 'aim';
-      } else if (totalKeyframes < 2) {
+      } else if (totalKeyframes < 1) {
         label = 'Locking onto tree lights…';
         phase = 'locking';
+      } else if (totalKeyframes < 2) {
+        label = `Locked ${seenAny} lights — move slowly to map depth`;
+        phase = 'painting';
       } else if (ready) {
         label = `Looking great · ${pct}% — tap Done anytime`;
         phase = 'ready';
@@ -668,12 +780,11 @@
 
       if (visibleById.size >= 4) {
         lctx.save();
-        lctx.strokeStyle = 'rgba(16, 185, 129, 0.26)';
+        lctx.strokeStyle = 'rgba(16, 185, 129, 0.28)';
         lctx.lineWidth = 1.1;
         lctx.beginPath();
         const maxJump2 = (w * 0.14) * (w * 0.14);
         for (const [id, tr] of visibleById) {
-          // Connect to nearest next LED within 3 indices on the same 243-LED strand
           const strandEnd = (Math.floor(id / 243) + 1) * 243;
           for (let step = 1; step <= 3 && id + step < strandEnd; step++) {
             const nxt = visibleById.get(id + step);
@@ -691,7 +802,7 @@
         lctx.restore();
       }
 
-      // 2. Paint each physical bulb live: soft white ring -> sky blue (1 view) -> glowing emerald (3D locked!)
+      // 2. Paint physical LEDs live (only dynamic/color-changing bulbs get rings — zero bookshelf clutter!)
       const pulse = 0.5 + 0.5 * Math.sin(now * 0.008);
       for (let i = 0; i < tracks.length; i++) {
         const tr = tracks[i];
@@ -699,15 +810,14 @@
         const views = tr.knownId !== null ? (ledViews.get(tr.knownId) || 1) : 0;
 
         if (views >= 2) {
-          // 3D-locked emerald gem
-          lctx.fillStyle = 'rgba(16, 185, 129, 0.28)';
+          lctx.fillStyle = 'rgba(16, 185, 129, 0.30)';
           lctx.beginPath();
           lctx.arc(tr.x, tr.y, 7.2, 0, Math.PI * 2);
           lctx.fill();
 
           lctx.fillStyle = '#10b981';
           lctx.beginPath();
-          lctx.arc(tr.x, tr.y, 3.4, 0, Math.PI * 2);
+          lctx.arc(tr.x, tr.y, 3.5, 0, Math.PI * 2);
           lctx.fill();
 
           lctx.fillStyle = '#ecfdf5';
@@ -715,19 +825,17 @@
           lctx.arc(tr.x, tr.y, 1.3, 0, Math.PI * 2);
           lctx.fill();
         } else if (views === 1) {
-          // Seen once: luminous sky blue
-          lctx.fillStyle = 'rgba(56, 189, 248, 0.24)';
+          lctx.fillStyle = 'rgba(56, 189, 248, 0.26)';
           lctx.beginPath();
-          lctx.arc(tr.x, tr.y, 6.0, 0, Math.PI * 2);
+          lctx.arc(tr.x, tr.y, 6.2, 0, Math.PI * 2);
           lctx.fill();
 
           lctx.fillStyle = '#38bdf8';
           lctx.beginPath();
-          lctx.arc(tr.x, tr.y, 2.7, 0, Math.PI * 2);
+          lctx.arc(tr.x, tr.y, 2.8, 0, Math.PI * 2);
           lctx.fill();
-        } else {
-          // Detected & reading code: delicate white shimmer ring
-          lctx.strokeStyle = `rgba(255, 255, 255, ${(0.28 + 0.24 * pulse).toFixed(2)})`;
+        } else if (tr.isDynamic) {
+          lctx.strokeStyle = `rgba(255, 255, 255, ${(0.30 + 0.24 * pulse).toFixed(2)})`;
           lctx.lineWidth = 1.2;
           lctx.beginPath();
           lctx.arc(tr.x, tr.y, 4.0, 0, Math.PI * 2);
@@ -753,24 +861,29 @@
         liveCanvas.height = h;
       }
 
+      const now = performance.now();
+      // Cap pixel readback & tracking to ~30 FPS (avoids 4x duplicate work on 120Hz ProMotion displays!)
+      if (now - lastFrameSampleAt < 30) {
+        drawAROverlay(liveCanvas.width, liveCanvas.height, now);
+        return;
+      }
+      lastFrameSampleAt = now;
+
       gctx.drawImage(video, 0, 0, w, h);
       const imgData = gctx.getImageData(0, 0, w, h).data;
       const manualThresh = Number(getThresh?.()) || 0;
       const blobs = detectBlobs(imgData, w, h, manualThresh);
 
-      const now = performance.now();
-      const settleMs = Math.min(82, Math.max(52, curSlotMs * 0.36));
-      const settled = curSlot >= 0 && (now - curSlotAt) >= settleMs;
-
       if (curSlot >= 0) {
-        updateTracksWithBlobs(blobs, curSlot, settled, now, w, h);
+        updateTracksWithBlobs(blobs, now, w, h);
       }
 
       drawAROverlay(w, h, now);
 
       if (now - lastProgressEmitAt >= 180) {
         lastProgressEmitAt = now;
-        onProgress?.(computeProgressInfo(blobs.length));
+        const dynCount = tracks.reduce((acc, tr) => acc + (tr.isDynamic && tr.missed <= 2 ? 1 : 0), 0);
+        onProgress?.(computeProgressInfo(dynCount));
       }
     }
 
@@ -783,9 +896,13 @@
         ws = null;
       }
       tracks = [];
+      slotHistory = [];
+      frameGreenness = [];
+      finalizedBursts.clear();
       ledViews.clear();
       curBurst = -1;
       curSlot = -1;
+      clockOffsetMs = null;
       onStateChange?.({ running: false, keyframes: totalKeyframes, ready: false });
     }
 
@@ -804,6 +921,9 @@
         }
         running = true;
         tracks = [];
+        slotHistory = [];
+        frameGreenness = [];
+        finalizedBursts.clear();
         ledViews.clear();
         totalKeyframes = 0;
         latestArcDeg = 0;
@@ -811,9 +931,12 @@
         flowAccumX = 0;
         flowAccumY = 0;
         lastKeyframeSentAt = 0;
+        lastFrameSampleAt = 0;
         curBurst = -1;
         curSlot = -1;
-        curSlotMs = Number(getSlotMs?.()) || 170;
+        clockOffsetMs = null;
+        calibratedLagMs = 135;
+        curSlotMs = Number(getSlotMs?.()) || 185;
         totalRazer = target.razer_count || 243;
 
         onStateChange?.({ running: true, keyframes: 0, ready: false });
@@ -841,30 +964,44 @@
             tickVideo();
           } else if (msg.type === 'slot') {
             const now = performance.now();
-            const w = grabCanvas.width || video.videoWidth || 480;
-            const h = grabCanvas.height || video.videoHeight || 360;
-            if (msg.slot === 0 && curBurst >= 0 && msg.burst > curBurst) {
-              finalizeBurst(curBurst, w, h, now);
-              resetBurstAccumulators();
+            let slotAt = now;
+            if (typeof msg.server_ms === 'number') {
+              const off = now - msg.server_ms;
+              if (clockOffsetMs === null || off < clockOffsetMs) {
+                clockOffsetMs = off;
+              } else {
+                clockOffsetMs += 0.1;
+              }
+              slotAt = msg.server_ms + clockOffsetMs;
             }
+            slotHistory.push({ burst: msg.burst, slot: msg.slot, at: slotAt });
             curBurst = msg.burst;
             curSlot = msg.slot;
-            curSlotAt = now;
             curSlotMs = msg.slot_ms || curSlotMs;
+
+            // Finalize previous burst on slot === 2 (~370ms drain) so even 300ms camera lag
+            // captures ALL data slots + the closing Green Sync pulse cleanly!
+            if (msg.slot === 2 && msg.burst > 0) {
+              const w = grabCanvas.width || video.videoWidth || 480;
+              const h = grabCanvas.height || video.videoHeight || 360;
+              finalizeBurst(msg.burst - 1, w, h, now);
+            }
           } else if (msg.type === 'keyframe_ack') {
             if (msg.led_views && typeof msg.led_views === 'object') {
               for (const [k, v] of Object.entries(msg.led_views)) {
                 ledViews.set(Number(k), Number(v));
               }
             }
-            const info = computeProgressInfo(tracks.length);
+            const dynCount = tracks.reduce((acc, tr) => acc + (tr.isDynamic && tr.missed <= 2 ? 1 : 0), 0);
+            const info = computeProgressInfo(dynCount);
             onProgress?.(info);
             onStateChange?.({ running: true, keyframes: msg.keyframes, ready: info.ready });
           } else if (msg.type === 'preview_3d' && msg.map) {
             const st = msg.map.stats || {};
             latestArcDeg = Number(st.arc_deg || 0);
             latestMultiView = Number(st.multi_view_leds || 0);
-            const info = computeProgressInfo(tracks.length);
+            const dynCount = tracks.reduce((acc, tr) => acc + (tr.isDynamic && tr.missed <= 2 ? 1 : 0), 0);
+            const info = computeProgressInfo(dynCount);
             onProgress?.(info);
             onStateChange?.({ running: true, keyframes: totalKeyframes, ready: info.ready });
             onPreviewMap?.(msg.map);
@@ -903,7 +1040,7 @@
         cleanup();
       },
       setSlotMs(ms) {
-        curSlotMs = Number(ms) || 170;
+        curSlotMs = Number(ms) || 185;
         if (ws && ws.readyState === 1) {
           ws.send(JSON.stringify({ type: 'set_speed', slot_ms: curSlotMs }));
         }

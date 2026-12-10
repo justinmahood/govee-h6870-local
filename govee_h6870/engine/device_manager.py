@@ -175,7 +175,7 @@ class H6870Device:
         return generate_cone_spiral(LED_COUNT, turns=self.turns, top_down=self.top_down)
 
     def poll_status_once(self, *, initial: bool = False, after_command: bool = False, address_changed: bool = False) -> None:
-        if self._closed:
+        if self._closed or (not initial and self.mode == "mapper"):
             return
         # Waiting for a UDP reply must not stall frame delivery.
         with _reply_lock:
@@ -812,8 +812,6 @@ class H6870Device:
                 self._client.razer_arm(True)
                 self._razer_armed = True
                 time.sleep(0.03)
-            self._client.razer_colors(frame)
-            time.sleep(0.010)
             self._client.razer_colors(frame)
 
         self.on = True

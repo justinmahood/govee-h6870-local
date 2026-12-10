@@ -1730,7 +1730,7 @@
       relWsUrl,
       getTarget: () => currentDev(),
       getThresh: () => parseInt($('liveThresh').value, 10) || 0,
-      getSlotMs: () => parseInt($('liveSlotMs').value, 10) || 170,
+      getSlotMs: () => parseInt($('liveSlotMs').value, 10) || 185,
       onLog: msg => mlog(msg),
       onProgress: info => {
         if (vfStatusText) vfStatusText.textContent = info.label || 'Scanning…';
@@ -1830,7 +1830,7 @@
   };
 
   $('liveSlotMs').onchange = () => {
-    liveMapper?.setSlotMs(parseInt($('liveSlotMs').value, 10) || 170);
+    liveMapper?.setSlotMs(parseInt($('liveSlotMs').value, 10) || 185);
   };
 
   document.addEventListener('keydown', e => {
