@@ -126,6 +126,62 @@ class TestUnifiedSpatialAndAudio(unittest.TestCase):
         cleds = comp.render(pts_500, 1.0, palette=[(255, 0, 0), (0, 255, 0)], audio=audio)
         self.assertEqual(len(cleds), 500)
 
+    def test_volumetric_3d_showcase_scenes(self) -> None:
+        expected_scenes = (
+            "3D: Metaballs",
+            "3D: Double Helix",
+            "3D: Torus",
+            "3D: Orbit",
+            "3D: Matrix",
+            "3D: Gyroid",
+            "3D: Storm",
+            "3D: Campfire",
+        )
+        palette_driven = {
+            "3D: Metaballs",
+            "3D: Double Helix",
+            "3D: Torus",
+            "3D: Orbit",
+            "3D: Gyroid",
+        }
+        cone = generate_cone_spiral(LED_COUNT)
+        pts_500 = compose_unified_points([cone, cone], arrangement="interleaved")
+
+        pal_a = [(255, 0, 0), (0, 0, 255)]
+        pal_b = [(0, 255, 0), (255, 255, 0)]
+
+        for name in expected_scenes:
+            self.assertIn(name, STREAM_EFFECTS)
+            builder = STREAM_EFFECTS[name]
+
+            # Works on both 250-LED single strand and 500-LED interleaved group
+            for pts in (cone, pts_500):
+                fn = builder(pts, lambda: 55.0, lambda: pal_a)
+                f1 = fn(0.05)
+                self.assertEqual(len(f1), len(pts), f"{name} returned wrong LED count")
+                for r, g, b in f1:
+                    self.assertTrue(0 <= r <= 255 and 0 <= g <= 255 and 0 <= b <= 255)
+                # Advance enough frames to verify real animation (including storm bolts)
+                f2 = f1
+                for step in range(1, 14):
+                    f2 = fn(0.05 + step * 0.08)
+                self.assertNotEqual(f1, f2, f"{name} did not animate across frames")
+
+            # Speed responsiveness: fast vs slow advance differently
+            fn_slow = builder(pts_500, lambda: 15.0, lambda: pal_a)
+            fn_fast = builder(pts_500, lambda: 90.0, lambda: pal_a)
+            for step in range(1, 8):
+                t = step * 0.08
+                out_slow = fn_slow(t)
+                out_fast = fn_fast(t)
+            self.assertNotEqual(out_slow, out_fast, f"{name} did not respond to speed")
+
+            # Palette responsiveness for palette-driven scenes
+            if name in palette_driven:
+                fn_a = builder(pts_500, lambda: 50.0, lambda: pal_a)
+                fn_b = builder(pts_500, lambda: 50.0, lambda: pal_b)
+                self.assertNotEqual(fn_a(0.1), fn_b(0.1), f"{name} did not respond to palette")
+
 
 class TestUnifiedGroupsServer(AioHTTPTestCase):
     async def get_application(self):

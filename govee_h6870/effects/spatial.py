@@ -495,6 +495,513 @@ def _eff_3d_aurora(points: list[Point3D], get_speed, _get_pal) -> EffectRenderer
     return render
 
 
+def _eff_3d_metaballs(points: list[Point3D], get_speed, get_pal) -> EffectRenderer:
+    """5 orbiting liquid-energy spheres merging smoothly via a 3D inverse-square isosurface field."""
+    # (freq_x, freq_y, freq_z, phase_x, phase_y, phase_z, radius, hue_off)
+    specs = (
+        (0.73, 0.91, 0.52, 0.0, 1.2, 0.4, 0.27, 0.00),
+        (0.61, 0.83, 0.67, 2.1, 0.3, 1.9, 0.25, 0.22),
+        (0.89, 0.57, 0.79, 4.0, 2.7, 3.1, 0.24, 0.45),
+        (0.53, 0.71, 0.88, 1.1, 4.5, 0.8, 0.26, 0.68),
+        (0.79, 0.63, 0.47, 3.4, 5.2, 2.4, 0.23, 0.85),
+    )
+    pts_iso = [(x, y, (z - 0.48) * 1.55) for x, y, z in points]
+    phase = [0.0]
+    last_t = [0.0]
+
+    def render(t: float) -> list[RGB]:
+        dt = max(0.0, min(0.1, t - last_t[0]))
+        last_t[0] = t
+        phase[0] += dt * _speed_factor(get_speed())
+        p = phase[0]
+        pal = get_pal()
+
+        balls: list[tuple[float, float, float, float, RGB]] = []
+        for fx, fy, fz, px, py, pz, rad, hoff in specs:
+            zb = 0.5 + 0.38 * math.sin(p * fz + pz)
+            rmax = max(0.12, 0.68 * (1.05 - 0.75 * zb))
+            bx = rmax * math.sin(p * fx + px)
+            by = rmax * math.cos(p * fy + py)
+            bz = (zb - 0.48) * 1.55
+            balls.append((bx, by, bz, rad * rad, lerp_palette(pal, hoff + p * 0.05)))
+
+        out: list[RGB] = []
+        for x, y, zc in pts_iso:
+            field = 0.0
+            cr = cg = cb = 0.0
+            for bx, by, bz, r2, col in balls:
+                dx = x - bx
+                dy = y - by
+                dz = zc - bz
+                contrib = r2 / (dx * dx + dy * dy + dz * dz + 0.015)
+                field += contrib
+                cr += col[0] * contrib
+                cg += col[1] * contrib
+                cb += col[2] * contrib
+            if field < 0.65:
+                # Subtle dark ambient glow so unlit tree stays moody
+                s = (field / 0.65) ** 2 * 0.14
+                inv = 1.0 / max(1e-4, field)
+                out.append((clamp8(cr * inv * s), clamp8(cg * inv * s), clamp8(cb * inv * s)))
+            else:
+                inv = 1.0 / field
+                u = min(1.0, (field - 0.65) / 1.15)
+                hot = max(0.0, min(1.0, (field - 1.85) / 1.4)) * 0.55
+                br = (cr * inv) * (0.35 + 0.65 * u) + (255.0 - cr * inv) * hot
+                bg = (cg * inv) * (0.35 + 0.65 * u) + (255.0 - cg * inv) * hot
+                bb = (cb * inv) * (0.35 + 0.65 * u) + (255.0 - cb * inv) * hot
+                out.append((clamp8(br), clamp8(bg), clamp8(bb)))
+        return out
+
+    return render
+
+
+def _eff_3d_helix(points: list[Point3D], get_speed, get_pal) -> EffectRenderer:
+    """Twin counter-colored 3D DNA ribbons twisting around Z with interior horizontal base-pair rungs."""
+    rung_zs = tuple((i + 0.5) / 7.0 for i in range(7))
+    phase = [0.0]
+    last_t = [0.0]
+
+    def render(t: float) -> list[RGB]:
+        dt = max(0.0, min(0.1, t - last_t[0]))
+        last_t[0] = t
+        phase[0] += dt * 1.15 * _speed_factor(get_speed())
+        p = phase[0]
+        pal = get_pal() or PALETTES["Cyberpunk"]
+        col_a = lerp_palette(pal, 0.0 + p * 0.03)
+        col_b = lerp_palette(pal, 0.5 + p * 0.03)
+        col_rung = (255, 232, 175)
+
+        # Precompute the 7 horizontal 3D base-pair rung endpoints for this frame
+        rungs: list[tuple[float, float, float, float, float]] = []
+        for rz in rung_zs:
+            rh = max(0.10, 0.86 * (1.0 - 0.84 * rz))
+            ang = rz * 2.0 * math.tau - p
+            rungs.append((rh * math.cos(ang), rh * math.sin(ang), rz, rh, ang))
+
+        out: list[RGB] = []
+        for x, y, z in points:
+            rh = max(0.10, 0.86 * (1.0 - 0.84 * z))
+            ang = z * 2.0 * math.tau - p
+            ca, sa = math.cos(ang), math.sin(ang)
+            ax, ay = rh * ca, rh * sa
+            d2a = (x - ax) ** 2 + (y - ay) ** 2
+            d2b = (x + ax) ** 2 + (y + ay) ** 2
+            # Wider ribbon sigma near the wider base, tighter near the narrow star
+            sig = 0.022 + 0.062 * (1.0 - 0.72 * z)
+            ga = math.exp(-d2a / sig)
+            gb = math.exp(-d2b / sig)
+
+            # Check distance to nearest horizontal 3D base-pair rung bridging (-ax,-ay,rz) <-> (ax,ay,rz)
+            gr = 0.0
+            for rx, ry, rz, rr, _ in rungs:
+                dz = (z - rz) * 1.55
+                if abs(dz) > 0.14:
+                    continue
+                # Project (x, y) onto rung segment from (-rx, -ry) to (+rx, +ry)
+                r2 = max(1e-4, rr * rr)
+                proj = max(-0.85, min(0.85, (x * rx + y * ry) / r2))
+                qx = x - proj * rx
+                qy = y - proj * ry
+                d2r = qx * qx + qy * qy + dz * dz
+                if d2r < 0.048:
+                    val = math.exp(-d2r / 0.011)
+                    if val > gr:
+                        gr = val
+
+            r = 3.0 + col_a[0] * ga + col_b[0] * gb + col_rung[0] * gr * 0.55
+            g = 5.0 + col_a[1] * ga + col_b[1] * gb + col_rung[1] * gr * 0.55
+            b = 12.0 + col_a[2] * ga + col_b[2] * gb + col_rung[2] * gr * 0.55
+            out.append((clamp8(r), clamp8(g), clamp8(b)))
+        return out
+
+    return render
+
+
+def _eff_3d_torus(points: list[Point3D], get_speed, get_pal) -> EffectRenderer:
+    """Glowing 3D geometric torus (SDF donut) tumbling smoothly around all 3 axes inside the tree."""
+    pts_iso = [(x, y, (z - 0.46) * 1.55) for x, y, z in points]
+    phase = [0.0]
+    last_t = [0.0]
+
+    def render(t: float) -> list[RGB]:
+        dt = max(0.0, min(0.1, t - last_t[0]))
+        last_t[0] = t
+        phase[0] += dt * _speed_factor(get_speed())
+        p = phase[0]
+        pal = get_pal()
+
+        # Smooth 3-axis tumbling rotation matrix
+        a = p * 0.85
+        b = p * 0.58
+        c = p * 0.37
+        ca, sa = math.cos(a), math.sin(a)
+        cb, sb = math.cos(b), math.sin(b)
+        cc, sc = math.cos(c), math.sin(c)
+        # R = Rz(a) * Ry(b) * Rx(c)
+        r00 = ca * cb
+        r01 = ca * sb * sc - sa * cc
+        r02 = ca * sb * cc + sa * sc
+        r10 = sa * cb
+        r11 = sa * sb * sc + ca * cc
+        r12 = sa * sb * cc - ca * sc
+        r20 = -sb
+        r21 = cb * sc
+        r22 = cb * cc
+
+        major_r = 0.52 + 0.06 * math.sin(p * 0.65)
+        out: list[RGB] = []
+        for x, y, zc in pts_iso:
+            ux = r00 * x + r01 * y + r02 * zc
+            uy = r10 * x + r11 * y + r12 * zc
+            uz = r20 * x + r21 * y + r22 * zc
+            q = math.hypot(ux, uy) - major_r
+            d = math.hypot(q, uz)
+            glow = math.exp(-(d / 0.215) ** 2)
+            if glow < 0.02:
+                out.append((3, 5, 14))
+            else:
+                ring_u = (math.atan2(uy, ux) / math.tau + p * 0.12) % 1.0
+                col = lerp_palette(pal, ring_u)
+                core = max(0.0, glow - 0.72) * 0.42
+                out.append(
+                    (
+                        clamp8(3 + col[0] * glow + (255 - col[0]) * core),
+                        clamp8(5 + col[1] * glow + (255 - col[1]) * core),
+                        clamp8(14 + col[2] * glow + (255 - col[2]) * core),
+                    )
+                )
+        return out
+
+    return render
+
+
+def _eff_3d_orbit(points: list[Point3D], get_speed, get_pal) -> EffectRenderer:
+    """3 tilted atomic electron orbits with glowing comets & fading 3D trails wrapping around the tree."""
+    pts_iso = [(x, y, (z - 0.48) * 1.55) for x, y, z in points]
+    # (tilt_rad, yaw_offset, speed_mult, radius, palette_offset)
+    orbits = (
+        (0.68, 0.0, 1.45, 0.64, 0.00),
+        (-0.74, 2.09, 1.85, 0.56, 0.33),
+        (1.12, 4.18, 1.25, 0.60, 0.66),
+    )
+    phase = [0.0]
+    last_t = [0.0]
+
+    def render(t: float) -> list[RGB]:
+        dt = max(0.0, min(0.1, t - last_t[0]))
+        last_t[0] = t
+        phase[0] += dt * _speed_factor(get_speed())
+        p = phase[0]
+        pal = get_pal()
+
+        # Precompute rotated basis & comet angle for each tilted orbital plane
+        planes: list[tuple[float, float, float, float, float, float, float, float, float, float, float, RGB]] = []
+        for tilt, yoff, smult, rad, poff in orbits:
+            yaw = yoff + p * 0.28
+            cy, sy = math.cos(yaw), math.sin(yaw)
+            ct, st = math.cos(tilt), math.sin(tilt)
+            # Local frame axes of tilted orbital plane: u_hat, v_hat, n_hat
+            ux, uy, uz = cy, sy, 0.0
+            vx, vy, vz = -sy * ct, cy * ct, st
+            nx, ny, nz = sy * st, -cy * st, ct
+            head_ang = (p * smult + yoff) % math.tau
+            col = lerp_palette(pal, poff + p * 0.04)
+            planes.append((ux, uy, uz, vx, vy, vz, nx, ny, nz, rad, head_ang, col))
+
+        out: list[RGB] = []
+        for x, y, zc in pts_iso:
+            tr, tg, tb = 3.0, 5.0, 12.0
+            for ux, uy, uz, vx, vy, vz, nx, ny, nz, rad, head_ang, col in planes:
+                dn = x * nx + y * ny + zc * nz
+                if abs(dn) > 0.42:
+                    continue
+                lu = x * ux + y * uy + zc * uz
+                lv = x * vx + y * vy + zc * vz
+                dr = math.hypot(lu, lv) - rad
+                d2_ring = dn * dn + dr * dr
+                if d2_ring > 0.24:
+                    continue
+                ring_g = math.exp(-d2_ring / 0.055)
+                ang = math.atan2(lv, lu)
+                # Angular distance behind the comet head in [0, tau)
+                lag = (head_ang - ang) % math.tau
+                trail = math.exp(-lag / 1.15) if lag < 3.4 else 0.0
+                head = math.exp(-((lag if lag < math.pi else math.tau - lag) / 0.32) ** 2)
+                w = ring_g * (0.20 + 0.80 * trail)
+                white = ring_g * head * 0.90
+                tr += col[0] * w + 255.0 * white
+                tg += col[1] * w + 255.0 * white
+                tb += col[2] * w + 255.0 * white
+            out.append((clamp8(tr), clamp8(tg), clamp8(tb)))
+        return out
+
+    return render
+
+
+def _eff_3d_matrix(points: list[Point3D], get_speed, _get_pal) -> EffectRenderer:
+    """True vertical 3D digital rain shafts falling straight down -Z across the tree volume."""
+    rng = random.Random(314)
+    # Each drop: [cx, cy, head_z, vel, tail_len]
+    drops: list[list[float]] = []
+    for _ in range(32):
+        ang = rng.uniform(0.0, math.tau)
+        rr = math.sqrt(rng.random()) * 0.68
+        drops.append([
+            rr * math.cos(ang),
+            rr * math.sin(ang),
+            rng.uniform(-0.2, 1.35),
+            rng.uniform(0.32, 0.68),
+            rng.uniform(0.30, 0.55),
+        ])
+    last_t = [0.0]
+
+    def render(t: float) -> list[RGB]:
+        dt = max(0.0, min(0.1, t - last_t[0])) * _speed_factor(get_speed())
+        last_t[0] = t
+        for d in drops:
+            d[2] -= d[3] * dt
+            if d[2] < -d[4] - 0.1:
+                ang = rng.uniform(0.0, math.tau)
+                rr = math.sqrt(rng.random()) * 0.68
+                d[0] = rr * math.cos(ang)
+                d[1] = rr * math.sin(ang)
+                d[2] = rng.uniform(1.05, 1.32)
+                d[3] = rng.uniform(0.32, 0.68)
+                d[4] = rng.uniform(0.30, 0.55)
+
+        out: list[RGB] = []
+        for x, y, z in points:
+            best_head = 0.0
+            best_tail = 0.0
+            for cx, cy, hz, _vel, tlen in drops:
+                d2_xy = (x - cx) ** 2 + (y - cy) ** 2
+                if d2_xy > 0.090:
+                    continue
+                dz = z - hz
+                if dz < -0.09 or dz > tlen:
+                    continue
+                rad_w = math.exp(-d2_xy / 0.030)
+                if abs(dz) < 0.09:
+                    hw = rad_w * math.exp(-(dz / 0.055) ** 2)
+                    if hw > best_head:
+                        best_head = hw
+                if dz >= 0.0:
+                    tw = rad_w * ((1.0 - dz / tlen) ** 1.45)
+                    if tw > best_tail:
+                        best_tail = tw
+            r = 2.0 + 215.0 * best_head + 12.0 * best_tail
+            g = 9.0 + 246.0 * max(best_head, best_tail)
+            b = 4.0 + 220.0 * best_head + 36.0 * best_tail
+            out.append((clamp8(r), clamp8(g), clamp8(b)))
+        return out
+
+    return render
+
+
+def _eff_3d_gyroid(points: list[Point3D], get_speed, get_pal) -> EffectRenderer:
+    """Breathing, rotating 3D triply-periodic Gyroid minimal-surface volumetric lattice."""
+    pts_iso = [(x, y, (z - 0.48) * 1.55) for x, y, z in points]
+    phase = [0.0]
+    last_t = [0.0]
+
+    def render(t: float) -> list[RGB]:
+        dt = max(0.0, min(0.1, t - last_t[0]))
+        last_t[0] = t
+        phase[0] += dt * _speed_factor(get_speed())
+        p = phase[0]
+        pal = get_pal()
+
+        ang = p * 0.42
+        ca, sa = math.cos(ang), math.sin(ang)
+        scale = 3.9 + 0.65 * math.sin(p * 0.5)
+        shift_z = p * 1.25
+
+        out: list[RGB] = []
+        for x, y, zc in pts_iso:
+            rx = (x * ca - y * sa) * scale
+            ry = (x * sa + y * ca) * scale
+            rz = zc * scale - shift_z
+            gyr = (
+                math.sin(rx) * math.cos(ry)
+                + math.sin(ry) * math.cos(rz)
+                + math.sin(rz) * math.cos(rx)
+            )
+            # Bright luminous sheet along the gyroid zero-isosurface
+            sheet = math.exp(-(gyr / 0.36) ** 2)
+            # Subtle secondary harmonic coloring across the surface normal
+            u = (0.5 + 0.35 * gyr + 0.12 * zc + p * 0.06) % 1.0
+            col = lerp_palette(pal, u)
+            v = 0.06 + 0.94 * (sheet ** 1.35)
+            out.append(scale_rgb(col, v))
+        return out
+
+    return render
+
+
+def _eff_3d_storm(points: list[Point3D], get_speed, _get_pal) -> EffectRenderer:
+    """Rolling stormy canopy clouds with branching 3D vertical lightning bolts striking from the star."""
+    rng = random.Random(909)
+    # Active bolt: {"t0": float, "nodes": list[(x,y,z)], "branch": list[(x,y,z)]}
+    bolt: list[dict[str, object] | None] = [None]
+    next_strike = [0.4]
+    phase = [0.0]
+    last_t = [0.0]
+
+    def _spawn_bolt(p: float) -> dict[str, object]:
+        az = rng.uniform(-2.2, 2.2)  # bias slightly across visible front/sides
+        nodes: list[Point3D] = []
+        bx = 0.0
+        by = 0.0
+        for i in range(9):
+            z = 1.0 - i / 8.0
+            r_env = max(0.06, 0.84 * (1.0 - 0.82 * z))
+            ang = az + rng.uniform(-0.45, 0.45)
+            bx = r_env * math.cos(ang) if i > 0 else 0.0
+            by = r_env * math.sin(ang) if i > 0 else 0.0
+            nodes.append((bx, by, z))
+        # Side fork branching off mid-bolt
+        fork_start = nodes[3]
+        branch: list[Point3D] = [fork_start]
+        baz = az + rng.choice((-0.85, 0.85))
+        for j in range(1, 5):
+            z = max(0.0, fork_start[2] - j * 0.13)
+            r_env = max(0.08, 0.88 * (1.0 - 0.80 * z))
+            branch.append((r_env * math.cos(baz + rng.uniform(-0.3, 0.3)), r_env * math.sin(baz + rng.uniform(-0.3, 0.3)), z))
+        return {"t0": p, "nodes": nodes, "branch": branch}
+
+    def render(t: float) -> list[RGB]:
+        dt = max(0.0, min(0.1, t - last_t[0]))
+        last_t[0] = t
+        phase[0] += dt * _speed_factor(get_speed())
+        p = phase[0]
+
+        if p >= next_strike[0]:
+            bolt[0] = _spawn_bolt(p)
+            next_strike[0] = p + rng.uniform(1.4, 2.7)
+
+        b_obj = bolt[0]
+        strike_amp = 0.0
+        segs: list[tuple[Point3D, Point3D, float]] = []
+        if b_obj is not None:
+            age = p - float(b_obj["t0"])  # type: ignore[arg-type]
+            if 0.0 <= age <= 0.62:
+                # Realistic double-flash lightning envelope
+                f1 = math.exp(-((age - 0.04) / 0.065) ** 2)
+                f2 = 0.85 * math.exp(-((age - 0.18) / 0.085) ** 2)
+                after = 0.42 * math.exp(-max(0.0, age - 0.15) / 0.22)
+                strike_amp = min(1.0, max(f1, f2, after))
+                nodes = b_obj["nodes"]  # type: ignore[assignment]
+                branch = b_obj["branch"]  # type: ignore[assignment]
+                for a_pt, b_pt in zip(nodes, nodes[1:]):
+                    segs.append((a_pt, b_pt, 1.0))
+                for a_pt, b_pt in zip(branch, branch[1:]):
+                    segs.append((a_pt, b_pt, 0.72))
+
+        out: list[RGB] = []
+        for x, y, z in points:
+            # Moody rolling clouds in upper canopy
+            cloud_w = 0.5 + 0.5 * math.sin(x * 3.2 + p * 0.9) * math.cos(y * 3.0 - p * 0.7)
+            canopy = max(0.0, (z - 0.45) / 0.55)
+            ar = 6.0 + 18.0 * canopy * cloud_w
+            ag = 10.0 + 22.0 * canopy * cloud_w
+            ab = 28.0 + 55.0 * canopy * cloud_w
+
+            flash = 0.0
+            if strike_amp > 0.02:
+                for (x0, y0, z0), (x1, y1, z1), weight in segs:
+                    if z < min(z0, z1) - 0.14 or z > max(z0, z1) + 0.14:
+                        continue
+                    dx, dy, dz = x1 - x0, y1 - y0, (z1 - z0) * 1.5
+                    l2 = dx * dx + dy * dy + dz * dz + 1e-6
+                    u = max(0.0, min(1.0, ((x - x0) * dx + (y - y0) * dy + ((z - z0) * 1.5) * dz) / l2))
+                    px = x0 + u * dx
+                    py = y0 + u * dy
+                    pz = (z0 * 1.5) + u * dz
+                    d2 = (x - px) ** 2 + (y - py) ** 2 + (z * 1.5 - pz) ** 2
+                    if d2 < 0.16:
+                        val = weight * math.exp(-d2 / 0.036)
+                        if val > flash:
+                            flash = val
+                flash *= strike_amp
+                # Canopy sheet-lightning illumination during peak strike
+                sheet = 0.28 * strike_amp * canopy
+                ar += 120.0 * sheet
+                ag += 145.0 * sheet
+                ab += 220.0 * sheet
+
+            r = ar + 225.0 * flash
+            g = ag + 240.0 * flash
+            b = ab + 255.0 * flash
+            out.append((clamp8(r), clamp8(g), clamp8(b)))
+        return out
+
+    return render
+
+
+def _eff_3d_campfire(points: list[Point3D], get_speed, _get_pal) -> EffectRenderer:
+    """True 3D volumetric rising campfire flames & spiraling glowing embers across (x, y, z)."""
+    rng = random.Random(77)
+    # Embers: [angle, rad, z, vz, v_ang]
+    embers = [
+        [rng.uniform(0.0, math.tau), rng.uniform(0.08, 0.55), rng.uniform(0.15, 1.0), rng.uniform(0.24, 0.52), rng.uniform(-1.6, 1.6)]
+        for _ in range(14)
+    ]
+    phase = [0.0]
+    last_t = [0.0]
+
+    def render(t: float) -> list[RGB]:
+        dt = max(0.0, min(0.1, t - last_t[0])) * _speed_factor(get_speed())
+        last_t[0] = t
+        phase[0] += dt
+        p = phase[0]
+
+        ember_xyz: list[Point3D] = []
+        for e in embers:
+            e[2] += e[3] * dt
+            e[0] += e[4] * dt
+            if e[2] > 1.08:
+                e[0] = rng.uniform(0.0, math.tau)
+                e[1] = rng.uniform(0.08, 0.55)
+                e[2] = rng.uniform(0.02, 0.25)
+                e[3] = rng.uniform(0.24, 0.52)
+            r_cur = e[1] * max(0.22, 1.05 - 0.72 * e[2])
+            ember_xyz.append((r_cur * math.cos(e[0]), r_cur * math.sin(e[0]), e[2]))
+
+        out: list[RGB] = []
+        for x, y, z in points:
+            # Multi-octave rising 3D flame turbulence scrolling strictly upward along +Z
+            n1 = math.sin(x * 4.2 + z * 6.0 - p * 4.8) * math.cos(y * 4.0 - p * 2.1)
+            n2 = math.sin((x - y) * 5.6 + z * 8.8 - p * 7.2)
+            turb = 0.5 + 0.32 * n1 + 0.18 * n2
+            # Dramatic flame tongues licking up to z ~ 0.80, dark embers above
+            raw_h = max(0.0, (0.92 - z * 1.18) * (0.25 + 1.05 * turb))
+            heat = min(1.0, raw_h ** 1.35)
+
+            # Add drifting 3D embers rising above the flames
+            spark = 0.0
+            for ex, ey, ez in ember_xyz:
+                d2 = (x - ex) ** 2 + (y - ey) ** 2 + ((z - ez) * 1.45) ** 2
+                if d2 < 0.042:
+                    sv = math.exp(-d2 / 0.010)
+                    if sv > spark:
+                        spark = sv
+            heat = min(1.0, max(heat, spark * 0.95))
+
+            if heat < 0.35:
+                u = heat / 0.35
+                out.append((clamp8((u ** 1.4) * 210), clamp8((u ** 2.0) * 16), 0))
+            elif heat < 0.72:
+                u = (heat - 0.35) / 0.37
+                out.append((255, clamp8(16 + u * 155), 0))
+            else:
+                u = (heat - 0.72) / 0.28
+                out.append((255, clamp8(171 + u * 84), clamp8(u * 185)))
+        return out
+
+    return render
+
+
 def _eff_2d_fire(points: list[Point3D], get_speed, _get_pal) -> EffectRenderer:
     n = len(points)
     rng = random.Random()
@@ -604,6 +1111,14 @@ def _eff_2d_rainbow(points: list[Point3D], get_speed, get_pal) -> EffectRenderer
 
 
 STREAM_EFFECTS: dict[str, EffectBuilder] = {
+    "3D: Metaballs": _eff_3d_metaballs,
+    "3D: Double Helix": _eff_3d_helix,
+    "3D: Torus": _eff_3d_torus,
+    "3D: Orbit": _eff_3d_orbit,
+    "3D: Matrix": _eff_3d_matrix,
+    "3D: Gyroid": _eff_3d_gyroid,
+    "3D: Storm": _eff_3d_storm,
+    "3D: Campfire": _eff_3d_campfire,
     "3D: Barber": _eff_3d_barber,
     "3D: Snow": _eff_3d_snow,
     "3D: Rings": _eff_3d_rings,
