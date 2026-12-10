@@ -613,6 +613,7 @@ class H6870Device:
         if self._owner is None:
             self._baseline = {
                 "on": self.on,
+                "brightness": self.brightness,
                 "mode": self.mode,
                 "effect": self.effect,
                 "rgb": list(self.rgb),
@@ -717,6 +718,10 @@ class H6870Device:
     def _restore_saved_state(self, prev: dict[str, Any] | None) -> None:
         if not prev:
             return
+        if prev.get("on") and prev.get("brightness"):
+            with self._io_lock:
+                self._client.set_brightness(int(prev["brightness"]))
+            self.brightness = int(prev["brightness"])
         if not prev.get("on"):
             self.apply_command({"on": False})
             self._manual_off = prev["manual_off"]
@@ -801,7 +806,11 @@ class H6870Device:
             if arm:
                 self._client.set_power(True)
                 time.sleep(0.05)
-                self._client.set_brightness(self.brightness)
+                # Temporarily dim hardware brightness to ~30% during structured-light scanning
+                # to eliminate phone HDR bloom, lens flare, and pine-needle double-detections.
+                # Restored automatically from _baseline on release/finish/cancel.
+                cal_bri = max(15, min(self.brightness, 30))
+                self._client.set_brightness(cal_bri)
                 time.sleep(0.05)
                 self._client.razer_arm(True)
                 time.sleep(0.05)

@@ -120,15 +120,15 @@
       if (samples.length >= 16) {
         samples.sort((a, b) => a - b);
         const p85 = samples[Math.floor(samples.length * 0.85)];
-        thresh = Math.max(26, Math.min(48, Math.round(p85 * 2.2 + 14)));
+        thresh = Math.max(36, Math.min(58, Math.round(p85 * 2.4 + 20)));
       } else {
-        thresh = 32;
+        thresh = 42;
       }
     }
 
     const cands = [];
-    // Real lit LEDs are bright (>100); dim room reflections/bookshelves fall below this floor
-    const peakFloor = Math.max(96, thresh + 36);
+    // Real lit LEDs are crisp bright pinpoints (>125); dim needle glare & room spill stay below
+    const peakFloor = Math.max(125, thresh + 50);
     for (let y = ring; y < h - ring; y += 2) {
       const row = y * w;
       for (let x = ring; x < w - ring; x += 2) {
@@ -154,8 +154,9 @@
     cands.sort((a, b) => b.score - a.score);
 
     const blobs = [];
-    const minDist2 = 30;
-    const maxBlobs = 520;
+    // 9px NMS prevents one bright LED bloom/halo from splitting into 2-3 adjacent blobs on phones
+    const minDist2 = 81;
+    const maxBlobs = 480;
     const ringOffsets = [
       [-7, 0], [7, 0], [0, -7], [0, 7],
       [-5, -5], [5, -5], [-5, 5], [5, 5],
@@ -371,6 +372,7 @@
         x: b.x,
         y: b.y,
         missed: 0,
+        peakScore: b.score || 50,
         knownId: null,
         verifiedAt: 0,
         verifyConf: 0,
@@ -446,6 +448,7 @@
           tr.x = b.x;
           tr.y = b.y;
           tr.missed = 0;
+          tr.peakScore = tr.peakScore * 0.85 + (b.score || 50) * 0.15;
           tr.hist.push([now, b.x, b.y, b.dR, b.dG, b.dB]);
           while (tr.hist.length > 500 || (tr.hist.length && tr.hist[0][0] < histCutoff)) {
             tr.hist.shift();
@@ -688,19 +691,28 @@
         }
         if (!dec) continue;
 
-        tr.knownId = dec.index;
-        tr.verifiedAt = now;
-        tr.verifyConf = dec.conf;
-        tr.isDynamic = true;
-
         const prev = bestByIndex.get(dec.index);
-        if (!prev || dec.conf > prev.conf) {
+        const rank = dec.conf * 1000 + tr.peakScore;
+        if (!prev || rank > prev.rank) {
+          // If a dimmer reflection track previously held this same LED ID, demote it
+          if (prev && prev.track && prev.track !== tr) {
+            prev.track.knownId = null;
+          }
+          tr.knownId = dec.index;
+          tr.verifiedAt = now;
+          tr.verifyConf = dec.conf;
+          tr.isDynamic = true;
           bestByIndex.set(dec.index, {
             index: dec.index,
             u: Number(((midX / w) * 2 - 1).toFixed(5)),
             v: Number((1 - (midY / h)).toFixed(5)),
             conf: dec.conf,
+            rank,
+            track: tr,
           });
+        } else if (tr !== prev.track) {
+          // This track is a dimmer reflection of an already-decoded brighter bulb — clear its ID
+          tr.knownId = null;
         }
       }
 
@@ -723,7 +735,7 @@
           type: 'keyframe',
           burst: burstId,
           aspect: w / h,
-          points: decoded,
+          points: decoded.map(({ index, u, v, conf }) => ({ index, u, v, conf })),
         }));
         onLog?.(`View #${totalKeyframes}: ${decoded.length} LEDs decoded (auto-lag ${lag}ms, green-sync ${bestScore.toFixed(0)}).`);
       } else {
@@ -769,13 +781,22 @@
     function drawAROverlay(w, h, now) {
       lctx.clearRect(0, 0, w, h);
 
-      // 1. Subtle glowing strand constellation connecting consecutively-numbered locked LEDs
-      const visibleById = new Map();
+      // 1. Keep only the single brightest track per known LED ID (suppresses twin reflection dots!)
+      const bestTrackById = new Map();
       for (let i = 0; i < tracks.length; i++) {
         const tr = tracks[i];
         if (tr.missed > 2 || tr.knownId === null) continue;
-        const views = ledViews.get(tr.knownId) || 0;
-        if (views >= 2) visibleById.set(tr.knownId, tr);
+        const prev = bestTrackById.get(tr.knownId);
+        if (!prev || tr.peakScore > prev.peakScore) {
+          bestTrackById.set(tr.knownId, tr);
+        }
+      }
+
+      // Subtle glowing strand constellation connecting consecutively-numbered locked LEDs
+      const visibleById = new Map();
+      for (const [id, tr] of bestTrackById) {
+        const views = ledViews.get(id) || 0;
+        if (views >= 2) visibleById.set(id, tr);
       }
 
       if (visibleById.size >= 4) {
@@ -802,11 +823,12 @@
         lctx.restore();
       }
 
-      // 2. Paint physical LEDs live (only dynamic/color-changing bulbs get rings — zero bookshelf clutter!)
+      // 2. Paint physical LEDs live (deduplicated per known LED ID — zero twin reflection dots!)
       const pulse = 0.5 + 0.5 * Math.sin(now * 0.008);
       for (let i = 0; i < tracks.length; i++) {
         const tr = tracks[i];
         if (tr.missed > 2) continue;
+        if (tr.knownId !== null && bestTrackById.get(tr.knownId) !== tr) continue;
         const views = tr.knownId !== null ? (ledViews.get(tr.knownId) || 1) : 0;
 
         if (views >= 2) {

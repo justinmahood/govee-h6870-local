@@ -141,11 +141,11 @@ class TernaryCodebook:
         }
 
 
-# Moderate RGB intensities reduce 100%-brightness sensor bloom & neighbor bleed on dense trees
-SYNC_GREEN: RGB = (0, 130, 0)
+# Clean primary intensities paired with 30% hardware calibration brightness: crisp pinpoints, zero bloom
+SYNC_GREEN: RGB = (0, 175, 0)
 RB_COLORS: tuple[RGB, RGB] = (
-    (160, 0, 0),  # symbol 0: pure Red
-    (0, 0, 195),  # symbol 1: pure Blue
+    (200, 0, 0),  # symbol 0: pure Red
+    (0, 0, 235),  # symbol 1: pure Blue
 )
 
 
