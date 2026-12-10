@@ -231,19 +231,37 @@ class StrandGroup:
         norm = "wled_audiosync" if source == "wled" else source
         return f"group_music:{self.id}:{norm}"
 
-    def _dispatch_parallel(self, devs: list[H6870Device], fn: Callable[[int, H6870Device], Any]) -> list[Any]:
+    def _dispatch_parallel(
+        self,
+        devs: list[H6870Device],
+        fn: Callable[[int, H6870Device], Any],
+        *,
+        raise_errors: bool = False,
+    ) -> list[Any]:
         if not devs:
             return []
         if len(devs) == 1:
-            return [fn(0, devs[0])]
+            if raise_errors:
+                return [fn(0, devs[0])]
+            try:
+                return [fn(0, devs[0])]
+            except Exception as exc:
+                _LOGGER.debug("Group %s member dispatch error: %s", self.id, exc)
+                return [None]
         futs = [self._executor.submit(fn, i, d) for i, d in enumerate(devs)]
         results: list[Any] = []
+        first_err: Exception | None = None
         for f in futs:
             try:
-                results.append(f.result(timeout=2.0))
+                results.append(f.result(timeout=3.0))
             except Exception as exc:
-                _LOGGER.debug("Group %s parallel member dispatch error: %s", self.id, exc)
+                if raise_errors and first_err is None:
+                    first_err = exc
+                else:
+                    _LOGGER.debug("Group %s parallel member dispatch error: %s", self.id, exc)
                 results.append(None)
+        if first_err is not None:
+            raise first_err
         return results
 
     def _stop_stream(self) -> None:
@@ -561,27 +579,47 @@ class StrandGroup:
             return
         if arm:
             self._stop_stream()
-        if mode in ("off", "clear"):
-            self._dispatch_parallel(devs, lambda _i, d: d.mapper_show_pattern("off", arm=arm, source=source))
-            return
-        if mode == "all":
-            self._dispatch_parallel(devs, lambda _i, d: d.mapper_show_pattern("all", arm=arm, source=source))
-            return
-        if mode == "single":
-            total_r = len(devs) * RAZER_COUNT
-            if not (0 <= k < total_r):
-                raise ValueError(f"k={k} out of range (0..{total_r - 1})")
-            target_idx = k // RAZER_COUNT
-            local_k = k % RAZER_COUNT
+        try:
+            if mode in ("off", "clear"):
+                self._dispatch_parallel(
+                    devs,
+                    lambda _i, d: d.mapper_show_pattern("off", arm=arm, source=source),
+                    raise_errors=True,
+                )
+                return
+            if mode == "all":
+                self._dispatch_parallel(
+                    devs,
+                    lambda _i, d: d.mapper_show_pattern("all", arm=arm, source=source),
+                    raise_errors=True,
+                )
+                return
+            if mode == "single":
+                total_r = len(devs) * RAZER_COUNT
+                if not (0 <= k < total_r):
+                    raise ValueError(f"k={k} out of range (0..{total_r - 1})")
+                target_idx = k // RAZER_COUNT
+                local_k = k % RAZER_COUNT
 
-            def _show(idx: int, d: H6870Device) -> None:
-                if idx == target_idx:
-                    d.mapper_show_pattern("single", k=local_k, arm=arm, source=source)
-                else:
-                    d.mapper_show_pattern("clear", arm=arm, source=source)
+                def _show(idx: int, d: H6870Device) -> None:
+                    if idx == target_idx:
+                        d.mapper_show_pattern(
+                            "single",
+                            k=local_k,
+                            arm=arm,
+                            source=source,
+                            rearm=(not arm and local_k == 0),
+                        )
+                    else:
+                        d.mapper_show_pattern("clear", arm=arm, source=source)
 
-            self._dispatch_parallel(devs, _show)
-            return
+                self._dispatch_parallel(devs, _show, raise_errors=True)
+                return
+        except Exception:
+            if arm:
+                # Release any member strand that succeeded before another rejected the session
+                self._dispatch_parallel(devs, lambda _i, d: d.mapper_show_pattern("release", source=source))
+            raise
         raise ValueError(f"Unsupported mapper mode: {mode}")
 
     def mapper_add_capture(self, angle_deg: float, points: list[dict[str, Any]]) -> int:

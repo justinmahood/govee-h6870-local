@@ -732,7 +732,7 @@ class H6870Device:
 
     @serialized
     def mapper_show_pattern(self, mode: str, k: int = 0, arm: bool = False,
-                            source: str = "mapper") -> None:
+                            source: str = "mapper", *, rearm: bool = False) -> None:
         if self._closed:
             return
         if mode == "release":
@@ -754,11 +754,18 @@ class H6870Device:
         with self._io_lock:
             if arm:
                 self._client.set_power(True)
+                time.sleep(0.05)
                 self._client.set_brightness(self.brightness)
-                time.sleep(0.04)
+                time.sleep(0.05)
+                self._client.razer_arm(True)
+                time.sleep(0.05)
                 self._client.razer_arm(True)
                 self._razer_armed = True
-                time.sleep(0.05)
+                time.sleep(0.06)
+            elif rearm:
+                self._client.razer_arm(True)
+                self._razer_armed = True
+                time.sleep(0.04)
             self._client.razer_colors(leds)
             time.sleep(0.012)
             self._client.razer_colors(leds)

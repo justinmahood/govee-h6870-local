@@ -267,6 +267,12 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
             json={"mode": "off", "arm": True, "session": "s1"},
         )
         self.assertEqual(p0.status, 200)
+        # Concurrent competing session must be rejected with 409 (not silently swallowed!)
+        p_conflict = await self.client.post(
+            f"/api/groups/{gid}/mapper/pattern",
+            json={"mode": "off", "arm": True, "session": "s2"},
+        )
+        self.assertEqual(p_conflict.status, 409)
         p1 = await self.client.post(
             f"/api/groups/{gid}/mapper/pattern",
             json={"mode": "single", "k": 10, "arm": False, "session": "s1"},

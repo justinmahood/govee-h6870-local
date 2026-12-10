@@ -1248,7 +1248,18 @@
   let previewAutoSpin = true;
   let previewColorMode = 'strand'; // 'strand' | 'quality'
   let isCapturing = false;
+  let captureAborted = false;
+  let cameraReady = false;
   let dragState = null;
+
+  function updateCaptureBtnLabel() {
+    const d = currentDev();
+    const totalRazer = d?.razer_count || 243;
+    const estSec = Math.round((totalRazer * 0.145) / 5) * 5;
+    if (!isCapturing) {
+      $('btnCapture').textContent = `Capture Angle (~${estSec}s)`;
+    }
+  }
 
   async function loadCurrentMap() {
     const d = currentDev();
@@ -1261,6 +1272,7 @@
         $('prog').value = 0;
         $('lblProg').textContent = `0 / ${maxR}`;
       }
+      updateCaptureBtnLabel();
       updateMapMetaBox();
       draw3DMap();
     } catch (e) {
@@ -1488,24 +1500,41 @@
       await video.play();
       overlay.width = video.videoWidth || 480;
       overlay.height = video.videoHeight || 360;
-      $('btnCapture').disabled = false;
+      cameraReady = true;
+      if (!isCapturing) $('btnCapture').disabled = false;
+      updateCaptureBtnLabel();
       mlog(`Camera ready (${overlay.width}x${overlay.height}).`);
     } catch (e) {
       mlog('Camera error: ' + e.message);
     }
   };
 
+  $('btnStopCapture').onclick = () => {
+    if (!isCapturing) return;
+    captureAborted = true;
+    $('btnStopCapture').disabled = true;
+    mlog('Stopping capture...');
+  };
+
   $('btnCapture').onclick = async () => {
+    if (isCapturing) return;
     const d = currentDev();
     if (!d) return;
-    $('btnCapture').disabled = true;
     isCapturing = true;
+    captureAborted = false;
+    $('btnCapture').disabled = true;
+    $('btnCapture').textContent = 'Capturing...';
+    $('btnStopCapture').style.display = 'inline-flex';
+    $('btnStopCapture').disabled = false;
     const ang = parseFloat($('angle').value) || 0;
     const thresh = parseInt($('thresh').value, 10) || 45;
     const w = overlay.width, h = overlay.height;
     const base = targetApiBase(d);
     const totalRazer = d.razer_count || 243;
+    const strandCount = d.strand_count || 1;
     $('prog').max = totalRazer;
+    $('prog').value = 0;
+    $('lblProg').textContent = `0 / ${totalRazer}`;
     const session = Array.from(crypto.getRandomValues(new Uint8Array(16)),
       byte => byte.toString(16).padStart(2, '0')).join('');
     const mapperRequest = async (action, body) => {
@@ -1513,15 +1542,20 @@
       if (result.error) throw new Error(result.error);
     };
     try {
-      mlog(`Capturing ${ang}° (${totalRazer} single-bulb frames, keep camera still)...`);
+      mlog(`Capturing ${ang}° (${totalRazer} frames across ${strandCount} strand${strandCount > 1 ? 's' : ''}, keep camera still)...`);
       await mapperRequest('pattern', { mode: 'off', arm: true, session });
-      await sleep(320);
+      await sleep(350);
+      if (captureAborted) throw new Error('Cancelled by user.');
       let prev = new Uint8ClampedArray(grabRGB(w, h));
       const bg = document.createElement('canvas');
       bg.width = w; bg.height = h;
       bg.getContext('2d').drawImage(video, 0, 0, w, h);
       const pts = [];
       for (let i = 0; i < totalRazer; i++) {
+        if (captureAborted) throw new Error('Cancelled by user.');
+        if (strandCount > 1 && i % 243 === 0) {
+          mlog(`Scanning strand ${Math.floor(i / 243) + 1} of ${strandCount} (frames ${i + 1}–${Math.min(totalRazer, i + 243)})...`);
+        }
         await mapperRequest('pattern', { mode: 'single', k: i, session });
         await sleep(115);
         const img = new Uint8ClampedArray(grabRGB(w, h));
@@ -1552,7 +1586,11 @@
     } finally {
       await api(`${base}/mapper/pattern`, { mode: 'release', session }).catch(() => {});
       isCapturing = false;
-      $('btnCapture').disabled = false;
+      captureAborted = false;
+      $('btnStopCapture').style.display = 'none';
+      $('btnStopCapture').disabled = false;
+      $('btnCapture').disabled = !cameraReady;
+      updateCaptureBtnLabel();
       loadCurrentMap();
     }
   };
