@@ -50,6 +50,23 @@ class TestUnifiedSpatialAndAudio(unittest.TestCase):
             self.assertTrue(-1.01 <= y <= 1.01)
             self.assertTrue(-0.01 <= z <= 1.01)
 
+        inter = compose_unified_points([cone, cone], arrangement="interleaved")
+        self.assertEqual(len(inter), 500)
+        # Both strands span full height [0, 1] and Strand 1 is rotated 180 deg around Z
+        self.assertAlmostEqual(min(p[2] for p in inter[:250]), 0.0, places=3)
+        self.assertAlmostEqual(max(p[2] for p in inter[:250]), 1.0, places=3)
+        self.assertAlmostEqual(min(p[2] for p in inter[250:]), 0.0, places=3)
+        self.assertAlmostEqual(max(p[2] for p in inter[250:]), 1.0, places=3)
+        self.assertAlmostEqual(inter[0][0], -inter[250][0], places=4)
+        self.assertAlmostEqual(inter[0][1], -inter[250][1], places=4)
+
+        from govee_h6870.engine.groups import _gather_interleaved, _scatter_interleaved
+
+        phys_ids = list(range(500))
+        gathered = _gather_interleaved(phys_ids, 2)
+        self.assertEqual(gathered[:6], [0, 250, 1, 251, 2, 252])
+        self.assertEqual(_scatter_interleaved(gathered, 2), phys_ids)
+
     def test_500_led_xlights_xml_and_joint_triangulation(self) -> None:
         cone = generate_cone_spiral(LED_COUNT)
         sbs = compose_unified_points([cone, cone], arrangement="side_by_side")
@@ -195,6 +212,13 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         self.assertEqual(rxm.status, 200)
         xml_txt = await rxm.text()
         self.assertIn("500", xml_txt)
+
+        # PATCH to interleaved (both strands span z=0..1, 180 deg offset)
+        ri = await self.client.patch(f"/api/groups/{gid}", json={"arrangement": "interleaved"})
+        self.assertEqual(ri.status, 200)
+        int_map = await (await self.client.get(f"/api/groups/{gid}/map")).json()
+        self.assertEqual(int_map["arrangement"], "interleaved")
+        self.assertAlmostEqual(int_map["leds"][0]["x"], -int_map["leds"][250]["x"], places=3)
 
         # PATCH to side_by_side with offsets
         rp = await self.client.patch(

@@ -86,6 +86,9 @@ def compose_unified_points(
 
     - ``stacked``: maps strand ``i`` into vertical slice ``z in [i/M, (i+1)/M]``
       (ideal for two strands wrapped bottom + top on one tall tree).
+    - ``interleaved``: wraps all ``M`` strands across the full height ``z in [0, 1]``
+      with each strand rotated by ``i * (2*pi / M)`` around the Z axis for double
+      density on the same tree.
     - ``side_by_side``: translates each strand by its ``(dx, dy, dz)`` offset
       (defaulting to evenly spaced positions along X) and normalizes the combined
       bounding volume into ``x, y in [-1, 1]`` and ``z in [0, 1]`` while preserving
@@ -98,6 +101,21 @@ def compose_unified_points(
         return list(member_points[0])
 
     arr = (arrangement or "stacked").strip().lower()
+    if arr == "interleaved":
+        out: list[Point3D] = []
+        for i, pts in enumerate(member_points):
+            phi = (i * math.tau) / m
+            cos_p, sin_p = math.cos(phi), math.sin(phi)
+            dx = float(offsets[i][0]) if offsets and i < len(offsets) else 0.0
+            dy = float(offsets[i][1]) if offsets and i < len(offsets) else 0.0
+            dz = float(offsets[i][2]) if offsets and i < len(offsets) else 0.0
+            for x, y, z in pts:
+                rx = float(x) * cos_p - float(y) * sin_p + dx
+                ry = float(x) * sin_p + float(y) * cos_p + dy
+                rz = max(0.0, min(1.0, float(z) + dz))
+                out.append((max(-1.1, min(1.1, rx)), max(-1.1, min(1.1, ry)), rz))
+        return out
+
     if arr == "side_by_side":
         raw: list[Point3D] = []
         for i, pts in enumerate(member_points):

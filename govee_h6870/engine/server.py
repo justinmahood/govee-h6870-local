@@ -621,7 +621,10 @@ def create_app(
                             active_target = manager.devices.get(did) or (
                                 manager.ordered_devices()[0] if manager.ordered_devices() else None
                             )
-                        pts = (active_target.points_3d if active_target is not None else []) or fallback_pts
+                        if active_target is not None and hasattr(active_target, "render_points"):
+                            pts = active_target.render_points() or fallback_pts
+                        else:
+                            pts = (active_target.points_3d if active_target is not None else []) or fallback_pts
                         pal = active_target.active_palette_rgb() if active_target is not None else []
                         amode = str(state["audio_mode"])
                         live_src = "synth"
@@ -650,6 +653,8 @@ def create_app(
                             audio=aud,
                             speed_pct=float(state["speed"]),
                         )
+                        if active_target is not None and hasattr(active_target, "to_physical_frame"):
+                            leds = active_target.to_physical_frame(leds)
 
                         target_is_on = False
                         if active_target is not None:

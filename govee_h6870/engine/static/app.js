@@ -374,10 +374,16 @@
       $('diagVersion').textContent = 'v' + engineInfo.version;
     }
 
+    const arrNames = {
+      stacked: 'Stacked (Tall Tree)',
+      interleaved: 'Interleaved (Double Density)',
+      side_by_side: 'Side-by-Side',
+      joint_camera_map: 'Joint Camera 3D',
+    };
     const isGrp = d && d.kind === 'unified_group';
     const hwRows = d ? (isGrp ? [
       ['Unified Canvas', d.name],
-      ['Arrangement', d.arrangement === 'joint_camera_map' ? 'Joint Camera 3D' : (d.arrangement === 'side_by_side' ? 'Side-by-Side' : 'Stacked (Tall Tree)')],
+      ['Arrangement', arrNames[d.arrangement] || d.arrangement],
       ['Member Strands', (d.member_names || d.member_ids || []).join(' + ') || 'None'],
       ['Total LEDs', `${d.led_count || 0} logical (${d.razer_count || 0} Razer)`],
       ['3D Geometry', d.has_joint_camera_map && d.arrangement === 'joint_camera_map' ? 'Joint Camera 3D Map' : `Composed (${d.arrangement})`],
@@ -635,6 +641,7 @@
           <span class="group-led-tag">${g.led_count || 0} LEDs</span>
           <input type="text" class="gm-name" value="${esc(g.name)}" style="min-width:140px;flex:1;max-width:210px" aria-label="Group name" />
           <select class="gm-arr" aria-label="Spatial arrangement">
+            <option value="interleaved" ${g.arrangement === 'interleaved' ? 'selected' : ''}>Interleaved (Double Density)</option>
             <option value="stacked" ${g.arrangement === 'stacked' ? 'selected' : ''}>Stacked (Tall Tree)</option>
             <option value="side_by_side" ${g.arrangement === 'side_by_side' ? 'selected' : ''}>Side-by-Side</option>
             <option value="joint_camera_map" ${g.arrangement === 'joint_camera_map' ? 'selected' : ''} ${g.has_joint_camera_map ? '' : 'disabled'}>Joint Camera Map</option>
@@ -784,8 +791,14 @@
     const isCamMap = d.kind === 'unified_group'
       ? (d.arrangement === 'joint_camera_map' && d.has_joint_camera_map)
       : !!d.has_camera_map;
+    const arrShort = {
+      stacked: 'Stacked',
+      interleaved: 'Interleaved',
+      side_by_side: 'Side-by-Side',
+      joint_camera_map: 'Joint 3D',
+    };
     const mapBadgeText = d.kind === 'unified_group'
-      ? `${d.led_count || 0} LEDs · ${isCamMap ? 'Joint 3D' : (d.arrangement === 'side_by_side' ? 'Side-by-Side' : 'Stacked')}`
+      ? `${d.led_count || 0} LEDs · ${isCamMap ? 'Joint 3D' : (arrShort[d.arrangement] || 'Unified')}`
       : (isCamMap ? 'Camera 3D' : 'Cone 3D');
     $('pillMapText').textContent = mapBadgeText;
     $('pillMap').className = 'pill-btn' + (isCamMap || d.kind === 'unified_group' ? ' live' : '');
@@ -1264,7 +1277,13 @@
     if (m.group_id) {
       const isJoint = m.has_joint_camera_map && m.arrangement === 'joint_camera_map';
       const st = m.stats || {};
-      const arrLabel = isJoint ? 'Joint Camera 3D' : (m.arrangement === 'side_by_side' ? 'Side-by-Side Unified' : 'Stacked Unified');
+      const arrMap = {
+        stacked: 'Stacked Unified',
+        interleaved: 'Interleaved Unified',
+        side_by_side: 'Side-by-Side Unified',
+        joint_camera_map: 'Joint Camera 3D',
+      };
+      const arrLabel = isJoint ? 'Joint Camera 3D' : (arrMap[m.arrangement] || 'Unified');
       $('mapSourceBadge').textContent = `${arrLabel} · ${m.led_count} LEDs`;
       $('mapSourceBadge').style.color = isJoint ? 'var(--ok-text)' : '';
       $('mapSourceBadge').style.borderColor = isJoint ? 'var(--ok-border)' : '';

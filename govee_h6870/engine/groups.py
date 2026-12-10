@@ -31,7 +31,26 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 
-VALID_ARRANGEMENTS = ("stacked", "side_by_side", "joint_camera_map")
+VALID_ARRANGEMENTS = ("stacked", "interleaved", "side_by_side", "joint_camera_map")
+
+
+def _gather_interleaved(items: list[Any], strand_count: int) -> list[Any]:
+    """Reorder physical [S0[0..249], S1[0..249], ...] into interleaved [S0[0], S1[0], S0[1], S1[1], ...]."""
+    out: list[Any] = []
+    for k in range(LED_COUNT):
+        for s in range(strand_count):
+            idx = s * LED_COUNT + k
+            if idx < len(items):
+                out.append(items[idx])
+    return out
+
+
+def _scatter_interleaved(items: list[Any], strand_count: int) -> list[Any]:
+    """Map interleaved render output back to physical [S0[0..249], S1[0..249], ...]."""
+    out: list[Any] = []
+    for s in range(strand_count):
+        out.extend(items[s::strand_count][:LED_COUNT])
+    return out
 
 
 def _clamp(v: float, lo: float, hi: float) -> float:
@@ -176,6 +195,21 @@ class StrandGroup:
         eff_arr = "stacked" if self.arrangement == "joint_camera_map" else self.arrangement
         return compose_unified_points([d.points_3d for d in devs], arrangement=eff_arr, offsets=offsets_list)
 
+    def render_points(self) -> list[Point3D]:
+        """Return 3D points in logical render order (interleaved for 1D flow when arrangement='interleaved')."""
+        pts = self.points_3d
+        devs = self.members()
+        if self.arrangement == "interleaved" and len(devs) > 1 and len(pts) == len(devs) * LED_COUNT:
+            return _gather_interleaved(pts, len(devs))
+        return pts
+
+    def to_physical_frame(self, frame: list[RGB]) -> list[RGB]:
+        """Convert logical render frame back to physical [Strand 0, Strand 1, ...] order."""
+        devs = self.members()
+        if self.arrangement == "interleaved" and len(devs) > 1 and len(frame) == len(devs) * LED_COUNT:
+            return _scatter_interleaved(frame, len(devs))
+        return frame
+
     def active_palette_rgb(self) -> list[RGB]:
         if self.custom_colors:
             return [(c[0], c[1], c[2]) for c in self.custom_colors]
@@ -236,7 +270,7 @@ class StrandGroup:
         devs = self.members()
         if not devs:
             return
-        pts = self.points_3d
+        pts = self.render_points()
         if effect_name in STREAM_EFFECTS:
             renderer = STREAM_EFFECTS[effect_name](pts, lambda: float(self.speed), self.active_palette_rgb)
         else:
@@ -261,7 +295,7 @@ class StrandGroup:
                     cur_devs = self.members()
                     if not cur_devs or len(cur_devs) * LED_COUNT != len(pts):
                         break
-                    frame = renderer(loop_t0 - t_start)
+                    frame = self.to_physical_frame(renderer(loop_t0 - t_start))
 
                     def _send(idx: int, d: H6870Device) -> bool:
                         chunk = frame[idx * LED_COUNT : (idx + 1) * LED_COUNT]
@@ -441,7 +475,7 @@ class StrandGroup:
         devs = self.members()
         if not devs:
             return False
-        pts = self.points_3d
+        pts = self.render_points()
         if len(pts) != len(devs) * LED_COUNT:
             return False
 
@@ -449,16 +483,18 @@ class StrandGroup:
         msrc = self._music_source_id(norm)
         prefix = {"wled_audiosync": "WLED Sync", "sendspin": "Music"}.get(norm, norm)
         label = f"{prefix} ({self.name}): {self.music_visualizer}"
-        frame = self._music_engine.render(
-            self.music_visualizer,
-            audio,
-            pts,
-            self.active_palette_rgb(),
-            now,
-            sensitivity=self.music_sensitivity / 100.0,
-            smoothing=self.music_smoothing / 100.0,
-            speed=float(self.speed),
-            custom_preset=self.preset_store.find_by_name(self.music_visualizer),
+        frame = self.to_physical_frame(
+            self._music_engine.render(
+                self.music_visualizer,
+                audio,
+                pts,
+                self.active_palette_rgb(),
+                now,
+                sensitivity=self.music_sensitivity / 100.0,
+                smoothing=self.music_smoothing / 100.0,
+                speed=float(self.speed),
+                custom_preset=self.preset_store.find_by_name(self.music_visualizer),
+            )
         )
         prio = 25 if norm == "sendspin" else 14
 
