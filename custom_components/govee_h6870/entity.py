@@ -123,3 +123,56 @@ class H6870HubEntity(Entity):
         if self._unsub:
             self._unsub()
             self._unsub = None
+
+
+class H6870GroupBaseEntity(Entity):
+    """Base entity for a Unified Multi-Strand 3D Canvas Group."""
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+
+    def __init__(self, client: GoveeH6870Client, group_id: str) -> None:
+        self._client = client
+        self._group_id = group_id
+        self._unsub: Any = None
+
+    @property
+    def _grp(self) -> dict[str, Any]:
+        return self._client.groups.get(self._group_id, {})
+
+    @property
+    def engine_available(self) -> bool:
+        return self._client.connected and self._group_id in self._client.groups
+
+    @property
+    def available(self) -> bool:
+        return self.engine_available and self._grp.get("reachable", True)
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        g = self._grp
+        led_count = int(g.get("led_count") or 500)
+        hub_id = self._client.hub_identifier
+        kwargs: dict[str, Any] = {
+            "identifiers": {(DOMAIN, f"group_{self._group_id}")},
+            "name": g.get("name", f"Govee H6870 Group ({self._group_id})"),
+            "manufacturer": "Govee H6870 Local",
+            "model": f"Unified {led_count}-LED Canvas",
+            "sw_version": self._client.version or None,
+            "configuration_url": _public_configuration_url(self._client.base_url),
+        }
+        if hub_id is not None:
+            kwargs["via_device"] = hub_id
+        return DeviceInfo(**kwargs)
+
+    async def async_added_to_hass(self) -> None:
+        @callback
+        def _handle_update() -> None:
+            self.async_write_ha_state()
+
+        self._unsub = self._client.add_listener(_handle_update)
+
+    async def async_will_remove_from_hass(self) -> None:
+        if self._unsub:
+            self._unsub()
+            self._unsub = None

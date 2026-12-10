@@ -29,6 +29,7 @@ class GoveeH6870Client:
         self.connected: bool = False
         self.version: str = ""
         self.devices: dict[str, dict[str, Any]] = {}
+        self.groups: dict[str, dict[str, Any]] = {}
         self.palettes: list[str] = []
         self.all_scenes: list[str] = []
         self.stream_effects: list[str] = []
@@ -39,6 +40,7 @@ class GoveeH6870Client:
 
         self._listeners: set[Callable[[], None]] = set()
         self._new_device_listeners: set[Callable[[dict[str, Any]], None]] = set()
+        self._new_group_listeners: set[Callable[[dict[str, Any]], None]] = set()
         self._ws_task: asyncio.Task[None] | None = None
         self._stopping = False
 
@@ -56,6 +58,10 @@ class GoveeH6870Client:
         self._new_device_listeners.add(cb)
         return lambda: self._new_device_listeners.discard(cb)
 
+    def add_new_group_listener(self, cb: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
+        self._new_group_listeners.add(cb)
+        return lambda: self._new_group_listeners.discard(cb)
+
     def _notify_all(self) -> None:
         for cb in list(self._listeners):
             cb()
@@ -67,6 +73,14 @@ class GoveeH6870Client:
         if is_new:
             for cb in list(self._new_device_listeners):
                 cb(dev)
+
+    def _upsert_group(self, grp: dict[str, Any]) -> None:
+        grp_id = grp["id"]
+        is_new = grp_id not in self.groups
+        self.groups[grp_id] = grp
+        if is_new:
+            for cb in list(self._new_group_listeners):
+                cb(grp)
 
     async def _async_post_json(
         self,
@@ -120,6 +134,8 @@ class GoveeH6870Client:
         self.wled = dict(info.get("wled") or {})
         for dev in info.get("devices", []):
             self.devices[dev["id"]] = dev
+        for grp in info.get("groups", []):
+            self.groups[grp["id"]] = grp
 
         async with self.session.get(
             f"{self.base_url}/api/scenes",
@@ -188,6 +204,21 @@ class GoveeH6870Client:
             for cb in list(self._new_device_listeners):
                 cb(dev)
 
+    def _sync_group_list(self, groups: list[dict[str, Any]]) -> None:
+        prev_ids = set(self.groups)
+        rebuilt: dict[str, dict[str, Any]] = {}
+        new_grps: list[dict[str, Any]] = []
+        for grp in groups:
+            if isinstance(grp, dict) and "id" in grp:
+                gid = grp["id"]
+                rebuilt[gid] = grp
+                if gid not in prev_ids:
+                    new_grps.append(grp)
+        self.groups = rebuilt
+        for grp in new_grps:
+            for cb in list(self._new_group_listeners):
+                cb(grp)
+
     def _handle_ws_message(self, msg: dict[str, Any]) -> None:
         mtype = msg.get("type")
         if mtype == "snapshot":
@@ -208,9 +239,17 @@ class GoveeH6870Client:
             if msg.get("wled"):
                 self.wled = dict(msg["wled"])
             self._sync_device_list(list(msg.get("devices") or []))
+            if "groups" in msg:
+                self._sync_group_list(list(msg.get("groups") or []))
             self._notify_all()
         elif mtype == "devices_update" and "devices" in msg:
             self._sync_device_list(list(msg.get("devices") or []))
+            self._notify_all()
+        elif mtype == "groups_update" and "groups" in msg:
+            self._sync_group_list(list(msg.get("groups") or []))
+            self._notify_all()
+        elif mtype == "group_update" and "group" in msg:
+            self._upsert_group(msg["group"])
             self._notify_all()
         elif mtype == "sendspin_status" and "sendspin" in msg:
             self.sendspin = dict(msg["sendspin"])
@@ -225,7 +264,7 @@ class GoveeH6870Client:
                 self.music_visualizers = list(msg["music_visualizers"] or [])
             if "presets" in msg:
                 self.custom_presets = list(msg["presets"] or [])
-            for dev in self.devices.values():
+            for dev in (*self.devices.values(), *self.groups.values()):
                 if self.stream_effects:
                     old_streams = set(dev.get("stream_effects") or [])
                     favorites = [e for e in (dev.get("effects") or []) if e not in old_streams]
@@ -243,6 +282,14 @@ class GoveeH6870Client:
         dev = data.get("device")
         if dev:
             self._upsert_device(dev)
+            self._notify_all()
+        return data
+
+    async def async_send_group_command(self, group_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        data = await self._async_post_json(f"/api/groups/{group_id}/command", payload)
+        grp = data.get("group")
+        if grp:
+            self._upsert_group(grp)
             self._notify_all()
         return data
 

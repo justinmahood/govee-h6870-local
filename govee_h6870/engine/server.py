@@ -240,6 +240,7 @@ def create_app(
                 "sendspin": sendspin.status_dict(),
                 "wled": wled.status_dict(),
                 "devices": await asyncio.to_thread(manager.list_devices),
+                "groups": await asyncio.to_thread(manager.list_groups),
             }
         )
 
@@ -312,6 +313,132 @@ def create_app(
             return web.json_response({"error": "device_ids list is required"}, status=400)
         reordered = await asyncio.to_thread(manager.reorder_devices, ids)
         return web.json_response({"devices": reordered})
+
+    # ---------- Unified Multi-Strand Groups ----------
+
+    async def handle_groups(_req: web.Request) -> web.Response:
+        return web.json_response({"groups": await asyncio.to_thread(manager.list_groups)})
+
+    async def handle_create_group(req: web.Request) -> web.Response:
+        try:
+            body = await req.json()
+        except Exception:
+            return web.json_response({"error": "Invalid JSON body"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"error": "JSON object expected"}, status=400)
+        try:
+            grp = await asyncio.to_thread(
+                manager.create_group,
+                name=str(body.get("name", "")),
+                member_ids=list(body.get("member_ids") or []),
+                arrangement=str(body.get("arrangement", "stacked")),
+                offsets=body.get("offsets") if isinstance(body.get("offsets"), dict) else None,
+                group_id=body.get("id"),
+            )
+            return web.json_response({"group": grp, "groups": await asyncio.to_thread(manager.list_groups)})
+        except (ValueError, TypeError) as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
+    async def handle_update_group(req: web.Request) -> web.Response:
+        gid = req.match_info["id"]
+        try:
+            body = await req.json()
+        except Exception:
+            return web.json_response({"error": "Invalid JSON body"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"error": "JSON object expected"}, status=400)
+        try:
+            updated = await asyncio.to_thread(manager.update_group, gid, body)
+            return web.json_response({"group": updated, "groups": await asyncio.to_thread(manager.list_groups)})
+        except KeyError:
+            return web.json_response({"error": f"Unknown group {gid}"}, status=404)
+        except (ValueError, TypeError) as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
+    async def handle_delete_group(req: web.Request) -> web.Response:
+        gid = req.match_info["id"]
+        try:
+            remaining = await asyncio.to_thread(manager.remove_group, gid)
+            return web.json_response({"deleted": gid, "groups": remaining})
+        except KeyError:
+            return web.json_response({"error": f"Unknown group {gid}"}, status=404)
+
+    async def handle_group_command(req: web.Request) -> web.Response:
+        gid = req.match_info["id"]
+        grp = manager.groups.get(gid)
+        if not grp:
+            return web.json_response({"error": f"Unknown group {gid}"}, status=404)
+        try:
+            body = await req.json()
+        except Exception:
+            return web.json_response({"error": "Invalid JSON body"}, status=400)
+        try:
+            state = await asyncio.to_thread(grp.apply_command, body)
+            return web.json_response({"group": state})
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
+    async def handle_group_map(req: web.Request) -> web.Response:
+        grp = manager.groups.get(req.match_info["id"])
+        if not grp:
+            return web.json_response({"error": "Group not found"}, status=404)
+        return web.json_response(await asyncio.to_thread(grp.get_map_info))
+
+    async def handle_group_xmodel(req: web.Request) -> web.Response:
+        grp = manager.groups.get(req.match_info["id"])
+        if not grp:
+            return web.Response(status=404, text="Group not found")
+        xml = await asyncio.to_thread(grp.export_xmodel)
+        return web.Response(
+            text=xml,
+            content_type="application/xml",
+            headers={"Content-Disposition": f'attachment; filename="{grp.id}_unified_3d.xmodel"'},
+        )
+
+    async def handle_group_mapper_pattern(req: web.Request) -> web.Response:
+        grp = manager.groups.get(req.match_info["id"])
+        if not grp:
+            return web.json_response({"error": "Group not found"}, status=404)
+        body = await req.json()
+        try:
+            await asyncio.to_thread(
+                grp.mapper_show_pattern,
+                str(body.get("mode", "off")),
+                int(body.get("k", 0)),
+                bool(body.get("arm", False)),
+                "mapper:" + str(body.get("session", "default")),
+            )
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=409)
+        return web.json_response({"ok": True})
+
+    async def handle_group_mapper_capture(req: web.Request) -> web.Response:
+        grp = manager.groups.get(req.match_info["id"])
+        if not grp:
+            return web.json_response({"error": "Group not found"}, status=404)
+        body = await req.json()
+        cnt = grp.mapper_add_capture(float(body["angle_deg"]), body.get("points", []))
+        return web.json_response({"ok": True, "captures": cnt})
+
+    async def handle_group_mapper_reset(req: web.Request) -> web.Response:
+        grp = manager.groups.get(req.match_info["id"])
+        if not grp:
+            return web.json_response({"error": "Group not found"}, status=404)
+        body = await req.json() if req.can_read_body else {}
+        grp.mapper_reset()
+        if body.get("clear_saved"):
+            await asyncio.to_thread(grp.mapper_clear_saved)
+        return web.json_response({"ok": True})
+
+    async def handle_group_mapper_solve(req: web.Request) -> web.Response:
+        grp = manager.groups.get(req.match_info["id"])
+        if not grp:
+            return web.json_response({"error": "Group not found"}, status=404)
+        try:
+            res = await asyncio.to_thread(grp.mapper_solve)
+            return web.json_response(res)
+        except Exception as exc:
+            return web.json_response({"error": str(exc)}, status=400)
 
     async def handle_command(req: web.Request) -> web.Response:
         dev_id = req.match_info["id"]
@@ -420,6 +547,8 @@ def create_app(
             },
         )
         await asyncio.to_thread(manager.broadcast_all_devices)
+        if manager.groups:
+            manager.broadcast("groups_update", {"groups": await asyncio.to_thread(manager.list_groups)})
         return web.json_response({"preset": preset.to_dict(), "presets": manager.preset_store.list_dicts()})
 
     async def handle_presets_delete(req: web.Request) -> web.Response:
@@ -437,6 +566,8 @@ def create_app(
             },
         )
         await asyncio.to_thread(manager.broadcast_all_devices)
+        if manager.groups:
+            manager.broadcast("groups_update", {"groups": await asyncio.to_thread(manager.list_groups)})
         return web.json_response({"deleted": removed.id, "presets": manager.preset_store.list_dicts()})
 
     async def handle_ws_designer(req: web.Request) -> web.WebSocketResponse:
@@ -451,6 +582,7 @@ def create_app(
 
         state: dict[str, Any] = {
             "device_id": "",
+            "group_id": "",
             "audio_mode": "beat_120",
             "bpm": 120.0,
             "manual": {"bass": 0.5, "mids": 0.4, "highs": 0.35, "loudness": 0.45},
@@ -480,11 +612,17 @@ def create_app(
                 while not stopping and not ws.closed:
                     t0 = time.monotonic()
                     if not state["paused"]:
-                        dev = manager.devices.get(state["device_id"]) or (
-                            manager.ordered_devices()[0] if manager.ordered_devices() else None
-                        )
-                        pts = dev.points_3d if dev is not None else fallback_pts
-                        pal = dev.active_palette_rgb() if dev is not None else []
+                        gid = str(state.get("group_id") or "")
+                        did = str(state.get("device_id") or "")
+                        if not gid and did.startswith("group:"):
+                            gid = did[6:]
+                        active_target: Any = manager.groups.get(gid) if gid else None
+                        if active_target is None:
+                            active_target = manager.devices.get(did) or (
+                                manager.ordered_devices()[0] if manager.ordered_devices() else None
+                            )
+                        pts = (active_target.points_3d if active_target is not None else []) or fallback_pts
+                        pal = active_target.active_palette_rgb() if active_target is not None else []
                         amode = str(state["audio_mode"])
                         live_src = "synth"
                         if amode == "live":
@@ -513,25 +651,33 @@ def create_app(
                             speed_pct=float(state["speed"]),
                         )
 
-                        if state["send_to_tree"] and dev is not None and not dev.on:
+                        target_is_on = False
+                        if active_target is not None:
+                            if hasattr(active_target, "members"):
+                                target_is_on = any(m.on for m in active_target.members())
+                            else:
+                                target_is_on = bool(active_target.on)
+
+                        if state["send_to_tree"] and active_target is not None and not target_is_on:
                             state["send_to_tree"] = False
                             await ws.send_json({
                                 "type": "tree_output",
                                 "enabled": False,
-                                "message": "Turn on the strand to send live frames.",
+                                "message": "Turn on the strand or group to send live frames.",
                             })
-                        if state["send_to_tree"] and dev is not None:
-                            if target is not dev:
+                        if state["send_to_tree"] and active_target is not None:
+                            if target is not active_target:
                                 await release_target()
-                                target = dev
+                                target = active_target
                             await asyncio.to_thread(
-                                dev.push_designer_frame, leds, f"Designer: {renderer.preset.name}", session_source
+                                active_target.push_designer_frame, leds, f"Designer: {renderer.preset.name}", session_source
                             )
                         else:
                             await release_target()
 
-                        buf = bytearray(LED_COUNT * 3)
-                        for i, (r, g, b) in enumerate(leds[:LED_COUNT]):
+                        n_leds = len(pts)
+                        buf = bytearray(n_leds * 3)
+                        for i, (r, g, b) in enumerate(leds[:n_leds]):
                             base = i * 3
                             buf[base] = r
                             buf[base + 1] = g
@@ -582,7 +728,7 @@ def create_app(
                                 renderer.update_preset(p)
                             except ValueError as exc:
                                 await ws.send_json({"type": "error", "message": str(exc)})
-                        for k in ("device_id", "audio_mode", "bpm", "manual", "send_to_tree", "paused", "speed"):
+                        for k in ("device_id", "group_id", "audio_mode", "bpm", "manual", "send_to_tree", "paused", "speed"):
                             if k in payload:
                                 state[k] = payload[k]
                 elif msg.type == WSMsgType.ERROR:
@@ -610,6 +756,7 @@ def create_app(
                     "type": "snapshot",
                     "version": VERSION,
                     "devices": await asyncio.to_thread(manager.list_devices),
+                    "groups": await asyncio.to_thread(manager.list_groups),
                     "palettes": list(PALETTES.keys()),
                     "stream_effects": _all_stream_names(),
                     "music_visualizers": _all_music_names(),
@@ -640,6 +787,13 @@ def create_app(
                                     await asyncio.to_thread(dev.apply_command, payload.get("data", {}))
                                 except Exception as exc:
                                     await ws.send_json({"type": "error", "message": str(exc)})
+                        elif payload.get("type") == "group_command":
+                            grp = manager.groups.get(payload.get("group_id", ""))
+                            if grp:
+                                try:
+                                    await asyncio.to_thread(grp.apply_command, payload.get("data", {}))
+                                except Exception as exc:
+                                    await ws.send_json({"type": "error", "message": str(exc)})
                         elif payload.get("type") == "ping":
                             await ws.send_json({"type": "pong"})
                     elif msg.type == WSMsgType.ERROR:
@@ -666,6 +820,17 @@ def create_app(
             web.post("/api/devices/reorder", handle_reorder_devices),
             web.patch("/api/devices/{id}", handle_update_device),
             web.delete("/api/devices/{id}", handle_delete_device),
+            web.get("/api/groups", handle_groups),
+            web.post("/api/groups", handle_create_group),
+            web.patch("/api/groups/{id}", handle_update_group),
+            web.delete("/api/groups/{id}", handle_delete_group),
+            web.post("/api/groups/{id}/command", handle_group_command),
+            web.get("/api/groups/{id}/map", handle_group_map),
+            web.get("/api/groups/{id}/xmodel", handle_group_xmodel),
+            web.post("/api/groups/{id}/mapper/pattern", handle_group_mapper_pattern),
+            web.post("/api/groups/{id}/mapper/capture", handle_group_mapper_capture),
+            web.post("/api/groups/{id}/mapper/reset", handle_group_mapper_reset),
+            web.post("/api/groups/{id}/mapper/solve", handle_group_mapper_solve),
             web.post("/api/discover", handle_discover),
             web.get("/api/sendspin", handle_sendspin),
             web.post("/api/sendspin", handle_sendspin),

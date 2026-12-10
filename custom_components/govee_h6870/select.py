@@ -12,7 +12,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
 from .coordinator import GoveeH6870Client
-from .entity import H6870BaseEntity, H6870EngineEntity
+from .entity import H6870BaseEntity, H6870EngineEntity, H6870GroupBaseEntity
 
 _SYNC_OPTIONS = ["off", "sendspin", "wled_ddp"]
 _LEGACY_SYNC_ALIASES = {
@@ -34,6 +34,7 @@ async def async_setup_entry(
 ) -> None:
     client: GoveeH6870Client = hass.data[DOMAIN][entry.entry_id]
     known: set[str] = set()
+    known_groups: set[str] = set()
 
     def _add_for_device(dev_id: str) -> None:
         if dev_id not in known:
@@ -47,14 +48,32 @@ async def async_setup_entry(
                 ]
             )
 
+    def _add_for_group(grp_id: str) -> None:
+        if grp_id not in known_groups:
+            known_groups.add(grp_id)
+            async_add_entities(
+                [
+                    H6870GroupPaletteSelect(client, grp_id),
+                    H6870GroupSyncSourceSelect(client, grp_id),
+                    H6870GroupMusicVisualizerSelect(client, grp_id),
+                ]
+            )
+
     for dev_id in list(client.devices):
         _add_for_device(dev_id)
+    for grp_id in list(client.groups):
+        _add_for_group(grp_id)
 
     @callback
     def _on_new_device(dev: dict[str, Any]) -> None:
         _add_for_device(dev["id"])
 
+    @callback
+    def _on_new_group(grp: dict[str, Any]) -> None:
+        _add_for_group(grp["id"])
+
     entry.async_on_unload(client.add_new_device_listener(_on_new_device))
+    entry.async_on_unload(client.add_new_group_listener(_on_new_group))
 
 
 class H6870PaletteSelect(H6870BaseEntity, SelectEntity):
@@ -187,3 +206,83 @@ class H6870MusicVisualizerSelect(H6870BaseEntity, SelectEntity):
 
     async def async_select_option(self, option: str) -> None:
         await self._client.async_send_command(self._device_id, {"music_visualizer": option})
+
+
+class H6870GroupPaletteSelect(H6870GroupBaseEntity, SelectEntity):
+    """Selects a color palette for a unified multi-strand canvas group."""
+
+    _attr_translation_key = "palette"
+    _attr_icon = "mdi:palette"
+
+    def __init__(self, client: GoveeH6870Client, group_id: str) -> None:
+        super().__init__(client, group_id)
+        self._attr_unique_id = f"group_{group_id}_palette"
+
+    @property
+    def options(self) -> list[str]:
+        return list(self._grp.get("palettes") or self._client.palettes or ["Default"])
+
+    @property
+    def current_option(self) -> str | None:
+        pal = self._grp.get("palette", "Default")
+        return pal if pal in self.options else None
+
+    async def async_select_option(self, option: str) -> None:
+        await self._client.async_send_group_command(self._group_id, {"palette": option})
+
+
+class H6870GroupSyncSourceSelect(H6870GroupBaseEntity, SelectEntity):
+    """Live audio sync priority for a unified multi-strand canvas group."""
+
+    _attr_entity_category = EntityCategory.CONFIG
+    _attr_translation_key = "sync_source"
+    _attr_options = _SYNC_OPTIONS
+
+    def __init__(self, client: GoveeH6870Client, group_id: str) -> None:
+        super().__init__(client, group_id)
+        self._attr_unique_id = f"group_{group_id}_sync_source"
+
+    @property
+    def available(self) -> bool:
+        return self.engine_available
+
+    @property
+    def icon(self) -> str:
+        return _SYNC_ICONS.get(self.current_option or "off", "mdi:swap-horizontal-circle")
+
+    @property
+    def current_option(self) -> str | None:
+        src = str(self._grp.get("sync_source") or "sendspin")
+        return src if src in _SYNC_OPTIONS else "off"
+
+    async def async_select_option(self, option: str) -> None:
+        normalized = option.strip().lower()
+        src = normalized if normalized in _SYNC_OPTIONS else _LEGACY_SYNC_ALIASES.get(normalized, "off")
+        await self._client.async_send_group_command(self._group_id, {"sync_source": src})
+
+
+class H6870GroupMusicVisualizerSelect(H6870GroupBaseEntity, SelectEntity):
+    """Selects the audio-reactive visualizer for a unified multi-strand canvas group."""
+
+    _attr_translation_key = "music_visualizer"
+    _attr_icon = "mdi:music-note"
+
+    def __init__(self, client: GoveeH6870Client, group_id: str) -> None:
+        super().__init__(client, group_id)
+        self._attr_unique_id = f"group_{group_id}_music_visualizer"
+
+    @property
+    def options(self) -> list[str]:
+        return list(
+            self._grp.get("music_visualizers")
+            or self._client.music_visualizers
+            or ["Beat Scroll"]
+        )
+
+    @property
+    def current_option(self) -> str | None:
+        vis = self._grp.get("music_visualizer", "Beat Scroll")
+        return vis if vis in self.options else None
+
+    async def async_select_option(self, option: str) -> None:
+        await self._client.async_send_group_command(self._group_id, {"music_visualizer": option})

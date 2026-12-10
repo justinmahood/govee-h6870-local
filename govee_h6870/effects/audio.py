@@ -48,14 +48,15 @@ class AudioState:
 
 
 class MusicEffectEngine:
-    """Stateful per-device audio-reactive renderer producing 250-LED RGB frames."""
+    """Stateful per-device or per-group audio-reactive renderer producing N-LED RGB frames."""
 
-    def __init__(self) -> None:
-        self._scroll_buf: list[RGB] = [(0, 0, 0)] * LED_COUNT
-        self._center_buf: list[RGB] = [(0, 0, 0)] * (LED_COUNT // 2 + 1)
+    def __init__(self, led_count: int = LED_COUNT) -> None:
+        n = max(1, int(led_count))
+        self._scroll_buf: list[RGB] = [(0, 0, 0)] * n
+        self._center_buf: list[RGB] = [(0, 0, 0)] * (n // 2 + 1)
         self._bursts: list[dict[str, Any]] = []
         self._ripples: list[dict[str, Any]] = []
-        self._sparkles: list[float] = [0.0] * LED_COUNT
+        self._sparkles: list[float] = [0.0] * n
         self._rng = random.Random(2026)
         self._last_beat_burst_t: float = 0.0
         self._last_ripple_t: float = 0.0
@@ -73,6 +74,26 @@ class MusicEffectEngine:
         self._env_highs: float = 0.0
         self._env_spec: list[float] = [0.0] * SPECTRUM_BINS
         self._custom_renderers: dict[str, Any] = {}
+
+    def _ensure_led_count(self, n: int) -> int:
+        n = max(1, int(n))
+        if len(self._scroll_buf) != n:
+            if len(self._scroll_buf) < n:
+                self._scroll_buf.extend([(0, 0, 0)] * (n - len(self._scroll_buf)))
+            else:
+                self._scroll_buf = self._scroll_buf[:n]
+        half = n // 2 + 1
+        if len(self._center_buf) != half:
+            if len(self._center_buf) < half:
+                self._center_buf.extend([(0, 0, 0)] * (half - len(self._center_buf)))
+            else:
+                self._center_buf = self._center_buf[:half]
+        if len(self._sparkles) != n:
+            if len(self._sparkles) < n:
+                self._sparkles.extend([0.0] * (n - len(self._sparkles)))
+            else:
+                self._sparkles = self._sparkles[:n]
+        return n
 
     def _shape_audio(
         self,
@@ -142,7 +163,7 @@ class MusicEffectEngine:
         spd = max(0.25, min(2.5, 0.35 + (float(speed) / 100.0) * 1.65))
 
         if effect_name == "Center Burst":
-            return self._render_center_burst(shaped, eff_pal, spd)
+            return self._render_center_burst(shaped, len(points), eff_pal, spd)
         if effect_name == "3D Bass VU":
             return self._render_bass_vu(shaped, points, eff_pal)
         if effect_name == "3D Bass Ripples":
@@ -163,7 +184,7 @@ class MusicEffectEngine:
             return self._render_beat_strobe(shaped, points, eff_pal, now, spd)
         if effect_name == "Album Pulse":
             return self._render_album_pulse(shaped, points, eff_pal, now)
-        return self._render_beat_scroll(shaped, eff_pal, spd)
+        return self._render_beat_scroll(shaped, len(points), eff_pal, spd)
 
     def _mix_energy_pixel(self, audio: AudioState, pal: list[RGB]) -> RGB:
         c_low = pal[0] if len(pal) >= 1 else (255, 20, 15)
@@ -178,32 +199,36 @@ class MusicEffectEngine:
             b += 140 * audio.downbeat_flash
         return (clamp8(r), clamp8(g), clamp8(b))
 
-    def _render_beat_scroll(self, audio: AudioState, pal: list[RGB], spd: float) -> list[RGB]:
-        """Bass/mid/high color waves launching from the base and spiraling up the tree."""
+    def _render_beat_scroll(self, audio: AudioState, count: int, pal: list[RGB], spd: float) -> list[RGB]:
+        """Bass/mid/high color waves launching from the base and spiraling up the canvas."""
+        n = self._ensure_led_count(count)
         head = self._mix_energy_pixel(audio, pal)
-        shift = max(1, min(6, int(round(2.5 * spd))))
+        scale = max(1.0, n / LED_COUNT)
+        shift = max(1, min(n, int(round(2.5 * spd * scale))))
         buf = self._scroll_buf
-        for i in range(LED_COUNT - 1, shift - 1, -1):
+        for i in range(n - 1, shift - 1, -1):
             pr, pg, pb = buf[i - shift]
             buf[i] = (int(pr * 0.975), int(pg * 0.975), int(pb * 0.975))
         for i in range(shift):
             buf[i] = head
         return list(buf)
 
-    def _render_center_burst(self, audio: AudioState, pal: list[RGB], spd: float) -> list[RGB]:
-        """Symmetrical energy waves radiating outward from the middle to both base and top."""
+    def _render_center_burst(self, audio: AudioState, count: int, pal: list[RGB], spd: float) -> list[RGB]:
+        """Symmetrical energy waves radiating outward from the middle to both ends."""
+        n = self._ensure_led_count(count)
         head = self._mix_energy_pixel(audio, pal)
         half = len(self._center_buf)
-        shift = max(1, min(5, int(round(2.0 * spd))))
+        scale = max(1.0, n / LED_COUNT)
+        shift = max(1, min(half, int(round(2.0 * spd * scale))))
         cb = self._center_buf
         for i in range(half - 1, shift - 1, -1):
             pr, pg, pb = cb[i - shift]
             cb[i] = (int(pr * 0.968), int(pg * 0.968), int(pb * 0.968))
         for i in range(shift):
             cb[i] = head
-        mid = LED_COUNT // 2
-        out: list[RGB] = [(0, 0, 0)] * LED_COUNT
-        for i in range(LED_COUNT):
+        mid = n // 2
+        out: list[RGB] = [(0, 0, 0)] * n
+        for i in range(n):
             d = min(half - 1, abs(i - mid))
             out[i] = cb[d]
         return out
@@ -392,14 +417,16 @@ class MusicEffectEngine:
     def _render_sparkle_twinkle(
         self, audio: AudioState, points: list[Point3D], pal: list[RGB], now: float
     ) -> list[RGB]:
-        """Cozy glowing tree backdrop with audio-triggered treble/beat starlight sparkles."""
+        """Cozy glowing backdrop with audio-triggered treble/beat starlight sparkles."""
+        n = self._ensure_led_count(len(points))
+        scale = max(1.0, n / LED_COUNT)
         # Decay existing sparkles
-        for i in range(LED_COUNT):
+        for i in range(n):
             self._sparkles[i] *= 0.84
         # Spawn new sparkles proportional to highs, peak, and downbeats
-        spawn_n = int(round(audio.highs * 14 + audio.peak_flash * 12 + audio.downbeat_flash * 22))
-        for _ in range(min(35, spawn_n)):
-            idx = self._rng.randrange(LED_COUNT)
+        spawn_n = int(round((audio.highs * 14 + audio.peak_flash * 12 + audio.downbeat_flash * 22) * scale))
+        for _ in range(min(int(35 * scale), spawn_n)):
+            idx = self._rng.randrange(n)
             self._sparkles[idx] = min(1.0, 0.65 + 0.35 * max(audio.highs, audio.peak_flash))
 
         bg_level = 0.14 + 0.36 * audio.loudness

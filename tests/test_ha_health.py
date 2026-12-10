@@ -81,3 +81,28 @@ class TestHomeAssistantHealth(unittest.TestCase):
         client._handle_ws_message({"type": "devices_update", "devices": [s2]})
         self.assertEqual(list(client.devices.keys()), ["s2"])
         self.assertTrue(discover.available)
+
+        # Unified group entity tracks groups_update and exposes 500-LED metadata
+        from custom_components.govee_h6870.light import H6870GroupLight
+
+        grp = {
+            "id": "grp_tree",
+            "name": "Twin Trees",
+            "member_ids": ["s1", "s2"],
+            "member_names": ["Left", "Right"],
+            "led_count": 500,
+            "arrangement": "side_by_side",
+            "reachable": True,
+            "on": True,
+            "brightness": 80,
+            "mode": "stream",
+            "effect": "3D: Rings",
+            "effects": ["3D: Rings"],
+        }
+        client._handle_ws_message({"type": "groups_update", "groups": [grp]})
+        glight = H6870GroupLight(client, "grp_tree")
+        self.assertTrue(glight.available)
+        self.assertTrue(glight.is_on)
+        self.assertEqual(glight.effect, "3D: Rings")
+        self.assertEqual(glight.extra_state_attributes["led_count"], 500)
+        self.assertEqual(glight.device_info["via_device"], client.hub_identifier)

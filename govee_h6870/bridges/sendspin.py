@@ -457,12 +457,17 @@ class SendspinVisualizerBridge:
                 else:
                     self._consume_due_frames()
                     self.audio.playing = True
+                    claimed = await asyncio.to_thread(
+                        self.manager.push_music_audio_groups, self.audio, "sendspin", t0
+                    )
                     ordered = self.manager.ordered_devices()
                     active_ids = {d.id for d in ordered}
                     for stale_id in list(self._engines):
                         if stale_id not in active_ids:
                             self._engines.pop(stale_id, None)
                     for dev in ordered:
+                        if dev.id in claimed:
+                            continue
                         if not await asyncio.to_thread(dev.can_accept_source, "sendspin"):
                             continue
                         engine = self._engines.get(dev.id)
