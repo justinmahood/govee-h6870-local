@@ -559,7 +559,7 @@ class MusicEffectEngine:
         blush = min(1.0, 0.15 + self._mouth_env * 0.65 + audio.bass * 0.25)
         bg_pulse = min(1.0, audio.bass * 0.7 + audio.downbeat_flash * 0.35)
 
-        mouth_rgb = pal[0] if pal else (255, 65, 25)
+        mouth_rgb = pal[0] if pal else (255, 190, 28)
         brow_rgb = pal[1] if len(pal) >= 2 else (90, 215, 255)
         return render_3d_face(
             points,
@@ -573,8 +573,8 @@ class MusicEffectEngine:
             brow_lift=brow_lift,
             blush=blush,
             bg_pulse=bg_pulse,
-            eye_rgb=(140, 245, 255),
+            eye_rgb=(115, 245, 255),
             mouth_rgb=mouth_rgb,
-            inner_mouth_rgb=(255, 230, 55),
+            inner_mouth_rgb=(255, 65, 115),
             brow_rgb=brow_rgb,
         )

@@ -1020,25 +1020,26 @@ def rotate_points_z(points: list[Point3D], yaw_deg: float) -> list[Point3D]:
 
 
 def compute_face_frame(points: list[Point3D]) -> tuple[float, float, float]:
-    """Compute canonical front-face framing ``(cx, y_front_max, x_scale)`` for a 3D point cloud.
+    """Compute true horizontal trunk center ``(cx, cy, r_med)`` for angular conical face mapping.
 
-    Both the default synthetic cone and SfM-calibrated trees face toward ``-Y``
-    with the trunk centered at ``(0, 0)``, horizontal ``x`` left-to-right, and
-    ``z`` bottom-to-top. Anchoring ``cx = 0.0`` ensures rotating the point cloud
-    via ``rotate_points_z(..., front_yaw_deg)`` orbits the face 1:1 around the trunk.
+    Using the 5th/95th percentile bounding center in the mid-tree band finds the
+    physical trunk axis on both symmetric 360-degree cones ``(0, 0)`` and
+    corner-mounted scans where one side has denser LEDs. Projecting face
+    features in azimuth ``theta = atan2(x - cx, -(y - cy))`` eliminates
+    back-of-tree bleed-through and keeps 360-degree rotation uniform.
     """
     if not points:
-        return (0.0, 0.35, 1.0)
-    ys = sorted(p[1] for p in points)
-    n = len(points)
-    y_cut = max(0.16, ys[min(n - 1, int(n * 0.72))])
-    front_mid = [p[0] for p in points if p[1] <= y_cut and 0.25 <= p[2] <= 0.78]
-    xs = sorted(front_mid) if len(front_mid) >= 20 else sorted(p[0] for p in points)
-    m = len(xs)
-    half_span = max(0.32, (xs[min(m - 1, int(m * 0.90))] - xs[int(m * 0.10)]) * 0.5)
-    # Keep x_scale close to 1.0 so face proportions stay natural on any tree width
-    x_scale = max(0.70, min(1.20, half_span / 0.58))
-    return (0.0, y_cut, x_scale)
+        return (0.0, 0.0, 0.5)
+    mid = [p for p in points if 0.22 <= p[2] <= 0.80]
+    src = mid if len(mid) >= 24 else points
+    xs = sorted(p[0] for p in src)
+    ys = sorted(p[1] for p in src)
+    n = len(src)
+    cx = 0.5 * (xs[int(n * 0.05)] + xs[min(n - 1, int(n * 0.95))])
+    cy = 0.5 * (ys[int(n * 0.05)] + ys[min(n - 1, int(n * 0.95))])
+    rs = sorted(math.hypot(p[0] - cx, p[1] - cy) for p in src)
+    r_med = max(0.20, rs[n // 2])
+    return (cx, cy, r_med)
 
 
 def render_3d_face(
@@ -1054,127 +1055,142 @@ def render_3d_face(
     brow_lift: float = 0.0,
     blush: float = 0.0,
     bg_pulse: float = 0.0,
-    eye_rgb: RGB = (140, 245, 255),
-    mouth_rgb: RGB = (255, 65, 25),
-    inner_mouth_rgb: RGB = (255, 230, 55),
+    eye_rgb: RGB = (115, 245, 255),
+    mouth_rgb: RGB = (255, 190, 28),
+    inner_mouth_rgb: RGB = (255, 65, 115),
     brow_rgb: RGB = (90, 215, 255),
-    star_rgb: RGB = (255, 210, 80),
+    star_rgb: RGB = (255, 215, 85),
 ) -> list[RGB]:
-    """Render an expressive high-contrast volumetric cartoon face on the front of a 3D tree."""
-    cx, y_cut, x_scale = face_frame
-    inv_xs = 1.0 / max(0.25, x_scale)
+    """Render an expressive high-contrast volumetric cartoon face in conical ``(theta, z)`` space."""
+    cx, cy, _r_med = face_frame
 
     m_open = max(0.0, min(1.0, mouth_open))
     bl = max(0.0, min(1.0, blink_l))
     br = max(0.0, min(1.0, blink_r))
-    lx = max(-0.07, min(0.07, look_x))
+    # Map normalized look_x (-0.07..+0.07) to gentle horizontal gaze angle in degrees
+    look_deg = max(-10.0, min(10.0, look_x * 115.0))
     lz = max(-0.03, min(0.03, look_z))
     b_lift = max(-0.03, min(0.06, brow_lift))
     bg_p = max(0.0, min(1.0, bg_pulse))
 
-    # Bold high-contrast eye geometry centered in the upper-middle sweet spot of the tree
-    eye_z = 0.66 + lz
-    eye_sep = 0.165
-    eye_rx = 0.112
-    eye_rz_l = max(0.018, 0.088 * (1.0 - 0.84 * bl))
-    eye_rz_r = max(0.018, 0.088 * (1.0 - 0.84 * br))
+    # Distinct angular eyes with a strict pitch-black nose bridge in between
+    eye_z = 0.64 + lz
+    eye_sep_deg = 28.0
+    eye_rx_deg = 13.5
+    eye_rz_l = max(0.018, 0.092 * (1.0 - 0.84 * bl))
+    eye_rz_r = max(0.018, 0.092 * (1.0 - 0.84 * br))
+    nose_gap_deg = 11.5
 
-    # Chunky talking/singing mouth centered cleanly in the lower-middle body (above tree skirt)
-    mouth_z = 0.40 - 0.012 * m_open
-    mouth_rx = 0.33 + 0.08 * m_open
-    mouth_ry = 0.056 + 0.140 * m_open
-    smile_curve = 0.064 * smile * (1.0 - 0.55 * m_open)
+    # Bold angular mouth: thick curved smile -> hollow glowing-rim open talking/singing 'O'
+    mouth_z = 0.37 - 0.012 * m_open
+    mouth_rx_deg = 44.0 + 6.0 * m_open
+    mouth_ry = 0.064 + 0.145 * m_open
+    smile_curve = 0.075 * smile * (1.0 - 0.60 * m_open)
+    # Smoothly open a dark interior mouth cavity as mouth_open rises above ~0.22
+    hole_strength = max(0.0, min(1.0, (m_open - 0.18) / 0.34))
 
-    # Keep non-face tree dark (0,0,0) so eyes & mouth read unmistakably from across the room
-    # (Govee LEDs render even small non-zero RGB values brightly due to gamma)
+    rad_to_deg = 180.0 / math.pi
+
     out: list[RGB] = []
     for x, y, z in points:
-        if y <= y_cut:
-            front_w = 1.0
-        elif y < y_cut + 0.18:
-            front_w = 1.0 - (y - y_cut) / 0.18
-        else:
-            front_w = 0.0
-
         r = g = b = 0.0
 
-        # Subtle warm topper glow at the very tip of the tree
+        # Subtle warm star topper glow at the very tip of the tree
         if z > 0.93:
             sw = ((z - 0.93) / 0.07) ** 1.3 * (0.45 + 0.45 * bg_p)
             r = star_rgb[0] * sw
             g = star_rgb[1] * sw
             b = star_rgb[2] * sw
+            out.append((clamp8(r), clamp8(g), clamp8(b)))
+            continue
 
-        if front_w > 0.05 and 0.10 <= z <= 0.88:
-            u = (x - cx) * inv_xs
+        if 0.10 <= z <= 0.88:
+            dx = x - cx
+            dy = y - cy
+            # Canonical front is -Y: theta = 0 deg dead-center, -90 deg left, +90 deg right
+            theta_deg = math.atan2(dx, -dy) * rad_to_deg
+            abs_th = abs(theta_deg)
 
-            # --- Bold glowing left & right eyes ---
-            if 0.50 <= z <= 0.84:
-                du_l = (u + eye_sep - lx) / eye_rx
-                dz_l = (z - eye_z) / eye_rz_l
-                d2_l = du_l * du_l + dz_l * dz_l
+            # Strict front-surface mask: eliminates back-of-tree bleed-through completely
+            if abs_th <= 78.0:
+                front_w = 1.0 if abs_th <= 66.0 else (78.0 - abs_th) / 12.0
 
-                du_r = (u - eye_sep - lx) / eye_rx
-                dz_r = (z - eye_z) / eye_rz_r
-                d2_r = du_r * du_r + dz_r * dz_r
+                # --- Distinct left & right eyes (hard dark nose bridge between them) ---
+                if 0.48 <= z <= 0.84:
+                    th_gaze = theta_deg - look_deg
+                    if abs(th_gaze) >= nose_gap_deg:
+                        d_th_l = (th_gaze + eye_sep_deg) / eye_rx_deg
+                        d_z_l = (z - eye_z) / eye_rz_l
+                        d2_l = d_th_l * d_th_l + d_z_l * d_z_l
 
-                ew = 0.0
-                if d2_l < 1.35:
-                    ew = max(ew, 1.0 if d2_l <= 0.88 else math.exp(-((d2_l - 0.88) / 0.28) ** 2))
-                if d2_r < 1.35:
-                    ew = max(ew, 1.0 if d2_r <= 0.88 else math.exp(-((d2_r - 0.88) / 0.28) ** 2))
-                if ew > 0.04:
-                    w = ew * front_w
-                    r = eye_rgb[0] * w
-                    g = eye_rgb[1] * w
-                    b = eye_rgb[2] * w
+                        d_th_r = (th_gaze - eye_sep_deg) / eye_rx_deg
+                        d_z_r = (z - eye_z) / eye_rz_r
+                        d2_r = d_th_r * d_th_r + d_z_r * d_z_r
 
-                # Expressive eyebrows above eyes on big beat/surprise lifts
-                if b_lift > 0.014 and z > 0.75:
-                    brow_z = 0.79 + b_lift * 0.7
-                    for side in (-1.0, 1.0):
-                        bu = (u - side * (eye_sep * 0.92) - lx * 0.6) / 0.115
-                        if abs(bu) <= 1.15:
-                            bz_arc = brow_z - 0.020 * (bu * bu)
-                            bd = abs(z - bz_arc) / 0.032
-                            if bd < 1.25:
-                                bw = math.exp(-(bd * bd)) * min(1.0, (b_lift - 0.014) / 0.028) * 0.85 * front_w
-                                r = max(r, brow_rgb[0] * bw)
-                                g = max(g, brow_rgb[1] * bw)
-                                b = max(b, brow_rgb[2] * bw)
+                        ew = 0.0
+                        if d2_l < 1.28:
+                            ew = max(ew, 1.0 if d2_l <= 0.85 else math.exp(-((d2_l - 0.85) / 0.25) ** 2))
+                        if d2_r < 1.28:
+                            ew = max(ew, 1.0 if d2_r <= 0.85 else math.exp(-((d2_r - 0.85) / 0.25) ** 2))
+                        if ew > 0.04:
+                            w = ew * front_w
+                            r = eye_rgb[0] * w
+                            g = eye_rgb[1] * w
+                            b = eye_rgb[2] * w
 
-            # --- Bold talking/singing mouth ---
-            if 0.18 <= z <= 0.58 and abs(u) <= mouth_rx * 1.22:
-                nu = u / mouth_rx
-                # Smile curves the corners UP relative to the center
-                z_mid = mouth_z - smile_curve * (1.0 - min(1.25, nu * nu))
-                if m_open < 0.14:
-                    # Bold curved smile crescent
-                    if abs(nu) <= 1.06:
-                        dz_m = abs(z - z_mid) / 0.056
-                        if dz_m < 1.35:
-                            end_fade = 1.0 if abs(nu) <= 0.88 else max(0.0, 1.0 - (abs(nu) - 0.88) / 0.18)
-                            mw = (1.0 if dz_m <= 0.72 else math.exp(-((dz_m - 0.72) / 0.40) ** 2)) * end_fade * front_w
+                    # Expressive raised eyebrows above eyes on big beats / surprise
+                    if b_lift > 0.018 and z > 0.75 and abs(th_gaze) >= nose_gap_deg:
+                        brow_z = 0.785 + b_lift * 0.65
+                        for side in (-1.0, 1.0):
+                            bu = (th_gaze - side * eye_sep_deg) / 14.0
+                            if abs(bu) <= 1.15:
+                                bz_arc = brow_z - 0.018 * (bu * bu)
+                                bd = abs(z - bz_arc) / 0.030
+                                if bd < 1.2:
+                                    bw = math.exp(-(bd * bd)) * min(1.0, (b_lift - 0.018) / 0.025) * 0.85 * front_w
+                                    r = max(r, brow_rgb[0] * bw)
+                                    g = max(g, brow_rgb[1] * bw)
+                                    b = max(b, brow_rgb[2] * bw)
+
+                # --- Thick curved smile -> hollow glowing-rim open talking/singing mouth ---
+                if 0.14 <= z <= 0.56 and abs_th <= mouth_rx_deg * 1.18:
+                    nu = theta_deg / mouth_rx_deg
+                    z_mid = mouth_z - smile_curve * (1.0 - min(1.25, nu * nu))
+                    if m_open < 0.16:
+                        # Thick bold curved smile arc (~18-25 front LEDs)
+                        if abs(nu) <= 1.06:
+                            dz_m = abs(z - z_mid) / 0.068
+                            if dz_m < 1.32:
+                                end_fade = 1.0 if abs(nu) <= 0.88 else max(0.0, 1.0 - (abs(nu) - 0.88) / 0.18)
+                                mw = (
+                                    1.0 if dz_m <= 0.75 else math.exp(-((dz_m - 0.75) / 0.38) ** 2)
+                                ) * end_fade * front_w
+                                if mw > 0.05:
+                                    r = mouth_rgb[0] * mw
+                                    g = mouth_rgb[1] * mw
+                                    b = mouth_rgb[2] * mw
+                    else:
+                        # Hollow glowing lip ring around an expanding dark singing cavity!
+                        nz = (z - z_mid) / mouth_ry
+                        rad2 = nu * nu + nz * nz
+                        if rad2 < 1.32:
+                            rad = math.sqrt(rad2)
+                            outer = 1.0 if rad <= 0.94 else math.exp(-((rad - 0.94) / 0.22) ** 2)
+                            # Darken center cavity (rad < 0.56) as mouth opens wider so open 'O' reads unmistakably
+                            inner_cut = 1.0
+                            if hole_strength > 0.02 and rad < 0.62:
+                                inner_edge = max(0.0, (rad - 0.44) / 0.18)
+                                inner_cut = (1.0 - hole_strength) + hole_strength * inner_edge
+                            mw = outer * inner_cut * front_w
                             if mw > 0.05:
-                                r = mouth_rgb[0] * mw
-                                g = mouth_rgb[1] * mw
-                                b = mouth_rgb[2] * mw
-                else:
-                    # Bold filled open talking/singing oval (vibrant red lips + glowing gold center)
-                    nz = (z - z_mid) / mouth_ry
-                    rad2 = nu * nu + nz * nz
-                    if rad2 < 1.35:
-                        rad = math.sqrt(rad2)
-                        mw = (1.0 if rad <= 0.92 else math.exp(-((rad - 0.92) / 0.24) ** 2)) * front_w
-                        if mw > 0.05:
-                            # Outer 40% is vivid lip color; inner 60% glows warm golden-amber when singing wide
-                            inner_w = max(0.0, 1.0 - (rad / 0.68) ** 2) * min(1.0, m_open * 1.15)
-                            mr = mouth_rgb[0] * (1.0 - inner_w) + inner_mouth_rgb[0] * inner_w
-                            mg = mouth_rgb[1] * (1.0 - inner_w) + inner_mouth_rgb[1] * inner_w
-                            mb = mouth_rgb[2] * (1.0 - inner_w) + inner_mouth_rgb[2] * inner_w
-                            r = mr * mw
-                            g = mg * mw
-                            b = mb * mw
+                                # Subtle warm lip shading: bright amber-gold outer rim, coral-magenta inner lip
+                                rim_t = max(0.0, min(1.0, (rad - 0.52) / 0.45))
+                                mr = inner_mouth_rgb[0] * (1.0 - rim_t) + mouth_rgb[0] * rim_t
+                                mg = inner_mouth_rgb[1] * (1.0 - rim_t) + mouth_rgb[1] * rim_t
+                                mb = inner_mouth_rgb[2] * (1.0 - rim_t) + mouth_rgb[2] * rim_t
+                                r = mr * mw
+                                g = mg * mw
+                                b = mb * mw
 
         out.append((clamp8(r), clamp8(g), clamp8(b)))
     return out
@@ -1242,9 +1258,9 @@ def _eff_3d_talking_face(points: list[Point3D], get_speed, get_pal) -> EffectRen
         look_z = 0.018 * math.sin(p * 0.82 + 0.7)
         bg_pulse = 0.15 + 0.15 * math.sin(p * 1.4)
 
-        eye_rgb = (140, 245, 255)
-        mouth_rgb = (255, 65, 25)
-        inner_rgb = (255, 230, 55)
+        eye_rgb = (115, 245, 255)
+        mouth_rgb = (255, 190, 28)
+        inner_rgb = (255, 65, 115)
         if pal and len(pal) >= 2:
             # Let user's palette tint the lips/brows while keeping eyes luminous and readable
             mouth_rgb = pal[0]
