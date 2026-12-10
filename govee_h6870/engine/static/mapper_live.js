@@ -482,43 +482,6 @@
         if (tracks.length >= 640) break;
         tracks.push(makeTrack(blobs[bi], now));
       }
-
-      // Mid-motion tracked keyframe when moving briskly with >= 28 freshly verified LEDs
-      const shiftDist = Math.hypot(flowAccumX, flowAccumY);
-      if (
-        ws && ws.readyState === 1 &&
-        totalKeyframes >= 1 &&
-        (now - lastKeyframeSentAt) >= 850 &&
-        shiftDist >= w * 0.085
-      ) {
-        const byIdx = new Map();
-        for (let i = 0; i < tracks.length; i++) {
-          const tr = tracks[i];
-          if (tr.knownId === null || tr.missed > 0) continue;
-          if ((now - tr.verifiedAt) > 3200) continue;
-          if (tr.x < 4 || tr.x > w - 4 || tr.y < 4 || tr.y > h - 4) continue;
-          if (!byIdx.has(tr.knownId)) {
-            byIdx.set(tr.knownId, {
-              index: tr.knownId,
-              u: Number(((tr.x / w) * 2 - 1).toFixed(5)),
-              v: Number((1 - (tr.y / h)).toFixed(5)),
-              conf: 0.72,
-            });
-          }
-        }
-        if (byIdx.size >= 28) {
-          totalKeyframes++;
-          lastKeyframeSentAt = now;
-          flowAccumX = 0;
-          flowAccumY = 0;
-          ws.send(JSON.stringify({
-            type: 'keyframe',
-            burst: curBurst,
-            aspect: w / h,
-            points: Array.from(byIdx.values()),
-          }));
-        }
-      }
     }
 
     /**

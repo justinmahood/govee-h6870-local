@@ -150,11 +150,13 @@ RB_COLORS: tuple[RGB, RGB] = (
 
 
 class RedBlueCodebook:
-    """Shortened binary Hamming [n, k, d=3]_2 codebook with pure-Green Sync + Red/Blue data slots.
+    """Extended binary Hamming SECDED [n, k, d=4]_2 codebook with pure-Green Sync + Red/Blue data slots.
 
-    Red vs Blue gives ~20x Bayer-channel separation on webcams/phones (zero Green<->Blue
-    crosstalk), while pure-Green Slot 0 provides a self-synchronizing global greenness pulse
-    that auto-calibrates arbitrary camera + Wi-Fi + reverse-proxy latency per burst.
+    - Red vs Blue gives ~20x Bayer-channel separation on webcams/phones (zero Green<->Blue crosstalk).
+    - Pure-Green Slot 0 provides a self-synchronizing global greenness pulse that auto-calibrates
+      arbitrary camera + Wi-Fi + reverse-proxy latency per burst.
+    - Overall parity bit upgrades Hamming d=3 to SECDED d=4: corrects any 1-bit error, recovers any
+      1 erasure, and detects/rejects 100% of 2-bit errors (preventing random wrong LED IDs).
     """
 
     def __init__(self, count: int) -> None:
@@ -162,13 +164,13 @@ class RedBlueCodebook:
             raise ValueError("count must be >= 1")
         self.count = int(count)
         if self.count <= 400:
-            k, r = 9, 4   # [13, 9, 3]_2 -> 441 balanced codewords
+            k, r = 9, 4   # [14, 9, 4]_2 SECDED -> 441 balanced codewords
         elif self.count <= 900:
-            k, r = 10, 4  # [14, 10, 3]_2 -> 925 balanced codewords
+            k, r = 10, 4  # [15, 10, 4]_2 SECDED -> 925 balanced codewords
         else:
-            k, r = 11, 5  # [16, 11, 3]_2 -> 1800+ balanced codewords
+            k, r = 11, 5  # [17, 11, 4]_2 SECDED -> 1800+ balanced codewords
 
-        self.slots = k + r
+        self.slots = k + r + 1
         self.total_frames = self.slots + 1
         pcols = [v for v in range(1, 1 << r) if bin(v).count("1") >= 2][:k]
         if len(pcols) < k:
@@ -180,9 +182,9 @@ class RedBlueCodebook:
             for j in range(k):
                 if (m >> j) & 1:
                     p ^= pcols[j]
-            bits = tuple(
-                [((m >> j) & 1) for j in range(k)] + [((p >> j) & 1) for j in range(r)]
-            )
+            core = [((m >> j) & 1) for j in range(k)] + [((p >> j) & 1) for j in range(r)]
+            # Append overall even-parity bit for SECDED d_min = 4
+            bits = tuple(core + [sum(core) & 1])
             ones = sum(bits)
             trans = sum(1 for a, b in zip(bits, bits[1:]) if a != b)
             if ones >= 4 and (self.slots - ones) >= 4 and trans >= 4:
@@ -945,13 +947,19 @@ def solve_sfm_keyframes(
     if len(views) < 2:
         raise ValueError("Need at least 2 keyframes with 8+ decoded LEDs to triangulate 3D geometry.")
 
-    # Count views per physical LED
+    # Count views per physical LED (prefer high-confidence exact/erasure decodes for SfM init)
     obs_views: dict[int, list[int]] = {}
+    hi_obs_views: dict[int, list[int]] = {}
     for j, obs in enumerate(views):
-        for pid in obs:
+        for pid, (_u, _v, conf) in obs.items():
             obs_views.setdefault(pid, []).append(j)
+            if conf >= 0.88:
+                hi_obs_views.setdefault(pid, []).append(j)
 
-    multi_ids = sorted(pid for pid, vj in obs_views.items() if len(vj) >= 2)
+    hi_multi_ids = sorted(pid for pid, vj in hi_obs_views.items() if len(vj) >= 2)
+    all_multi_ids = sorted(pid for pid, vj in obs_views.items() if len(vj) >= 2)
+    # Use high-confidence LEDs for factorization when abundant so stray 1-bit false decodes can't pull SVD
+    multi_ids = hi_multi_ids if len(hi_multi_ids) >= 24 else all_multi_ids
     if len(multi_ids) < 10:
         raise ValueError(
             f"Only {len(multi_ids)} LEDs seen across 2+ keyframes. Walk slightly slower or capture more overlapping views."
@@ -959,6 +967,10 @@ def solve_sfm_keyframes(
 
     # Stage 1: Missing-data weak-perspective factorization + Tomasi-Kanade metric upgrade
     R_list, scale_list, centroids, pts_map = _factorize_weak_perspective(views, multi_ids)
+    # Seed any remaining multi-view points at origin so Pass-1 BA triangulates them cleanly against initial cameras
+    for pid in all_multi_ids:
+        if pid not in pts_map:
+            pts_map[pid] = [0.0, 0.0, 0.0]
 
     # Upgrade to pinhole perspective cameras (initial focal ~1.6 => ~60 deg vertical FoV)
     # Test both orthographic depth-reflection hypotheses (Necker ambiguity) and keep lower-cost branch!
@@ -999,8 +1011,21 @@ def solve_sfm_keyframes(
     # Reject gross outlier observations (e.g. stray ornament reflections or mis-tracks)
     errs = list(reproj.values())
     med_err = _median(errs) if errs else 0.02
-    err_thresh = max(0.055, min(0.18, med_err * 3.8))
+    err_thresh = max(0.045, min(0.14, med_err * 3.2))
     inliers: set[tuple[int, int]] = {k for k, e in reproj.items() if e <= err_thresh}
+
+    # Drop blurry/shaky views with too few inliers or poor per-view median reprojection error
+    view_errs: dict[int, list[float]] = {}
+    for (j, _pid), e in reproj.items():
+        view_errs.setdefault(j, []).append(e)
+    bad_views: set[int] = set()
+    for j in range(len(views)):
+        v_in = sum(1 for jj, _p in inliers if jj == j)
+        v_med = _median(view_errs[j]) if view_errs.get(j) else 9.9
+        if v_in < 10 or v_med > max(0.075, med_err * 3.0):
+            bad_views.add(j)
+    if len(views) - len(bad_views) >= 2 and bad_views:
+        inliers = {(j, pid) for (j, pid) in inliers if j not in bad_views}
 
     # Drop any point that fell below 2 inlier views
     inlier_counts: dict[int, int] = {}
@@ -1015,19 +1040,24 @@ def solve_sfm_keyframes(
 
     iters2 = 8 if fast_preview else 18
     R_list, t_list, pts_map, focal, reproj = _bundle_adjust(
-        views, R_list, t_list, pts_map, focal, iterations=iters2, huber_delta=0.025, inlier_mask=inliers
+        views, R_list, t_list, pts_map, focal, iterations=iters2, huber_delta=0.022, inlier_mask=inliers
     )
+
+    # Filter out pruned bad views from final camera trajectory & upright alignment
+    good_view_ids = [j for j in range(len(views)) if j not in bad_views]
+    if len(good_view_ids) < 2:
+        good_view_ids = list(range(len(views)))
 
     # Stage 3: Gravity / Upright Alignment (in OpenCV camera coords, +Y is DOWN so camera 'up' is -R[1])
     up_world = [0.0, 0.0, 0.0]
     cam_centers_raw: list[list[float]] = []
-    for R, t in zip(R_list, t_list):
-        up_world[0] -= R[1][0]
-        up_world[1] -= R[1][1]
-        up_world[2] -= R[1][2]
-        # Camera center in world coords: C = -R^T t
+    for j, (R, t) in enumerate(zip(R_list, t_list)):
         c_w = _mat3_t_vec(R, [-t[0], -t[1], -t[2]])
         cam_centers_raw.append(c_w)
+        if j in good_view_ids:
+            up_world[0] -= R[1][0]
+            up_world[1] -= R[1][1]
+            up_world[2] -= R[1][2]
 
     ez = _vec_unit(up_world)
     if _vec_norm(ez) < 1e-6:
@@ -1040,11 +1070,11 @@ def solve_sfm_keyframes(
         sum(p[1] for p in pts_map.values()) / n_p,
         sum(p[2] for p in pts_map.values()) / n_p,
     ]
-    # Average direction from tree centroid toward cameras -> align to -Y (viewer front)
+    # Average direction from tree centroid toward good cameras -> align to -Y (viewer front)
     mean_cam = [
-        sum(c[0] - ctr[0] for c in cam_centers_raw) / len(cam_centers_raw),
-        sum(c[1] - ctr[1] for c in cam_centers_raw) / len(cam_centers_raw),
-        sum(c[2] - ctr[2] for c in cam_centers_raw) / len(cam_centers_raw),
+        sum(cam_centers_raw[j][0] - ctr[0] for j in good_view_ids) / len(good_view_ids),
+        sum(cam_centers_raw[j][1] - ctr[1] for j in good_view_ids) / len(good_view_ids),
+        sum(cam_centers_raw[j][2] - ctr[2] for j in good_view_ids) / len(good_view_ids),
     ]
     # Project out ez so front is horizontal
     dot_mc = _vec_dot(mean_cam, ez)
@@ -1086,8 +1116,9 @@ def solve_sfm_keyframes(
             "inliers": view_inliers,
         })
 
-    # Estimate angular arc covered by the walk around the tree
-    cam_angles = [math.atan2(c[1], c[0]) for c in cam_centers]
+    # Estimate angular arc covered by the walk around the tree (good views only)
+    good_view_set = set(good_view_ids)
+    cam_angles = [math.atan2(cam_centers[j][1], cam_centers[j][0]) for j in good_view_ids]
     arc_deg = 0.0
     if len(cam_angles) >= 2:
         # Compute largest circular gap; covered arc = 360 - max_gap
@@ -1146,9 +1177,9 @@ def solve_sfm_keyframes(
         if pid in aligned_pts:
             full_pts[pid] = aligned_pts[pid]
             final_views[pid] = inlier_counts.get(pid, 2)
-        elif pid in obs_views and len(obs_views[pid]) >= 1:
+        elif pid in obs_views and any(j in good_view_set for j in obs_views[pid]):
             # 1-view ray-constrained projection onto the wire-interpolated prior depth!
-            j = obs_views[pid][0]
+            j = next(jj for jj in obs_views[pid] if jj in good_view_set)
             u_obs, v_obs, _c = views[j][pid]
             ray_cam = _vec_unit([u_obs / focal, v_obs / focal, 1.0])
             ray_w = _mat3_t_vec(cam_rays_R[j], ray_cam)
@@ -1189,13 +1220,17 @@ def solve_sfm_keyframes(
         for p in full_pts
     ]
 
-    # Normalize camera positions into the same canonical frame so the 3D viewer can draw the camera trail
-    for cam, c_al in zip(aligned_cams, cam_centers):
+    # Normalize good camera positions into the same canonical frame so the 3D viewer can draw the camera trail
+    export_cams: list[dict[str, Any]] = []
+    for j in good_view_ids:
+        cam = aligned_cams[j]
+        c_al = cam_centers[j]
         cam["pos"] = [
             round((c_al[0] - cx) / scale_r, 3),
             round((c_al[1] - cy) / scale_r, 3),
             round((c_al[2] - zmin) / zspan, 3),
         ]
+        export_cams.append(cam)
 
     # Gentle per-strand median outlier repair (strictly within each strand boundary)
     outliers = 0
@@ -1227,9 +1262,9 @@ def solve_sfm_keyframes(
         "sku": "H6870",
         "method": "live_video_sfm",
         "led_count": count,
-        "captures_used": len(views),
+        "captures_used": len(good_view_ids),
         "focal_est": round(focal, 3),
-        "cameras": aligned_cams,
+        "cameras": export_cams,
         "stats": {
             "multi_view_leds": len(multi_set),
             "single_view_leds": single_view_count,

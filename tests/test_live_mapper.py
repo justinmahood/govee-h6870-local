@@ -175,18 +175,19 @@ class TestTernaryCodebook(unittest.TestCase):
 
     def test_red_blue_green_sync_codebook(self) -> None:
         cb1 = RedBlueCodebook(243)
-        self.assertEqual(cb1.slots, 13)
-        self.assertEqual(cb1.total_frames, 14)
+        self.assertEqual(cb1.slots, 14)
+        self.assertEqual(cb1.total_frames, 15)
 
         cb2 = RedBlueCodebook(486)
-        self.assertEqual(cb2.slots, 14)
-        self.assertEqual(cb2.total_frames, 15)
+        self.assertEqual(cb2.slots, 15)
+        self.assertEqual(cb2.total_frames, 16)
         self.assertEqual(cb2.to_client_dict()["scheme"], "rb_green_sync")
         self.assertTrue(all(c == SYNC_GREEN for c in cb2.frame_colors_for_slot(0)))
         self.assertEqual(cb2.frame_colors_for_slot(1)[12], RB_COLORS[cb2.codewords[12][0]])
 
         for idx in (0, 17, 242, 243, 485):
             w = cb2.codewords[idx]
+            self.assertEqual(sum(w) % 2, 0)  # Even parity (SECDED d_min = 4)
             self.assertGreaterEqual(sum(w), 4)
             self.assertGreaterEqual(cb2.slots - sum(w), 4)
             self.assertEqual(cb2.decode(w), (idx, 1.0))
@@ -197,6 +198,14 @@ class TestTernaryCodebook(unittest.TestCase):
                 era: list[int | None] = list(w)
                 era[pos] = None
                 self.assertEqual(cb2.decode(era), (idx, 0.9))
+            # Verify 2-bit errors are detected and rejected (never mis-decoded!)
+            for p1 in (0, 5, 11):
+                for p2 in (p1 + 1, p1 + 3):
+                    if p2 < cb2.slots:
+                        mut2 = list(w)
+                        mut2[p1] = 1 - mut2[p1]
+                        mut2[p2] = 1 - mut2[p2]
+                        self.assertIsNone(cb2.decode(mut2))
 
         self.assertIsNone(cb2.decode([0] * cb2.slots))
         self.assertIsNone(cb2.decode([1] * cb2.slots))
@@ -344,7 +353,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
             self.assertEqual(started["type"], "started", started)
             self.assertEqual(started["led_count"], 500)
             self.assertEqual(started["razer_count"], 486)
-            self.assertEqual(started["codebook"]["slots"], 14)
+            self.assertEqual(started["codebook"]["slots"], 15)
             self.assertEqual(started["codebook"]["scheme"], "rb_green_sync")
 
             # Wait for at least one beacon slot message
