@@ -1002,28 +1002,43 @@ def _eff_3d_campfire(points: list[Point3D], get_speed, _get_pal) -> EffectRender
     return render
 
 
+def rotate_points_z(points: list[Point3D], yaw_deg: float) -> list[Point3D]:
+    """Rotate 3D points around the vertical Z axis so azimuth ``yaw_deg`` faces canonical front (-Y).
+
+    Positive ``yaw_deg`` shifts directional 3D effects (such as Talking Face and
+    Singing Tree) clockwise / to the right as seen looking at the front of the tree.
+    """
+    deg = float(yaw_deg) % 360.0
+    if deg > 180.0:
+        deg -= 360.0
+    if abs(deg) < 1e-4:
+        return list(points)
+    rad = math.radians(-deg)
+    ca = math.cos(rad)
+    sa = math.sin(rad)
+    return [(x * ca - y * sa, x * sa + y * ca, z) for x, y, z in points]
+
+
 def compute_face_frame(points: list[Point3D]) -> tuple[float, float, float]:
-    """Compute canonical front-face centering ``(cx, y_front_max, x_scale)`` for a 3D point cloud.
+    """Compute canonical front-face framing ``(cx, y_front_max, x_scale)`` for a 3D point cloud.
 
     Both the default synthetic cone and SfM-calibrated trees face toward ``-Y``
-    with horizontal ``x`` running left-to-right and ``z`` bottom-to-top. Using
-    the front face band's horizontal median and 75th depth percentile centers
-    the face cleanly on both symmetric 360-degree cones and corner-mounted trees
-    while suppressing back-wall bleed-through.
+    with the trunk centered at ``(0, 0)``, horizontal ``x`` left-to-right, and
+    ``z`` bottom-to-top. Anchoring ``cx = 0.0`` ensures rotating the point cloud
+    via ``rotate_points_z(..., front_yaw_deg)`` orbits the face 1:1 around the trunk.
     """
     if not points:
         return (0.0, 0.35, 1.0)
     ys = sorted(p[1] for p in points)
     n = len(points)
-    y_cut = ys[min(n - 1, int(n * 0.76))]
+    y_cut = max(0.16, ys[min(n - 1, int(n * 0.72))])
     front_mid = [p[0] for p in points if p[1] <= y_cut and 0.25 <= p[2] <= 0.78]
     xs = sorted(front_mid) if len(front_mid) >= 20 else sorted(p[0] for p in points)
     m = len(xs)
-    cx = xs[m // 2]
     half_span = max(0.32, (xs[min(m - 1, int(m * 0.90))] - xs[int(m * 0.10)]) * 0.5)
     # Keep x_scale close to 1.0 so face proportions stay natural on any tree width
     x_scale = max(0.70, min(1.20, half_span / 0.58))
-    return (cx, y_cut, x_scale)
+    return (0.0, y_cut, x_scale)
 
 
 def render_3d_face(
@@ -1167,11 +1182,19 @@ def render_3d_face(
 
 def _eff_3d_talking_face(points: list[Point3D], get_speed, get_pal) -> EffectRenderer:
     """Standalone animated 3D face on the tree that chats, blinks, winks, and looks around."""
-    face_frame = compute_face_frame(points)
+    face_frame = [compute_face_frame(points)]
+    frame_sig: list[tuple[int, float, float] | None] = [
+        (len(points), points[0][0], points[0][1]) if points else None
+    ]
     phase = [0.0]
     last_t = [0.0]
 
     def render(t: float) -> list[RGB]:
+        if points:
+            sig = (len(points), points[0][0], points[0][1])
+            if sig != frame_sig[0]:
+                face_frame[0] = compute_face_frame(points)
+                frame_sig[0] = sig
         dt = max(0.0, min(0.1, t - last_t[0]))
         last_t[0] = t
         phase[0] += dt * _speed_factor(get_speed())
@@ -1231,7 +1254,7 @@ def _eff_3d_talking_face(points: list[Point3D], get_speed, get_pal) -> EffectRen
 
         return render_3d_face(
             points,
-            face_frame=face_frame,
+            face_frame=face_frame[0],
             mouth_open=mouth_open,
             smile=0.75,
             blink_l=blink_l,

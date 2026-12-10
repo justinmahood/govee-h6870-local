@@ -18,6 +18,7 @@
   let palettes = [];
   let selectedId = null;
   let wsConnected = false;
+  let yawDragging = false;
   let liveMapper = null;
 
   // Curated palette RGB previews matching govee_h6870/scenes/catalog.py
@@ -126,6 +127,10 @@
     streamSpeed: {
       title: 'Effect Speed (0–100)',
       html: 'Controls motion rate for live 3D/2D streams and onboard type=5 scenes.<span class="dir"><strong>&larr; Left:</strong> calm, slow drift.</span><span class="dir"><strong>&rarr; Right:</strong> fast sweeps and chases.</span>'
+    },
+    frontYaw: {
+      title: '3D Facing Angle (&minus;180&deg; to +180&deg;)',
+      html: 'Rotates which way directional 3D effects (like <em>Talking Face</em>, <em>Singing Tree</em>, and <em>Plane</em>) point around your tree so scan start angle does not matter.<span class="dir"><strong>&larr; Left (&minus;&deg;):</strong> turns front to the left.</span><span class="dir"><strong>&rarr; Right (+&deg;):</strong> turns front to the right. Saved automatically; click the readout to reset to 0&deg;.</span>'
     },
     streamFps: {
       title: 'Stream Frame Rate (10–50 FPS)',
@@ -870,6 +875,11 @@
     $('lblKelvin').textContent = (d.kelvin || 2700) + 'K';
     $('rngSpeed').value = d.speed;
     $('lblSpeed').textContent = d.speed;
+    if (!yawDragging) {
+      const yaw = Math.round(Number(d.front_yaw_deg || 0));
+      $('rngYaw').value = yaw;
+      $('lblYaw').textContent = (yaw > 0 ? '+' : '') + yaw + '°';
+    }
     $('rngFps').value = d.stream_fps;
     $('lblFps').textContent = d.stream_fps + ' FPS';
 
@@ -1123,6 +1133,40 @@
 
   $('rngSpeed').oninput = e => { $('lblSpeed').textContent = e.target.value; };
   $('rngSpeed').onchange = e => sendCmd({ speed: +e.target.value });
+  let yawTimer = null;
+  let yawPending = null;
+  const fmtYaw = v => (v > 0 ? '+' : '') + v + '°';
+  const flushYaw = () => {
+    if (yawTimer) { clearTimeout(yawTimer); yawTimer = null; }
+    if (yawPending !== null) {
+      const val = yawPending;
+      yawPending = null;
+      sendCmd({ front_yaw_deg: val });
+    }
+  };
+  const rngYaw = $('rngYaw');
+  rngYaw.onpointerdown = () => { yawDragging = true; };
+  rngYaw.onpointerup = () => { yawDragging = false; };
+  rngYaw.onpointercancel = () => { yawDragging = false; };
+  rngYaw.onblur = () => { yawDragging = false; };
+  rngYaw.oninput = e => {
+    const v = +e.target.value;
+    $('lblYaw').textContent = fmtYaw(v);
+    yawPending = v;
+    if (!yawTimer) yawTimer = setTimeout(flushYaw, 75);
+  };
+  rngYaw.onchange = e => {
+    yawDragging = false;
+    yawPending = +e.target.value;
+    flushYaw();
+  };
+  $('lblYaw').onclick = () => {
+    yawDragging = false;
+    rngYaw.value = 0;
+    $('lblYaw').textContent = '0°';
+    yawPending = 0;
+    flushYaw();
+  };
   $('rngFps').oninput = e => { $('lblFps').textContent = e.target.value + ' FPS'; };
   $('rngFps').onchange = e => sendCmd({ stream_fps: +e.target.value });
 

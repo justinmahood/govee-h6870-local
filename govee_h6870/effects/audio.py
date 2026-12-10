@@ -84,7 +84,7 @@ class MusicEffectEngine:
         self._env_spec: list[float] = [0.0] * SPECTRUM_BINS
         self._custom_renderers: dict[str, Any] = {}
         # 3D Singing Tree animation state
-        self._face_frame_key: tuple[int, int] | None = None
+        self._face_frame_key: tuple[int, float, float] | None = None
         self._face_frame: tuple[float, float, float] = (0.0, 0.35, 1.0)
         self._mouth_env: float = 0.0
         self._vocal_floor: float = 0.08
@@ -515,7 +515,7 @@ class MusicEffectEngine:
         spd: float,
     ) -> list[RGB]:
         """Expressive 3D singing tree face whose mouth articulates in sync with live vocals/audio."""
-        key = (id(points), len(points))
+        key = (len(points), round(points[0][0], 4), round(points[0][1], 4)) if points else (0, 0.0, 0.0)
         if self._face_frame_key != key:
             self._face_frame = compute_face_frame(points)
             self._face_frame_key = key

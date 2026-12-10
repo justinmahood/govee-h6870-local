@@ -25,6 +25,7 @@ from govee_h6870.effects.spatial import (
     compose_unified_points,
     export_xlights_xml,
     generate_cone_spiral,
+    rotate_points_z,
     triangulate_captures,
 )
 from govee_h6870.engine.server import KEY_MANAGER, create_app
@@ -206,6 +207,22 @@ class TestUnifiedSpatialAndAudio(unittest.TestCase):
         self.assertEqual(len(fl), 500)
         self.assertNotEqual(fq, fl)
 
+        # Verify rotate_points_z rotates front-facing face around the trunk cleanly
+        rot90 = rotate_points_z(pts_500, 90.0)
+        self.assertEqual(len(rot90), 500)
+        # Positive +90 deg shifts (+1, 0) to canonical front (0, -1)
+        p_test = rotate_points_z([(1.0, 0.0, 0.5)], 90.0)[0]
+        self.assertAlmostEqual(p_test[0], 0.0, places=4)
+        self.assertAlmostEqual(p_test[1], -1.0, places=4)
+        self.assertAlmostEqual(p_test[2], 0.5, places=4)
+        # Talking Face live-updates when points mutate in place
+        live_pts = list(pts_500)
+        face_fn = STREAM_EFFECTS["3D: Talking Face"](live_pts, lambda: 50.0, lambda: pal_a)
+        f_front = face_fn(0.1)
+        live_pts[:] = rotate_points_z(pts_500, 90.0)
+        f_rot = face_fn(0.101)
+        self.assertNotEqual(f_front, f_rot)
+
 
 class TestUnifiedGroupsServer(AioHTTPTestCase):
     async def get_application(self):
@@ -312,9 +329,22 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         self.assertGreater(sbs_map["leds"][250]["x"], 0.0)
 
         # Start single-pass 500-LED stream and confirm both physical controllers receive Razer frames
-        rcmd = await self.client.post(f"/api/groups/{gid}/command", json={"effect": "3D: Rings"})
+        rcmd = await self.client.post(f"/api/groups/{gid}/command", json={"effect": "3D: Talking Face"})
         self.assertEqual(rcmd.status, 200)
-        await asyncio.sleep(0.18)
+        await asyncio.sleep(0.12)
+        # Rotate Facing Angle live on the fly without interrupting the active stream
+        ryaw = await self.client.post(f"/api/groups/{gid}/command", json={"front_yaw_deg": 45})
+        self.assertEqual(ryaw.status, 200)
+        ryaw_grp = (await ryaw.json())["group"]
+        self.assertEqual(ryaw_grp["front_yaw_deg"], 45)
+        self.assertEqual(ryaw_grp["mode"], "stream")
+        persisted_yaw = json.loads((self._data_dir / "groups.json").read_text(encoding="utf-8"))
+        self.assertEqual(persisted_yaw[0]["state"]["front_yaw_deg"], 45)
+        # Also verify single-device front_yaw_deg command & persistence
+        rdyaw = await self.client.post(f"/api/devices/{d0}/command", json={"front_yaw_deg": -30})
+        self.assertEqual(rdyaw.status, 200)
+        self.assertEqual((await rdyaw.json())["device"]["front_yaw_deg"], -30)
+        await asyncio.sleep(0.10)
         self.assertGreater(self._mock_clients[0].razer_colors.call_count, 0)
         self.assertGreater(self._mock_clients[1].razer_colors.call_count, 0)
 
