@@ -128,6 +128,7 @@ class TestUnifiedSpatialAndAudio(unittest.TestCase):
 
     def test_volumetric_3d_showcase_scenes(self) -> None:
         expected_scenes = (
+            "3D: Talking Face",
             "3D: Metaballs",
             "3D: Double Helix",
             "3D: Torus",
@@ -138,6 +139,7 @@ class TestUnifiedSpatialAndAudio(unittest.TestCase):
             "3D: Campfire",
         )
         palette_driven = {
+            "3D: Talking Face",
             "3D: Metaballs",
             "3D: Double Helix",
             "3D: Torus",
@@ -181,6 +183,28 @@ class TestUnifiedSpatialAndAudio(unittest.TestCase):
                 fn_a = builder(pts_500, lambda: 50.0, lambda: pal_a)
                 fn_b = builder(pts_500, lambda: 50.0, lambda: pal_b)
                 self.assertNotEqual(fn_a(0.1), fn_b(0.1), f"{name} did not respond to palette")
+
+        # Verify audio-reactive 3D Singing Tree responds clearly to vocals (quiet vs loud)
+        self.assertIn("3D Singing Tree", MUSIC_VISUALIZERS)
+        eng_quiet = MusicEffectEngine()
+        eng_loud = MusicEffectEngine()
+        quiet = AudioState(loudness=0.0, mids=0.0, bass=0.0, playing=False)
+        loud = AudioState(
+            loudness=0.9,
+            bass=0.7,
+            mids=0.95,
+            highs=0.6,
+            spectrum=[0.85] * 16,
+            peak_flash=0.8,
+            downbeat_flash=0.9,
+            playing=True,
+        )
+        fq = eng_quiet.render("3D Singing Tree", quiet, pts_500, pal_a, now=1.0)
+        for step in range(6):
+            fl = eng_loud.render("3D Singing Tree", loud, pts_500, pal_a, now=1.0 + step * 0.04)
+        self.assertEqual(len(fq), 500)
+        self.assertEqual(len(fl), 500)
+        self.assertNotEqual(fq, fl)
 
 
 class TestUnifiedGroupsServer(AioHTTPTestCase):

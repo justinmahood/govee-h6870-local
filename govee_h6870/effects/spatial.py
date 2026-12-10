@@ -1002,6 +1002,254 @@ def _eff_3d_campfire(points: list[Point3D], get_speed, _get_pal) -> EffectRender
     return render
 
 
+def compute_face_frame(points: list[Point3D]) -> tuple[float, float, float]:
+    """Compute canonical front-face centering ``(cx, y_front_max, x_scale)`` for a 3D point cloud.
+
+    Both the default synthetic cone and SfM-calibrated trees face toward ``-Y``
+    with horizontal ``x`` running left-to-right and ``z`` bottom-to-top. Using
+    the front face band's horizontal median and 75th depth percentile centers
+    the face cleanly on both symmetric 360-degree cones and corner-mounted trees
+    while suppressing back-wall bleed-through.
+    """
+    if not points:
+        return (0.0, 0.35, 1.0)
+    ys = sorted(p[1] for p in points)
+    n = len(points)
+    y_cut = ys[min(n - 1, int(n * 0.76))]
+    front_mid = [p[0] for p in points if p[1] <= y_cut and 0.25 <= p[2] <= 0.78]
+    xs = sorted(front_mid) if len(front_mid) >= 20 else sorted(p[0] for p in points)
+    m = len(xs)
+    cx = xs[m // 2]
+    half_span = max(0.32, (xs[min(m - 1, int(m * 0.90))] - xs[int(m * 0.10)]) * 0.5)
+    # Keep x_scale close to 1.0 so face proportions stay natural on any tree width
+    x_scale = max(0.70, min(1.20, half_span / 0.58))
+    return (cx, y_cut, x_scale)
+
+
+def render_3d_face(
+    points: list[Point3D],
+    *,
+    face_frame: tuple[float, float, float],
+    mouth_open: float = 0.0,
+    smile: float = 0.65,
+    blink_l: float = 0.0,
+    blink_r: float = 0.0,
+    look_x: float = 0.0,
+    look_z: float = 0.0,
+    brow_lift: float = 0.0,
+    blush: float = 0.0,
+    bg_pulse: float = 0.0,
+    eye_rgb: RGB = (140, 245, 255),
+    mouth_rgb: RGB = (255, 65, 25),
+    inner_mouth_rgb: RGB = (255, 230, 55),
+    brow_rgb: RGB = (90, 215, 255),
+    star_rgb: RGB = (255, 210, 80),
+) -> list[RGB]:
+    """Render an expressive high-contrast volumetric cartoon face on the front of a 3D tree."""
+    cx, y_cut, x_scale = face_frame
+    inv_xs = 1.0 / max(0.25, x_scale)
+
+    m_open = max(0.0, min(1.0, mouth_open))
+    bl = max(0.0, min(1.0, blink_l))
+    br = max(0.0, min(1.0, blink_r))
+    lx = max(-0.07, min(0.07, look_x))
+    lz = max(-0.03, min(0.03, look_z))
+    b_lift = max(-0.03, min(0.06, brow_lift))
+    bg_p = max(0.0, min(1.0, bg_pulse))
+
+    # Bold high-contrast eye geometry centered in the upper-middle sweet spot of the tree
+    eye_z = 0.66 + lz
+    eye_sep = 0.165
+    eye_rx = 0.112
+    eye_rz_l = max(0.018, 0.088 * (1.0 - 0.84 * bl))
+    eye_rz_r = max(0.018, 0.088 * (1.0 - 0.84 * br))
+
+    # Chunky talking/singing mouth centered cleanly in the lower-middle body (above tree skirt)
+    mouth_z = 0.40 - 0.012 * m_open
+    mouth_rx = 0.33 + 0.08 * m_open
+    mouth_ry = 0.056 + 0.140 * m_open
+    smile_curve = 0.064 * smile * (1.0 - 0.55 * m_open)
+
+    # Keep non-face tree dark (0,0,0) so eyes & mouth read unmistakably from across the room
+    # (Govee LEDs render even small non-zero RGB values brightly due to gamma)
+    out: list[RGB] = []
+    for x, y, z in points:
+        if y <= y_cut:
+            front_w = 1.0
+        elif y < y_cut + 0.18:
+            front_w = 1.0 - (y - y_cut) / 0.18
+        else:
+            front_w = 0.0
+
+        r = g = b = 0.0
+
+        # Subtle warm topper glow at the very tip of the tree
+        if z > 0.93:
+            sw = ((z - 0.93) / 0.07) ** 1.3 * (0.45 + 0.45 * bg_p)
+            r = star_rgb[0] * sw
+            g = star_rgb[1] * sw
+            b = star_rgb[2] * sw
+
+        if front_w > 0.05 and 0.10 <= z <= 0.88:
+            u = (x - cx) * inv_xs
+
+            # --- Bold glowing left & right eyes ---
+            if 0.50 <= z <= 0.84:
+                du_l = (u + eye_sep - lx) / eye_rx
+                dz_l = (z - eye_z) / eye_rz_l
+                d2_l = du_l * du_l + dz_l * dz_l
+
+                du_r = (u - eye_sep - lx) / eye_rx
+                dz_r = (z - eye_z) / eye_rz_r
+                d2_r = du_r * du_r + dz_r * dz_r
+
+                ew = 0.0
+                if d2_l < 1.35:
+                    ew = max(ew, 1.0 if d2_l <= 0.88 else math.exp(-((d2_l - 0.88) / 0.28) ** 2))
+                if d2_r < 1.35:
+                    ew = max(ew, 1.0 if d2_r <= 0.88 else math.exp(-((d2_r - 0.88) / 0.28) ** 2))
+                if ew > 0.04:
+                    w = ew * front_w
+                    r = eye_rgb[0] * w
+                    g = eye_rgb[1] * w
+                    b = eye_rgb[2] * w
+
+                # Expressive eyebrows above eyes on big beat/surprise lifts
+                if b_lift > 0.014 and z > 0.75:
+                    brow_z = 0.79 + b_lift * 0.7
+                    for side in (-1.0, 1.0):
+                        bu = (u - side * (eye_sep * 0.92) - lx * 0.6) / 0.115
+                        if abs(bu) <= 1.15:
+                            bz_arc = brow_z - 0.020 * (bu * bu)
+                            bd = abs(z - bz_arc) / 0.032
+                            if bd < 1.25:
+                                bw = math.exp(-(bd * bd)) * min(1.0, (b_lift - 0.014) / 0.028) * 0.85 * front_w
+                                r = max(r, brow_rgb[0] * bw)
+                                g = max(g, brow_rgb[1] * bw)
+                                b = max(b, brow_rgb[2] * bw)
+
+            # --- Bold talking/singing mouth ---
+            if 0.18 <= z <= 0.58 and abs(u) <= mouth_rx * 1.22:
+                nu = u / mouth_rx
+                # Smile curves the corners UP relative to the center
+                z_mid = mouth_z - smile_curve * (1.0 - min(1.25, nu * nu))
+                if m_open < 0.14:
+                    # Bold curved smile crescent
+                    if abs(nu) <= 1.06:
+                        dz_m = abs(z - z_mid) / 0.056
+                        if dz_m < 1.35:
+                            end_fade = 1.0 if abs(nu) <= 0.88 else max(0.0, 1.0 - (abs(nu) - 0.88) / 0.18)
+                            mw = (1.0 if dz_m <= 0.72 else math.exp(-((dz_m - 0.72) / 0.40) ** 2)) * end_fade * front_w
+                            if mw > 0.05:
+                                r = mouth_rgb[0] * mw
+                                g = mouth_rgb[1] * mw
+                                b = mouth_rgb[2] * mw
+                else:
+                    # Bold filled open talking/singing oval (vibrant red lips + glowing gold center)
+                    nz = (z - z_mid) / mouth_ry
+                    rad2 = nu * nu + nz * nz
+                    if rad2 < 1.35:
+                        rad = math.sqrt(rad2)
+                        mw = (1.0 if rad <= 0.92 else math.exp(-((rad - 0.92) / 0.24) ** 2)) * front_w
+                        if mw > 0.05:
+                            # Outer 40% is vivid lip color; inner 60% glows warm golden-amber when singing wide
+                            inner_w = max(0.0, 1.0 - (rad / 0.68) ** 2) * min(1.0, m_open * 1.15)
+                            mr = mouth_rgb[0] * (1.0 - inner_w) + inner_mouth_rgb[0] * inner_w
+                            mg = mouth_rgb[1] * (1.0 - inner_w) + inner_mouth_rgb[1] * inner_w
+                            mb = mouth_rgb[2] * (1.0 - inner_w) + inner_mouth_rgb[2] * inner_w
+                            r = mr * mw
+                            g = mg * mw
+                            b = mb * mw
+
+        out.append((clamp8(r), clamp8(g), clamp8(b)))
+    return out
+
+
+def _eff_3d_talking_face(points: list[Point3D], get_speed, get_pal) -> EffectRenderer:
+    """Standalone animated 3D face on the tree that chats, blinks, winks, and looks around."""
+    face_frame = compute_face_frame(points)
+    phase = [0.0]
+    last_t = [0.0]
+
+    def render(t: float) -> list[RGB]:
+        dt = max(0.0, min(0.1, t - last_t[0]))
+        last_t[0] = t
+        phase[0] += dt * _speed_factor(get_speed())
+        p = phase[0]
+        pal = get_pal()
+
+        # 12-second expressive animation cycle:
+        # 0..4.5s lively chatting, 4.5..6.5s smile & glance + wink, 6.5..10.2s excited singing/laughing, 10.2..12s cozy smile
+        cyc = p % 12.0
+        if cyc < 4.5:
+            # Natural multi-syllable speech envelope
+            syl = (
+                0.50
+                + 0.32 * math.sin(p * 11.5)
+                + 0.24 * math.sin(p * 17.3 + 0.8)
+                + 0.18 * math.cos(p * 6.4)
+            )
+            mouth_open = max(0.0, min(0.88, (syl - 0.25) * 1.15))
+            brow_lift = 0.022 * mouth_open
+            blush = 0.25
+        elif cyc < 6.5:
+            mouth_open = 0.0
+            brow_lift = 0.015 * max(0.0, math.sin((cyc - 4.5) * math.pi / 2.0))
+            blush = 0.45
+        elif cyc < 10.2:
+            # Joyful chorus / laughing burst
+            syl = 0.55 + 0.35 * math.sin(p * 9.2) + 0.22 * math.sin(p * 14.8 + 1.4)
+            mouth_open = max(0.08, min(1.0, syl * 0.95))
+            brow_lift = 0.036 * max(0.0, math.sin(p * 4.6))
+            blush = 0.60
+        else:
+            mouth_open = 0.0
+            brow_lift = 0.0
+            blush = 0.20
+
+        # Periodic natural blink every ~3.4s, plus a cheeky right-eye wink at cyc ~ 5.2s
+        b_cyc = p % 3.4
+        blink = math.sin((b_cyc / 0.20) * math.pi) if b_cyc < 0.20 else 0.0
+        wink_r = math.sin(((cyc - 5.05) / 0.42) * math.pi) if 5.05 <= cyc <= 5.47 else 0.0
+        blink_l = blink
+        blink_r = max(blink, wink_r)
+
+        # Gentle curious gaze left/right across the room
+        look_x = 0.052 * math.sin(p * 0.55)
+        look_z = 0.018 * math.sin(p * 0.82 + 0.7)
+        bg_pulse = 0.15 + 0.15 * math.sin(p * 1.4)
+
+        eye_rgb = (140, 245, 255)
+        mouth_rgb = (255, 65, 25)
+        inner_rgb = (255, 230, 55)
+        if pal and len(pal) >= 2:
+            # Let user's palette tint the lips/brows while keeping eyes luminous and readable
+            mouth_rgb = pal[0]
+            brow_rgb = pal[1]
+        else:
+            brow_rgb = (90, 215, 255)
+
+        return render_3d_face(
+            points,
+            face_frame=face_frame,
+            mouth_open=mouth_open,
+            smile=0.75,
+            blink_l=blink_l,
+            blink_r=blink_r,
+            look_x=look_x,
+            look_z=look_z,
+            brow_lift=brow_lift,
+            blush=blush,
+            bg_pulse=bg_pulse,
+            eye_rgb=eye_rgb,
+            mouth_rgb=mouth_rgb,
+            inner_mouth_rgb=inner_rgb,
+            brow_rgb=brow_rgb,
+        )
+
+    return render
+
+
 def _eff_2d_fire(points: list[Point3D], get_speed, _get_pal) -> EffectRenderer:
     n = len(points)
     rng = random.Random()
@@ -1111,6 +1359,7 @@ def _eff_2d_rainbow(points: list[Point3D], get_speed, get_pal) -> EffectRenderer
 
 
 STREAM_EFFECTS: dict[str, EffectBuilder] = {
+    "3D: Talking Face": _eff_3d_talking_face,
     "3D: Metaballs": _eff_3d_metaballs,
     "3D: Double Helix": _eff_3d_helix,
     "3D: Torus": _eff_3d_torus,
