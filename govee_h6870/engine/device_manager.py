@@ -269,6 +269,8 @@ class H6870Device:
             "music_smoothing": self.music_smoothing,
             "has_camera_map": self.has_camera_map,
             "reverse": self.reverse,
+            "turns": self.turns,
+            "top_down": self.top_down,
             "effects": self.effect_list(),
             "stream_effects": self.stream_effect_names(),
             "palettes": list(PALETTES.keys()),
@@ -794,6 +796,40 @@ class H6870Device:
         return export_xlights_xml(self.points_3d, name=f"{self.name} 3D")
 
     @serialized
+    def update_config(
+        self,
+        *,
+        name: str | None = None,
+        reverse: bool | None = None,
+        turns: float | None = None,
+        top_down: bool | None = None,
+    ) -> dict[str, Any]:
+        """Update editable strand metadata and parametric cone geometry."""
+        geometry_changed = False
+        if name is not None:
+            cleaned = str(name).strip()
+            if not cleaned:
+                raise ValueError("Strand name cannot be empty")
+            self.name = cleaned[:80]
+        if reverse is not None:
+            self.reverse = bool(reverse)
+        if turns is not None:
+            t_val = max(1.0, min(40.0, float(turns)))
+            if t_val != self.turns:
+                self.turns = t_val
+                geometry_changed = True
+        if top_down is not None:
+            td_val = bool(top_down)
+            if td_val != self.top_down:
+                self.top_down = td_val
+                geometry_changed = True
+        if geometry_changed and not self.has_camera_map:
+            self.points_3d = generate_cone_spiral(LED_COUNT, turns=self.turns, top_down=self.top_down)
+            if self.mode == "stream" and self.effect:
+                self._start_stream(self.effect)
+        return self.to_dict()
+
+    @serialized
     def close(self) -> None:
         self._stop_stream()
         self._client.close()
@@ -960,6 +996,57 @@ class DeviceManager:
         self._broadcast_device(dev)
         _LOGGER.info("Registered %s at %s (id=%s)", dev.name, dev.ip, dev.id)
         return dev
+
+    @serialized
+    def update_device(self, device_id: str, changes: dict[str, Any]) -> dict[str, Any]:
+        dev = self.devices.get(device_id)
+        if dev is None:
+            raise KeyError(device_id)
+        dev.update_config(
+            name=changes.get("name") if "name" in changes else None,
+            reverse=changes.get("reverse") if "reverse" in changes else None,
+            turns=changes.get("turns") if "turns" in changes else None,
+            top_down=changes.get("top_down") if "top_down" in changes else None,
+        )
+        self._save_inventory(self._inventory)
+        self._broadcast_device(dev)
+        return dev.to_dict()
+
+    @serialized
+    def reorder_devices(self, device_ids: list[str]) -> list[dict[str, Any]]:
+        by_id = {d.id: d for d in self._inventory}
+        reordered: list[H6870Device] = []
+        seen: set[str] = set()
+        for raw_id in device_ids:
+            sid = str(raw_id)
+            if sid in by_id and sid not in seen:
+                reordered.append(by_id[sid])
+                seen.add(sid)
+        for dev in self._inventory:
+            if dev.id not in seen:
+                reordered.append(dev)
+                seen.add(dev.id)
+        new_inv = tuple(reordered)
+        self._save_inventory(new_inv)
+        self._inventory = new_inv
+        payload = self.list_devices()
+        self.broadcast("devices_update", {"devices": payload})
+        return payload
+
+    @serialized
+    def remove_device(self, device_id: str) -> list[dict[str, Any]]:
+        dev = self.devices.get(device_id)
+        if dev is None:
+            raise KeyError(device_id)
+        new_inv = tuple(d for d in self._inventory if d.id != device_id)
+        self._save_inventory(new_inv)
+        del self.devices[device_id]
+        self._inventory = new_inv
+        dev.close()
+        payload = self.list_devices()
+        self.broadcast("devices_update", {"devices": payload})
+        _LOGGER.info("Removed strand %s (%s)", dev.name, dev.id)
+        return payload
 
     def initialize_devices(self) -> list[dict[str, Any]]:
         configured = {d["ip"]: d for d in (self.options.get("devices") or []) if d.get("ip")}

@@ -12,15 +12,18 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .const import DOMAIN
+
 _LOGGER = logging.getLogger(__name__)
 
 
 class GoveeH6870Client:
     """Maintains a persistent WebSocket to the H6870 Add-on and notifies HA entities on push."""
 
-    def __init__(self, hass: HomeAssistant, base_url: str) -> None:
+    def __init__(self, hass: HomeAssistant, base_url: str, entry_id: str | None = None) -> None:
         self.hass = hass
         self.base_url = base_url.rstrip("/")
+        self.entry_id = entry_id
         self.session: aiohttp.ClientSession = async_get_clientsession(hass)
 
         self.connected: bool = False
@@ -38,6 +41,12 @@ class GoveeH6870Client:
         self._new_device_listeners: set[Callable[[dict[str, Any]], None]] = set()
         self._ws_task: asyncio.Task[None] | None = None
         self._stopping = False
+
+    @property
+    def hub_identifier(self) -> tuple[str, str] | None:
+        if not self.entry_id:
+            return None
+        return (DOMAIN, f"engine_{self.entry_id}")
 
     def add_listener(self, cb: Callable[[], None]) -> Callable[[], None]:
         self._listeners.add(cb)
@@ -164,6 +173,21 @@ class GoveeH6870Client:
             await asyncio.sleep(backoff)
             backoff = min(30.0, backoff * 1.5)
 
+    def _sync_device_list(self, devices: list[dict[str, Any]]) -> None:
+        prev_ids = set(self.devices)
+        rebuilt: dict[str, dict[str, Any]] = {}
+        new_devs: list[dict[str, Any]] = []
+        for dev in devices:
+            if isinstance(dev, dict) and "id" in dev:
+                dev_id = dev["id"]
+                rebuilt[dev_id] = dev
+                if dev_id not in prev_ids:
+                    new_devs.append(dev)
+        self.devices = rebuilt
+        for dev in new_devs:
+            for cb in list(self._new_device_listeners):
+                cb(dev)
+
     def _handle_ws_message(self, msg: dict[str, Any]) -> None:
         mtype = msg.get("type")
         if mtype == "snapshot":
@@ -183,12 +207,10 @@ class GoveeH6870Client:
                 self.sendspin = dict(msg["sendspin"])
             if msg.get("wled"):
                 self.wled = dict(msg["wled"])
-            devices = msg.get("devices", [])
-            current_ids = {dev["id"] for dev in devices}
-            for missing in self.devices.keys() - current_ids:
-                del self.devices[missing]
-            for dev in devices:
-                self._upsert_device(dev)
+            self._sync_device_list(list(msg.get("devices") or []))
+            self._notify_all()
+        elif mtype == "devices_update" and "devices" in msg:
+            self._sync_device_list(list(msg.get("devices") or []))
             self._notify_all()
         elif mtype == "sendspin_status" and "sendspin" in msg:
             self.sendspin = dict(msg["sendspin"])

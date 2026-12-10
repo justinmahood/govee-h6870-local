@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import ipaddress
 import json
 import logging
 from pathlib import Path
@@ -253,18 +254,64 @@ def create_app(
         return web.json_response({"devices": devs})
 
     async def handle_add_device(req: web.Request) -> web.Response:
-        body = await req.json()
+        try:
+            body = await req.json()
+        except Exception:
+            return web.json_response({"error": "Invalid JSON body"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"error": "JSON object expected"}, status=400)
         ip = str(body.get("ip", "")).strip()
         if not ip:
             return web.json_response({"error": "ip is required"}, status=400)
+        try:
+            addr = ipaddress.IPv4Address(ip)
+            if addr.is_multicast or addr.is_unspecified or addr.is_reserved:
+                raise ValueError("multicast, broadcast, or unspecified IPv4 not allowed")
+        except ValueError:
+            return web.json_response({"error": f"Invalid IPv4 address: {ip!r}"}, status=400)
         dev = await asyncio.to_thread(
             manager._add_device,
-            ip,
+            str(addr),
             body.get("device_id"),
             body.get("name"),
             str(body.get("sku", "H6870")),
         )
         return web.json_response({"device": await asyncio.to_thread(dev.to_dict), "devices": await asyncio.to_thread(manager.list_devices)})
+
+    async def handle_update_device(req: web.Request) -> web.Response:
+        dev_id = req.match_info["id"]
+        try:
+            body = await req.json()
+        except Exception:
+            return web.json_response({"error": "Invalid JSON body"}, status=400)
+        if not isinstance(body, dict):
+            return web.json_response({"error": "JSON object expected"}, status=400)
+        try:
+            updated = await asyncio.to_thread(manager.update_device, dev_id, body)
+            return web.json_response({"device": updated, "devices": await asyncio.to_thread(manager.list_devices)})
+        except KeyError:
+            return web.json_response({"error": f"Unknown device {dev_id}"}, status=404)
+        except (ValueError, TypeError) as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
+    async def handle_delete_device(req: web.Request) -> web.Response:
+        dev_id = req.match_info["id"]
+        try:
+            remaining = await asyncio.to_thread(manager.remove_device, dev_id)
+            return web.json_response({"deleted": dev_id, "devices": remaining})
+        except KeyError:
+            return web.json_response({"error": f"Unknown device {dev_id}"}, status=404)
+
+    async def handle_reorder_devices(req: web.Request) -> web.Response:
+        try:
+            body = await req.json()
+        except Exception:
+            return web.json_response({"error": "Invalid JSON body"}, status=400)
+        ids = body.get("device_ids") if isinstance(body, dict) else None
+        if not isinstance(ids, list):
+            return web.json_response({"error": "device_ids list is required"}, status=400)
+        reordered = await asyncio.to_thread(manager.reorder_devices, ids)
+        return web.json_response({"devices": reordered})
 
     async def handle_command(req: web.Request) -> web.Response:
         dev_id = req.match_info["id"]
@@ -612,6 +659,9 @@ def create_app(
             web.delete("/api/presets/{id}", handle_presets_delete),
             web.get("/api/devices", handle_devices),
             web.post("/api/devices", handle_add_device),
+            web.post("/api/devices/reorder", handle_reorder_devices),
+            web.patch("/api/devices/{id}", handle_update_device),
+            web.delete("/api/devices/{id}", handle_delete_device),
             web.post("/api/discover", handle_discover),
             web.get("/api/sendspin", handle_sendspin),
             web.post("/api/sendspin", handle_sendspin),

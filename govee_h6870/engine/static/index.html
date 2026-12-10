@@ -42,6 +42,9 @@
           </div>
         </div>
 
+        <!-- Compact Multi-Strand Quick Switcher (shown when 2+ strands exist) -->
+        <div id="strandStrip" class="strand-strip" style="display:none" aria-label="Quick strand switcher"></div>
+
         <!-- Always-Accessible Hardware Control Bar -->
         <div class="hw-strip">
           <button id="btnPowerToggle" class="power-toggle" type="button" aria-pressed="false" title="Toggle tree power">
@@ -625,6 +628,14 @@
               <div id="diagSendspin" class="kv-list"></div>
             </div>
           </div>
+
+          <div class="divider"></div>
+
+          <div class="section-label" style="margin-top:0">
+            <span>Registered Strands &amp; Segment Order</span>
+            <span style="font-weight:500;text-transform:none;letter-spacing:0">Order defines WLED segments &amp; DDP pixel offsets (250 LEDs each)</span>
+          </div>
+          <div id="strandMgmtList" class="strand-mgmt-list"></div>
 
           <div class="divider"></div>
 

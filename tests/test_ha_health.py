@@ -36,3 +36,48 @@ class TestHomeAssistantHealth(unittest.TestCase):
         client._handle_ws_message({"type": "snapshot", "devices": []})
         self.assertFalse(light.engine_available)
         self.assertFalse(priority.available)
+
+    def test_multi_strand_hub_and_per_strand_sync_sensor(self):
+        from homeassistant.core import HomeAssistant
+        from custom_components.govee_h6870 import coordinator
+        from custom_components.govee_h6870.button import H6870DiscoverButton
+        from custom_components.govee_h6870.light import H6870Light
+        from custom_components.govee_h6870.number import H6870MusicLatencyNumber
+        from custom_components.govee_h6870.sensor import H6870MusicStatusSensor
+
+        with patch.object(coordinator, "async_get_clientsession"):
+            client = coordinator.GoveeH6870Client(
+                unittest.mock.Mock(spec=HomeAssistant),
+                "http://localhost",
+                entry_id="entry_1",
+            )
+
+        s1 = {"id": "s1", "name": "Left", "on": True, "sync_source": "sendspin", "ddp_fps": 0.0}
+        s2 = {"id": "s2", "name": "Right", "on": True, "sync_source": "off", "ddp_fps": 0.0}
+        client._handle_ws_message(
+            {
+                "type": "snapshot",
+                "devices": [s1, s2],
+                "sendspin": {"enabled": True, "connected": True, "paired": True, "streaming": True, "latency_ms": 150},
+                "wled": {"enabled": True},
+            }
+        )
+
+        # Hub entities stay available even if devices list is empty; strand links via_device to hub
+        discover = H6870DiscoverButton(client, "entry_1")
+        latency = H6870MusicLatencyNumber(client, "entry_1")
+        light1 = H6870Light(client, "s1")
+        self.assertTrue(discover.available)
+        self.assertEqual(latency.native_value, 150.0)
+        self.assertEqual(light1.device_info["via_device"], client.hub_identifier)
+
+        # Per-strand sync sensor respects sync_source
+        sens1 = H6870MusicStatusSensor(client, "s1")
+        sens2 = H6870MusicStatusSensor(client, "s2")
+        self.assertEqual(sens1.native_value, "sendspin_streaming")
+        self.assertEqual(sens2.native_value, "disabled")
+
+        # devices_update reorders and prunes cleanly
+        client._handle_ws_message({"type": "devices_update", "devices": [s2]})
+        self.assertEqual(list(client.devices.keys()), ["s2"])
+        self.assertTrue(discover.available)

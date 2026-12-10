@@ -12,7 +12,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
 from .coordinator import GoveeH6870Client
-from .entity import H6870BaseEntity
+from .entity import H6870BaseEntity, H6870HubEntity
 
 
 async def async_setup_entry(
@@ -21,6 +21,8 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     client: GoveeH6870Client = hass.data[DOMAIN][entry.entry_id]
+    async_add_entities([H6870MusicLatencyNumber(client, entry.entry_id)])
+
     known: set[str] = set()
 
     def _add_for_device(dev_id: str) -> None:
@@ -32,7 +34,6 @@ async def async_setup_entry(
                     H6870FpsNumber(client, dev_id),
                     H6870MusicSensitivityNumber(client, dev_id),
                     H6870MusicSmoothingNumber(client, dev_id),
-                    H6870MusicLatencyNumber(client, dev_id),
                 ]
             )
 
@@ -140,7 +141,7 @@ class H6870MusicSmoothingNumber(H6870BaseEntity, NumberEntity):
         await self._client.async_send_command(self._device_id, {"music_smoothing": int(value)})
 
 
-class H6870MusicLatencyNumber(H6870BaseEntity, NumberEntity):
+class H6870MusicLatencyNumber(H6870HubEntity, NumberEntity):
     """Clock offset (ms) to align Sendspin visual flashes with room speakers."""
 
     _attr_entity_category = EntityCategory.CONFIG
@@ -152,13 +153,14 @@ class H6870MusicLatencyNumber(H6870BaseEntity, NumberEntity):
     _attr_native_unit_of_measurement = UnitOfTime.MILLISECONDS
     _attr_mode = NumberMode.SLIDER
 
-    def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
-        super().__init__(client, device_id)
-        self._attr_unique_id = f"{device_id}_music_latency_ms"
+    def __init__(self, client: GoveeH6870Client, entry_id: str | None = None) -> None:
+        super().__init__(client)
+        prefix = entry_id or client.entry_id or "engine"
+        self._attr_unique_id = f"{prefix}_music_latency_ms"
 
     @property
     def available(self) -> bool:
-        return self.engine_available and self._client.sendspin.get("enabled", True) is not False
+        return self._client.connected and self._client.sendspin.get("enabled", True) is not False
 
     @property
     def native_value(self) -> float:
