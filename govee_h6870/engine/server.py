@@ -839,7 +839,25 @@ def create_app(
                                 "slot_ms": slot_ms,
                             }
                         )
-                        await asyncio.sleep(max(0.10, min(0.50, slot_ms / 1000.0)))
+                        dur_s = max(0.10, min(0.50, slot_ms / 1000.0))
+                        # Send one redundant UDP packet after 22ms to eliminate Wi-Fi drops
+                        if dur_s >= 0.11:
+                            await asyncio.sleep(0.022)
+                            if stopping or ws.closed:
+                                return
+                            try:
+                                await asyncio.to_thread(
+                                    active_target.mapper_show_colors,
+                                    frame,
+                                    arm=False,
+                                    source=session_source,
+                                    rearm=False,
+                                )
+                            except (ValueError, OSError):
+                                pass
+                            await asyncio.sleep(max(0.05, dur_s - 0.022))
+                        else:
+                            await asyncio.sleep(dur_s)
                     burst += 1
             except asyncio.CancelledError:
                 return
@@ -875,7 +893,7 @@ def create_app(
                         strand_count = 1
                     led_count = strand_count * LED_COUNT
                     total_razer = strand_count * RAZER_COUNT
-                    slot_ms = max(120, min(400, int(payload.get("slot_ms", 210))))
+                    slot_ms = max(110, min(400, int(payload.get("slot_ms", 170))))
                     codebook = TernaryCodebook(total_razer)
                     await ws.send_json(
                         {
@@ -891,7 +909,7 @@ def create_app(
                     beacon_task = asyncio.create_task(beacon_loop(), name="live-mapper-beacon")
 
                 elif mtype == "set_speed":
-                    slot_ms = max(120, min(400, int(payload.get("slot_ms", slot_ms))))
+                    slot_ms = max(110, min(400, int(payload.get("slot_ms", slot_ms))))
 
                 elif mtype == "keyframe":
                     pts = payload.get("points")
@@ -903,6 +921,9 @@ def create_app(
                         "points": pts,
                     }
                     keyframes.append(kf)
+                    # Keep at most 36 evenly distributed keyframes so BA stays fast
+                    if len(keyframes) > 36:
+                        keyframes.pop(len(keyframes) // 2)
                     for item in pts:
                         idx = int(item.get("index", -1))
                         if idx >= 0:
@@ -915,6 +936,7 @@ def create_app(
                             "points_in_keyframe": len(pts),
                             "unique_razer": len(seen_obs_counts),
                             "multi_view_razer": multi_r,
+                            "led_views": dict(seen_obs_counts),
                         }
                     )
                     if len(keyframes) >= 2 and (preview_task is None or preview_task.done()):
