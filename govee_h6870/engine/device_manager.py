@@ -163,6 +163,8 @@ class H6870Device:
                         "saved_at": data.get("saved_at"),
                         "captures_used": data.get("captures_used"),
                         "stats": data.get("stats"),
+                        "cameras": data.get("cameras"),
+                        "method": data.get("method"),
                         "observed_views": [int(p.get("observed_views", 0)) for p in leds],
                     }
                     return [(float(p["x"]), float(p["y"]), float(p["z"])) for p in leds]
@@ -776,6 +778,50 @@ class H6870Device:
         if arm:
             self._notify()
 
+    @serialized
+    def mapper_show_colors(
+        self,
+        leds_243: list[RGB],
+        *,
+        arm: bool = False,
+        source: str = "mapper",
+        rearm: bool = False,
+    ) -> None:
+        """Display an arbitrary 243-LED Razer frame during structured-light 3D calibration."""
+        if not arm and self._owner != source:
+            raise ValueError("Start a calibration session before sending patterns")
+        if not self._arbiter.try_acquire(source, ttl_s=5.0, custom_priority=40, allow_when_off=True):
+            raise ValueError("Another session is controlling the strand")
+        self._take_owner(source)
+        self._stop_stream()
+        frame = list(leds_243[:RAZER_COUNT])
+        if len(frame) < RAZER_COUNT:
+            frame.extend([(0, 0, 0)] * (RAZER_COUNT - len(frame)))
+        with self._io_lock:
+            if arm:
+                self._client.set_power(True)
+                time.sleep(0.05)
+                self._client.set_brightness(self.brightness)
+                time.sleep(0.05)
+                self._client.razer_arm(True)
+                time.sleep(0.05)
+                self._client.razer_arm(True)
+                self._razer_armed = True
+                time.sleep(0.06)
+            elif rearm:
+                self._client.razer_arm(True)
+                self._razer_armed = True
+                time.sleep(0.03)
+            self._client.razer_colors(frame)
+            time.sleep(0.010)
+            self._client.razer_colors(frame)
+
+        self.on = True
+        self.mode = "mapper"
+        self.effect = ""
+        if arm:
+            self._notify()
+
     def mapper_add_capture(self, angle_deg: float, points: list[dict[str, Any]]) -> int:
         self._captures = [c for c in self._captures if c["angle_deg"] != angle_deg]
         self._captures.append({"angle_deg": angle_deg, "points": points})
@@ -784,8 +830,8 @@ class H6870Device:
     def mapper_reset(self) -> None:
         self._captures = []
 
-    def mapper_solve(self) -> dict[str, Any]:
-        result = triangulate_captures(self._captures, LED_COUNT)
+    def mapper_save_result(self, result: dict[str, Any]) -> dict[str, Any]:
+        """Persist a solved 3D map dict (from fixed-angle or live-video SfM) and activate it."""
         result["saved_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         atomic_write_json(self.map_file, result)
         self.points_3d = [(p["x"], p["y"], p["z"]) for p in result["leds"]]
@@ -793,11 +839,19 @@ class H6870Device:
             "saved_at": result["saved_at"],
             "captures_used": result.get("captures_used"),
             "stats": result.get("stats"),
+            "cameras": result.get("cameras"),
+            "method": result.get("method"),
             "observed_views": [int(p.get("observed_views", 0)) for p in result["leds"]],
         }
         self.has_camera_map = True
+        if self.mode == "stream" and self.effect:
+            self._start_stream(self.effect)
         self._notify()
         return result
+
+    def mapper_solve(self) -> dict[str, Any]:
+        result = triangulate_captures(self._captures, LED_COUNT)
+        return self.mapper_save_result(result)
 
     def mapper_clear_saved(self) -> None:
         if self.map_file.is_file():
@@ -828,6 +882,8 @@ class H6870Device:
             "saved_at": self._map_meta.get("saved_at"),
             "captures_used": self._map_meta.get("captures_used"),
             "stats": self._map_meta.get("stats"),
+            "method": self._map_meta.get("method"),
+            "cameras": self._map_meta.get("cameras"),
             "turns": self.turns,
             "top_down": self.top_down,
             "pending_captures": [

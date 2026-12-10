@@ -25,7 +25,8 @@ from ..effects.composer import (
     SyntheticAudioGenerator,
     designer_schema_dict,
 )
-from ..effects.spatial import LED_COUNT, STREAM_EFFECTS, generate_cone_spiral
+from ..effects.mapper_sfm import TernaryCodebook, solve_sfm_keyframes
+from ..effects.spatial import LED_COUNT, RAZER_COUNT, STREAM_EFFECTS, generate_cone_spiral
 from ..scenes.catalog import PALETTES
 from .config import EngineConfig, parse_cli_args
 from .device_manager import DeviceManager, H6870Device
@@ -750,6 +751,213 @@ def create_app(
                 await release_target()
         return ws
 
+    async def handle_ws_mapper(req: web.Request) -> web.WebSocketResponse:
+        """Continuous live-video RGB coded-beacon & real-time SfM 3D reconstruction WebSocket."""
+        ws = web.WebSocketResponse(heartbeat=30.0)
+        await ws.prepare(req)
+
+        session_source = f"mapper_live:{uuid4()}"
+        active_target: Any = None
+        strand_count = 1
+        led_count = LED_COUNT
+        codebook: TernaryCodebook | None = None
+        beacon_task: asyncio.Task[None] | None = None
+        preview_task: asyncio.Task[None] | None = None
+        slot_ms = 210
+        keyframes: list[dict[str, Any]] = []
+        seen_obs_counts: dict[int, int] = {}
+        stopping = False
+
+        async def stop_beacon_and_release() -> None:
+            nonlocal beacon_task, active_target, stopping
+            stopping = True
+            if beacon_task is not None:
+                beacon_task.cancel()
+                try:
+                    await beacon_task
+                except asyncio.CancelledError:
+                    pass
+                beacon_task = None
+            if active_target is not None:
+                try:
+                    await asyncio.to_thread(active_target.release_realtime_source, session_source)
+                except Exception:
+                    pass
+
+        async def run_preview_solve() -> None:
+            if active_target is None or len(keyframes) < 2 or ws.closed:
+                return
+            snap = list(keyframes)
+            try:
+                solved = await asyncio.to_thread(
+                    solve_sfm_keyframes,
+                    snap,
+                    count=led_count,
+                    strand_count=strand_count,
+                    fast_preview=True,
+                )
+                if not ws.closed:
+                    await ws.send_json({"type": "preview_3d", "map": solved})
+            except ValueError as exc:
+                if not ws.closed:
+                    await ws.send_json({"type": "preview_status", "message": str(exc)})
+            except Exception as exc:
+                _LOGGER.debug("Live SfM preview solve skipped: %s", exc)
+
+        async def beacon_loop() -> None:
+            nonlocal stopping
+            assert active_target is not None and codebook is not None
+            total_slots = codebook.slots + 1
+            burst = 0
+            try:
+                while not stopping and not ws.closed:
+                    for slot in range(total_slots):
+                        if stopping or ws.closed:
+                            return
+                        frame = codebook.frame_colors_for_slot(slot)
+                        is_first = burst == 0 and slot == 0
+                        need_rearm = (not is_first) and (slot == 0) and (burst % 4 == 0)
+                        try:
+                            await asyncio.to_thread(
+                                active_target.mapper_show_colors,
+                                frame,
+                                arm=is_first,
+                                source=session_source,
+                                rearm=need_rearm,
+                            )
+                        except (ValueError, OSError) as exc:
+                            if not ws.closed:
+                                await ws.send_json({"type": "error", "message": str(exc)})
+                            stopping = True
+                            return
+                        await ws.send_json(
+                            {
+                                "type": "slot",
+                                "burst": burst,
+                                "slot": slot,
+                                "total_slots": total_slots,
+                                "slot_ms": slot_ms,
+                            }
+                        )
+                        await asyncio.sleep(max(0.10, min(0.50, slot_ms / 1000.0)))
+                    burst += 1
+            except asyncio.CancelledError:
+                return
+
+        try:
+            async for msg in ws:
+                if msg.type != WSMsgType.TEXT:
+                    if msg.type == WSMsgType.ERROR:
+                        break
+                    continue
+                try:
+                    payload = json.loads(msg.data)
+                except json.JSONDecodeError:
+                    continue
+                mtype = payload.get("type")
+
+                if mtype == "start":
+                    await stop_beacon_and_release()
+                    stopping = False
+                    keyframes.clear()
+                    seen_obs_counts.clear()
+                    gid = str(payload.get("group_id") or "")
+                    did = str(payload.get("device_id") or "")
+                    if not gid and did.startswith("group:"):
+                        gid = did[6:]
+                    active_target = manager.groups.get(gid) if gid else manager.devices.get(did)
+                    if active_target is None:
+                        await ws.send_json({"type": "error", "message": "Select a strand or unified group first."})
+                        continue
+                    if hasattr(active_target, "members"):
+                        strand_count = max(1, len(active_target.members()))
+                    else:
+                        strand_count = 1
+                    led_count = strand_count * LED_COUNT
+                    total_razer = strand_count * RAZER_COUNT
+                    slot_ms = max(120, min(400, int(payload.get("slot_ms", 210))))
+                    codebook = TernaryCodebook(total_razer)
+                    await ws.send_json(
+                        {
+                            "type": "started",
+                            "target_name": active_target.name,
+                            "led_count": led_count,
+                            "razer_count": total_razer,
+                            "strand_count": strand_count,
+                            "slot_ms": slot_ms,
+                            "codebook": codebook.to_client_dict(),
+                        }
+                    )
+                    beacon_task = asyncio.create_task(beacon_loop(), name="live-mapper-beacon")
+
+                elif mtype == "set_speed":
+                    slot_ms = max(120, min(400, int(payload.get("slot_ms", slot_ms))))
+
+                elif mtype == "keyframe":
+                    pts = payload.get("points")
+                    if not isinstance(pts, list) or len(pts) < 6:
+                        continue
+                    kf = {
+                        "burst": int(payload.get("burst", len(keyframes))),
+                        "aspect": float(payload.get("aspect", 4.0 / 3.0)),
+                        "points": pts,
+                    }
+                    keyframes.append(kf)
+                    for item in pts:
+                        idx = int(item.get("index", -1))
+                        if idx >= 0:
+                            seen_obs_counts[idx] = seen_obs_counts.get(idx, 0) + 1
+                    multi_r = sum(1 for c in seen_obs_counts.values() if c >= 2)
+                    await ws.send_json(
+                        {
+                            "type": "keyframe_ack",
+                            "keyframes": len(keyframes),
+                            "points_in_keyframe": len(pts),
+                            "unique_razer": len(seen_obs_counts),
+                            "multi_view_razer": multi_r,
+                        }
+                    )
+                    if len(keyframes) >= 2 and (preview_task is None or preview_task.done()):
+                        preview_task = asyncio.create_task(run_preview_solve(), name="live-mapper-preview")
+
+                elif mtype == "finish":
+                    target_to_save = active_target
+                    await stop_beacon_and_release()
+                    active_target = None
+                    if preview_task is not None and not preview_task.done():
+                        preview_task.cancel()
+                        try:
+                            await preview_task
+                        except asyncio.CancelledError:
+                            pass
+                    if target_to_save is None:
+                        await ws.send_json({"type": "error", "message": "No active scan session."})
+                        continue
+                    try:
+                        solved = await asyncio.to_thread(
+                            solve_sfm_keyframes,
+                            list(keyframes),
+                            count=led_count,
+                            strand_count=strand_count,
+                            fast_preview=False,
+                        )
+                        saved = await asyncio.to_thread(target_to_save.mapper_save_result, solved)
+                        await ws.send_json({"type": "saved", "map": saved})
+                    except Exception as exc:
+                        await ws.send_json({"type": "error", "message": str(exc)})
+
+                elif mtype == "cancel":
+                    await stop_beacon_and_release()
+                    active_target = None
+                    keyframes.clear()
+                    seen_obs_counts.clear()
+                    await ws.send_json({"type": "cancelled"})
+        finally:
+            await stop_beacon_and_release()
+            if preview_task is not None and not preview_task.done():
+                preview_task.cancel()
+        return ws
+
     async def handle_ws(req: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(heartbeat=30.0)
         await ws.prepare(req)
@@ -815,6 +1023,7 @@ def create_app(
             web.get("/static/{filename}", handle_static),
             web.get("/ws", handle_ws),
             web.get("/ws/designer", handle_ws_designer),
+            web.get("/ws/mapper", handle_ws_mapper),
             web.get("/api/info", handle_info),
             web.get("/api/scenes", handle_scenes),
             web.get("/api/presets", handle_presets_list),

@@ -18,6 +18,7 @@
   let palettes = [];
   let selectedId = null;
   let wsConnected = false;
+  let liveMapper = null;
 
   // Curated palette RGB previews matching govee_h6870/scenes/catalog.py
   const PALETTE_SWATCHES = {
@@ -178,6 +179,14 @@
       title: 'LED Detection Threshold (10–140)',
       html: 'Brightness delta required to detect a lit bulb against the dark room background.<span class="dir"><strong>Lower (20–35):</strong> helps in bright rooms or dim/distant shots.</span><span class="dir"><strong>Higher (50–80):</strong> rejects stray reflections in dark rooms.</span>'
     },
+    liveSlotMs: {
+      title: 'Structured-Light Beacon Speed',
+      html: 'Time spent on each RGB symbol slot (Sync White + 9 error-correcting RGB slots = 1 complete 3D keyframe).<span class="dir"><strong>Balanced (210 ms):</strong> ~2.1s per keyframe — ideal for smooth handheld walking on normal Wi-Fi.</span><span class="dir"><strong>Steady / Slow Wi-Fi (260–320 ms):</strong> more frames per slot if your Wi-Fi drops UDP packets or room is dim.</span>'
+    },
+    liveThresh: {
+      title: 'Live Blob Contrast Threshold (10–120)',
+      html: 'Local peak-vs-ring brightness contrast needed to track an LED.<span class="dir"><strong>Default (32):</strong> detects all 500 bulbs while rejecting ambient room walls.</span><span class="dir"><strong>Lower (18–26):</strong> picks up dimmer or recessed interior bulbs.</span><span class="dir"><strong>Higher (45–70):</strong> filters out glossy ornament reflections.</span>'
+    },
     layerAxis: {
       title: 'Geometry Axis',
       html: '<span class="dir"><strong>z:</strong> bottom to top height</span><span class="dir"><strong>angle:</strong> around the tree trunk (0&ndash;360&deg;)</span><span class="dir"><strong>radius:</strong> center trunk out to branch tips</span><span class="dir"><strong>spiral:</strong> diagonal candy-cane wrap</span><span class="dir"><strong>index:</strong> LED 0&rarr;249 along the wire</span><span class="dir"><strong>sphere / base / center:</strong> 3D bursts or strand scroll origin</span>'
@@ -313,6 +322,9 @@
       p.classList.toggle('active', p.id === 'tab-' + tabName);
     });
     hideTooltip(true);
+    if (prevTab === 'mapper' && tabName !== 'mapper' && liveMapper?.isRunning()) {
+      liveMapper.cancel();
+    }
     if (tabName === 'mapper') loadCurrentMap();
     if (tabName === 'designer') openDesigner();
     else if (prevTab === 'designer') closeDesigner();
@@ -428,6 +440,7 @@
 
   function selectStrand(devId) {
     if (!devId || devId === selectedId) return;
+    if (liveMapper?.isRunning()) liveMapper.cancel();
     selectedId = devId;
     renderUI();
     loadCurrentMap();
@@ -1295,40 +1308,53 @@
   function updateMapMetaBox() {
     const m = currentMapData;
     if (!m) return;
+    const st = m.stats || {};
+    const sfmExtra = st.arc_deg !== undefined
+      ? ` · Arc: <strong>${st.arc_deg}°</strong> · Reproj err: <strong>${st.reproj_err_pct ?? '?'}%</strong>`
+      : '';
+    if (m.preview) {
+      $('mapSourceBadge').textContent = `LIVE 3D PREVIEW · ${m.captures_used || 0} views`;
+      $('mapSourceBadge').style.color = 'var(--ok-text)';
+      $('mapSourceBadge').style.borderColor = 'var(--ok-border)';
+      $('mapMetaBox').className = 'info-box ok';
+      $('mapMetaBox').innerHTML =
+        `<strong>Live Video 3D Reconstruction</strong> (${m.led_count} LEDs · ${m.captures_used || 0} keyframes)<br>` +
+        `2+ views: <strong>${st.multi_view_leds ?? '?'}</strong> · 1 view: <strong>${st.single_view_leds ?? '?'}</strong> · Wrapped: <strong>${st.interpolated_leds ?? '?'}</strong>${sfmExtra}`;
+      return;
+    }
     const pend = (m.pending_captures || []).length
       ? ` · Pending: ${(m.pending_captures || []).map(c => `${c.angle_deg}° (${c.points})`).join(', ')}`
       : '';
     if (m.group_id) {
       const isJoint = m.has_joint_camera_map && m.arrangement === 'joint_camera_map';
-      const st = m.stats || {};
       const arrMap = {
         stacked: 'Stacked Unified',
         interleaved: 'Interleaved Unified',
         side_by_side: 'Side-by-Side Unified',
-        joint_camera_map: 'Joint Camera 3D',
+        joint_camera_map: m.method === 'live_video_sfm' ? 'Live Video 3D' : 'Joint Camera 3D',
       };
-      const arrLabel = isJoint ? 'Joint Camera 3D' : (arrMap[m.arrangement] || 'Unified');
+      const arrLabel = isJoint ? (m.method === 'live_video_sfm' ? 'Live Video 3D' : 'Joint Camera 3D') : (arrMap[m.arrangement] || 'Unified');
       $('mapSourceBadge').textContent = `${arrLabel} · ${m.led_count} LEDs`;
       $('mapSourceBadge').style.color = isJoint ? 'var(--ok-text)' : '';
       $('mapSourceBadge').style.borderColor = isJoint ? 'var(--ok-border)' : '';
       $('mapMetaBox').className = isJoint ? 'info-box ok' : 'info-box';
       $('mapMetaBox').innerHTML = isJoint
-        ? `<strong>Joint Camera 3D Map</strong> (${m.led_count} LEDs across ${m.strand_count} strands · ${m.captures_used || '?'} angles)<br>` +
-          `2+ views: <strong>${st.multi_view_leds ?? '?'}</strong> · 1 view: <strong>${st.single_view_leds ?? '?'}</strong> · Interpolated: <strong>${st.interpolated_leds ?? '?'}</strong>${esc(pend)}`
+        ? `<strong>${esc(arrLabel)} Map</strong> (${m.led_count} LEDs across ${m.strand_count} strands · ${m.captures_used || '?'} views)<br>` +
+          `2+ views: <strong>${st.multi_view_leds ?? '?'}</strong> · 1 view: <strong>${st.single_view_leds ?? '?'}</strong> · Wrapped: <strong>${st.interpolated_leds ?? '?'}</strong>${sfmExtra}${esc(pend)}`
         : `<strong>Unified ${esc(arrLabel)} Canvas</strong> (${m.led_count} LEDs across ${m.strand_count} strands)<br>` +
-          `Drag to inspect the combined 3D canvas, download a combined .xmodel, or run a joint ${m.razer_count || 486}-step camera scan on the right.${esc(pend)}`;
+          `Drag to inspect the combined 3D canvas, download a combined .xmodel, or run a Live Video 3D Scan on the right.${esc(pend)}`;
       return;
     }
     if (m.has_camera_map) {
-      const st = m.stats || {};
       const when = m.saved_at ? new Date(m.saved_at).toLocaleString() : 'saved on disk';
-      $('mapSourceBadge').textContent = 'Calibrated Camera 3D';
+      const title = m.method === 'live_video_sfm' ? 'Live Video 3D' : 'Calibrated Camera 3D';
+      $('mapSourceBadge').textContent = title;
       $('mapSourceBadge').style.color = 'var(--ok-text)';
       $('mapSourceBadge').style.borderColor = 'var(--ok-border)';
       $('mapMetaBox').className = 'info-box ok';
       $('mapMetaBox').innerHTML =
-        `<strong>Saved Camera 3D Map</strong> (${m.led_count} LEDs · ${m.captures_used || '?'} angles · ${esc(when)})<br>` +
-        `2+ views: <strong>${st.multi_view_leds ?? '?'}</strong> · 1 view: <strong>${st.single_view_leds ?? '?'}</strong> · Interpolated: <strong>${st.interpolated_leds ?? '?'}</strong>${esc(pend)}`;
+        `<strong>${esc(title)} Map</strong> (${m.led_count} LEDs · ${m.captures_used || '?'} views · ${esc(when)})<br>` +
+        `2+ views: <strong>${st.multi_view_leds ?? '?'}</strong> · 1 view: <strong>${st.single_view_leds ?? '?'}</strong> · Wrapped: <strong>${st.interpolated_leds ?? '?'}</strong>${sfmExtra}${esc(pend)}`;
     } else {
       $('mapSourceBadge').textContent = 'Ideal Cone Spiral';
       $('mapSourceBadge').style.color = '';
@@ -1336,7 +1362,7 @@
       $('mapMetaBox').className = 'info-box';
       $('mapMetaBox').innerHTML =
         `<strong>Default Parametric Cone Spiral</strong> (${m.led_count} LEDs · ${m.turns || 11} turns · ${m.top_down ? 'top-down' : 'bottom-up'})<br>` +
-        `Drag the 3D view to inspect wrap geometry, or capture 2+ camera angles on the right to calibrate.${esc(pend)}`;
+        `Drag the 3D view to inspect wrap geometry, or run a Live Video 3D Scan on the right to calibrate.${esc(pend)}`;
     }
   }
 
@@ -1390,11 +1416,17 @@
     });
     ctx.stroke();
 
+    const hasQuality = Boolean(
+      currentMapData.has_camera_map ||
+      currentMapData.has_joint_camera_map ||
+      currentMapData.method === 'live_video_sfm' ||
+      currentMapData.preview
+    );
     const sorted = [...proj].sort((a, b) => a.depth - b.depth);
     const n = Math.max(1, leds.length - 1);
     for (const p of sorted) {
       let color;
-      if (previewColorMode === 'quality' && currentMapData.has_camera_map) {
+      if (previewColorMode === 'quality' && hasQuality) {
         color = p.observed_views >= 2 ? '#10b981' : (p.observed_views === 1 ? '#38bdf8' : '#f59e0b');
       } else {
         const hue = (p.index / n) * 290;
@@ -1409,12 +1441,58 @@
     }
     ctx.globalAlpha = 1;
 
+    // Draw 3D camera walk trajectory when solved by Live Video SfM
+    const cams = currentMapData.cameras;
+    if (Array.isArray(cams) && cams.length > 0) {
+      const camPts = cams.map(c => {
+        const [cx0, cy0, cz0] = c.pos || [0, -1.5, 0.5];
+        const dist = Math.hypot(cx0, cy0, cz0 - 0.5) || 1;
+        const cap = Math.min(dist, 1.32) / dist;
+        const px = cx0 * cap;
+        const py = cy0 * cap;
+        const pz = 0.5 + (cz0 - 0.5) * cap;
+        return { ...project(px, py, pz), burst: c.burst };
+      });
+      if (camPts.length >= 2) {
+        ctx.save();
+        ctx.strokeStyle = 'rgba(56, 189, 248, 0.55)';
+        ctx.lineWidth = 1.5;
+        ctx.setLineDash([4, 4]);
+        ctx.beginPath();
+        camPts.forEach((cp, idx) => {
+          if (idx === 0) ctx.moveTo(cp.sx, cp.sy); else ctx.lineTo(cp.sx, cp.sy);
+        });
+        ctx.stroke();
+        ctx.restore();
+      }
+      const centerP = project(0, 0, 0.5);
+      for (const cp of camPts) {
+        ctx.strokeStyle = 'rgba(226, 232, 240, 0.22)';
+        ctx.lineWidth = 1;
+        ctx.beginPath();
+        ctx.moveTo(cp.sx, cp.sy);
+        ctx.lineTo(cp.sx + (centerP.sx - cp.sx) * 0.22, cp.sy + (centerP.sy - cp.sy) * 0.22);
+        ctx.stroke();
+
+        ctx.fillStyle = '#f8fafc';
+        ctx.strokeStyle = '#38bdf8';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(cp.sx, cp.sy, 3.4, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+    }
+
     ctx.fillStyle = 'rgba(203,213,225,0.82)';
     ctx.font = '11px -apple-system, BlinkMacSystemFont, sans-serif';
-    const label = currentMapData.has_camera_map ? 'Camera 3D' : 'Cone Spiral';
-    const legend = (previewColorMode === 'quality' && currentMapData.has_camera_map)
-      ? `${label} · Green: 2+ views  Blue: 1 view  Amber: interpolated`
-      : `${label} · Red = LED 0 → Violet = LED ${leds.length - 1}`;
+    const label = currentMapData.method === 'live_video_sfm'
+      ? (currentMapData.preview ? 'Live SfM 3D' : 'Live Video 3D')
+      : (hasQuality ? 'Camera 3D' : 'Cone Spiral');
+    const camNote = Array.isArray(cams) && cams.length ? ` · ${cams.length} cam views` : '';
+    const legend = (previewColorMode === 'quality' && hasQuality)
+      ? `${label}${camNote} · Green: 2+ views  Blue: 1 view  Amber: wrapped`
+      : `${label}${camNote} · Red = LED 0 → Violet = LED ${leds.length - 1}`;
     ctx.fillText(legend, 10, h - 10);
   }
 
@@ -1514,12 +1592,73 @@
       overlay.height = video.videoHeight || 360;
       cameraReady = true;
       if (!isCapturing) $('btnCapture').disabled = false;
+      if (!liveMapper?.isRunning()) $('btnLiveStart').disabled = false;
       updateCaptureBtnLabel();
-      mlog(`Camera ready (${overlay.width}x${overlay.height}).`);
+      mlog(`Camera ready (${video.videoWidth}x${video.videoHeight}). Press Start Live Scan and walk smoothly around your tree!`);
     } catch (e) {
       mlog('Camera error: ' + e.message);
     }
   };
+
+  if (typeof window.createLiveVideoMapper === 'function' && $('camHud')) {
+    liveMapper = window.createLiveVideoMapper({
+      video,
+      liveCanvas: $('camHud'),
+      relWsUrl,
+      getTarget: () => currentDev(),
+      getThresh: () => parseInt($('liveThresh').value, 10) || 32,
+      getSlotMs: () => parseInt($('liveSlotMs').value, 10) || 210,
+      onLog: msg => mlog(msg),
+      onStats: text => {
+        const box = $('liveScanStats');
+        if (box) {
+          box.textContent = text;
+          box.className = text.startsWith('3D LIVE') || text.startsWith('Saved!')
+            ? 'info-box ok live-stats-bar'
+            : (text.startsWith('Error') ? 'info-box warn live-stats-bar' : 'info-box live-stats-bar');
+        }
+      },
+      onPreviewMap: mapData => {
+        currentMapData = mapData;
+        updateMapMetaBox();
+        draw3DMap();
+      },
+      onSavedMap: () => {
+        loadCurrentMap();
+      },
+      onStateChange: ({ running, keyframes }) => {
+        $('btnLiveStart').style.display = running ? 'none' : 'inline-flex';
+        $('btnLiveStart').disabled = running || !cameraReady;
+        $('btnLiveFinish').style.display = running ? 'inline-flex' : 'none';
+        $('btnLiveFinish').disabled = !running || (keyframes || 0) < 2;
+        $('btnLiveFinish').textContent = (keyframes || 0) >= 2
+          ? `Finish & Save 3D Map (${keyframes} views)`
+          : `Collecting views (${keyframes || 0}/2 min)...`;
+        $('btnLiveCancel').style.display = running ? 'inline-flex' : 'none';
+        $('btnCapture').disabled = running || isCapturing || !cameraReady;
+      },
+    });
+  }
+
+  $('btnLiveStart').onclick = () => {
+    if (isCapturing) return;
+    liveMapper?.start();
+  };
+  $('btnLiveFinish').onclick = () => {
+    $('btnLiveFinish').disabled = true;
+    $('btnLiveFinish').textContent = 'Solving & Saving...';
+    liveMapper?.finish();
+  };
+  $('btnLiveCancel').onclick = () => {
+    liveMapper?.cancel();
+    loadCurrentMap();
+  };
+  $('liveSlotMs').onchange = () => {
+    liveMapper?.setSlotMs(parseInt($('liveSlotMs').value, 10) || 210);
+  };
+  window.addEventListener('beforeunload', () => {
+    if (liveMapper?.isRunning()) liveMapper.cancel();
+  });
 
   $('btnStopCapture').onclick = () => {
     if (!isCapturing) return;

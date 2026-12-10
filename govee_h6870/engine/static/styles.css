@@ -1579,8 +1579,47 @@ input[type="range"].kelvin-range::-moz-range-track {
   width: 100%;
   display: block;
   aspect-ratio: 4 / 3;
-  object-fit: cover;
+  object-fit: contain;
   background: #05080f;
+}
+
+.cam-wrap #camHud {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  pointer-events: none;
+}
+
+.live-stats-bar {
+  margin-top: 10px;
+  font-size: 0.8rem;
+}
+
+.legacy-mapper {
+  margin-top: 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-well);
+}
+
+.legacy-mapper summary {
+  cursor: pointer;
+  padding: 8px 12px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+  user-select: none;
+}
+
+.legacy-mapper summary:hover {
+  color: var(--text-primary);
+}
+
+.legacy-mapper-body {
+  padding: 4px 12px 12px;
+  border-top: 1px solid var(--border-subtle);
 }
 
 .cam-crosshair {
