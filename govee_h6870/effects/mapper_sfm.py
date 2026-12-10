@@ -1018,11 +1018,15 @@ def solve_sfm_keyframes(
     view_errs: dict[int, list[float]] = {}
     for (j, _pid), e in reproj.items():
         view_errs.setdefault(j, []).append(e)
+    view_in_counts = [sum(1 for jj, _p in inliers if jj == j) for j in range(len(views))]
+    pos_counts = [float(c) for c in view_in_counts if c > 0]
+    med_v_in = _median(pos_counts) if pos_counts else 0.0
+    min_v_in = max(10, min(18, int(round(0.30 * med_v_in))))
     bad_views: set[int] = set()
     for j in range(len(views)):
-        v_in = sum(1 for jj, _p in inliers if jj == j)
+        v_in = view_in_counts[j]
         v_med = _median(view_errs[j]) if view_errs.get(j) else 9.9
-        if v_in < 10 or v_med > max(0.075, med_err * 3.0):
+        if v_in < min_v_in or v_med > max(0.075, med_err * 3.0):
             bad_views.add(j)
     if len(views) - len(bad_views) >= 2 and bad_views:
         inliers = {(j, pid) for (j, pid) in inliers if j not in bad_views}
@@ -1062,6 +1066,50 @@ def solve_sfm_keyframes(
     ez = _vec_unit(up_world)
     if _vec_norm(ez) < 1e-6:
         ez = [0.0, 0.0, 1.0]
+
+    # Pre-alignment narrow-baseline parallax & 3D spatial envelope filter:
+    # Demote depth blow-ups (e.g. 2-view narrow-parallax points) BEFORE trunk fitting & Stage 4 interpolation!
+    good_view_set = set(good_view_ids)
+    if len(pts_map) > 16:
+        min_cos_parallax = math.cos(math.radians(6.0))
+        to_demote: set[int] = set()
+        for pid, p in pts_map.items():
+            rays: list[list[float]] = []
+            for j in good_view_ids:
+                if (j, pid) in inliers:
+                    c_w = cam_centers_raw[j]
+                    rays.append(_vec_unit([p[0] - c_w[0], p[1] - c_w[1], p[2] - c_w[2]]))
+            if len(rays) < 2:
+                to_demote.add(pid)
+                continue
+            # Check widest ray convergence angle across all inlier views of this point
+            min_dot = 1.0
+            for i_r in range(len(rays)):
+                for j_r in range(i_r + 1, len(rays)):
+                    d = _vec_dot(rays[i_r], rays[j_r])
+                    if d < min_dot:
+                        min_dot = d
+            if len(rays) <= 2 and min_dot > min_cos_parallax:
+                to_demote.add(pid)
+
+        # Robust 3D MAD envelope filter on surviving points
+        surv = [p for pid, p in pts_map.items() if pid not in to_demote]
+        if len(surv) >= 12:
+            mx = _median([p[0] for p in surv])
+            my = _median([p[1] for p in surv])
+            mz = _median([p[2] for p in surv])
+            dists = [math.sqrt((p[0] - mx) ** 2 + (p[1] - my) ** 2 + (p[2] - mz) ** 2) for p in surv]
+            med_d = max(1e-4, _median(dists))
+            env_lim = 3.2 * med_d
+            for pid, p in pts_map.items():
+                if pid in to_demote:
+                    continue
+                if math.sqrt((p[0] - mx) ** 2 + (p[1] - my) ** 2 + (p[2] - mz) ** 2) > env_lim:
+                    to_demote.add(pid)
+
+        if len(pts_map) - len(to_demote) >= 10:
+            for pid in to_demote:
+                del pts_map[pid]
 
     # Point cloud centroid
     n_p = len(pts_map)
@@ -1117,7 +1165,6 @@ def solve_sfm_keyframes(
         })
 
     # Estimate angular arc covered by the walk around the tree (good views only)
-    good_view_set = set(good_view_ids)
     cam_angles = [math.atan2(cam_centers[j][1], cam_centers[j][0]) for j in good_view_ids]
     arc_deg = 0.0
     if len(cam_angles) >= 2:
@@ -1203,18 +1250,19 @@ def solve_sfm_keyframes(
             interp_count += 1
             final_views[pid] = 0
 
-    # Canonical normalization: preserve trunk-centered (x, y) in [-1, 1] via 97th-percentile radius, z in [0, 1]
+    # Canonical normalization: preserve trunk-centered (x, y) in [-1, 1] and z in [0, 1] via robust percentiles
     cx, cy = 0.0, 0.0
-    zs = [p[2] for p in full_pts]
-    zmin, zmax = min(zs), max(zs)
+    zs_sorted = sorted(p[2] for p in full_pts)
+    zmin = zs_sorted[min(count - 1, int(count * 0.015))]
+    zmax = zs_sorted[min(count - 1, int(count * 0.985))]
     zspan = max(1e-4, zmax - zmin)
     radii = sorted(math.hypot(p[0] - cx, p[1] - cy) for p in full_pts)
-    scale_r = max(1e-4, radii[min(count - 1, int(count * 0.97))])
+    scale_r = max(1e-4, radii[min(count - 1, int(count * 0.96))])
 
     norm: list[Point3D] = [
         (
-            max(-1.1, min(1.1, (p[0] - cx) / scale_r)),
-            max(-1.1, min(1.1, (p[1] - cy) / scale_r)),
+            max(-1.08, min(1.08, (p[0] - cx) / scale_r)),
+            max(-1.08, min(1.08, (p[1] - cy) / scale_r)),
             max(0.0, min(1.0, (p[2] - zmin) / zspan)),
         )
         for p in full_pts
