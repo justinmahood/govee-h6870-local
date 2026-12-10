@@ -129,7 +129,7 @@ class TestUnifiedSpatialAndAudio(unittest.TestCase):
 
     def test_volumetric_3d_showcase_scenes(self) -> None:
         expected_scenes = (
-            "3D: Talking Face",
+            "3D: Tree Face",
             "3D: Metaballs",
             "3D: Double Helix",
             "3D: Torus",
@@ -140,7 +140,7 @@ class TestUnifiedSpatialAndAudio(unittest.TestCase):
             "3D: Campfire",
         )
         palette_driven = {
-            "3D: Talking Face",
+            "3D: Tree Face",
             "3D: Metaballs",
             "3D: Double Helix",
             "3D: Torus",
@@ -232,9 +232,9 @@ class TestUnifiedSpatialAndAudio(unittest.TestCase):
         self.assertAlmostEqual(p_test[0], 0.0, places=4)
         self.assertAlmostEqual(p_test[1], -1.0, places=4)
         self.assertAlmostEqual(p_test[2], 0.5, places=4)
-        # Talking Face live-updates when points mutate in place
+        # Tree Face live-updates when points mutate in place
         live_pts = list(pts_500)
-        face_fn = STREAM_EFFECTS["3D: Talking Face"](live_pts, lambda: 50.0, lambda: pal_a)
+        face_fn = STREAM_EFFECTS["3D: Tree Face"](live_pts, lambda: 50.0, lambda: pal_a)
         f_front = face_fn(0.1)
         live_pts[:] = rotate_points_z(pts_500, 90.0)
         f_rot = face_fn(0.101)
@@ -366,7 +366,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         self.assertGreater(sbs_map["leds"][250]["x"], 0.0)
 
         # Start single-pass 500-LED stream and confirm both physical controllers receive Razer frames
-        rcmd = await self.client.post(f"/api/groups/{gid}/command", json={"effect": "3D: Talking Face"})
+        rcmd = await self.client.post(f"/api/groups/{gid}/command", json={"effect": "3D: Tree Face"})
         self.assertEqual(rcmd.status, 200)
         await asyncio.sleep(0.12)
         # Rotate Facing Angle live on the fly without interrupting the active stream

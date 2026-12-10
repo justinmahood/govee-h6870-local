@@ -135,7 +135,7 @@
     },
     frontYaw: {
       title: '3D Facing Angle (&minus;180&deg; to +180&deg;)',
-      html: 'Rotates which way directional 3D effects (like <em>Talking Face</em>, <em>Singing Tree</em>, and <em>Plane</em>) point around your tree so scan start angle does not matter.<span class="dir"><strong>&larr; Left (&minus;&deg;):</strong> turns front to the left.</span><span class="dir"><strong>&rarr; Right (+&deg;):</strong> turns front to the right. Saved automatically; click the readout to reset to 0&deg;.</span>'
+      html: 'Rotates which way directional 3D effects (like <em>Tree Face</em>, <em>Singing Tree</em>, and <em>Plane</em>) point around your tree so scan start angle does not matter.<span class="dir"><strong>&larr; Left (&minus;&deg;):</strong> turns front to the left.</span><span class="dir"><strong>&rarr; Right (+&deg;):</strong> turns front to the right. Saved automatically; click the readout to reset to 0&deg;.</span>'
     },
     streamFps: {
       title: 'Stream Frame Rate (10–50 FPS)',

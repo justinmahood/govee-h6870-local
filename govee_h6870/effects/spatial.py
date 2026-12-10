@@ -1020,7 +1020,7 @@ def normalize_yaw_deg(raw: Any) -> int:
 def rotate_points_z(points: list[Point3D], yaw_deg: float) -> list[Point3D]:
     """Rotate 3D points around the vertical Z axis so azimuth ``yaw_deg`` faces canonical front (-Y).
 
-    Positive ``yaw_deg`` shifts directional 3D effects (such as Talking Face and
+    Positive ``yaw_deg`` shifts directional 3D effects (such as Tree Face and
     Singing Tree) clockwise / to the right as seen looking at the front of the tree.
     """
     try:
@@ -1217,8 +1217,12 @@ def render_3d_face(
     return out
 
 
-def _eff_3d_talking_face(points: list[Point3D], get_speed, get_pal) -> EffectRenderer:
-    """Standalone animated 3D face on the tree that chats, blinks, winks, and looks around."""
+def _eff_3d_tree_face(points: list[Point3D], get_speed, get_pal) -> EffectRenderer:
+    """Resting 3D face on the tree: warm smile, natural blinking, curious gaze, and occasional wink.
+
+    Mouth stays closed in a friendly smile until speech/TTS takes over via
+    Make the Tree Talk or the 3D Singing Tree audio visualizer.
+    """
     face_frame = [compute_face_frame(points)]
     frame_sig: list[tuple[int, float, float] | None] = [
         (len(points), points[0][0], points[0][1]) if points else None
@@ -1238,46 +1242,19 @@ def _eff_3d_talking_face(points: list[Point3D], get_speed, get_pal) -> EffectRen
         p = phase[0]
         pal = get_pal()
 
-        # 12-second expressive animation cycle:
-        # 0..4.5s lively chatting, 4.5..6.5s smile & glance + wink, 6.5..10.2s excited singing/laughing, 10.2..12s cozy smile
-        cyc = p % 12.0
-        if cyc < 4.5:
-            # Natural multi-syllable speech envelope
-            syl = (
-                0.50
-                + 0.32 * math.sin(p * 11.5)
-                + 0.24 * math.sin(p * 17.3 + 0.8)
-                + 0.18 * math.cos(p * 6.4)
-            )
-            mouth_open = max(0.0, min(0.88, (syl - 0.25) * 1.15))
-            brow_lift = 0.022 * mouth_open
-            blush = 0.25
-        elif cyc < 6.5:
-            mouth_open = 0.0
-            brow_lift = 0.015 * max(0.0, math.sin((cyc - 4.5) * math.pi / 2.0))
-            blush = 0.45
-        elif cyc < 10.2:
-            # Joyful chorus / laughing burst
-            syl = 0.55 + 0.35 * math.sin(p * 9.2) + 0.22 * math.sin(p * 14.8 + 1.4)
-            mouth_open = max(0.08, min(1.0, syl * 0.95))
-            brow_lift = 0.036 * max(0.0, math.sin(p * 4.6))
-            blush = 0.60
-        else:
-            mouth_open = 0.0
-            brow_lift = 0.0
-            blush = 0.20
-
-        # Periodic natural blink every ~3.4s, plus a cheeky right-eye wink at cyc ~ 5.2s
-        b_cyc = p % 3.4
-        blink = math.sin((b_cyc / 0.20) * math.pi) if b_cyc < 0.20 else 0.0
-        wink_r = math.sin(((cyc - 5.05) / 0.42) * math.pi) if 5.05 <= cyc <= 5.47 else 0.0
+        # Natural periodic blink every ~3.8s, plus an occasional subtle wink every ~16s
+        b_cyc = p % 3.8
+        blink = math.sin((b_cyc / 0.19) * math.pi) if b_cyc < 0.19 else 0.0
+        w_cyc = p % 16.0
+        wink_r = math.sin(((w_cyc - 9.0) / 0.42) * math.pi) if 9.0 <= w_cyc <= 9.42 else 0.0
         blink_l = blink
         blink_r = max(blink, wink_r)
 
-        # Gentle curious gaze left/right across the room
-        look_x = 0.052 * math.sin(p * 0.55)
-        look_z = 0.018 * math.sin(p * 0.82 + 0.7)
-        bg_pulse = 0.15 + 0.15 * math.sin(p * 1.4)
+        # Slow, lifelike gaze across the room and gently breathing topper star
+        look_x = 0.052 * math.sin(p * 0.42)
+        look_z = 0.016 * math.sin(p * 0.65 + 0.7)
+        smile = 0.76 + 0.07 * math.sin(p * 0.55)
+        bg_pulse = 0.15 + 0.15 * math.sin(p * 1.1)
 
         eye_rgb = (115, 245, 255)
         mouth_rgb = (255, 190, 28)
@@ -1292,14 +1269,14 @@ def _eff_3d_talking_face(points: list[Point3D], get_speed, get_pal) -> EffectRen
         return render_3d_face(
             points,
             face_frame=face_frame[0],
-            mouth_open=mouth_open,
-            smile=0.75,
+            mouth_open=0.0,
+            smile=smile,
             blink_l=blink_l,
             blink_r=blink_r,
             look_x=look_x,
             look_z=look_z,
-            brow_lift=brow_lift,
-            blush=blush,
+            brow_lift=0.0,
+            blush=0.0,
             bg_pulse=bg_pulse,
             eye_rgb=eye_rgb,
             mouth_rgb=mouth_rgb,
@@ -1419,7 +1396,7 @@ def _eff_2d_rainbow(points: list[Point3D], get_speed, get_pal) -> EffectRenderer
 
 
 STREAM_EFFECTS: dict[str, EffectBuilder] = {
-    "3D: Talking Face": _eff_3d_talking_face,
+    "3D: Tree Face": _eff_3d_tree_face,
     "3D: Metaballs": _eff_3d_metaballs,
     "3D: Double Helix": _eff_3d_helix,
     "3D: Torus": _eff_3d_torus,
