@@ -316,6 +316,7 @@ class StrandGroup:
         src = self._source_id()
         msrc = self._active_music_source
         self._active_music_source = None
+        self._music_baseline = None
 
         def _rel(_i: int, d: H6870Device) -> None:
             d.release_realtime_source(src)
