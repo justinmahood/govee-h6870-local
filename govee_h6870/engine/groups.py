@@ -720,6 +720,8 @@ class StrandGroup:
         rearm: bool = False,
     ) -> None:
         """Display an arbitrary N*243-LED Razer frame across all member strands simultaneously."""
+        if self._closed:
+            raise ValueError("Group has been removed")
         devs = self.members()
         if not devs:
             raise ValueError("Group has no registered member strands")

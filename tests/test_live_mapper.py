@@ -278,6 +278,8 @@ class _FakeClient:
         self.ip = ip
         self.sent_frames: list[list[tuple[int, int, int]]] = []
         self.armed: list[bool] = []
+        self.brightness_calls: list[int] = []
+        self.power_calls: list[bool] = []
 
     def close(self) -> None:
         pass
@@ -285,10 +287,13 @@ class _FakeClient:
     def get_status(self, **_kwargs):
         return {"onOff": 1, "brightness": 80, "color": {"r": 255, "g": 200, "b": 100}, "colorTemInKelvin": 0}
 
-    def set_power(self, _on: bool) -> None:
-        pass
+    def set_power(self, on: bool) -> None:
+        self.power_calls.append(bool(on))
 
-    def set_brightness(self, _pct: int) -> None:
+    def set_brightness(self, pct: int) -> None:
+        self.brightness_calls.append(int(pct))
+
+    def set_color(self, *_args, **_kwargs) -> None:
         pass
 
     def razer_arm(self, enable: bool) -> None:
@@ -407,15 +412,22 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
         mgr = self.app[KEY_MANAGER]
         for dev_id in ("h6870_0210", "h6870_0211"):
             dev = mgr.devices[dev_id]
-            self.assertFalse(dev.to_dict().get("active_source"), f"Expected lease released on {dev_id}")
+            self.assertIsNone(dev._owner, f"Expected owner released on {dev_id}")
+            self.assertIsNone(dev._arbiter.active_source(), f"Expected arbiter lease released on {dev_id}")
+            self.assertNotEqual(dev.mode, "mapper", f"Expected mode restored on {dev_id}")
+            self.assertFalse(dev._hw_brightness_dimmed, f"Expected hardware brightness restored on {dev_id}")
+            self.assertEqual(dev._client.brightness_calls[-1], dev.brightness)
 
     async def test_ws_mapper_cancel_releases_device_lease(self) -> None:
+        dev = self.app[KEY_MANAGER].devices["h6870_0210"]
+        dev.brightness = 90
         async with self.client.ws_connect("/ws/mapper") as ws:
             await ws.send_json({"type": "start", "device_id": "h6870_0210", "slot_ms": 120})
             started = await ws.receive_json(timeout=5.0)
             self.assertEqual(started["type"], "started", started)
             self.assertEqual(started["led_count"], 250)
 
+            # Immediately cancel while arm=True (~210ms) may still be in-flight
             await ws.send_json({"type": "cancel"})
             deadline = asyncio.get_running_loop().time() + 4.0
             got_cancel = False
@@ -426,8 +438,111 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
                     break
             self.assertTrue(got_cancel)
 
+        # Wait briefly to confirm no late worker thread re-arms after cancel
+        await asyncio.sleep(0.25)
+        self.assertIsNone(dev._owner)
+        self.assertIsNone(dev._arbiter.active_source())
+        self.assertNotEqual(dev.mode, "mapper")
+        self.assertFalse(dev._hw_brightness_dimmed)
+        if dev._client.brightness_calls:
+            self.assertEqual(dev._client.brightness_calls[-1], 90)
+
+    async def test_ws_mapper_abrupt_disconnect_and_malformed_payloads(self) -> None:
         dev = self.app[KEY_MANAGER].devices["h6870_0210"]
-        self.assertFalse(dev.to_dict().get("active_source"))
+        dev.brightness = 85
+
+        ws = await self.client.ws_connect("/ws/mapper")
+        await ws.send_json({"type": "start", "device_id": "h6870_0210", "slot_ms": 120})
+        started = await ws.receive_json(timeout=5.0)
+        self.assertEqual(started["type"], "started")
+        slot_msg = await ws.receive_json(timeout=5.0)
+        self.assertEqual(slot_msg["type"], "slot")
+
+        # Send malformed / non-dict / NaN / out-of-bounds payloads; WS must stay healthy
+        await ws.send_str("[]")
+        await ws.send_str("null")
+        await ws.send_str('{"type":"set_speed","slot_ms":"bad"}')
+        await ws.send_str(
+            '{"type":"keyframe","aspect":NaN,"points":[{"index":0,"u":0.1,"v":0.2}]}'
+        )
+        await ws.send_str(
+            '{"type":"keyframe","aspect":1.33,"points":['
+            '{"index":999999,"u":0.1,"v":0.2},'
+            '{"index":0,"u":NaN,"v":0.2},'
+            '{"index":1,"u":0.1,"v":0.2},'
+            '{"index":2,"u":0.2,"v":0.2},'
+            '{"index":3,"u":0.3,"v":0.2},'
+            '{"index":4,"u":0.4,"v":0.2},'
+            '{"index":5,"u":0.5,"v":0.2},'
+            '{"index":6,"u":0.6,"v":0.2}'
+            ']}'
+        )
+        ack = None
+        for _ in range(10):
+            msg = await ws.receive_json(timeout=3.0)
+            if msg["type"] == "keyframe_ack":
+                ack = msg
+                break
+        self.assertIsNotNone(ack)
+        self.assertEqual(ack["points_in_keyframe"], 6)
+        self.assertNotIn("999999", ack["led_views"])
+        self.assertNotIn(999999, ack["led_views"])
+
+        # Abrupt disconnect mid-beacon (no cancel message) must still release lease & restore brightness
+        await ws.close()
+        await asyncio.sleep(0.3)
+        self.assertIsNone(dev._owner)
+        self.assertIsNone(dev._arbiter.active_source())
+        self.assertNotEqual(dev.mode, "mapper")
+        self.assertFalse(dev._hw_brightness_dimmed)
+        self.assertEqual(dev._client.brightness_calls[-1], 85)
+
+    async def test_brightness_restoration_off_preempted_override_and_closed_guards(self) -> None:
+        mgr = self.app[KEY_MANAGER]
+        dev = mgr.devices["h6870_0210"]
+        frame = [(10, 20, 30)] * RAZER_COUNT
+
+        # (a) Strand started OFF: hardware brightness must restore BEFORE set_power(False)
+        dev.apply_command({"brightness": 95})
+        dev.apply_command({"on": False})
+        dev._client.brightness_calls.clear()
+        dev._client.power_calls.clear()
+        dev.mapper_show_colors(frame, arm=True, source="mapper_live:off_case")
+        self.assertTrue(dev._hw_brightness_dimmed)
+        self.assertEqual(dev._client.brightness_calls[-1], 30)
+        dev.release_realtime_source("mapper_live:off_case")
+        self.assertFalse(dev._hw_brightness_dimmed)
+        self.assertEqual(dev._client.brightness_calls[-1], 95)
+        self.assertFalse(dev.on)
+        self.assertEqual(dev._client.power_calls[-1], False)
+
+        # (b) Preempted successor (Sendspin active while mapper finishes): brightness still restores
+        dev.apply_command({"on": True, "brightness": 88, "rgb": [255, 100, 50]})
+        dev.push_music_frame([(255, 0, 0)] * LED_COUNT, source="sendspin")
+        dev._client.brightness_calls.clear()
+        dev.mapper_show_colors(frame, arm=True, source="mapper_live:succ_case")
+        self.assertEqual(dev._client.brightness_calls[-1], 30)
+        dev.release_realtime_source("mapper_live:succ_case")
+        self.assertFalse(dev._hw_brightness_dimmed)
+        self.assertEqual(dev._client.brightness_calls[-1], 88)
+        dev.release_realtime_source("sendspin")
+
+        # (c) Manual command mid-scan (rgb without brightness): brightness still restores
+        dev.apply_command({"on": True, "brightness": 77, "rgb": [200, 200, 200]})
+        dev._client.brightness_calls.clear()
+        dev.mapper_show_colors(frame, arm=True, source="mapper_live:manual_case")
+        self.assertEqual(dev._client.brightness_calls[-1], 30)
+        dev.apply_command({"rgb": [0, 255, 0]})
+        self.assertFalse(dev._hw_brightness_dimmed)
+        self.assertEqual(dev._client.brightness_calls[-1], 77)
+
+        # (d) Closed device guards on mapper_show_colors & mapper_save_result
+        dev2 = mgr.devices["h6870_0211"]
+        mgr.remove_device("h6870_0211")
+        with self.assertRaises(ValueError):
+            dev2.mapper_show_colors(frame, arm=True, source="mapper_live:closed")
+        with self.assertRaises(ValueError):
+            dev2.mapper_save_result({"leds": []})
 
 
 if __name__ == "__main__":

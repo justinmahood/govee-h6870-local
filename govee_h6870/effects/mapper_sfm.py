@@ -436,19 +436,37 @@ def _expand_keyframes_to_physical(
     total_razer = RAZER_COUNT * strand_count
     cleaned_views: list[dict[int, tuple[float, float, float]]] = []
     for kf in keyframes:
-        aspect = float(kf.get("aspect", 4.0 / 3.0))
+        if not isinstance(kf, dict):
+            continue
+        try:
+            aspect = float(kf.get("aspect", 4.0 / 3.0))
+        except (TypeError, ValueError):
+            continue
+        if not math.isfinite(aspect):
+            continue
         aspect = max(0.4, min(3.0, aspect))
         obs_map: dict[int, tuple[float, float, float]] = {}
-        for item in kf.get("points", []):
-            r_idx = int(item["index"])
+        raw_pts = kf.get("points")
+        if not isinstance(raw_pts, list):
+            continue
+        for item in raw_pts:
+            if not isinstance(item, dict):
+                continue
+            try:
+                r_idx = int(item["index"])
+                u_raw = float(item["u"])
+                v_raw = float(item["v"])
+                conf_raw = float(item.get("conf", 1.0))
+            except (KeyError, TypeError, ValueError):
+                continue
             if not (0 <= r_idx < total_razer):
                 continue
+            if not (math.isfinite(u_raw) and math.isfinite(v_raw) and math.isfinite(conf_raw)):
+                continue
             # Standard right-handed camera image plane: +u = right, +v = down, +z = forward (det(R) = +1)
-            u_raw = float(item["u"])
-            v_raw = float(item["v"])
             u_iso = u_raw * aspect
             v_iso = 1.0 - 2.0 * v_raw
-            conf = max(0.1, min(1.0, float(item.get("conf", 1.0))))
+            conf = max(0.1, min(1.0, conf_raw))
             strand_i = r_idx // RAZER_COUNT
             local_r = r_idx % RAZER_COUNT
             base_phys = strand_i * LED_COUNT

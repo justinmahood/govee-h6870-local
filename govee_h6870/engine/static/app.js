@@ -1691,28 +1691,43 @@
     vfPipRaf = requestAnimationFrame(drawVfPip3D);
   }
 
+  let camOpenToken = 0;
+
   function closeViewfinder() {
+    camOpenToken += 1;
     if (vfPipRaf) { cancelAnimationFrame(vfPipRaf); vfPipRaf = 0; }
     vfPreviewMap = null;
     vfPipWrap?.classList.remove('visible');
     vfOverlay?.classList.remove('open');
     vfOverlay?.setAttribute('aria-hidden', 'true');
     stopLiveCamera();
+    if ($('btnLiveStart')) $('btnLiveStart').disabled = isCapturing || !!liveMapper?.isRunning();
   }
 
   async function openLiveCamera(deviceId = null) {
     if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
       throw new Error('Camera requires HTTPS (open via Home Assistant Ingress or localhost).');
     }
+    const myToken = ++camOpenToken;
     stopLiveCamera();
     const constraints = deviceId
       ? { video: { deviceId: { exact: deviceId }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false }
       : { video: { facingMode: 'environment', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false };
-    liveCamStream = await navigator.mediaDevices.getUserMedia(constraints);
+    const stream = await navigator.mediaDevices.getUserMedia(constraints);
+    if (myToken !== camOpenToken) {
+      stream.getTracks().forEach(t => t.stop());
+      return false;
+    }
+    liveCamStream = stream;
     liveVideo.srcObject = liveCamStream;
     await liveVideo.play();
+    if (myToken !== camOpenToken) {
+      stopLiveCamera();
+      return false;
+    }
     try {
       const all = await navigator.mediaDevices.enumerateDevices();
+      if (myToken !== camOpenToken) return false;
       videoInputs = all.filter(d => d.kind === 'videoinput');
       const activeTrack = liveCamStream.getVideoTracks()[0];
       const curId = activeTrack?.getSettings?.()?.deviceId;
@@ -1721,6 +1736,7 @@
     } catch {
       $('btnVfFlip').style.display = 'none';
     }
+    return true;
   }
 
   if (typeof window.createLiveVideoMapper === 'function' && $('camHud') && liveVideo) {
@@ -1780,12 +1796,13 @@
   }
 
   $('btnLiveStart').onclick = async () => {
-    if (isCapturing || liveMapper?.isRunning()) return;
+    if (isCapturing || liveMapper?.isRunning() || $('btnLiveStart').disabled) return;
     const target = currentDev();
     if (!target) {
       showLiveScanNotice('Select a strand or unified group first.', 'warn');
       return;
     }
+    $('btnLiveStart').disabled = true;
     showLiveScanNotice('');
     vfStatusText.textContent = 'Starting camera…';
     vfRingProg.style.strokeDashoffset = String(RING_CIRC);
@@ -1797,12 +1814,16 @@
     vfOverlay.classList.add('open');
     vfOverlay.setAttribute('aria-hidden', 'false');
     try {
-      await openLiveCamera();
+      const opened = await openLiveCamera();
+      if (!opened || !vfOverlay.classList.contains('open')) return;
       liveMapper?.start();
     } catch (err) {
+      const wasOpen = vfOverlay.classList.contains('open');
       closeViewfinder();
-      showLiveScanNotice(err.message || 'Could not start camera.', 'warn');
-      mlog('Camera error: ' + err.message);
+      if (wasOpen) {
+        showLiveScanNotice(err.message || 'Could not start camera.', 'warn');
+        mlog('Camera error: ' + err.message);
+      }
     }
   };
 

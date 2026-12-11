@@ -6,6 +6,7 @@ import asyncio
 import ipaddress
 import json
 import logging
+import math
 from pathlib import Path
 import time
 from uuid import uuid4
@@ -763,21 +764,41 @@ def create_app(
         codebook: RedBlueCodebook | None = None
         beacon_task: asyncio.Task[None] | None = None
         preview_task: asyncio.Task[None] | None = None
+        in_flight_io: asyncio.Future[Any] | None = None
         slot_ms = 185
         keyframes: list[dict[str, Any]] = []
         seen_obs_counts: dict[int, int] = {}
         stopping = False
 
+        async def run_mapper_io(fn: Any, *args: Any, **kwargs: Any) -> Any:
+            nonlocal in_flight_io
+            fut: asyncio.Future[Any] = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
+            in_flight_io = fut
+            try:
+                return await asyncio.shield(fut)
+            finally:
+                if in_flight_io is fut:
+                    in_flight_io = None
+
         async def stop_beacon_and_release() -> None:
-            nonlocal beacon_task, active_target, stopping
+            nonlocal beacon_task, in_flight_io, active_target, stopping
             stopping = True
             if beacon_task is not None:
-                beacon_task.cancel()
-                try:
-                    await beacon_task
-                except asyncio.CancelledError:
-                    pass
+                task = beacon_task
                 beacon_task = None
+                task.cancel()
+                try:
+                    await task
+                except Exception:
+                    pass
+            if in_flight_io is not None:
+                fut = in_flight_io
+                in_flight_io = None
+                if not fut.done():
+                    try:
+                        await fut
+                    except Exception:
+                        pass
             if active_target is not None:
                 try:
                     await asyncio.to_thread(active_target.release_realtime_source, session_source)
@@ -800,7 +821,10 @@ def create_app(
                     await ws.send_json({"type": "preview_3d", "map": solved})
             except ValueError as exc:
                 if not ws.closed:
-                    await ws.send_json({"type": "preview_status", "message": str(exc)})
+                    try:
+                        await ws.send_json({"type": "preview_status", "message": str(exc)})
+                    except (ConnectionResetError, RuntimeError):
+                        pass
             except Exception as exc:
                 _LOGGER.debug("Live SfM preview solve skipped: %s", exc)
 
@@ -820,7 +844,7 @@ def create_app(
                         is_first = burst == 0 and slot == 0
                         need_rearm = (not is_first) and (slot == 0) and (burst % 4 == 0)
                         try:
-                            await asyncio.to_thread(
+                            await run_mapper_io(
                                 active_target.mapper_show_colors,
                                 frame,
                                 arm=is_first,
@@ -829,7 +853,10 @@ def create_app(
                             )
                         except (ValueError, OSError) as exc:
                             if not ws.closed:
-                                await ws.send_json({"type": "error", "message": str(exc)})
+                                try:
+                                    await ws.send_json({"type": "error", "message": str(exc)})
+                                except (ConnectionResetError, RuntimeError):
+                                    pass
                             stopping = True
                             return
                         now_t = loop.time()
@@ -852,7 +879,7 @@ def create_app(
                             if stopping or ws.closed:
                                 return
                             try:
-                                await asyncio.to_thread(
+                                await run_mapper_io(
                                     active_target.mapper_show_colors,
                                     frame,
                                     arm=False,
@@ -865,7 +892,7 @@ def create_app(
                         if rem > 0.005:
                             await asyncio.sleep(rem)
                     burst += 1
-            except asyncio.CancelledError:
+            except (asyncio.CancelledError, ConnectionResetError, RuntimeError):
                 return
 
         try:
@@ -877,6 +904,8 @@ def create_app(
                 try:
                     payload = json.loads(msg.data)
                 except json.JSONDecodeError:
+                    continue
+                if not isinstance(payload, dict):
                     continue
                 mtype = payload.get("type")
 
@@ -899,8 +928,17 @@ def create_app(
                         strand_count = 1
                     led_count = strand_count * LED_COUNT
                     total_razer = strand_count * RAZER_COUNT
-                    slot_ms = max(120, min(400, int(payload.get("slot_ms", 185))))
-                    codebook = RedBlueCodebook(total_razer)
+                    try:
+                        raw_slot = float(payload.get("slot_ms", 185))
+                        slot_ms = max(120, min(400, int(raw_slot))) if math.isfinite(raw_slot) else 185
+                    except (TypeError, ValueError):
+                        slot_ms = 185
+                    try:
+                        codebook = RedBlueCodebook(total_razer)
+                    except ValueError as exc:
+                        active_target = None
+                        await ws.send_json({"type": "error", "message": str(exc)})
+                        continue
                     await ws.send_json(
                         {
                             "type": "started",
@@ -915,31 +953,78 @@ def create_app(
                     beacon_task = asyncio.create_task(beacon_loop(), name="live-mapper-beacon")
 
                 elif mtype == "set_speed":
-                    slot_ms = max(110, min(400, int(payload.get("slot_ms", slot_ms))))
+                    try:
+                        raw_slot = float(payload.get("slot_ms", slot_ms))
+                        if math.isfinite(raw_slot):
+                            slot_ms = max(110, min(400, int(raw_slot)))
+                    except (TypeError, ValueError):
+                        pass
 
                 elif mtype == "keyframe":
+                    if active_target is None or codebook is None:
+                        continue
                     pts = payload.get("points")
                     if not isinstance(pts, list) or len(pts) < 6:
                         continue
+                    total_razer = strand_count * RAZER_COUNT
+                    try:
+                        raw_aspect = float(payload.get("aspect", 4.0 / 3.0))
+                        if not math.isfinite(raw_aspect):
+                            continue
+                        aspect = max(0.4, min(3.0, raw_aspect))
+                    except (TypeError, ValueError):
+                        continue
+                    try:
+                        burst_num = int(payload.get("burst", len(keyframes)))
+                    except (TypeError, ValueError):
+                        burst_num = len(keyframes)
+                    clean_by_idx: dict[int, dict[str, Any]] = {}
+                    for item in pts[: total_razer * 2]:
+                        if not isinstance(item, dict):
+                            continue
+                        try:
+                            idx = int(item["index"])
+                            u_val = float(item["u"])
+                            v_val = float(item["v"])
+                            conf_val = float(item.get("conf", 1.0))
+                        except (KeyError, TypeError, ValueError):
+                            continue
+                        if not (0 <= idx < total_razer):
+                            continue
+                        if not (math.isfinite(u_val) and math.isfinite(v_val) and math.isfinite(conf_val)):
+                            continue
+                        conf_clamped = max(0.1, min(1.0, conf_val))
+                        prev_item = clean_by_idx.get(idx)
+                        if prev_item is None or conf_clamped >= prev_item["conf"]:
+                            clean_by_idx[idx] = {
+                                "index": idx,
+                                "u": max(-2.0, min(2.0, u_val)),
+                                "v": max(-1.0, min(2.0, v_val)),
+                                "conf": conf_clamped,
+                            }
+                        if len(clean_by_idx) >= total_razer:
+                            break
+                    clean_pts = list(clean_by_idx.values())
+                    if len(clean_pts) < 6:
+                        continue
                     kf = {
-                        "burst": int(payload.get("burst", len(keyframes))),
-                        "aspect": float(payload.get("aspect", 4.0 / 3.0)),
-                        "points": pts,
+                        "burst": burst_num,
+                        "aspect": aspect,
+                        "points": clean_pts,
                     }
                     keyframes.append(kf)
                     # Keep at most 36 evenly distributed keyframes so BA stays fast
                     if len(keyframes) > 36:
                         keyframes.pop(len(keyframes) // 2)
-                    for item in pts:
-                        idx = int(item.get("index", -1))
-                        if idx >= 0:
-                            seen_obs_counts[idx] = seen_obs_counts.get(idx, 0) + 1
+                    for item in clean_pts:
+                        idx = item["index"]
+                        seen_obs_counts[idx] = seen_obs_counts.get(idx, 0) + 1
                     multi_r = sum(1 for c in seen_obs_counts.values() if c >= 2)
                     await ws.send_json(
                         {
                             "type": "keyframe_ack",
                             "keyframes": len(keyframes),
-                            "points_in_keyframe": len(pts),
+                            "points_in_keyframe": len(clean_pts),
                             "unique_razer": len(seen_obs_counts),
                             "multi_view_razer": multi_r,
                             "led_views": dict(seen_obs_counts),
@@ -956,7 +1041,7 @@ def create_app(
                         preview_task.cancel()
                         try:
                             await preview_task
-                        except asyncio.CancelledError:
+                        except Exception:
                             pass
                     if target_to_save is None:
                         await ws.send_json({"type": "error", "message": "No active scan session."})
@@ -981,9 +1066,11 @@ def create_app(
                     seen_obs_counts.clear()
                     await ws.send_json({"type": "cancelled"})
         finally:
-            await stop_beacon_and_release()
-            if preview_task is not None and not preview_task.done():
-                preview_task.cancel()
+            try:
+                await stop_beacon_and_release()
+            finally:
+                if preview_task is not None and not preview_task.done():
+                    preview_task.cancel()
         return ws
 
     async def handle_ws(req: web.Request) -> web.WebSocketResponse:
