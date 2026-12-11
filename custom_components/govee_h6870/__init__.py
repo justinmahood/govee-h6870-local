@@ -39,7 +39,7 @@ _RGB_COLOR_VALIDATOR = vol.All(
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Govee H6870 Local from a config entry."""
-    client = GoveeH6870Client(hass, entry.data[CONF_URL])
+    client = GoveeH6870Client(hass, entry.data[CONF_URL], entry_id=entry.entry_id)
     try:
         await client.async_fetch_initial()
     except Exception as exc:
@@ -48,12 +48,25 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     client.start_ws()
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = client
 
-    # Retire legacy per-protocol sync switches now replaced by Live Sync Priority select
+    # Retire legacy per-protocol sync switches and per-strand copies of engine-wide controls
     ent_reg = er.async_get(hass)
+    hub_prefix = f"{entry.entry_id}_"
     for ent in list(er.async_entries_for_config_entry(ent_reg, entry.entry_id)):
         if ent.domain == "switch" and (
             ent.unique_id.endswith("_ddp_enabled")
             or ent.unique_id.endswith("_music_sync_enabled")
+        ):
+            ent_reg.async_remove(ent.entity_id)
+        elif (
+            ent.domain == "button"
+            and (ent.unique_id.endswith("_discover") or ent.unique_id.endswith("_reconnect_sendspin"))
+            and not ent.unique_id.startswith(hub_prefix)
+        ):
+            ent_reg.async_remove(ent.entity_id)
+        elif (
+            ent.domain == "number"
+            and ent.unique_id.endswith("_music_latency_ms")
+            and not ent.unique_id.startswith(hub_prefix)
         ):
             ent_reg.async_remove(ent.entity_id)
 

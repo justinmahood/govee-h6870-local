@@ -147,21 +147,24 @@ class H6870MusicStatusSensor(H6870EngineEntity, SensorEntity):
 
     @property
     def native_value(self) -> str:
+        sync_source = str(self._dev.get("sync_source") or "sendspin")
+        if sync_source == "off":
+            return "disabled"
         sp = self._client.sendspin
         wled = self._client.wled
         if float(self._dev.get("ddp_fps", 0.0)) > 0:
             return "ddp_live"
-        if sp.get("streaming"):
+        if sync_source == "sendspin" and sp.get("streaming"):
             return "sendspin_streaming"
         if wled.get("audiosync_streaming") or (
             self._dev.get("mode") == "music" and str(self._dev.get("effect", "")).startswith("WLED Sync:")
         ):
             return "wled_audiosync"
-        if sp.get("connected"):
+        if sync_source == "sendspin" and sp.get("connected"):
             return "sendspin_ready" if sp.get("paired") else "sendspin_unpaired"
         if wled.get("enabled"):
             return "wled_ready"
-        if not sp.get("enabled", True):
+        if sync_source == "sendspin" and not sp.get("enabled", True):
             return "disabled"
         return "disconnected"
 

@@ -1,0 +1,313 @@
+"""Multi-strand Phase 1 tests: DDP dirty slicing, WLED partial segments, device CRUD & reorder."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+import struct
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(ROOT))
+
+from aiohttp.test_utils import AioHTTPTestCase
+from govee_h6870 import __version__ as VERSION
+from govee_h6870.bridges.ddp import DDP_FLAG_PUSH, DDP_FLAG_QUERY, DDP_FLAG_VER1, DdpArtnetReceiver
+from govee_h6870.bridges.wled import WledBridge
+from govee_h6870.engine.presets import PresetStore
+from govee_h6870.engine.server import create_app
+from govee_h6870.scenes.catalog import SceneCatalog
+
+
+class _FakeSock:
+    def __init__(self) -> None:
+        self.sent: list[bytes] = []
+
+    def sendto(self, data: bytes, _addr: tuple[str, int]) -> int:
+        self.sent.append(data)
+        return len(data)
+
+
+class _FakeStrand:
+    def __init__(self, dev_id: str, *, on: bool = True, brightness: int = 100, ddp_enabled: bool = True):
+        self.id = dev_id
+        self.name = f"Strand {dev_id}"
+        self.on = on
+        self.brightness = brightness
+        self.ddp_enabled = ddp_enabled
+        self.ddp_fps = 0.0
+        self.mode = "color"
+        self.effect = ""
+        self.speed = 50
+        self.rgb = (255, 255, 255)
+        self.kelvin = 0
+        self.reverse = False
+        self.palette = "Default"
+        self.ddp_frames: list[list[tuple[int, int, int]]] = []
+        self.commands: list[dict] = []
+
+    def push_external_ddp_frame(self, leds: list[tuple[int, int, int]]) -> None:
+        self.ddp_frames.append(list(leds))
+
+    def apply_command(self, cmd: dict) -> None:
+        self.commands.append(dict(cmd))
+        if "on" in cmd:
+            self.on = bool(cmd["on"])
+        if "brightness" in cmd:
+            self.brightness = int(cmd["brightness"])
+
+
+class _FakeManager:
+    def __init__(self, strands: list[_FakeStrand], data_dir: Path):
+        self.devices = {s.id: s for s in strands}
+        self.preset_store = PresetStore(data_dir)
+        self.catalog = SceneCatalog()
+        self.sent_commands: list[tuple[str, dict]] = []
+
+    def ordered_devices(self) -> list[_FakeStrand]:
+        return list(self.devices.values())
+
+    def send_command(self, dev_id: str, cmd: dict) -> None:
+        self.sent_commands.append((dev_id, dict(cmd)))
+        self.devices[dev_id].apply_command(cmd)
+
+
+class TestMultiStrandDdp(unittest.TestCase):
+    def _make_ddp_packet(self, offset_bytes: int, rgb_bytes: bytes, *, push: bool = True) -> bytes:
+        flags = DDP_FLAG_VER1 | (DDP_FLAG_PUSH if push else 0)
+        header = struct.pack("!BBBBIH", flags, 0, 1, 1, offset_bytes, len(rgb_bytes))
+        return header + rgb_bytes
+
+    def test_ddp_only_flushes_dirty_strand(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            s0 = _FakeStrand("s0")
+            s1 = _FakeStrand("s1")
+            mgr = _FakeManager([s0, s1], Path(tmp))
+            rx = DdpArtnetReceiver(mgr)
+            sock = _FakeSock()
+
+            # Write only to Strand 0 (bytes 0..750)
+            pkt0 = self._make_ddp_packet(0, bytes([255, 0, 0] * 250), push=True)
+            rx._handle_ddp(pkt0, ("192.0.2.5", 4048), sock)  # type: ignore[arg-type]
+            self.assertEqual(len(s0.ddp_frames), 1)
+            self.assertEqual(s0.ddp_frames[0][0], (255, 0, 0))
+            self.assertEqual(len(s1.ddp_frames), 0)
+
+            # Now write only to Strand 1 (bytes 750..1500)
+            pkt1 = self._make_ddp_packet(750, bytes([0, 0, 255] * 250), push=True)
+            rx._handle_ddp(pkt1, ("192.0.2.5", 4048), sock)  # type: ignore[arg-type]
+            self.assertEqual(len(s0.ddp_frames), 1)  # unchanged
+            self.assertEqual(len(s1.ddp_frames), 1)
+            self.assertEqual(s1.ddp_frames[0][0], (0, 0, 255))
+
+    def test_framebuffer_resize_preserves_existing_pixels(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            s0 = _FakeStrand("s0")
+            mgr = _FakeManager([s0], Path(tmp))
+            rx = DdpArtnetReceiver(mgr)
+            sock = _FakeSock()
+
+            rx._handle_ddp(
+                self._make_ddp_packet(0, bytes([12, 34, 56] * 250), push=False),
+                ("192.0.2.5", 4048),
+                sock,  # type: ignore[arg-type]
+            )
+            # Dynamically add a second strand and ensure resize keeps strand 0 intact
+            s1 = _FakeStrand("s1")
+            mgr.devices["s1"] = s1
+            rx._ensure_fb_size()
+            self.assertEqual(len(rx._fb), 1500)
+            self.assertEqual(bytes(rx._fb[:3]), bytes([12, 34, 56]))
+            self.assertEqual(bytes(rx._fb[750:753]), bytes([0, 0, 0]))
+
+    def test_ddp_query_reports_current_version(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            mgr = _FakeManager([_FakeStrand("s0")], Path(tmp))
+            rx = DdpArtnetReceiver(mgr)
+            sock = _FakeSock()
+            query_pkt = struct.pack("!BBBBIH", DDP_FLAG_VER1 | DDP_FLAG_QUERY, 0, 0, 250, 0, 0)
+            rx._handle_ddp(query_pkt, ("192.0.2.5", 4048), sock)  # type: ignore[arg-type]
+            self.assertEqual(len(sock.sent), 1)
+            payload = json.loads(sock.sent[0][10:].decode("utf-8"))
+            self.assertEqual(payload["status"]["ver"], VERSION)
+
+
+class TestMultiStrandWled(unittest.TestCase):
+    def test_wled_partial_segment_applies_global_to_untouched_strands(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            s0 = _FakeStrand("s0", on=True, brightness=100)
+            s1 = _FakeStrand("s1", on=True, brightness=80)
+            mgr = _FakeManager([s0, s1], Path(tmp))
+            bridge = WledBridge(mgr)
+
+            # Global on=False with seg only targeting segment 0 should also turn off segment 1
+            bridge.apply_wled_state({"on": False, "seg": [{"id": 0, "bri": 128}]})
+            self.assertFalse(s0.on)
+            self.assertFalse(s1.on)
+
+    def test_wled_out_of_range_segment_ignored(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            s0 = _FakeStrand("s0", on=True, brightness=100)
+            mgr = _FakeManager([s0], Path(tmp))
+            bridge = WledBridge(mgr)
+            bridge.apply_wled_state({"seg": [{"id": 99, "bri": 50}]})
+            self.assertEqual(s0.commands, [])
+
+    def test_wled_effects_include_custom_presets_and_state_aggregates_bri(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            s0 = _FakeStrand("s0", on=False, brightness=100, ddp_enabled=False)
+            s1 = _FakeStrand("s1", on=True, brightness=50, ddp_enabled=True)
+            mgr = _FakeManager([s0, s1], Path(tmp))
+            mgr.preset_store.save(
+                {
+                    "name": "Custom Spiral Test",
+                    "category": "stream",
+                    "layers": [{"generator": "helix", "blend": "add", "opacity": 1.0, "params": {}}],
+                }
+            )
+            mgr.preset_store.save(
+                {
+                    "name": "Music Only Test",
+                    "category": "music",
+                    "layers": [{"generator": "vu_meter", "blend": "add", "opacity": 1.0, "params": {}}],
+                }
+            )
+            bridge = WledBridge(mgr)
+            effs = bridge.build_effects()
+            self.assertIn("Custom Spiral Test", effs)
+            self.assertNotIn("Music Only Test", effs)
+
+            state = bridge.build_state()
+            self.assertTrue(state["on"])
+            # Average brightness across lit strands only (s1=50% -> ~127)
+            self.assertAlmostEqual(state["bri"], 127, delta=1)
+            # lor=0 when ANY strand accepts DDP live override
+            self.assertEqual(state["lor"], 0)
+
+
+class TestMultiStrandServer(AioHTTPTestCase):
+    async def get_application(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self._data_dir = Path(self._tmp.name)
+        self._patcher = patch("govee_h6870.engine.device_manager.GoveeLanClient")
+        mock_cls = self._patcher.start()
+        mock_inst = mock_cls.return_value
+        mock_inst.get_status.return_value = {
+            "onOff": 1,
+            "brightness": 80,
+            "color": {"r": 255, "g": 120, "b": 40},
+            "colorTemInKelvin": 0,
+        }
+        opts = {
+            "api_port": 0,
+            "ddp_port": 0,
+            "artnet_port": 0,
+            "auto_discover": False,
+            "sendspin_enabled": False,
+            "wled_enabled": False,
+            "wled_port": 0,
+            "wled_mdns": False,
+            "wled_audiosync_port": 0,
+            "devices": [],
+        }
+        return create_app(options=opts, data_dir=self._data_dir)
+
+    async def tearDownAsync(self) -> None:
+        await super().tearDownAsync()
+        self._patcher.stop()
+        self._tmp.cleanup()
+
+    async def test_add_validates_ip_patch_reorder_and_delete(self) -> None:
+        # Reject invalid / multicast / unspecified IPs
+        for bad_ip in ("", "not-an-ip", "239.255.0.1", "0.0.0.0", "255.255.255.255"):
+            resp = await self.client.post("/api/devices", json={"ip": bad_ip, "name": "Bad"})
+            self.assertEqual(resp.status, 400, f"Expected 400 for ip={bad_ip!r}")
+
+        # Add two valid strands (RFC 5737 TEST-NET-1 documentation IPs)
+        r1 = await self.client.post("/api/devices", json={"ip": "192.0.2.10", "name": "Tree Left"})
+        self.assertEqual(r1.status, 200)
+        dev1 = (await r1.json())["device"]
+
+        r2 = await self.client.post("/api/devices", json={"ip": "192.0.2.20", "name": "Tree Right"})
+        self.assertEqual(r2.status, 200)
+        dev2 = (await r2.json())["device"]
+
+        # PATCH rename + geometry settings
+        rp = await self.client.patch(
+            f"/api/devices/{dev1['id']}",
+            json={"name": "Front Tree", "reverse": True, "turns": 12.5, "top_down": True},
+        )
+        self.assertEqual(rp.status, 200)
+        patched = (await rp.json())["device"]
+        self.assertEqual(patched["name"], "Front Tree")
+        self.assertTrue(patched["reverse"])
+        self.assertAlmostEqual(patched["turns"], 12.5)
+        self.assertTrue(patched["top_down"])
+
+        # Verify WS receives devices_update on reorder & delete
+        ws = await self.client.ws_connect("/ws")
+        snap = await ws.receive_json()
+        self.assertEqual(snap["type"], "snapshot")
+        self.assertEqual([d["id"] for d in snap["devices"]], [dev1["id"], dev2["id"]])
+
+        # Reject invalid reorder payload
+        bad_ro = await self.client.post("/api/devices/reorder", json={"device_ids": "not-a-list"})
+        self.assertEqual(bad_ro.status, 400)
+
+        # Reorder [dev2, dev1]
+        ro = await self.client.post("/api/devices/reorder", json={"device_ids": [dev2["id"], dev1["id"]]})
+        self.assertEqual(ro.status, 200)
+        ro_body = await ro.json()
+        self.assertEqual([d["id"] for d in ro_body["devices"]], [dev2["id"], dev1["id"]])
+
+        ws_msg = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
+        self.assertEqual(ws_msg["type"], "devices_update")
+        self.assertEqual([d["id"] for d in ws_msg["devices"]], [dev2["id"], dev1["id"]])
+
+        # Check persisted devices.json matches new order & patched fields
+        persisted = json.loads((self._data_dir / "devices.json").read_text(encoding="utf-8"))
+        self.assertEqual([d["ip"] for d in persisted], ["192.0.2.20", "192.0.2.10"])
+        self.assertEqual(persisted[1]["name"], "Front Tree")
+        self.assertTrue(persisted[1]["reverse"])
+        self.assertAlmostEqual(persisted[1]["turns"], 12.5)
+        self.assertTrue(persisted[1]["top_down"])
+
+        # DELETE dev2 while holding a reference (simulating in-flight Sendspin/WLED/poll callers)
+        from govee_h6870.engine.server import KEY_MANAGER
+        mgr = self.app[KEY_MANAGER]
+        stale_dev2 = mgr.devices[dev2["id"]]
+        stale_dev2._client.razer_colors.side_effect = OSError(9, "Bad file descriptor")
+        stale_dev2._client.set_power.side_effect = OSError(9, "Bad file descriptor")
+
+        rd = await self.client.delete(f"/api/devices/{dev2['id']}")
+        self.assertEqual(rd.status, 200)
+        rd_body = await rd.json()
+        self.assertEqual([d["id"] for d in rd_body["devices"]], [dev1["id"]])
+
+        ws_del = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
+        self.assertEqual(ws_del["type"], "devices_update")
+        self.assertEqual([d["id"] for d in ws_del["devices"]], [dev1["id"]])
+
+        # Post-close operations on stale reference must be safe no-ops and never broadcast a zombie
+        self.assertFalse(stale_dev2.can_accept_source("sendspin"))
+        stale_dev2.push_music_frame([(255, 0, 0)] * 250, source="sendspin")
+        stale_dev2.apply_command({"on": True})
+        stale_dev2.release_realtime_source("sendspin")
+        stale_dev2.poll_status_once(address_changed=True)
+        mgr._broadcast_device(stale_dev2)
+        with self.assertRaises(asyncio.TimeoutError):
+            await asyncio.wait_for(ws.receive_json(), timeout=0.15)
+
+        # Deleting missing strand returns 404
+        rd_404 = await self.client.delete("/api/devices/nonexistent")
+        self.assertEqual(rd_404.status, 404)
+
+        await ws.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

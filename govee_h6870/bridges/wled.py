@@ -135,7 +135,12 @@ class WledBridge:
         return devs[0] if devs else None
 
     def build_effects(self) -> list[str]:
-        return ["Solid", *STREAM_EFFECTS.keys(), *self.manager.catalog.favorite_labels()]
+        return [
+            "Solid",
+            *STREAM_EFFECTS.keys(),
+            *self.manager.preset_store.stream_names(),
+            *self.manager.catalog.favorite_labels(),
+        ]
 
     def build_palettes(self) -> list[str]:
         return list(PALETTES.keys())
@@ -270,8 +275,11 @@ class WledBridge:
                 )
 
         any_on = any(d.on for d in devs) if devs else False
-        bri = max(1, min(255, round(primary.brightness * 255 / 100))) if primary else 255
-        lor = 0 if (primary is None or primary.ddp_enabled) else 2
+        lit = [d for d in devs if d.on]
+        bri_src = lit if lit else devs
+        avg_pct = sum(d.brightness for d in bri_src) / len(bri_src) if bri_src else 100.0
+        bri = max(1, min(255, round(avg_pct * 255 / 100)))
+        lor = 0 if (not devs or any(d.ddp_enabled for d in devs)) else 2
         return {
             "on": any_on,
             "bri": bri,
@@ -364,11 +372,15 @@ class WledBridge:
             segs = [segs]
 
         if isinstance(segs, list) and segs:
+            touched: set[str] = set()
             for s in segs:
                 if not isinstance(s, dict):
                     continue
                 seg_id = int(s.get("id", 0))
-                target = devs[seg_id] if 0 <= seg_id < len(devs) else devs[0]
+                if not (0 <= seg_id < len(devs)):
+                    continue
+                target = devs[seg_id]
+                touched.add(target.id)
                 cmd = dict(global_cmd)
                 if "on" in s:
                     cmd["on"] = bool(s["on"])
@@ -395,6 +407,10 @@ class WledBridge:
                     cmd["kelvin"] = 2000 + round(cct * 7000 / 255)
                 if cmd:
                     target.apply_command(cmd)
+            if global_cmd:
+                for d in devs:
+                    if d.id not in touched:
+                        d.apply_command(dict(global_cmd))
         elif global_cmd:
             for d in devs:
                 d.apply_command(dict(global_cmd))
@@ -494,7 +510,12 @@ class WledBridge:
                     self.manager.broadcast("wled_status", {"wled": self.status_dict()})
                     await asyncio.to_thread(self.manager.release_source, "wled_audiosync")
                 else:
-                    for dev in self.manager.ordered_devices():
+                    ordered = self.manager.ordered_devices()
+                    active_ids = {d.id for d in ordered}
+                    for stale_id in list(self._engines):
+                        if stale_id not in active_ids:
+                            self._engines.pop(stale_id, None)
+                    for dev in ordered:
                         if not await asyncio.to_thread(dev.can_accept_source, "wled_audiosync"):
                             continue
                         eng = self._engines.get(dev.id)
@@ -512,7 +533,10 @@ class WledBridge:
                             speed=float(dev.speed),
                             custom_preset=self.manager.preset_store.find_by_name(dev.music_visualizer),
                         )
-                        await asyncio.to_thread(dev.push_music_frame, leds, source="wled_audiosync")
+                        try:
+                            await asyncio.to_thread(dev.push_music_frame, leds, source="wled_audiosync")
+                        except OSError as exc:
+                            _LOGGER.debug("WLED AudioSync frame skipped for %s: %s", dev.id, exc)
             sleep_s = period - (time.monotonic() - t0)
             await asyncio.sleep(max(0.005, sleep_s))
 

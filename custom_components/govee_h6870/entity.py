@@ -52,14 +52,18 @@ class H6870BaseEntity(Entity):
     @property
     def device_info(self) -> DeviceInfo:
         d = self._dev
-        return DeviceInfo(
-            identifiers={(DOMAIN, self._device_id)},
-            name=d.get("name", f"Govee H6870 ({self._device_id})"),
-            manufacturer="Govee",
-            model=str(d.get("sku", "H6870")),
-            sw_version=self._client.version or None,
-            configuration_url=_public_configuration_url(self._client.base_url),
-        )
+        hub_id = self._client.hub_identifier
+        kwargs: dict[str, Any] = {
+            "identifiers": {(DOMAIN, self._device_id)},
+            "name": d.get("name", f"Govee H6870 ({self._device_id})"),
+            "manufacturer": "Govee",
+            "model": str(d.get("sku", "H6870")),
+            "sw_version": self._client.version or None,
+            "configuration_url": _public_configuration_url(self._client.base_url),
+        }
+        if hub_id is not None:
+            kwargs["via_device"] = hub_id
+        return DeviceInfo(**kwargs)
 
     async def async_added_to_hass(self) -> None:
         @callback
@@ -80,3 +84,42 @@ class H6870EngineEntity(H6870BaseEntity):
     @property
     def available(self) -> bool:
         return self.engine_available
+
+
+class H6870HubEntity(Entity):
+    """Engine-wide entity (LAN discovery, Sendspin clock/reconnect) on the Local Engine hub device."""
+
+    _attr_should_poll = False
+    _attr_has_entity_name = True
+
+    def __init__(self, client: GoveeH6870Client) -> None:
+        self._client = client
+        self._unsub: Any = None
+
+    @property
+    def available(self) -> bool:
+        return self._client.connected
+
+    @property
+    def device_info(self) -> DeviceInfo:
+        ident = self._client.hub_identifier or (DOMAIN, "engine")
+        return DeviceInfo(
+            identifiers={ident},
+            name="Govee H6870 Local Engine",
+            manufacturer="Govee H6870 Local",
+            model="Local Engine",
+            sw_version=self._client.version or None,
+            configuration_url=_public_configuration_url(self._client.base_url),
+        )
+
+    async def async_added_to_hass(self) -> None:
+        @callback
+        def _handle_update() -> None:
+            self.async_write_ha_state()
+
+        self._unsub = self._client.add_listener(_handle_update)
+
+    async def async_will_remove_from_hass(self) -> None:
+        if self._unsub:
+            self._unsub()
+            self._unsub = None

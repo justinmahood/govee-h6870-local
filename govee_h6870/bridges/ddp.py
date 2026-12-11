@@ -11,6 +11,7 @@ import threading
 
 from typing import TYPE_CHECKING
 
+from .. import __version__ as VERSION
 from ..effects.spatial import LED_COUNT
 from ..protocol.lan import RGB
 
@@ -52,26 +53,44 @@ class DdpArtnetReceiver:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._fb = bytearray(LED_COUNT * 3)
-        self._dirty = False
+        self._dirty_strands: set[int] = set()
 
     def _ensure_fb_size(self) -> int:
         total_leds = max(1, len(self.manager.ordered_devices())) * LED_COUNT
         needed = total_leds * 3
         if len(self._fb) != needed:
-            self._fb = bytearray(needed)
+            new_fb = bytearray(needed)
+            keep = min(len(self._fb), needed)
+            new_fb[:keep] = self._fb[:keep]
+            self._fb = new_fb
         return total_leds
 
+    def _mark_dirty_range(self, offset: int, length: int) -> None:
+        if length <= 0:
+            return
+        strand_bytes = LED_COUNT * 3
+        start_idx = offset // strand_bytes
+        end_idx = (offset + length - 1) // strand_bytes
+        for idx in range(start_idx, end_idx + 1):
+            self._dirty_strands.add(idx)
+
     def _flush_to_devices(self) -> None:
+        if not self._dirty_strands:
+            return
         devs = self.manager.ordered_devices()
         fb = self._fb
-        for idx, dev in enumerate(devs):
-            base = idx * LED_COUNT * 3
-            chunk = fb[base : base + LED_COUNT * 3]
-            if len(chunk) < LED_COUNT * 3:
+        strand_bytes = LED_COUNT * 3
+        dirty = sorted(self._dirty_strands)
+        self._dirty_strands.clear()
+        for idx in dirty:
+            if not (0 <= idx < len(devs)):
+                continue
+            base = idx * strand_bytes
+            chunk = fb[base : base + strand_bytes]
+            if len(chunk) < strand_bytes:
                 continue
             leds: list[RGB] = [(chunk[i], chunk[i + 1], chunk[i + 2]) for i in range(0, len(chunk), 3)]
-            dev.push_external_ddp_frame(leds)
-        self._dirty = False
+            devs[idx].push_external_ddp_frame(leds)
 
     def _handle_ddp(self, data: bytes, addr: tuple[str, int], sock: socket.socket) -> None:
         if len(data) < 10:
@@ -80,7 +99,7 @@ class DdpArtnetReceiver:
         flags1, _f2, _dt, dest_id, offset, length = struct.unpack("!BBBBIH", data[:10])
         if flags1 & DDP_FLAG_QUERY:
             reply_obj = (
-                {"status": {"man": "GoveeH6870Addon", "mod": "H6870", "ver": "0.1.0", "push": True, "num_leds": total_leds}}
+                {"status": {"man": "GoveeH6870Addon", "mod": "H6870", "ver": VERSION, "push": True, "num_leds": total_leds}}
                 if dest_id == 250
                 else {"config": {"num_leds": total_leds, "ports": [{"port": 0, "ts": 0, "l": total_leds}]}}
             )
@@ -96,7 +115,7 @@ class DdpArtnetReceiver:
         if offset < len(self._fb) and payload:
             n = min(len(payload), len(self._fb) - offset)
             self._fb[offset : offset + n] = payload[:n]
-            self._dirty = True
+            self._mark_dirty_range(offset, n)
         if flags1 & DDP_FLAG_PUSH:
             self._flush_to_devices()
 
@@ -106,7 +125,7 @@ class DdpArtnetReceiver:
         total_leds = self._ensure_fb_size()
         opcode = struct.unpack("<H", data[8:10])[0]
         if opcode == ARTNET_OP_SYNC:
-            if self._dirty:
+            if self._dirty_strands:
                 self._flush_to_devices()
             return
         if opcode != ARTNET_OP_DMX:
@@ -120,7 +139,7 @@ class DdpArtnetReceiver:
         payload = data[18 : 18 + min(dmx_len, ch_per_uni)]
         n = min(len(payload), len(self._fb) - offset)
         self._fb[offset : offset + n] = payload[:n]
-        self._dirty = True
+        self._mark_dirty_range(offset, n)
         last_uni = (total_leds * 3 + ch_per_uni - 1) // ch_per_uni - 1
         if universe >= last_uni:
             self._flush_to_devices()
@@ -155,10 +174,13 @@ class DdpArtnetReceiver:
                                 data, addr = s.recvfrom(4096)
                             except BlockingIOError:
                                 break
-                            if kind == "ddp":
-                                self._handle_ddp(data, addr, s)
-                            else:
-                                self._handle_artnet(data)
+                            try:
+                                if kind == "ddp":
+                                    self._handle_ddp(data, addr, s)
+                                else:
+                                    self._handle_artnet(data)
+                            except Exception:
+                                _LOGGER.exception("Failed handling %s packet from %s", kind, addr)
             finally:
                 for s in sock_list:
                     s.close()

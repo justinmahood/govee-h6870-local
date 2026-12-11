@@ -395,6 +395,155 @@
     ).join('');
   }
 
+  function selectStrand(devId) {
+    if (!devId || devId === selectedId) return;
+    selectedId = devId;
+    renderUI();
+    loadCurrentMap();
+    pushDesignerConfig();
+  }
+
+  function renderStrandStrip() {
+    const strip = $('strandStrip');
+    if (!strip) return;
+    if (devices.length <= 1) {
+      strip.style.display = 'none';
+      strip.innerHTML = '';
+      return;
+    }
+    strip.style.display = 'flex';
+    strip.innerHTML = devices.map((dev, idx) => {
+      const isSel = dev.id === selectedId;
+      const dotCls = dev.reachable === false ? 'warn' : (dev.on ? 'ok' : '');
+      const modeLbl = dev.reachable === false ? 'offline' : (dev.on ? dev.mode : 'off');
+      return `<button type="button" class="strand-pill ${isSel ? 'selected' : ''}" data-sid="${esc(dev.id)}" title="Switch to ${esc(dev.name)} (${esc(dev.ip)})">
+        <span class="strand-idx">#${idx + 1}</span>
+        <span class="dot ${dotCls}"></span>
+        <span>${esc(dev.name)}</span>
+        <span class="strand-mode-tag">${esc(modeLbl)}</span>
+      </button>`;
+    }).join('');
+    strip.querySelectorAll('button').forEach(b => {
+      b.onclick = () => selectStrand(b.dataset.sid);
+    });
+  }
+
+  let _lastMgmtSig = '';
+  function renderStrandManagement(force = false) {
+    const box = $('strandMgmtList');
+    if (!box) return;
+    const sig = devices.map(d => `${d.id}:${d.name}:${d.ip}:${d.reverse}:${d.turns}:${d.top_down}:${d.id === selectedId}`).join('|');
+    if (!force && sig === _lastMgmtSig) {
+      return;
+    }
+    const ae = document.activeElement;
+    const editingField = ae && box.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName);
+    if (!force && editingField && sig.split('|').length === _lastMgmtSig.split('|').length) {
+      return;
+    }
+    _lastMgmtSig = sig;
+    if (!devices.length) {
+      box.innerHTML = '<div class="info-box">No strands registered yet. Click Discover LAN or add a device by IP below.</div>';
+      return;
+    }
+    box.innerHTML = devices.map((dev, idx) => {
+      const ledStart = idx * 250;
+      const ledEnd = ledStart + 249;
+      return `<div class="strand-mgmt-row ${dev.id === selectedId ? 'selected' : ''}" data-did="${esc(dev.id)}">
+        <div class="row" style="gap:8px;flex:1;min-width:240px">
+          <span class="strand-seg-tag">Seg ${idx} &middot; LEDs ${ledStart}&ndash;${ledEnd}</span>
+          <input type="text" class="sm-name" value="${esc(dev.name)}" style="min-width:140px;flex:1;max-width:210px" aria-label="Strand name" />
+          <span class="hex-tag">${esc(dev.ip)}</span>
+        </div>
+        <div class="row" style="gap:8px">
+          <label class="check-pill" title="Reverse LED order along strand">
+            <input type="checkbox" class="sm-rev" ${dev.reverse ? 'checked' : ''} />
+            <span>Reverse</span>
+          </label>
+          <label class="check-pill" title="Parametric cone wraps top-down instead of bottom-up">
+            <input type="checkbox" class="sm-topdown" ${dev.top_down ? 'checked' : ''} />
+            <span>Top-Down</span>
+          </label>
+          <label class="row" style="gap:4px;font-size:0.78rem;color:var(--text-secondary)" title="Cone spiral wrap turns">
+            <span>Turns</span>
+            <input type="number" class="sm-turns" min="1" max="40" step="0.5" value="${esc(dev.turns ?? 11)}" style="width:62px" />
+          </label>
+          <button type="button" class="sec mini-btn sm-save">Save</button>
+          <button type="button" class="sec mini-btn icon-btn sm-up" ${idx === 0 ? 'disabled' : ''} title="Move earlier (lower DDP/WLED segment)">&uarr;</button>
+          <button type="button" class="sec mini-btn icon-btn sm-dn" ${idx === devices.length - 1 ? 'disabled' : ''} title="Move later (higher DDP/WLED segment)">&darr;</button>
+          <button type="button" class="warn mini-btn sm-del" title="Remove strand from engine">Remove</button>
+        </div>
+      </div>`;
+    }).join('');
+
+    box.querySelectorAll('.strand-mgmt-row').forEach((row, idx) => {
+      const did = row.dataset.did;
+      row.querySelector('.sm-save').onclick = async () => {
+        const name = row.querySelector('.sm-name').value.trim();
+        const reverse = row.querySelector('.sm-rev').checked;
+        const top_down = row.querySelector('.sm-topdown').checked;
+        const turns = parseFloat(row.querySelector('.sm-turns').value) || 11;
+        try {
+          const res = await api(`./api/devices/${encodeURIComponent(did)}`, { name, reverse, top_down, turns }, 'PATCH');
+          if (res.error) { $('addDevStatus').textContent = res.error; return; }
+          if (res.devices) devices = res.devices;
+          $('addDevStatus').textContent = `Updated ${res.device ? res.device.name : did}.`;
+          renderStrandManagement(true);
+          renderUI();
+          if (did === selectedId) loadCurrentMap();
+        } catch (err) {
+          $('addDevStatus').textContent = 'Save failed: ' + err.message;
+        }
+      };
+      row.querySelector('.sm-up').onclick = async () => {
+        if (idx <= 0) return;
+        const ids = devices.map(d => d.id);
+        [ids[idx - 1], ids[idx]] = [ids[idx], ids[idx - 1]];
+        try {
+          const res = await api('./api/devices/reorder', { device_ids: ids });
+          if (res.devices) {
+            devices = res.devices;
+            renderStrandManagement(true);
+            renderUI();
+          }
+        } catch (err) {
+          $('addDevStatus').textContent = 'Reorder failed: ' + err.message;
+        }
+      };
+      row.querySelector('.sm-dn').onclick = async () => {
+        if (idx >= devices.length - 1) return;
+        const ids = devices.map(d => d.id);
+        [ids[idx], ids[idx + 1]] = [ids[idx + 1], ids[idx]];
+        try {
+          const res = await api('./api/devices/reorder', { device_ids: ids });
+          if (res.devices) {
+            devices = res.devices;
+            renderStrandManagement(true);
+            renderUI();
+          }
+        } catch (err) {
+          $('addDevStatus').textContent = 'Reorder failed: ' + err.message;
+        }
+      };
+      row.querySelector('.sm-del').onclick = async () => {
+        const dev = devices.find(d => d.id === did);
+        if (!window.confirm(`Remove "${dev ? dev.name : did}" from the engine?`)) return;
+        try {
+          const res = await api(`./api/devices/${encodeURIComponent(did)}`, null, 'DELETE');
+          if (res.error) { $('addDevStatus').textContent = res.error; return; }
+          devices = res.devices || [];
+          if (selectedId === did) selectedId = devices[0] ? devices[0].id : null;
+          $('addDevStatus').textContent = `Removed ${dev ? dev.name : did}.`;
+          renderStrandManagement(true);
+          renderUI();
+          if (selectedId) loadCurrentMap();
+        } catch (err) {
+          $('addDevStatus').textContent = 'Remove failed: ' + err.message;
+        }
+      };
+    });
+  }
+
   function renderUI() {
     renderWsPill();
     const sel = $('devSelect');
@@ -408,6 +557,8 @@
     }
 
     const d = currentDev();
+    renderStrandStrip();
+    renderStrandManagement();
     renderDiagnostics(d);
     $('btnDesTree').disabled = !d?.on;
     if (!d?.on && desSendToTree) {
@@ -851,6 +1002,14 @@
           renderDesPresetPicker();
         }
         renderUI();
+      } else if (msg.type === 'devices_update' && Array.isArray(msg.devices)) {
+        devices = msg.devices;
+        if (selectedId && !devices.some(d => d.id === selectedId)) {
+          selectedId = devices[0] ? devices[0].id : null;
+        }
+        renderStrandManagement(true);
+        renderUI();
+        if (selectedId) loadCurrentMap();
       } else if ((msg.type === 'device_update' || msg.type === 'state') && msg.device) {
         const idx = devices.findIndex(d => d.id === msg.device.id);
         if (idx >= 0) devices[idx] = msg.device;

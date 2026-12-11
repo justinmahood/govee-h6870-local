@@ -90,6 +90,7 @@ class H6870Device:
         self._stream_stop = threading.Event()
         self._stream_thread: threading.Thread | None = None
         self._razer_armed = False
+        self._closed: bool = False
 
         # Authoritative state exposed to Home Assistant & Ingress UI
         self.on: bool = True
@@ -171,8 +172,12 @@ class H6870Device:
         return generate_cone_spiral(LED_COUNT, turns=self.turns, top_down=self.top_down)
 
     def poll_status_once(self, *, initial: bool = False, after_command: bool = False, address_changed: bool = False) -> None:
+        if self._closed:
+            return
         # Waiting for a UDP reply must not stall frame delivery.
         with _reply_lock:
+            if self._closed:
+                return
             try:
                 raw = self._client.get_status(timeout=1.0)
                 if not isinstance(raw, dict) or raw.get("onOff") not in (0, 1):
@@ -188,6 +193,8 @@ class H6870Device:
                 reported = None
 
             with self._state_lock:
+                if self._closed:
+                    return
                 if reported is None:
                     if after_command:
                         return
@@ -217,6 +224,8 @@ class H6870Device:
 
     def update_address(self, ip: str) -> None:
         with _reply_lock, self._state_lock, self._io_lock:
+            if self._closed:
+                return
             self.ip = self._client.ip = ip
             self._missed_polls = 0
         self.poll_status_once(address_changed=True)
@@ -269,6 +278,8 @@ class H6870Device:
             "music_smoothing": self.music_smoothing,
             "has_camera_map": self.has_camera_map,
             "reverse": self.reverse,
+            "turns": self.turns,
+            "top_down": self.top_down,
             "effects": self.effect_list(),
             "stream_effects": self.stream_effect_names(),
             "palettes": list(PALETTES.keys()),
@@ -374,6 +385,8 @@ class H6870Device:
     @serialized
     def apply_command(self, cmd: dict[str, Any]) -> dict[str, Any]:
         """Apply a unified state/control command dict from HA or Ingress UI."""
+        if self._closed:
+            return self.to_dict()
         if "sync_source" in cmd:
             self._set_sync_source(str(cmd["sync_source"]))
         else:
@@ -582,6 +595,8 @@ class H6870Device:
     @serialized
     def can_accept_source(self, source: str, *, priority: int | None = None) -> bool:
         """Read-only check whether ``source`` is currently permitted to drive this strand."""
+        if self._closed:
+            return False
         return not self._manual_off and self._arbiter.can_accept(self._normalize_source_id(source), custom_priority=priority)
 
     def _clear_owner(self) -> None:
@@ -608,6 +623,8 @@ class H6870Device:
 
     @serialized
     def release_realtime_source(self, source: str) -> None:
+        if self._closed:
+            return
         source = self._normalize_source_id(source)
         self._arbiter.release(source)
         if source == self._owner:
@@ -637,6 +654,8 @@ class H6870Device:
     @serialized
     def _push_live_frame(self, leds: list[RGB], source: str, mode: str, effect: str,
                          ttl: float, priority: int | None = None, interactive: bool = False) -> None:
+        if self._closed:
+            return
         now = time.monotonic()
         if self._manual_off or not self._arbiter.try_acquire(
             source, ttl_s=ttl, now=now, custom_priority=priority, allow_when_off=interactive
@@ -697,6 +716,8 @@ class H6870Device:
     @serialized
     def mapper_show_pattern(self, mode: str, k: int = 0, arm: bool = False,
                             source: str = "mapper") -> None:
+        if self._closed:
+            return
         if mode == "release":
             self.release_realtime_source(source)
             return
@@ -794,9 +815,50 @@ class H6870Device:
         return export_xlights_xml(self.points_3d, name=f"{self.name} 3D")
 
     @serialized
+    def update_config(
+        self,
+        *,
+        name: str | None = None,
+        reverse: bool | None = None,
+        turns: float | None = None,
+        top_down: bool | None = None,
+    ) -> dict[str, Any]:
+        """Update editable strand metadata and parametric cone geometry."""
+        if self._closed:
+            return self.to_dict()
+        geometry_changed = False
+        if name is not None:
+            cleaned = str(name).strip()
+            if not cleaned:
+                raise ValueError("Strand name cannot be empty")
+            self.name = cleaned[:80]
+        if reverse is not None:
+            self.reverse = bool(reverse)
+        if turns is not None:
+            t_val = max(1.0, min(40.0, float(turns)))
+            if t_val != self.turns:
+                self.turns = t_val
+                geometry_changed = True
+        if top_down is not None:
+            td_val = bool(top_down)
+            if td_val != self.top_down:
+                self.top_down = td_val
+                geometry_changed = True
+        if geometry_changed and not self.has_camera_map:
+            self.points_3d = generate_cone_spiral(LED_COUNT, turns=self.turns, top_down=self.top_down)
+            if self.mode == "stream" and self.effect:
+                self._start_stream(self.effect)
+        return self.to_dict()
+
+    @serialized
     def close(self) -> None:
-        self._stop_stream()
-        self._client.close()
+        self._closed = True
+        self._clear_owner()
+        try:
+            self._stop_stream()
+        finally:
+            with self._io_lock:
+                self._client.close()
 
 
 class DeviceManager:
@@ -842,6 +904,8 @@ class DeviceManager:
         self._loop.call_soon_threadsafe(_put)
 
     def _broadcast_device(self, dev: H6870Device) -> None:
+        if self.devices.get(dev.id) is not dev:
+            return
         self.broadcast("device_update", {"device": dev.to_dict()})
 
     def broadcast_sendspin_status(self, status: dict[str, Any]) -> None:
@@ -960,6 +1024,60 @@ class DeviceManager:
         self._broadcast_device(dev)
         _LOGGER.info("Registered %s at %s (id=%s)", dev.name, dev.ip, dev.id)
         return dev
+
+    @serialized
+    def update_device(self, device_id: str, changes: dict[str, Any]) -> dict[str, Any]:
+        dev = self.devices.get(device_id)
+        if dev is None:
+            raise KeyError(device_id)
+        dev.update_config(
+            name=changes.get("name") if "name" in changes else None,
+            reverse=changes.get("reverse") if "reverse" in changes else None,
+            turns=changes.get("turns") if "turns" in changes else None,
+            top_down=changes.get("top_down") if "top_down" in changes else None,
+        )
+        self._save_inventory(self._inventory)
+        self._broadcast_device(dev)
+        return dev.to_dict()
+
+    @serialized
+    def reorder_devices(self, device_ids: list[str]) -> list[dict[str, Any]]:
+        by_id = {d.id: d for d in self._inventory}
+        reordered: list[H6870Device] = []
+        seen: set[str] = set()
+        for raw_id in device_ids:
+            sid = str(raw_id)
+            if sid in by_id and sid not in seen:
+                reordered.append(by_id[sid])
+                seen.add(sid)
+        for dev in self._inventory:
+            if dev.id not in seen:
+                reordered.append(dev)
+                seen.add(dev.id)
+        new_inv = tuple(reordered)
+        self._save_inventory(new_inv)
+        self._inventory = new_inv
+        payload = self.list_devices()
+        self.broadcast("devices_update", {"devices": payload})
+        return payload
+
+    @serialized
+    def remove_device(self, device_id: str) -> list[dict[str, Any]]:
+        dev = self.devices.get(device_id)
+        if dev is None:
+            raise KeyError(device_id)
+        new_inv = tuple(d for d in self._inventory if d.id != device_id)
+        self._save_inventory(new_inv)
+        del self.devices[device_id]
+        self._inventory = new_inv
+        try:
+            dev.close()
+        except TimeoutError as exc:
+            _LOGGER.warning("Timed out stopping stream while removing %s: %s", dev.id, exc)
+        payload = self.list_devices()
+        self.broadcast("devices_update", {"devices": payload})
+        _LOGGER.info("Removed strand %s (%s)", dev.name, dev.id)
+        return payload
 
     def initialize_devices(self) -> list[dict[str, Any]]:
         configured = {d["ip"]: d for d in (self.options.get("devices") or []) if d.get("ip")}
