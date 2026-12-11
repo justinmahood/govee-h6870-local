@@ -433,7 +433,12 @@
     const box = $('strandMgmtList');
     if (!box) return;
     const sig = devices.map(d => `${d.id}:${d.name}:${d.ip}:${d.reverse}:${d.turns}:${d.top_down}:${d.id === selectedId}`).join('|');
-    if (!force && box.contains(document.activeElement) && sig.split('|').length === _lastMgmtSig.split('|').length) {
+    if (!force && sig === _lastMgmtSig) {
+      return;
+    }
+    const ae = document.activeElement;
+    const editingField = ae && box.contains(ae) && /^(INPUT|TEXTAREA|SELECT)$/.test(ae.tagName);
+    if (!force && editingField && sig.split('|').length === _lastMgmtSig.split('|').length) {
       return;
     }
     _lastMgmtSig = sig;
@@ -478,38 +483,63 @@
         const reverse = row.querySelector('.sm-rev').checked;
         const top_down = row.querySelector('.sm-topdown').checked;
         const turns = parseFloat(row.querySelector('.sm-turns').value) || 11;
-        const res = await api(`./api/devices/${encodeURIComponent(did)}`, { name, reverse, top_down, turns }, 'PATCH');
-        if (res.error) { $('addDevStatus').textContent = res.error; return; }
-        if (res.devices) devices = res.devices;
-        $('addDevStatus').textContent = `Updated ${res.device ? res.device.name : did}.`;
-        renderUI();
-        if (did === selectedId) loadCurrentMap();
+        try {
+          const res = await api(`./api/devices/${encodeURIComponent(did)}`, { name, reverse, top_down, turns }, 'PATCH');
+          if (res.error) { $('addDevStatus').textContent = res.error; return; }
+          if (res.devices) devices = res.devices;
+          $('addDevStatus').textContent = `Updated ${res.device ? res.device.name : did}.`;
+          renderStrandManagement(true);
+          renderUI();
+          if (did === selectedId) loadCurrentMap();
+        } catch (err) {
+          $('addDevStatus').textContent = 'Save failed: ' + err.message;
+        }
       };
       row.querySelector('.sm-up').onclick = async () => {
         if (idx <= 0) return;
         const ids = devices.map(d => d.id);
         [ids[idx - 1], ids[idx]] = [ids[idx], ids[idx - 1]];
-        const res = await api('./api/devices/reorder', { device_ids: ids });
-        if (res.devices) { devices = res.devices; renderUI(); }
+        try {
+          const res = await api('./api/devices/reorder', { device_ids: ids });
+          if (res.devices) {
+            devices = res.devices;
+            renderStrandManagement(true);
+            renderUI();
+          }
+        } catch (err) {
+          $('addDevStatus').textContent = 'Reorder failed: ' + err.message;
+        }
       };
       row.querySelector('.sm-dn').onclick = async () => {
         if (idx >= devices.length - 1) return;
         const ids = devices.map(d => d.id);
         [ids[idx], ids[idx + 1]] = [ids[idx + 1], ids[idx]];
-        const res = await api('./api/devices/reorder', { device_ids: ids });
-        if (res.devices) { devices = res.devices; renderUI(); }
+        try {
+          const res = await api('./api/devices/reorder', { device_ids: ids });
+          if (res.devices) {
+            devices = res.devices;
+            renderStrandManagement(true);
+            renderUI();
+          }
+        } catch (err) {
+          $('addDevStatus').textContent = 'Reorder failed: ' + err.message;
+        }
       };
       row.querySelector('.sm-del').onclick = async () => {
         const dev = devices.find(d => d.id === did);
         if (!window.confirm(`Remove "${dev ? dev.name : did}" from the engine?`)) return;
-        const res = await api(`./api/devices/${encodeURIComponent(did)}`, null, 'DELETE');
-        if (res.error) { $('addDevStatus').textContent = res.error; return; }
-        devices = res.devices || [];
-        if (selectedId === did) selectedId = devices[0] ? devices[0].id : null;
-        $('addDevStatus').textContent = `Removed ${dev ? dev.name : did}.`;
-        renderStrandManagement(true);
-        renderUI();
-        if (selectedId) loadCurrentMap();
+        try {
+          const res = await api(`./api/devices/${encodeURIComponent(did)}`, null, 'DELETE');
+          if (res.error) { $('addDevStatus').textContent = res.error; return; }
+          devices = res.devices || [];
+          if (selectedId === did) selectedId = devices[0] ? devices[0].id : null;
+          $('addDevStatus').textContent = `Removed ${dev ? dev.name : did}.`;
+          renderStrandManagement(true);
+          renderUI();
+          if (selectedId) loadCurrentMap();
+        } catch (err) {
+          $('addDevStatus').textContent = 'Remove failed: ' + err.message;
+        }
       };
     });
   }
@@ -977,6 +1007,7 @@
         if (selectedId && !devices.some(d => d.id === selectedId)) {
           selectedId = devices[0] ? devices[0].id : null;
         }
+        renderStrandManagement(true);
         renderUI();
         if (selectedId) loadCurrentMap();
       } else if ((msg.type === 'device_update' || msg.type === 'state') && msg.device) {

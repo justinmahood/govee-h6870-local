@@ -457,7 +457,12 @@ class SendspinVisualizerBridge:
                 else:
                     self._consume_due_frames()
                     self.audio.playing = True
-                    for dev in self.manager.ordered_devices():
+                    ordered = self.manager.ordered_devices()
+                    active_ids = {d.id for d in ordered}
+                    for stale_id in list(self._engines):
+                        if stale_id not in active_ids:
+                            self._engines.pop(stale_id, None)
+                    for dev in ordered:
                         if not await asyncio.to_thread(dev.can_accept_source, "sendspin"):
                             continue
                         engine = self._engines.get(dev.id)
@@ -475,6 +480,9 @@ class SendspinVisualizerBridge:
                             speed=float(dev.speed),
                             custom_preset=self.manager.preset_store.find_by_name(dev.music_visualizer),
                         )
-                        await asyncio.to_thread(dev.push_music_frame, leds, source="sendspin")
+                        try:
+                            await asyncio.to_thread(dev.push_music_frame, leds, source="sendspin")
+                        except OSError as exc:
+                            _LOGGER.debug("Sendspin frame skipped for %s: %s", dev.id, exc)
             sleep_s = period - (time.monotonic() - t0)
             await asyncio.sleep(max(0.005, sleep_s))

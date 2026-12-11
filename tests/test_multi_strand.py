@@ -165,12 +165,21 @@ class TestMultiStrandWled(unittest.TestCase):
             mgr.preset_store.save(
                 {
                     "name": "Custom Spiral Test",
-                    "kind": "stream",
-                    "layers": [{"type": "rainbow_spiral", "blend": "normal", "opacity": 1.0, "params": {}}],
+                    "category": "stream",
+                    "layers": [{"generator": "helix", "blend": "add", "opacity": 1.0, "params": {}}],
+                }
+            )
+            mgr.preset_store.save(
+                {
+                    "name": "Music Only Test",
+                    "category": "music",
+                    "layers": [{"generator": "vu_meter", "blend": "add", "opacity": 1.0, "params": {}}],
                 }
             )
             bridge = WledBridge(mgr)
-            self.assertIn("Custom Spiral Test", bridge.build_effects())
+            effs = bridge.build_effects()
+            self.assertIn("Custom Spiral Test", effs)
+            self.assertNotIn("Music Only Test", effs)
 
             state = bridge.build_state()
             self.assertTrue(state["on"])
@@ -187,7 +196,7 @@ class TestMultiStrandServer(AioHTTPTestCase):
         self._patcher = patch("govee_h6870.engine.device_manager.GoveeLanClient")
         mock_cls = self._patcher.start()
         mock_inst = mock_cls.return_value
-        mock_inst.status.return_value = {
+        mock_inst.get_status.return_value = {
             "onOff": 1,
             "brightness": 80,
             "color": {"r": 255, "g": 120, "b": 40},
@@ -267,7 +276,13 @@ class TestMultiStrandServer(AioHTTPTestCase):
         self.assertAlmostEqual(persisted[1]["turns"], 12.5)
         self.assertTrue(persisted[1]["top_down"])
 
-        # DELETE dev2
+        # DELETE dev2 while holding a reference (simulating in-flight Sendspin/WLED/poll callers)
+        from govee_h6870.engine.server import KEY_MANAGER
+        mgr = self.app[KEY_MANAGER]
+        stale_dev2 = mgr.devices[dev2["id"]]
+        stale_dev2._client.razer_colors.side_effect = OSError(9, "Bad file descriptor")
+        stale_dev2._client.set_power.side_effect = OSError(9, "Bad file descriptor")
+
         rd = await self.client.delete(f"/api/devices/{dev2['id']}")
         self.assertEqual(rd.status, 200)
         rd_body = await rd.json()
@@ -276,6 +291,16 @@ class TestMultiStrandServer(AioHTTPTestCase):
         ws_del = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
         self.assertEqual(ws_del["type"], "devices_update")
         self.assertEqual([d["id"] for d in ws_del["devices"]], [dev1["id"]])
+
+        # Post-close operations on stale reference must be safe no-ops and never broadcast a zombie
+        self.assertFalse(stale_dev2.can_accept_source("sendspin"))
+        stale_dev2.push_music_frame([(255, 0, 0)] * 250, source="sendspin")
+        stale_dev2.apply_command({"on": True})
+        stale_dev2.release_realtime_source("sendspin")
+        stale_dev2.poll_status_once(address_changed=True)
+        mgr._broadcast_device(stale_dev2)
+        with self.assertRaises(asyncio.TimeoutError):
+            await asyncio.wait_for(ws.receive_json(), timeout=0.15)
 
         # Deleting missing strand returns 404
         rd_404 = await self.client.delete("/api/devices/nonexistent")

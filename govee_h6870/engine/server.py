@@ -465,8 +465,12 @@ def create_app(
         async def release_target() -> None:
             nonlocal target
             if target is not None:
-                await asyncio.to_thread(target.release_realtime_source, session_source)
+                prev = target
                 target = None
+                try:
+                    await asyncio.to_thread(prev.release_realtime_source, session_source)
+                except OSError as exc:
+                    _LOGGER.debug("Designer release skipped for closed strand: %s", exc)
 
         async def render_loop() -> None:
             nonlocal target

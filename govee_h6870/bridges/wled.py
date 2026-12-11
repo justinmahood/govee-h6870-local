@@ -510,7 +510,12 @@ class WledBridge:
                     self.manager.broadcast("wled_status", {"wled": self.status_dict()})
                     await asyncio.to_thread(self.manager.release_source, "wled_audiosync")
                 else:
-                    for dev in self.manager.ordered_devices():
+                    ordered = self.manager.ordered_devices()
+                    active_ids = {d.id for d in ordered}
+                    for stale_id in list(self._engines):
+                        if stale_id not in active_ids:
+                            self._engines.pop(stale_id, None)
+                    for dev in ordered:
                         if not await asyncio.to_thread(dev.can_accept_source, "wled_audiosync"):
                             continue
                         eng = self._engines.get(dev.id)
@@ -528,7 +533,10 @@ class WledBridge:
                             speed=float(dev.speed),
                             custom_preset=self.manager.preset_store.find_by_name(dev.music_visualizer),
                         )
-                        await asyncio.to_thread(dev.push_music_frame, leds, source="wled_audiosync")
+                        try:
+                            await asyncio.to_thread(dev.push_music_frame, leds, source="wled_audiosync")
+                        except OSError as exc:
+                            _LOGGER.debug("WLED AudioSync frame skipped for %s: %s", dev.id, exc)
             sleep_s = period - (time.monotonic() - t0)
             await asyncio.sleep(max(0.005, sleep_s))
 
