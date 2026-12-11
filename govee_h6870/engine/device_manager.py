@@ -21,6 +21,8 @@ from ..effects.spatial import (
     Point3D,
     export_xlights_xml,
     generate_cone_spiral,
+    normalize_yaw_deg,
+    rotate_points_z,
     triangulate_captures,
 )
 from ..protocol.lan import GoveeLanClient, RGB, discover, map_250_to_243
@@ -132,6 +134,7 @@ class H6870Device:
         self._captures: list[dict[str, Any]] = []
         self._map_meta: dict[str, Any] = {}
         self.has_camera_map: bool = False
+        self.front_yaw_deg: int = 0
         self.points_3d: list[Point3D] = self._load_points_3d()
 
         # Sync initial state from device if reachable
@@ -145,9 +148,25 @@ class H6870Device:
                 settings = json.loads(self._settings_file.read_text(encoding="utf-8"))
                 if isinstance(settings, dict):
                     self._set_sync_source(settings.get("sync_source", "sendspin"), persist=False)
-            except (OSError, ValueError) as exc:
+                    if "front_yaw_deg" in settings:
+                        self.front_yaw_deg = self._normalize_yaw_deg(settings["front_yaw_deg"])
+            except (OSError, ValueError, OverflowError) as exc:
                 _LOGGER.warning("Could not read preferences for %s: %s", self.id, exc)
         self.poll_status_once(initial=True)
+
+    @staticmethod
+    def _normalize_yaw_deg(raw: Any) -> int:
+        return normalize_yaw_deg(raw)
+
+    def _save_preferences(self) -> None:
+        atomic_write_json(
+            self._settings_file,
+            {"sync_source": self.sync_source, "front_yaw_deg": self.front_yaw_deg},
+        )
+
+    def render_points(self) -> list[Point3D]:
+        """Return 3D points rotated by ``front_yaw_deg`` so directional 3D effects face the user."""
+        return rotate_points_z(self.points_3d, self.front_yaw_deg)
 
     @property
     def map_file(self) -> Path:
@@ -281,6 +300,7 @@ class H6870Device:
             "music_sensitivity": self.music_sensitivity,
             "music_smoothing": self.music_smoothing,
             "has_camera_map": self.has_camera_map,
+            "front_yaw_deg": self.front_yaw_deg,
             "reverse": self.reverse,
             "turns": self.turns,
             "top_down": self.top_down,
@@ -317,9 +337,12 @@ class H6870Device:
 
     def _start_stream(self, effect_name: str) -> None:
         self._stop_stream()
+        base_pts = list(self.points_3d)
+        last_yaw = self.front_yaw_deg
+        live_pts = rotate_points_z(base_pts, last_yaw)
         if effect_name in STREAM_EFFECTS:
             builder = STREAM_EFFECTS[effect_name]
-            renderer = builder(self.points_3d, lambda: float(self.speed), self.active_palette_rgb)
+            renderer = builder(live_pts, lambda: float(self.speed), self.active_palette_rgb)
         else:
             preset = self.preset_store.find_by_name(effect_name)
             if preset is None:
@@ -331,7 +354,7 @@ class H6870Device:
                 if latest is not None:
                     comp.update_preset(latest)
                 return comp.render(
-                    self.points_3d,
+                    live_pts,
                     elapsed,
                     palette=self.active_palette_rgb(),
                     speed_pct=float(self.speed),
@@ -341,6 +364,7 @@ class H6870Device:
         self._stream_stop = stop
 
         def worker() -> None:
+            nonlocal last_yaw
             with self._io_lock:
                 if stop.is_set():
                     return
@@ -349,6 +373,10 @@ class H6870Device:
             frames = 0
             while not stop.is_set():
                 interval = 1.0 / max(5, min(self.max_fps, self.stream_fps))
+                cur_yaw = self.front_yaw_deg
+                if cur_yaw != last_yaw:
+                    live_pts[:] = rotate_points_z(base_pts, cur_yaw)
+                    last_yaw = cur_yaw
                 elapsed = time.monotonic() - t0
                 leds = renderer(elapsed)
                 if self.reverse:
@@ -377,8 +405,10 @@ class H6870Device:
         if src not in SYNC_POLICIES:
             return
         if persist and self.sync_source != src:
-            atomic_write_json(self._settings_file, {"sync_source": src})
-        self.sync_source = src
+            self.sync_source = src
+            self._save_preferences()
+        else:
+            self.sync_source = src
         self.music_sync_enabled = src == "sendspin"
         self.ddp_enabled = src in ("sendspin", "wled_ddp")
         self._arbiter.set_policy(SYNC_POLICIES[src])
@@ -422,6 +452,12 @@ class H6870Device:
 
         if "speed" in cmd:
             self.speed = max(0, min(100, int(cmd["speed"])))
+
+        if "front_yaw_deg" in cmd:
+            new_yaw = self._normalize_yaw_deg(cmd["front_yaw_deg"])
+            if new_yaw != self.front_yaw_deg:
+                self.front_yaw_deg = new_yaw
+                self._save_preferences()
 
         if "palette" in cmd and cmd["palette"] in PALETTES:
             self.palette = str(cmd["palette"])

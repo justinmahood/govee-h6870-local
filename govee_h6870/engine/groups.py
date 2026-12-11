@@ -19,6 +19,8 @@ from ..effects.spatial import (
     Point3D,
     compose_unified_points,
     export_xlights_xml,
+    normalize_yaw_deg,
+    rotate_points_z,
     triangulate_captures,
 )
 from ..protocol.lan import RGB
@@ -130,6 +132,7 @@ class StrandGroup:
             if isinstance(c, (list, tuple)) and len(c) == 3
         ][:6]
         self.stream_fps: int = max(10, min(50, int(st.get("stream_fps", 30))))
+        self.front_yaw_deg: int = self._normalize_yaw_deg(st.get("front_yaw_deg", 0))
         src = str(st.get("sync_source", "sendspin")).strip().lower()
         self.sync_source: str = src if src in ("off", "sendspin", "wled_ddp") else "sendspin"
         self.music_visualizer: str = str(st.get("music_visualizer", DEFAULT_VISUALIZER))
@@ -200,13 +203,20 @@ class StrandGroup:
         eff_arr = "stacked" if self.arrangement == "joint_camera_map" else self.arrangement
         return compose_unified_points([d.points_3d for d in devs], arrangement=eff_arr, offsets=offsets_list)
 
-    def render_points(self) -> list[Point3D]:
-        """Return 3D points in logical render order (interleaved for 1D flow when arrangement='interleaved')."""
+    @staticmethod
+    def _normalize_yaw_deg(raw: Any) -> int:
+        return normalize_yaw_deg(raw)
+
+    def _base_render_points(self) -> list[Point3D]:
         pts = self.points_3d
         devs = self.members()
         if self.arrangement == "interleaved" and len(devs) > 1 and len(pts) == len(devs) * LED_COUNT:
             return _gather_interleaved(pts, len(devs))
         return pts
+
+    def render_points(self) -> list[Point3D]:
+        """Return 3D points in logical render order rotated by ``front_yaw_deg``."""
+        return rotate_points_z(self._base_render_points(), self.front_yaw_deg)
 
     def to_physical_frame(self, frame: list[RGB]) -> list[RGB]:
         """Convert logical render frame back to physical [Strand 0, Strand 1, ...] order."""
@@ -317,7 +327,9 @@ class StrandGroup:
         devs = self.members()
         if not devs:
             return
-        pts = self.render_points()
+        base_pts = self._base_render_points()
+        last_yaw = self.front_yaw_deg
+        pts = rotate_points_z(base_pts, last_yaw)
         if effect_name in STREAM_EFFECTS:
             renderer = STREAM_EFFECTS[effect_name](pts, lambda: float(self.speed), self.active_palette_rgb)
         else:
@@ -335,6 +347,7 @@ class StrandGroup:
         label = f"{self.name}: {effect_name}"
 
         def worker() -> None:
+            nonlocal last_yaw
             t_start = time.monotonic()
             ended_by_override = False
             try:
@@ -343,6 +356,10 @@ class StrandGroup:
                     cur_devs = self.members()
                     if not cur_devs or len(cur_devs) * LED_COUNT != len(pts):
                         break
+                    cur_yaw = self.front_yaw_deg
+                    if cur_yaw != last_yaw:
+                        pts[:] = rotate_points_z(base_pts, cur_yaw)
+                        last_yaw = cur_yaw
                     frame = self.to_physical_frame(renderer(loop_t0 - t_start))
 
                     def _send(idx: int, d: H6870Device) -> bool:
@@ -400,6 +417,8 @@ class StrandGroup:
             devs = self.members()
             if "speed" in cmd:
                 self.speed = max(0, min(100, int(cmd["speed"])))
+            if "front_yaw_deg" in cmd:
+                self.front_yaw_deg = self._normalize_yaw_deg(cmd["front_yaw_deg"])
             if "stream_fps" in cmd:
                 self.stream_fps = max(10, min(50, int(cmd["stream_fps"])))
             if "palette" in cmd:
@@ -901,6 +920,7 @@ class StrandGroup:
                 "palette": self.palette,
                 "custom_colors": list(self.custom_colors),
                 "stream_fps": self.stream_fps,
+                "front_yaw_deg": self.front_yaw_deg,
                 "sync_source": self.sync_source,
                 "music_visualizer": self.music_visualizer,
                 "music_sensitivity": self.music_sensitivity,
@@ -937,6 +957,7 @@ class StrandGroup:
             "palette": self.palette,
             "custom_colors": list(self.custom_colors),
             "stream_fps": self.stream_fps,
+            "front_yaw_deg": self.front_yaw_deg,
             "sync_source": self.sync_source,
             "music_visualizer": self.music_visualizer,
             "music_visualizers": self.music_visualizer_names(),

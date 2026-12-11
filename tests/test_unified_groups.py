@@ -25,6 +25,7 @@ from govee_h6870.effects.spatial import (
     compose_unified_points,
     export_xlights_xml,
     generate_cone_spiral,
+    rotate_points_z,
     triangulate_captures,
 )
 from govee_h6870.engine.server import KEY_MANAGER, create_app
@@ -125,6 +126,119 @@ class TestUnifiedSpatialAndAudio(unittest.TestCase):
         comp = ComposedEffectRenderer(preset)
         cleds = comp.render(pts_500, 1.0, palette=[(255, 0, 0), (0, 255, 0)], audio=audio)
         self.assertEqual(len(cleds), 500)
+
+    def test_volumetric_3d_showcase_scenes(self) -> None:
+        expected_scenes = (
+            "3D: Talking Face",
+            "3D: Metaballs",
+            "3D: Double Helix",
+            "3D: Torus",
+            "3D: Orbit",
+            "3D: Matrix",
+            "3D: Gyroid",
+            "3D: Storm",
+            "3D: Campfire",
+        )
+        palette_driven = {
+            "3D: Talking Face",
+            "3D: Metaballs",
+            "3D: Double Helix",
+            "3D: Torus",
+            "3D: Orbit",
+            "3D: Gyroid",
+        }
+        cone = generate_cone_spiral(LED_COUNT)
+        pts_500 = compose_unified_points([cone, cone], arrangement="interleaved")
+
+        pal_a = [(255, 0, 0), (0, 0, 255)]
+        pal_b = [(0, 255, 0), (255, 255, 0)]
+
+        for name in expected_scenes:
+            self.assertIn(name, STREAM_EFFECTS)
+            builder = STREAM_EFFECTS[name]
+
+            # Works on both 250-LED single strand and 500-LED interleaved group
+            for pts in (cone, pts_500):
+                fn = builder(pts, lambda: 55.0, lambda: pal_a)
+                f1 = fn(0.05)
+                self.assertEqual(len(f1), len(pts), f"{name} returned wrong LED count")
+                for r, g, b in f1:
+                    self.assertTrue(0 <= r <= 255 and 0 <= g <= 255 and 0 <= b <= 255)
+                # Advance enough frames to verify real animation (including storm bolts)
+                f2 = f1
+                for step in range(1, 14):
+                    f2 = fn(0.05 + step * 0.08)
+                self.assertNotEqual(f1, f2, f"{name} did not animate across frames")
+
+            # Speed responsiveness: fast vs slow advance differently
+            fn_slow = builder(pts_500, lambda: 15.0, lambda: pal_a)
+            fn_fast = builder(pts_500, lambda: 90.0, lambda: pal_a)
+            for step in range(1, 8):
+                t = step * 0.08
+                out_slow = fn_slow(t)
+                out_fast = fn_fast(t)
+            self.assertNotEqual(out_slow, out_fast, f"{name} did not respond to speed")
+
+            # Palette responsiveness for palette-driven scenes
+            if name in palette_driven:
+                fn_a = builder(pts_500, lambda: 50.0, lambda: pal_a)
+                fn_b = builder(pts_500, lambda: 50.0, lambda: pal_b)
+                self.assertNotEqual(fn_a(0.1), fn_b(0.1), f"{name} did not respond to palette")
+
+        # Verify audio-reactive 3D Singing Tree responds clearly to vocals (quiet vs loud)
+        self.assertIn("3D Singing Tree", MUSIC_VISUALIZERS)
+        eng_quiet = MusicEffectEngine()
+        eng_loud = MusicEffectEngine()
+        quiet = AudioState(loudness=0.0, mids=0.0, bass=0.0, playing=False)
+        loud = AudioState(
+            loudness=0.9,
+            bass=0.7,
+            mids=0.95,
+            highs=0.6,
+            spectrum=[0.85] * 16,
+            peak_flash=0.8,
+            downbeat_flash=0.9,
+            playing=True,
+        )
+        fq = eng_quiet.render("3D Singing Tree", quiet, pts_500, pal_a, now=1.0)
+        for step in range(6):
+            fl = eng_loud.render("3D Singing Tree", loud, pts_500, pal_a, now=1.0 + step * 0.04)
+        self.assertEqual(len(fq), 500)
+        self.assertEqual(len(fl), 500)
+        self.assertNotEqual(fq, fl)
+
+        # Verify normalize_yaw_deg & rotate_points_z handle Inf/NaN/bool/boundary angles safely
+        import math
+        from govee_h6870.effects.spatial import normalize_yaw_deg
+
+        for bad in ("inf", "-inf", "Infinity", "nan", float("inf"), float("-inf"), float("nan"), True, False, None, "abc"):
+            self.assertEqual(normalize_yaw_deg(bad), 0, f"Expected 0 for {bad!r}")
+        self.assertEqual(normalize_yaw_deg(180), 180)
+        self.assertEqual(normalize_yaw_deg(-180), -180)
+        self.assertEqual(normalize_yaw_deg(270), -90)
+        self.assertEqual(normalize_yaw_deg(-270), 90)
+        self.assertEqual(normalize_yaw_deg(540), 180)
+
+        for bad_rot in (float("nan"), float("inf"), float("-inf"), "bad"):
+            rot_bad = rotate_points_z([(1.0, 0.0, 0.5)], bad_rot)  # type: ignore[arg-type]
+            self.assertEqual(rot_bad, [(1.0, 0.0, 0.5)])
+            self.assertTrue(all(math.isfinite(c) for p in rot_bad for c in p))
+
+        # Verify rotate_points_z rotates front-facing face around the trunk cleanly
+        rot90 = rotate_points_z(pts_500, 90.0)
+        self.assertEqual(len(rot90), 500)
+        # Positive +90 deg shifts (+1, 0) to canonical front (0, -1)
+        p_test = rotate_points_z([(1.0, 0.0, 0.5)], 90.0)[0]
+        self.assertAlmostEqual(p_test[0], 0.0, places=4)
+        self.assertAlmostEqual(p_test[1], -1.0, places=4)
+        self.assertAlmostEqual(p_test[2], 0.5, places=4)
+        # Talking Face live-updates when points mutate in place
+        live_pts = list(pts_500)
+        face_fn = STREAM_EFFECTS["3D: Talking Face"](live_pts, lambda: 50.0, lambda: pal_a)
+        f_front = face_fn(0.1)
+        live_pts[:] = rotate_points_z(pts_500, 90.0)
+        f_rot = face_fn(0.101)
+        self.assertNotEqual(f_front, f_rot)
 
 
 class TestUnifiedGroupsServer(AioHTTPTestCase):
@@ -232,9 +346,53 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         self.assertGreater(sbs_map["leds"][250]["x"], 0.0)
 
         # Start single-pass 500-LED stream and confirm both physical controllers receive Razer frames
-        rcmd = await self.client.post(f"/api/groups/{gid}/command", json={"effect": "3D: Rings"})
+        rcmd = await self.client.post(f"/api/groups/{gid}/command", json={"effect": "3D: Talking Face"})
         self.assertEqual(rcmd.status, 200)
-        await asyncio.sleep(0.18)
+        await asyncio.sleep(0.12)
+        # Rotate Facing Angle live on the fly without interrupting the active stream
+        ryaw = await self.client.post(f"/api/groups/{gid}/command", json={"front_yaw_deg": 45})
+        self.assertEqual(ryaw.status, 200)
+        ryaw_grp = (await ryaw.json())["group"]
+        self.assertEqual(ryaw_grp["front_yaw_deg"], 45)
+        self.assertEqual(ryaw_grp["mode"], "stream")
+        persisted_yaw = json.loads((self._data_dir / "groups.json").read_text(encoding="utf-8"))
+        self.assertEqual(persisted_yaw[0]["state"]["front_yaw_deg"], 45)
+        # Also verify single-device front_yaw_deg command, disk persistence, and non-finite rejection
+        rdyaw = await self.client.post(f"/api/devices/{d0}/command", json={"front_yaw_deg": -30})
+        self.assertEqual(rdyaw.status, 200)
+        self.assertEqual((await rdyaw.json())["device"]["front_yaw_deg"], -30)
+        dev_prefs = json.loads((self._data_dir / f"settings_{d0}.json").read_text(encoding="utf-8"))
+        self.assertEqual(dev_prefs["front_yaw_deg"], -30)
+
+        # Non-finite / boundary yaw values must never raise OverflowError (HTTP 500)
+        for bad_val in ("inf", "-inf", "nan", True):
+            rg_bad = await self.client.post(f"/api/groups/{gid}/command", json={"front_yaw_deg": bad_val})
+            self.assertEqual(rg_bad.status, 200)
+            self.assertEqual((await rg_bad.json())["group"]["front_yaw_deg"], 0)
+            rd_bad = await self.client.post(f"/api/devices/{d0}/command", json={"front_yaw_deg": bad_val})
+            self.assertEqual(rd_bad.status, 200)
+            self.assertEqual((await rd_bad.json())["device"]["front_yaw_deg"], 0)
+
+        rg_180 = await self.client.post(f"/api/groups/{gid}/command", json={"front_yaw_deg": 180})
+        self.assertEqual(rg_180.status, 200)
+        self.assertEqual((await rg_180.json())["group"]["front_yaw_deg"], 180)
+        rd_180 = await self.client.post(f"/api/devices/{d0}/command", json={"front_yaw_deg": 180})
+        self.assertEqual(rd_180.status, 200)
+        self.assertEqual((await rd_180.json())["device"]["front_yaw_deg"], 180)
+
+        # Reload via a fresh DeviceManager to confirm persisted yaw survives restart (and Infinity doesn't crash)
+        from govee_h6870.engine.device_manager import DeviceManager
+
+        reloaded = DeviceManager(self.app[KEY_MANAGER].options, self._data_dir)
+        reloaded.initialize_devices()
+        self.assertEqual(reloaded.devices[d0].front_yaw_deg, 180)
+        self.assertEqual(reloaded.groups[gid].front_yaw_deg, 180)
+        for d in list(reloaded.devices.values()):
+            d.close()
+        for g in list(reloaded.groups.values()):
+            g.close()
+
+        await asyncio.sleep(0.10)
         self.assertGreater(self._mock_clients[0].razer_colors.call_count, 0)
         self.assertGreater(self._mock_clients[1].razer_colors.call_count, 0)
 

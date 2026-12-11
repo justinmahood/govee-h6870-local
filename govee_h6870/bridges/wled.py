@@ -527,10 +527,11 @@ class WledBridge:
                         if eng is None:
                             eng = MusicEffectEngine()
                             self._engines[dev.id] = eng
+                        pts = dev.render_points() if hasattr(dev, "render_points") else dev.points_3d
                         leds = eng.render(
                             dev.music_visualizer,
                             self._audio,
-                            dev.points_3d,
+                            pts,
                             dev.active_palette_rgb(),
                             t0,
                             sensitivity=dev.music_sensitivity / 100.0,

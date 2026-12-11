@@ -188,6 +188,15 @@
 
             <div class="slider-row">
               <span class="slider-lbl">
+                Facing Angle
+                <button type="button" class="tip" data-tip-id="frontYaw" aria-label="Facing Angle help">?</button>
+              </span>
+              <input id="rngYaw" type="range" min="-180" max="180" step="5" value="0" aria-label="3D front facing angle in degrees" />
+              <button id="lblYaw" class="slider-val" type="button" title="Click to reset to 0°" style="padding:0;border:none;background:none;color:var(--muted);text-align:right;cursor:pointer">0&deg;</button>
+            </div>
+
+            <div class="slider-row">
+              <span class="slider-lbl">
                 Stream FPS
                 <button type="button" class="tip" data-tip-id="streamFps" aria-label="Stream FPS help">?</button>
               </span>

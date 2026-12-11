@@ -474,10 +474,11 @@ class SendspinVisualizerBridge:
                         if engine is None:
                             engine = MusicEffectEngine()
                             self._engines[dev.id] = engine
+                        pts = dev.render_points() if hasattr(dev, "render_points") else dev.points_3d
                         leds = engine.render(
                             dev.music_visualizer,
                             self.audio,
-                            dev.points_3d,
+                            pts,
                             dev.active_palette_rgb(),
                             t0,
                             sensitivity=dev.music_sensitivity / 100.0,
