@@ -556,52 +556,88 @@
             </div>
           </div>
 
-          <!-- Phone Camera 3D Mapper -->
+          <!-- Live 3D Tree Scanner -->
           <div class="card">
             <div class="card-hdr">
               <div class="card-title-group">
-                <h2>Phone Camera 3D Mapper</h2>
-                <p class="card-sub">1-bulb temporal triangulation directly from your phone browser</p>
+                <h2>Live 3D Tree Scanner</h2>
+                <p class="card-sub">Walk or pan naturally around your tree &mdash; no tripod or angles needed</p>
+              </div>
+              <span class="count-badge" style="color:var(--ok-text);border-color:var(--ok-border)">Live AR</span>
+            </div>
+
+            <div class="scan-hero">
+              <button id="btnLiveStart" class="ok scan-cta-btn" type="button">
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                  <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"></path>
+                  <circle cx="12" cy="13" r="4"></circle>
+                </svg>
+                <span>Scan Tree in 3D</span>
+              </button>
+              <p class="scan-hero-sub">
+                Opens fullscreen camera view. Lights paint <strong>green</strong> right on the video as they lock in 3D &mdash; tap <strong>Done</strong> whenever your tree looks covered.
+              </p>
+              <div class="scan-legend">
+                <span><i class="leg-dot white"></i>Reading</span>
+                <span><i class="leg-dot blue"></i>Seen once</span>
+                <span><i class="leg-dot green"></i>Locked in 3D</span>
               </div>
             </div>
 
-            <div class="step-strip">
-              <div class="step-item"><strong>1. Aim Camera</strong>Prop phone steady facing tree center.</div>
-              <div class="step-item"><strong>2. Capture 2+ Views</strong>Scan 0&deg; and 90&deg; (~30s each).</div>
-              <div class="step-item"><strong>3. Solve &amp; Save</strong>Triangulate 250 LED 3D positions.</div>
-            </div>
+            <div id="liveScanStats" class="info-box live-stats-bar" style="display:none"></div>
 
-            <div class="cam-wrap">
-              <video id="video" playsinline autoplay muted></video>
-              <div class="cam-crosshair" aria-hidden="true"><div class="cam-ring"></div></div>
-            </div>
+            <details class="legacy-mapper">
+              <summary>Advanced Settings &amp; Classic Tripod Mode</summary>
+              <div class="legacy-mapper-body">
+                <div class="row" style="margin-top:6px">
+                  <label class="row" style="gap:5px;font-size:0.8rem;color:var(--text-secondary)">
+                    <span>Beacon Speed</span>
+                    <button type="button" class="tip" data-tip-id="liveSlotMs" aria-label="Beacon speed help">?</button>
+                    <select id="liveSlotMs" aria-label="Beacon slot speed">
+                      <option value="150">Fast (~2.2s)</option>
+                      <option value="185" selected>Auto / Balanced (~2.7s)</option>
+                      <option value="230">Steady (~3.4s)</option>
+                      <option value="280">Slow Wi-Fi (~4.2s)</option>
+                    </select>
+                  </label>
+                  <label class="row" style="gap:5px;font-size:0.8rem;color:var(--text-secondary)">
+                    <span>Thresh (0 = Auto)</span>
+                    <button type="button" class="tip" data-tip-id="liveThresh" aria-label="Live detection threshold help">?</button>
+                    <input id="liveThresh" type="number" value="0" min="0" max="120" style="width:62px" />
+                  </label>
+                </div>
 
-            <div class="prog-wrap">
-              <progress id="prog" value="0" max="243"></progress>
-              <span id="lblProg" class="slider-val" style="width:64px">0 / 243</span>
-            </div>
+                <div class="divider"></div>
 
-            <div class="row" style="margin-top:10px">
-              <button id="btnCam" type="button">Start Camera</button>
-              <label class="row" style="gap:5px;font-size:0.8rem;color:var(--text-secondary)">
-                <span>Angle (&deg;)</span>
-                <input id="angle" type="number" value="0" min="0" max="359" step="15" style="width:68px" />
-              </label>
-              <label class="row" style="gap:5px;font-size:0.8rem;color:var(--text-secondary)">
-                <span>Thresh</span>
-                <button type="button" class="tip" data-tip-id="mapThresh" aria-label="Detection threshold help">?</button>
-                <input id="thresh" type="number" value="45" min="10" max="140" style="width:62px" />
-              </label>
-            </div>
-
-            <div class="row" style="margin-top:10px">
-              <button id="btnCapture" class="ok" type="button" disabled>Capture Angle (~30s)</button>
-              <button id="btnStopCapture" class="warn" type="button" style="display:none">Stop Capture</button>
-              <button id="btnSolve" class="sec" type="button">Solve &amp; Save 3D Map</button>
-              <button id="btnResetMap" class="warn mini-btn" type="button" style="margin-left:auto">Clear Captures</button>
-            </div>
-
-            <div id="mapLog">Ready. Open this HA Ingress page on your phone over HTTPS for camera access.</div>
+                <div class="cam-wrap" style="margin-top:8px">
+                  <video id="video" playsinline autoplay muted></video>
+                  <div class="cam-crosshair" aria-hidden="true"><div class="cam-ring"></div></div>
+                </div>
+                <div class="prog-wrap" style="margin-top:8px">
+                  <progress id="prog" value="0" max="243"></progress>
+                  <span id="lblProg" class="slider-val" style="width:64px">0 / 243</span>
+                </div>
+                <div class="row" style="margin-top:10px">
+                  <button id="btnCam" class="sec" type="button">Start Tripod Camera</button>
+                  <label class="row" style="gap:5px;font-size:0.8rem;color:var(--text-secondary)">
+                    <span>Angle (&deg;)</span>
+                    <input id="angle" type="number" value="0" min="0" max="359" step="15" style="width:68px" />
+                  </label>
+                  <label class="row" style="gap:5px;font-size:0.8rem;color:var(--text-secondary)">
+                    <span>Thresh</span>
+                    <button type="button" class="tip" data-tip-id="mapThresh" aria-label="Detection threshold help">?</button>
+                    <input id="thresh" type="number" value="45" min="10" max="140" style="width:62px" />
+                  </label>
+                </div>
+                <div class="row" style="margin-top:10px">
+                  <button id="btnCapture" class="ok" type="button" disabled>Capture Angle (~30s)</button>
+                  <button id="btnStopCapture" class="warn" type="button" style="display:none">Stop Capture</button>
+                  <button id="btnSolve" class="sec" type="button">Solve &amp; Save 3D Map</button>
+                  <button id="btnResetMap" class="warn mini-btn" type="button" style="margin-left:auto">Clear Captures</button>
+                </div>
+                <div id="mapLog">Ready.</div>
+              </div>
+            </details>
           </div>
         </div>
 
@@ -671,9 +707,37 @@
     </section>
   </div>
 
+  <!-- Fullscreen Live AR 3D Viewfinder -->
+  <div id="liveScanOverlay" class="vf-overlay" aria-hidden="true">
+    <div id="vfStage" class="vf-stage">
+      <video id="liveVideo" playsinline autoplay muted></video>
+      <canvas id="camHud" aria-hidden="true"></canvas>
+    </div>
+
+    <div id="vfPill" class="vf-pill">
+      <svg class="vf-ring" width="22" height="22" viewBox="0 0 24 24" aria-hidden="true">
+        <circle cx="12" cy="12" r="9.5" fill="none" stroke="rgba(255,255,255,0.18)" stroke-width="2.5"></circle>
+        <circle id="vfRingProg" cx="12" cy="12" r="9.5" fill="none" stroke="#10b981" stroke-width="2.5"
+          stroke-linecap="round" stroke-dasharray="59.7" stroke-dashoffset="59.7" transform="rotate(-90 12 12)"></circle>
+      </svg>
+      <span id="vfStatusText">Starting camera…</span>
+    </div>
+
+    <div id="vfPipWrap" class="vf-pip" title="Live 3D reconstruction preview">
+      <canvas id="vfPip3d" width="176" height="148"></canvas>
+    </div>
+
+    <div class="vf-bar">
+      <button id="btnVfCancel" class="vf-btn vf-ghost" type="button">Cancel</button>
+      <button id="btnVfDone" class="vf-btn vf-done" type="button" disabled>Done</button>
+      <button id="btnVfFlip" class="vf-btn vf-ghost" type="button" style="display:none" title="Switch camera">Flip</button>
+    </div>
+  </div>
+
   <!-- Viewport-Aware Floating Tooltip Popover -->
   <div id="uiTooltip" role="tooltip" aria-hidden="true"></div>
 
+  <script src="./static/mapper_live.js"></script>
   <script src="./static/app.js"></script>
 </body>
 </html>

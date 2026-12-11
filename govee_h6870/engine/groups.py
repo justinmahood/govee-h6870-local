@@ -158,6 +158,8 @@ class StrandGroup:
                     "saved_at": data.get("saved_at"),
                     "captures_used": data.get("captures_used"),
                     "stats": data.get("stats"),
+                    "cameras": data.get("cameras"),
+                    "method": data.get("method"),
                     "observed_views": [int(p.get("observed_views", 0)) for p in leds],
                 }
                 self.has_joint_camera_map = True
@@ -709,6 +711,34 @@ class StrandGroup:
             raise
         raise ValueError(f"Unsupported mapper mode: {mode}")
 
+    def mapper_show_colors(
+        self,
+        leds_total: list[RGB],
+        *,
+        arm: bool = False,
+        source: str = "mapper",
+        rearm: bool = False,
+    ) -> None:
+        """Display an arbitrary N*243-LED Razer frame across all member strands simultaneously."""
+        if self._closed:
+            raise ValueError("Group has been removed")
+        devs = self.members()
+        if not devs:
+            raise ValueError("Group has no registered member strands")
+        if arm:
+            self._stop_stream()
+
+        def _send(idx: int, d: H6870Device) -> None:
+            chunk = leds_total[idx * RAZER_COUNT : (idx + 1) * RAZER_COUNT]
+            d.mapper_show_colors(chunk, arm=arm, source=source, rearm=rearm)
+
+        try:
+            self._dispatch_parallel(devs, _send, raise_errors=True)
+        except Exception:
+            if arm:
+                self._dispatch_parallel(devs, lambda _i, d: d.mapper_show_pattern("release", source=source))
+            raise
+
     def mapper_add_capture(self, angle_deg: float, points: list[dict[str, Any]]) -> int:
         self._captures = [c for c in self._captures if c["angle_deg"] != angle_deg]
         self._captures.append({"angle_deg": angle_deg, "points": points})
@@ -716,6 +746,33 @@ class StrandGroup:
 
     def mapper_reset(self) -> None:
         self._captures = []
+
+    def mapper_save_result(self, result: dict[str, Any]) -> dict[str, Any]:
+        """Persist a solved multi-strand 3D map dict and activate joint_camera_map."""
+        with self._state_lock:
+            if self._closed:
+                raise ValueError("Group has been removed")
+            devs = self.members()
+            result["group_id"] = self.id
+            result["member_ids"] = [d.id for d in devs]
+            result["arrangement"] = "joint_camera_map"
+            result["saved_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            atomic_write_json(self.map_file, result)
+            self._joint_points = [(p["x"], p["y"], p["z"]) for p in result["leds"]]
+            self._map_meta = {
+                "saved_at": result["saved_at"],
+                "captures_used": result.get("captures_used"),
+                "stats": result.get("stats"),
+                "cameras": result.get("cameras"),
+                "method": result.get("method"),
+                "observed_views": [int(p.get("observed_views", 0)) for p in result["leds"]],
+            }
+            self.has_joint_camera_map = True
+            self.arrangement = "joint_camera_map"
+            if self.mode == "stream" and self.effect:
+                self._start_stream(self.effect)
+            self._on_change(self)
+            return result
 
     def mapper_solve(self) -> dict[str, Any]:
         with self._state_lock:
@@ -726,23 +783,7 @@ class StrandGroup:
                 raise ValueError("Group has no registered member strands")
             count = len(devs) * LED_COUNT
             result = triangulate_captures(self._captures, count=count, strand_count=len(devs))
-            result["group_id"] = self.id
-            result["member_ids"] = [d.id for d in devs]
-            result["saved_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-            atomic_write_json(self.map_file, result)
-            self._joint_points = [(p["x"], p["y"], p["z"]) for p in result["leds"]]
-            self._map_meta = {
-                "saved_at": result["saved_at"],
-                "captures_used": result.get("captures_used"),
-                "stats": result.get("stats"),
-                "observed_views": [int(p.get("observed_views", 0)) for p in result["leds"]],
-            }
-            self.has_joint_camera_map = True
-            self.arrangement = "joint_camera_map"
-            if self.mode == "stream" and self.effect:
-                self._start_stream(self.effect)
-            self._on_change(self)
-            return result
+            return self.mapper_save_result(result)
 
     def mapper_clear_saved(self) -> None:
         with self._state_lock:
@@ -829,6 +870,8 @@ class StrandGroup:
             "saved_at": self._map_meta.get("saved_at"),
             "captures_used": self._map_meta.get("captures_used"),
             "stats": self._map_meta.get("stats"),
+            "method": self._map_meta.get("method"),
+            "cameras": self._map_meta.get("cameras"),
             "offsets": self.offsets,
             "pending_captures": [
                 {"angle_deg": c["angle_deg"], "points": len(c.get("points", []))}

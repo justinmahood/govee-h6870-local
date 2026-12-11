@@ -91,6 +91,7 @@ class H6870Device:
         self._stream_stop = threading.Event()
         self._stream_thread: threading.Thread | None = None
         self._razer_armed = False
+        self._hw_brightness_dimmed: bool = False
         self._closed: bool = False
 
         # Authoritative state exposed to Home Assistant & Ingress UI
@@ -163,6 +164,8 @@ class H6870Device:
                         "saved_at": data.get("saved_at"),
                         "captures_used": data.get("captures_used"),
                         "stats": data.get("stats"),
+                        "cameras": data.get("cameras"),
+                        "method": data.get("method"),
                         "observed_views": [int(p.get("observed_views", 0)) for p in leds],
                     }
                     return [(float(p["x"]), float(p["y"]), float(p["z"])) for p in leds]
@@ -173,7 +176,7 @@ class H6870Device:
         return generate_cone_spiral(LED_COUNT, turns=self.turns, top_down=self.top_down)
 
     def poll_status_once(self, *, initial: bool = False, after_command: bool = False, address_changed: bool = False) -> None:
-        if self._closed:
+        if self._closed or (not initial and self.mode == "mapper"):
             return
         # Waiting for a UDP reply must not stall frame delivery.
         with _reply_lock:
@@ -446,6 +449,9 @@ class H6870Device:
             self._stop_stream()
             with self._io_lock:
                 self._disarm_razer_locked()
+                if self._hw_brightness_dimmed:
+                    self._client.set_brightness(self.brightness)
+                    self._hw_brightness_dimmed = False
                 self._client.set_power(False)
             self._clear_owner()
             self._manual_off = True
@@ -463,6 +469,7 @@ class H6870Device:
             self.brightness = max(1, min(100, int(cmd["brightness"])))
             with self._io_lock:
                 self._client.set_brightness(self.brightness)
+                self._hw_brightness_dimmed = False
 
         def _is_off_effect(val: Any) -> bool:
             return val is None or (isinstance(val, str) and val.strip().lower() in ("", "none", "off"))
@@ -549,6 +556,7 @@ class H6870Device:
                     self._play_onboard_scene(scene)
 
         if manual:
+            self._restore_dimmed_brightness()
             self._clear_owner()
             self._manual_off = False
         if self._request_readback and cmd.keys() & {"on", "brightness", "rgb", "kelvin", "effect", "scene", "stop_effect"}:
@@ -600,6 +608,18 @@ class H6870Device:
             return False
         return not self._manual_off and self._arbiter.can_accept(self._normalize_source_id(source), custom_priority=priority)
 
+    def _restore_dimmed_brightness(self, target_brightness: int | None = None) -> None:
+        """Restore hardware brightness if structured-light calibration temporarily dimmed it."""
+        if not self._hw_brightness_dimmed or self._closed:
+            return
+        bri = max(1, min(100, int(self.brightness if target_brightness is None else target_brightness)))
+        try:
+            with self._io_lock:
+                self._client.set_brightness(bri)
+            self._hw_brightness_dimmed = False
+        except OSError as exc:
+            _LOGGER.debug("Brightness restore skipped for %s: %s", self.id, exc)
+
     def _clear_owner(self) -> None:
         self._arbiter.clear()
         self._owner = None
@@ -611,6 +631,7 @@ class H6870Device:
         if self._owner is None:
             self._baseline = {
                 "on": self.on,
+                "brightness": self.brightness,
                 "mode": self.mode,
                 "effect": self.effect,
                 "rgb": list(self.rgb),
@@ -631,6 +652,7 @@ class H6870Device:
         if source == self._owner:
             successor = self._arbiter.active_source()
             if successor is not None:
+                self._restore_dimmed_brightness()
                 self._owner = successor
                 self._last_live_frame = 0.0
                 return
@@ -714,7 +736,17 @@ class H6870Device:
 
     def _restore_saved_state(self, prev: dict[str, Any] | None) -> None:
         if not prev:
+            self._restore_dimmed_brightness()
             return
+        if prev.get("brightness"):
+            target_bri = max(1, min(100, int(prev["brightness"])))
+            self.brightness = target_bri
+            if prev.get("on") or self._hw_brightness_dimmed:
+                with self._io_lock:
+                    self._client.set_brightness(target_bri)
+                self._hw_brightness_dimmed = False
+        elif self._hw_brightness_dimmed:
+            self._restore_dimmed_brightness()
         if not prev.get("on"):
             self.apply_command({"on": False})
             self._manual_off = prev["manual_off"]
@@ -776,6 +808,62 @@ class H6870Device:
         if arm:
             self._notify()
 
+    @serialized
+    def mapper_show_colors(
+        self,
+        leds_243: list[RGB],
+        *,
+        arm: bool = False,
+        source: str = "mapper",
+        rearm: bool = False,
+    ) -> None:
+        """Display an arbitrary 243-LED Razer frame during structured-light 3D calibration."""
+        if self._closed:
+            raise ValueError("Device has been removed")
+        if not arm and self._owner != source:
+            raise ValueError("Start a calibration session before sending patterns")
+        if not self._arbiter.try_acquire(source, ttl_s=5.0, custom_priority=40, allow_when_off=True):
+            raise ValueError("Another session is controlling the strand")
+        self._take_owner(source)
+        self._stop_stream()
+        frame = list(leds_243[:RAZER_COUNT])
+        if len(frame) < RAZER_COUNT:
+            frame.extend([(0, 0, 0)] * (RAZER_COUNT - len(frame)))
+        dimmed_now = False
+        try:
+            with self._io_lock:
+                if arm:
+                    self._client.set_power(True)
+                    time.sleep(0.05)
+                    # Temporarily dim hardware brightness to ~30% during structured-light scanning
+                    # to eliminate phone HDR bloom, lens flare, and pine-needle double-detections.
+                    # Restored automatically on release/finish/cancel/override.
+                    cal_bri = max(15, min(self.brightness, 30))
+                    self._client.set_brightness(cal_bri)
+                    self._hw_brightness_dimmed = True
+                    dimmed_now = True
+                    time.sleep(0.05)
+                    self._client.razer_arm(True)
+                    time.sleep(0.05)
+                    self._client.razer_arm(True)
+                    self._razer_armed = True
+                    time.sleep(0.06)
+                elif rearm:
+                    self._client.razer_arm(True)
+                    self._razer_armed = True
+                    time.sleep(0.03)
+                self._client.razer_colors(frame)
+        except OSError:
+            if dimmed_now:
+                self._restore_dimmed_brightness()
+            raise
+
+        self.on = True
+        self.mode = "mapper"
+        self.effect = ""
+        if arm:
+            self._notify()
+
     def mapper_add_capture(self, angle_deg: float, points: list[dict[str, Any]]) -> int:
         self._captures = [c for c in self._captures if c["angle_deg"] != angle_deg]
         self._captures.append({"angle_deg": angle_deg, "points": points})
@@ -784,8 +872,11 @@ class H6870Device:
     def mapper_reset(self) -> None:
         self._captures = []
 
-    def mapper_solve(self) -> dict[str, Any]:
-        result = triangulate_captures(self._captures, LED_COUNT)
+    @serialized
+    def mapper_save_result(self, result: dict[str, Any]) -> dict[str, Any]:
+        """Persist a solved 3D map dict (from fixed-angle or live-video SfM) and activate it."""
+        if self._closed:
+            raise ValueError("Device has been removed")
         result["saved_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         atomic_write_json(self.map_file, result)
         self.points_3d = [(p["x"], p["y"], p["z"]) for p in result["leds"]]
@@ -793,11 +884,19 @@ class H6870Device:
             "saved_at": result["saved_at"],
             "captures_used": result.get("captures_used"),
             "stats": result.get("stats"),
+            "cameras": result.get("cameras"),
+            "method": result.get("method"),
             "observed_views": [int(p.get("observed_views", 0)) for p in result["leds"]],
         }
         self.has_camera_map = True
+        if self.mode == "stream" and self.effect:
+            self._start_stream(self.effect)
         self._notify()
         return result
+
+    def mapper_solve(self) -> dict[str, Any]:
+        result = triangulate_captures(self._captures, LED_COUNT)
+        return self.mapper_save_result(result)
 
     def mapper_clear_saved(self) -> None:
         if self.map_file.is_file():
@@ -828,6 +927,8 @@ class H6870Device:
             "saved_at": self._map_meta.get("saved_at"),
             "captures_used": self._map_meta.get("captures_used"),
             "stats": self._map_meta.get("stats"),
+            "method": self._map_meta.get("method"),
+            "cameras": self._map_meta.get("cameras"),
             "turns": self.turns,
             "top_down": self.top_down,
             "pending_captures": [
