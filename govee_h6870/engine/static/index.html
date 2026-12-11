@@ -596,6 +596,7 @@
 
             <div class="row" style="margin-top:10px">
               <button id="btnCapture" class="ok" type="button" disabled>Capture Angle (~30s)</button>
+              <button id="btnStopCapture" class="warn" type="button" style="display:none">Stop Capture</button>
               <button id="btnSolve" class="sec" type="button">Solve &amp; Save 3D Map</button>
               <button id="btnResetMap" class="warn mini-btn" type="button" style="margin-left:auto">Clear Captures</button>
             </div>
@@ -636,6 +637,25 @@
             <span style="font-weight:500;text-transform:none;letter-spacing:0">Order defines WLED segments &amp; DDP pixel offsets (250 LEDs each)</span>
           </div>
           <div id="strandMgmtList" class="strand-mgmt-list"></div>
+
+          <div class="divider"></div>
+
+          <div class="section-label" style="margin-top:0">
+            <span>Unified 3D Canvas Groups (500+ LEDs)</span>
+            <span style="font-weight:500;text-transform:none;letter-spacing:0">Combine 2+ strands into one continuous 3D tree or side-by-side display</span>
+          </div>
+          <div id="groupMgmtList" class="strand-mgmt-list"></div>
+          <div class="group-create-bar">
+            <input id="txtGroupName" type="text" placeholder="Group name (e.g. Giant 500-LED Tree)" style="flex:1;min-width:170px;max-width:260px" aria-label="Unified group name" />
+            <select id="selGroupArr" aria-label="Spatial arrangement">
+              <option value="interleaved">Interleaved (Same Tree, Double Density)</option>
+              <option value="stacked">Stacked (Bottom + Top on Tall Tree)</option>
+              <option value="side_by_side">Side-by-Side (Adjacent Trees)</option>
+            </select>
+            <div id="groupMemberChecks" class="row" style="gap:6px"></div>
+            <button id="btnCreateGroup" class="ok" type="button">Create Unified Canvas</button>
+            <span id="groupStatus" class="card-sub"></span>
+          </div>
 
           <div class="divider"></div>
 

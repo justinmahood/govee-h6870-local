@@ -12,7 +12,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS
+from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, AudioState
 from ..effects.composer import ComposedEffectRenderer
 from ..effects.spatial import (
     LED_COUNT,
@@ -27,6 +27,7 @@ from ..protocol.lan import GoveeLanClient, RGB, discover, map_250_to_243
 from ..scenes.catalog import PALETTES, SceneCatalog, build_scene_frames
 from .arbiter import SYNC_POLICIES, FrameArbiter
 from .config import atomic_write_json
+from .groups import StrandGroup
 from .presets import PresetStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -653,16 +654,16 @@ class H6870Device:
 
     @serialized
     def _push_live_frame(self, leds: list[RGB], source: str, mode: str, effect: str,
-                         ttl: float, priority: int | None = None, interactive: bool = False) -> None:
+                         ttl: float, priority: int | None = None, interactive: bool = False) -> bool:
         if self._closed:
-            return
+            return False
         now = time.monotonic()
         if self._manual_off or not self._arbiter.try_acquire(
             source, ttl_s=ttl, now=now, custom_priority=priority, allow_when_off=interactive
         ):
-            return
+            return False
         if source == self._owner and now - self._last_live_frame < 1.0 / self.max_fps:
-            return
+            return True
         mapped = map_250_to_243(leds[::-1] if self.reverse else leds)
         self._take_owner(source)
         self._stop_stream()
@@ -681,6 +682,22 @@ class H6870Device:
         self.effect = effect
         if changed:
             self._notify()
+        return True
+
+    def push_group_frame(
+        self,
+        leds_250: list[RGB],
+        *,
+        source: str,
+        mode: str = "stream",
+        label: str = "Unified Group",
+        ttl: float = 2.5,
+        priority: int = 18,
+        interactive: bool = True,
+    ) -> bool:
+        return self._push_live_frame(
+            leds_250, source, mode, label, ttl, priority=priority, interactive=interactive
+        )
 
     def push_designer_frame(self, leds_250: list[RGB], label: str = "Designer Preview",
                             source: str = "designer") -> None:
@@ -715,7 +732,7 @@ class H6870Device:
 
     @serialized
     def mapper_show_pattern(self, mode: str, k: int = 0, arm: bool = False,
-                            source: str = "mapper") -> None:
+                            source: str = "mapper", *, rearm: bool = False) -> None:
         if self._closed:
             return
         if mode == "release":
@@ -730,16 +747,25 @@ class H6870Device:
         leds: list[RGB] = [(0, 0, 0)] * RAZER_COUNT
         if mode == "all":
             leds = [(180, 180, 180)] * RAZER_COUNT
+        elif mode == "clear":
+            leds = [(0, 0, 0)] * RAZER_COUNT
         elif mode == "single" and 0 <= k < RAZER_COUNT:
             leds[k] = (255, 255, 255)
         with self._io_lock:
             if arm:
                 self._client.set_power(True)
+                time.sleep(0.05)
                 self._client.set_brightness(self.brightness)
-                time.sleep(0.04)
+                time.sleep(0.05)
+                self._client.razer_arm(True)
+                time.sleep(0.05)
                 self._client.razer_arm(True)
                 self._razer_armed = True
-                time.sleep(0.05)
+                time.sleep(0.06)
+            elif rearm:
+                self._client.razer_arm(True)
+                self._razer_armed = True
+                time.sleep(0.04)
             self._client.razer_colors(leds)
             time.sleep(0.012)
             self._client.razer_colors(leds)
@@ -871,9 +897,12 @@ class DeviceManager:
         self.catalog = SceneCatalog()
         self.preset_store = PresetStore(self.data_dir)
         self.devices: dict[str, H6870Device] = {}
-        self._state_lock = threading.RLock()  # Serialize device registration.
+        self.groups: dict[str, StrandGroup] = {}
+        self._state_lock = threading.RLock()  # Serialize device & group registration.
+        self._groups_io_lock = threading.Lock()  # Serialize groups.json persistence across threads.
         self.request_readback: Callable[[H6870Device], None] | None = None
         self._inventory: tuple[H6870Device, ...] = ()
+        self._group_order: tuple[StrandGroup, ...] = ()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
 
@@ -908,14 +937,35 @@ class DeviceManager:
             return
         self.broadcast("device_update", {"device": dev.to_dict()})
 
+    def _broadcast_group(self, grp: StrandGroup) -> None:
+        if self.groups.get(grp.id) is not grp:
+            return
+        try:
+            self._save_groups(self._group_order)
+        except OSError as exc:
+            _LOGGER.warning("Could not persist groups.json: %s", exc)
+        if self.groups.get(grp.id) is not grp:
+            return
+        self.broadcast("group_update", {"group": grp.to_dict()})
+
     def broadcast_sendspin_status(self, status: dict[str, Any]) -> None:
         self.broadcast("sendspin_status", {"sendspin": status})
 
     def broadcast_wled_status(self, status: dict[str, Any]) -> None:
         self.broadcast("wled_status", {"wled": status})
 
+    def push_music_audio_groups(self, audio: AudioState, source: str, now: float) -> set[str]:
+        """Drive unified music-synced groups in a single N*250-LED pass and return claimed strand IDs."""
+        claimed: set[str] = set()
+        for grp in self.ordered_groups():
+            if grp.accepts_music_source(source) and grp.render_and_push_music(audio, source, now):
+                claimed.update(grp.member_ids)
+        return claimed
+
     def release_source(self, source_id: str) -> None:
-        """Release ``source_id``'s real-time lease across all managed devices."""
+        """Release ``source_id``'s real-time lease across all managed groups and devices."""
+        for grp in self.ordered_groups():
+            grp.release_music_source(source_id)
         for dev in self.ordered_devices():
             dev.release_realtime_source(source_id)
 
@@ -924,7 +974,7 @@ class DeviceManager:
             self._broadcast_device(dev)
 
     def on_preset_deleted(self, preset_name: str) -> None:
-        """Reset any device referencing a deleted custom preset."""
+        """Reset any device or group referencing a deleted custom preset."""
         for dev in self.ordered_devices():
             changed = False
             if dev.music_visualizer == preset_name:
@@ -935,6 +985,16 @@ class DeviceManager:
                 changed = False  # apply_command already notified
             if changed:
                 self._broadcast_device(dev)
+        for grp in self.ordered_groups():
+            changed = False
+            if grp.music_visualizer == preset_name:
+                grp.music_visualizer = DEFAULT_VISUALIZER
+                changed = True
+            if grp.mode == "stream" and grp.effect == preset_name:
+                grp.apply_command({"stop_effect": True})
+                changed = False
+            if changed:
+                self._broadcast_group(grp)
 
     def on_music_stream_ended(self) -> None:
         """Backwards-compatible alias releasing Sendspin's lease."""
@@ -1061,6 +1121,128 @@ class DeviceManager:
         self.broadcast("devices_update", {"devices": payload})
         return payload
 
+    def _groups_file(self) -> Path:
+        return self.data_dir / "groups.json"
+
+    def _save_groups(self, groups: tuple[StrandGroup, ...]) -> None:
+        with self._groups_io_lock:
+            atomic_write_json(self._groups_file(), [g.to_storage_dict() for g in groups])
+
+    @serialized
+    def _load_groups(self) -> None:
+        path = self._groups_file()
+        if not path.is_file():
+            return
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            _LOGGER.warning("Cannot load %s: %s", path, exc)
+            return
+        if not isinstance(raw, list):
+            return
+        loaded: list[StrandGroup] = []
+        for row in raw:
+            if not isinstance(row, dict):
+                continue
+            gid = slugify_id(str(row.get("id") or row.get("name") or ""))
+            if not gid or gid in self.groups:
+                continue
+            name = str(row.get("name") or gid).strip()[:80]
+            members = [str(m) for m in (row.get("member_ids") or []) if m]
+            if not members:
+                continue
+            grp = StrandGroup(
+                gid,
+                name,
+                members,
+                manager=self,
+                catalog=self.catalog,
+                preset_store=self.preset_store,
+                data_dir=self.data_dir,
+                on_change=self._broadcast_group,
+                arrangement=str(row.get("arrangement") or "stacked"),
+                offsets=row.get("offsets") if isinstance(row.get("offsets"), dict) else None,
+                state=row.get("state") if isinstance(row.get("state"), dict) else None,
+            )
+            self.groups[gid] = grp
+            loaded.append(grp)
+        self._group_order = tuple(loaded)
+
+    @serialized
+    def create_group(
+        self,
+        *,
+        name: str,
+        member_ids: list[str],
+        arrangement: str = "stacked",
+        offsets: dict[str, list[float]] | None = None,
+        group_id: str | None = None,
+    ) -> dict[str, Any]:
+        cleaned_name = str(name or "").strip()
+        if not cleaned_name:
+            raise ValueError("Group name is required")
+        cleaned_members = list(dict.fromkeys(str(m) for m in (member_ids or []) if str(m) in self.devices))
+        if len(cleaned_members) < 1:
+            raise ValueError("Select at least one registered strand")
+        stem = slugify_id(group_id or f"grp_{cleaned_name}") or "grp_canvas"
+        gid = stem
+        idx = 2
+        while gid in self.groups:
+            gid = f"{stem}_{idx}"
+            idx += 1
+        grp = StrandGroup(
+            gid,
+            cleaned_name[:80],
+            cleaned_members,
+            manager=self,
+            catalog=self.catalog,
+            preset_store=self.preset_store,
+            data_dir=self.data_dir,
+            on_change=self._broadcast_group,
+            arrangement=arrangement,
+            offsets=offsets,
+        )
+        new_order = (*self._group_order, grp)
+        self._save_groups(new_order)
+        self.groups[gid] = grp
+        self._group_order = new_order
+        self.broadcast("groups_update", {"groups": self.list_groups()})
+        _LOGGER.info("Created unified group %s (%s) with members=%s", grp.name, grp.id, grp.member_ids)
+        return grp.to_dict()
+
+    @serialized
+    def update_group(self, group_id: str, changes: dict[str, Any]) -> dict[str, Any]:
+        grp = self.groups.get(group_id)
+        if grp is None:
+            raise KeyError(group_id)
+        return grp.update_config(
+            name=changes.get("name") if "name" in changes else None,
+            member_ids=changes.get("member_ids") if "member_ids" in changes else None,
+            arrangement=changes.get("arrangement") if "arrangement" in changes else None,
+            offsets=changes.get("offsets") if "offsets" in changes else None,
+        )
+
+    @serialized
+    def remove_group(self, group_id: str) -> list[dict[str, Any]]:
+        grp = self.groups.get(group_id)
+        if grp is None:
+            raise KeyError(group_id)
+        new_order = tuple(g for g in self._group_order if g.id != group_id)
+        self._save_groups(new_order)
+        del self.groups[group_id]
+        self._group_order = new_order
+        grp.close()
+        payload = self.list_groups()
+        self.broadcast("groups_update", {"groups": payload})
+        _LOGGER.info("Removed unified group %s (%s)", grp.name, grp.id)
+        return payload
+
+    def ordered_groups(self) -> list[StrandGroup]:
+        return list(self._group_order)
+
+    def list_groups(self) -> list[dict[str, Any]]:
+        return [g.to_dict() for g in self.ordered_groups()]
+
     @serialized
     def remove_device(self, device_id: str) -> list[dict[str, Any]]:
         dev = self.devices.get(device_id)
@@ -1074,6 +1256,16 @@ class DeviceManager:
             dev.close()
         except TimeoutError as exc:
             _LOGGER.warning("Timed out stopping stream while removing %s: %s", dev.id, exc)
+        groups_changed = False
+        for grp in self.ordered_groups():
+            with grp._state_lock:
+                if device_id in grp.member_ids:
+                    grp._stop_stream()
+                    grp.member_ids = [m for m in grp.member_ids if m != device_id]
+                    groups_changed = True
+        if groups_changed:
+            self._save_groups(self._group_order)
+            self.broadcast("groups_update", {"groups": self.list_groups()})
         payload = self.list_devices()
         self.broadcast("devices_update", {"devices": payload})
         _LOGGER.info("Removed strand %s (%s)", dev.name, dev.id)
@@ -1107,6 +1299,7 @@ class DeviceManager:
             self._save_inventory(self._inventory)
         if self.options.get("auto_discover", True):
             self.run_discovery()
+        self._load_groups()
         return self.list_devices()
 
     def run_discovery(self, timeout: float = 2.5) -> list[dict[str, Any]]:
@@ -1128,5 +1321,7 @@ class DeviceManager:
         return [d.to_dict() for d in self.ordered_devices()]
 
     def close_all(self) -> None:
+        for g in self.ordered_groups():
+            g.close()
         for d in self.ordered_devices():
             d.close()

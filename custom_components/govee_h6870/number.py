@@ -12,7 +12,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
 from .coordinator import GoveeH6870Client
-from .entity import H6870BaseEntity, H6870HubEntity
+from .entity import H6870BaseEntity, H6870GroupBaseEntity, H6870HubEntity
 
 
 async def async_setup_entry(
@@ -24,6 +24,7 @@ async def async_setup_entry(
     async_add_entities([H6870MusicLatencyNumber(client, entry.entry_id)])
 
     known: set[str] = set()
+    known_groups: set[str] = set()
 
     def _add_for_device(dev_id: str) -> None:
         if dev_id not in known:
@@ -37,14 +38,26 @@ async def async_setup_entry(
                 ]
             )
 
+    def _add_for_group(grp_id: str) -> None:
+        if grp_id not in known_groups:
+            known_groups.add(grp_id)
+            async_add_entities([H6870GroupSpeedNumber(client, grp_id)])
+
     for dev_id in list(client.devices):
         _add_for_device(dev_id)
+    for grp_id in list(client.groups):
+        _add_for_group(grp_id)
 
     @callback
     def _on_new_device(dev: dict[str, Any]) -> None:
         _add_for_device(dev["id"])
 
+    @callback
+    def _on_new_group(grp: dict[str, Any]) -> None:
+        _add_for_group(grp["id"])
+
     entry.async_on_unload(client.add_new_device_listener(_on_new_device))
+    entry.async_on_unload(client.add_new_group_listener(_on_new_group))
 
 
 class H6870SpeedNumber(H6870BaseEntity, NumberEntity):
@@ -168,3 +181,25 @@ class H6870MusicLatencyNumber(H6870HubEntity, NumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         await self._client.async_set_sendspin_latency(int(value))
+
+
+class H6870GroupSpeedNumber(H6870GroupBaseEntity, NumberEntity):
+    """Controls animation speed (0-100) for a unified multi-strand group."""
+
+    _attr_translation_key = "effect_speed"
+    _attr_icon = "mdi:speedometer"
+    _attr_native_min_value = 0
+    _attr_native_max_value = 100
+    _attr_native_step = 1
+    _attr_mode = NumberMode.SLIDER
+
+    def __init__(self, client: GoveeH6870Client, group_id: str) -> None:
+        super().__init__(client, group_id)
+        self._attr_unique_id = f"group_{group_id}_speed"
+
+    @property
+    def native_value(self) -> float:
+        return float(self._grp.get("speed", 50))
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self._client.async_send_group_command(self._group_id, {"speed": int(value)})

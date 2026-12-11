@@ -510,12 +510,17 @@ class WledBridge:
                     self.manager.broadcast("wled_status", {"wled": self.status_dict()})
                     await asyncio.to_thread(self.manager.release_source, "wled_audiosync")
                 else:
+                    claimed = await asyncio.to_thread(
+                        self.manager.push_music_audio_groups, self._audio, "wled_audiosync", t0
+                    )
                     ordered = self.manager.ordered_devices()
                     active_ids = {d.id for d in ordered}
                     for stale_id in list(self._engines):
                         if stale_id not in active_ids:
                             self._engines.pop(stale_id, None)
                     for dev in ordered:
+                        if dev.id in claimed:
+                            continue
                         if not await asyncio.to_thread(dev.can_accept_source, "wled_audiosync"):
                             continue
                         eng = self._engines.get(dev.id)

@@ -5,6 +5,7 @@
 
   // ---------- Application State ----------
   let devices = [];
+  let groups = [];
   let allScenes = [];
   let streamEffects = [];
   let musicVisualizers = [];
@@ -89,14 +90,30 @@
     return r.json();
   }
 
+  function isGroupSelected() {
+    return typeof selectedId === 'string' && selectedId.startsWith('group:');
+  }
+
   function currentDev() {
-    return devices.find(d => d.id === selectedId) || devices[0] || null;
+    if (isGroupSelected()) {
+      const gid = selectedId.slice(6);
+      const g = groups.find(x => x.id === gid);
+      if (g) return g;
+    }
+    return devices.find(d => d.id === selectedId) || devices[0] || groups[0] || null;
+  }
+
+  function targetApiBase(t) {
+    if (!t) return '';
+    return t.kind === 'unified_group'
+      ? `./api/groups/${encodeURIComponent(t.id)}`
+      : `./api/devices/${encodeURIComponent(t.id)}`;
   }
 
   async function sendCmd(data) {
     const d = currentDev();
     if (!d) return;
-    await api(`./api/devices/${encodeURIComponent(d.id)}/command`, data);
+    await api(`${targetApiBase(d)}/command`, data);
   }
 
   // ---------- Viewport-Aware Singleton Tooltip Engine ----------
@@ -357,7 +374,21 @@
       $('diagVersion').textContent = 'v' + engineInfo.version;
     }
 
-    const hwRows = d ? [
+    const arrNames = {
+      stacked: 'Stacked (Tall Tree)',
+      interleaved: 'Interleaved (Double Density)',
+      side_by_side: 'Side-by-Side',
+      joint_camera_map: 'Joint Camera 3D',
+    };
+    const isGrp = d && d.kind === 'unified_group';
+    const hwRows = d ? (isGrp ? [
+      ['Unified Canvas', d.name],
+      ['Arrangement', arrNames[d.arrangement] || d.arrangement],
+      ['Member Strands', (d.member_names || d.member_ids || []).join(' + ') || 'None'],
+      ['Total LEDs', `${d.led_count || 0} logical (${d.razer_count || 0} Razer)`],
+      ['3D Geometry', d.has_joint_camera_map && d.arrangement === 'joint_camera_map' ? 'Joint Camera 3D Map' : `Composed (${d.arrangement})`],
+      ['Engine mode', `${d.on ? 'ON' : 'OFF'} / ${d.mode}`],
+    ] : [
       ['Device', d.name],
       ['Model / SKU', d.sku || 'H6870'],
       ['LAN Address', `${d.ip}:4003`],
@@ -366,7 +397,7 @@
       ['Controller', d.reachable === undefined ? 'Unknown' : d.reachable ? 'Reachable' : 'Unavailable'],
       ['Last status reply', d.last_seen ? new Date(d.last_seen).toLocaleString() : 'None'],
       ['Engine mode', `${d.on ? 'ON' : 'OFF'} / ${d.mode}`],
-    ] : [['Status', 'No H6870 device configured']];
+    ]) : [['Status', 'No H6870 device configured']];
     $('diagHw').innerHTML = hwRows.map(([k, v]) =>
       `<div class="kv-row"><span class="kv-k">${esc(k)}</span><span class="kv-v">${esc(v)}</span></div>`
     ).join('');
@@ -406,13 +437,13 @@
   function renderStrandStrip() {
     const strip = $('strandStrip');
     if (!strip) return;
-    if (devices.length <= 1) {
+    if (devices.length <= 1 && groups.length === 0) {
       strip.style.display = 'none';
       strip.innerHTML = '';
       return;
     }
     strip.style.display = 'flex';
-    strip.innerHTML = devices.map((dev, idx) => {
+    const devPills = devices.map((dev, idx) => {
       const isSel = dev.id === selectedId;
       const dotCls = dev.reachable === false ? 'warn' : (dev.on ? 'ok' : '');
       const modeLbl = dev.reachable === false ? 'offline' : (dev.on ? dev.mode : 'off');
@@ -422,7 +453,20 @@
         <span>${esc(dev.name)}</span>
         <span class="strand-mode-tag">${esc(modeLbl)}</span>
       </button>`;
-    }).join('');
+    });
+    const grpPills = groups.map(grp => {
+      const key = 'group:' + grp.id;
+      const isSel = key === selectedId;
+      const dotCls = grp.reachable === false ? 'warn' : (grp.on ? 'ok' : '');
+      const modeLbl = grp.on ? grp.mode : 'off';
+      return `<button type="button" class="strand-pill group-pill ${isSel ? 'selected' : ''}" data-sid="${esc(key)}" title="Unified Canvas: ${esc(grp.name)} (${grp.led_count} LEDs)">
+        <span class="group-led-tag">${grp.led_count || 0} LEDs</span>
+        <span class="dot ${dotCls}"></span>
+        <span>${esc(grp.name)}</span>
+        <span class="strand-mode-tag">${esc(modeLbl)}</span>
+      </button>`;
+    });
+    strip.innerHTML = [...grpPills, ...devPills].join('');
     strip.querySelectorAll('button').forEach(b => {
       b.onclick = () => selectStrand(b.dataset.sid);
     });
@@ -544,21 +588,169 @@
     });
   }
 
+  let _lastGroupSig = null;
+  function renderGroupManagement(force = false) {
+    const box = $('groupMgmtList');
+    const checksBox = $('groupMemberChecks');
+    if (!box || !checksBox) return;
+
+    const devSig = devices.map(d => `${d.id}:${d.name}`).join(',');
+    const grpSig = groups.map(g => `${g.id}:${g.name}:${g.arrangement}:${(g.member_ids || []).join('+')}:${JSON.stringify(g.offsets || {})}:${'group:' + g.id === selectedId}`).join('|') + '||' + devSig;
+    if (!force && grpSig === _lastGroupSig) {
+      return;
+    }
+    const active = document.activeElement;
+    const editingField = active
+      && (box.contains(active) || checksBox.contains(active))
+      && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName);
+    if (!force && editingField) {
+      return;
+    }
+    _lastGroupSig = grpSig;
+
+    // Member checkboxes for creating a new group (preserve unchecked state across rebuilds)
+    const prevChecks = new Map();
+    checksBox.querySelectorAll('.gc-mem').forEach(el => prevChecks.set(el.value, el.checked));
+    if (!devices.length) {
+      checksBox.innerHTML = '<span class="card-sub">Add strands first</span>';
+    } else {
+      checksBox.innerHTML = devices.map(d => {
+        const isChecked = prevChecks.has(d.id) ? prevChecks.get(d.id) : true;
+        return `
+        <label class="check-pill">
+          <input type="checkbox" class="gc-mem" value="${esc(d.id)}" ${isChecked ? 'checked' : ''} />
+          <span>${esc(d.name)}</span>
+        </label>
+      `;
+      }).join('');
+    }
+
+    if (!groups.length) {
+      box.innerHTML = '<div class="info-box">No unified 3D canvas groups yet. Combine 2+ strands below to run 500-LED effects, visualizers, Designer previews, and xLights exports across one shared 3D space.</div>';
+      return;
+    }
+
+    box.innerHTML = groups.map(g => {
+      const key = 'group:' + g.id;
+      const isSel = selectedId === key;
+      const memberRows = (g.member_ids || []).map((mid, idx) => {
+        const dev = devices.find(d => d.id === mid);
+        const off = (g.offsets && g.offsets[mid]) || [
+          g.arrangement === 'side_by_side' ? Number(((idx - ((g.member_ids.length - 1) / 2)) * 2.2).toFixed(2)) : 0,
+          0,
+          0,
+        ];
+        return `<div class="group-offset-item" data-mid="${esc(mid)}">
+          <span>#${idx + 1} ${esc(dev ? dev.name : mid)}</span>
+          <label>X <input type="number" step="0.2" class="go-x" value="${off[0]}" /></label>
+          <label>Y <input type="number" step="0.2" class="go-y" value="${off[1]}" /></label>
+          <label>Z <input type="number" step="0.1" class="go-z" value="${off[2]}" /></label>
+        </div>`;
+      }).join('');
+      const showOffsets = g.arrangement === 'side_by_side';
+      return `<div class="strand-mgmt-row ${isSel ? 'selected' : ''}" data-gid="${esc(g.id)}">
+        <div class="row" style="gap:8px;flex:1;min-width:240px">
+          <span class="group-led-tag">${g.led_count || 0} LEDs</span>
+          <input type="text" class="gm-name" value="${esc(g.name)}" style="min-width:140px;flex:1;max-width:210px" aria-label="Group name" />
+          <select class="gm-arr" aria-label="Spatial arrangement">
+            <option value="interleaved" ${g.arrangement === 'interleaved' ? 'selected' : ''}>Interleaved (Double Density)</option>
+            <option value="stacked" ${g.arrangement === 'stacked' ? 'selected' : ''}>Stacked (Tall Tree)</option>
+            <option value="side_by_side" ${g.arrangement === 'side_by_side' ? 'selected' : ''}>Side-by-Side</option>
+            <option value="joint_camera_map" ${g.arrangement === 'joint_camera_map' ? 'selected' : ''} ${g.has_joint_camera_map ? '' : 'disabled'}>Joint Camera Map</option>
+          </select>
+        </div>
+        <div class="row" style="gap:6px">
+          <button type="button" class="sec mini-btn gm-select">${isSel ? 'Selected' : 'Select'}</button>
+          <button type="button" class="sec mini-btn gm-save">Save</button>
+          <button type="button" class="warn mini-btn gm-del">Delete</button>
+        </div>
+        ${showOffsets ? `<div class="group-offset-grid">${memberRows}</div>` : ''}
+      </div>`;
+    }).join('');
+
+    box.querySelectorAll('.strand-mgmt-row').forEach(row => {
+      const gid = row.dataset.gid;
+      row.querySelector('.gm-select').onclick = () => selectStrand('group:' + gid);
+      row.querySelector('.gm-save').onclick = async () => {
+        const name = row.querySelector('.gm-name').value.trim();
+        const arrangement = row.querySelector('.gm-arr').value;
+        const offsets = {};
+        row.querySelectorAll('.group-offset-item').forEach(item => {
+          offsets[item.dataset.mid] = [
+            parseFloat(item.querySelector('.go-x').value) || 0,
+            parseFloat(item.querySelector('.go-y').value) || 0,
+            parseFloat(item.querySelector('.go-z').value) || 0,
+          ];
+        });
+        const payload = { name, arrangement };
+        if (Object.keys(offsets).length) payload.offsets = offsets;
+        const res = await api(`./api/groups/${encodeURIComponent(gid)}`, payload, 'PATCH');
+        if (res.error) { $('groupStatus').textContent = res.error; return; }
+        if (res.groups) groups = res.groups;
+        $('groupStatus').textContent = `Updated ${res.group ? res.group.name : gid}.`;
+        renderGroupManagement(true);
+        renderUI();
+        if (selectedId === 'group:' + gid) loadCurrentMap();
+      };
+      row.querySelector('.gm-del').onclick = async () => {
+        const grp = groups.find(g => g.id === gid);
+        if (!window.confirm(`Delete unified canvas group "${grp ? grp.name : gid}"?`)) return;
+        const res = await api(`./api/groups/${encodeURIComponent(gid)}`, null, 'DELETE');
+        if (res.error) { $('groupStatus').textContent = res.error; return; }
+        groups = res.groups || [];
+        if (selectedId === 'group:' + gid) selectedId = devices[0] ? devices[0].id : null;
+        $('groupStatus').textContent = `Deleted ${grp ? grp.name : gid}.`;
+        renderGroupManagement(true);
+        renderUI();
+        if (selectedId) loadCurrentMap();
+      };
+    });
+  }
+
+  $('btnCreateGroup').onclick = async () => {
+    const name = $('txtGroupName').value.trim();
+    const arrangement = $('selGroupArr').value;
+    const member_ids = Array.from($('groupMemberChecks').querySelectorAll('.gc-mem:checked')).map(el => el.value);
+    if (!name) { $('groupStatus').textContent = 'Enter a group name.'; return; }
+    if (!member_ids.length) { $('groupStatus').textContent = 'Select at least one strand.'; return; }
+    const res = await api('./api/groups', { name, arrangement, member_ids });
+    if (res.error) { $('groupStatus').textContent = res.error; return; }
+    if (res.groups) groups = res.groups;
+    if (res.group && res.group.id) selectedId = 'group:' + res.group.id;
+    $('txtGroupName').value = '';
+    $('groupStatus').textContent = `Created ${res.group ? res.group.name : name} (${res.group ? res.group.led_count : 0} LEDs).`;
+    renderGroupManagement(true);
+    renderUI();
+    loadCurrentMap();
+    pushDesignerConfig();
+  };
+
   function renderUI() {
     renderWsPill();
     const sel = $('devSelect');
     const prev = selectedId || sel.value;
-    sel.innerHTML = devices.length
-      ? devices.map(d => `<option value="${esc(d.id)}">${esc(d.name)} (${esc(d.ip)})</option>`).join('')
-      : '<option value="">No device found</option>';
+    let optsHtml = '';
+    if (groups.length) {
+      optsHtml += '<optgroup label="Unified 3D Canvases">' +
+        groups.map(g => `<option value="group:${esc(g.id)}">${esc(g.name)} (${g.led_count || 0} LEDs)</option>`).join('') +
+        '</optgroup>';
+    }
     if (devices.length) {
-      selectedId = devices.some(d => d.id === prev) ? prev : devices[0].id;
+      optsHtml += (groups.length ? '<optgroup label="Individual Strands">' : '') +
+        devices.map(d => `<option value="${esc(d.id)}">${esc(d.name)} (${esc(d.ip)})</option>`).join('') +
+        (groups.length ? '</optgroup>' : '');
+    }
+    sel.innerHTML = optsHtml || '<option value="">No device found</option>';
+    const validIds = new Set([...devices.map(d => d.id), ...groups.map(g => 'group:' + g.id)]);
+    if (validIds.size) {
+      selectedId = validIds.has(prev) ? prev : (devices[0] ? devices[0].id : 'group:' + groups[0].id);
       sel.value = selectedId;
     }
 
     const d = currentDev();
     renderStrandStrip();
     renderStrandManagement();
+    renderGroupManagement();
     renderDiagnostics(d);
     $('btnDesTree').disabled = !d?.on;
     if (!d?.on && desSendToTree) {
@@ -608,10 +800,22 @@
     $('btnExitScene').disabled = !(d.on && d.mode === 'scene');
 
     // Compact Health Pills
-    $('pillMapText').textContent = d.has_camera_map ? 'Camera 3D' : 'Cone 3D';
-    $('pillMap').className = 'pill-btn' + (d.has_camera_map ? ' live' : '');
-    $('pillMapDot').className = 'dot' + (d.has_camera_map ? ' ok' : '');
-    if ($('desGeoTag')) $('desGeoTag').textContent = d.has_camera_map ? 'Camera 3D' : 'Cone 3D';
+    const isCamMap = d.kind === 'unified_group'
+      ? (d.arrangement === 'joint_camera_map' && d.has_joint_camera_map)
+      : !!d.has_camera_map;
+    const arrShort = {
+      stacked: 'Stacked',
+      interleaved: 'Interleaved',
+      side_by_side: 'Side-by-Side',
+      joint_camera_map: 'Joint 3D',
+    };
+    const mapBadgeText = d.kind === 'unified_group'
+      ? `${d.led_count || 0} LEDs · ${isCamMap ? 'Joint 3D' : (arrShort[d.arrangement] || 'Unified')}`
+      : (isCamMap ? 'Camera 3D' : 'Cone 3D');
+    $('pillMapText').textContent = mapBadgeText;
+    $('pillMap').className = 'pill-btn' + (isCamMap || d.kind === 'unified_group' ? ' live' : '');
+    $('pillMapDot').className = 'dot' + (isCamMap || d.kind === 'unified_group' ? ' ok' : '');
+    if ($('desGeoTag')) $('desGeoTag').textContent = mapBadgeText;
 
     if (sendspinState.streaming) {
       $('pillMaText').textContent = 'Sendspin LIVE';
@@ -975,6 +1179,7 @@
       if (msg.type === 'snapshot') {
         if (msg.version) engineInfo.version = msg.version;
         devices = msg.devices || [];
+        groups = msg.groups || [];
         streamEffects = msg.stream_effects || [];
         musicVisualizers = msg.music_visualizers || [];
         sendspinState = msg.sendspin || {};
@@ -986,7 +1191,7 @@
           renderDesPresetPicker();
         }
         renderUI();
-        if (!currentMapData && devices.length) loadCurrentMap();
+        if (!currentMapData && (devices.length || groups.length)) loadCurrentMap();
       } else if ((msg.type === 'sendspin_status' || msg.type === 'music_status') && msg.sendspin) {
         sendspinState = msg.sendspin;
         renderUI();
@@ -1002,9 +1207,22 @@
           renderDesPresetPicker();
         }
         renderUI();
+      } else if (msg.type === 'groups_update' && Array.isArray(msg.groups)) {
+        groups = msg.groups;
+        if (isGroupSelected() && !groups.some(g => 'group:' + g.id === selectedId)) {
+          selectedId = devices[0] ? devices[0].id : null;
+        }
+        renderGroupManagement(true);
+        renderUI();
+        if (selectedId) loadCurrentMap();
+      } else if (msg.type === 'group_update' && msg.group) {
+        const idx = groups.findIndex(g => g.id === msg.group.id);
+        if (idx >= 0) groups[idx] = msg.group;
+        else groups.push(msg.group);
+        renderUI();
       } else if (msg.type === 'devices_update' && Array.isArray(msg.devices)) {
         devices = msg.devices;
-        if (selectedId && !devices.some(d => d.id === selectedId)) {
+        if (!isGroupSelected() && selectedId && !devices.some(d => d.id === selectedId)) {
           selectedId = devices[0] ? devices[0].id : null;
         }
         renderStrandManagement(true);
@@ -1042,13 +1260,31 @@
   let previewAutoSpin = true;
   let previewColorMode = 'strand'; // 'strand' | 'quality'
   let isCapturing = false;
+  let captureAborted = false;
+  let cameraReady = false;
   let dragState = null;
+
+  function updateCaptureBtnLabel() {
+    const d = currentDev();
+    const totalRazer = d?.razer_count || 243;
+    const estSec = Math.round((totalRazer * 0.145) / 5) * 5;
+    if (!isCapturing) {
+      $('btnCapture').textContent = `Capture Angle (~${estSec}s)`;
+    }
+  }
 
   async function loadCurrentMap() {
     const d = currentDev();
     if (!d) return;
     try {
-      currentMapData = await api(`./api/devices/${encodeURIComponent(d.id)}/map`);
+      currentMapData = await api(`${targetApiBase(d)}/map`);
+      const maxR = currentMapData.razer_count || 243;
+      $('prog').max = maxR;
+      if (!isCapturing) {
+        $('prog').value = 0;
+        $('lblProg').textContent = `0 / ${maxR}`;
+      }
+      updateCaptureBtnLabel();
       updateMapMetaBox();
       draw3DMap();
     } catch (e) {
@@ -1062,6 +1298,27 @@
     const pend = (m.pending_captures || []).length
       ? ` · Pending: ${(m.pending_captures || []).map(c => `${c.angle_deg}° (${c.points})`).join(', ')}`
       : '';
+    if (m.group_id) {
+      const isJoint = m.has_joint_camera_map && m.arrangement === 'joint_camera_map';
+      const st = m.stats || {};
+      const arrMap = {
+        stacked: 'Stacked Unified',
+        interleaved: 'Interleaved Unified',
+        side_by_side: 'Side-by-Side Unified',
+        joint_camera_map: 'Joint Camera 3D',
+      };
+      const arrLabel = isJoint ? 'Joint Camera 3D' : (arrMap[m.arrangement] || 'Unified');
+      $('mapSourceBadge').textContent = `${arrLabel} · ${m.led_count} LEDs`;
+      $('mapSourceBadge').style.color = isJoint ? 'var(--ok-text)' : '';
+      $('mapSourceBadge').style.borderColor = isJoint ? 'var(--ok-border)' : '';
+      $('mapMetaBox').className = isJoint ? 'info-box ok' : 'info-box';
+      $('mapMetaBox').innerHTML = isJoint
+        ? `<strong>Joint Camera 3D Map</strong> (${m.led_count} LEDs across ${m.strand_count} strands · ${m.captures_used || '?'} angles)<br>` +
+          `2+ views: <strong>${st.multi_view_leds ?? '?'}</strong> · 1 view: <strong>${st.single_view_leds ?? '?'}</strong> · Interpolated: <strong>${st.interpolated_leds ?? '?'}</strong>${esc(pend)}`
+        : `<strong>Unified ${esc(arrLabel)} Canvas</strong> (${m.led_count} LEDs across ${m.strand_count} strands)<br>` +
+          `Drag to inspect the combined 3D canvas, download a combined .xmodel, or run a joint ${m.razer_count || 486}-step camera scan on the right.${esc(pend)}`;
+      return;
+    }
     if (m.has_camera_map) {
       const st = m.stats || {};
       const when = m.saved_at ? new Date(m.saved_at).toLocaleString() : 'saved on disk';
@@ -1123,12 +1380,13 @@
     const leds = currentMapData.leds;
     const proj = leds.map(l => ({ ...l, ...project(l.x, l.y, l.z) }));
 
-    // Strand order wire
+    // Strand order wire (break line between separate strands in unified canvases)
     ctx.strokeStyle = 'rgba(148,163,184,0.20)';
     ctx.lineWidth = 1;
     ctx.beginPath();
     proj.forEach((p, idx) => {
-      if (idx === 0) ctx.moveTo(p.sx, p.sy); else ctx.lineTo(p.sx, p.sy);
+      const sameStrand = idx > 0 && (p.strand_index === undefined || p.strand_index === proj[idx - 1].strand_index);
+      if (idx === 0 || !sameStrand) ctx.moveTo(p.sx, p.sy); else ctx.lineTo(p.sx, p.sy);
     });
     ctx.stroke();
 
@@ -1209,11 +1467,11 @@
   $('btnMapJson').onclick = () => {
     const d = currentDev();
     if (!d) return;
-    window.open(relUrl(`./api/devices/${encodeURIComponent(d.id)}/map`), '_blank');
+    window.open(relUrl(`${targetApiBase(d)}/map`), '_blank');
   };
   $('btnXmodel').onclick = () => {
     const d = currentDev();
-    if (d) window.location.href = relUrl(`./api/devices/${encodeURIComponent(d.id)}/xmodel`);
+    if (d) window.location.href = relUrl(`${targetApiBase(d)}/xmodel`);
   };
 
   function grabRGB(w, h) {
@@ -1254,38 +1512,62 @@
       await video.play();
       overlay.width = video.videoWidth || 480;
       overlay.height = video.videoHeight || 360;
-      $('btnCapture').disabled = false;
+      cameraReady = true;
+      if (!isCapturing) $('btnCapture').disabled = false;
+      updateCaptureBtnLabel();
       mlog(`Camera ready (${overlay.width}x${overlay.height}).`);
     } catch (e) {
       mlog('Camera error: ' + e.message);
     }
   };
 
+  $('btnStopCapture').onclick = () => {
+    if (!isCapturing) return;
+    captureAborted = true;
+    $('btnStopCapture').disabled = true;
+    mlog('Stopping capture...');
+  };
+
   $('btnCapture').onclick = async () => {
+    if (isCapturing) return;
     const d = currentDev();
     if (!d) return;
-    $('btnCapture').disabled = true;
     isCapturing = true;
+    captureAborted = false;
+    $('btnCapture').disabled = true;
+    $('btnCapture').textContent = 'Capturing...';
+    $('btnStopCapture').style.display = 'inline-flex';
+    $('btnStopCapture').disabled = false;
     const ang = parseFloat($('angle').value) || 0;
     const thresh = parseInt($('thresh').value, 10) || 45;
     const w = overlay.width, h = overlay.height;
-    const devEnc = encodeURIComponent(d.id);
+    const base = targetApiBase(d);
+    const totalRazer = d.razer_count || 243;
+    const strandCount = d.strand_count || 1;
+    $('prog').max = totalRazer;
+    $('prog').value = 0;
+    $('lblProg').textContent = `0 / ${totalRazer}`;
     const session = Array.from(crypto.getRandomValues(new Uint8Array(16)),
       byte => byte.toString(16).padStart(2, '0')).join('');
     const mapperRequest = async (action, body) => {
-      const result = await api(`./api/devices/${devEnc}/mapper/${action}`, body);
+      const result = await api(`${base}/mapper/${action}`, body);
       if (result.error) throw new Error(result.error);
     };
     try {
-      mlog(`Capturing ${ang}° (243 single-bulb frames, keep camera still)...`);
+      mlog(`Capturing ${ang}° (${totalRazer} frames across ${strandCount} strand${strandCount > 1 ? 's' : ''}, keep camera still)...`);
       await mapperRequest('pattern', { mode: 'off', arm: true, session });
-      await sleep(320);
+      await sleep(350);
+      if (captureAborted) throw new Error('Cancelled by user.');
       let prev = new Uint8ClampedArray(grabRGB(w, h));
       const bg = document.createElement('canvas');
       bg.width = w; bg.height = h;
       bg.getContext('2d').drawImage(video, 0, 0, w, h);
       const pts = [];
-      for (let i = 0; i < 243; i++) {
+      for (let i = 0; i < totalRazer; i++) {
+        if (captureAborted) throw new Error('Cancelled by user.');
+        if (strandCount > 1 && i % 243 === 0) {
+          mlog(`Scanning strand ${Math.floor(i / 243) + 1} of ${strandCount} (frames ${i + 1}–${Math.min(totalRazer, i + 243)})...`);
+        }
         await mapperRequest('pattern', { mode: 'single', k: i, session });
         await sleep(115);
         const img = new Uint8ClampedArray(grabRGB(w, h));
@@ -1293,11 +1575,11 @@
         if (pk) pts.push({ index: i, u: (pk.cx / w) * 2 - 1, v: 1 - (pk.cy / h), cx: pk.cx, cy: pk.cy });
         prev = img;
         $('prog').value = i + 1;
-        $('lblProg').textContent = `${i + 1} / 243`;
-        if (i % 15 === 14 || i === 242) {
+        $('lblProg').textContent = `${i + 1} / ${totalRazer}`;
+        if (i % 15 === 14 || i === totalRazer - 1) {
           ctx.drawImage(bg, 0, 0);
           for (const p of pts) {
-            ctx.fillStyle = `hsl(${(p.index / 243) * 300},100%,55%)`;
+            ctx.fillStyle = `hsl(${(p.index / totalRazer) * 300},100%,55%)`;
             ctx.beginPath();
             ctx.arc(p.cx, p.cy, 2.8, 0, Math.PI * 2);
             ctx.fill();
@@ -1314,9 +1596,13 @@
     } catch (err) {
       mlog(`Capture stopped: ${err.message}`);
     } finally {
-      await api(`./api/devices/${devEnc}/mapper/pattern`, { mode: 'release', session }).catch(() => {});
+      await api(`${base}/mapper/pattern`, { mode: 'release', session }).catch(() => {});
       isCapturing = false;
-      $('btnCapture').disabled = false;
+      captureAborted = false;
+      $('btnStopCapture').style.display = 'none';
+      $('btnStopCapture').disabled = false;
+      $('btnCapture').disabled = !cameraReady;
+      updateCaptureBtnLabel();
       loadCurrentMap();
     }
   };
@@ -1324,9 +1610,10 @@
   $('btnResetMap').onclick = async () => {
     const d = currentDev();
     if (!d) return;
-    await api(`./api/devices/${encodeURIComponent(d.id)}/mapper/reset`, {});
+    await api(`${targetApiBase(d)}/mapper/reset`, {});
+    const totalRazer = d.razer_count || 243;
     $('prog').value = 0;
-    $('lblProg').textContent = '0 / 243';
+    $('lblProg').textContent = `0 / ${totalRazer}`;
     mlog('Cleared pending captures.');
     loadCurrentMap();
   };
@@ -1334,15 +1621,15 @@
   $('btnUseCone').onclick = async () => {
     const d = currentDev();
     if (!d) return;
-    await api(`./api/devices/${encodeURIComponent(d.id)}/mapper/reset`, { clear_saved: true });
-    mlog('Reverted to parametric cone spiral.');
+    await api(`${targetApiBase(d)}/mapper/reset`, { clear_saved: true });
+    mlog(d.kind === 'unified_group' ? 'Cleared joint camera map; reverted to composed layout.' : 'Reverted to parametric cone spiral.');
     loadCurrentMap();
   };
 
   $('btnSolve').onclick = async () => {
     const d = currentDev();
     if (!d) return;
-    const r = await api(`./api/devices/${encodeURIComponent(d.id)}/mapper/solve`, {});
+    const r = await api(`${targetApiBase(d)}/mapper/solve`, {});
     if (r.error) { mlog('Error: ' + r.error); return; }
     mlog('3D Map saved! ' + JSON.stringify(r.stats));
     loadCurrentMap();
@@ -1735,10 +2022,12 @@
     if (!desWs || desWs.readyState !== 1 || !desDraft) return;
     collectDraftMeta();
     const d = currentDev();
+    const isGrp = d && d.kind === 'unified_group';
     desWs.send(JSON.stringify({
       type: 'config',
       preset: desDraft,
-      device_id: d ? d.id : '',
+      device_id: (!isGrp && d) ? d.id : '',
+      group_id: isGrp ? d.id : '',
       audio_mode: $('desAudioMode').value,
       bpm: +$('rngDesBpm').value,
       manual: {

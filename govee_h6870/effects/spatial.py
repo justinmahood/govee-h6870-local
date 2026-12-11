@@ -9,6 +9,7 @@ import math
 from pathlib import Path
 import random
 from typing import Any, Callable
+from xml.sax.saxutils import escape as xml_escape
 
 from ..protocol.lan import RGB
 from ..scenes.catalog import PALETTES
@@ -77,9 +78,91 @@ def _median(vals: list[float]) -> float:
     return s[len(s) // 2]
 
 
-def triangulate_captures(captures: list[dict[str, Any]], count: int = LED_COUNT) -> dict[str, Any]:
+def compose_unified_points(
+    member_points: list[list[Point3D]],
+    arrangement: str = "stacked",
+    offsets: list[Point3D] | None = None,
+) -> list[Point3D]:
+    """Combine multiple 250-LED strand point clouds into one canonical 3D canvas.
+
+    - ``stacked``: maps strand ``i`` into vertical slice ``z in [i/M, (i+1)/M]``
+      (ideal for two strands wrapped bottom + top on one tall tree).
+    - ``interleaved``: wraps all ``M`` strands across the full height ``z in [0, 1]``
+      with each strand rotated by ``i * (2*pi / M)`` around the Z axis for double
+      density on the same tree.
+    - ``side_by_side``: translates each strand by its ``(dx, dy, dz)`` offset
+      (defaulting to evenly spaced positions along X) and normalizes the combined
+      bounding volume into ``x, y in [-1, 1]`` and ``z in [0, 1]`` while preserving
+      aspect ratio.
+    """
+    m = len(member_points)
+    if m == 0:
+        return []
+    if m == 1 and not offsets:
+        return list(member_points[0])
+
+    arr = (arrangement or "stacked").strip().lower()
+    if arr == "interleaved":
+        out: list[Point3D] = []
+        for i, pts in enumerate(member_points):
+            phi = (i * math.tau) / m
+            cos_p, sin_p = math.cos(phi), math.sin(phi)
+            dx = float(offsets[i][0]) if offsets and i < len(offsets) else 0.0
+            dy = float(offsets[i][1]) if offsets and i < len(offsets) else 0.0
+            dz = float(offsets[i][2]) if offsets and i < len(offsets) else 0.0
+            for x, y, z in pts:
+                rx = float(x) * cos_p - float(y) * sin_p + dx
+                ry = float(x) * sin_p + float(y) * cos_p + dy
+                rz = max(0.0, min(1.0, float(z) + dz))
+                out.append((max(-1.1, min(1.1, rx)), max(-1.1, min(1.1, ry)), rz))
+        return out
+
+    if arr == "side_by_side":
+        raw: list[Point3D] = []
+        for i, pts in enumerate(member_points):
+            if offsets and i < len(offsets):
+                dx, dy, dz = float(offsets[i][0]), float(offsets[i][1]), float(offsets[i][2])
+            else:
+                dx, dy, dz = (i - (m - 1) / 2.0) * 2.2, 0.0, 0.0
+            for x, y, z in pts:
+                raw.append((x + dx, y + dy, z + dz))
+        if not raw:
+            return []
+        xs = [p[0] for p in raw]
+        ys = [p[1] for p in raw]
+        zs = [p[2] for p in raw]
+        cx = 0.5 * (min(xs) + max(xs))
+        cy = 0.5 * (min(ys) + max(ys))
+        span_xy = max(1.0, max(abs(x - cx) for x in xs), max(abs(y - cy) for y in ys))
+        zmin, zmax = min(zs), max(zs)
+        zspan = zmax - zmin
+        if zspan < 1e-4:
+            return [((x - cx) / span_xy, (y - cy) / span_xy, 0.5) for x, y, _z in raw]
+        return [((x - cx) / span_xy, (y - cy) / span_xy, (z - zmin) / zspan) for x, y, z in raw]
+
+    # Default: stacked vertically along Z (bottom strand -> lower slice, top strand -> upper slice)
+    out: list[Point3D] = []
+    for i, pts in enumerate(member_points):
+        dx = float(offsets[i][0]) if offsets and i < len(offsets) else 0.0
+        dy = float(offsets[i][1]) if offsets and i < len(offsets) else 0.0
+        dz = float(offsets[i][2]) if offsets and i < len(offsets) else 0.0
+        for x, y, z in pts:
+            zc = max(0.0, min(1.0, float(z)))
+            z_new = max(0.0, min(1.0, (i + zc) / m + dz))
+            out.append((max(-1.1, min(1.1, float(x) + dx)), max(-1.1, min(1.1, float(y) + dy)), z_new))
+    return out
+
+
+def triangulate_captures(
+    captures: list[dict[str, Any]],
+    count: int = LED_COUNT,
+    *,
+    strand_count: int | None = None,
+) -> dict[str, Any]:
     if not captures:
         raise ValueError("No captures available.")
+    strands = max(1, int(strand_count if strand_count is not None else max(1, round(count / LED_COUNT))))
+    total_razer = RAZER_COUNT * strands
     obs: dict[int, list[tuple[float, float, float]]] = {}
     for cap in captures:
         theta = math.radians(float(cap["angle_deg"]))
@@ -96,11 +179,16 @@ def triangulate_captures(captures: list[dict[str, Any]], count: int = LED_COUNT)
         u_med = _median([float(p["u"]) for p in clean_pts])
         for item in clean_pts:
             r_idx = int(item["index"])
-            if 0 <= r_idx < RAZER_COUNT:
+            if 0 <= r_idx < total_razer:
                 u = float(item["u"]) - u_med
                 v = float(item["v"])
-                for phys_idx in razer_index_to_physical_250(r_idx):
-                    obs.setdefault(phys_idx, []).append((theta, u, v))
+                strand_i = r_idx // RAZER_COUNT
+                local_r = r_idx % RAZER_COUNT
+                base_phys = strand_i * LED_COUNT
+                for phys_idx in razer_index_to_physical_250(local_r):
+                    target_idx = base_phys + phys_idx
+                    if 0 <= target_idx < count:
+                        obs.setdefault(target_idx, []).append((theta, u, v))
     if not obs:
         raise ValueError("No valid LED observations found across captures.")
 
@@ -161,7 +249,9 @@ def triangulate_captures(captures: list[dict[str, Any]], count: int = LED_COUNT)
     outliers = 0
     final_leds = []
     for i in range(count):
-        win = norm[max(0, i - 4) : min(count, i + 5)]
+        strand_start = (i // LED_COUNT) * LED_COUNT
+        strand_end = min(count, strand_start + LED_COUNT)
+        win = norm[max(strand_start, i - 4) : min(strand_end, i + 5)]
         mx, my, mz = _median([p[0] for p in win]), _median([p[1] for p in win]), _median([p[2] for p in win])
         x, y, z = norm[i]
         if math.sqrt((x - mx) ** 2 + (y - my) ** 2 + (z - mz) ** 2) > 0.40:
@@ -188,13 +278,21 @@ def triangulate_captures(captures: list[dict[str, Any]], count: int = LED_COUNT)
 def export_xlights_xml(points: list[Point3D], name: str = "Govee H6870 Tree 3D", grid_xy: int = 40, grid_z: int = 60) -> str:
     layers: list[list[list[str]]] = [[["" for _ in range(grid_xy)] for _ in range(grid_z)] for _ in range(grid_xy)]
     used: set[tuple[int, int, int]] = set()
+    max_xy = max(1.0, max((max(abs(p[0]), abs(p[1])) for p in points), default=1.0))
+    z_min = min((p[2] for p in points), default=0.0)
+    z_max = max((p[2] for p in points), default=1.0)
+    z_lo = min(0.0, z_min)
+    z_span = max(1.0, z_max - z_lo)
     for idx, (x, y, z) in enumerate(points, start=1):
-        gx = max(0, min(grid_xy - 1, int(round((x + 1.0) * 0.5 * (grid_xy - 1)))))
-        gy = max(0, min(grid_xy - 1, int(round((y + 1.0) * 0.5 * (grid_xy - 1)))))
-        gz = max(0, min(grid_z - 1, int(round((1.0 - z) * (grid_z - 1)))))
+        nx_norm = x / max_xy
+        ny_norm = y / max_xy
+        nz_norm = (z - z_lo) / z_span
+        gx = max(0, min(grid_xy - 1, int(round((nx_norm + 1.0) * 0.5 * (grid_xy - 1)))))
+        gy = max(0, min(grid_xy - 1, int(round((ny_norm + 1.0) * 0.5 * (grid_xy - 1)))))
+        gz = max(0, min(grid_z - 1, int(round((1.0 - nz_norm) * (grid_z - 1)))))
         if (gy, gz, gx) in used:
-            for dx in (0, 1, -1, 2, -2):
-                for dz in (0, 1, -1):
+            for dx in (0, 1, -1, 2, -2, 3, -3):
+                for dz in (0, 1, -1, 2, -2):
                     nx, nz = max(0, min(grid_xy - 1, gx + dx)), max(0, min(grid_z - 1, gz + dz))
                     if (gy, nz, nx) not in used:
                         gx, gz = nx, nz
@@ -206,9 +304,10 @@ def export_xlights_xml(points: list[Point3D], name: str = "Govee H6870 Tree 3D",
         layers[gy][gz][gx] = str(idx)
 
     custom_model = "|".join(";".join(",".join(row) for row in layer) for layer in layers)
+    safe_name = xml_escape(str(name), {'"': "&quot;", "'": "&apos;"})
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
-        f'<custommodel name="{name}" parm1="{grid_xy}" parm2="{grid_z}" '
+        f'<custommodel name="{safe_name}" parm1="{grid_xy}" parm2="{grid_z}" '
         f'Depth="{grid_xy}" StringType="RGB Nodes" Transparency="0" PixelSize="3" '
         f'ModelBrightness="" Antialias="1" StrandNames="" NodeNames="" '
         f'CustomModel="{custom_model}" SourceVersion="2024.1" />\n'

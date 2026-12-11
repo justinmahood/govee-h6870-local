@@ -404,7 +404,9 @@ def _eval_mod_source(source: str, audio: AudioState, now: float, lfo_hz: float) 
     return 0.0
 
 
-def _axis_coord(axis: str, idx: int, x: float, y: float, z: float, twists: float = 2.0) -> float:
+def _axis_coord(
+    axis: str, idx: int, x: float, y: float, z: float, twists: float = 2.0, count: int = LED_COUNT
+) -> float:
     if axis == "z":
         return z
     if axis == "angle":
@@ -414,7 +416,7 @@ def _axis_coord(axis: str, idx: int, x: float, y: float, z: float, twists: float
     if axis == "spiral":
         return ((math.atan2(y, x) / math.tau) * twists + z * 1.5) % 1.0
     if axis == "index":
-        return idx / max(1, LED_COUNT - 1)
+        return idx / max(1, count - 1)
     return z
 
 
@@ -461,6 +463,20 @@ class _LayerRuntime:
         self.scroll_buf: list[RGB] = [(0, 0, 0)] * LED_COUNT
         self.rng = random.Random(seed)
 
+    def ensure_size(self, n: int) -> int:
+        n = max(1, int(n))
+        if len(self.sparkles) != n:
+            if len(self.sparkles) < n:
+                self.sparkles.extend([0.0] * (n - len(self.sparkles)))
+            else:
+                self.sparkles = self.sparkles[:n]
+        if len(self.scroll_buf) != n:
+            if len(self.scroll_buf) < n:
+                self.scroll_buf.extend([(0, 0, 0)] * (n - len(self.scroll_buf)))
+            else:
+                self.scroll_buf = self.scroll_buf[:n]
+        return n
+
 
 class ComposedEffectRenderer:
     """Stateful renderer executing an `EffectPreset` onto 250 3D LEDs."""
@@ -497,17 +513,19 @@ class ComposedEffectRenderer:
         spd_mult = max(0.2, min(2.5, 0.35 + (float(speed_pct) / 100.0) * 1.65))
         eff_pal = self.preset.resolve_palette(palette or [], aud.album_colors)
 
-        canvas: list[tuple[float, float, float]] = [(0.0, 0.0, 0.0)] * LED_COUNT
+        n = len(points)
+        canvas: list[tuple[float, float, float]] = [(0.0, 0.0, 0.0)] * n
 
         for idx, layer in enumerate(self.preset.layers):
             if not layer.enabled or layer.opacity <= 0.001:
                 continue
             st = self._layer_states[idx]
+            st.ensure_size(n)
             frame, eff_opacity = self._render_layer(layer, st, points, eff_pal, aud, now, dt, spd_mult)
             if eff_opacity <= 0.001:
                 continue
             blend = layer.blend
-            for i in range(LED_COUNT):
+            for i in range(n):
                 canvas[i] = _blend_pixel(canvas[i], frame[i], blend, eff_opacity)
 
         return [(clamp8(r), clamp8(g), clamp8(b)) for r, g, b in canvas]
@@ -550,11 +568,12 @@ class ComposedEffectRenderer:
         pal = self._layer_palette(layer, eff_pal, audio)
         gen = layer.generator
         axis = layer.axis
+        n = len(points)
 
         if gen == "solid":
             inten = max(0.0, min(1.0, float(params.get("intensity", 0.35))))
             col = scale_rgb(lerp_palette(pal, color_shift), inten)
-            return ([col] * LED_COUNT, opacity)
+            return ([col] * n, opacity)
 
         if gen == "gradient":
             scale = float(params.get("scale", 1.0))
@@ -563,7 +582,7 @@ class ComposedEffectRenderer:
             st.phase = (st.phase + dt * speed * spd_mult) % 1000.0
             out: list[RGB] = []
             for i, (x, y, z) in enumerate(points):
-                u = _axis_coord(axis, i, x, y, z, twists) * scale - st.phase + color_shift
+                u = _axis_coord(axis, i, x, y, z, twists, n) * scale - st.phase + color_shift
                 out.append(lerp_palette(pal, u))
             return (out, opacity)
 
@@ -577,7 +596,7 @@ class ComposedEffectRenderer:
             st.phase = (st.phase + dt * speed * spd_mult) % 1000.0
             out = []
             for i, (x, y, z) in enumerate(points):
-                coord = _axis_coord(axis, i, x, y, z, twists)
+                coord = _axis_coord(axis, i, x, y, z, twists, n)
                 p = (coord * freq - st.phase) % 1.0
                 if shape == "triangle":
                     w = 2.0 * p if p < 0.5 else 2.0 * (1.0 - p)
@@ -596,7 +615,7 @@ class ComposedEffectRenderer:
             st.vu_peak = max(level, st.vu_peak * peak_hold) if peak_hold > 0 else 0.0
             out = []
             for i, (x, y, z) in enumerate(points):
-                c_pos = _axis_coord(axis, i, x, y, z)
+                c_pos = _axis_coord(axis, i, x, y, z, count=n)
                 pos = abs(c_pos - 0.5) * 2.0 if mirror else c_pos
                 if pos <= level:
                     out.append(lerp_palette(pal, pos * 0.9 + color_shift))
@@ -614,7 +633,7 @@ class ComposedEffectRenderer:
             n_bins = len(spec)
             out = []
             for i, (x, y, z) in enumerate(points):
-                pos = _axis_coord(axis, i, x, y, z)
+                pos = _axis_coord(axis, i, x, y, z, count=n)
                 f_idx = min(n_bins - 1.001, max(0.0, pos * (n_bins - 1)))
                 b0 = int(f_idx)
                 b1 = min(n_bins - 1, b0 + 1)
@@ -708,11 +727,13 @@ class ComposedEffectRenderer:
             density = max(0.0, min(1.0, float(params.get("density", 0.35))))
             decay = max(0.5, min(0.98, float(params.get("decay", 0.85))))
             warmth = max(0.0, min(1.0, float(params.get("warmth", 0.65))))
-            for i in range(LED_COUNT):
+            st.ensure_size(n)
+            scale = max(1.0, n / LED_COUNT)
+            for i in range(n):
                 st.sparkles[i] *= decay
-            spawn_n = int(round(density * 22.0))
-            for _ in range(min(30, spawn_n)):
-                k = st.rng.randrange(LED_COUNT)
+            spawn_n = int(round(density * 22.0 * scale))
+            for _ in range(min(int(30 * scale), spawn_n)):
+                k = st.rng.randrange(n)
                 st.sparkles[k] = max(st.sparkles[k], st.rng.uniform(0.65, 1.0))
             out = []
             for i, (_x, _y, z) in enumerate(points):
@@ -731,17 +752,19 @@ class ComposedEffectRenderer:
             speed = max(0.3, float(params.get("speed", 1.8)))
             decay = max(0.85, min(0.995, float(params.get("decay", 0.97))))
             inten = max(0.0, min(1.0, float(params.get("intensity", 0.75))))
-            shift = max(1, min(6, int(round(speed * spd_mult))))
+            st.ensure_size(n)
+            scale = max(1.0, n / LED_COUNT)
+            shift = max(1, min(n, int(round(speed * spd_mult * scale))))
             head_c = scale_rgb(lerp_palette(pal, color_shift + now * 0.12), inten)
             buf = st.scroll_buf
-            for i in range(LED_COUNT - 1, shift - 1, -1):
+            for i in range(n - 1, shift - 1, -1):
                 pr, pg, pb = buf[i - shift]
                 buf[i] = (int(pr * decay), int(pg * decay), int(pb * decay))
             for i in range(shift):
                 buf[i] = head_c
             if axis == "center":
-                mid = LED_COUNT // 2
-                return ([buf[min(LED_COUNT - 1, abs(i - mid) * 2)] for i in range(LED_COUNT)], opacity)
+                mid = n // 2
+                return ([buf[min(n - 1, abs(i - mid) * 2)] for i in range(n)], opacity)
             return (list(buf), opacity)
 
         if gen == "plane":
@@ -760,7 +783,7 @@ class ComposedEffectRenderer:
                 out.append(scale_rgb(plane_c, g))
             return (out, opacity)
 
-        return ([(0, 0, 0)] * LED_COUNT, 0.0)
+        return ([(0, 0, 0)] * n, 0.0)
 
 
 class SyntheticAudioGenerator:
