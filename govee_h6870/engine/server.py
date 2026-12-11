@@ -777,7 +777,7 @@ def create_app(
             try:
                 return await asyncio.shield(fut)
             finally:
-                if in_flight_io is fut:
+                if fut.done() and in_flight_io is fut:
                     in_flight_io = None
 
         async def stop_beacon_and_release() -> None:
@@ -794,11 +794,10 @@ def create_app(
             if in_flight_io is not None:
                 fut = in_flight_io
                 in_flight_io = None
-                if not fut.done():
-                    try:
-                        await fut
-                    except Exception:
-                        pass
+                try:
+                    await fut
+                except Exception:
+                    pass
             if active_target is not None:
                 try:
                     await asyncio.to_thread(active_target.release_realtime_source, session_source)
@@ -976,7 +975,7 @@ def create_app(
                         continue
                     try:
                         burst_num = int(payload.get("burst", len(keyframes)))
-                    except (TypeError, ValueError):
+                    except (TypeError, ValueError, OverflowError):
                         burst_num = len(keyframes)
                     clean_by_idx: dict[int, dict[str, Any]] = {}
                     for item in pts[: total_razer * 2]:
@@ -987,7 +986,7 @@ def create_app(
                             u_val = float(item["u"])
                             v_val = float(item["v"])
                             conf_val = float(item.get("conf", 1.0))
-                        except (KeyError, TypeError, ValueError):
+                        except (KeyError, TypeError, ValueError, OverflowError):
                             continue
                         if not (0 <= idx < total_razer):
                             continue

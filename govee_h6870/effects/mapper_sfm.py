@@ -457,7 +457,7 @@ def _expand_keyframes_to_physical(
                 u_raw = float(item["u"])
                 v_raw = float(item["v"])
                 conf_raw = float(item.get("conf", 1.0))
-            except (KeyError, TypeError, ValueError):
+            except (KeyError, TypeError, ValueError, OverflowError):
                 continue
             if not (0 <= r_idx < total_razer):
                 continue
