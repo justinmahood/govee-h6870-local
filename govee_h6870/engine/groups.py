@@ -19,6 +19,7 @@ from ..effects.spatial import (
     Point3D,
     compose_unified_points,
     export_xlights_xml,
+    normalize_yaw_deg,
     rotate_points_z,
     triangulate_captures,
 )
@@ -204,11 +205,7 @@ class StrandGroup:
 
     @staticmethod
     def _normalize_yaw_deg(raw: Any) -> int:
-        try:
-            deg = int(round(float(raw)))
-        except (TypeError, ValueError):
-            return 0
-        return ((deg + 180) % 360) - 180
+        return normalize_yaw_deg(raw)
 
     def _base_render_points(self) -> list[Point3D]:
         pts = self.points_3d

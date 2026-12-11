@@ -1002,13 +1002,34 @@ def _eff_3d_campfire(points: list[Point3D], get_speed, _get_pal) -> EffectRender
     return render
 
 
+def normalize_yaw_deg(raw: Any) -> int:
+    """Normalize a user-supplied yaw angle to integer degrees in [-180, 180], rejecting NaN/Inf/bool."""
+    if isinstance(raw, bool):
+        return 0
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return 0
+    if not math.isfinite(val):
+        return 0
+    deg = int(round(val))
+    norm = ((deg + 180) % 360) - 180
+    return 180 if norm == -180 and deg > 0 else norm
+
+
 def rotate_points_z(points: list[Point3D], yaw_deg: float) -> list[Point3D]:
     """Rotate 3D points around the vertical Z axis so azimuth ``yaw_deg`` faces canonical front (-Y).
 
     Positive ``yaw_deg`` shifts directional 3D effects (such as Talking Face and
     Singing Tree) clockwise / to the right as seen looking at the front of the tree.
     """
-    deg = float(yaw_deg) % 360.0
+    try:
+        val = float(yaw_deg)
+    except (TypeError, ValueError):
+        return list(points)
+    if not math.isfinite(val):
+        return list(points)
+    deg = val % 360.0
     if deg > 180.0:
         deg -= 360.0
     if abs(deg) < 1e-4:

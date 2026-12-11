@@ -19,6 +19,9 @@
   let selectedId = null;
   let wsConnected = false;
   let yawDragging = false;
+  let yawTimer = null;
+  let yawPending = null;
+  let yawTargetBase = '';
   let liveMapper = null;
 
   // Curated palette RGB previews matching govee_h6870/scenes/catalog.py
@@ -443,8 +446,23 @@
     ).join('');
   }
 
+  function flushYaw() {
+    if (yawTimer) { clearTimeout(yawTimer); yawTimer = null; }
+    if (yawPending !== null) {
+      const val = yawPending;
+      const base = yawTargetBase || targetApiBase(currentDev());
+      yawPending = null;
+      yawTargetBase = '';
+      if (base) {
+        api(`${base}/command`, { front_yaw_deg: val }).catch(() => {});
+      }
+    }
+  }
+
   function selectStrand(devId) {
     if (!devId || devId === selectedId) return;
+    flushYaw();
+    yawDragging = false;
     if (liveMapper?.isRunning()) liveMapper.cancel();
     selectedId = devId;
     renderUI();
@@ -1075,6 +1093,8 @@
 
   // ---------- Wire Global & Control Events ----------
   $('devSelect').onchange = e => {
+    flushYaw();
+    yawDragging = false;
     selectedId = e.target.value;
     renderUI();
     loadCurrentMap();
@@ -1133,31 +1153,29 @@
 
   $('rngSpeed').oninput = e => { $('lblSpeed').textContent = e.target.value; };
   $('rngSpeed').onchange = e => sendCmd({ speed: +e.target.value });
-  let yawTimer = null;
-  let yawPending = null;
   const fmtYaw = v => (v > 0 ? '+' : '') + v + '°';
-  const flushYaw = () => {
-    if (yawTimer) { clearTimeout(yawTimer); yawTimer = null; }
-    if (yawPending !== null) {
-      const val = yawPending;
-      yawPending = null;
-      sendCmd({ front_yaw_deg: val });
-    }
-  };
   const rngYaw = $('rngYaw');
-  rngYaw.onpointerdown = () => { yawDragging = true; };
-  rngYaw.onpointerup = () => { yawDragging = false; };
-  rngYaw.onpointercancel = () => { yawDragging = false; };
-  rngYaw.onblur = () => { yawDragging = false; };
+  const endYawDrag = () => { yawDragging = false; };
+  rngYaw.onpointerdown = e => {
+    yawDragging = true;
+    try { rngYaw.setPointerCapture(e.pointerId); } catch {}
+  };
+  rngYaw.onpointerup = endYawDrag;
+  rngYaw.onpointercancel = endYawDrag;
+  rngYaw.onblur = endYawDrag;
+  window.addEventListener('pointerup', endYawDrag);
+  window.addEventListener('pointercancel', endYawDrag);
   rngYaw.oninput = e => {
     const v = +e.target.value;
     $('lblYaw').textContent = fmtYaw(v);
     yawPending = v;
+    yawTargetBase = targetApiBase(currentDev());
     if (!yawTimer) yawTimer = setTimeout(flushYaw, 75);
   };
   rngYaw.onchange = e => {
     yawDragging = false;
     yawPending = +e.target.value;
+    yawTargetBase = targetApiBase(currentDev());
     flushYaw();
   };
   $('lblYaw').onclick = () => {
@@ -1165,6 +1183,7 @@
     rngYaw.value = 0;
     $('lblYaw').textContent = '0°';
     yawPending = 0;
+    yawTargetBase = targetApiBase(currentDev());
     flushYaw();
   };
   $('rngFps').oninput = e => { $('lblFps').textContent = e.target.value + ' FPS'; };

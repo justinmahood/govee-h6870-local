@@ -207,6 +207,23 @@ class TestUnifiedSpatialAndAudio(unittest.TestCase):
         self.assertEqual(len(fl), 500)
         self.assertNotEqual(fq, fl)
 
+        # Verify normalize_yaw_deg & rotate_points_z handle Inf/NaN/bool/boundary angles safely
+        import math
+        from govee_h6870.effects.spatial import normalize_yaw_deg
+
+        for bad in ("inf", "-inf", "Infinity", "nan", float("inf"), float("-inf"), float("nan"), True, False, None, "abc"):
+            self.assertEqual(normalize_yaw_deg(bad), 0, f"Expected 0 for {bad!r}")
+        self.assertEqual(normalize_yaw_deg(180), 180)
+        self.assertEqual(normalize_yaw_deg(-180), -180)
+        self.assertEqual(normalize_yaw_deg(270), -90)
+        self.assertEqual(normalize_yaw_deg(-270), 90)
+        self.assertEqual(normalize_yaw_deg(540), 180)
+
+        for bad_rot in (float("nan"), float("inf"), float("-inf"), "bad"):
+            rot_bad = rotate_points_z([(1.0, 0.0, 0.5)], bad_rot)  # type: ignore[arg-type]
+            self.assertEqual(rot_bad, [(1.0, 0.0, 0.5)])
+            self.assertTrue(all(math.isfinite(c) for p in rot_bad for c in p))
+
         # Verify rotate_points_z rotates front-facing face around the trunk cleanly
         rot90 = rotate_points_z(pts_500, 90.0)
         self.assertEqual(len(rot90), 500)
@@ -340,10 +357,41 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         self.assertEqual(ryaw_grp["mode"], "stream")
         persisted_yaw = json.loads((self._data_dir / "groups.json").read_text(encoding="utf-8"))
         self.assertEqual(persisted_yaw[0]["state"]["front_yaw_deg"], 45)
-        # Also verify single-device front_yaw_deg command & persistence
+        # Also verify single-device front_yaw_deg command, disk persistence, and non-finite rejection
         rdyaw = await self.client.post(f"/api/devices/{d0}/command", json={"front_yaw_deg": -30})
         self.assertEqual(rdyaw.status, 200)
         self.assertEqual((await rdyaw.json())["device"]["front_yaw_deg"], -30)
+        dev_prefs = json.loads((self._data_dir / f"settings_{d0}.json").read_text(encoding="utf-8"))
+        self.assertEqual(dev_prefs["front_yaw_deg"], -30)
+
+        # Non-finite / boundary yaw values must never raise OverflowError (HTTP 500)
+        for bad_val in ("inf", "-inf", "nan", True):
+            rg_bad = await self.client.post(f"/api/groups/{gid}/command", json={"front_yaw_deg": bad_val})
+            self.assertEqual(rg_bad.status, 200)
+            self.assertEqual((await rg_bad.json())["group"]["front_yaw_deg"], 0)
+            rd_bad = await self.client.post(f"/api/devices/{d0}/command", json={"front_yaw_deg": bad_val})
+            self.assertEqual(rd_bad.status, 200)
+            self.assertEqual((await rd_bad.json())["device"]["front_yaw_deg"], 0)
+
+        rg_180 = await self.client.post(f"/api/groups/{gid}/command", json={"front_yaw_deg": 180})
+        self.assertEqual(rg_180.status, 200)
+        self.assertEqual((await rg_180.json())["group"]["front_yaw_deg"], 180)
+        rd_180 = await self.client.post(f"/api/devices/{d0}/command", json={"front_yaw_deg": 180})
+        self.assertEqual(rd_180.status, 200)
+        self.assertEqual((await rd_180.json())["device"]["front_yaw_deg"], 180)
+
+        # Reload via a fresh DeviceManager to confirm persisted yaw survives restart (and Infinity doesn't crash)
+        from govee_h6870.engine.device_manager import DeviceManager
+
+        reloaded = DeviceManager(self.app[KEY_MANAGER].options, self._data_dir)
+        reloaded.initialize_devices()
+        self.assertEqual(reloaded.devices[d0].front_yaw_deg, 180)
+        self.assertEqual(reloaded.groups[gid].front_yaw_deg, 180)
+        for d in list(reloaded.devices.values()):
+            d.close()
+        for g in list(reloaded.groups.values()):
+            g.close()
+
         await asyncio.sleep(0.10)
         self.assertGreater(self._mock_clients[0].razer_colors.call_count, 0)
         self.assertGreater(self._mock_clients[1].razer_colors.call_count, 0)

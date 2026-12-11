@@ -21,6 +21,7 @@ from ..effects.spatial import (
     Point3D,
     export_xlights_xml,
     generate_cone_spiral,
+    normalize_yaw_deg,
     rotate_points_z,
     triangulate_captures,
 )
@@ -149,18 +150,13 @@ class H6870Device:
                     self._set_sync_source(settings.get("sync_source", "sendspin"), persist=False)
                     if "front_yaw_deg" in settings:
                         self.front_yaw_deg = self._normalize_yaw_deg(settings["front_yaw_deg"])
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, OverflowError) as exc:
                 _LOGGER.warning("Could not read preferences for %s: %s", self.id, exc)
         self.poll_status_once(initial=True)
 
     @staticmethod
     def _normalize_yaw_deg(raw: Any) -> int:
-        try:
-            deg = int(round(float(raw)))
-        except (TypeError, ValueError):
-            return 0
-        deg = ((deg + 180) % 360) - 180
-        return deg
+        return normalize_yaw_deg(raw)
 
     def _save_preferences(self) -> None:
         atomic_write_json(
