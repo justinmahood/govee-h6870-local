@@ -8,32 +8,42 @@ import json
 import logging
 import os
 from pathlib import Path
+import tempfile
 from typing import Any, Mapping, Sequence
 
 _LOGGER = logging.getLogger(__name__)
 
 
 def atomic_write_text(path: Path, content: str, *, encoding: str = "utf-8", mode: int | None = None) -> None:
-    """Atomically write text to ``path`` via a sibling temp file + fsync + os.replace."""
+    """Atomically write text to ``path`` via a unique sibling temp file + fsync + os.replace."""
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.tmp.{os.getpid()}")
+    tmp_path: Path | None = None
     try:
-        with open(tmp, "w", encoding=encoding) as fh:
+        with tempfile.NamedTemporaryFile(
+            mode="w",
+            encoding=encoding,
+            dir=path.parent,
+            prefix=f".{path.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as fh:
+            tmp_path = Path(fh.name)
             fh.write(content)
             fh.flush()
             os.fsync(fh.fileno())
         if mode is not None:
             try:
-                tmp.chmod(mode)
+                tmp_path.chmod(mode)
             except OSError:
                 pass
-        os.replace(tmp, path)
+        os.replace(tmp_path, path)
     except BaseException:
-        try:
-            if tmp.exists():
-                tmp.unlink()
-        except OSError:
-            pass
+        if tmp_path is not None:
+            try:
+                if tmp_path.exists():
+                    tmp_path.unlink()
+            except OSError:
+                pass
         raise
 
 

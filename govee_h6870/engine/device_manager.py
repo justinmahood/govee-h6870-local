@@ -899,6 +899,7 @@ class DeviceManager:
         self.devices: dict[str, H6870Device] = {}
         self.groups: dict[str, StrandGroup] = {}
         self._state_lock = threading.RLock()  # Serialize device & group registration.
+        self._groups_io_lock = threading.Lock()  # Serialize groups.json persistence across threads.
         self.request_readback: Callable[[H6870Device], None] | None = None
         self._inventory: tuple[H6870Device, ...] = ()
         self._group_order: tuple[StrandGroup, ...] = ()
@@ -937,10 +938,14 @@ class DeviceManager:
         self.broadcast("device_update", {"device": dev.to_dict()})
 
     def _broadcast_group(self, grp: StrandGroup) -> None:
+        if self.groups.get(grp.id) is not grp:
+            return
         try:
             self._save_groups(self._group_order)
         except OSError as exc:
             _LOGGER.warning("Could not persist groups.json: %s", exc)
+        if self.groups.get(grp.id) is not grp:
+            return
         self.broadcast("group_update", {"group": grp.to_dict()})
 
     def broadcast_sendspin_status(self, status: dict[str, Any]) -> None:
@@ -1120,7 +1125,8 @@ class DeviceManager:
         return self.data_dir / "groups.json"
 
     def _save_groups(self, groups: tuple[StrandGroup, ...]) -> None:
-        atomic_write_json(self._groups_file(), [g.to_storage_dict() for g in groups])
+        with self._groups_io_lock:
+            atomic_write_json(self._groups_file(), [g.to_storage_dict() for g in groups])
 
     @serialized
     def _load_groups(self) -> None:
@@ -1225,7 +1231,6 @@ class DeviceManager:
         self._save_groups(new_order)
         del self.groups[group_id]
         self._group_order = new_order
-        grp._release_group_leases()
         grp.close()
         payload = self.list_groups()
         self.broadcast("groups_update", {"groups": payload})
@@ -1253,10 +1258,11 @@ class DeviceManager:
             _LOGGER.warning("Timed out stopping stream while removing %s: %s", dev.id, exc)
         groups_changed = False
         for grp in self.ordered_groups():
-            if device_id in grp.member_ids:
-                grp._stop_stream()
-                grp.member_ids = [m for m in grp.member_ids if m != device_id]
-                groups_changed = True
+            with grp._state_lock:
+                if device_id in grp.member_ids:
+                    grp._stop_stream()
+                    grp.member_ids = [m for m in grp.member_ids if m != device_id]
+                    groups_changed = True
         if groups_changed:
             self._save_groups(self._group_order)
             self.broadcast("groups_update", {"groups": self.list_groups()})

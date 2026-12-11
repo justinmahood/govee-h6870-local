@@ -24,7 +24,7 @@ from .coordinator import GoveeH6870Client
 from .entity import H6870BaseEntity, H6870GroupBaseEntity
 
 BRIGHTNESS_SCALE = (1, 100)
-_EXTERNAL_EFFECT_PREFIXES = ("Music:", "WLED Sync:", "Designer:", "DDP")
+_EXTERNAL_EFFECT_PREFIXES = ("Music:", "Music (", "WLED Sync:", "WLED Sync (", "Designer:", "DDP")
 
 
 async def async_setup_entry(

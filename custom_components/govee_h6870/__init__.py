@@ -96,8 +96,8 @@ def _as_str_list(raw: Any) -> list[str]:
     return [str(x) for x in raw if x]
 
 
-def _resolve_target_devices(hass: HomeAssistant, call: ServiceCall) -> list[tuple[GoveeH6870Client, str]]:
-    """Resolve HA service targets (entity_id, device_id, area_id, label_id) or all devices if omitted."""
+def _resolve_targets(hass: HomeAssistant, call: ServiceCall) -> list[tuple[GoveeH6870Client, str, str]]:
+    """Resolve HA service targets to ``(client, kind, target_id)`` where kind is ``device`` or ``group``."""
     clients: list[GoveeH6870Client] = list(hass.data.get(DOMAIN, {}).values())
     req_devices = _as_str_list(call.data.get("device_id"))
     req_entities = _as_str_list(call.data.get("entity_id"))
@@ -105,26 +105,41 @@ def _resolve_target_devices(hass: HomeAssistant, call: ServiceCall) -> list[tupl
     req_labels = set(_as_str_list(call.data.get("label_id")))
 
     if not (req_devices or req_entities or req_areas or req_labels):
-        return [(c, dev_id) for c in clients for dev_id in c.devices]
+        results_all: list[tuple[GoveeH6870Client, str, str]] = []
+        for c in clients:
+            grouped_members: set[str] = set()
+            for gid, grp in c.groups.items():
+                results_all.append((c, "group", gid))
+                grouped_members.update(str(m) for m in (grp.get("member_ids") or []))
+            for dev_id in c.devices:
+                if dev_id not in grouped_members:
+                    results_all.append((c, "device", dev_id))
+        return results_all
 
     dev_reg = dr.async_get(hass)
     ent_reg = er.async_get(hass)
     matched_ha_dev_ids: set[str] = set()
-    results: list[tuple[GoveeH6870Client, str]] = []
-    seen: set[tuple[int, str]] = set()
+    results: list[tuple[GoveeH6870Client, str, str]] = []
+    seen: set[tuple[int, str, str]] = set()
 
-    def _add(client: GoveeH6870Client, dev_id: str) -> None:
-        key = (id(client), dev_id)
+    def _add(client: GoveeH6870Client, kind: str, target_id: str) -> None:
+        key = (id(client), kind, target_id)
         if key not in seen:
             seen.add(key)
-            results.append((client, dev_id))
+            results.append((client, kind, target_id))
 
-    # 1. Direct engine IDs or HA Device Registry IDs
+    # 1. Direct engine IDs (device or group) or HA Device Registry IDs
     for item in req_devices:
         direct_hit = False
         for c in clients:
             if item in c.devices:
-                _add(c, item)
+                _add(c, "device", item)
+                direct_hit = True
+            elif item in c.groups:
+                _add(c, "group", item)
+                direct_hit = True
+            elif item.startswith(("group_", "group:")) and item[6:] in c.groups:
+                _add(c, "group", item[6:])
                 direct_hit = True
         if not direct_hit:
             matched_ha_dev_ids.add(item)
@@ -160,9 +175,34 @@ def _resolve_target_devices(hass: HomeAssistant, call: ServiceCall) -> list[tupl
             if dom == DOMAIN:
                 for c in clients:
                     if ident in c.devices:
-                        _add(c, ident)
+                        _add(c, "device", ident)
+                    elif ident.startswith("group_") and ident[6:] in c.groups:
+                        _add(c, "group", ident[6:])
 
-    return results
+    # Avoid double-dispatching to a member strand when its parent group is also targeted in the same call.
+    targeted_group_members: set[tuple[int, str]] = set()
+    for client, kind, target_id in results:
+        if kind == "group":
+            grp = client.groups.get(target_id) or {}
+            for mid in grp.get("member_ids") or []:
+                targeted_group_members.add((id(client), str(mid)))
+    return [
+        (client, kind, target_id)
+        for client, kind, target_id in results
+        if not (kind == "device" and (id(client), target_id) in targeted_group_members)
+    ]
+
+
+async def _async_dispatch_targets(
+    hass: HomeAssistant,
+    call: ServiceCall,
+    payload: dict[str, Any],
+) -> None:
+    for client, kind, target_id in _resolve_targets(hass, call):
+        if kind == "group":
+            await client.async_send_group_command(target_id, payload)
+        else:
+            await client.async_send_command(target_id, payload)
 
 
 def _async_register_services(hass: HomeAssistant) -> None:
@@ -173,8 +213,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
         payload: dict[str, Any] = {"scene": call.data["scene"]}
         if "brightness" in call.data:
             payload["brightness"] = int(call.data["brightness"])
-        for client, dev_id in _resolve_target_devices(hass, call):
-            await client.async_send_command(dev_id, payload)
+        await _async_dispatch_targets(hass, call, payload)
 
     async def handle_play_custom_scene(call: ServiceCall) -> None:
         payload: dict[str, Any] = {"scene": call.data["scene"]}
@@ -192,12 +231,10 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 payload["custom_colors"] = picked
         if "brightness" in call.data:
             payload["brightness"] = int(call.data["brightness"])
-        for client, dev_id in _resolve_target_devices(hass, call):
-            await client.async_send_command(dev_id, payload)
+        await _async_dispatch_targets(hass, call, payload)
 
     async def handle_stop_effect(call: ServiceCall) -> None:
-        for client, dev_id in _resolve_target_devices(hass, call):
-            await client.async_send_command(dev_id, {"stop_effect": True})
+        await _async_dispatch_targets(hass, call, {"stop_effect": True})
 
     async def handle_discover(_call: ServiceCall) -> None:
         for client in list(hass.data.get(DOMAIN, {}).values()):

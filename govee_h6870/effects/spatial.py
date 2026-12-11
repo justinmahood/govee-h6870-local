@@ -9,6 +9,7 @@ import math
 from pathlib import Path
 import random
 from typing import Any, Callable
+from xml.sax.saxutils import escape as xml_escape
 
 from ..protocol.lan import RGB
 from ..scenes.catalog import PALETTES
@@ -303,9 +304,10 @@ def export_xlights_xml(points: list[Point3D], name: str = "Govee H6870 Tree 3D",
         layers[gy][gz][gx] = str(idx)
 
     custom_model = "|".join(";".join(",".join(row) for row in layer) for layer in layers)
+    safe_name = xml_escape(str(name), {'"': "&quot;", "'": "&apos;"})
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
-        f'<custommodel name="{name}" parm1="{grid_xy}" parm2="{grid_z}" '
+        f'<custommodel name="{safe_name}" parm1="{grid_xy}" parm2="{grid_z}" '
         f'Depth="{grid_xy}" StringType="RGB Nodes" Transparency="0" PixelSize="3" '
         f'ModelBrightness="" Antialias="1" StrandNames="" NodeNames="" '
         f'CustomModel="{custom_model}" SourceVersion="2024.1" />\n'

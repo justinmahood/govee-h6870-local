@@ -588,7 +588,7 @@
     });
   }
 
-  let _lastGroupSig = '';
+  let _lastGroupSig = null;
   function renderGroupManagement(force = false) {
     const box = $('groupMgmtList');
     const checksBox = $('groupMemberChecks');
@@ -596,21 +596,33 @@
 
     const devSig = devices.map(d => `${d.id}:${d.name}`).join(',');
     const grpSig = groups.map(g => `${g.id}:${g.name}:${g.arrangement}:${(g.member_ids || []).join('+')}:${JSON.stringify(g.offsets || {})}:${'group:' + g.id === selectedId}`).join('|') + '||' + devSig;
-    if (!force && (box.contains(document.activeElement) || checksBox.contains(document.activeElement)) && grpSig === _lastGroupSig) {
+    if (!force && grpSig === _lastGroupSig) {
+      return;
+    }
+    const active = document.activeElement;
+    const editingField = active
+      && (box.contains(active) || checksBox.contains(active))
+      && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName);
+    if (!force && editingField) {
       return;
     }
     _lastGroupSig = grpSig;
 
-    // Member checkboxes for creating a new group
+    // Member checkboxes for creating a new group (preserve unchecked state across rebuilds)
+    const prevChecks = new Map();
+    checksBox.querySelectorAll('.gc-mem').forEach(el => prevChecks.set(el.value, el.checked));
     if (!devices.length) {
       checksBox.innerHTML = '<span class="card-sub">Add strands first</span>';
     } else {
-      checksBox.innerHTML = devices.map(d => `
+      checksBox.innerHTML = devices.map(d => {
+        const isChecked = prevChecks.has(d.id) ? prevChecks.get(d.id) : true;
+        return `
         <label class="check-pill">
-          <input type="checkbox" class="gc-mem" value="${esc(d.id)}" checked />
+          <input type="checkbox" class="gc-mem" value="${esc(d.id)}" ${isChecked ? 'checked' : ''} />
           <span>${esc(d.name)}</span>
         </label>
-      `).join('');
+      `;
+      }).join('');
     }
 
     if (!groups.length) {

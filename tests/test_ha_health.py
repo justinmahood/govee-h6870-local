@@ -106,3 +106,9 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertEqual(glight.effect, "3D: Rings")
         self.assertEqual(glight.extra_state_attributes["led_count"], 500)
         self.assertEqual(glight.device_info["via_device"], client.hub_identifier)
+
+        # Synthetic group music labels must be treated as external effects so turn_on won't HTTP 400
+        from custom_components.govee_h6870.light import _EXTERNAL_EFFECT_PREFIXES
+
+        self.assertTrue("Music (Twin Trees): Spectrum".startswith(_EXTERNAL_EFFECT_PREFIXES))
+        self.assertTrue("WLED Sync (Twin Trees): Bars".startswith(_EXTERNAL_EFFECT_PREFIXES))

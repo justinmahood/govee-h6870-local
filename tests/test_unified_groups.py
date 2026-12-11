@@ -70,9 +70,10 @@ class TestUnifiedSpatialAndAudio(unittest.TestCase):
     def test_500_led_xlights_xml_and_joint_triangulation(self) -> None:
         cone = generate_cone_spiral(LED_COUNT)
         sbs = compose_unified_points([cone, cone], arrangement="side_by_side")
-        xml = export_xlights_xml(sbs, name="Twin Trees 500")
+        xml = export_xlights_xml(sbs, name='Left & "Right" <Trees> 500')
         root = ET.fromstring(xml)
         self.assertEqual(root.tag, "custommodel")
+        self.assertEqual(root.attrib["name"], 'Left & "Right" <Trees> 500')
         self.assertIn("500", root.attrib["CustomModel"])
 
         # Synthetic 2-strand joint captures at 0 deg and 90 deg using a realistic spiral projection
@@ -306,6 +307,256 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         self.assertEqual((await rdel.json())["groups"], [])
 
         await ws.close()
+
+    async def test_group_onboard_scenes_hex_colors_priorities_and_clean_delete(self) -> None:
+        devs = (await (await self.client.get("/api/devices")).json())["devices"]
+        d0, d1 = devs[0]["id"], devs[1]["id"]
+        rc = await self.client.post(
+            "/api/groups",
+            json={"name": "Left & Right", "member_ids": [d0, d1], "arrangement": "interleaved"},
+        )
+        self.assertEqual(rc.status, 200)
+        gid = (await rc.json())["group"]["id"]
+        mgr = self.app[KEY_MANAGER]
+        grp = mgr.groups[gid]
+
+        # 1. Onboard scenes work via both `scene` and `effect` (no AttributeError on dict catalog entry)
+        custom_scene = next(s for s in mgr.catalog.scenes if s.get("customizable"))
+        r_scene = await self.client.post(f"/api/groups/{gid}/command", json={"scene": custom_scene["label"]})
+        self.assertEqual(r_scene.status, 200)
+        body = (await r_scene.json())["group"]
+        self.assertEqual(body["mode"], "scene")
+        self.assertEqual(body["effect"], custom_scene["label"])
+
+        r_eff_scene = await self.client.post(f"/api/groups/{gid}/command", json={"effect": custom_scene["label"]})
+        self.assertEqual(r_eff_scene.status, 200)
+        self.assertEqual((await r_eff_scene.json())["group"]["mode"], "scene")
+
+        # 2. Hex string custom_colors parse and re-dispatch customizable type=5 scene
+        before_pt = self._mock_clients[0].send_pt_real.call_count
+        r_hex = await self.client.post(
+            f"/api/groups/{gid}/command",
+            json={"custom_colors": ["#ff100a", "#0adc23", "#ffaf19"], "speed": 72},
+        )
+        self.assertEqual(r_hex.status, 200)
+        g_hex = (await r_hex.json())["group"]
+        self.assertEqual(g_hex["custom_colors"], [[255, 16, 10], [10, 220, 35], [255, 175, 25]])
+        self.assertGreater(self._mock_clients[0].send_pt_real.call_count, before_pt)
+
+        # 3. Switching from live Sendspin music to a 3D stream releases music leases and streams
+        audio = AudioState(loudness=0.8, bass=0.9, mids=0.6, highs=0.6, spectrum=[0.5] * 16, playing=True)
+        claimed = await asyncio.to_thread(mgr.push_music_audio_groups, audio, "sendspin", time.monotonic())
+        self.assertEqual(claimed, {d0, d1})
+        self.assertEqual(grp.mode, "music")
+
+        self._mock_clients[0].razer_colors.reset_mock()
+        r_stream = await self.client.post(f"/api/groups/{gid}/command", json={"effect": "3D: Rings"})
+        self.assertEqual(r_stream.status, 200)
+        await asyncio.sleep(0.15)
+        self.assertEqual(grp.mode, "stream")
+        self.assertGreater(self._mock_clients[0].razer_colors.call_count, 0)
+
+        # 4. Higher-priority WLED AudioSync / Sendspin can preempt the group stream (prio 5) and resume on release
+        claimed_wled = await asyncio.to_thread(mgr.push_music_audio_groups, audio, "wled_audiosync", time.monotonic())
+        self.assertEqual(claimed_wled, {d0, d1})
+        self.assertEqual(grp.mode, "music")
+        await asyncio.sleep(0.18)
+        self.assertIsNotNone(grp._stream_thread)
+        self.assertTrue(grp._stream_thread.is_alive(), "Group stream worker should yield on preemption, not die")
+        await asyncio.to_thread(mgr.release_source, "wled_audiosync")
+        self.assertEqual(grp.mode, "stream")
+        self.assertEqual(grp.effect, "3D: Rings")
+
+        # 5. Concurrent atomic_write_json calls never collide on a shared temp filename
+        import concurrent.futures
+        from govee_h6870.engine.config import atomic_write_json
+
+        target_json = self._data_dir / "concurrent_test.json"
+
+        def _write_idx(n: int) -> None:
+            atomic_write_json(target_json, {"n": n})
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+            futs = [pool.submit(_write_idx, i) for i in range(40)]
+            for f in futs:
+                f.result()
+        self.assertIn("n", json.loads(target_json.read_text(encoding="utf-8")))
+
+        # 6. Deleting an active group while Designer targets it stops stream first, leaves no leases,
+        #    never raises RuntimeError on release, and never resurrects over WS
+        ws = await self.client.ws_connect("/ws")
+        await ws.receive_json()  # snapshot
+        dws = await self.client.ws_connect("/ws/designer")
+        await dws.send_json(
+            {"type": "config", "group_id": gid, "audio_mode": "beat_120", "paused": False, "send_to_tree": True}
+        )
+        await asyncio.sleep(0.12)
+
+        rdel = await self.client.delete(f"/api/groups/{gid}")
+        self.assertEqual(rdel.status, 200)
+        self.assertTrue(grp._closed)
+        # Releasing realtime source after executor shutdown must not raise RuntimeError
+        grp.release_realtime_source("designer:late")
+        await dws.close()
+        await asyncio.sleep(0.08)
+        # No lingering group:<gid> lease on any member strand
+        for dev in mgr.ordered_devices():
+            self.assertNotEqual(dev._owner, f"group:{gid}")
+
+        # Stale _broadcast_group after delete must not emit zombie group_update
+        mgr._broadcast_group(grp)
+        seen_zombie = False
+        for _ in range(5):
+            try:
+                ev = await asyncio.wait_for(ws.receive_json(), timeout=0.15)
+            except asyncio.TimeoutError:
+                break
+            if ev.get("type") == "group_update" and (ev.get("group") or {}).get("id") == gid:
+                seen_zombie = True
+        self.assertFalse(seen_zombie, "Deleted group resurrected via group_update")
+        await ws.close()
+
+    async def test_ha_external_prefix_and_service_group_targeting(self) -> None:
+        # Exercise HA light external-prefix check and service group target resolution with lightweight HA stubs
+        import importlib
+        import types
+
+        fake_ha = types.ModuleType("homeassistant")
+        fake_const = types.ModuleType("homeassistant.const")
+        fake_const.CONF_HOST = "host"
+        fake_const.CONF_PORT = "port"
+        fake_const.CONF_URL = "url"
+        fake_const.Platform = types.SimpleNamespace(
+            LIGHT="light", SELECT="select", NUMBER="number", SENSOR="sensor", BUTTON="button"
+        )
+        fake_core = types.ModuleType("homeassistant.core")
+        fake_core.HomeAssistant = object
+        fake_core.ServiceCall = object
+        fake_core.callback = lambda fn: fn
+        fake_ce = types.ModuleType("homeassistant.config_entries")
+        fake_ce.ConfigEntry = object
+        fake_exc = types.ModuleType("homeassistant.exceptions")
+        fake_exc.ConfigEntryNotReady = Exception
+        fake_exc.HomeAssistantError = RuntimeError
+        fake_helpers = types.ModuleType("homeassistant.helpers")
+        fake_cv = types.ModuleType("homeassistant.helpers.config_validation")
+        fake_cv.string = str
+        fake_cv.make_entity_service_schema = lambda s: s
+        fake_dr = types.ModuleType("homeassistant.helpers.device_registry")
+        fake_dr.DeviceInfo = dict
+        fake_er = types.ModuleType("homeassistant.helpers.entity_registry")
+        fake_ep = types.ModuleType("homeassistant.helpers.entity_platform")
+        fake_ep.AddEntitiesCallback = object
+        fake_entity = types.ModuleType("homeassistant.helpers.entity")
+        fake_entity.DeviceInfo = dict
+        fake_entity.Entity = object
+        fake_entity.EntityCategory = types.SimpleNamespace(CONFIG="config", DIAGNOSTIC="diagnostic")
+        fake_aio = types.ModuleType("homeassistant.helpers.aiohttp_client")
+        fake_aio.async_get_clientsession = lambda hass: None
+        fake_comp = types.ModuleType("homeassistant.components")
+        fake_light = types.ModuleType("homeassistant.components.light")
+        fake_light.ATTR_BRIGHTNESS = "brightness"
+        fake_light.ATTR_COLOR_TEMP_KELVIN = "color_temp_kelvin"
+        fake_light.ATTR_EFFECT = "effect"
+        fake_light.ATTR_RGB_COLOR = "rgb_color"
+        fake_light.EFFECT_OFF = "off"
+        fake_light.ColorMode = types.SimpleNamespace(RGB="rgb", COLOR_TEMP="color_temp")
+        fake_light.LightEntity = object
+        fake_light.LightEntityFeature = types.SimpleNamespace(EFFECT=1)
+        fake_util = types.ModuleType("homeassistant.util")
+        fake_color = types.ModuleType("homeassistant.util.color")
+        fake_color.brightness_to_value = lambda scale, b: int(round(b * 100 / 255))
+        fake_color.value_to_brightness = lambda scale, v: int(round(v * 255 / 100))
+        fake_vol = types.ModuleType("voluptuous")
+        fake_vol.Schema = lambda x: x
+        fake_vol.Required = lambda x: x
+        fake_vol.Optional = lambda x: x
+        fake_vol.All = lambda *a: a
+        fake_vol.Any = lambda *a: a
+        fake_vol.Coerce = lambda x: x
+        fake_vol.Range = lambda **kw: kw
+        fake_vol.Length = lambda **kw: kw
+        fake_vol.ExactSequence = lambda x: x
+
+        # Build fake registries with a unified group device + entity
+        group_ha_dev = types.SimpleNamespace(
+            id="ha_dev_grp_1",
+            identifiers={("govee_h6870", "group_grp_tree")},
+            area_id="living_room",
+            labels={"holiday"},
+        )
+        strand_ha_dev = types.SimpleNamespace(
+            id="ha_dev_s1",
+            identifiers={("govee_h6870", "s1")},
+            area_id="living_room",
+            labels=set(),
+        )
+        fake_dr.async_get = lambda hass: types.SimpleNamespace(
+            devices={group_ha_dev.id: group_ha_dev, strand_ha_dev.id: strand_ha_dev},
+            async_get=lambda did: {group_ha_dev.id: group_ha_dev, strand_ha_dev.id: strand_ha_dev}.get(did),
+        )
+        group_ent = types.SimpleNamespace(
+            entity_id="light.megatree",
+            device_id=group_ha_dev.id,
+            platform="govee_h6870",
+            area_id="living_room",
+            labels=set(),
+        )
+        fake_er.async_get = lambda hass: types.SimpleNamespace(
+            entities={group_ent.entity_id: group_ent},
+            async_get=lambda eid: {group_ent.entity_id: group_ent}.get(eid),
+        )
+
+        stubs = {
+            "homeassistant": fake_ha,
+            "homeassistant.const": fake_const,
+            "homeassistant.core": fake_core,
+            "homeassistant.config_entries": fake_ce,
+            "homeassistant.exceptions": fake_exc,
+            "homeassistant.helpers": fake_helpers,
+            "homeassistant.helpers.config_validation": fake_cv,
+            "homeassistant.helpers.device_registry": fake_dr,
+            "homeassistant.helpers.entity_registry": fake_er,
+            "homeassistant.helpers.entity_platform": fake_ep,
+            "homeassistant.helpers.entity": fake_entity,
+            "homeassistant.helpers.aiohttp_client": fake_aio,
+            "homeassistant.components": fake_comp,
+            "homeassistant.components.light": fake_light,
+            "homeassistant.util": fake_util,
+            "homeassistant.util.color": fake_color,
+            "voluptuous": fake_vol,
+        }
+        prior_cc = {k: v for k, v in sys.modules.items() if k.startswith("custom_components")}
+        try:
+            with patch.dict(sys.modules, stubs):
+                for k in [k for k in sys.modules if k.startswith("custom_components")]:
+                    sys.modules.pop(k, None)
+                ha_init = importlib.import_module("custom_components.govee_h6870")
+                ha_light = importlib.import_module("custom_components.govee_h6870.light")
+
+                # Blocking #7: Music (<group>) and WLED Sync (<group>) are treated as external labels
+                self.assertTrue("Music (Giant Tree): Spectrum".startswith(ha_light._EXTERNAL_EFFECT_PREFIXES))
+                self.assertTrue("WLED Sync (Giant Tree): Bars".startswith(ha_light._EXTERNAL_EFFECT_PREFIXES))
+
+                # Blocking #8: entity_id, device_id, and area_id resolve to unified group target
+                fake_client = types.SimpleNamespace(
+                    devices={"s1": {"id": "s1"}, "s2": {"id": "s2"}},
+                    groups={"grp_tree": {"id": "grp_tree", "member_ids": ["s1", "s2"]}},
+                )
+                fake_hass = types.SimpleNamespace(data={"govee_h6870": {"e1": fake_client}})
+
+                res_ent = ha_init._resolve_targets(fake_hass, types.SimpleNamespace(data={"entity_id": "light.megatree"}))
+                self.assertEqual(res_ent, [(fake_client, "group", "grp_tree")])
+
+                res_dev = ha_init._resolve_targets(fake_hass, types.SimpleNamespace(data={"device_id": "ha_dev_grp_1"}))
+                self.assertEqual(res_dev, [(fake_client, "group", "grp_tree")])
+
+                res_area = ha_init._resolve_targets(fake_hass, types.SimpleNamespace(data={"area_id": "living_room"}))
+                self.assertEqual(res_area, [(fake_client, "group", "grp_tree")])
+        finally:
+            for k in [k for k in sys.modules if k.startswith("custom_components")]:
+                sys.modules.pop(k, None)
+            sys.modules.update(prior_cc)
 
 
 if __name__ == "__main__":
