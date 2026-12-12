@@ -192,7 +192,7 @@ class StrandGroup:
         # preferences never starts a worker or sends a command to a strand.
         mode = st.get("mode")
         self.on = st.get("on") is True and mode in ("color", "white", "scene")
-        self.mode = mode if self.on else "off"
+        self.mode: str = mode if self.on and isinstance(mode, str) else "off"
         self.effect = ""
         if self.mode == "scene":
             label = st.get("effect")
@@ -206,6 +206,7 @@ class StrandGroup:
         self.rgb = _saved_rgb(st.get("rgb")) or [255, 180, 100]
         caps = self._control_capabilities(self.members())
         bounds = caps.kelvin_range or H6870_CAPABILITIES.kelvin_range
+        assert bounds is not None  # The H6870 fallback always supports white.
         self.kelvin = _saved_int(st.get("kelvin"), caps.clamp_kelvin(2700) or 2700, *bounds)
         self._restore_mode((self.on, self.mode, self.effect), caps)
         self._manual_state = (self.on, self.mode, self.effect)
@@ -574,10 +575,11 @@ class StrandGroup:
                 next_state = (True, "scene", label)
             elif (
                 cmd.keys() & {"kelvin", "rgb", "stop_effect"}
-                or (cmd.get("on") and self.mode == "off" and self._last_solid_mode == "white")
+                or (cmd.get("on") and self.mode in ("off", "color", "white"))
             ):
-                # A saved white preference may predate the current membership.
-                # Choose one shared color before any member can clamp it locally.
+                # The group persists its solid setting independently of the
+                # strands. On power-up send that setting, even after a restart
+                # where every member starts with its own default color.
                 payload = {"on": True, "brightness": brightness}
                 kelvin = cmd.get("kelvin")
                 if kelvin is None and "rgb" not in cmd and self._last_solid_mode == "white":

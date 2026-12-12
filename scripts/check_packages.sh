@@ -72,12 +72,17 @@ for module in ("protocol", "effects", "devices", "outputs", "engine", "bridges")
     assert f"govee_h6870.{module}" not in sys.modules
 
 from govee_h6870 import EngineConfig, SceneCatalog
-from govee_h6870.engine import EngineRuntime, RuntimeTarget
+from govee_h6870 import engine
+from govee_h6870.engine import EngineRuntime, GroupCommandError, RuntimeTarget
 from govee_h6870.scenes.catalog import SceneCatalog as LegacyCatalog
 
+assert {"EngineConfig", "EngineRuntime", "RuntimeTarget", "GroupCommandError"} <= set(engine.__all__)
+for name in engine.__all__:
+    getattr(engine, name)
+assert issubclass(GroupCommandError, OSError)
 assert find_spec("govee_h6870_control") is None
 assert find_spec("govee_h6870_rendering") is None
-for module in ("govee_h6870.engine.server", "govee_h6870.bridges", "aiohttp", "homeassistant", "aiosendspin"):
+for module in ("govee_h6870.engine.server", "govee_h6870.bridges", "aiohttp", "homeassistant", "aiosendspin", "zeroconf"):
     assert module not in sys.modules, module
 assert SceneCatalog is LegacyCatalog
 assert len(SceneCatalog().scenes) == 161

@@ -30,33 +30,40 @@ class RuntimeTarget:
     def id(self) -> str:
         return self._target.id
 
-    def _current(self) -> H6870Device | StrandGroup:
-        manager = self._engine.manager
-        targets = manager.groups if isinstance(self._target, StrandGroup) else manager.devices
-        if targets.get(self.id) is not self._target:
-            raise KeyError(self.id)
-        return self._target
+    async def _run(self, action: Callable[[H6870Device | StrandGroup], _T]) -> _T:
+        def run_locked() -> _T:
+            target = self._target
+            manager = self._engine.manager
+            # Close takes this same lock. Never take the inventory lock here:
+            # removal holds it while waiting to close the target.
+            with target._state_lock:
+                targets = manager.groups if isinstance(target, StrandGroup) else manager.devices
+                if target._closed or targets.get(self.id) is not target:
+                    raise KeyError(self.id)
+                return action(target)
+
+        return await self._engine._call(run_locked)
 
     async def command(self, values: Mapping[str, Any]) -> dict[str, Any]:
         """Apply the same validated command as the HTTP API and return a detached snapshot."""
+        self._engine._require_running()
         if not isinstance(values, Mapping):
             raise ValueError("A light command must be a JSON object")
         payload = deepcopy(dict(values))
-        return await self._engine._call(lambda: deepcopy(self._current().apply_command(payload)))
+        return await self._run(lambda target: deepcopy(target.apply_command(payload)))
 
     async def snapshot(self) -> dict[str, Any]:
         """Read current engine state without polling the hardware."""
-        return await self._engine._call(lambda: deepcopy(self._current().to_dict()))
+        return await self._run(lambda target: deepcopy(target.to_dict()))
 
     async def virtual_frame(self) -> tuple[RGB, ...]:
         """Read displayed pixels from a virtual device in display order."""
-        def read() -> tuple[RGB, ...]:
-            target = self._current()
+        def read(target: H6870Device | StrandGroup) -> tuple[RGB, ...]:
             if isinstance(target, StrandGroup):
                 raise ValueError("Read frames from individual virtual devices")
             return target.virtual_frame()
 
-        return await self._engine._call(read)
+        return await self._run(read)
 
 
 class EngineRuntime:
@@ -99,6 +106,7 @@ class EngineRuntime:
         offsets: dict[str, list[float]] | None = None,
     ) -> RuntimeTarget:
         """Persist a group and return its command handle."""
+        self._require_running()
         if not isinstance(member_ids, list) or not all(isinstance(item, str) for item in member_ids):
             raise ValueError("Expected a list of device IDs")
         if arrangement not in VALID_ARRANGEMENTS:
@@ -107,14 +115,16 @@ class EngineRuntime:
         positions = deepcopy(offsets)
 
         def create() -> RuntimeTarget:
-            # Reject typos instead of silently persisting a partial group.
-            for member in members:
-                if member not in self.manager.devices:
-                    raise KeyError(member)
-            group = self.manager.create_group(
-                name=name, member_ids=members, arrangement=arrangement, offsets=positions,
-            )
-            return RuntimeTarget(self, self.manager.groups[group["id"]])
+            # Keep validation and handle binding in the same registration
+            # transaction as the manager's persisted write.
+            with self.manager._state_lock:
+                for member in members:
+                    if member not in self.manager.devices:
+                        raise KeyError(member)
+                group = self.manager.create_group(
+                    name=name, member_ids=members, arrangement=arrangement, offsets=positions,
+                )
+                return RuntimeTarget(self, self.manager.groups[group["id"]])
 
         return await self._call(create)
 

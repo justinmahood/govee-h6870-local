@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.engine import EngineConfig, EngineRuntime
+from govee_h6870.engine import EngineConfig, EngineRuntime, GroupCommandError
 
 
 class TestHeadless(unittest.IsolatedAsyncioTestCase):
@@ -60,6 +60,9 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await restored.snapshot())["member_ids"], ["desk", "shelf"])
             with self.assertRaises(RuntimeError):
                 await group.command({"on": False})
+            self.assertEqual(await replacement.devices["desk"].virtual_frame(), ((0, 0, 0),) * 37)
+            await restored.command({"on": True})
+            self.assertEqual(await replacement.devices["desk"].virtual_frame(), ((80, 160, 240),) * 37)
             await restored.command({"on": False})
             self.assertEqual(await replacement.devices["desk"].virtual_frame(), ((0, 0, 0),) * 37)
 
@@ -69,8 +72,46 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
                 await engine.create_group(name="Room", member_ids=["desk", "unknown"])
             with self.assertRaises(ValueError):
                 await engine.create_group(name="Room", member_ids=["desk"], arrangement="typo")
+            for invalid in ([], "desk"):
+                with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                    await engine.create_group(name="Room", member_ids=invalid)
             self.assertFalse(engine.groups)
             self.assertFalse((self.config.data_dir / "groups.json").exists())
+
+    async def test_group_error_reports_member_outcomes(self):
+        async with EngineRuntime(self.config) as engine:
+            room = await engine.create_group(name="Room", member_ids=["desk", "shelf"])
+            with (
+                patch.object(engine.manager.devices["shelf"], "apply_member_command", side_effect=OSError("offline")),
+                self.assertLogs("govee_h6870.engine.groups", level="WARNING"),
+                self.assertRaises(GroupCommandError) as caught,
+            ):
+                await room.command({"rgb": [20, 40, 60]})
+            self.assertIsInstance(caught.exception, OSError)
+            self.assertEqual(caught.exception.members, {
+                "succeeded": ["desk"], "failed": ["shelf"], "skipped": [],
+            })
+
+    async def test_group_stream_offsets_and_read_only_inventory(self):
+        async with EngineRuntime(self.config) as engine:
+            offsets = {"shelf": [0.5, 0.0, -1.0]}
+            original = engine.groups
+            room = await engine.create_group(
+                name="Room", member_ids=["desk", "shelf"], arrangement="interleaved", offsets=offsets,
+            )
+            offsets["shelf"][0] = 10.0
+            self.assertFalse(original)
+            with self.assertRaises(TypeError):
+                engine.groups["alias"] = room
+            self.assertEqual((await engine.groups[room.id].snapshot())["offsets"]["shelf"][0], 0.5)
+            state = await room.command({"effect": "3D: Double Helix", "brightness": 75})
+            self.assertEqual(state["mode"], "stream")
+            async with asyncio.timeout(3):
+                for device in engine.devices.values():
+                    while not any(pixel != (0, 0, 0) for pixel in await device.virtual_frame()):
+                        await asyncio.sleep(0.01)
+            await room.command({"on": False})
+            self.assertEqual(await engine.devices["shelf"].virtual_frame(), ((0, 0, 0),) * 12)
 
     async def test_stream_and_stop_without_a_bridge(self):
         async with EngineRuntime(self.config) as engine:
@@ -87,12 +128,26 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
         engine = EngineRuntime(self.config)
         with self.assertRaises(RuntimeError):
             _ = engine.devices
+        with self.assertRaises(RuntimeError):
+            _ = engine.groups
+        with self.assertRaises(RuntimeError):
+            await engine.create_group(name="Room", member_ids=[], arrangement="typo")
         async with engine:
             device = engine.devices["desk"]
             with self.assertRaisesRegex(RuntimeError, "loop"):
                 await asyncio.to_thread(asyncio.run, device.snapshot())
+            with self.assertRaisesRegex(RuntimeError, "loop"):
+                await asyncio.to_thread(asyncio.run, device.command("bad"))
+            with self.assertRaisesRegex(RuntimeError, "loop"):
+                await asyncio.to_thread(asyncio.run, engine.create_group(name="Room", member_ids="bad"))
         for method in (device.snapshot, device.virtual_frame):
             with self.assertRaises(RuntimeError):
                 await method()
         with self.assertRaises(RuntimeError):
             await device.command({"on": True})
+        with self.assertRaises(RuntimeError):
+            await device.command("bad")
+        with self.assertRaises(RuntimeError):
+            _ = engine.groups
+        with self.assertRaises(RuntimeError):
+            await engine.create_group(name="Room", member_ids=["desk"])

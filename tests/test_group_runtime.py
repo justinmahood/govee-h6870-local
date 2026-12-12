@@ -93,6 +93,16 @@ class TestGroupRuntime(unittest.TestCase):
             self.assertFalse(self.group._stream_thread.is_alive())
             self.assertEqual((self.group.mode, self.group.effect), ("color", ""))
 
+    def test_saved_solid_reaches_members_only_on_explicit_power_on(self):
+        self.group.apply_command({"kelvin": 3200, "brightness": 48})
+        self.manager.close_all()
+        restored = self.start().groups[self.gid]
+        for client in self.clients[-2:]:
+            client.set_color.assert_not_called()
+        restored.apply_command({"on": True})
+        for client in self.clients[-2:]:
+            client.set_color.assert_called_with(0, 0, 0, kelvin=3200)
+
     def test_white_power_cycle_before_and_after_restart(self):
         self.group.apply_command({"kelvin": 3300})
         self.group.apply_command({"on": False})
