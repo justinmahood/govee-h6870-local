@@ -31,6 +31,13 @@ class DeviceCapabilities:
         if not isinstance(self.onboard_scenes, bool) or not isinstance(self.status_readback, bool):
             raise ValueError("Expected boolean scene and readback capabilities")
 
+    def clamp_kelvin(self, value: int) -> int | None:
+        """Return a supported temperature, or None when white is unavailable."""
+        if self.kelvin_range is None:
+            return None
+        lo, hi = self.kelvin_range
+        return max(lo, min(hi, value))
+
     @classmethod
     def combined(cls, members: Sequence[DeviceCapabilities]) -> DeviceCapabilities | None:
         """Sum the canvas sizes and expose only controls shared by all members."""

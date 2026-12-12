@@ -17,7 +17,7 @@ from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS,
 from ..effects.calibration import triangulate_captures
 from ..effects.composer import ComposedEffectRenderer, EffectPreset
 from ..effects.spatial import STREAM_EFFECTS, export_xlights_xml
-from ..outputs import H6870Driver
+from ..outputs import H6870Driver, supports_h6870_calibration
 from ..protocol import (
     PALETTES,
     GoveeLanClient,
@@ -108,7 +108,7 @@ class H6870Device:
         self.brightness: int = 100
         self.mode: str = "color"  # off | color | white | scene | stream | ddp | music | designer | mapper
         self.rgb: list[int] = [255, 180, 100]
-        self.kelvin: int = 2700
+        self.kelvin: int = self.capabilities.clamp_kelvin(2700) or 2700
         self.effect: str = ""
         self._last_solid_mode: str = "color"  # color | white (target when stopping an effect)
         self._pre_off_mode: str = "color"
@@ -239,9 +239,11 @@ class H6870Device:
                     self.on = reported["on"]
                     self.brightness = reported.get("brightness", self.brightness)
                     self.rgb = reported.get("rgb", self.rgb)
-                    if self.capabilities.kelvin_range is not None and reported.get("kelvin", 0) > 0:
-                        self.kelvin = reported["kelvin"]
-                        self._last_solid_mode = "white"
+                    kelvin = reported.get("kelvin", 0)
+                    white = self.capabilities.clamp_kelvin(kelvin) if kelvin > 0 else None
+                    self._last_solid_mode = "white" if white is not None else "color"
+                    if white is not None:
+                        self.kelvin = white
                     self._pre_off_mode = self._last_solid_mode
                     self.mode = self._last_solid_mode if self.on else "off"
                 elif changed or address_changed:
@@ -540,7 +542,7 @@ class H6870Device:
             if self._pre_off_mode == "stream" and self._pre_off_effect in self.stream_effect_names():
                 self._start_stream(self._pre_off_effect)
                 self.on, self.mode, self.effect = True, "stream", self._pre_off_effect
-            elif self._pre_off_mode == "scene" and self._pre_off_effect:
+            elif self.capabilities.onboard_scenes and self._pre_off_mode == "scene" and self._pre_off_effect:
                 scene = self.catalog.find(self._pre_off_effect)
                 if scene:
                     self._play_onboard_scene(scene)
@@ -558,7 +560,10 @@ class H6870Device:
                         self._output.ensure_stream(self.brightness, force=True)
                     else:
                         self._output.set_power(True)
-            if self.mode == "scene" and self.effect and {"speed", "palette", "custom_colors"}.intersection(cmd):
+            if (
+                self.capabilities.onboard_scenes and self.mode == "scene" and self.effect
+                and {"speed", "palette", "custom_colors"}.intersection(cmd)
+            ):
                 scene = self.catalog.find(self.effect)
                 if scene and scene.get("customizable"):
                     self._play_onboard_scene(scene)
@@ -578,14 +583,16 @@ class H6870Device:
         self._write_solid_color()
 
     def _write_solid_color(self) -> None:
+        kelvin = self.capabilities.clamp_kelvin(self.kelvin) if self._last_solid_mode == "white" else None
         with self._io_lock:
-            if self._last_solid_mode == "white":
-                self._output.set_white(self.kelvin, brightness=self.brightness)
+            if kelvin is not None:
+                self._output.set_white(kelvin, brightness=self.brightness)
+                self.kelvin = kelvin
             else:
                 r, g, b = self.rgb
                 self._output.set_rgb((r, g, b), brightness=self.brightness)
         self.on = True
-        self.mode = "white" if self._last_solid_mode == "white" else "color"
+        self.mode = self._last_solid_mode = "white" if kelvin is not None else "color"
         self.effect = ""
 
     def _play_onboard_scene(self, scene: dict[str, Any]) -> None:
@@ -751,7 +758,7 @@ class H6870Device:
             baseline = self._baseline
             try:
                 self._restore_saved_state(baseline)
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 # The lease is already gone. A failed restore must not leave
                 # an owner that can no longer renew or release its session.
                 self._clear_owner()
@@ -906,14 +913,17 @@ class H6870Device:
         if not prev.get("on"):
             self.apply_command({"on": False})
             self._manual_off = prev["manual_off"]
-        elif prev.get("mode") == "scene" and prev.get("effect"):
+        elif (
+            self.capabilities.onboard_scenes and prev.get("mode") == "scene"
+            and prev.get("effect") and self.catalog.find(prev["effect"]) is not None
+        ):
             self.apply_command({"scene": prev["effect"]})
         elif prev.get("mode") == "stream" and prev.get("effect"):
             if prev["effect"] in self.stream_effect_names():
                 self.apply_command({"effect": prev["effect"]})
             else:
                 self._apply_solid_color()
-        elif prev.get("mode") == "white" and prev.get("kelvin"):
+        elif self.capabilities.kelvin_range is not None and prev.get("mode") == "white" and prev.get("kelvin"):
             self.apply_command({"kelvin": prev["kelvin"]})
         elif prev.get("rgb"):
             self.apply_command({"rgb": prev["rgb"]})
@@ -1021,7 +1031,17 @@ class H6870Device:
         self._notify()
         return result
 
+    def calibration_members(self) -> tuple[H6870Device, ...]:
+        """Validate the layout before a camera solver or beacon session starts."""
+        if self._closed:
+            raise ValueError("Device has been removed")
+        self._calibration_count()
+        if not supports_h6870_calibration(self.capabilities):
+            raise ValueError("Camera calibration requires H6870 calibration frames")
+        return (self,)
+
     def mapper_solve(self) -> dict[str, Any]:
+        self.calibration_members()
         result = triangulate_captures(self._captures, self._output.pixel_count)
         return self.mapper_save_result(result)
 

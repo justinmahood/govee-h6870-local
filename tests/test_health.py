@@ -6,7 +6,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from govee_h6870.devices import DeviceCapabilities
 from govee_h6870.engine.device_manager import DeviceManager
+from govee_h6870.outputs import H6870Output
 from govee_h6870.protocol.lan import GoveeDevice
 
 
@@ -24,6 +26,27 @@ class TestStrandHealth(unittest.TestCase):
         manager.initialize_devices()
         self.addCleanup(manager.close_all)
         return manager
+
+    def test_no_readback_means_available_without_a_fabricated_observation(self):
+        with patch.object(H6870Output, "capabilities", DeviceCapabilities(250)):
+            dev = self.manager._add_device("192.0.2.7")
+            dev.poll_status_once()
+            self.assertTrue(dev.to_dict()["reachable"])
+            self.assertIsNone(dev.last_seen)
+            self.assertEqual(dev.reported_state, {})
+            self.client.get_status.assert_not_called()
+
+    def test_initial_white_is_normalized_without_altering_reported_state(self):
+        self.client.get_status.return_value = {"onOff": 1, "colorTemInKelvin": 7000}
+        for i, bounds in enumerate((None, (1800, 5000)), start=1):
+            caps = DeviceCapabilities(250, kelvin_range=bounds, status_readback=True)
+            with patch.object(H6870Output, "capabilities", caps):
+                dev = self.manager._add_device(f"192.0.2.{i}")
+                self.assertEqual(dev.reported_state["kelvin"], 7000)
+                self.assertEqual(dev.mode, "white" if bounds else "color")
+                if bounds:
+                    self.assertEqual(dev.kelvin, 5000)
+                self.client.set_color.assert_not_called()
 
     def test_restart_preserves_entity_map_and_policy_with_static_seed(self):
         dev = self.manager._add_device("192.0.2.7", "named_tree")

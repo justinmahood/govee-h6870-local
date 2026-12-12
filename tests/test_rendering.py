@@ -22,10 +22,18 @@ from govee_h6870.rendering.geometry import deinterleave, interleave
 class TestDeviceCapabilities(unittest.TestCase):
     def test_invalid_counts_ranges_and_flags(self):
         for fields in ({"pixel_count": 0}, {"pixel_count": True}, {"calibration_pixel_count": -1},
+                       {"calibration_pixel_count": True}, {"kelvin_range": (True, 5000)},
+                       {"kelvin_range": (2000.0, 3000)}, {"kelvin_range": (2000, 3000, 4000)},
                        {"kelvin_range": (3000, 2000)}, {"kelvin_range": (0, 4000)}, {"kelvin_range": [1, 2]},
                        {"onboard_scenes": 1}, {"status_readback": "false"}):
             with self.subTest(fields=fields), self.assertRaises(ValueError):
                 DeviceCapabilities(**{"pixel_count": 37, **fields})
+
+    def test_inclusive_endpoint_and_optional_controls_require_all_members(self):
+        warm = DeviceCapabilities(250, 243, (2000, 3000), onboard_scenes=True, status_readback=True)
+        cool = DeviceCapabilities(250, kelvin_range=(3000, 5000))
+        self.assertEqual(DeviceCapabilities.combined([warm, cool]),
+                         DeviceCapabilities(500, kelvin_range=(3000, 3000)))
 
     def test_no_common_white_range_and_no_members(self):
         warm = DeviceCapabilities(37, kelvin_range=(2000, 3000))

@@ -76,10 +76,10 @@ def normalize_command(
         if key in cmd:
             cmd[key] = max(lo, min(hi, _integer(cmd[key], key)))
     if "kelvin" in cmd:
-        if capabilities.kelvin_range is None:
+        kelvin = capabilities.clamp_kelvin(_integer(cmd["kelvin"], "kelvin"))
+        if kelvin is None:
             raise ValueError("This target does not support white temperature")
-        lo, hi = capabilities.kelvin_range
-        cmd["kelvin"] = max(lo, min(hi, _integer(cmd["kelvin"], "kelvin")))
+        cmd["kelvin"] = kelvin
     if "stream_fps" in cmd:
         cmd["stream_fps"] = _integer(cmd["stream_fps"], "stream_fps")
     if "front_yaw_deg" in cmd:
