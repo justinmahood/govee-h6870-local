@@ -327,6 +327,7 @@ class H6870Device:
         return self._stream_pacer.fps
 
     @stream_fps.setter
+    @serialized
     def stream_fps(self, value: int) -> None:
         self._stream_pacer.fps = max(5, min(self.max_fps, int(value)))
 
@@ -777,9 +778,10 @@ class H6870Device:
         if self.mode == "music" and self._owner is not None:
             self.release_realtime_source(self._owner)
 
+    @serialized
     def next_frame_time(self, source: str) -> float:
         """Earliest monotonic time for this source. Rechecked on actual delivery."""
-        if source != self._owner:
+        if self._normalize_source_id(source) != self._owner:
             return 0.0
         return self._last_live_frame + 1.0 / self.max_fps
 

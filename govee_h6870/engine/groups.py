@@ -290,7 +290,8 @@ class StrandGroup:
 
     @stream_fps.setter
     def stream_fps(self, value: int) -> None:
-        self._stream_pacer.fps = max(10, min(50, int(value)))
+        with self._state_lock:
+            self._stream_pacer.fps = max(10, min(50, int(value)))
 
     def _stop_stream(self) -> None:
         if self._stream_thread and self._stream_thread.is_alive():
