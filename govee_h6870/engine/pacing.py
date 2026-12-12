@@ -8,12 +8,16 @@ import time
 from typing import Callable
 
 
+def _validate_fps(fps: int) -> None:
+    if isinstance(fps, bool) or not math.isfinite(fps) or fps <= 0:
+        raise ValueError("Frame rate must be finite and positive")
+
+
 class FramePacer:
     """One worker consumes ticks. Other threads can change its rate or stop it."""
 
     def __init__(self, fps: int, *, clock: Callable[[], float] = time.monotonic) -> None:
-        if fps <= 0:
-            raise ValueError("Frame rate must be positive")
+        _validate_fps(fps)
         self._clock = clock
         self._changed = threading.Condition()
         self._stopped = False
@@ -30,8 +34,7 @@ class FramePacer:
 
     @fps.setter
     def fps(self, value: int) -> None:
-        if value <= 0:
-            raise ValueError("Frame rate must be positive")
+        _validate_fps(value)
         with self._changed:
             if self._fps != value:
                 self._fps = value
@@ -55,31 +58,28 @@ class FramePacer:
         """
         with self._changed:
             now = self._clock()
-            fps = self._fps
+            fps = self._last_fps
             deadline = now
             if self._started is not None:
-                # Advance from the scheduled time to avoid accumulating timer jitter.
-                fps = self._last_fps
-                interval = 1.0 / fps
-                deadline = self._last_deadline + interval
-                if deadline < now:
-                    # Skip slots lost to slow rendering or I/O instead of replaying them.
-                    deadline += math.ceil((now - deadline) / interval) * interval
+                # Preserve cadence through small wakeup delays. If rendering ran
+                # past the next deadline, start immediately with a fresh interval.
+                deadline = max(now, self._last_deadline + 1.0 / fps)
 
             while not self._stopped:
-                if self._started is not None and fps != self._fps:
-                    # Only the most recent frame matters when the rate changes.
+                if fps != self._fps:
                     fps = self._fps
-                    deadline = max(now, self._last_start + 1.0 / fps)
+                    if self._started is not None:
+                        deadline = max(now, self._last_start + 1.0 / fps)
                 deadline = max(deadline, not_before)
                 if now >= deadline:
                     if self._started is None:
-                        self._started = now
+                        self._started = deadline = now
+                    elif now - deadline >= 1.0 / fps:
+                        # A long suspension must not trigger a catch-up burst.
+                        deadline = now
                     self._last_start = now
-                    # After a long suspension the old phase could put the next
-                    # tick almost on top of this one. Start a fresh interval.
-                    self._last_deadline = now if now - deadline >= 1.0 / fps else deadline
-                    self._last_fps = self._fps
+                    self._last_deadline = deadline
+                    self._last_fps = fps
                     return now - self._started
                 self._changed.wait(deadline - now)
                 now = self._clock()

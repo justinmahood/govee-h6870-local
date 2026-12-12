@@ -320,6 +320,7 @@ class H6870Device:
         return self._stream_pacer.fps
 
     @stream_fps.setter
+    @serialized
     def stream_fps(self, value: int) -> None:
         self._stream_pacer.fps = max(5, min(self.max_fps, int(value)))
 
@@ -501,6 +502,8 @@ class H6870Device:
             with self._io_lock:
                 self._client.set_brightness(self.brightness)
                 self._hw_brightness_dimmed = False
+            if self._baseline is not None:
+                self._baseline["brightness"] = self.brightness
 
         def _is_off_effect(val: Any) -> bool:
             return val is None or (isinstance(val, str) and val.strip().lower() in ("", "none", "off"))
@@ -684,13 +687,28 @@ class H6870Device:
                 return self.to_dict()
             self._speech_override = None
             if self._arbiter.holds_speech("sendspin"):
-                self.release_realtime_source("sendspin")
+                self.finish_speech(FrameSource.music("sendspin"), f"Music: {self.music_visualizer}")
             else:
                 self._notify()
         return self.to_dict()
 
-    def _eligible(self, request: FrameSource) -> bool:
-        if self._closed or (self._manual_off and request.override not in ("speech", "mapper")):
+    @serialized
+    def finish_speech(self, music: FrameSource, label: str, now: float | None = None) -> bool:
+        """Keep Razer armed if the ordinary input still wins on this strand."""
+        if self._closed:
+            return False
+        if self._eligible(music) and self._arbiter.downgrade_speech(music, now):
+            self.effect = label
+            self._notify()
+            return True
+        if self._arbiter.holds_speech(music, now) or self._owner == music.session_id:
+            self.release_realtime_source(music.session_id)
+        if music.group_id is None:
+            self._notify()
+        return False
+
+    def _eligible(self, request: FrameSource, *, allow_when_off: bool = False) -> bool:
+        if self._closed or (self._manual_off and not allow_when_off and request.override not in ("speech", "mapper")):
             return False
         # A targeted announcement needs this strand's own renderer, even if a
         # group has an announcement of its own. Recheck under lock at delivery.
@@ -760,6 +778,8 @@ class H6870Device:
                 self._restore_dimmed_brightness()
                 self._owner = successor
                 self._last_live_frame = 0.0
+                if had_speech and source == "sendspin":
+                    self._notify()
                 return
             baseline = self._baseline
             self._restore_saved_state(baseline)
@@ -769,8 +789,12 @@ class H6870Device:
 
     @serialized
     def expire_speech(self, now: float | None = None) -> None:
-        if self._arbiter.holds_speech("sendspin") and self.active_speech_mood(now) is None:
-            self.release_realtime_source("sendspin")
+        had_override = self._speech_override is not None
+        if self.active_speech_mood(now) is None:
+            if self._arbiter.holds_speech("sendspin", now):
+                self.finish_speech(FrameSource.music("sendspin"), f"Music: {self.music_visualizer}", now)
+            elif had_override:
+                self._notify()
 
     @serialized
     def expire_source(self) -> None:
@@ -787,21 +811,24 @@ class H6870Device:
         if self.mode == "music" and self._owner is not None:
             self.release_realtime_source(self._owner)
 
+    @serialized
     def next_frame_time(self, source: str) -> float:
         """Earliest monotonic time for this source. Rechecked on actual delivery."""
-        if source != self._owner:
+        if self._normalize_source_id(source) != self._owner:
             return 0.0
         return self._last_live_frame + 1.0 / self.max_fps
 
     @serialized
     def _push_live_frame(self, leds: Frame, request: FrameSource, mode: str, effect: str,
-                         ttl: float, *, priority: int | None = None) -> bool:
-        if not self._eligible(request):
+                         ttl: float, *, priority: int | None = None, allow_when_off: bool = False) -> bool:
+        if not self._eligible(request, allow_when_off=allow_when_off):
             return False
         # Reject malformed input before it can acquire a lease or stop a running stream.
         check_frame_size(self._output, leds)
         now = time.monotonic()
-        if not self._arbiter.try_acquire(request, ttl_s=ttl, now=now, custom_priority=priority):
+        if not self._arbiter.try_acquire(
+            request, ttl_s=ttl, now=now, custom_priority=priority, allow_when_off=allow_when_off
+        ):
             return False
         source = request.session_id
         if now < self.next_frame_time(source):
@@ -840,12 +867,12 @@ class H6870Device:
                          *, priority: int | None = None, allow_when_off: bool = False,
                          label: str | None = None) -> None:
         if isinstance(source, str):
-            request = FrameSource.music(source, speech=source == "sendspin" and allow_when_off)
+            request = FrameSource.music(source)
         else:
             request = source
         prefix = {"wled_audiosync": "WLED Sync", "sendspin": "Music"}.get(request.kind, request.kind)
         label = label or f"{prefix}: {self.music_visualizer}"
-        self._push_live_frame(leds_250, request, "music", label, 2.5, priority=priority)
+        self._push_live_frame(leds_250, request, "music", label, 2.5, priority=priority, allow_when_off=allow_when_off)
 
     @serialized
     def render_and_push_music(self, audio: AudioState, source: str, now: float) -> None:
@@ -1173,7 +1200,7 @@ class DeviceManager:
         if self.groups.get(grp.id) is not grp:
             return
         try:
-            self._save_groups(self._group_order)
+            self._save_groups()
         except OSError as exc:
             _LOGGER.warning("Could not persist groups.json: %s", exc)
         self._publish_group(grp)
@@ -1377,9 +1404,14 @@ class DeviceManager:
     def _groups_file(self) -> Path:
         return self.data_dir / "groups.json"
 
-    def _save_groups(self, groups: tuple[StrandGroup, ...]) -> None:
+    def _save_groups(self, groups: tuple[StrandGroup, ...] | None = None) -> None:
+        # Read and publish the order under the same lock as the file. A delayed
+        # preference save must never resurrect a removed group.
         with self._groups_io_lock:
+            if groups is None:
+                groups = self._group_order
             atomic_write_json(self._groups_file(), [g.to_storage_dict() for g in groups])
+            self._group_order = groups
 
     @serialized
     def _load_groups(self) -> None:
@@ -1463,7 +1495,6 @@ class DeviceManager:
         new_order = (*self._group_order, grp)
         self._save_groups(new_order)
         self.groups[gid] = grp
-        self._group_order = new_order
         self.broadcast("groups_update", {"groups": self.list_groups()})
         _LOGGER.info("Created unified group %s (%s) with members=%s", grp.name, grp.id, grp.member_ids)
         return grp.to_dict()
@@ -1488,7 +1519,6 @@ class DeviceManager:
         new_order = tuple(g for g in self._group_order if g.id != group_id)
         self._save_groups(new_order)
         del self.groups[group_id]
-        self._group_order = new_order
         grp.close()
         payload = self.list_groups()
         self.broadcast("groups_update", {"groups": payload})
@@ -1515,15 +1545,17 @@ class DeviceManager:
         except TimeoutError as exc:
             _LOGGER.warning("Timed out stopping stream while removing %s: %s", dev.id, exc)
         groups_changed = False
+        dropped = []
         for grp in self.ordered_groups():
             if grp.remove_member(device_id):
                 groups_changed = True
                 if not grp.member_ids:
-                    del self.groups[grp.id]
-                    grp.close()
+                    dropped.append(grp)
         if groups_changed:
-            self._group_order = tuple(g for g in self._group_order if g.id in self.groups)
-            self._save_groups(self._group_order)
+            self._save_groups(tuple(g for g in self._group_order if g not in dropped))
+            for grp in dropped:
+                del self.groups[grp.id]
+                grp.close()
             self.broadcast("groups_update", {"groups": self.list_groups()})
         payload = self.list_devices()
         self.broadcast("devices_update", {"devices": payload})

@@ -163,26 +163,39 @@ class FrameArbiter:
         self._leases[lease.source_id] = lease
         return True
 
-    def holds_speech(self, session_id: str) -> bool:
-        lease = self._leases.get(session_id)
+    @staticmethod
+    def _session(source: str | FrameSource) -> str:
+        return source.session_id if isinstance(source, FrameSource) else source
+
+    def holds_speech(self, session_id: str | FrameSource, now: float | None = None) -> bool:
+        self._prune(time.monotonic() if now is None else now)
+        lease = self._leases.get(self._session(session_id))
         return bool(lease and lease.request and lease.request.override == "speech")
 
-    def has_lease(self, session_id: str) -> bool:
-        """Include sessions temporarily preempted by a higher-priority source."""
-        self._prune(time.monotonic())
-        return session_id in self._leases
-
-    def release(self, source_id: str, now: float | None = None) -> bool:
-        """Explicitly release ``source_id``'s lease.
-
-        Returns True if ``source_id`` was the active winner and no other lease
-        remains active (signaling the device should restore its prior state).
-        """
+    def downgrade_speech(self, music: FrameSource, now: float | None = None) -> bool:
+        """Drop the override without extending the current transport lease."""
         t = time.monotonic() if now is None else now
-        self._prune(t)
+        if music.override or not self.holds_speech(music, t):
+            return False
+        candidate = self._candidate(music, t, None, False)
+        if candidate is None:
+            return False
+        candidate.expires_at = self._leases[music.session_id].expires_at
+        self._leases[music.session_id] = candidate
+        return True
+
+    def has_lease(self, session_id: str | FrameSource, now: float | None = None) -> bool:
+        """Include sessions temporarily preempted by a higher-priority source."""
+        self._prune(time.monotonic() if now is None else now)
+        return self._session(session_id) in self._leases
+
+    def release(self, source_id: str | FrameSource, now: float | None = None) -> bool:
+        """Return whether removing the winner leaves no active lease."""
+        t = time.monotonic() if now is None else now
+        session = self._session(source_id)
         prev_winner = self.active_source(t)
-        self._leases.pop(source_id, None)
-        return prev_winner == source_id and self.active_source(t) is None
+        self._leases.pop(session, None)
+        return prev_winner == session and self.active_source(t) is None
 
     def clear(self) -> None:
         self._leases.clear()
