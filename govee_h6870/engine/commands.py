@@ -12,6 +12,8 @@ from ..rendering.geometry import normalize_yaw_deg
 from .arbiter import SYNC_POLICIES
 from .presets import PresetStore
 
+MAX_CUSTOM_COLORS = 15
+
 _LIMITS = {
     "brightness": (1, 100),
     "kelvin": (2000, 9000),
@@ -76,14 +78,19 @@ def normalize_command(
         cmd["stream_fps"] = _integer(cmd["stream_fps"], "stream_fps")
     if "front_yaw_deg" in cmd:
         try:
-            cmd["front_yaw_deg"] = normalize_yaw_deg(cmd["front_yaw_deg"])
-        except OverflowError:
-            cmd["front_yaw_deg"] = 0
+            # Preserve the documented reset for booleans and non-finite
+            # values, but reject missing or non-numeric input.
+            yaw = cmd["front_yaw_deg"]
+            cmd["front_yaw_deg"] = 0 if isinstance(yaw, bool) else normalize_yaw_deg(float(yaw))
+        except (TypeError, ValueError, OverflowError) as exc:
+            raise ValueError("Expected a number for front_yaw_deg") from exc
     if "rgb" in cmd:
         cmd["rgb"] = _rgb(cmd["rgb"])
     if "custom_colors" in cmd:
         if not isinstance(cmd["custom_colors"], list):
             raise ValueError("Expected a list of custom colors")
+        if len(cmd["custom_colors"]) > MAX_CUSTOM_COLORS:
+            raise ValueError(f"Expected at most {MAX_CUSTOM_COLORS} custom colors")
         cmd["custom_colors"] = [_custom_color(c) for c in cmd["custom_colors"]]
     if "palette" in cmd and (not isinstance(cmd["palette"], str) or cmd["palette"] not in PALETTES):
         raise ValueError("Unknown palette")
@@ -129,13 +136,17 @@ def _resolve_effect(cmd: dict[str, Any], catalog: SceneCatalog, presets: PresetS
 
     # A forwarded scene label must still mean the same scene if a user has
     # also given a preset that name. HA's effect picker can select either.
-    if explicit_scene and (scene := catalog.find(value)) is not None:
+    if explicit_scene:
+        scene = catalog.find(value)
+        if scene is None:
+            raise ValueError(f"Unknown scene: {value!r}")
         cmd["scene"] = scene
     elif value in STREAM_EFFECTS:
         cmd["effect"] = value
     elif (preset := presets.find_by_name(str(value))) and preset.category in ("stream", "both"):
         cmd["effect"] = preset.name
-    elif not explicit_scene and (scene := catalog.find(value)) is not None:
+        cmd["stream_preset"] = preset
+    elif (scene := catalog.find(value)) is not None:
         cmd["scene"] = scene
     else:
         raise ValueError(f"Unknown effect or scene: {value!r}")

@@ -48,6 +48,10 @@ class TestCommands(unittest.TestCase):
 
     def test_reject_malformed_fields_before_any_action(self):
         for bad in ({"rgb": [0, 1]}, {"rgb": [256, -1, 2]}, {"custom_colors": ["#0000ff", "bad"]},
+                    {"brightness": 50.5}, {"brightness": float("nan")}, {"rgb": [1.5, 2, 3]},
+                    {"rgb": [True, 2, 3]}, {"ddp_enabled": 1}, {"music_sync_enabled": 0},
+                    {"scene": "Classic Christmas", "kelvin": 3000}, {"effect": "3D: Rings", "rgb": [1, 2, 3]},
+                    {"scene": "3D: Rings"}, {"front_yaw_deg": None}, {"front_yaw_deg": "bad"}, {"front_yaw_deg": {}},
                     {"kelvin": None}, {"music_sensitivity": float("inf")}, {"speed": True},
                     {"stream_fps": []}, {"music_smoothing": {}}, {"sync_source": "bad"},
                     {"music_visualizer": "bad"}, {"palette": []}, {"palette": "bad"},
@@ -81,6 +85,9 @@ class TestCommands(unittest.TestCase):
             target.apply_command({"stop_effect": True, "rgb": [22, 33, 44]})
             self.assertEqual(target.mode, "color")
             self.clients[0].set_color.assert_called_with(22, 33, 44, kelvin=0)
+            target.apply_command({"stop_effect": True, "kelvin": 3500})
+            self.assertEqual(target.mode, "white")
+            self.clients[0].set_color.assert_called_with(0, 0, 0, kelvin=3500)
 
     def test_explicit_scene_and_stream_preset_with_same_label(self):
         scene = self.manager.catalog.find("Classic Christmas")
@@ -91,7 +98,7 @@ class TestCommands(unittest.TestCase):
         for target in (self.left, self.group):
             with patch.object(target, "_start_stream") as start:
                 target.apply_command({"effect": preset.id})
-                start.assert_called_once_with(preset.name)
+                start.assert_called_once_with(preset.name, preset=preset)
                 target.apply_command({"scene": scene["label"]})
                 self.assertEqual(target.mode, "scene")
                 self.assertEqual(self.left.mode, "scene")
@@ -104,3 +111,40 @@ class TestCommands(unittest.TestCase):
             self.assertEqual(target.sync_source, "sendspin")
             target.apply_command({"ddp_enabled": True, "sync_source": "off"})
             self.assertEqual(target.sync_source, "off")
+
+    def test_explicit_scene_and_palette_limits_before_mutation(self):
+        preset = self.manager.preset_store.save({"name": "Glow Test", "layers": [{"generator": "helix"}]})
+        self.assert_rejected({"scene": preset.name, "brightness": 14})
+        for count in (16, 256):
+            self.assert_rejected({"scene": "Christmas Stripe B", "custom_colors": ["#ff0000"] * count,
+                                  "brightness": 14})
+        self.group.apply_command({"custom_colors": ["#ff0000"] * 15})
+        self.assertEqual(len(self.group.custom_colors), 15)
+
+    def test_rejection_preserves_running_worker_and_group_leases(self):
+        import threading
+
+        for target in (self.left, self.group):
+            wrote = threading.Event()
+            self.clients[0].razer_colors.side_effect = lambda *_: wrote.set()
+            target.apply_command({"effect": "3D: Rings"})
+            self.assertTrue(wrote.wait(2))
+            worker = target._stream_thread
+            with self.assertRaises(ValueError):
+                target.apply_command({"on": False, "scene": "3D: Rings", "brightness": 1})
+            self.assertTrue(worker.is_alive())
+            self.assertIs(target._stream_thread, worker)
+            if target is self.group:
+                self.assertTrue(self.left.has_lease(self.group._source_id()))
+            target.apply_command({"stop_effect": True})
+
+    def test_preset_removed_during_dispatch_uses_validated_snapshot(self):
+        store = self.manager.preset_store
+        for target in (self.left, self.group):
+            preset = store.save({"name": "Cached Glow", "category": "stream", "layers": [{"generator": "helix"}]})
+            self.clients[0].set_brightness.side_effect = lambda _: store.delete(preset.id)
+            target.apply_command({"effect": preset.name, "brightness": 42})
+            self.assertIsNone(store.get(preset.id))
+            self.assertTrue(target._stream_thread.is_alive())
+            self.clients[0].set_brightness.side_effect = None
+            target.apply_command({"stop_effect": True})

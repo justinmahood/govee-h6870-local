@@ -18,6 +18,18 @@ FRAME = [(10, 20, 30)] * LED_COUNT
 
 
 class TestSourcePolicy(unittest.TestCase):
+    def test_speech_downgrade_preserves_expiry_and_prunes_hidden_leases(self):
+        arbiter = FrameArbiter()
+        speech = FrameSource.music("sendspin", speech=True)
+        self.assertTrue(arbiter.try_acquire(speech, now=1, ttl_s=2))
+        self.assertTrue(arbiter.downgrade_speech(FrameSource.music("sendspin"), now=2))
+        self.assertFalse(arbiter.holds_speech(speech, now=2))
+        self.assertFalse(arbiter.has_lease(speech, now=3))
+        self.assertTrue(arbiter.try_acquire(speech, now=4))
+        self.assertTrue(arbiter.release(speech, now=5))
+        self.assertTrue(arbiter.try_acquire(speech, now=6))
+        self.assertFalse(arbiter.holds_speech(speech, now=9))
+
     def test_custom_priorities_cannot_reenable_an_excluded_transport(self):
         arbiter = FrameArbiter(SYNC_POLICIES["wled_ddp"])
         for request in ("sendspin", FrameSource.music("sendspin", "pair")):
@@ -70,10 +82,11 @@ class TestMusicRouting(unittest.TestCase):
         self.left.apply_command({"sync_source": "off"})
         for source in ("sendspin", "wled_audiosync"):
             with self.subTest(source=source), patch.object(
-                self.pair._music_engine, "render", return_value=[(0, 0, 0)] * LED_COUNT + FRAME
+                self.pair._music_engine_for(source), "render", return_value=[(0, 0, 0)] * LED_COUNT + FRAME
             ):
                 self.assertEqual(self.groups(source), {self.right.id})
                 self.assertEqual(self.clients[1].razer_colors.call_args.args[0][0], FRAME[0])
+                self.manager.push_music_audio(self.audio, source, time.monotonic())
                 self.manager.release_source(source)
         self.left.push_external_ddp_frame(FRAME)
         self.clients[0].razer_colors.assert_not_called()
@@ -118,7 +131,7 @@ class TestMusicRouting(unittest.TestCase):
             self.clients[0].reset_mock()
             return FRAME * 2
 
-        with patch.object(self.pair._music_engine, "render", side_effect=start_mapping):
+        with patch.object(self.pair._music_engine_for("sendspin"), "render", side_effect=start_mapping):
             self.assertEqual(self.groups(), {self.right.id})
         self.clients[0].razer_colors.assert_not_called()
         self.assertEqual(self.left._owner, "mapper")
@@ -201,3 +214,99 @@ class TestMusicRouting(unittest.TestCase):
         self.assertEqual(self.right._owner, "designer")
         self.right.release_realtime_source("designer")
         self.assertEqual(self.right.mode, "color")
+
+    def test_continuous_sendspin_disarm_and_expiry_keep_razer_armed(self):
+        for target in (self.pair, self.left):
+            for expire in (False, True):
+                with self.subTest(target=target.id, expire=expire):
+                    self.manager.push_music_audio(self.audio, "sendspin", time.monotonic())
+                    target.arm_speech("santa")
+                    self.left._last_live_frame = self.right._last_live_frame = 0
+                    self.manager.push_music_audio(self.audio, "sendspin", time.monotonic())
+                    self.assertIn("Speaking", target.effect)
+                    for client in self.clients:
+                        client.reset_mock()
+                    if expire:
+                        target._speech_override["hard_expires_at"] = 0
+                    else:
+                        target.disarm_speech()
+                    self.manager.push_music_audio(self.audio, "sendspin", time.monotonic())
+                    for dev, client in zip((self.left, self.right), self.clients):
+                        self.assertEqual(dev.mode, "music")
+                        self.assertTrue(dev.effect.startswith("Music"))
+                        client.razer_arm.assert_not_called()
+                        client.set_color.assert_not_called()
+                    self.manager.release_source("sendspin")
+
+    def test_external_priority_with_manual_off_is_not_speech(self):
+        for source in ("local_mic", "sendspin"):
+            self.left.apply_command({"on": False, "sync_source": "off"})
+            self.left.push_music_frame(FRAME, source=source, priority=25, allow_when_off=True)
+            self.assertEqual(self.left._owner, source)
+            self.assertFalse(self.left._arbiter.holds_speech(source))
+            self.assertTrue(self.left._arbiter.can_accept(FrameSource("designer", "designer", override="designer")))
+            self.left.release_realtime_source(source)
+
+    def test_individual_speech_begun_mid_render_uses_direct_fallback(self):
+        def arm(*args, **kwargs):
+            self.left.arm_speech("santa")
+            return FRAME * 2
+
+        with patch.object(self.pair._music_engine_for("sendspin"), "render", side_effect=arm):
+            self.manager.push_music_audio(self.audio, "sendspin", time.monotonic())
+        self.assertEqual(self.left.effect, "Speaking: santa")
+        self.assertEqual(self.right.effect, self.pair.effect)
+
+    def test_disarm_notifies_while_mapper_or_designer_owns_strand(self):
+        for mapper in (True, False):
+            if not mapper:
+                self.left.push_designer_frame(FRAME)
+            self.left.arm_speech("santa")
+            self.manager.push_music_audio(self.audio, "sendspin", time.monotonic())
+            if mapper:
+                self.left.mapper_show_pattern("all", arm=True)
+            with patch.object(self.manager, "broadcast") as notify:
+                self.left.disarm_speech()
+                self.assertFalse(notify.call_args.args[1]["device"]["speech_active"])
+            self.assertEqual(self.left._owner, "mapper" if mapper else "designer")
+            self.left.release_realtime_source(self.left._owner)
+
+    def test_overlap_respects_existing_group_until_expiry(self):
+        third = self.manager._add_device("192.0.2.3")
+        other = self.group("other", self.right, third)
+        self.pair.apply_command({"sync_source": "off"})
+        with patch("time.monotonic", return_value=100) as clock:
+            self.groups()
+            self.pair.apply_command({"sync_source": "sendspin"})
+            self.groups()
+            self.assertEqual(self.left.effect, self.pair.effect)
+            self.assertEqual(self.right.effect, other.effect)
+            clock.return_value = 103
+            self.groups()
+            self.assertEqual(self.right.effect, self.pair.effect)
+
+    def test_mixed_renderers_and_batched_session_cleanup(self):
+        self.right.apply_command({"sync_source": "wled_ddp"})
+        self.groups()
+        self.groups("wled")
+        engines = self.pair._music_engines
+        self.assertIsNot(engines["sendspin"], engines["wled_audiosync"])
+        with patch.object(self.manager, "broadcast") as publish:
+            self.pair.apply_command({"sync_source": "off"})
+            self.assertEqual([c.args[1]["group"]["mode"] for c in publish.call_args_list
+                              if c.args[0] == "group_update"], ["off"])
+        self.pair.arm_speech()
+        self.groups()
+        self.pair.release_music_source("speech")
+        self.assertEqual(self.pair.mode, "off")
+        self.assertFalse(self.pair._music_sessions)
+
+    def test_entire_canvas_declined_mid_render_retires_music(self):
+        self.groups()
+        def lose_targets(*args, **kwargs):
+            self.left.apply_command({"on": False})
+            self.right.apply_command({"on": False})
+            return FRAME * 2
+        with patch.object(self.pair._music_engine_for("sendspin"), "render", side_effect=lose_targets):
+            self.assertFalse(self.groups())
+        self.assertEqual(self.pair.mode, "off")

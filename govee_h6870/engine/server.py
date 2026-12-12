@@ -786,7 +786,18 @@ def create_app(
                 await asyncio.shield(fut)
             finally:
                 if fut.done() and in_flight_io is fut:
+                    if not fut.cancelled():
+                        fut.exception()  # also consume a simultaneous cancellation/write failure
                     in_flight_io = None
+
+        async def release_scan_members() -> None:
+            nonlocal scan_members
+            # A group may have gained or lost members since the first beacon.
+            await asyncio.gather(
+                *(asyncio.to_thread(dev.release_realtime_source, session_source) for dev in scan_members),
+                return_exceptions=True,
+            )
+            scan_members = ()
 
         async def stop_scan() -> None:
             nonlocal beacon_task, preview_task, in_flight_io, active_target, scan_members, stopping
@@ -802,13 +813,8 @@ def create_app(
                 # Cancelling the beacon stops its await, not the controller write.
                 await asyncio.gather(asyncio.shield(in_flight_io), return_exceptions=True)
                 in_flight_io = None
-            # A group may have gained or lost members since the first beacon.
-            await asyncio.gather(
-                *(asyncio.to_thread(dev.release_realtime_source, session_source) for dev in scan_members),
-                return_exceptions=True,
-            )
+            await release_scan_members()
             active_target = None
-            scan_members = ()
 
         async def run_preview_solve() -> None:
             if active_target is None or len(keyframes) < 2 or ws.closed:
@@ -834,7 +840,7 @@ def create_app(
                 _LOGGER.debug("Live SfM preview solve skipped: %s", exc)
 
         async def beacon_loop() -> None:
-            nonlocal stopping
+            nonlocal stopping, active_target
             assert active_target is not None and codebook is not None
             total_slots = codebook.total_frames
             burst = 0
@@ -848,16 +854,7 @@ def create_app(
                         frame = codebook.frame_colors_for_slot(slot)
                         is_first = burst == 0 and slot == 0
                         need_rearm = (not is_first) and (slot == 0) and (burst % 4 == 0)
-                        try:
-                            await send_beacon(frame, arm=is_first, rearm=need_rearm)
-                        except (ValueError, OSError) as exc:
-                            if not ws.closed:
-                                try:
-                                    await ws.send_json({"type": "error", "message": str(exc)})
-                                except (ConnectionResetError, RuntimeError):
-                                    pass
-                            stopping = True
-                            return
+                        await send_beacon(frame, arm=is_first, rearm=need_rearm)
                         now_t = loop.time()
                         if is_first:
                             next_tick = now_t
@@ -877,15 +874,21 @@ def create_app(
                             await asyncio.sleep(0.025)
                             if stopping or ws.closed:
                                 return
-                            try:
-                                await send_beacon(frame, arm=False, rearm=False)
-                            except (ValueError, OSError):
-                                pass
+                            await send_beacon(frame, arm=False, rearm=False)
                         rem = next_tick - loop.time()
                         if rem > 0.005:
                             await asyncio.sleep(rem)
                     burst += 1
-            except (asyncio.CancelledError, ConnectionResetError, RuntimeError):
+            except (ValueError, OSError) as exc:
+                stopping = True
+                active_target = None
+                await release_scan_members()
+                if not ws.closed:
+                    try:
+                        await ws.send_json({"type": "error", "message": str(exc)})
+                    except (ConnectionResetError, RuntimeError):
+                        pass
+            except (asyncio.CancelledError, RuntimeError):
                 return
 
         try:
@@ -936,6 +939,7 @@ def create_app(
                         codebook = RedBlueCodebook(total_razer)
                     except ValueError as exc:
                         active_target = None
+                        scan_members = ()
                         await ws.send_json({"type": "error", "message": str(exc)})
                         continue
                     await ws.send_json(
@@ -960,7 +964,7 @@ def create_app(
                         pass
 
                 elif mtype == "keyframe":
-                    if active_target is None or codebook is None:
+                    if stopping or active_target is None or codebook is None:
                         continue
                     pts = payload.get("points")
                     if not isinstance(pts, list) or len(pts) < 6:
@@ -1115,11 +1119,12 @@ def create_app(
                             group = payload["type"] == "group_command"
                             target_id = payload.get("group_id" if group else "device_id")
                             targets = manager.groups if group else manager.devices
-                            if not isinstance(target_id, str) or target_id not in targets:
+                            target = targets.get(target_id) if isinstance(target_id, str) else None
+                            if target is None:
                                 await ws.send_json({"type": "error", "message": "Unknown command target"})
                                 continue
                             try:
-                                await asyncio.to_thread(targets[target_id].apply_command, payload.get("data"))
+                                await asyncio.to_thread(target.apply_command, payload.get("data"))
                             except Exception as exc:
                                 await ws.send_json({"type": "error", "message": str(exc)})
                         elif payload.get("type") == "ping":
