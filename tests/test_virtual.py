@@ -8,10 +8,11 @@ import unittest
 from unittest.mock import Mock, patch
 
 from govee_h6870.devices import DeviceCapabilities
+from govee_h6870.effects.audio import AudioState
 from govee_h6870.engine.config import EngineConfig
 from govee_h6870.engine.device_manager import DeviceManager, H6870Device
 from govee_h6870.outputs import VirtualDriver
-from govee_h6870.protocol import SceneCatalog
+from govee_h6870.protocol import SceneCatalog, map_250_to_243
 
 
 class TestVirtualDriver(unittest.TestCase):
@@ -130,3 +131,76 @@ class TestVirtualInventory(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.start([self.demo, self.demo])
         self.lan.assert_not_called()
+
+
+class TestMixedGroup(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch("govee_h6870.outputs.time.sleep"))
+        lan = self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
+        self.client = lan.return_value
+        self.client.get_status.return_value = {"onOff": 1}
+        directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.manager = DeviceManager({}, directory)
+        self.addCleanup(self.manager.close_all)
+        self.virtual = self.manager.add_virtual_device({"device_id": "desk", "pixel_count": 37})
+        self.real = self.manager._add_device("192.0.2.1")
+        pair = self.manager.create_group(name="Pair", member_ids=[self.virtual.id, self.real.id])
+        self.group = self.manager.groups[pair["id"]]
+        self.frame = [(i % 256, i // 256, 0) for i in range(287)]
+
+    def test_one_render_drives_37_virtual_and_250_physical_pixels(self):
+        wrote = threading.Event()
+        delivered = threading.Event()
+        self.client.razer_colors.side_effect = lambda _: wrote.set()
+        push = self.virtual.push_group_frame
+
+        def record(*args, **kwargs):
+            accepted = push(*args, **kwargs)
+            if accepted:
+                delivered.set()
+            return accepted
+
+        self.enterContext(patch.object(self.virtual, "push_group_frame", side_effect=record))
+        rendered = []
+
+        def build(points, *_):
+            rendered.append(len(points))
+            return lambda _: self.frame
+
+        with patch.dict("govee_h6870.engine.groups.STREAM_EFFECTS", {"probe": build}):
+            self.group.apply_command({"effect": "probe"})
+            self.assertTrue(wrote.wait(2))
+            self.assertTrue(delivered.wait(2))
+            self.assertTrue(self.virtual.has_lease(self.group._source_id()))
+            self.assertEqual(rendered, [287])
+            self.assertEqual(self.virtual.virtual_frame(), tuple(self.frame[:37]))
+            self.client.razer_colors.assert_called_with(map_250_to_243(self.frame[37:]))
+            self.group.apply_command({"stop_effect": True})
+        self.assertEqual(self.group.led_count, 287)
+        self.assertEqual(self.group.to_dict()["led_count"], 287)
+        self.assertEqual(self.group.to_dict()["razer_count"], 0)
+        info = self.group.get_map_info()
+        self.assertEqual([p["strand_index"] for p in info["leds"]], [0] * 37 + [1] * 250)
+        with self.assertRaises(ValueError):
+            self.group.calibration_members()
+
+    def test_reorder_and_interleave_match_designer_slices(self):
+        self.group.update_config(member_ids=[self.real.id, self.virtual.id], arrangement="interleaved")
+        points = self.group.points_3d
+        render = self.group.render_points()
+        self.assertEqual(render[:4], [points[0], points[250], points[1], points[251]])
+        self.assertEqual(render[74:], points[37:250])
+        physical = self.group.to_physical_frame(self.frame)
+        self.group.push_designer_frame(physical)
+        self.assertEqual(self.virtual.virtual_frame(), tuple(self.frame[1:74:2]))
+        self.client.razer_colors.assert_called_with(map_250_to_243(self.frame[:74:2] + self.frame[74:]))
+
+    def test_skipped_music_member_still_reserves_its_pixels(self):
+        renderer = self.group._music_engine_for("sendspin")
+        with patch.object(renderer, "render", return_value=self.frame) as render:
+            claimed = self.group.render_and_push_music(AudioState(playing=True), "sendspin", 1.0,
+                                                       exclude={self.virtual.id})
+        self.assertEqual(claimed, {self.real.id})
+        self.assertEqual(len(render.call_args.args[2]), 287)
+        self.client.razer_colors.assert_called_with(map_250_to_243(self.frame[37:]))
+        self.assertEqual(self.virtual.virtual_frame(), ((0, 0, 0),) * 37)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 import math
 from typing import Any, TypeVar
 
@@ -144,16 +145,49 @@ def rotate_points_z(points: list[Point3D], yaw_deg: float) -> list[Point3D]:
     return [(x * ca - y * sa, x * sa + y * ca, z) for x, y, z in points]
 
 
-def interleave(items: list[_T], strand_count: int) -> list[_T]:
-    """Order equal-length strands by pixel first, strand second."""
-    if strand_count < 1 or len(items) % strand_count:
-        raise ValueError("Interleaving requires equal-length strands")
-    width = len(items) // strand_count
-    return [items[s * width + i] for i in range(width) for s in range(strand_count)]
+def pixel_spans(counts: tuple[int, ...]) -> tuple[slice, ...]:
+    """Consecutive ranges in device order. Filters must retain original offsets."""
+    start = 0
+    spans = []
+    for count in counts:
+        if type(count) is not int or count <= 0:
+            raise ValueError("Expected positive pixel counts")
+        spans.append(slice(start, start + count))
+        start += count
+    return tuple(spans)
 
 
-def deinterleave(items: list[_T], strand_count: int) -> list[_T]:
-    """Restore strand-major order after rendering interleaved points."""
-    if strand_count < 1 or len(items) % strand_count:
-        raise ValueError("Interleaving requires equal-length strands")
-    return [item for s in range(strand_count) for item in items[s::strand_count]]
+@lru_cache(maxsize=8)
+def _interleaved_indices(counts: tuple[int, ...]) -> tuple[int, ...]:
+    # Take the next pixel of each active strand, dropping exhausted strands.
+    active = [(s.start, s.stop) for s in pixel_spans(counts)]
+    indices = []
+    while active:
+        indices.extend(index for index, _ in active)
+        active = [(index + 1, stop) for index, stop in active if index + 1 < stop]
+    return tuple(indices)
+
+
+def _order(length: int, strands: int | tuple[int, ...]) -> tuple[int, ...]:
+    if isinstance(strands, int):
+        if strands < 1 or length % strands:
+            raise ValueError("Interleaving requires equal-length strands")
+        if not length:
+            return ()
+        strands = (length // strands,) * strands
+    if sum(strands) != length:
+        raise ValueError("Frame length does not match strand sizes")
+    return _interleaved_indices(strands)
+
+
+def interleave(items: list[_T], strand_count: int | tuple[int, ...]) -> list[_T]:
+    """Gather by pixel then strand. An integer denotes equal-length strands."""
+    return [items[i] for i in _order(len(items), strand_count)]
+
+
+def deinterleave(items: list[_T], strand_count: int | tuple[int, ...]) -> list[_T]:
+    """Scatter the same render order into contiguous per-strand blocks."""
+    result = list(items)
+    for i, index in enumerate(_order(len(items), strand_count)):
+        result[index] = items[i]
+    return result

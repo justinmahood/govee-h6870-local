@@ -1,4 +1,4 @@
-"""Unified multi-strand 3D canvas groups (single-pass N*250-LED rendering & joint calibration)."""
+"""Unified multi-strand 3D canvases and joint H6870 camera calibration."""
 
 from __future__ import annotations
 
@@ -24,6 +24,7 @@ from ..rendering.geometry import (
     deinterleave as _scatter_interleaved,
     interleave as _gather_interleaved,
     normalize_yaw_deg,
+    pixel_spans,
     rotate_points_z,
 )
 from .arbiter import SYNC_POLICIES, FrameSource
@@ -94,8 +95,12 @@ class GroupCommandError(OSError):
         super().__init__(". ".join(problems) or "No members available")
 
 
+def _sizes(devs: list[H6870Device]) -> tuple[int, ...]:
+    return tuple(d.capabilities.pixel_count for d in devs)
+
+
 class StrandGroup:
-    """Treats 2+ H6870 strands as one unified N*250-LED 3D lighting canvas."""
+    """Render one canvas and dispatch each device's logical pixel range."""
 
     def __init__(
         self,
@@ -185,6 +190,9 @@ class StrandGroup:
 
     def _read_joint_map(self, ids: list[str]) -> tuple[list[Point3D] | None, dict[str, Any]]:
         if self.map_file.is_file():
+            if any((d := self._manager.devices.get(mid)) is None or not supports_h6870_calibration(d.capabilities)
+                   for mid in ids):
+                return None, {}
             try:
                 data = json.loads(self.map_file.read_text(encoding="utf-8"))
                 if not isinstance(data, dict) or data.get("group_id", self.id) != self.id:
@@ -228,7 +236,7 @@ class StrandGroup:
 
     @property
     def led_count(self) -> int:
-        return len(self.members()) * LED_COUNT
+        return sum(_sizes(self.members()))
 
     @property
     def points_3d(self) -> list[Point3D]:
@@ -237,7 +245,7 @@ class StrandGroup:
             arr, joint, offsets = self.arrangement, self._joint_points, self.offsets
         if not devs:
             return []
-        expected = len(devs) * LED_COUNT
+        expected = sum(_sizes(devs))
         if arr == "joint_camera_map" and joint and len(joint) == expected:
             return list(joint)
         offsets_list: list[Point3D] | None = None
@@ -261,9 +269,9 @@ class StrandGroup:
 
     def _base_render_points(self) -> list[Point3D]:
         pts = self.points_3d
-        devs = self.members()
-        if self.arrangement == "interleaved" and len(devs) > 1 and len(pts) == len(devs) * LED_COUNT:
-            return _gather_interleaved(pts, len(devs))
+        sizes = _sizes(self.members())
+        if self.arrangement == "interleaved" and len(sizes) > 1 and len(pts) == sum(sizes):
+            return _gather_interleaved(pts, sizes)
         return pts
 
     def render_points(self) -> list[Point3D]:
@@ -272,9 +280,9 @@ class StrandGroup:
 
     def to_physical_frame(self, frame: list[RGB]) -> list[RGB]:
         """Convert logical render frame back to physical [Strand 0, Strand 1, ...] order."""
-        devs = self.members()
-        if self.arrangement == "interleaved" and len(devs) > 1 and len(frame) == len(devs) * LED_COUNT:
-            return _scatter_interleaved(frame, len(devs))
+        sizes = _sizes(self.members())
+        if self.arrangement == "interleaved" and len(sizes) > 1 and len(frame) == sum(sizes):
+            return _scatter_interleaved(frame, sizes)
         return frame
 
     def active_palette_rgb(self) -> list[RGB]:
@@ -369,6 +377,7 @@ class StrandGroup:
         devs = self.members()
         if not devs:
             return
+        spans = pixel_spans(_sizes(devs))
         base_pts = self._base_render_points()
         last_yaw = self.front_yaw_deg
         pts = rotate_points_z(base_pts, last_yaw)
@@ -411,7 +420,7 @@ class StrandGroup:
         def step(elapsed: float) -> float | None:
             nonlocal last_yaw
             cur_devs = self.members()
-            if self._closed or not cur_devs or len(cur_devs) * LED_COUNT != len(pts):
+            if self._closed or cur_devs != devs or spans[-1].stop != len(pts):
                 # Inventory edits own the next worker and its state. This
                 # worker must not publish a manual override while they run.
                 pacer.stop()
@@ -430,7 +439,7 @@ class StrandGroup:
             def _send(idx: int, d: H6870Device) -> bool:
                 if pacer.stopped or self._closed or now < retry_after.get(d.id, 0):
                     return False
-                chunk = frame[idx * LED_COUNT : (idx + 1) * LED_COUNT]
+                chunk = frame[spans[idx]]
                 return d.push_group_frame(chunk, source=request, mode="stream", label=label)
 
             # False means preemption or backoff. Dispatch returns None for a
@@ -671,7 +680,7 @@ class StrandGroup:
 
     def _music_engine_for(self, source: str) -> MusicEffectEngine:
         if source not in self._music_engines:
-            self._music_engines[source] = MusicEffectEngine(led_count=max(1, len(self.member_ids)) * LED_COUNT)
+            self._music_engines[source] = MusicEffectEngine(led_count=self.led_count)
         return self._music_engines[source]
 
     def _retire_unused_music(self, request: FrameSource, devs: list[H6870Device]) -> None:
@@ -694,15 +703,16 @@ class StrandGroup:
                 return set()
             devs = self.members()
             # Do not compact the canvas when a member is ineligible or already claimed.
+            sizes = _sizes(devs)
             positions = {
-                d.id: idx for idx, d in enumerate(devs)
+                d.id: span for d, span in zip(devs, pixel_spans(sizes))
                 if (not exclude or d.id not in exclude) and d.can_accept_source(request)
             }
             if not positions:
                 self._retire_unused_music(request, devs)
                 return set()
             pts = self.render_points()
-            if len(pts) != len(devs) * LED_COUNT:
+            if len(pts) != sum(sizes):
                 return set()
 
             if is_speech and self._speech_override is not None:
@@ -740,8 +750,7 @@ class StrandGroup:
             )
 
             def _push(_idx: int, d: H6870Device) -> bool:
-                start = positions[d.id] * LED_COUNT
-                return d.push_group_frame(frame[start : start + LED_COUNT], source=request, mode="music", label=label)
+                return d.push_group_frame(frame[positions[d.id]], source=request, mode="music", label=label)
 
             targets = [d for d in devs if d.id in positions]
             results = self._dispatch_parallel(targets, _push)
@@ -819,10 +828,13 @@ class StrandGroup:
         if not devs:
             return
 
+        sizes = _sizes(devs)
+        spans = pixel_spans(sizes)
+
         def _push(idx: int, d: H6870Device) -> None:
-            chunk = leds[idx * LED_COUNT : (idx + 1) * LED_COUNT]
-            if len(chunk) < LED_COUNT:
-                chunk = [*chunk, *((0, 0, 0),) * (LED_COUNT - len(chunk))]
+            chunk = leds[spans[idx]]
+            if len(chunk) < sizes[idx]:
+                chunk = [*chunk, *((0, 0, 0),) * (sizes[idx] - len(chunk))]
             d.push_designer_frame(chunk, label=label, source=source)
 
         self._dispatch_parallel(devs, _push)
@@ -919,6 +931,12 @@ class StrandGroup:
     def mapper_reset(self) -> None:
         with self._state_lock:
             self._captures = []
+
+    @staticmethod
+    def _calibration_size(devs: list[H6870Device], expected: int) -> int:
+        if len(devs) != expected or any(not supports_h6870_calibration(d.capabilities) for d in devs):
+            return 0
+        return len(devs) * RAZER_COUNT
 
     def calibration_members(
         self, expected: tuple[H6870Device, ...] | None = None
@@ -1065,17 +1083,20 @@ class StrandGroup:
 
     def _map_info(self) -> dict[str, Any]:
         pts = self.points_3d
+        devs = self.members()
+        spans = pixel_spans(_sizes(devs))
         obs = self._map_meta.get("observed_views") or []
         leds = [
             {
                 "index": i,
-                "strand_index": i // LED_COUNT,
+                "strand_index": strand_index,
                 "x": round(x, 4),
                 "y": round(y, 4),
                 "z": round(z, 4),
                 "observed_views": int(obs[i]) if i < len(obs) else 0,
             }
-            for i, (x, y, z) in enumerate(pts)
+            for strand_index, span in enumerate(spans)
+            for i, (x, y, z) in enumerate(pts[span], start=span.start)
         ]
         return {
             "group_id": self.id,
@@ -1084,9 +1105,9 @@ class StrandGroup:
             "source": "joint_camera" if (self.arrangement == "joint_camera_map" and self.has_joint_camera_map) else self.arrangement,
             "has_joint_camera_map": self.has_joint_camera_map,
             "member_ids": list(self.member_ids),
-            "strand_count": len(self.members()),
+            "strand_count": len(devs),
             "led_count": len(leds),
-            "razer_count": len(self.members()) * RAZER_COUNT,
+            "razer_count": self._calibration_size(devs, len(self.member_ids)),
             "saved_at": self._map_meta.get("saved_at"),
             "captures_used": self._map_meta.get("captures_used"),
             "stats": self._map_meta.get("stats"),
@@ -1142,9 +1163,8 @@ class StrandGroup:
         if speech and time.monotonic() <= min(speech["expires_at"], speech["hard_expires_at"]):
             mood = speech["mood"]
         capabilities = DeviceCapabilities.combined([d.capabilities for d in devs])
-        if capabilities and (
-            len(devs) != len(member_ids) or any(not supports_h6870_calibration(d.capabilities) for d in devs)
-        ):
+        calibration_size = self._calibration_size(devs, len(member_ids))
+        if capabilities and not calibration_size:
             capabilities = replace(capabilities, calibration_pixel_count=0)
         any_reachable = any(d.reachable for d in devs)
         all_reachable = bool(devs) and all(d.reachable for d in devs)
@@ -1157,8 +1177,8 @@ class StrandGroup:
             "member_ids": member_ids,
             "member_names": [d.name for d in devs],
             "strand_count": len(devs),
-            "led_count": len(devs) * LED_COUNT,
-            "razer_count": len(devs) * RAZER_COUNT,
+            "led_count": capabilities.pixel_count if capabilities else 0,
+            "razer_count": calibration_size,
             "arrangement": arrangement,
             "offsets": self.offsets,
             "has_joint_camera_map": calibrated,
