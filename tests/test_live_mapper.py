@@ -8,6 +8,7 @@ from pathlib import Path
 import random
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -334,6 +335,124 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
         self.assertEqual(resp.status, 200)
         text = await resp.text()
         self.assertIn("createLiveVideoMapper", text)
+
+    async def _next_result(self, ws):
+        async with asyncio.timeout(4):
+            while True:
+                msg = await ws.receive_json()
+                if msg["type"] not in ("slot", "keyframe_ack"):
+                    return msg
+
+    async def _send_views(self, ws):
+        points = [{"index": i, "u": i / 10, "v": 0.5} for i in range(8)]
+        for burst in range(2):
+            await ws.send_json({"type": "keyframe", "burst": burst, "points": points})
+
+    async def test_finish_with_preview_in_flight_saves_exactly_once(self):
+        dev = self.app[KEY_MANAGER].ordered_devices()[0]
+        entered, release = threading.Event(), threading.Event()
+
+        def solve(_views, *, count, strand_count, fast_preview):
+            if fast_preview:
+                entered.set()
+                release.wait(8)
+            return {"leds": [{"x": 1, "y": 2, "z": 3}] * count}
+
+        with (
+            patch("govee_h6870.engine.server.solve_sfm_keyframes", side_effect=solve) as solver,
+            patch.object(dev, "mapper_save_result", wraps=dev.mapper_save_result) as save,
+        ):
+            async with self.client.ws_connect("/ws/mapper") as ws:
+                await ws.send_json({"type": "start", "device_id": dev.id})
+                self.assertEqual((await self._next_result(ws))["type"], "started")
+                try:
+                    await self._send_views(ws)
+                    self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                    await ws.send_json({"type": "finish"})
+                    self.assertEqual((await self._next_result(ws))["type"], "saved")
+                finally:
+                    release.set()
+            self.assertEqual([c.kwargs["fast_preview"] for c in solver.call_args_list], [True, False])
+            save.assert_called_once()
+            self.assertTrue(dev.map_file.is_file())
+            self.assertIsNone(dev._owner)
+
+    async def test_new_scan_can_preview_while_previous_solver_is_still_running(self):
+        first, second = self.app[KEY_MANAGER].ordered_devices()
+        entered, release = threading.Event(), threading.Event()
+
+        def solve(*args, **kwargs):
+            if not entered.is_set():
+                entered.set()
+                release.wait(8)
+                return {"source": "old"}
+            return {"source": "new"}
+
+        with patch("govee_h6870.engine.server.solve_sfm_keyframes", side_effect=solve):
+            async with self.client.ws_connect("/ws/mapper") as ws:
+                try:
+                    for dev in (first, second):
+                        await ws.send_json({"type": "start", "device_id": dev.id})
+                        self.assertEqual((await self._next_result(ws))["type"], "started")
+                        await self._send_views(ws)
+                        self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                    self.assertEqual(await self._next_result(ws), {"type": "preview_3d", "map": {"source": "new"}})
+                finally:
+                    release.set()
+                await ws.send_json({"type": "cancel"})
+                self.assertEqual((await self._next_result(ws))["type"], "cancelled")
+        self.assertIsNone(first._owner)
+        self.assertIsNone(second._owner)
+
+    async def test_reorder_during_final_solve_rejects_stale_result(self):
+        manager = self.app[KEY_MANAGER]
+        ids = [dev.id for dev in manager.ordered_devices()]
+        group = manager.groups[manager.create_group(name="Pair", member_ids=ids)["id"]]
+        group.mapper_save_result({"leds": [{"x": 1, "y": 2, "z": 3}] * group.led_count})
+        original = group.map_file.read_bytes()
+        entered, release = threading.Event(), threading.Event()
+
+        def solve(_views, *, count, strand_count, fast_preview):
+            entered.set()
+            release.wait(8)
+            return {"leds": [{"x": 7, "y": 8, "z": 9}] * count}
+
+        with patch("govee_h6870.engine.server.solve_sfm_keyframes", side_effect=solve):
+            async with self.client.ws_connect("/ws/mapper") as ws:
+                await ws.send_json({"type": "start", "group_id": group.id})
+                self.assertEqual((await self._next_result(ws))["type"], "started")
+                await ws.send_json({"type": "finish"})
+                try:
+                    self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                    await asyncio.to_thread(manager.update_group, group.id, {"member_ids": ids[::-1]})
+                finally:
+                    release.set()
+                response = await self._next_result(ws)
+                self.assertEqual(response["type"], "error")
+                self.assertIn("member", response["message"].lower())
+        self.assertEqual(group.map_file.read_bytes(), original)
+        self.assertTrue(all(d._owner is None for d in manager.ordered_devices()))
+
+    async def test_member_replacement_stops_beacons_and_releases_original_strands(self):
+        manager = self.app[KEY_MANAGER]
+        first, second = manager.ordered_devices()
+        spare = manager._add_device("192.0.2.12")
+        gid = manager.create_group(name="Pair", member_ids=[first.id, second.id])["id"]
+        async with self.client.ws_connect("/ws/mapper") as ws:
+            await ws.send_json({"type": "start", "group_id": gid})
+            self.assertEqual((await self._next_result(ws))["type"], "started")
+            self.assertEqual((await ws.receive_json(timeout=3))["type"], "slot")
+            await asyncio.to_thread(manager.update_group, gid, {"member_ids": [first.id, spare.id]})
+            error = await self._next_result(ws)
+            self.assertEqual(error["type"], "error")
+            self.assertIn("member", error["message"].lower())
+            await ws.send_json({"type": "cancel"})
+            self.assertEqual((await self._next_result(ws))["type"], "cancelled")
+        self.assertEqual(spare._client.sent_frames, [])
+        for dev in (first, second):
+            self.assertIsNone(dev._owner)
+            self.assertFalse(dev._hw_brightness_dimmed)
+            self.assertEqual(dev._client.brightness_calls[-1], dev.brightness)
 
     async def test_ws_mapper_group_scan_preview_save_and_release(self) -> None:
         resp_g = await self.client.post(

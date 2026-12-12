@@ -82,6 +82,14 @@ The first live source saves the manual setting (power, RGB or white, scene, or s
 
 Designer ownership belongs to the preview session on its selected strand. Camera calibration has priority 40 and holds a renewable five-second lease. The browser releases it when capture finishes. An engine timer checks for abandoned leases even when DDP is disabled.
 
+### Camera calibration
+
+A live scan on `/ws/mapper` binds beacon indices to the ordered strands present at Start. Finish cancels the preview, waits for pending controller writes, releases those original strands and runs the final solve. A cancelled preview can finish computing in a worker thread, but it can no longer publish a result. The engine checks membership and order again under the group lock before committing. If either changed during the scan, start a new scan.
+
+The [camera map decoder](../govee_h6870/engine/camera_map.py) checks LED counts, positions, finite coordinates and observation counts before activation or file replacement. A joint map stores one block of 250 LEDs per strand in scan order. Reordering the group moves each block and its observation counts together in memory, including after a restart. The file keeps the original order.
+
+Changing membership clears pending fixed-angle captures. If a saved joint map has different or missing member IDs, the engine keeps the file and falls back to stacked geometry when joint mapping was selected. Restore the original strands and select **Joint Camera Map** to reuse their scan, or calibrate the new group.
+
 ## Runtime and storage
 
 The server uses aiohttp. Local animation loops and the DDP/Art-Net receiver run on worker threads. Sendspin and WLED AudioSync schedule audio snapshots on the event loop and hand rendering and delivery to the engine on worker threads. The Home Assistant add-on launches the server, and the HACS integration is a client of its REST and WebSocket APIs.
@@ -93,6 +101,8 @@ The package has no mandatory dependencies. Install `[server]` for HTTP, WebSocke
 | `devices.json` | Stable strand IDs, hardware IDs learned during discovery, addresses, names, SKUs, and geometry settings |
 | `settings_<id>.json` | Strand's live sync priority |
 | `map_<id>.json` | Saved camera reconstruction for a strand |
+| `groups.json` | Group membership, arrangement, offsets and settings |
+| `map_group_<id>.json` | Joint camera reconstruction with ordered strand IDs |
 | `custom_effects.json` | User presets |
 | `sendspin_pairing.json` | Pairing identity and credentials |
 
