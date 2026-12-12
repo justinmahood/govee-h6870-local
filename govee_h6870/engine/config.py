@@ -52,6 +52,15 @@ def atomic_write_json(path: Path, data: Any, *, indent: int = 2) -> None:
     atomic_write_text(path, json.dumps(data, indent=indent), encoding="utf-8")
 
 
+def _device_entries(raw: Any) -> list[dict[str, Any]]:
+    """Preserve incomplete records for driver-specific validation before startup."""
+    if raw is None:
+        return []
+    if not isinstance(raw, (list, tuple)) or any(not isinstance(item, Mapping) for item in raw):
+        raise ValueError("Expected a list of device objects")
+    return [dict(item) for item in raw]
+
+
 def _parse_bool(val: Any, default: bool) -> bool:
     if isinstance(val, bool):
         return val
@@ -120,10 +129,7 @@ class EngineConfig:
     def from_mapping(cls, raw: Mapping[str, Any], *, data_dir: Path | None = None) -> EngineConfig:
         """Build an EngineConfig from a plain mapping (e.g., HAOS options.json or test dict)."""
         base = cls()
-        merged_devices: list[dict[str, Any]] = []
-        for item in raw.get("devices") or []:
-            if isinstance(item, Mapping) and (item.get("ip") or "driver" in item):
-                merged_devices.append(dict(item))
+        merged_devices = _device_entries(raw.get("devices"))
         resolved_dir = data_dir
         if resolved_dir is None:
             raw_dir = raw.get("data_dir")
@@ -200,9 +206,7 @@ class EngineConfig:
                     _LOGGER.warning("Ignoring invalid %s=%r", env_key, raw_val)
 
         # Support H6870_IP or GOVEE_H6870_IP as convenience single-device seed
-        devices: list[dict[str, Any]] = [
-            dict(d) for d in (data.get("devices") or []) if isinstance(d, Mapping) and (d.get("ip") or "driver" in d)
-        ]
+        devices = _device_entries(data.get("devices"))
         for ip_var in ("H6870_IP", "GOVEE_H6870_IP"):
             seed_ip = (environ.get(ip_var) or "").strip()
             if seed_ip and not any(d.get("ip") == seed_ip for d in devices):

@@ -224,6 +224,42 @@ class TestVirtualInventory(unittest.TestCase):
         manager.close_all()
         self.assertNotIn("second", self.start().devices)
 
+    def test_preflight_rejects_bad_seeds_before_any_lan_io(self):
+        physical = {"ip": "192.0.2.1"}
+        for invalid in ({"name": ""}, {"name": False}, {"name": []}, {"name": 0},
+                        {"reverse": 0}, {"top_down": "false"}, {"turns": 99}, {"turns": True}):
+            for seed in (self.demo, {"ip": "192.0.2.2"}):
+                with self.subTest(seed=seed, invalid=invalid), self.assertRaises(ValueError):
+                    self.start([physical, {**seed, **invalid}])
+        for bad in ({"ip": ["192.0.2.2"]}, {"ip": "invalid"}, {"ip": "192.0.2.2", "device_id": []},
+                    {"driver": "h6870", "ip": "192.0.2.2", "pixel_count": 37},
+                    {**self.demo, "device_id": "group_tree"}, {**self.demo, "device_id": "灯"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                self.start([physical, bad])
+        for pair in ([{**physical, "device_id": "demo"}, self.demo],
+                     [self.demo, {**physical, "device_id": "DEMO"}],
+                     [physical, {**self.demo, "device_id": "h6870_2021"}]):
+            with self.assertRaisesRegex(ValueError, "Duplicate device ID"):
+                self.start(pair)
+        saved = self.directory / "devices.json"
+        saved.write_text(json.dumps([{**physical, "device_id": "demo"}]))
+        with self.assertRaisesRegex(ValueError, "Duplicate device ID"):
+            self.start([self.demo])
+        self.lan.assert_not_called()
+
+    def test_incomplete_config_is_not_silently_dropped(self):
+        data = {"devices": [{"device_id": "demo", "pixel_count": 37}]}
+        options = self.directory / "options.json"
+        options.write_text(json.dumps(data))
+        for cfg in (EngineConfig.from_mapping(data), EngineConfig.from_sources(options_file=options, env={})):
+            with self.assertRaisesRegex(ValueError, "virtual"):
+                self.start(cfg.devices)
+        manager = self.start()
+        with self.assertRaises(ValueError):
+            manager.add_virtual_device({**self.demo, "driver": "h6870"})
+        self.assertEqual(manager.add_virtual_device({**self.demo, "name": None}).name, "demo")
+        self.lan.assert_not_called()
+
     def test_conflicting_and_invalid_seeds_never_register_lan_clients(self):
         for seed in ({"driver": "unknown", "ip": "192.0.2.1"}, {**self.demo, "ip": "192.0.2.1"},
                      {**self.demo, "device_id": ""}, {**self.demo, "pixel_count": True}):

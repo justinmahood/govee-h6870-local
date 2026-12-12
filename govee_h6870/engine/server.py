@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import json
 import logging
 import math
@@ -33,7 +32,7 @@ from ..effects.spatial import STREAM_EFFECTS
 from ..protocol import LED_COUNT, PALETTES, RAZER_COUNT
 from ..rendering import generate_cone_spiral
 from .config import EngineConfig, atomic_write_json, parse_cli_args
-from .device_manager import DeviceManager, H6870Device
+from .device_manager import DeviceManager, H6870Device, validate_device_entry
 from .groups import GroupCommandError, StrandGroup
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -278,20 +277,13 @@ def create_app(
                 return web.json_response({"error": str(exc)}, status=400)
             return web.json_response({"device": await asyncio.to_thread(dev.to_dict),
                                       "devices": await asyncio.to_thread(manager.list_devices)})
-        if driver != "h6870" or "pixel_count" in body:
-            return web.json_response({"error": "Expected an H6870 address or a virtual device"}, status=400)
-        ip = str(body.get("ip", "")).strip()
-        if not ip:
-            return web.json_response({"error": "ip is required"}, status=400)
         try:
-            addr = ipaddress.IPv4Address(ip)
-            if addr.is_multicast or addr.is_unspecified or addr.is_reserved:
-                raise ValueError("multicast, broadcast, or unspecified IPv4 not allowed")
-        except ValueError:
-            return web.json_response({"error": f"Invalid IPv4 address: {ip!r}"}, status=400)
+            _, addr = validate_device_entry(body)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
         dev = await asyncio.to_thread(
             manager._add_device,
-            str(addr),
+            addr,
             body.get("device_id"),
             body.get("name"),
             str(body.get("sku", "H6870")),
