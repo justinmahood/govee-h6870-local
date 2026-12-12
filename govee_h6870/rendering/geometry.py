@@ -57,8 +57,8 @@ def compose_unified_points(
         return list(member_points[0])
 
     arr = (arrangement or "stacked").strip().lower()
+    out: list[Point3D] = []
     if arr == "interleaved":
-        out: list[Point3D] = []
         for i, pts in enumerate(member_points):
             phi = (i * math.tau) / m
             cos_p, sin_p = math.cos(phi), math.sin(phi)
@@ -96,7 +96,6 @@ def compose_unified_points(
         return [((x - cx) / span_xy, (y - cy) / span_xy, (z - zmin) / zspan) for x, y, z in raw]
 
     # Default: stacked vertically along Z (bottom strand -> lower slice, top strand -> upper slice)
-    out: list[Point3D] = []
     for i, pts in enumerate(member_points):
         dx = float(offsets[i][0]) if offsets and i < len(offsets) else 0.0
         dy = float(offsets[i][1]) if offsets and i < len(offsets) else 0.0
@@ -162,7 +161,7 @@ def pixel_spans(counts: tuple[int, ...]) -> tuple[slice, ...]:
 def _interleaved_indices(counts: tuple[int, ...]) -> tuple[int, ...]:
     # Take the next pixel of each active strand, dropping exhausted strands.
     active = [(s.start, s.stop) for s in pixel_spans(counts)]
-    indices = []
+    indices: list[int] = []
     while active:
         indices.extend(index for index, _ in active)
         active = [(index + 1, stop) for index, stop in active if index + 1 < stop]

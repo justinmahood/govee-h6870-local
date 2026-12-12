@@ -8,9 +8,12 @@ trap 'rm -rf "$tmp"' EXIT
 
 mkdir "$tmp/bundle" "$tmp/tests"
 cp pyproject.toml README.md LICENSE "$tmp/bundle/"
-cp -R govee_h6870 "$tmp/bundle/"
-cp -R govee_h6870/protocol "$tmp/control"
-cp -R govee_h6870/rendering "$tmp/rendering"
+# Stage the sources once so previous in-tree builds cannot affect any wheel.
+COPYFILE_DISABLE=1 tar --exclude='build' --exclude='dist' --exclude='*.egg-info' \
+  --exclude='__pycache__' --exclude='*.pyc' --exclude='.DS_Store' \
+  -cf - govee_h6870 | tar -xf - -C "$tmp/bundle"
+cp -R "$tmp/bundle/govee_h6870/protocol" "$tmp/control"
+cp -R "$tmp/bundle/govee_h6870/rendering" "$tmp/rendering"
 cp tests/test_control.py tests/test_rendering.py tests/test_outputs.py "$tmp/tests/"
 cd "$tmp"
 
@@ -76,6 +79,7 @@ assert find_spec("govee_h6870_rendering") is None
 assert SceneCatalog is LegacyCatalog
 assert len(SceneCatalog().scenes) == 161
 assert files("govee_h6870").joinpath("py.typed").is_file()
+assert files("govee_h6870.protocol").joinpath("py.typed").is_file()
 assert files("govee_h6870.rendering").joinpath("py.typed").is_file()
 assert files("govee_h6870.engine").joinpath("static/index.html").is_file()
 PY
@@ -84,22 +88,27 @@ bundle-env/bin/python -I -m unittest discover -s tests
 bundle-env/bin/python -I -m pip install --no-index --no-deps control-dist/*.whl rendering-dist/*.whl
 bundle-env/bin/python -I -m pip check
 bundle-env/bin/python -I - <<'PY'
-from importlib.metadata import files
+from importlib.metadata import files as distribution_files
+from importlib.resources import files
 from itertools import combinations
 import govee_h6870.protocol as bundled
 import govee_h6870_control as standalone
 from govee_h6870 import rendering as bundled_rendering
-from govee_h6870_rendering import PALETTES, generate_cone_spiral
+import govee_h6870_rendering as standalone_rendering
 from govee_h6870_rendering.spatial import STREAM_EFFECTS
 
 for a, b in combinations(("govee-h6870", "govee-h6870-control", "govee-h6870-rendering"), 2):
-    assert set(files(a)).isdisjoint(files(b)), (a, b)
-assert PALETTES == bundled_rendering.PALETTES == standalone.PALETTES
+    assert set(distribution_files(a)).isdisjoint(distribution_files(b)), (a, b)
+for package in (bundled, standalone, bundled_rendering, standalone_rendering):
+    for name in ("pyproject.toml", "README.md", "LICENSE"):
+        assert not files(package).joinpath(name).is_file(), (package.__name__, name)
+assert standalone_rendering.PALETTES == bundled_rendering.PALETTES == standalone.PALETTES == bundled.PALETTES
+assert bundled_rendering.__all__ == standalone_rendering.__all__
 assert bundled.__all__ == standalone.__all__
 assert bundled.SceneCatalog().scenes == standalone.SceneCatalog().scenes
 
 # Pass ordinary RGB tuples from the standalone renderer to both control encoders.
-points = generate_cone_spiral(standalone.LED_COUNT)
+points = standalone_rendering.generate_cone_spiral(standalone.LED_COUNT)
 render = STREAM_EFFECTS["3D: Double Helix"](points, lambda: 50, lambda: [])
 frame = render(0.5)
 mapped = standalone.map_250_to_243(frame)

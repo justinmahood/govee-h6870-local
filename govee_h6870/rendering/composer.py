@@ -257,7 +257,9 @@ class LayerSpec:
         color_offset = float(raw.get("color_offset", 0.0)) % 1.0
 
         # Normalize generator parameters against schema defaults and bounds
-        raw_params = raw.get("params") if isinstance(raw.get("params"), Mapping) else {}
+        raw_params = raw.get("params")
+        if not isinstance(raw_params, Mapping):
+            raw_params = {}
         norm_params: dict[str, Any] = {}
         for pdef in schema.get("params", []):
             key = pdef["key"]
@@ -279,7 +281,9 @@ class LayerSpec:
                     fv = float(pdef["default"])
                 norm_params[key] = max(float(pdef["min"]), min(float(pdef["max"]), fv))
 
-        raw_mods = raw.get("modulators") if isinstance(raw.get("modulators"), list) else []
+        raw_mods = raw.get("modulators")
+        if not isinstance(raw_mods, list):
+            raw_mods = []
         mods = [ModulatorSpec.from_dict(m) for m in raw_mods[:6] if isinstance(m, Mapping)]
 
         return cls(
@@ -335,10 +339,14 @@ class EffectPreset:
         palette = str(raw.get("palette", "Default"))
         if palette not in PALETTES:
             palette = "Default"
-        raw_cols = raw.get("custom_colors") if isinstance(raw.get("custom_colors"), list) else []
+        raw_cols = raw.get("custom_colors")
+        if not isinstance(raw_cols, list):
+            raw_cols = []
         custom_colors = [_rgb_to_hex(_parse_hex_or_rgb(c)) for c in raw_cols[:6]]
 
-        raw_layers = raw.get("layers") if isinstance(raw.get("layers"), list) else []
+        raw_layers = raw.get("layers")
+        if not isinstance(raw_layers, list):
+            raw_layers = []
         layers = [LayerSpec.from_dict(l) for l in raw_layers[:6] if isinstance(l, Mapping)]
         if not layers:
             raise ValueError("Preset must contain at least one layer")

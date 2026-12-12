@@ -5,7 +5,7 @@ from __future__ import annotations
 import colorsys
 import math
 import random
-from typing import Callable, Sequence
+from typing import Callable, Sequence, TypedDict
 from xml.sax.saxutils import escape as xml_escape
 
 from .colors import PALETTES, RGB
@@ -607,16 +607,21 @@ def _eff_3d_gyroid(points: list[Point3D], get_speed, get_pal) -> EffectRenderer:
     return render
 
 
+class _LightningBolt(TypedDict):
+    t0: float
+    nodes: list[Point3D]
+    branch: list[Point3D]
+
+
 def _eff_3d_storm(points: list[Point3D], get_speed, _get_pal) -> EffectRenderer:
     """Rolling stormy canopy clouds with branching 3D vertical lightning bolts striking from the star."""
     rng = random.Random(909)
-    # Active bolt: {"t0": float, "nodes": list[(x,y,z)], "branch": list[(x,y,z)]}
-    bolt: list[dict[str, object] | None] = [None]
+    bolt: list[_LightningBolt | None] = [None]
     next_strike = [0.4]
     phase = [0.0]
     last_t = [0.0]
 
-    def _spawn_bolt(p: float) -> dict[str, object]:
+    def _spawn_bolt(p: float) -> _LightningBolt:
         az = rng.uniform(-2.2, 2.2)  # bias slightly across visible front/sides
         nodes: list[Point3D] = []
         bx = 0.0
@@ -652,15 +657,15 @@ def _eff_3d_storm(points: list[Point3D], get_speed, _get_pal) -> EffectRenderer:
         strike_amp = 0.0
         segs: list[tuple[Point3D, Point3D, float]] = []
         if b_obj is not None:
-            age = p - float(b_obj["t0"])  # type: ignore[arg-type]
+            age = p - b_obj["t0"]
             if 0.0 <= age <= 0.62:
                 # Realistic double-flash lightning envelope
                 f1 = math.exp(-((age - 0.04) / 0.065) ** 2)
                 f2 = 0.85 * math.exp(-((age - 0.18) / 0.085) ** 2)
                 after = 0.42 * math.exp(-max(0.0, age - 0.15) / 0.22)
                 strike_amp = min(1.0, max(f1, f2, after))
-                nodes = b_obj["nodes"]  # type: ignore[assignment]
-                branch = b_obj["branch"]  # type: ignore[assignment]
+                nodes = b_obj["nodes"]
+                branch = b_obj["branch"]
                 for a_pt, b_pt in zip(nodes, nodes[1:]):
                     segs.append((a_pt, b_pt, 1.0))
                 for a_pt, b_pt in zip(branch, branch[1:]):

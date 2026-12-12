@@ -72,6 +72,24 @@ class TestRendering(unittest.TestCase):
                 frame = music.render(loaded.name, audio, points, [], 0.5, custom_preset=loaded)
                 self.assert_rgb_frame(output, frame)
 
+    def test_invalid_preset_containers_keep_the_schema_defaults(self):
+        layer = {"generator": "gradient"}
+        expected = EffectPreset.from_dict({"name": "Test", "layers": [layer]})
+        preset = EffectPreset.from_dict({
+            "name": "Test", "custom_colors": "invalid",
+            "layers": [{**layer, "params": None, "modulators": {}}],
+        })
+        self.assertEqual(preset, expected)
+        with self.assertRaisesRegex(ValueError, "at least one layer"):
+            EffectPreset.from_dict({"name": "Test", "layers": None})
+
+    def test_storm_renders_through_a_lightning_strike(self):
+        output = VirtualOutput(37)
+        render = STREAM_EFFECTS["3D: Storm"](generate_cone_spiral(output.pixel_count), lambda: 50, lambda: [])
+        # At 50% speed the first bolt appears after four 0.1 second steps.
+        for step in range(12):
+            self.assert_rgb_frame(output, render(step * 0.1))
+
     def test_export_custom_xlights_model(self):
         from xml.etree.ElementTree import fromstring
 
