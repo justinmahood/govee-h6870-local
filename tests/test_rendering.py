@@ -5,14 +5,14 @@ import json
 import unittest
 
 if find_spec("govee_h6870") is None:
-    from govee_h6870_rendering import VirtualOutput, generate_cone_spiral
+    from govee_h6870_rendering import PALETTES, VirtualOutput, generate_cone_spiral
     from govee_h6870_rendering.audio import MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
     from govee_h6870_rendering.composer import GENERATOR_SCHEMA, ComposedEffectRenderer, EffectPreset
     from govee_h6870_rendering.composer import STARTER_TEMPLATES, SyntheticAudioGenerator
     from govee_h6870_rendering.geometry import deinterleave, interleave, pixel_spans
     from govee_h6870_rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 else:
-    from govee_h6870.rendering import VirtualOutput, generate_cone_spiral
+    from govee_h6870.rendering import PALETTES, VirtualOutput, generate_cone_spiral
     from govee_h6870.rendering.audio import MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
     from govee_h6870.rendering.composer import GENERATOR_SCHEMA, ComposedEffectRenderer, EffectPreset
     from govee_h6870.rendering.composer import STARTER_TEMPLATES, SyntheticAudioGenerator
@@ -81,6 +81,20 @@ class TestRendering(unittest.TestCase):
         cells = model.attrib["CustomModel"].replace("|", ",").replace(";", ",").split(",")
         self.assertEqual(sorted(int(c) for c in cells if c), list(range(1, 38)))
 
+    def test_builtin_palettes_are_read_only_and_custom_colors_are_independent(self):
+        colors = PALETTES["Aurora"]
+        with self.assertRaises(TypeError):
+            PALETTES["New"] = colors
+        with self.assertRaises(TypeError):
+            colors[0] = (1, 2, 3)
+        preset = EffectPreset.from_dict({
+            "name": "Aurora", "palette": "Aurora", "layers": [{"generator": "gradient"}],
+        })
+        custom = preset.resolve_palette([], [])
+        custom[0] = (1, 2, 3)
+        self.assertEqual(preset.resolve_palette([], []), list(colors))
+        self.assertNotEqual(colors[0], custom[0])
+
     def test_empty_layout_produces_empty_frames(self):
         for name, build in STREAM_EFFECTS.items():
             with self.subTest(stream=name):
@@ -125,7 +139,7 @@ class TestRendering(unittest.TestCase):
 
     def test_pixel_counts_must_be_positive_integers(self):
         for factory in (generate_cone_spiral, VirtualOutput):
-            for count in (0, -1, True, False, 2.5, "2"):
+            for count in (0, -1, True, False, 1.0, 2.5, float("nan"), float("inf"), -float("inf"), "2", None):
                 with self.subTest(factory=factory, count=count), self.assertRaises(ValueError):
                     factory(count)
 

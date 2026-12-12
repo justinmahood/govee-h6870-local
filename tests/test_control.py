@@ -15,6 +15,9 @@ else:
 class TestControlExports(unittest.TestCase):
     def test_lazy_exports(self):
         self.assertLessEqual(set(control.__all__), set(dir(control)))
+        for name in control.__all__:
+            with self.subTest(name=name):
+                getattr(control, name)
         with self.assertRaises(AttributeError):
             getattr(control, "nonexistent")
 
@@ -35,6 +38,16 @@ class TestScenes(unittest.TestCase):
                 for frame in frames:
                     self.assertEqual(len(frame), 20)
                     self.assertEqual(control.xor_checksum(frame[:19]), frame[19])
+
+    def test_builtin_palettes_are_read_only_and_usable_as_scene_colors(self):
+        colors = control.PALETTES["Aurora"]
+        with self.assertRaises(TypeError):
+            control.PALETTES["New"] = colors
+        with self.assertRaises(TypeError):
+            colors[0] = (1, 2, 3)
+        scene = self.catalog.find("Christmas Stripe B")
+        self.assertEqual(control.build_scene_frames(scene, colors=colors),
+                         control.build_scene_frames(scene, colors=list(colors)))
 
     def test_type5_custom_palette_and_speed_mutation(self) -> None:
         scene = self.catalog.find("Christmas Stripe B")

@@ -28,6 +28,20 @@ from govee_h6870.engine import (
 
 
 class TestPublicLibrarySurface(unittest.TestCase):
+    def test_cli_ddp_reverses_custom_frames_without_mutating_the_source(self) -> None:
+        from cli.ddp_bridge import StrandOutput
+
+        client = Mock(spec=govee_h6870.GoveeLanClient)
+        strand = StrandOutput("192.0.2.1", client, 0, led_count=3, reverse=True)
+        original = ((10, 0, 0), (20, 0, 0), (30, 0, 0))
+        frame = list(original)
+        for source in (frame, frame, original):
+            with self.subTest(source=type(source)):
+                client.razer_colors.reset_mock()
+                strand.write_frame(source)
+                self.assertEqual(tuple(source), original)
+                client.razer_colors.assert_called_once_with(source[::-1], gradient=False)
+
     def test_cli_ddp_maps_full_strands_and_preserves_raw_pixel_counts(self) -> None:
         from cli.ddp_bridge import H6870Bridge, StrandOutput
 
@@ -46,27 +60,50 @@ class TestPublicLibrarySurface(unittest.TestCase):
         bridge.push_frame(force=True)
         full.razer_colors.assert_called_with(govee_h6870.map_250_to_243([(i, 0, 0) for i in range(250)]))
 
+    def test_top_level_point_type_loads_only_geometry_and_frames(self) -> None:
+        check = dedent("""
+            import sys
+            from govee_h6870 import Point3D
+            from govee_h6870.rendering import geometry
+
+            assert Point3D is geometry.Point3D
+            for name in ("effects", "protocol", "rendering.spatial", "rendering.audio", "rendering.composer"):
+                assert f"govee_h6870.{name}" not in sys.modules, name
+        """)
+        subprocess.run([sys.executable, "-B", "-S", "-c", check], cwd=ROOT, check=True)
+
     def test_renderer_is_independent_of_device_and_application(self) -> None:
         check = dedent("""
             import sys
             import govee_h6870 as app
-            from govee_h6870.rendering import VirtualOutput, generate_cone_spiral
-            from govee_h6870.rendering.composer import EffectPreset, STARTER_TEMPLATES
-            from govee_h6870.rendering.spatial import STREAM_EFFECTS
+            state = app.AudioState()
+            from govee_h6870.rendering import audio_features, geometry
+            assert type(state) is audio_features.AudioState
+            assert app.SPECTRUM_BINS == audio_features.SPECTRUM_BINS == len(state.spectrum)
+            assert app.Point3D is geometry.Point3D
+            for name in ("audio", "composer", "spatial"):
+                assert f"govee_h6870.rendering.{name}" not in sys.modules, name
 
+            from govee_h6870.rendering import VirtualOutput, composer, generate_cone_spiral, spatial
+            for name in ("EffectPreset", "LayerSpec", "ModulatorSpec", "ComposedEffectRenderer", "SyntheticAudioGenerator"):
+                assert getattr(app, name) is getattr(composer, name), name
+            assert app.STREAM_EFFECTS is spatial.STREAM_EFFECTS
             assert "govee_h6870.rendering.audio" not in sys.modules
-            from govee_h6870.rendering.audio import AudioState, MusicEffectEngine
+            from govee_h6870.rendering import audio
+            for name in ("MusicEffectEngine", "DEFAULT_VISUALIZER", "MUSIC_VISUALIZERS"):
+                assert getattr(app, name) is getattr(audio, name), name
 
-            assert app.STREAM_EFFECTS is STREAM_EFFECTS
             output = VirtualOutput(37)
             points = generate_cone_spiral(output.pixel_count)
-            render = STREAM_EFFECTS["3D: Double Helix"](points, lambda: 50, lambda: [])
+            render = app.STREAM_EFFECTS["3D: Double Helix"](points, lambda: 50, lambda: [])
             output.write_frame(render(0.5))
-            assert app.EffectPreset is EffectPreset
-            assert app.MusicEffectEngine is MusicEffectEngine
-            preset = EffectPreset.from_dict(STARTER_TEMPLATES[0])
-            music = MusicEffectEngine()
-            output.write_frame(music.render(preset.name, AudioState(), points, [], 0.5, custom_preset=preset))
+            preset = app.EffectPreset.from_dict(composer.STARTER_TEMPLATES[0])
+            sample = app.SyntheticAudioGenerator().sample("beat_120", 0.5)
+            output.write_frame(app.ComposedEffectRenderer(preset).render(points, 0.5, audio=sample))
+            music = app.MusicEffectEngine()
+            output.write_frame(music.render(preset.name, sample, points, [], 0.5, custom_preset=preset))
+            output.write_frame(music.render("Beat Scroll", sample, points, [], 0.6))
+            output.write_frame(music.render("3D Singing Tree", sample, points, [], 0.7, speech_mode=True))
             for name in ("protocol", "effects", "devices", "outputs", "engine", "bridges"):
                 assert f"govee_h6870.{name}" not in sys.modules, name
         """)
@@ -74,19 +111,52 @@ class TestPublicLibrarySurface(unittest.TestCase):
 
     def test_renderer_preserves_bundled_defaults_and_legacy_exports(self) -> None:
         from govee_h6870 import effects, protocol, rendering
-        from govee_h6870.rendering import spatial
+        from govee_h6870.effects import audio as legacy_audio, composer as legacy_composer, spatial as legacy_spatial
+        from govee_h6870.rendering import audio, audio_features, composer, spatial
+
+        for module in (govee_h6870, effects, legacy_audio, legacy_composer, audio, composer):
+            with self.subTest(module=module.__name__):
+                self.assertIs(module.AudioState, audio_features.AudioState)
+                self.assertIs(module.SPECTRUM_BINS, audio_features.SPECTRUM_BINS)
+        for module in (effects, legacy_audio, legacy_composer, legacy_spatial):
+            for name in module.__all__:
+                with self.subTest(module=module.__name__, name=name):
+                    getattr(module, name)
 
         self.assertEqual(list(rendering.PALETTES.items()), list(protocol.PALETTES.items()))
         self.assertIs(effects.STREAM_EFFECTS, spatial.STREAM_EFFECTS)
-        for name in ("MusicEffectEngine", "AudioState", "MUSIC_VISUALIZERS", "DEFAULT_VISUALIZER", "SPECTRUM_BINS"):
-            self.assertIs(getattr(effects, name), getattr(rendering.audio, name))
+        for name in ("MusicEffectEngine", "MUSIC_VISUALIZERS", "DEFAULT_VISUALIZER"):
+            self.assertIs(getattr(effects, name), getattr(audio, name))
         for name in ("EffectPreset", "ComposedEffectRenderer", "LayerSpec", "ModulatorSpec", "STARTER_TEMPLATES",
                      "GENERATOR_SCHEMA", "SyntheticAudioGenerator", "designer_schema_dict", "BLEND_MODES"):
-            self.assertIs(getattr(effects, name), getattr(rendering.composer, name))
+            self.assertIs(getattr(effects, name), getattr(composer, name))
         points = effects.generate_cone_spiral()
         self.assertEqual(points, rendering.generate_cone_spiral(protocol.LED_COUNT))
         self.assertEqual(effects.export_xlights_xml(points), spatial.export_xlights_xml(points, "Govee H6870 Tree 3D"))
         self.assertIn('name="Tree 3D"', spatial.export_xlights_xml(points))
+
+    def test_spatial_compatibility_exports(self) -> None:
+        from govee_h6870 import protocol, rendering
+        from govee_h6870.effects import calibration, spatial as legacy
+        from govee_h6870.rendering import geometry, spatial
+
+        for owner, names in (
+            (rendering, ("PALETTES", "RGB", "Point3D", "geometry")),
+            (spatial, ("STREAM_EFFECTS", "EffectBuilder", "EffectRenderer", "clamp8", "compute_face_frame",
+                       "density_scale", "lerp_palette", "render_3d_face", "scale_rgb")),
+            (geometry, ("compose_unified_points", "normalize_yaw_deg", "rotate_points_z")),
+            (protocol, ("LED_COUNT", "RAZER_COUNT", "razer_index_to_physical_250")),
+            (calibration, ("triangulate_captures",)),
+        ):
+            for name in names:
+                with self.subTest(name=name):
+                    self.assertIn(name, legacy.__all__)
+                    self.assertIs(getattr(legacy, name), getattr(owner, name))
+
+        points = govee_h6870.generate_cone_spiral()
+        self.assertEqual(points, geometry.generate_cone_spiral(protocol.LED_COUNT))
+        self.assertEqual(govee_h6870.export_xlights_xml(points),
+                         spatial.export_xlights_xml(points, "Govee H6870 Tree 3D"))
 
     def test_direct_control_does_not_import_application(self) -> None:
         # Start fresh without site-packages, even if the test runner already loaded the server.

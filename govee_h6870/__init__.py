@@ -17,7 +17,8 @@ if TYPE_CHECKING:
     )
     from .effects import export_xlights_xml, generate_cone_spiral, triangulate_captures
     from .rendering import Point3D
-    from .rendering.audio import AudioState, DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, MusicEffectEngine
+    from .rendering.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, MusicEffectEngine
+    from .rendering.audio_features import AudioState, SPECTRUM_BINS
     from .rendering.composer import (
         ComposedEffectRenderer,
         EffectPreset,
@@ -47,6 +48,7 @@ __all__ = [
     "Point3D",
     "RAZER_COUNT",
     "RGB",
+    "SPECTRUM_BINS",
     "STREAM_EFFECTS",
     "SceneCatalog",
     "SyntheticAudioGenerator",
@@ -75,7 +77,11 @@ def __getattr__(name: str):
         from .rendering.spatial import STREAM_EFFECTS as value
     elif name == "Point3D":
         from .rendering import Point3D as value
-    elif name in {"AudioState", "DEFAULT_VISUALIZER", "MUSIC_VISUALIZERS", "MusicEffectEngine"}:
+    elif name in {"AudioState", "SPECTRUM_BINS"}:
+        from .rendering import audio_features
+
+        value = getattr(audio_features, name)
+    elif name in {"DEFAULT_VISUALIZER", "MUSIC_VISUALIZERS", "MusicEffectEngine"}:
         from .rendering import audio
 
         value = getattr(audio, name)

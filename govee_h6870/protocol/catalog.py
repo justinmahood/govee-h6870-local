@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import json
 from pathlib import Path
-from typing import Any
+from typing import Any, Sequence
 
 from .colors import PALETTES, RGB
 from .lan import build_ble_frame
@@ -137,7 +137,7 @@ def _build_a3_frames(header: list[int], payload: bytes) -> list[bytes]:
     return [build_ble_frame(bytes(f)) for f in frames]
 
 
-def _mutate_type5(payload: bytes, speed: int | None, colors: list[RGB] | None) -> bytes:
+def _mutate_type5(payload: bytes, speed: int | None, colors: Sequence[RGB] | None) -> bytes:
     """Replace speed and the trailing color-count/RGB palette, updating the u16 LE length."""
     buf = bytearray(payload)
     if speed is not None and len(buf) > 6:
@@ -160,7 +160,7 @@ def _mutate_type5(payload: bytes, speed: int | None, colors: list[RGB] | None) -
 def build_scene_frames(
     scene: dict[str, Any],
     speed: int | None = None,
-    colors: list[RGB] | None = None,
+    colors: Sequence[RGB] | None = None,
     *,
     type5_mode: str = "strip-58",
     type2_header: int | None = None,
