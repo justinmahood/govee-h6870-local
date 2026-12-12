@@ -36,6 +36,14 @@ class H6870Output:
         self.client = client
         self.reverse = reverse
 
+    @property
+    def reverse(self) -> bool:
+        return self._reverse
+
+    @reverse.setter
+    def reverse(self, value: bool) -> None:
+        self._reverse = bool(value)
+
     def write_frame(self, frame: Frame) -> None:
         check_frame_size(self, frame)
         # The paired pixels differ at either end. Reverse before averaging pairs.

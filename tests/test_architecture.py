@@ -28,6 +28,20 @@ from govee_h6870.engine import (
 
 
 class TestPublicLibrarySurface(unittest.TestCase):
+    def test_cli_ddp_reverses_custom_frames_without_mutating_the_source(self) -> None:
+        from cli.ddp_bridge import StrandOutput
+
+        client = Mock(spec=govee_h6870.GoveeLanClient)
+        strand = StrandOutput("192.0.2.1", client, 0, led_count=3, reverse=True)
+        original = ((10, 0, 0), (20, 0, 0), (30, 0, 0))
+        frame = list(original)
+        for source in (frame, frame, original):
+            with self.subTest(source=type(source)):
+                client.razer_colors.reset_mock()
+                strand.write_frame(source)
+                self.assertEqual(tuple(source), original)
+                client.razer_colors.assert_called_once_with(source[::-1], gradient=False)
+
     def test_cli_ddp_maps_full_strands_and_preserves_raw_pixel_counts(self) -> None:
         from cli.ddp_bridge import H6870Bridge, StrandOutput
 

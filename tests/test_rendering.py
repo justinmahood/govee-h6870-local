@@ -124,7 +124,7 @@ class TestRendering(unittest.TestCase):
 
     def test_pixel_counts_must_be_positive_integers(self):
         for factory in (generate_cone_spiral, VirtualOutput):
-            for count in (0, -1, True, False, 2.5, "2"):
+            for count in (0, -1, True, False, 1.0, 2.5, float("nan"), float("inf"), -float("inf"), "2", None):
                 with self.subTest(factory=factory, count=count), self.assertRaises(ValueError):
                     factory(count)
 

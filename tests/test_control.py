@@ -15,6 +15,9 @@ else:
 class TestControlExports(unittest.TestCase):
     def test_lazy_exports(self):
         self.assertLessEqual(set(control.__all__), set(dir(control)))
+        for name in control.__all__:
+            with self.subTest(name=name):
+                getattr(control, name)
         with self.assertRaises(AttributeError):
             getattr(control, "nonexistent")
 
