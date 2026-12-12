@@ -5,9 +5,11 @@ The engine runs independently of Home Assistant. The browser and Home Assistant 
 ```mermaid
 flowchart LR
     UI["Web UI and Home Assistant"] --> API["HTTP and WebSocket"]
-    API --> Engine["DeviceManager and H6870Device"]
+    API --> Runtime["EngineRuntime"]
+    Runtime --> Engine["DeviceManager and H6870Device"]
     Bridges["Sendspin, WLED, DDP and Art-Net"] --> Engine
-    Library["Other Python applications"] --> Effects
+    Library["Other Python applications"] --> Runtime
+    Library --> Effects
     Engine --> Effects
     subgraph Rendering["Rendering library"]
         Effects["Geometry, effects and presets"] --> Frames["Logical RGB frames"]
@@ -137,6 +139,27 @@ The [camera map decoder](../govee_h6870/engine/camera_map.py) checks LED counts,
 
 Changing membership clears pending fixed-angle captures. If a saved joint map has different or missing member IDs, the engine keeps the file and falls back to stacked geometry when joint mapping was selected. Restore the original strands and select **Joint Camera Map** to reuse their scan, or calibrate the new group.
 
+## Headless Python API
+
+The [offline example](../README.md#embed-the-engine-in-python) uses `EngineConfig` and `EngineRuntime` from `govee_h6870.engine` in the base `govee-h6870` wheel. Use `async with EngineRuntime(config) as engine` or pair `await engine.start()` with `await engine.stop()` in a `finally` block. Use one event loop and a new runtime for each lifetime.
+
+`engine.devices` and `engine.groups` return read-only snapshots keyed by ID. Each `RuntimeTarget` supports `await target.command({...})` with the [same command fields as HTTP](#api) and `await target.snapshot()` for cached state. Both return independent dictionaries. Use `await device.virtual_frame()` on an individual virtual device for a tuple of RGB pixels in display order.
+
+For example, with two registered devices named `desk` and `shelf`, run this inside the context to animate them as a single canvas.
+
+```python
+room = await engine.create_group(
+    name="Room", member_ids=["desk", "shelf"], arrangement="interleaved",
+)
+await room.command({"effect": "3D: Double Helix", "brightness": 75})
+await asyncio.sleep(5)
+await room.command({"on": False})
+```
+
+Save `room.id` and look it up in `engine.groups` on subsequent runs with the same data directory. Each call to `create_group` creates a new group. Unknown device IDs raise `KeyError`. Invalid arrangements and malformed commands raise `ValueError`. A driver write can raise `OSError`. For incomplete manual group commands, catch `GroupCommandError` first and inspect its `members` dictionary for succeeded, failed and skipped IDs.
+
+Stopping rejects new calls and waits for accepted work. Cancelling a command waits for its worker to finish, so the command can still take effect. Removed targets raise `KeyError` even if a new device reuses the same ID. Using a target after shutdown raises `RuntimeError`. Calling the underlying `engine.manager` directly bypasses these lifetime checks.
+
 ## Runtime and storage
 
 [`EngineRuntime`](../govee_h6870/engine/runtime.py) owns one device manager for a single async lifetime. Startup attaches the event loop, initializes devices and groups in a worker, then starts [maintenance](../govee_h6870/engine/maintenance.py). Independent tasks check leases every 250 ms, poll status every 15 seconds and combine readbacks requested within 200 ms. Shutdown drains pending I/O, closes groups before their devices and detaches the loop. A cancelled startup waits for the initialization worker and closes any partially registered inventory.
@@ -167,7 +190,7 @@ Configuration is applied in order from built-in defaults to options file, enviro
 
 ## API
 
-The engine listens on TCP `8099` by default. Keep it reachable only from clients you trust. The direct listener accepts commands without authentication.
+The HTTP server listens on TCP `8099` by default. Keep it reachable only from clients you trust. The direct listener accepts commands without authentication.
 
 | Method and path | Purpose |
 | --- | --- |

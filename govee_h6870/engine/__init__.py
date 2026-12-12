@@ -3,8 +3,9 @@
 from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource, SourceLease
 from .config import EngineConfig, atomic_write_json, atomic_write_text, parse_cli_args
 from .device_manager import DeviceManager, H6870Device
+from .groups import GroupCommandError
 from .presets import PresetStore
-from .runtime import EngineRuntime
+from .runtime import EngineRuntime, RuntimeTarget
 
 __all__ = [
     "DeviceManager",
@@ -12,8 +13,10 @@ __all__ = [
     "EngineRuntime",
     "FrameArbiter",
     "FrameSource",
+    "GroupCommandError",
     "H6870Device",
     "PresetStore",
+    "RuntimeTarget",
     "SYNC_POLICIES",
     "SourceLease",
     "atomic_write_json",
