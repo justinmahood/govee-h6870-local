@@ -76,23 +76,34 @@ class TestPublicLibrarySurface(unittest.TestCase):
         check = dedent("""
             import sys
             import govee_h6870 as app
-            from govee_h6870.rendering import VirtualOutput, generate_cone_spiral
-            from govee_h6870.rendering.composer import EffectPreset, STARTER_TEMPLATES
-            from govee_h6870.rendering.spatial import STREAM_EFFECTS
+            state = app.AudioState()
+            from govee_h6870.rendering import audio_features, geometry
+            assert type(state) is audio_features.AudioState
+            assert app.SPECTRUM_BINS == audio_features.SPECTRUM_BINS == len(state.spectrum)
+            assert app.Point3D is geometry.Point3D
+            for name in ("audio", "composer", "spatial"):
+                assert f"govee_h6870.rendering.{name}" not in sys.modules, name
 
+            from govee_h6870.rendering import VirtualOutput, composer, generate_cone_spiral, spatial
+            for name in ("EffectPreset", "LayerSpec", "ModulatorSpec", "ComposedEffectRenderer", "SyntheticAudioGenerator"):
+                assert getattr(app, name) is getattr(composer, name), name
+            assert app.STREAM_EFFECTS is spatial.STREAM_EFFECTS
             assert "govee_h6870.rendering.audio" not in sys.modules
-            from govee_h6870.rendering.audio import AudioState, MusicEffectEngine
+            from govee_h6870.rendering import audio
+            for name in ("MusicEffectEngine", "DEFAULT_VISUALIZER", "MUSIC_VISUALIZERS"):
+                assert getattr(app, name) is getattr(audio, name), name
 
-            assert app.STREAM_EFFECTS is STREAM_EFFECTS
             output = VirtualOutput(37)
             points = generate_cone_spiral(output.pixel_count)
-            render = STREAM_EFFECTS["3D: Double Helix"](points, lambda: 50, lambda: [])
+            render = app.STREAM_EFFECTS["3D: Double Helix"](points, lambda: 50, lambda: [])
             output.write_frame(render(0.5))
-            assert app.EffectPreset is EffectPreset
-            assert app.MusicEffectEngine is MusicEffectEngine
-            preset = EffectPreset.from_dict(STARTER_TEMPLATES[0])
-            music = MusicEffectEngine()
-            output.write_frame(music.render(preset.name, AudioState(), points, [], 0.5, custom_preset=preset))
+            preset = app.EffectPreset.from_dict(composer.STARTER_TEMPLATES[0])
+            sample = app.SyntheticAudioGenerator().sample("beat_120", 0.5)
+            output.write_frame(app.ComposedEffectRenderer(preset).render(points, 0.5, audio=sample))
+            music = app.MusicEffectEngine()
+            output.write_frame(music.render(preset.name, sample, points, [], 0.5, custom_preset=preset))
+            output.write_frame(music.render("Beat Scroll", sample, points, [], 0.6))
+            output.write_frame(music.render("3D Singing Tree", sample, points, [], 0.7, speech_mode=True))
             for name in ("protocol", "effects", "devices", "outputs", "engine", "bridges"):
                 assert f"govee_h6870.{name}" not in sys.modules, name
         """)
@@ -100,15 +111,25 @@ class TestPublicLibrarySurface(unittest.TestCase):
 
     def test_renderer_preserves_bundled_defaults_and_legacy_exports(self) -> None:
         from govee_h6870 import effects, protocol, rendering
-        from govee_h6870.rendering import spatial
+        from govee_h6870.effects import audio as legacy_audio, composer as legacy_composer, spatial as legacy_spatial
+        from govee_h6870.rendering import audio, audio_features, composer, spatial
+
+        for module in (govee_h6870, effects, legacy_audio, legacy_composer, audio, composer):
+            with self.subTest(module=module.__name__):
+                self.assertIs(module.AudioState, audio_features.AudioState)
+                self.assertIs(module.SPECTRUM_BINS, audio_features.SPECTRUM_BINS)
+        for module in (effects, legacy_audio, legacy_composer, legacy_spatial):
+            for name in module.__all__:
+                with self.subTest(module=module.__name__, name=name):
+                    getattr(module, name)
 
         self.assertEqual(list(rendering.PALETTES.items()), list(protocol.PALETTES.items()))
         self.assertIs(effects.STREAM_EFFECTS, spatial.STREAM_EFFECTS)
-        for name in ("MusicEffectEngine", "AudioState", "MUSIC_VISUALIZERS", "DEFAULT_VISUALIZER", "SPECTRUM_BINS"):
-            self.assertIs(getattr(effects, name), getattr(rendering.audio, name))
+        for name in ("MusicEffectEngine", "MUSIC_VISUALIZERS", "DEFAULT_VISUALIZER"):
+            self.assertIs(getattr(effects, name), getattr(audio, name))
         for name in ("EffectPreset", "ComposedEffectRenderer", "LayerSpec", "ModulatorSpec", "STARTER_TEMPLATES",
                      "GENERATOR_SCHEMA", "SyntheticAudioGenerator", "designer_schema_dict", "BLEND_MODES"):
-            self.assertIs(getattr(effects, name), getattr(rendering.composer, name))
+            self.assertIs(getattr(effects, name), getattr(composer, name))
         points = effects.generate_cone_spiral()
         self.assertEqual(points, rendering.generate_cone_spiral(protocol.LED_COUNT))
         self.assertEqual(effects.export_xlights_xml(points), spatial.export_xlights_xml(points, "Govee H6870 Tree 3D"))

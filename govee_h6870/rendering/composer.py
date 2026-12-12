@@ -12,7 +12,7 @@ import random
 import re
 from typing import Any, Mapping, Sequence
 
-from .audio_features import AudioState, SPECTRUM_BINS
+from .audio_features import AudioState as AudioState, SPECTRUM_BINS as SPECTRUM_BINS
 from .colors import PALETTES, RGB
 from .geometry import Point3D
 from .spatial import clamp8, density_scale, lerp_palette, scale_rgb
