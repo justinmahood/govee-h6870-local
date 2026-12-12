@@ -80,6 +80,22 @@ class TestRendering(unittest.TestCase):
                 with self.subTest(count=count, layer=name):
                     self.assert_rgb_frame(output, renderer.render(points, t, audio=audio))
 
+    def test_builtin_palettes_are_read_only_and_custom_colors_are_independent(self):
+        from govee_h6870.rendering import PALETTES
+
+        colors = PALETTES["Aurora"]
+        with self.assertRaises(TypeError):
+            PALETTES["New"] = colors
+        with self.assertRaises(TypeError):
+            colors[0] = (1, 2, 3)
+        preset = EffectPreset.from_dict({
+            "name": "Aurora", "palette": "Aurora", "layers": [{"generator": "gradient"}],
+        })
+        custom = preset.resolve_palette([], [])
+        custom[0] = (1, 2, 3)
+        self.assertEqual(preset.resolve_palette([], []), list(colors))
+        self.assertNotEqual(colors[0], custom[0])
+
     def test_empty_layout_produces_empty_frames(self):
         for name, build in STREAM_EFFECTS.items():
             with self.subTest(stream=name):

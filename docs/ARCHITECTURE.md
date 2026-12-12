@@ -35,10 +35,12 @@ Both builds use the same control source. While the standalone distribution is un
 
 The [rendering package](../govee_h6870/rendering/) defines the geometry and frame interfaces within the root distribution. An ordered list of `(x, y, z)` points defines the layout. Effects produce one `(r, g, b)` tuple per point in the same order, with integer channels from 0 to 255. A frame can be a list or another sequence. A renderer built with `STREAM_EFFECTS` keeps its points across frames. Rebuild it when the point count changes. Empty point lists produce empty frames. Cone layouts and outputs require a positive integer pixel count. Music and preset renderers resize their buffers as the supplied points change.
 
+Use `govee_h6870.rendering.spatial` for spatial effects and xLights export. The older `govee_h6870.effects.spatial` module keeps its 250-point default, H6870 model name and camera calibration imports. The renderer and control library each carry a small copy of the built-in palettes so either can run alone. A parity test keeps the shipped names and RGB values in sync. The built-in `PALETTES` mappings and their tuples of colors are read-only. To customize a palette, copy it with `list(PALETTES["Aurora"])` and pass the edited colors through the palette callback or the scene encoder.
+
 An output implements `FrameOutput` by exposing `pixel_count` and a synchronous `write_frame(frame)` method. It checks the frame length, consumes the colors and copies any data it needs after returning. The caller owns pacing and any connection lifecycle. This example works offline from a checkout or a base installation of `govee-h6870`.
 
 ```python
-from govee_h6870.effects import STREAM_EFFECTS
+from govee_h6870.rendering.spatial import STREAM_EFFECTS
 from govee_h6870.rendering import FrameOutput, VirtualOutput, generate_cone_spiral
 
 def render_sample(output: FrameOutput) -> None:
