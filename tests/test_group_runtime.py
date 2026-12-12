@@ -53,6 +53,30 @@ class TestGroupRuntime(unittest.TestCase):
             client.set_power.assert_not_called()
             client.razer_colors.assert_not_called()
 
+    def test_white_power_cycle_before_and_after_restart(self):
+        self.group.apply_command({"kelvin": 3300})
+        self.group.apply_command({"on": False})
+        self.group.apply_command({"on": True})
+        self.assertEqual((self.group.mode, self.left.mode), ("white", "white"))
+        self.group.apply_command({"on": False})
+        self.manager.close_all()
+        restored = self.start().groups[self.gid]
+        restored.apply_command({"on": True})
+        self.assertEqual(restored.mode, "white")
+        for client in self.clients[-2:]:
+            client.set_color.assert_called_with(0, 0, 0, kelvin=3300)
+
+    def test_stop_after_restarting_in_scene_restores_previous_white(self):
+        self.group.apply_command({"kelvin": 4100})
+        self.group.apply_command({"scene": "Classic Christmas"})
+        self.manager.close_all()
+        restored = self.start().groups[self.gid]
+        self.assertEqual(restored.mode, "scene")
+        restored.apply_command({"stop_effect": True})
+        self.assertEqual((restored.mode, restored.kelvin), ("white", 4100))
+        for client in self.clients[-2:]:
+            client.set_color.assert_called_with(0, 0, 0, kelvin=4100)
+
     def test_music_and_speech_publish_without_saving_transient_state(self):
         with patch.object(self.manager, "_save_groups", wraps=self.manager._save_groups) as save:
             with patch.object(self.manager, "broadcast") as publish:
