@@ -12,17 +12,16 @@ import threading
 import time
 from typing import Any, Callable
 
-from ..devices import DeviceCapabilities
+from ..devices import DeviceCapabilities, DeviceDriver
 from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState, MusicEffectEngine
 from ..effects.calibration import triangulate_captures
 from ..effects.composer import ComposedEffectRenderer, EffectPreset
 from ..effects.spatial import STREAM_EFFECTS, export_xlights_xml
-from ..outputs import H6870Output, supports_h6870_calibration
+from ..outputs import H6870Driver, supports_h6870_calibration
 from ..protocol import (
     PALETTES,
     GoveeLanClient,
     SceneCatalog,
-    build_scene_frames,
     discover,
 )
 from ..rendering import Frame, Point3D, RGB, check_frame_size, generate_cone_spiral, rotate_points_z
@@ -41,6 +40,31 @@ _LOGGER = logging.getLogger(__name__)
 
 # Discovery and status replies arrive on the same fixed UDP port.
 _reply_lock = threading.Lock()
+
+
+def _validated_status(raw: dict[str, Any]) -> dict[str, Any]:
+    """Check the whole driver observation before publishing any of it."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("on"), bool):
+        raise ValueError("Expected a boolean power state")
+    reported = {"on": raw["on"]}
+    if "brightness" in raw:
+        brightness = raw["brightness"]
+        if type(brightness) is not int or not 1 <= brightness <= 100:
+            raise ValueError("Expected brightness between 1 and 100")
+        reported["brightness"] = brightness
+    if "kelvin" in raw:
+        kelvin = raw["kelvin"]
+        if type(kelvin) is not int or kelvin < 0:
+            raise ValueError("Expected a nonnegative white temperature")
+        reported["kelvin"] = kelvin
+    if "rgb" in raw:
+        rgb = raw["rgb"]
+        if not isinstance(rgb, (tuple, list)) or len(rgb) != 3 or any(
+            type(c) is not int or not 0 <= c <= 255 for c in rgb
+        ):
+            raise ValueError("Expected three RGB channels between 0 and 255")
+        reported["rgb"] = list(rgb)
+    return reported
 
 
 def slugify_id(raw: str) -> str:
@@ -75,6 +99,8 @@ class H6870Device:
         max_fps: int = 50,
         preset_store: PresetStore | None = None,
         request_readback: Callable[[H6870Device], None] | None = None,
+        *,
+        driver: DeviceDriver | None = None,
     ) -> None:
         self.hardware_id: str | None = None
         self.id = device_id
@@ -89,22 +115,25 @@ class H6870Device:
         self.top_down = top_down
         self.max_fps = max(10, min(50, int(max_fps)))
 
-        self._client = GoveeLanClient(ip)
-        self._output = H6870Output(self._client, reverse=reverse)
+        self._output: DeviceDriver = driver if driver is not None else H6870Driver(GoveeLanClient(ip))
+        if self._output.pixel_count != self.capabilities.pixel_count:
+            raise ValueError("Driver frame size does not match device capabilities")
+        self.reverse = reverse
         self._request_readback = request_readback if self.capabilities.status_readback else None
         self._state_lock = threading.RLock()
         self._io_lock = threading.Lock()
         self._stream_pacer = FramePacer(max(5, min(self.max_fps, int(default_fps))))
         self._stream_thread: threading.Thread | None = None
         self._stream_status = StreamStatus()
-        self._razer_armed = False
         self._hw_brightness_dimmed: bool = False
         self._closed: bool = False
 
         # Authoritative state exposed to Home Assistant & Ingress UI
-        self.on: bool = True
+        # A write-only device is available immediately, but its first power-on
+        # still needs to activate the output. Later commands can trust local state.
+        self.on: bool = self.capabilities.status_readback
         self.brightness: int = 100
-        self.mode: str = "color"  # off | color | white | scene | stream | ddp | music | designer | mapper
+        self.mode: str = "color" if self.on else "off"
         self.rgb: list[int] = [255, 180, 100]
         self.kelvin: int = self.capabilities.clamp_kelvin(2700) or 2700
         self.effect: str = ""
@@ -211,17 +240,8 @@ class H6870Device:
             if self._closed:
                 return
             try:
-                raw = self._client.get_status(timeout=1.0)
-                if not isinstance(raw, dict) or raw.get("onOff") not in (0, 1):
-                    raise ValueError("missing power status")
-                reported = {"on": bool(raw["onOff"])}
-                if "brightness" in raw:
-                    reported["brightness"] = max(1, min(100, int(raw["brightness"])))
-                if "colorTemInKelvin" in raw:
-                    reported["kelvin"] = int(raw["colorTemInKelvin"])
-                if raw.get("color"):
-                    reported["rgb"] = [int(raw["color"][c]) for c in ("r", "g", "b")]
-            except (OSError, ValueError, TypeError, KeyError):
+                reported = _validated_status(self._output.read_status())
+            except (OSError, ValueError, TypeError, KeyError, OverflowError):
                 reported = None
 
             with self._state_lock:
@@ -260,9 +280,13 @@ class H6870Device:
         with _reply_lock, self._state_lock, self._io_lock:
             if self._closed:
                 return
-            self.ip = self._client.ip = ip
+            self._output.update_address(ip)
+            self.ip = ip
             self._missed_polls = 0
-        self.poll_status_once(address_changed=True)
+        if self.capabilities.status_readback:
+            self.poll_status_once(address_changed=True)
+        else:
+            self._notify()
 
     def _notify(self) -> None:
         self._on_change(self)
@@ -345,22 +369,6 @@ class H6870Device:
                 raise TimeoutError("Stream worker is still writing to the controller")
         self._stream_thread = None
 
-    def _disarm_razer_locked(self) -> None:
-        if self._razer_armed:
-            self._client.razer_arm(False)
-            self._razer_armed = False
-            time.sleep(0.05)
-
-    def _arm_razer_locked(self) -> None:
-        if not self._razer_armed:
-            self._client.set_power(True)
-            time.sleep(0.03)
-            self._client.set_brightness(self.brightness)
-            time.sleep(0.03)
-            self._client.razer_arm(True)
-            self._razer_armed = True
-            time.sleep(0.05)
-
     def _start_stream(self, effect_name: str, *, preset: EffectPreset | None = None) -> None:
         self._stop_stream()
         base_pts = list(self.points_3d)
@@ -410,7 +418,7 @@ class H6870Device:
             leds = renderer(elapsed)
             with self._io_lock:
                 if not pacer.stopped:
-                    self._arm_razer_locked()
+                    self._output.ensure_stream(self.brightness)
                     if not pacer.stopped:
                         self._output.write_frame(leds)
             return 0.0
@@ -505,11 +513,11 @@ class H6870Device:
                 self._pre_off_effect = self.effect
             self._stop_stream()
             with self._io_lock:
-                self._disarm_razer_locked()
+                self._output.stop_stream()
                 if self._hw_brightness_dimmed:
-                    self._client.set_brightness(self.brightness)
+                    self._output.set_brightness(self.brightness)
                     self._hw_brightness_dimmed = False
-                self._client.set_power(False)
+                self._output.set_power(False)
             self._clear_owner()
             self._manual_off = True
             self.on = False
@@ -521,10 +529,9 @@ class H6870Device:
             self._notify()
             return self.to_dict()
 
-        # Brightness scales in hardware across BOTH razer streaming and onboard scenes!
         if "brightness" in cmd:
             with self._io_lock:
-                self._client.set_brightness(cmd["brightness"])
+                self._output.set_brightness(cmd["brightness"])
                 self.brightness = cmd["brightness"]
                 self._hw_brightness_dimmed = False
             if self._baseline is not None:
@@ -540,10 +547,7 @@ class H6870Device:
             k = cmd["kelvin"]
             self._stop_stream()
             with self._io_lock:
-                self._disarm_razer_locked()
-                self._client.set_power(True)
-                time.sleep(0.03)
-                self._client.set_color(0, 0, 0, kelvin=k)
+                self._output.set_white(k)
             self.on = True
             self.kelvin = k
             self._last_solid_mode = "white"
@@ -553,10 +557,7 @@ class H6870Device:
             r, g, b = cmd["rgb"]
             self._stop_stream()
             with self._io_lock:
-                self._disarm_razer_locked()
-                self._client.set_power(True)
-                time.sleep(0.03)
-                self._client.set_color(r, g, b, kelvin=0)
+                self._output.set_rgb((r, g, b))
             self.on = True
             self.rgb = [r, g, b]
             self._last_solid_mode = "color"
@@ -580,13 +581,12 @@ class H6870Device:
                 self._apply_solid_color()
         else:
             manual = False
-            if cmd.get("on") and self.reported_state.get("on") is not True:
+            if cmd.get("on") and self.capabilities.status_readback and self.reported_state.get("on") is not True:
                 with self._io_lock:
                     if self.mode == "stream":
-                        self._razer_armed = False
-                        self._arm_razer_locked()
+                        self._output.ensure_stream(self.brightness, force=True)
                     else:
-                        self._client.set_power(True)
+                        self._output.set_power(True)
             if (
                 self.capabilities.onboard_scenes and self.mode == "scene" and self.effect
                 and {"speed", "palette", "custom_colors"}.intersection(cmd)
@@ -612,30 +612,20 @@ class H6870Device:
     def _write_solid_color(self) -> None:
         kelvin = self.capabilities.clamp_kelvin(self.kelvin) if self._last_solid_mode == "white" else None
         with self._io_lock:
-            self._disarm_razer_locked()
-            self._client.set_power(True)
-            time.sleep(0.03)
-            self._client.set_brightness(self.brightness)
-            time.sleep(0.02)
             if kelvin is not None:
-                self._client.set_color(0, 0, 0, kelvin=kelvin)
+                self._output.set_white(kelvin, brightness=self.brightness)
                 self.kelvin = kelvin
             else:
-                self._client.set_color(self.rgb[0], self.rgb[1], self.rgb[2], kelvin=0)
+                r, g, b = self.rgb
+                self._output.set_rgb((r, g, b), brightness=self.brightness)
         self.on = True
         self.mode = self._last_solid_mode = "white" if kelvin is not None else "color"
         self.effect = ""
 
     def _play_onboard_scene(self, scene: dict[str, Any]) -> None:
         self._stop_stream()
-        override_colors = self.active_palette_rgb() if scene.get("customizable") else None
-        override_speed = self.speed if scene.get("customizable") else None
-        frames = build_scene_frames(scene, speed=override_speed, colors=override_colors or None)
         with self._io_lock:
-            self._disarm_razer_locked()
-            self._client.set_power(True)
-            time.sleep(0.03)
-            self._client.send_pt_real(frames)
+            self._output.play_scene(scene, speed=self.speed, colors=self.active_palette_rgb())
         self.on = True
         self.mode = "scene"
         self.effect = scene["label"]
@@ -746,7 +736,7 @@ class H6870Device:
         bri = max(1, min(100, int(self.brightness if target_brightness is None else target_brightness)))
         try:
             with self._io_lock:
-                self._client.set_brightness(bri)
+                self._output.set_brightness(bri)
             self._hw_brightness_dimmed = False
         except OSError as exc:
             _LOGGER.debug("Brightness restore skipped for %s: %s", self.id, exc)
@@ -862,7 +852,7 @@ class H6870Device:
         try:
             self._stop_stream()
             with self._io_lock:
-                self._arm_razer_locked()
+                self._output.ensure_stream(self.brightness)
                 self._output.write_frame(leds)
         except Exception:
             if not self._arbiter.has_lease(request):
@@ -918,7 +908,7 @@ class H6870Device:
         if not self.can_accept_source(request):
             return
         if request.kind not in self._music_engines:
-            self._music_engines[request.kind] = MusicEffectEngine()
+            self._music_engines[request.kind] = MusicEffectEngine(led_count=self._output.pixel_count)
         leds = self._music_engines[request.kind].render(
             "3D Singing Tree" if mood else self.music_visualizer,
             audio,
@@ -943,7 +933,7 @@ class H6870Device:
             self.brightness = target_bri
             if prev.get("on") or self._hw_brightness_dimmed:
                 with self._io_lock:
-                    self._client.set_brightness(target_bri)
+                    self._output.set_brightness(target_bri)
                 self._hw_brightness_dimmed = False
         elif self._hw_brightness_dimmed:
             self._restore_dimmed_brightness()
@@ -993,22 +983,8 @@ class H6870Device:
             leds[k] = (255, 255, 255)
         with self._io_lock:
             if arm:
-                self._client.set_power(True)
-                time.sleep(0.05)
-                self._client.set_brightness(self.brightness)
-                time.sleep(0.05)
-                self._client.razer_arm(True)
-                time.sleep(0.05)
-                self._client.razer_arm(True)
-                self._razer_armed = True
-                time.sleep(0.06)
-            elif rearm:
-                self._client.razer_arm(True)
-                self._razer_armed = True
-                time.sleep(0.04)
-            self._client.razer_colors(leds)
-            time.sleep(0.012)
-            self._client.razer_colors(leds)
+                self._output.prepare_calibration(self.brightness)
+            self._output.write_calibration(leds, arm=arm, rearm=rearm, pattern=True)
 
         self.on = True
         self.mode = "mapper"
@@ -1042,26 +1018,12 @@ class H6870Device:
         try:
             with self._io_lock:
                 if arm:
-                    self._client.set_power(True)
-                    time.sleep(0.05)
-                    # Temporarily dim hardware brightness to ~30% during structured-light scanning
-                    # to eliminate phone HDR bloom, lens flare, and pine-needle double-detections.
-                    # Restored automatically on release/finish/cancel/override.
-                    cal_bri = max(15, min(self.brightness, 30))
-                    self._client.set_brightness(cal_bri)
+                    # Reduce bloom while scanning. Track dimming before any frame
+                    # writes so a failed start can restore the user's brightness.
+                    self._output.prepare_calibration(max(15, min(self.brightness, 30)))
                     self._hw_brightness_dimmed = True
                     dimmed_now = True
-                    time.sleep(0.05)
-                    self._client.razer_arm(True)
-                    time.sleep(0.05)
-                    self._client.razer_arm(True)
-                    self._razer_armed = True
-                    time.sleep(0.06)
-                elif rearm:
-                    self._client.razer_arm(True)
-                    self._razer_armed = True
-                    time.sleep(0.03)
-                self._client.razer_colors(frame)
+                self._output.write_calibration(frame, arm=arm, rearm=rearm, pattern=False)
         except OSError:
             if dimmed_now:
                 self._restore_dimmed_brightness()
@@ -1192,13 +1154,15 @@ class H6870Device:
 
     @serialized
     def close(self) -> None:
+        if self._closed:
+            return
         self._closed = True
         self._clear_owner()
         try:
             self._stop_stream()
         finally:
             with self._io_lock:
-                self._client.close()
+                self._output.close()
 
 
 class DeviceManager:

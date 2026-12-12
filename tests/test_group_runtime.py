@@ -19,7 +19,7 @@ class TestGroupRuntime(unittest.TestCase):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.file = self.folder / "groups.json"
         clients = self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
-        self.enterContext(patch("govee_h6870.engine.device_manager.time.sleep"))
+        self.enterContext(patch("govee_h6870.outputs.time.sleep"))
         self.clients = []
 
         def new_client(*args, **kwargs):

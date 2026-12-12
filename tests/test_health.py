@@ -124,7 +124,8 @@ class TestStrandHealth(unittest.TestCase):
     def test_external_power_off_requires_stream_rearm(self):
         dev = self.manager._add_device("192.0.2.7")
         dev.mode = "stream"
-        dev._razer_armed = True
+        dev._output.ensure_stream(dev.brightness)
+        self.client.razer_arm.reset_mock()
         self.client.get_status.return_value = {"onOff": 0}
         dev.poll_status_once()
         dev.apply_command({"on": True})
