@@ -18,8 +18,8 @@ def generate_cone_spiral(
     clockwise: bool = True,
 ) -> list[Point3D]:
     """Generate a cone with more pixels near the wide base than near the tip."""
-    if count < 1:
-        raise ValueError("A layout needs at least one pixel")
+    if type(count) is not int or count < 1:
+        raise ValueError("Pixel count must be a positive integer")
     pts: list[Point3D] = []
     direction = -1.0 if clockwise else 1.0
     for i in range(count):

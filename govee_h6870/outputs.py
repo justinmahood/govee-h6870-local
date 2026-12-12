@@ -27,13 +27,25 @@ class H6870Output:
     """Write logical frames to an already armed client. The caller owns the client."""
 
     capabilities = H6870_CAPABILITIES
-    pixel_count = capabilities.pixel_count
+
+    @property
+    def pixel_count(self) -> int:
+        return LED_COUNT
 
     def __init__(self, client: GoveeLanClient, *, reverse: bool = False) -> None:
         self.client = client
         self.reverse = reverse
 
+    @property
+    def reverse(self) -> bool:
+        return self._reverse
+
+    @reverse.setter
+    def reverse(self, value: bool) -> None:
+        self._reverse = bool(value)
+
     def write_frame(self, frame: Frame) -> None:
+        check_frame_size(self, frame)
         # The paired pixels differ at either end. Reverse before averaging pairs.
         pixels = map_250_to_243(frame[::-1] if self.reverse else frame)
         self.client.razer_colors(pixels)

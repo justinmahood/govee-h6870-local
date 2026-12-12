@@ -30,8 +30,8 @@ class VirtualOutput:
     """In-memory output for previews and tests, retaining only the latest frame."""
 
     def __init__(self, pixel_count: int) -> None:
-        if pixel_count < 1:
-            raise ValueError("An output needs at least one pixel")
+        if type(pixel_count) is not int or pixel_count < 1:
+            raise ValueError("Pixel count must be a positive integer")
         self._pixel_count = pixel_count
         self.last_frame: tuple[RGB, ...] | None = None
 

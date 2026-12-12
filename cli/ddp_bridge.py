@@ -19,11 +19,12 @@ import struct
 import sys
 import time
 from pathlib import Path
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from govee_h6870.outputs import H6870Output
 from govee_h6870.protocol import LED_COUNT, RAZER_COUNT, GoveeLanClient, RGB, discover
+from govee_h6870.rendering import Frame
 
 DDP_PORT = 4048
 ARTNET_PORT = 6454
@@ -47,6 +48,20 @@ class StrandOutput:
     start_led: int
     led_count: int = LEDS_PER_STRAND
     reverse: bool = False
+    _output: H6870Output = field(init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        self._output = H6870Output(self.client, reverse=self.reverse)
+
+    def write_frame(self, leds: Frame) -> None:
+        if len(leds) == LED_COUNT:
+            self._output.client = self.client
+            self._output.reverse = self.reverse
+            self._output.write_frame(leds)
+        else:
+            # Preserve the CLI's direct Razer mode for custom pixel counts.
+            pixels = leds[::-1] if self.reverse else leds
+            self.client.razer_colors(pixels[:RAZER_COUNT], gradient=False)
 
 
 class H6870Bridge:
@@ -118,13 +133,7 @@ class H6870Bridge:
             leds: list[RGB] = [
                 (chunk[i], chunk[i + 1], chunk[i + 2]) for i in range(0, len(chunk), 3)
             ]
-            if len(leds) == LED_COUNT:
-                H6870Output(s.client, reverse=s.reverse).write_frame(leds)
-            else:
-                # Preserve the CLI's direct Razer mode for custom pixel counts.
-                if s.reverse:
-                    leds.reverse()
-                s.client.razer_colors(leds[:RAZER_COUNT], gradient=False)
+            s.write_frame(leds)
 
         self._last_push = now
         self._last_frame_rx = now

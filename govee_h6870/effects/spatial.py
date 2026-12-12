@@ -1037,6 +1037,8 @@ def _eff_2d_fire(points: list[Point3D], get_speed, _get_pal) -> EffectRenderer:
     heat = [0.0] * n
 
     def render(_t: float) -> list[RGB]:
+        if not n:
+            return []
         steps = 1 if get_speed() < 65 else 2
         for _ in range(steps):
             for i in range(n):
@@ -1103,6 +1105,8 @@ def _eff_2d_comet(points: list[Point3D], get_speed, get_pal) -> EffectRenderer:
     last_t = [0.0]
 
     def render(t: float) -> list[RGB]:
+        if not n:
+            return []
         dt = max(0.0, min(0.1, t - last_t[0]))
         last_t[0] = t
         phase[0] += dt * 70.0 * _speed_factor(get_speed())
