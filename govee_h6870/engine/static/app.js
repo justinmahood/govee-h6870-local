@@ -113,6 +113,23 @@
     return devices.find(d => d.id === selectedId) || devices[0] || groups[0] || null;
   }
 
+  // Older engine snapshots contain only H6870 strands and groups.
+  function capabilities(d) {
+    if (!d) return {};
+    if ('capabilities' in d) return d.capabilities || {};
+    return {
+      pixel_count: d.led_count ?? 250,
+      calibration_pixel_count: d.razer_count ?? 243,
+      kelvin_range: [2000, 9000],
+      onboard_scenes: true,
+      status_readback: true,
+    };
+  }
+
+  function deviceLabel(d) {
+    return d.driver === 'virtual' ? `Virtual RGB · ${capabilities(d).pixel_count} pixels` : d.ip;
+  }
+
   function targetApiBase(t) {
     if (!t) return '';
     return t.kind === 'unified_group'
@@ -154,7 +171,7 @@
     },
     syncArbiter: {
       title: 'Frame Arbiter Priority',
-      html: 'Only one live source drives the 250 LEDs at a time.<span class="dir"><strong>Off (Manual):</strong> blocks automatic audio/DDP takeover; manual controls and WLED HTTP state still work.</span><span class="dir"><strong>Sendspin:</strong> Sendspin (priority 20) &gt; DDP (12) &gt; WLED AudioSync (10).</span><span class="dir"><strong>WLED Sync / DDP:</strong> pauses Sendspin; DDP (15) &gt; WLED AudioSync (10).</span>'
+      html: 'Only one live source drives a strand at a time.<span class="dir"><strong>Off (Manual):</strong> blocks automatic audio/DDP takeover; manual controls and WLED HTTP state still work.</span><span class="dir"><strong>Sendspin:</strong> Sendspin (priority 20) &gt; DDP (12) &gt; WLED AudioSync (10).</span><span class="dir"><strong>WLED Sync / DDP:</strong> pauses Sendspin; DDP (15) &gt; WLED AudioSync (10).</span>'
     },
     maSens: {
       title: 'Audio Sensitivity (10–300%)',
@@ -210,7 +227,7 @@
     },
     liveThresh: {
       title: 'Live Blob Contrast Threshold (10–120)',
-      html: 'Local peak-vs-ring brightness contrast needed to track an LED.<span class="dir"><strong>Default (32):</strong> detects all 500 bulbs while rejecting ambient room walls.</span><span class="dir"><strong>Lower (18–26):</strong> picks up dimmer or recessed interior bulbs.</span><span class="dir"><strong>Higher (45–70):</strong> filters out glossy ornament reflections.</span>'
+      html: 'Local peak-vs-ring brightness contrast needed to track an LED.<span class="dir"><strong>Default (32):</strong> detects the bulbs while rejecting ambient room walls.</span><span class="dir"><strong>Lower (18–26):</strong> picks up dimmer or recessed interior bulbs.</span><span class="dir"><strong>Higher (45–70):</strong> filters out glossy ornament reflections.</span>'
     },
     layerAxis: {
       title: 'Geometry Axis',
@@ -346,6 +363,7 @@
     document.querySelectorAll('.panel').forEach(p => {
       p.classList.toggle('active', p.id === 'tab-' + tabName);
     });
+    updateVirtualPreview();
     hideTooltip(true);
     if (prevTab === 'mapper' && tabName !== 'mapper' && liveMapper?.isRunning()) {
       liveMapper.cancel();
@@ -418,23 +436,28 @@
       joint_camera_map: 'Joint Camera 3D',
     };
     const isGrp = d && d.kind === 'unified_group';
+    const caps = capabilities(d);
+    const countLabel = `${caps.pixel_count ?? 0} logical` +
+      (caps.calibration_pixel_count ? ` (${caps.calibration_pixel_count} Razer)` : '');
     const hwRows = d ? (isGrp ? [
       ['Unified Canvas', d.name],
       ['Arrangement', arrNames[d.arrangement] || d.arrangement],
       ['Member Strands', (d.member_names || d.member_ids || []).join(' + ') || 'None'],
-      ['Total LEDs', `${d.led_count || 0} logical (${d.razer_count || 0} Razer)`],
+      ['Total LEDs', countLabel],
       ['3D Geometry', d.has_joint_camera_map && d.arrangement === 'joint_camera_map' ? 'Joint Camera 3D Map' : `Composed (${d.arrangement})`],
       ['Engine mode', `${d.on ? 'ON' : 'OFF'} / ${d.mode}`],
     ] : [
       ['Device', d.name],
       ['Model / SKU', d.sku || 'H6870'],
-      ['LAN Address', `${d.ip}:4003`],
-      ['LEDs', '250 logical (243 Razer)'],
+      ...(d.ip ? [['LAN Address', `${d.ip}:4003`]] : []),
+      ['LEDs', countLabel],
       ['3D Geometry', d.has_camera_map ? 'Calibrated Camera 3D' : 'Parametric Cone Spiral'],
-      ['Controller', d.reachable === undefined ? 'Unknown' : d.reachable ? 'Reachable' : 'Unavailable'],
-      ['Last status reply', d.last_seen ? new Date(d.last_seen).toLocaleString() : 'None'],
+      ...(caps.status_readback ? [
+        ['Controller', d.reachable === undefined ? 'Unknown' : d.reachable ? 'Reachable' : 'Unavailable'],
+        ['Last status reply', d.last_seen ? new Date(d.last_seen).toLocaleString() : 'None'],
+      ] : [['Status source', 'Engine']]),
       ['Engine mode', `${d.on ? 'ON' : 'OFF'} / ${d.mode}`],
-    ]) : [['Status', 'No H6870 device configured']];
+    ]) : [['Status', 'No device configured']];
     $('diagHw').innerHTML = hwRows.map(([k, v]) =>
       `<div class="kv-row"><span class="kv-k">${esc(k)}</span><span class="kv-v">${esc(v)}</span></div>`
     ).join('');
@@ -483,8 +506,6 @@
     if (liveMapper?.isRunning()) liveMapper.cancel();
     selectedId = devId;
     renderUI();
-    loadCurrentMap();
-    pushDesignerConfig();
   }
 
   function renderStrandStrip() {
@@ -500,7 +521,7 @@
       const isSel = dev.id === selectedId;
       const dotCls = dev.reachable === false ? 'warn' : (dev.on ? 'ok' : '');
       const modeLbl = dev.reachable === false ? 'offline' : (dev.on ? dev.mode : 'off');
-      return `<button type="button" class="strand-pill ${isSel ? 'selected' : ''}" data-sid="${esc(dev.id)}" title="Switch to ${esc(dev.name)} (${esc(dev.ip)})">
+      return `<button type="button" class="strand-pill ${isSel ? 'selected' : ''}" data-sid="${esc(dev.id)}" title="Switch to ${esc(dev.name)} (${esc(deviceLabel(dev))})">
         <span class="strand-idx">#${idx + 1}</span>
         <span class="dot ${dotCls}"></span>
         <span>${esc(dev.name)}</span>
@@ -529,7 +550,7 @@
   function renderStrandManagement(force = false) {
     const box = $('strandMgmtList');
     if (!box) return;
-    const sig = devices.map(d => `${d.id}:${d.name}:${d.ip}:${d.reverse}:${d.turns}:${d.top_down}:${d.id === selectedId}`).join('|');
+    const sig = devices.map(d => `${d.id}:${d.name}:${deviceLabel(d)}:${capabilities(d).pixel_count}:${d.reverse}:${d.turns}:${d.top_down}:${d.id === selectedId}`).join('|');
     if (!force && sig === _lastMgmtSig) {
       return;
     }
@@ -540,17 +561,19 @@
     }
     _lastMgmtSig = sig;
     if (!devices.length) {
-      box.innerHTML = '<div class="info-box">No strands registered yet. Click Discover LAN or add a device by IP below.</div>';
+      box.innerHTML = '<div class="info-box">No strands registered yet. Click Discover LAN or add a device below.</div>';
       return;
     }
+    let offset = 0;
     box.innerHTML = devices.map((dev, idx) => {
-      const ledStart = idx * 250;
-      const ledEnd = ledStart + 249;
+      const ledStart = offset;
+      offset += capabilities(dev).pixel_count;
+      const ledEnd = offset - 1;
       return `<div class="strand-mgmt-row ${dev.id === selectedId ? 'selected' : ''}" data-did="${esc(dev.id)}">
         <div class="row" style="gap:8px;flex:1;min-width:240px">
           <span class="strand-seg-tag">Seg ${idx} &middot; LEDs ${ledStart}&ndash;${ledEnd}</span>
           <input type="text" class="sm-name" value="${esc(dev.name)}" style="min-width:140px;flex:1;max-width:210px" aria-label="Strand name" />
-          <span class="hex-tag">${esc(dev.ip)}</span>
+          <span class="hex-tag">${esc(deviceLabel(dev))}</span>
         </div>
         <div class="row" style="gap:8px">
           <label class="check-pill" title="Reverse LED order along strand">
@@ -633,7 +656,6 @@
           $('addDevStatus').textContent = `Removed ${dev ? dev.name : did}.`;
           renderStrandManagement(true);
           renderUI();
-          if (selectedId) loadCurrentMap();
         } catch (err) {
           $('addDevStatus').textContent = 'Remove failed: ' + err.message;
         }
@@ -679,7 +701,7 @@
     }
 
     if (!groups.length) {
-      box.innerHTML = '<div class="info-box">No unified 3D canvas groups yet. Combine 2+ strands below to run 500-LED effects, visualizers, Designer previews, and xLights exports across one shared 3D space.</div>';
+      box.innerHTML = '<div class="info-box">No unified 3D canvas groups yet. Combine 2+ strands below to run effects, visualizers, Designer previews, and xLights exports across one shared 3D space.</div>';
       return;
     }
 
@@ -755,7 +777,6 @@
         $('groupStatus').textContent = `Deleted ${grp ? grp.name : gid}.`;
         renderGroupManagement(true);
         renderUI();
-        if (selectedId) loadCurrentMap();
       };
     });
   }
@@ -774,9 +795,86 @@
     $('groupStatus').textContent = `Created ${res.group ? res.group.name : name} (${res.group ? res.group.led_count : 0} LEDs).`;
     renderGroupManagement(true);
     renderUI();
-    loadCurrentMap();
-    pushDesignerConfig();
   };
+
+  // Sample displayed output only while the virtual strand is in view.
+  let previewRequest = null;
+  function updateVirtualPreview() {
+    const d = currentDev();
+    const canvas = $('virtualStrip');
+    const show = d?.driver === 'virtual' && !document.hidden && $('tab-control').classList.contains('active');
+    const id = show ? d.id : null;
+    const width = show ? capabilities(d).pixel_count : 0;
+    if (!show && !previewRequest) return;
+    if (id === previewRequest?.id && width === previewRequest.width) return;
+    previewRequest?.cancel();
+    previewRequest = null;
+    canvas.hidden = true;
+    if (!show) return;
+
+    const controller = new AbortController();
+    const ctx = canvas.getContext('2d');
+    canvas.width = width;
+    let timer;
+    previewRequest = { id, width, cancel() { clearTimeout(timer); controller.abort(); } };
+
+    async function sample() {
+      try {
+        const response = await fetch(relUrl(`${targetApiBase(d)}/frame`), { signal: controller.signal });
+        const frame = await response.json();
+        if (controller.signal.aborted) return;
+        if (!response.ok || frame.id !== id || frame.pixels?.length !== canvas.width) {
+          canvas.hidden = true;
+        } else {
+          const image = ctx.createImageData(canvas.width, 1);
+          frame.pixels.forEach((rgb, i) => image.data.set([...rgb, 255], i * 4));
+          ctx.putImageData(image, 0, 0);
+          canvas.hidden = false;
+        }
+      } catch {
+        if (!controller.signal.aborted) canvas.hidden = true;
+      }
+      if (!controller.signal.aborted) timer = setTimeout(sample, 250);
+    }
+    sample();
+  }
+
+  document.addEventListener('visibilitychange', updateVirtualPreview);
+
+  function renderDeviceControls(d) {
+    const caps = capabilities(d);
+    const bounds = caps.kelvin_range;
+    $('solidTitle').textContent = bounds ? 'Solid Color & White' : 'Solid Color';
+    $('solidDescription').textContent = d?.driver === 'virtual' ? deviceLabel(d)
+      : d ? `${caps.pixel_count ?? 0} logical pixels` : 'Select a strand or group to control its color';
+    $('whiteControls').hidden = !bounds;
+    if (bounds) {
+      const slider = $('rngKelvin');
+      [slider.min, slider.max] = bounds;
+      slider.value = d.kelvin || 2700;
+      $('lblKelvin').textContent = slider.value + 'K';
+      document.querySelectorAll('.kelvin-quick').forEach(btn => {
+        btn.disabled = +btn.dataset.k < bounds[0] || +btn.dataset.k > bounds[1];
+      });
+    }
+
+    const scenes = document.querySelector('.tab[data-tab="scenes"]');
+    scenes.hidden = !caps.onboard_scenes;
+    if (scenes.hidden && scenes.classList.contains('active')) switchTab('control');
+    const canScan = caps.calibration_pixel_count > 0;
+    $('mapGrid').hidden = !caps.pixel_count;
+    $('mapGrid').classList.toggle('without-scanner', !canScan);
+    $('scannerCard').hidden = !canScan;
+    $('btnUseCone').hidden = !canScan;
+    if (!canScan && video.srcObject) {
+      if (isCapturing) captureAborted = true;
+      video.srcObject.getTracks().forEach(track => track.stop());
+      video.srcObject = null;
+      cameraReady = false;
+      $('btnCapture').disabled = true;
+    }
+    updateVirtualPreview();
+  }
 
   function renderUI() {
     renderWsPill();
@@ -790,7 +888,7 @@
     }
     if (devices.length) {
       optsHtml += (groups.length ? '<optgroup label="Individual Strands">' : '') +
-        devices.map(d => `<option value="${esc(d.id)}">${esc(d.name)} (${esc(d.ip)})</option>`).join('') +
+        devices.map(d => `<option value="${esc(d.id)}">${esc(d.name)} (${esc(deviceLabel(d))})</option>`).join('') +
         (groups.length ? '</optgroup>' : '');
     }
     sel.innerHTML = optsHtml || '<option value="">No device found</option>';
@@ -798,6 +896,8 @@
     if (validIds.size) {
       selectedId = validIds.has(prev) ? prev : (devices[0] ? devices[0].id : 'group:' + groups[0].id);
       sel.value = selectedId;
+    } else {
+      selectedId = null;
     }
 
     const d = currentDev();
@@ -806,15 +906,16 @@
     renderStrandManagement();
     renderGroupManagement();
     renderDiagnostics(d);
+    renderDeviceControls(d);
     $('btnDesTree').disabled = !d?.on;
-    if (!d?.on && desSendToTree) {
-      desSendToTree = false;
-      pushDesignerConfig();
-    }
+    const stopDesigner = !d?.on && desSendToTree;
+    if (stopDesigner) desSendToTree = false;
+    const targetChanged = syncMapTarget(d);
+    if (targetChanged || stopDesigner) pushDesignerConfig();
     updateDesTreeBtn();
 
     if (!d) {
-      $('ownerLabel').textContent = 'No H6870 found — click Discover LAN';
+      $('ownerLabel').textContent = 'Add a device in 3D Map & Setup or discover LAN';
       $('ownerPill').className = 'owner-pill';
       $('ownerDot').className = 'dot warn';
       $('btnPowerToggle').classList.remove('on');
@@ -907,8 +1008,6 @@
     const hex = rgbToHex(d.rgb);
     $('colSolid').value = hex;
     $('lblHex').textContent = hex.toUpperCase();
-    $('rngKelvin').value = d.kelvin || 2700;
-    $('lblKelvin').textContent = (d.kelvin || 2700) + 'K';
     $('rngSpeed').value = d.speed;
     $('lblSpeed').textContent = d.speed;
     if (!yawDragging) {
@@ -1125,14 +1224,7 @@
   }
 
   // ---------- Wire Global & Control Events ----------
-  $('devSelect').onchange = e => {
-    flushYaw();
-    yawDragging = false;
-    selectedId = e.target.value;
-    renderUI();
-    loadCurrentMap();
-    pushDesignerConfig();
-  };
+  $('devSelect').onchange = e => selectStrand(e.target.value);
 
   $('btnDiscover').onclick = async () => {
     const btn = $('btnDiscover');
@@ -1401,13 +1493,25 @@
   $('btnApplyCustomPal').onclick = () => sendCmd({ custom_colors: [$('cp1').value, $('cp2').value, $('cp3').value] });
   $('btnClearCustomPal').onclick = () => sendCmd({ palette: 'Default' });
 
+  $('addDriver').onchange = () => {
+    const virtual = $('addDriver').value === 'virtual';
+    $('txtAddIp').hidden = virtual;
+    $('addPixels').hidden = !virtual;
+    $('addDevStatus').textContent = '';
+  };
+  $('addDriver').onchange();
+
   $('btnAddDevice').onclick = async () => {
+    const virtual = $('addDriver').value === 'virtual';
+    const pixels = $('txtAddPixels');
     const ip = $('txtAddIp').value.trim();
     const name = $('txtAddName').value.trim();
-    if (!ip) { $('addDevStatus').textContent = 'Enter a LAN IP address.'; return; }
+    if (virtual && !pixels.reportValidity()) return;
+    if (!virtual && !ip) { $('addDevStatus').textContent = 'Enter a LAN IP address.'; return; }
     $('addDevStatus').textContent = 'Adding...';
+    $('btnAddDevice').disabled = true;
     try {
-      const payload = { ip };
+      const payload = virtual ? { driver: 'virtual', pixel_count: pixels.valueAsNumber } : { ip };
       if (name) payload.name = name;
       const r = await api('./api/devices', payload);
       if (r.error) {
@@ -1415,14 +1519,15 @@
         return;
       }
       if (r.devices) devices = r.devices;
-      if (r.device && r.device.id) selectedId = r.device.id;
+      if (r.device?.id && r.device.id !== selectedId) selectStrand(r.device.id);
+      else renderUI();
       $('txtAddIp').value = '';
       $('txtAddName').value = '';
-      $('addDevStatus').textContent = `Added ${r.device ? r.device.name : ip}.`;
-      renderUI();
-      loadCurrentMap();
+      $('addDevStatus').textContent = `Added ${r.device?.name || name || ip}.`;
     } catch (e) {
       $('addDevStatus').textContent = 'Failed: ' + e.message;
+    } finally {
+      $('btnAddDevice').disabled = false;
     }
   };
 
@@ -1452,7 +1557,6 @@
           renderDesPresetPicker();
         }
         renderUI();
-        if (!currentMapData && (devices.length || groups.length)) loadCurrentMap();
       } else if ((msg.type === 'sendspin_status' || msg.type === 'music_status') && msg.sendspin) {
         sendspinState = msg.sendspin;
         renderUI();
@@ -1475,7 +1579,6 @@
         }
         renderGroupManagement(true);
         renderUI();
-        if (selectedId) loadCurrentMap();
       } else if (msg.type === 'group_update' && msg.group) {
         const idx = groups.findIndex(g => g.id === msg.group.id);
         if (idx >= 0) groups[idx] = msg.group;
@@ -1488,7 +1591,6 @@
         }
         renderStrandManagement(true);
         renderUI();
-        if (selectedId) loadCurrentMap();
       } else if ((msg.type === 'device_update' || msg.type === 'state') && msg.device) {
         const idx = devices.findIndex(d => d.id === msg.device.id);
         if (idx >= 0) devices[idx] = msg.device;
@@ -1516,6 +1618,26 @@
   };
 
   let currentMapData = null;
+  let mapTarget = '';
+  let mapRequest = 0;
+
+  // Registration may arrive over WebSocket before the matching HTTP response.
+  // Refresh both views on the actual selection change, whichever event caused it.
+  function syncMapTarget(d) {
+    const key = d ? JSON.stringify([targetApiBase(d), capabilities(d).pixel_count,
+      d.member_ids, d.arrangement, d.offsets, d.turns, d.top_down, d.has_camera_map, d.has_joint_camera_map]) : '';
+    if (key === mapTarget) return false;
+    mapTarget = key;
+    ++mapRequest;
+    currentMapData = null;
+    desFrameBytes = null;
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+    desCtx.clearRect(0, 0, desCanvas.width, desCanvas.height);
+    $('mapMetaBox').textContent = d ? 'Loading active 3D map...' : '';
+    if (d) loadCurrentMap();
+    return true;
+  }
+
   let previewYaw = 0.6;
   let previewPitch = 0.28;
   let previewAutoSpin = true;
@@ -1527,7 +1649,7 @@
 
   function updateCaptureBtnLabel() {
     const d = currentDev();
-    const totalRazer = d?.razer_count || 243;
+    const totalRazer = capabilities(d).calibration_pixel_count || 0;
     const estSec = Math.round((totalRazer * 0.145) / 5) * 5;
     if (!isCapturing) {
       $('btnCapture').textContent = `Capture Angle (~${estSec}s)`;
@@ -1537,10 +1659,14 @@
   async function loadCurrentMap() {
     const d = currentDev();
     if (!d) return;
+    const request = ++mapRequest;
     try {
-      currentMapData = await api(`${targetApiBase(d)}/map`);
-      const maxR = currentMapData.razer_count || 243;
-      $('prog').max = maxR;
+      const map = await api(`${targetApiBase(d)}/map`);
+      if (request !== mapRequest) return;
+      if (map.error) throw new Error(map.error);
+      currentMapData = map;
+      const maxR = capabilities(d).calibration_pixel_count || 0;
+      $('prog').max = Math.max(1, maxR);
       if (!isCapturing) {
         $('prog').value = 0;
         $('lblProg').textContent = `0 / ${maxR}`;
@@ -1549,7 +1675,7 @@
       updateMapMetaBox();
       draw3DMap();
     } catch (e) {
-      $('mapMetaBox').textContent = 'Failed loading active 3D map: ' + e.message;
+      if (request === mapRequest) $('mapMetaBox').textContent = 'Failed loading active 3D map: ' + e.message;
     }
   }
 
@@ -1590,7 +1716,7 @@
         ? `<strong>${esc(arrLabel)} Map</strong> (${m.led_count} LEDs across ${m.strand_count} strands · ${m.captures_used || '?'} views)<br>` +
           `2+ views: <strong>${st.multi_view_leds ?? '?'}</strong> · 1 view: <strong>${st.single_view_leds ?? '?'}</strong> · Wrapped: <strong>${st.interpolated_leds ?? '?'}</strong>${sfmExtra}${esc(pend)}`
         : `<strong>Unified ${esc(arrLabel)} Canvas</strong> (${m.led_count} LEDs across ${m.strand_count} strands)<br>` +
-          `Drag to inspect the combined 3D canvas, download a combined .xmodel, or run a Live Video 3D Scan on the right.${esc(pend)}`;
+          `Drag to inspect the combined canvas or download a combined .xmodel.${esc(pend)}`;
       return;
     }
     if (m.has_camera_map) {
@@ -1610,7 +1736,7 @@
       $('mapMetaBox').className = 'info-box';
       $('mapMetaBox').innerHTML =
         `<strong>Default Parametric Cone Spiral</strong> (${m.led_count} LEDs · ${m.turns || 11} turns · ${m.top_down ? 'top-down' : 'bottom-up'})<br>` +
-        `Drag the 3D view to inspect wrap geometry, or run a Live Video 3D Scan on the right to calibrate.${esc(pend)}`;
+        `Drag the 3D view to inspect wrap geometry.${esc(pend)}`;
     }
   }
 
@@ -1834,8 +1960,13 @@
         video: { facingMode: 'environment', width: { ideal: 480 }, height: { ideal: 360 } },
         audio: false,
       });
+      if (!capabilities(currentDev()).calibration_pixel_count) {
+        stream.getTracks().forEach(track => track.stop());
+        return;
+      }
       video.srcObject = stream;
       await video.play();
+      if (video.srcObject !== stream) return;
       overlay.width = video.videoWidth || 480;
       overlay.height = video.videoHeight || 360;
       cameraReady = true;
@@ -2128,7 +2259,7 @@
   $('btnCapture').onclick = async () => {
     if (isCapturing) return;
     const d = currentDev();
-    if (!d) return;
+    if (!capabilities(d).calibration_pixel_count) return;
     isCapturing = true;
     captureAborted = false;
     $('btnCapture').disabled = true;
@@ -2139,8 +2270,9 @@
     const thresh = parseInt($('thresh').value, 10) || 45;
     const w = overlay.width, h = overlay.height;
     const base = targetApiBase(d);
-    const totalRazer = d.razer_count || 243;
+    const totalRazer = capabilities(d).calibration_pixel_count;
     const strandCount = d.strand_count || 1;
+    const perStrand = totalRazer / strandCount;
     $('prog').max = totalRazer;
     $('prog').value = 0;
     $('lblProg').textContent = `0 / ${totalRazer}`;
@@ -2162,8 +2294,8 @@
       const pts = [];
       for (let i = 0; i < totalRazer; i++) {
         if (captureAborted) throw new Error('Cancelled by user.');
-        if (strandCount > 1 && i % 243 === 0) {
-          mlog(`Scanning strand ${Math.floor(i / 243) + 1} of ${strandCount} (frames ${i + 1}–${Math.min(totalRazer, i + 243)})...`);
+        if (strandCount > 1 && i % perStrand === 0) {
+          mlog(`Scanning strand ${Math.floor(i / perStrand) + 1} of ${strandCount} (frames ${i + 1}–${Math.min(totalRazer, i + perStrand)})...`);
         }
         await mapperRequest('pattern', { mode: 'single', k: i, session });
         await sleep(115);
@@ -2208,7 +2340,7 @@
     const d = currentDev();
     if (!d) return;
     await api(`${targetApiBase(d)}/mapper/reset`, {});
-    const totalRazer = d.razer_count || 243;
+    const totalRazer = capabilities(d).calibration_pixel_count;
     $('prog').value = 0;
     $('lblProg').textContent = `0 / ${totalRazer}`;
     mlog('Cleared pending captures.');

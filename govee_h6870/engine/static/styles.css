@@ -458,6 +458,28 @@ html, body {
   color: var(--warn-text);
 }
 
+#virtualStrip {
+  width: 100%;
+  height: 24px;
+  image-rendering: pixelated;
+  border-radius: var(--radius-sm);
+  background: #000;
+  border: 1px solid var(--border-subtle);
+}
+
+#mapGrid.without-scanner {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+#mapGrid.without-scanner .stage-frame {
+  max-width: 540px;
+  margin-inline: auto;
+}
+
+#mapGrid[hidden], #scannerCard[hidden], .tab[hidden], #btnUseCone[hidden], #txtAddIp[hidden] {
+  display: none;
+}
+
 /* ---------- Primary Navigation Tabs ---------- */
 
 .nav-tabs {

@@ -17,6 +17,13 @@ from .const import DOMAIN
 _LOGGER = logging.getLogger(__name__)
 
 
+def supports_onboard_scenes(target: dict[str, Any]) -> bool:
+    """Engines predating capabilities only managed H6870 strands."""
+    if "capabilities" not in target:
+        return True
+    return bool((target["capabilities"] or {}).get("onboard_scenes"))
+
+
 class GoveeH6870Client:
     """Maintains a persistent WebSocket to the H6870 Add-on and notifies HA entities on push."""
 

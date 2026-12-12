@@ -11,7 +11,7 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
-from .coordinator import GoveeH6870Client
+from .coordinator import GoveeH6870Client, supports_onboard_scenes
 from .entity import H6870BaseEntity, H6870EngineEntity, H6870GroupBaseEntity
 
 _SYNC_OPTIONS = ["off", "sendspin", "wled_ddp"]
@@ -39,14 +39,14 @@ async def async_setup_entry(
     def _add_for_device(dev_id: str) -> None:
         if dev_id not in known:
             known.add(dev_id)
-            async_add_entities(
-                [
-                    H6870PaletteSelect(client, dev_id),
-                    H6870AllScenesSelect(client, dev_id),
-                    H6870SyncSourceSelect(client, dev_id),
-                    H6870MusicVisualizerSelect(client, dev_id),
-                ]
-            )
+            entities = [
+                H6870PaletteSelect(client, dev_id),
+                H6870SyncSourceSelect(client, dev_id),
+                H6870MusicVisualizerSelect(client, dev_id),
+            ]
+            if supports_onboard_scenes(client.devices[dev_id]):
+                entities.insert(1, H6870AllScenesSelect(client, dev_id))
+            async_add_entities(entities)
 
     def _add_for_group(grp_id: str) -> None:
         if grp_id not in known_groups:
