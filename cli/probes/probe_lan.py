@@ -11,7 +11,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
-from govee_h6870.protocol.lan import (
+from govee_h6870.protocol import (
     GoveeLanClient,
     build_ble_frame,
     build_razer_arm,

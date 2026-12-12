@@ -10,8 +10,8 @@ from __future__ import annotations
 import math
 from typing import Any, Sequence
 
-from ..protocol.lan import RGB
-from .spatial import LED_COUNT, RAZER_COUNT, Point3D, razer_index_to_physical_250
+from ..protocol import LED_COUNT, RAZER_COUNT, RGB, razer_index_to_physical_250
+from .spatial import Point3D
 
 # High-contrast, camera-friendly pure primaries (slightly below 255 to reduce sensor core clipping)
 SYMBOL_COLORS: tuple[RGB, RGB, RGB] = (

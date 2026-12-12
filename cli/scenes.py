@@ -9,146 +9,19 @@ with zero cloud communication.
 from __future__ import annotations
 
 import argparse
-import base64
-import json
 from pathlib import Path
 import sys
 import time
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from govee_h6870.protocol.lan import GoveeLanClient, build_ble_frame, discover, resolve_device_ip
-from govee_h6870.scenes.catalog import CATALOG_PATH
-
-FIRST_CAPACITY = 15
-NEXT_CAPACITY = 17
-SCENE_HEADERS = {1: 0x01, 2: 0x02, 3: 0x07, 4: 0x04, 5: 0x58, 6: 0x0A}
-DIY_HEADERS = {0x00: [0x04], 0x41: [0x58, 0x5A]}
-
-
-def load_scenes(path: Path = CATALOG_PATH) -> list[dict[str, Any]]:
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    scenes: list[dict[str, Any]] = []
-    for cat in raw.get("data", {}).get("categories", []):
-        cat_name = cat.get("categoryName", "")
-        for sc in cat.get("scenes", []):
-            eff = (sc.get("lightEffects") or [{}])[0]
-            code = eff.get("sceneCode")
-            if code is None:
-                code = sc.get("sceneCode")
-            if code is None:
-                continue
-            speed_cfg = {}
-            si = eff.get("speedInfo") or {}
-            if si.get("config"):
-                try:
-                    speed_cfg = json.loads(si["config"])
-                except json.JSONDecodeError:
-                    pass
-            scenes.append(
-                {
-                    "category": cat_name,
-                    "name": sc.get("sceneName", str(code)),
-                    "scene_id": sc.get("sceneId"),
-                    "code": int(code),
-                    "type": int(eff.get("sceneType") or 0),
-                    "cmd_version": int(eff.get("cmdVersion") or 0),
-                    "param": eff.get("scenceParam") or "",
-                    "diy_code": eff.get("diyEffectCode") or [],
-                    "sup_speed": bool(si.get("supSpeed")),
-                    "speed_cfg": speed_cfg,
-                }
-            )
-    return scenes
-
-
-def build_a3_scene_frames(header: list[int], payload: bytes) -> list[bytes]:
-    """Pack a scene parameter payload into Govee's 20-byte `A3` multi-frame format."""
-    capacity = FIRST_CAPACITY - len(header)
-    first = [0xA3, 0x00, 0x01, 0x00, *header, *payload[:capacity]]
-    rest = payload[capacity:]
-    chunks = [rest[i : i + NEXT_CAPACITY] for i in range(0, len(rest), NEXT_CAPACITY)]
-    frames = [first]
-    frames.extend([0xA3, idx, *chunk] for idx, chunk in enumerate(chunks[:-1], start=1))
-    frames.append([0xA3, 0xFF, *(chunks[-1] if chunks else b"")])
-    first[3] = len(frames)
-    return [build_ble_frame(bytes(f)) for f in frames]
-
-
-def _mutate_type5_payload(
-    payload: bytes,
-    speed: int | None = None,
-    colors: list[tuple[int, int, int]] | None = None,
-) -> bytes:
-    """Optionally override speed and/or RGB palette in a simple 0x49 type=5 scene payload.
-
-    Standard single-layer 0x49 layout (e.g. Christmas Stripe B, Rainbow B):
-      [0] 0x49
-      [1..2] u16_le remaining length
-      [3] layer_count (or effect_id)
-      ...
-      trailing: <color_count> (R G B)*color_count
-    """
-    buf = bytearray(payload)
-    if speed is not None and len(buf) > 6:
-        buf[6] = max(0, min(100, int(speed)))
-    if colors:
-        # Locate trailing `<N> (R G B)*N` palette at end of payload
-        for n in range(1, 16):
-            tail_len = 1 + 3 * n
-            if len(buf) > tail_len + 4 and buf[-tail_len] == n:
-                new_tail = bytearray([len(colors)])
-                for r, g, b in colors:
-                    new_tail.extend((r & 0xFF, g & 0xFF, b & 0xFF))
-                buf = buf[:-tail_len] + new_tail
-                # Update u16_le payload length (bytes after byte 2)
-                new_len = len(buf) - 3
-                buf[1] = new_len & 0xFF
-                buf[2] = (new_len >> 8) & 0xFF
-                break
-    return bytes(buf)
-
-
-def build_scene_packets(
-    scene: dict[str, Any],
-    type5_mode: str = "strip-58",
-    type2_header: int | None = None,
-    speed: int | None = None,
-    colors: list[tuple[int, int, int]] | None = None,
-) -> list[bytes]:
-    """Construct the `ptReal` 20-byte frames for any H6870 scene (type 0, 2, or 5)."""
-    code = scene["code"]
-    scene_type = scene["type"]
-    param_b64 = scene.get("param") or ""
-    payload = base64.b64decode(param_b64) if param_b64 else b""
-
-    frames: list[bytes] = []
-    if payload:
-        if scene_type == 5:
-            if speed is not None or colors:
-                payload = _mutate_type5_payload(payload, speed=speed, colors=colors)
-            if type5_mode == "strip-58":
-                prefix = DIY_HEADERS.get(payload[0], [0x58])
-                frames = build_a3_scene_frames(prefix, payload[1:])
-            elif type5_mode == "keep-raw":
-                frames = build_a3_scene_frames([], payload)
-            elif type5_mode == "keep-58":
-                frames = build_a3_scene_frames([0x58], payload)
-            elif type5_mode == "strip-04":
-                frames = build_a3_scene_frames([0x04], payload[1:])
-            else:
-                raise ValueError(f"Unknown type5_mode: {type5_mode}")
-        elif scene_type == 2:
-            hdr = type2_header if type2_header is not None else 0x02
-            frames = build_a3_scene_frames([hdr], payload)
-        else:
-            hdr = SCENE_HEADERS.get(scene_type)
-            if hdr is not None:
-                frames = build_a3_scene_frames([hdr], payload)
-
-    # Activation frame: 33 05 04 <code_lo> <code_hi>
-    frames.append(build_ble_frame(bytes([0x33, 0x05, 0x04, code & 0xFF, (code >> 8) & 0xFF])))
-    return frames
+from govee_h6870.protocol import (
+    GoveeLanClient,
+    SceneCatalog,
+    build_ble_frame,
+    build_scene_frames,
+    resolve_device_ip,
+)
 
 
 def find_scene(scenes: list[dict[str, Any]], query: str) -> dict[str, Any]:
@@ -169,7 +42,7 @@ def find_scene(scenes: list[dict[str, Any]], query: str) -> dict[str, Any]:
 
 
 def cmd_list(args: argparse.Namespace) -> int:
-    scenes = load_scenes()
+    scenes = SceneCatalog().scenes
     if args.category:
         scenes = [s for s in scenes if args.category.lower() in s["category"].lower()]
     if args.search:
@@ -200,10 +73,10 @@ def _parse_hex_colors(spec: str | None) -> list[tuple[int, int, int]] | None:
 
 
 def cmd_play(args: argparse.Namespace) -> int:
-    scenes = load_scenes()
+    scenes = SceneCatalog().scenes
     scene = find_scene(scenes, args.scene)
     colors = _parse_hex_colors(args.colors)
-    frames = build_scene_packets(
+    frames = build_scene_frames(
         scene,
         type5_mode=args.type5_mode,
         type2_header=args.type2_header,

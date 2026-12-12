@@ -1,31 +1,47 @@
-"""Low-level Govee H6870 LAN UDP and encrypted BLE protocol drivers."""
+"""Local H6870 control. The optional encrypted Bluetooth client lives in .ble."""
 
+from .catalog import PALETTES, SceneCatalog, build_scene_frames
 from .lan import (
     CONTROL_PORT,
+    LED_COUNT,
     LISTEN_PORT,
     MULTICAST_GROUP,
+    RAZER_COUNT,
     RGB,
     SCAN_PORT,
     GoveeDevice,
     GoveeLanClient,
     build_ble_frame,
+    build_razer_arm,
+    build_razer_frame,
     discover,
     map_250_to_243,
+    primary_lan_ip,
+    razer_index_to_physical_250,
     resolve_device_ip,
     xor_checksum,
 )
 
 __all__ = [
     "CONTROL_PORT",
+    "LED_COUNT",
     "LISTEN_PORT",
     "MULTICAST_GROUP",
+    "PALETTES",
+    "RAZER_COUNT",
     "RGB",
     "SCAN_PORT",
     "GoveeDevice",
     "GoveeLanClient",
+    "SceneCatalog",
     "build_ble_frame",
+    "build_razer_arm",
+    "build_razer_frame",
+    "build_scene_frames",
     "discover",
     "map_250_to_243",
+    "primary_lan_ip",
+    "razer_index_to_physical_250",
     "resolve_device_ip",
     "xor_checksum",
 ]

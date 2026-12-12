@@ -12,7 +12,7 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
-from govee_h6870.protocol.lan import (
+from govee_h6870.protocol import (
     GoveeLanClient,
     RGB,
     build_ble_frame,

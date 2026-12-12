@@ -1,25 +1,38 @@
 """Govee H6870 local control library, 3D/audio engine, and bridges."""
 
-from .effects.audio import AudioState, DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, MusicEffectEngine
-from .effects.composer import (
-    ComposedEffectRenderer,
-    EffectPreset,
-    LayerSpec,
-    ModulatorSpec,
-    SyntheticAudioGenerator,
-)
-from .effects.spatial import (
+from typing import TYPE_CHECKING
+
+from .protocol import (
+    GoveeDevice,
+    GoveeLanClient,
     LED_COUNT,
+    PALETTES,
     RAZER_COUNT,
-    STREAM_EFFECTS,
-    Point3D,
-    export_xlights_xml,
-    generate_cone_spiral,
-    triangulate_captures,
+    RGB,
+    SceneCatalog,
+    build_scene_frames,
+    discover,
+    map_250_to_243,
 )
-from .engine.config import EngineConfig
-from .protocol.lan import GoveeDevice, GoveeLanClient, RGB, discover, map_250_to_243
-from .scenes.catalog import PALETTES, SceneCatalog, build_scene_frames
+
+if TYPE_CHECKING:
+    from .effects import (
+        AudioState,
+        ComposedEffectRenderer,
+        DEFAULT_VISUALIZER,
+        EffectPreset,
+        LayerSpec,
+        MUSIC_VISUALIZERS,
+        ModulatorSpec,
+        MusicEffectEngine,
+        Point3D,
+        STREAM_EFFECTS,
+        SyntheticAudioGenerator,
+        export_xlights_xml,
+        generate_cone_spiral,
+        triangulate_captures,
+    )
+    from .engine.config import EngineConfig
 
 __version__ = "0.3.1"
 
@@ -51,3 +64,21 @@ __all__ = [
     "map_250_to_243",
     "triangulate_captures",
 ]
+
+
+def __getattr__(name: str):
+    """Keep legacy app exports lazy so direct control never loads the engine."""
+    if name == "EngineConfig":
+        from .engine.config import EngineConfig as value
+    elif name in __all__:
+        from . import effects
+
+        value = getattr(effects, name)
+    else:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    globals()[name] = value
+    return value
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))

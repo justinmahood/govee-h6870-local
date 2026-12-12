@@ -27,8 +27,7 @@ from govee_h6870.bridges.wled import WLED_AUDIOSYNC_V2_FMT, parse_wled_audiosync
 from govee_h6870.effects.audio import MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
 from govee_h6870.effects.spatial import STREAM_EFFECTS, export_xlights_xml, generate_cone_spiral
 from govee_h6870.engine.server import create_app
-from govee_h6870.protocol.lan import map_250_to_243, xor_checksum
-from govee_h6870.scenes.catalog import SceneCatalog, build_scene_frames
+from govee_h6870.protocol.lan import map_250_to_243
 
 
 class TestStaticAndCatalog(unittest.TestCase):
@@ -76,30 +75,6 @@ class TestStaticAndCatalog(unittest.TestCase):
         self.assertIn("reconfigure", parsed["strings.json"]["config"]["step"])
         for svc in ("play_scene", "play_custom_scene", "stop_effect", "discover"):
             self.assertIn(svc, parsed["strings.json"]["services"])
-
-    def test_scene_catalog_all_161_and_checksums(self) -> None:
-        cat = SceneCatalog()
-        self.assertEqual(len(cat.scenes), 161)
-        for sample_name in ("Twinkle", "Classic Christmas", "Christmas Stripe B"):
-            sc = cat.find(sample_name)
-            self.assertIsNotNone(sc, f"Missing {sample_name}")
-            frames = build_scene_frames(sc)
-            self.assertGreaterEqual(len(frames), 1)
-            for fr in frames:
-                self.assertEqual(len(fr), 20)
-                self.assertEqual(xor_checksum(fr[:19]), fr[19])
-
-    def test_type5_custom_palette_and_speed_mutation(self) -> None:
-        cat = SceneCatalog()
-        sc = cat.find("Christmas Stripe B")
-        assert sc is not None
-        frames = build_scene_frames(sc, speed=50, colors=[(0, 128, 255), (255, 0, 192), (255, 255, 255)])
-        self.assertEqual(len(frames), 3)
-        # First A3 frame should have 0x58 header, updated length 0x11 0x00, speed 0x32, color count 0x03
-        self.assertEqual(frames[0][4], 0x58)
-        self.assertEqual(frames[0][5], 0x11)
-        self.assertEqual(frames[0][10], 50)
-        self.assertEqual(frames[0][14], 3)
 
     def test_all_stream_effects_and_mapping(self) -> None:
         pts = generate_cone_spiral(250)

@@ -7,13 +7,26 @@ flowchart LR
     UI["Web UI and Home Assistant"] --> API["HTTP and WebSocket"]
     API --> Engine["DeviceManager and H6870Device"]
     Bridges["Sendspin, WLED, DDP and Art-Net"] --> Engine
-    Engine --> Effects["Renderers and scene catalog"]
-    Engine --> LAN["GoveeLanClient"]
-    CLI["Direct CLI and library callers"] --> LAN
-    LAN --> Strand["H6870 controller"]
+    Engine --> Effects["Renderers and geometry"]
+    Engine --> Control["H6870 control library"]
+    CLI["Direct CLI and library callers"] --> Control
+    Control --> Strand["H6870 controller"]
 ```
 
 [Protocol notes](PROTOCOL.md) describe the wire format. [Designer and preset reference](PRESETS.md) covers the composer and preview WebSocket.
+
+## Component boundaries
+
+The [control library](../govee_h6870/protocol/README.md) owns discovery, LAN and optional BLE commands, scene data and encoding, and the mapping between 250 physical LEDs and 243 Razer pixels. It has no imports from the engine, renderers, bridges or Home Assistant. A client that sends frames directly owns its timing and must coordinate access to the device.
+
+| Build directory | Distribution | Python import | Contents |
+| --- | --- | --- | --- |
+| `govee_h6870/protocol/` | `govee-h6870-control` | `govee_h6870_control` | Standalone device control |
+| Repository root | `govee-h6870` | `govee_h6870` | Control, rendering, engine, bridges and Web UI |
+
+Both builds use the same control source. While the standalone distribution is unpublished, the root wheel bundles it under `govee_h6870.protocol` so existing installations, CLI scripts and add-on builds remain self-contained. The two wheels have distinct module paths and can be installed together. Use one import path consistently in a given application because each loads its own Python classes. The former `govee_h6870.scenes.catalog` path re-exports the bundled catalog.
+
+The next boundary is between rendering and device output. Renderers still default to the H6870 strand size. Moving frame size and geometry into explicit inputs will let another output consume the same rendered frames while Govee packet encoding stays in the control library. The engine continues to own scheduling, arbitration and persistence.
 
 ## Device state and frame sources
 

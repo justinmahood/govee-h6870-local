@@ -5,8 +5,10 @@ from __future__ import annotations
 import asyncio
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
+from textwrap import dedent
 import unittest
 from unittest.mock import patch
 
@@ -26,6 +28,50 @@ from govee_h6870.engine import (
 
 
 class TestPublicLibrarySurface(unittest.TestCase):
+    def test_direct_control_does_not_import_application(self) -> None:
+        # Start fresh without site-packages, even if the test runner already loaded the server.
+        check = dedent("""
+            import sys
+            import govee_h6870 as app
+            from govee_h6870 import protocol
+            from govee_h6870.scenes.catalog import SceneCatalog, build_scene_frames
+
+            assert app.GoveeLanClient is protocol.GoveeLanClient
+            assert app.SceneCatalog is SceneCatalog is protocol.SceneCatalog
+            assert app.build_scene_frames is build_scene_frames is protocol.build_scene_frames
+            assert len(SceneCatalog().scenes) == 161
+            for name in ("engine", "effects", "bridges", "protocol.ble"):
+                assert f"govee_h6870.{name}" not in sys.modules
+            assert set(app.__all__) <= set(dir(app))
+            for name in app.__all__:
+                getattr(app, name)
+        """)
+        subprocess.run(
+            [sys.executable, "-B", "-S", "-c", check],
+            cwd=ROOT,
+            check=True,
+        )
+
+    def test_scene_cli_uses_library_encoder(self) -> None:
+        from cli import scenes
+
+        args = [
+            "scenes.py", "--ip", "192.0.2.1", "play", "20234",
+            "--type5-mode", "keep-58", "--speed", "78", "--colors", "FF0000,640300",
+        ]
+        with (
+            patch.object(sys, "argv", args),
+            patch.object(scenes, "GoveeLanClient") as client,
+            patch("time.sleep"),
+            patch("builtins.print"),
+        ):
+            self.assertEqual(scenes.main(), 0)
+        scene = govee_h6870.SceneCatalog().find("Christmas Stripe B")
+        frames = govee_h6870.build_scene_frames(
+            scene, speed=78, colors=[(255, 0, 0), (100, 3, 0)], type5_mode="keep-58"
+        )
+        client.return_value.__enter__.return_value.send_pt_real.assert_called_once_with(frames)
+
     def test_top_level_exports_and_py_typed(self) -> None:
         self.assertTrue((ROOT / "govee_h6870" / "py.typed").is_file())
         for sym in (

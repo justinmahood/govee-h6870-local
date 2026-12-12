@@ -15,8 +15,6 @@ from typing import Any, Callable
 from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState
 from ..effects.composer import ComposedEffectRenderer
 from ..effects.spatial import (
-    LED_COUNT,
-    RAZER_COUNT,
     STREAM_EFFECTS,
     Point3D,
     export_xlights_xml,
@@ -25,8 +23,17 @@ from ..effects.spatial import (
     rotate_points_z,
     triangulate_captures,
 )
-from ..protocol.lan import GoveeLanClient, RGB, discover, map_250_to_243
-from ..scenes.catalog import PALETTES, SceneCatalog, build_scene_frames
+from ..protocol import (
+    LED_COUNT,
+    PALETTES,
+    RAZER_COUNT,
+    RGB,
+    GoveeLanClient,
+    SceneCatalog,
+    build_scene_frames,
+    discover,
+    map_250_to_243,
+)
 from .arbiter import SYNC_POLICIES, FrameArbiter
 from .config import atomic_write_json
 from .groups import StrandGroup

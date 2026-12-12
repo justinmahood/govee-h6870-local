@@ -22,7 +22,7 @@ from pathlib import Path
 from dataclasses import dataclass
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from govee_h6870.protocol.lan import GoveeLanClient, RGB, discover, map_250_to_243
+from govee_h6870.protocol import LED_COUNT, RAZER_COUNT, GoveeLanClient, RGB, discover, map_250_to_243
 
 DDP_PORT = 4048
 ARTNET_PORT = 6454
@@ -36,7 +36,7 @@ DDP_FLAG_REPLY = 0x04
 DDP_FLAG_QUERY = 0x02
 DDP_FLAG_PUSH = 0x01
 
-LEDS_PER_STRAND = 250
+LEDS_PER_STRAND = LED_COUNT
 
 
 @dataclass
@@ -119,10 +119,10 @@ class H6870Bridge:
             ]
             if s.reverse:
                 leds.reverse()
-            if len(leds) == 250:
+            if len(leds) == LED_COUNT:
                 mapped = map_250_to_243(leds)
             else:
-                mapped = leds[:243]
+                mapped = leds[:RAZER_COUNT]
             s.client.razer_colors(mapped, gradient=False)
 
         self._last_push = now

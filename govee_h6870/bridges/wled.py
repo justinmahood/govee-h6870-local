@@ -22,9 +22,8 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from ..effects.audio import AudioState, MusicEffectEngine
-from ..effects.spatial import LED_COUNT, STREAM_EFFECTS
-from ..protocol.lan import _primary_lan_ip
-from ..scenes.catalog import PALETTES
+from ..effects.spatial import STREAM_EFFECTS
+from ..protocol import LED_COUNT, PALETTES, primary_lan_ip
 
 if TYPE_CHECKING:
     from ..engine.device_manager import DeviceManager, H6870Device
@@ -153,7 +152,7 @@ class WledBridge:
         fps = int(round(primary.ddp_fps if (primary and primary.ddp_fps > 0) else (primary.stream_fps if primary else 30)))
         name = primary.name if primary else "Govee H6870 Tree"
         mac = _device_mac_hex(primary.id if primary else "h6870")
-        local_ip = _primary_lan_ip() or "127.0.0.1"
+        local_ip = primary_lan_ip() or "127.0.0.1"
         return {
             "ver": "0.14.4",
             "vid": 2406180,
@@ -611,7 +610,7 @@ class WledBridge:
             _LOGGER.debug("zeroconf not installed; skipping _wled._tcp mDNS advertisement")
             return
         try:
-            local_ip = _primary_lan_ip()
+            local_ip = primary_lan_ip()
             if not local_ip:
                 return
             primary = self._primary_device()

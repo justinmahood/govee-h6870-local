@@ -18,9 +18,9 @@ import time
 from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from govee_h6870.protocol.lan import GoveeLanClient, RGB, discover
+from govee_h6870.protocol import RAZER_COUNT, GoveeLanClient, RGB, discover
 
-DEFAULT_COUNT = 243
+DEFAULT_COUNT = RAZER_COUNT
 
 
 def clamp8(v: float) -> int:

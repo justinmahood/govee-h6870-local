@@ -19,10 +19,12 @@ cp "$REPO_ROOT/addon_h6870_engine/config.yaml" \
    "$REPO_ROOT/addon_h6870_engine/build.yaml" \
    "$REPO_ROOT/addon_h6870_engine/Dockerfile" \
    "$REPO_ROOT/pyproject.toml" \
+   "$REPO_ROOT/README.md" "$REPO_ROOT/LICENSE" \
    "$STAGE_ADDON/"
 cp -R "$REPO_ROOT/govee_h6870" "$STAGE_ADDON/govee_h6870"
 
 COPYFILE_DISABLE=1 tar -C "$STAGE_ADDON" \
+  --exclude='build' --exclude='dist' --exclude='*.egg-info' \
   --exclude='__pycache__' --exclude='*.pyc' --exclude='.DS_Store' \
   -czf "$TMP_DIR/addon.tar.gz" .
 

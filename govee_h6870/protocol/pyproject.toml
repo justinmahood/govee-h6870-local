@@ -1,0 +1,25 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "govee-h6870-control"
+version = "0.1.0"
+description = "Local Govee H6870 LAN control, onboard scenes, Razer streaming and optional Bluetooth"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = []
+
+[project.optional-dependencies]
+ble = ["bleak>=0.22", "cryptography>=42.0"]
+
+# Build this directory on its own, with a distinct import path from the engine bundle.
+[tool.setuptools]
+packages = ["govee_h6870_control"]
+package-dir = {govee_h6870_control = "."}
+include-package-data = false
+
+[tool.setuptools.package-data]
+govee_h6870_control = ["py.typed", "scenes_h6870_raw.json"]
