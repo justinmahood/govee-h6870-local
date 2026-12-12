@@ -67,13 +67,21 @@ A caller can pass a driver to `H6870Device(..., driver=driver)` without opening 
 
 [VirtualDriver](../govee_h6870/outputs.py) is a managed RGB strand. It starts off, has no network address and retains only the latest logical frame. Its `last_frame` property shows the displayed colors after reversal and brightness scaling. Power-off displays black. Reading the frame does not open a socket or poll the device.
 
-The server registry, group geometry, calibration workflows and Home Assistant integration still target H6870 strands. Driver injection is available to Python callers. There is no new device type in the server configuration.
+For a virtual device, supply a stable `device_id` (1–80 lowercase ASCII letters, digits or internal underscores, excluding the `group_` prefix) and 1–4096 pixels. The server limits each virtual strand to bound frame and renderer allocations. Legacy IP entries select the H6870 driver. Discovery only updates physical devices. For example, this options file runs a virtual strand without LAN discovery.
+
+~~~json
+{"auto_discover": false, "devices": [
+  {"driver": "virtual", "device_id": "demo", "pixel_count": 37, "name": "Desk"}
+]}
+~~~
+
+Send the same device object to `POST /api/devices` for runtime registration. Only this endpoint can generate an ID when omitted. Device order, driver, size and geometry survive restart. Displayed frames and power state are transient. Driver and size are fixed when registering a strand.
 
 ## Device state and frame sources
 
 `DeviceManager` holds the strand registry and publishes updates to WebSocket subscribers. Each `H6870Device` holds the engine's view of the strand and shares one driver and I/O lock across local streams, live sources and manual commands. On registration it tries to read device status when supported. A strand without readback is available immediately. It starts in the off state until activated, tracks subsequent power changes locally and leaves `last_seen` unset and `reported_state` empty. Later state changes generally reflect what the engine has sent to the controller.
 
-An onboard scene is uploaded and activated with `ptReal`. The controller then runs the effect. For streamed effects, the engine renders 250 RGB values per strand. The driver maps them to 243 addressable entries and sends `razer` frames. The default target is 30 FPS. The strand setting allows 5 FPS up to the configured maximum, which defaults to 50 FPS. Groups accept 10–50 FPS. Actual throughput depends on the host and workload.
+An onboard scene is uploaded and activated with `ptReal`. The controller then runs the effect. For streamed effects, the engine renders one RGB value per logical pixel. The H6870 driver maps its 250 colors to 243 addressable entries and sends `razer` frames. The default target is 30 FPS. The strand setting allows 5 FPS up to the configured maximum, which defaults to 50 FPS. Groups accept 10–50 FPS. Actual throughput depends on the host and workload.
 
 Each local strand or group stream has its own [FramePacer](../govee_h6870/engine/pacing.py). The first frame starts a monotonic animation clock. Changing FPS wakes the worker and schedules the next frame relative to the most recent frame start. Elapsed animation time continues across the change. Small wakeup delays preserve the scheduled cadence. If rendering or I/O runs past the next deadline, the worker starts the next frame as soon as the output permits and schedules a fresh interval from there. Stopping a stream interrupts its wait.
 
@@ -119,7 +127,7 @@ The package has no mandatory dependencies. Install `[server]` for HTTP, WebSocke
 
 | File under the data directory | Contents |
 | --- | --- |
-| `devices.json` | Stable strand IDs, hardware IDs learned during discovery, addresses, names, SKUs, and geometry settings |
+| `devices.json` | Stable strand IDs, names and geometry, physical addresses, SKUs and discovered hardware IDs, virtual `driver` and `pixel_count` |
 | `settings_<id>.json` | Strand's live sync priority |
 | `map_<id>.json` | Saved camera reconstruction for a strand |
 | `groups.json` | Group membership, arrangement, offsets and settings |
@@ -141,7 +149,8 @@ The engine listens on TCP `8099` by default. Keep it reachable only from clients
 | --- | --- |
 | `GET /`, `GET /static/{filename}` | Web interface and assets |
 | `GET /api/info`, `GET /api/scenes` | Engine metadata, bridge status, and scene catalog |
-| `GET /api/devices`, `POST /api/devices` | List strands or register one by IP |
+| `GET /api/devices`, `POST /api/devices` | List strands or register a physical or virtual device |
+| `GET /api/devices/{id}/frame` | Inspect the latest displayed RGB pixels of a virtual device |
 | `POST /api/discover` | Scan the LAN for strands |
 | `POST /api/devices/{id}/command` | Set power, brightness, RGB, white temperature, scene, effect, palette, speed, or sync settings |
 | `POST /api/groups/{id}/command` | Apply the same command to a unified canvas |

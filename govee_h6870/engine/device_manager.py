@@ -5,19 +5,21 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timezone
 from functools import wraps
+import ipaddress
 import json
 import logging
 from pathlib import Path
+import re
 import threading
 import time
-from typing import Any, Callable
+from typing import Any, Callable, Container
 
 from ..devices import DeviceCapabilities, DeviceDriver
 from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState, MusicEffectEngine
 from ..effects.calibration import triangulate_captures
 from ..effects.composer import ComposedEffectRenderer, EffectPreset
 from ..effects.spatial import STREAM_EFFECTS, export_xlights_xml
-from ..outputs import H6870Driver, supports_h6870_calibration
+from ..outputs import H6870Driver, VirtualDriver, supports_h6870_calibration
 from ..protocol import (
     PALETTES,
     GoveeLanClient,
@@ -69,6 +71,68 @@ def _validated_status(raw: dict[str, Any]) -> dict[str, Any]:
 
 def slugify_id(raw: str) -> str:
     return "".join(ch.lower() if ch.isalnum() else "_" for ch in raw).strip("_")
+
+
+def validate_device_entry(row: dict[str, Any]) -> tuple[str, str]:
+    """Validate a registration and return its driver and stable inventory key."""
+    if not isinstance(row, dict):
+        raise ValueError("Expected a device object")
+    name = row.get("name")
+    if name is not None and (not isinstance(name, str) or not name.strip()):
+        raise ValueError("Expected a device name")
+    turns = row.get("turns", 11.0)
+    if type(turns) not in (float, int) or not 1 <= turns <= 40:
+        raise ValueError("Expected turns between 1 and 40")
+    if any(key in row and type(row[key]) is not bool for key in ("reverse", "top_down")):
+        raise ValueError("Expected boolean reverse and top_down options")
+
+    driver = row.get("driver", "h6870")
+    device_id = row.get("device_id")
+    if driver == "virtual":
+        if not isinstance(device_id, str) or not re.fullmatch(r"[a-z0-9](?:[a-z0-9_]{0,78}[a-z0-9])?", device_id):
+            raise ValueError("Virtual device_id must be 1–80 lowercase ASCII letters, numbers or internal underscores")
+        if device_id.startswith("group_"):
+            raise ValueError("The group_ prefix is reserved for groups")
+        if row.get("ip") is not None or row.get("hardware_id") is not None:
+            raise ValueError("Virtual devices have no IP or hardware ID")
+        count = row.get("pixel_count")
+        if type(count) is not int or not 1 <= count <= 4096:
+            raise ValueError("Virtual pixel_count must be an integer from 1 to 4096")
+        return driver, device_id
+    if driver != "h6870":
+        raise ValueError(f"Unknown device driver: {driver!r}")
+    if "pixel_count" in row:
+        raise ValueError("Only virtual devices accept pixel_count")
+    for key in ("device_id", "hardware_id", "sku"):
+        value = row.get(key)
+        if key not in row or (value is None and key != "sku"):
+            continue
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(f"Expected a nonempty {key}")
+    if device_id is not None and (not device_id.isascii() or not slugify_id(device_id)
+                                  or slugify_id(device_id).startswith("group_")):
+        raise ValueError("Invalid or reserved device_id")
+    ip = row.get("ip")
+    if not isinstance(ip, str) or not ip.strip():
+        raise ValueError("ip is required for an H6870 device")
+    addr = ipaddress.IPv4Address(ip.strip())
+    if addr.is_multicast or addr.is_unspecified or addr.is_reserved:
+        raise ValueError(f"Invalid IPv4 address: {ip!r}")
+    return driver, str(addr)
+
+
+def _physical_identity(ip: str, device_id: str | None, used: Container[str]) -> tuple[str, str]:
+    """Use the same ID allocation during inventory validation and registration."""
+    suffix = (device_id or ip).replace(":", "").replace(".", "")[-4:].lower()
+    stem = slugify_id(device_id or f"h6870_{suffix}")
+    candidate = stem
+    if candidate in used:
+        candidate = f"{stem}_{suffix}"
+        index = 2
+        while candidate in used:
+            candidate = f"{stem}_{suffix}_{index}"
+            index += 1
+    return candidate, suffix
 
 
 def serialized(method):
@@ -200,6 +264,19 @@ class H6870Device:
         )
 
     @property
+    def driver_type(self) -> str:
+        if isinstance(self._output, VirtualDriver):
+            return "virtual"
+        return "h6870" if isinstance(self._output, H6870Driver) else "custom"
+
+    @serialized
+    def virtual_frame(self) -> tuple[RGB, ...]:
+        if not isinstance(self._output, VirtualDriver) or self._closed:
+            raise ValueError("Only active virtual devices expose a frame")
+        with self._io_lock:
+            return self._output.last_frame
+
+    @property
     def capabilities(self) -> DeviceCapabilities:
         return self._output.capabilities
 
@@ -314,6 +391,7 @@ class H6870Device:
             "name": self.name,
             "ip": self.ip,
             "sku": self.sku,
+            "driver": self.driver_type,
             "capabilities": self.capabilities.to_dict(),
             "reachable": self.reachable,
             "last_seen": self.last_seen,
@@ -1306,14 +1384,31 @@ class DeviceManager:
         rows = []
         for dev in devices:
             row = {
-                "device_id": dev.id, "hardware_id": dev.hardware_id,
-                "ip": dev.ip, "name": dev.name, "sku": dev.sku,
+                "device_id": dev.id, "name": dev.name,
                 "reverse": dev.reverse, "turns": dev.turns, "top_down": dev.top_down,
             }
+            if dev.driver_type == "virtual":
+                row.update(driver="virtual", pixel_count=dev.capabilities.pixel_count)
+            else:
+                row.update(ip=dev.ip, hardware_id=dev.hardware_id, sku=dev.sku)
             if dev is updated:
                 row.update(changes)
             rows.append(row)
         atomic_write_json(self._devices_file(), rows)
+
+    @serialized
+    def add_virtual_device(self, row: dict[str, Any], *, persist: bool = True) -> H6870Device:
+        if row.get("driver", "virtual") != "virtual":
+            raise ValueError("Expected a virtual device")
+        _, device_id = validate_device_entry({"driver": "virtual", **row})
+        if device_id in self.devices:
+            raise ValueError(f"Device ID already registered: {device_id}")
+        name = device_id if row.get("name") is None else row["name"]
+        return self._register_device(
+            device_id, "", name.strip()[:80], "Virtual RGB", reverse=bool(row.get("reverse", False)),
+            turns=row.get("turns", 11.0), top_down=bool(row.get("top_down", False)), persist=persist,
+            driver=VirtualDriver(row["pixel_count"]),
+        )
 
     @serialized
     def _add_device(
@@ -1328,6 +1423,8 @@ class DeviceManager:
         persist: bool = True,
         hardware_id: str | None = None,
     ) -> H6870Device:
+        if not ip:
+            raise ValueError("ip is required")
         if hardware_id:
             for existing in self.ordered_devices():
                 if existing.hardware_id == hardware_id:
@@ -1343,17 +1440,19 @@ class DeviceManager:
                         self._save_inventory(self._inventory, updated=existing, hardware_id=hardware_id)
                     existing.hardware_id = hardware_id
                 return existing
-        suffix = (device_id or ip).replace(":", "").replace(".", "")[-4:].lower()
-        stem = slugify_id(device_id or f"h6870_{suffix}")
-        dev_id = stem
-        if dev_id in self.devices:
-            dev_id = f"{stem}_{suffix}"
-            index = 2
-            while dev_id in self.devices:
-                dev_id = f"{stem}_{suffix}_{index}"
-                index += 1
+        dev_id, suffix = _physical_identity(ip, device_id, self.devices)
         dev_name = name or f"Govee {sku} ({suffix.upper()})"
+        return self._register_device(
+            dev_id, ip, dev_name, sku, reverse=reverse, turns=turns, top_down=top_down,
+            persist=persist, hardware_id=hardware_id,
+        )
+
+    def _register_device(
+        self, dev_id: str, ip: str, dev_name: str, sku: str, *, reverse: bool, turns: float,
+        top_down: bool, persist: bool, hardware_id: str | None = None, driver: DeviceDriver | None = None,
+    ) -> H6870Device:
         dev = H6870Device(
+            driver=driver,
             device_id=dev_id,
             ip=ip,
             name=dev_name,
@@ -1380,7 +1479,7 @@ class DeviceManager:
         self.devices[dev.id] = dev
         self._inventory = inventory
         self._broadcast_device(dev)
-        _LOGGER.info("Registered %s at %s (id=%s)", dev.name, dev.ip, dev.id)
+        _LOGGER.info("Registered %s (%s, id=%s)", dev.name, dev.ip or dev.driver_type, dev.id)
         return dev
 
     @serialized
@@ -1388,6 +1487,8 @@ class DeviceManager:
         dev = self.devices.get(device_id)
         if dev is None:
             raise KeyError(device_id)
+        if "driver" in changes or "pixel_count" in changes:
+            raise ValueError("Driver and pixel count are fixed at registration")
         dev.update_config(
             name=changes.get("name") if "name" in changes else None,
             reverse=changes.get("reverse") if "reverse" in changes else None,
@@ -1581,7 +1682,12 @@ class DeviceManager:
         return payload
 
     def initialize_devices(self) -> list[dict[str, Any]]:
-        configured = {d["ip"]: d for d in (self.options.get("devices") or []) if d.get("ip")}
+        configured = {}
+        for seed in self.options.get("devices") or []:
+            key = validate_device_entry(seed)
+            if key[0] == "virtual" and key in configured:
+                raise ValueError(f"Duplicate virtual device ID: {key[1]}")
+            configured[key] = seed
         saved = []
         if self._devices_file().is_file():
             try:
@@ -1592,14 +1698,37 @@ class DeviceManager:
                 raise ValueError(f"Expected a list in {self._devices_file()}")
         entries = []
         for row in saved:
-            if isinstance(row, dict) and row.get("ip"):
-                entry = {**row, **configured.pop(row["ip"], {})}
-                if row.get("device_id"):
-                    entry["device_id"] = row["device_id"]
-                entries.append(entry)
-        for cfg in [*entries, *configured.values()]:
+            entry = {**row, **configured.pop(validate_device_entry(row), {})}
+            if row.get("device_id"):
+                entry["device_id"] = row["device_id"]
+            entries.append(entry)
+        entries.extend(configured.values())
+
+        # Check the entire merged inventory before constructing any LAN client.
+        # Resolve physical IDs first so virtual collisions fail in either order.
+        used = set(self.devices)
+        virtual_ids = []
+        for cfg in entries:
+            driver, key = validate_device_entry(cfg)
+            if driver == "virtual":
+                virtual_ids.append(key)
+            else:
+                device_id = cfg.get("device_id")
+                if device_id and slugify_id(device_id) in used:
+                    raise ValueError(f"Duplicate device ID: {device_id}")
+                planned_id, _ = _physical_identity(key, device_id, used)
+                used.add(planned_id)
+        for device_id in virtual_ids:
+            if device_id in used:
+                raise ValueError(f"Duplicate device ID: {device_id}")
+            used.add(device_id)
+
+        for cfg in entries:
+            if cfg.get("driver") == "virtual":
+                self.add_virtual_device(cfg, persist=False)
+                continue
             self._add_device(
-                ip=cfg["ip"], device_id=cfg.get("device_id"), hardware_id=cfg.get("hardware_id"),
+                ip=cfg["ip"].strip(), device_id=cfg.get("device_id"), hardware_id=cfg.get("hardware_id"),
                 name=cfg.get("name"), sku=cfg.get("sku", "H6870"),
                 reverse=bool(cfg.get("reverse", False)), turns=float(cfg.get("turns", 11.0)),
                 top_down=bool(cfg.get("top_down", False)), persist=False,

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import ipaddress
 import json
 import logging
 import math
@@ -33,7 +32,7 @@ from ..effects.spatial import STREAM_EFFECTS
 from ..protocol import LED_COUNT, PALETTES, RAZER_COUNT
 from ..rendering import generate_cone_spiral
 from .config import EngineConfig, atomic_write_json, parse_cli_args
-from .device_manager import DeviceManager, H6870Device
+from .device_manager import DeviceManager, H6870Device, validate_device_entry
 from .groups import GroupCommandError, StrandGroup
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
@@ -269,23 +268,37 @@ def create_app(
             return web.json_response({"error": "Invalid JSON body"}, status=400)
         if not isinstance(body, dict):
             return web.json_response({"error": "JSON object expected"}, status=400)
-        ip = str(body.get("ip", "")).strip()
-        if not ip:
-            return web.json_response({"error": "ip is required"}, status=400)
+        driver = body.get("driver", "h6870")
+        if driver == "virtual":
+            body.setdefault("device_id", f"virtual_{uuid4().hex}")
+            try:
+                dev = await asyncio.to_thread(manager.add_virtual_device, body)
+            except ValueError as exc:
+                return web.json_response({"error": str(exc)}, status=400)
+            return web.json_response({"device": await asyncio.to_thread(dev.to_dict),
+                                      "devices": await asyncio.to_thread(manager.list_devices)})
         try:
-            addr = ipaddress.IPv4Address(ip)
-            if addr.is_multicast or addr.is_unspecified or addr.is_reserved:
-                raise ValueError("multicast, broadcast, or unspecified IPv4 not allowed")
-        except ValueError:
-            return web.json_response({"error": f"Invalid IPv4 address: {ip!r}"}, status=400)
+            _, addr = validate_device_entry(body)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
         dev = await asyncio.to_thread(
             manager._add_device,
-            str(addr),
+            addr,
             body.get("device_id"),
             body.get("name"),
             str(body.get("sku", "H6870")),
         )
         return web.json_response({"device": await asyncio.to_thread(dev.to_dict), "devices": await asyncio.to_thread(manager.list_devices)})
+
+    async def handle_virtual_frame(req: web.Request) -> web.Response:
+        dev = manager.devices.get(req.match_info["id"])
+        if dev is None or dev.driver_type != "virtual":
+            return web.json_response({"error": "Virtual device not found"}, status=404)
+        try:
+            pixels = await asyncio.to_thread(dev.virtual_frame)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=404)
+        return web.json_response({"id": dev.id, "pixels": pixels}, headers={"Cache-Control": "no-store"})
 
     async def handle_update_device(req: web.Request) -> web.Response:
         dev_id = req.match_info["id"]
@@ -1518,6 +1531,7 @@ def create_app(
             web.post("/api/sendspin", handle_sendspin),
             web.get("/api/speech/options", handle_speech_options),
             web.post("/api/speech/say", handle_speech_say),
+            web.get("/api/devices/{id}/frame", handle_virtual_frame),
             web.post("/api/devices/{id}/command", handle_command),
             web.post("/api/devices/{id}/speech/arm", handle_device_speech_arm),
             web.get("/api/devices/{id}/map", handle_device_map),
