@@ -34,7 +34,7 @@ from ..protocol import LED_COUNT, PALETTES, RAZER_COUNT
 from ..rendering import generate_cone_spiral
 from .config import EngineConfig, atomic_write_json, parse_cli_args
 from .device_manager import DeviceManager, H6870Device
-from .groups import StrandGroup
+from .groups import GroupCommandError, StrandGroup
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 _LOGGER = logging.getLogger("h6870.server")
@@ -382,6 +382,9 @@ def create_app(
             return web.json_response({"group": state})
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
+        except GroupCommandError as exc:
+            _LOGGER.warning("Incomplete group command for %s: %s", gid, exc)
+            return web.json_response({"error": str(exc), "members": exc.members}, status=502)
 
     async def handle_group_map(req: web.Request) -> web.Response:
         grp = manager.groups.get(req.match_info["id"])
@@ -456,6 +459,9 @@ def create_app(
             return web.json_response({"device": state})
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
+        except OSError as exc:
+            _LOGGER.warning("Command failed for %s: %s", dev_id, exc)
+            return web.json_response({"error": f"Command failed for {dev_id}"}, status=502)
 
     async def handle_xmodel(req: web.Request) -> web.Response:
         dev_id = req.match_info["id"]
@@ -1125,6 +1131,11 @@ def create_app(
                                 continue
                             try:
                                 await asyncio.to_thread(target.apply_command, payload.get("data"))
+                            except GroupCommandError as exc:
+                                await ws.send_json({
+                                    "type": "error", "message": str(exc),
+                                    "group_id": target_id, "members": exc.members,
+                                })
                             except Exception as exc:
                                 await ws.send_json({"type": "error", "message": str(exc)})
                         elif payload.get("type") == "ping":

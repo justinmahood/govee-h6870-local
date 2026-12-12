@@ -2,10 +2,12 @@
 
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
 
 from govee_h6870.engine.device_manager import DeviceManager
+from govee_h6870.engine.groups import GroupCommandError
 
 
 class TestCommands(unittest.TestCase):
@@ -122,8 +124,6 @@ class TestCommands(unittest.TestCase):
         self.assertEqual(len(self.group.custom_colors), 15)
 
     def test_rejection_preserves_running_worker_and_group_leases(self):
-        import threading
-
         for target in (self.left, self.group):
             wrote = threading.Event()
             self.clients[0].razer_colors.side_effect = lambda *_: wrote.set()
@@ -148,3 +148,140 @@ class TestCommands(unittest.TestCase):
             self.assertTrue(target._stream_thread.is_alive())
             self.clients[0].set_brightness.side_effect = None
             target.apply_command({"stop_effect": True})
+
+    def test_group_reports_partial_write_and_retries_only_on_next_request(self):
+        self.clients[0].set_brightness.side_effect = OSError("no route")
+        original = self.left.brightness
+        with self.assertRaises(GroupCommandError) as caught:
+            self.group.apply_command({"brightness": 44, "kelvin": 3300})
+        self.assertEqual(caught.exception.members, {
+            "succeeded": [self.right.id], "failed": [self.left.id], "skipped": [],
+        })
+        self.assertEqual(self.left.brightness, original)
+        self.assertEqual(self.right.brightness, 44)
+        self.clients[0].set_brightness.assert_called_once_with(44)
+        self.clients[1].set_color.assert_called_once_with(0, 0, 0, kelvin=3300)
+        self.assertEqual((self.group.mode, self.group.kelvin), ("white", 3300))
+        self.clients[0].set_brightness.side_effect = None
+        self.group.apply_command({"brightness": 47})
+        self.assertEqual((self.left.brightness, self.right.brightness), (47, 47))
+
+    def test_group_all_failed_cannot_launch_worker_or_replace_solid(self):
+        self.group.apply_command({"kelvin": 3200, "brightness": 41})
+        for client in self.clients:
+            client.set_brightness.side_effect = OSError("disconnected")
+        with self.assertRaises(GroupCommandError) as caught:
+            self.group.apply_command({"effect": "3D: Rings", "brightness": 55})
+        self.assertEqual(caught.exception.members["failed"], [self.left.id, self.right.id])
+        self.assertEqual((self.group.mode, self.group.brightness), ("white", 41))
+        self.assertIsNone(self.group._stream_thread)
+
+    def test_group_skipped_closed_or_missing_members(self):
+        self.left.close()
+        self.group.member_ids.append("missing")
+        with self.assertRaises(GroupCommandError) as caught:
+            self.group.apply_command({"on": False})
+        self.assertEqual(caught.exception.members, {
+            "succeeded": [self.right.id], "failed": [], "skipped": [self.left.id, "missing"],
+        })
+        self.clients[0].set_power.assert_not_called()
+        self.clients[1].set_power.assert_called_once_with(False)
+
+    def test_failed_scene_replacement_retires_old_worker_and_preserves_manual_mode(self):
+        self.group.apply_command({"kelvin": 3200})
+        self.group.apply_command({"effect": "3D: Rings"})
+        worker = self.group._stream_thread
+        self.assertTrue(worker.is_alive())
+        for client in self.clients:
+            client.send_pt_real.side_effect = OSError("scene upload failed")
+        with self.assertRaises(GroupCommandError):
+            self.group.apply_command({"scene": "Classic Christmas"})
+        self.assertFalse(worker.is_alive())
+        self.assertEqual((self.group.mode, self.group.kelvin, self.group.effect), ("white", 3200, ""))
+        self.assertEqual(self.group.to_storage_dict()["state"]["mode"], "white")
+
+    def test_failed_solid_scene_or_off_retires_stream_and_publishes_partial_write(self):
+        for cmd, method in (({"rgb": [1, 2, 3]}, "set_color"), ({"kelvin": 3000}, "set_color"),
+                            ({"scene": "Classic Christmas"}, "send_pt_real"), ({"on": False}, "set_power"),
+                            ({"stop_effect": True}, "set_color")):
+            with self.subTest(cmd=cmd):
+                wrote = threading.Event()
+                self.clients[0].razer_colors.side_effect = lambda *_: wrote.set()
+                self.left.apply_command({"effect": "3D: Rings"})
+                self.assertTrue(wrote.wait(2))
+                worker = self.left._stream_thread
+                with (
+                    patch.object(self.clients[0], method, side_effect=OSError("unreachable")),
+                    patch.object(self.manager, "broadcast") as publish,
+                    self.assertRaises(OSError),
+                ):
+                    self.left.apply_command({"brightness": 57, **cmd})
+                self.assertFalse(worker.is_alive())
+                state = publish.call_args.args[1]["device"]
+                self.assertEqual((state["mode"], state["effect"]), ("color", ""))
+                self.assertEqual(state["brightness"], 57)
+
+    def test_start_timeout_does_not_publish_unstarted_stream(self):
+        self.left.apply_command({"on": False})
+        with patch.object(self.left, "_start_stream", side_effect=TimeoutError("stopping")):
+            with self.assertRaises(TimeoutError):
+                self.left.apply_command({"effect": "3D: Rings"})
+            self.assertEqual((self.left.on, self.left.mode, self.left.effect), (False, "off", ""))
+            self.left._pre_off_mode, self.left._pre_off_effect = "stream", "3D: Rings"
+            with self.assertRaises(TimeoutError):
+                self.left.apply_command({"on": True})
+            self.assertEqual((self.left.on, self.left.mode, self.left.effect), (False, "off", ""))
+
+    def test_partial_stream_start_reports_failure_and_animates_healthy_member(self):
+        wrote = threading.Event()
+        self.clients[0].set_brightness.side_effect = OSError("no route")
+        self.clients[1].razer_colors.side_effect = lambda *_: wrote.set()
+        with (
+            self.assertLogs("govee_h6870.engine.groups", level="WARNING") as logs,
+            patch.object(self.manager, "broadcast") as publish,
+            self.assertRaises(GroupCommandError) as caught,
+        ):
+            self.group.apply_command({"effect": "3D: Rings", "brightness": 55})
+        self.assertIn("no route", logs.output[0])
+        self.assertIn(self.left.id, logs.output[0])
+        self.assertEqual(caught.exception.members, {
+            "succeeded": [self.right.id], "failed": [self.left.id], "skipped": [],
+        })
+        self.assertTrue(any(c.args[0] == "group_update" and c.args[1]["group"]["mode"] == "stream"
+                            for c in publish.call_args_list))
+        self.assertTrue(wrote.wait(2))
+        self.assertTrue(self.group._stream_thread.is_alive())
+
+    def test_combined_brightness_and_scene_refresh_dispatches_once_per_member(self):
+        scene = next(item for item in self.manager.catalog.scenes if item["customizable"])
+        self.group.apply_command({"scene": scene["label"]})
+        for fail_both in (False, True):
+            for i, client in enumerate(self.clients):
+                client.reset_mock()
+                client.send_pt_real.side_effect = OSError("no route") if i == 0 or fail_both else None
+            with self.assertRaises(GroupCommandError) as caught:
+                self.group.apply_command({"brightness": 45, "speed": 17, "custom_colors": ["#ff0123"]})
+            self.assertEqual(caught.exception.members["succeeded"], [] if fail_both else [self.right.id])
+            for client in self.clients:
+                client.set_brightness.assert_called_once_with(45)
+                client.send_pt_real.assert_called_once()
+
+    def test_deleted_preset_cleanup_continues_after_strand_or_group_failure(self):
+        store = self.manager.preset_store
+        preset = store.save({"name": "Retired", "category": "both", "layers": [{"generator": "helix"}]})
+        for dev in (self.left, self.right):
+            dev.apply_command({"effect": preset.name, "music_visualizer": preset.name})
+        self.clients[0].set_color.side_effect = OSError("no route")
+        store.delete(preset.id)
+        with self.assertLogs("govee_h6870.engine.device_manager", level="WARNING"):
+            self.manager.on_preset_deleted(preset.name)
+        for dev in (self.left, self.right):
+            self.assertNotEqual(dev.music_visualizer, preset.name)
+            self.assertEqual(dev.mode, "color")
+        store.save(preset.to_dict())
+        self.group.apply_command({"effect": preset.name})
+        store.delete(preset.id)
+        with self.assertLogs("govee_h6870.engine.device_manager", level="WARNING"):
+            self.manager.on_preset_deleted(preset.name)
+        self.assertEqual(self.group.mode, "color")
+        self.assertIsNone(self.group._stream_thread)

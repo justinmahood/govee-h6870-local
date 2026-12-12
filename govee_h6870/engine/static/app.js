@@ -95,7 +95,9 @@
       opts.method = method;
     }
     const r = await fetch(relUrl(path), opts);
-    return r.json();
+    const result = await r.json();
+    if (!r.ok && !result?.error) return { error: `Request failed (HTTP ${r.status})` };
+    return result;
   }
 
   function isGroupSelected() {
@@ -118,11 +120,19 @@
       : `./api/devices/${encodeURIComponent(t.id)}`;
   }
 
-  async function sendCmd(data) {
-    const d = currentDev();
-    if (!d) return;
-    await api(`${targetApiBase(d)}/command`, data);
-  }
+  const lightCommands = createLightCommands({
+    post: api,
+    selected: () => targetApiBase(currentDev()),
+    showError(message) {
+      const alert = $('commandError');
+      if (alert.textContent !== message) alert.textContent = message;
+      alert.hidden = !message;
+    },
+    restoreControls() {
+      if (!yawDragging) renderUI();
+    },
+  });
+  const sendCmd = lightCommands.send;
 
   // ---------- Viewport-Aware Singleton Tooltip Engine ----------
   const STATIC_TIPS = {
@@ -461,7 +471,7 @@
       yawPending = null;
       yawTargetBase = '';
       if (base) {
-        api(`${base}/command`, { front_yaw_deg: val }).catch(() => {});
+        sendCmd({ front_yaw_deg: val }, base);
       }
     }
   }
@@ -791,6 +801,7 @@
     }
 
     const d = currentDev();
+    lightCommands.updateTargets([...devices, ...groups].map(targetApiBase));
     renderStrandStrip();
     renderStrandManagement();
     renderGroupManagement();

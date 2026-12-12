@@ -78,6 +78,19 @@ def _sanitize_offsets(raw: Any) -> dict[str, list[float]]:
     return out
 
 
+class GroupCommandError(OSError):
+    """At least one member did not complete a manual group command."""
+
+    def __init__(self, members: dict[str, list[str]]) -> None:
+        self.members = members
+        problems = []
+        if members["failed"]:
+            problems.append("Failed on " + ", ".join(members["failed"]))
+        if members["skipped"]:
+            problems.append("Skipped " + ", ".join(members["skipped"]))
+        super().__init__(". ".join(problems) or "No members available")
+
+
 class StrandGroup:
     """Treats 2+ H6870 strands as one unified N*250-LED 3D lighting canvas."""
 
@@ -259,6 +272,7 @@ class StrandGroup:
         *,
         raise_errors: bool = False,
         recoverable: type[Exception] = Exception,
+        log_level: int = logging.DEBUG,
     ) -> list[Any]:
         if not devs:
             return []
@@ -281,7 +295,8 @@ class StrandGroup:
                 if (raise_errors or not isinstance(exc, recoverable)) and first_err is None:
                     first_err = exc
                 else:
-                    _LOGGER.debug("Group %s member %s dispatch error: %s", self.id, dev.id, exc)
+                    _LOGGER.log(log_level, "Group %s member %s dispatch error: %s: %s",
+                                self.id, dev.id, type(exc).__name__, exc)
                 results.append(None)
         if first_err is not None:
             raise first_err
@@ -417,6 +432,28 @@ class StrandGroup:
         self._stream_thread = threading.Thread(target=runner.run, args=(step,), name=f"group-stream-{self.id}", daemon=True)
         self._stream_thread.start()
 
+    def _dispatch_command(
+        self, devs: list[H6870Device], payload: dict[str, Any],
+    ) -> dict[str, list[str]]:
+        """Collect group-ordered outcomes. Only the manual command path uses these semantics."""
+        results = self._dispatch_parallel(
+            devs, lambda _i, d: d.apply_member_command(payload), log_level=logging.WARNING
+        )
+        outcomes = {d.id: result for d, result in zip(devs, results)}
+        return {
+            "succeeded": [mid for mid in self.member_ids if outcomes.get(mid) is True],
+            "failed": [mid for mid in self.member_ids if mid in outcomes and outcomes[mid] is None],
+            "skipped": [mid for mid in self.member_ids if outcomes.get(mid, False) is False],
+        }
+
+    def _scene_command(self, label: str, brightness: int) -> dict[str, Any]:
+        payload = {"scene": label, "brightness": brightness, "speed": self.speed}
+        if self.custom_colors:
+            payload["custom_colors"] = list(self.custom_colors)
+        else:
+            payload["palette"] = self.palette
+        return payload
+
     def apply_command(self, cmd: dict[str, Any]) -> dict[str, Any]:
         """Apply a lighting or config command across the unified group."""
         with self._state_lock:
@@ -445,79 +482,76 @@ class StrandGroup:
                 self.sync_source = cmd["sync_source"]
                 self._drop_ineligible_music()
 
-            if "brightness" in cmd:
-                self.brightness = cmd["brightness"]
-                if not any(k in cmd for k in ("on", "rgb", "kelvin", "scene", "effect", "stop_effect")):
-                    bri = self.brightness
-                    self._dispatch_parallel(devs, lambda _i, d: d.apply_command({"brightness": bri}))
+            # Resolve one member command. Do not publish a new scene or start
+            # an animation unless at least one member completed the command.
+            brightness = cmd.get("brightness", self.brightness)
+            payload: dict[str, Any] | None = None
+            next_state: tuple[bool, str, str] | None = None
+            if cmd.get("on") is False or cmd.keys() & {"effect", "scene", "kelvin", "rgb", "stop_effect"}:
+                self._stop_stream()
+                self._release_group_leases(devs)
+                if self.mode == "stream":
+                    self.on, self.mode, self.effect = self._manual_state
 
             if cmd.get("on") is False:
-                self._stop_stream()
-                self._release_group_leases(devs)
-                self.on = False
-                self.mode = "off"
-                self.effect = ""
-                self._dispatch_parallel(devs, lambda _i, d: d.apply_command({"on": False}))
+                payload = {"on": False}
+                next_state = (False, "off", "")
             elif "effect" in cmd:
-                self._release_group_leases(devs)
-                self.on = True
-                self.mode = "stream"
-                self.effect = cmd["effect"]
-                bri = self.brightness
-                self._dispatch_parallel(devs, lambda _i, d: d.apply_command({"on": True, "brightness": bri}))
-                self._start_stream(self.effect, preset=cmd.get("stream_preset"))
+                payload = {"on": True, "brightness": brightness}
+                next_state = (True, "stream", cmd["effect"])
             elif "scene" in cmd:
-                sc = cmd["scene"]
-                self._stop_stream()
-                self._release_group_leases(devs)
-                self.on = True
-                self.mode = "scene"
-                self.effect = sc["label"]
-                payload = {"scene": sc["label"], "brightness": self.brightness, "speed": self.speed}
-                if self.custom_colors:
-                    payload["custom_colors"] = list(self.custom_colors)
-                else:
-                    payload["palette"] = self.palette
-                self._dispatch_parallel(devs, lambda _i, d: d.apply_command(payload))
+                label = cmd["scene"]["label"]
+                payload = self._scene_command(label, brightness)
+                next_state = (True, "scene", label)
             elif "kelvin" in cmd or "rgb" in cmd or cmd.get("stop_effect"):
-                self._stop_stream()
-                self._release_group_leases(devs)
-                if "kelvin" in cmd:
-                    self.kelvin = cmd["kelvin"]
-                    self._last_solid_mode = "white"
-                elif "rgb" in cmd:
-                    self.rgb = cmd["rgb"]
-                    self._last_solid_mode = "color"
-                self.on = True
-                self.mode = self._last_solid_mode
-                self.effect = ""
-                solid = {"kelvin": self.kelvin} if self.mode == "white" else {"rgb": list(self.rgb)}
-                payload = {"on": True, "brightness": self.brightness, **solid}
-                self._dispatch_parallel(devs, lambda _i, d: d.apply_command(payload))
+                payload = {"on": True, "brightness": brightness}
+                if "kelvin" in cmd or ("rgb" not in cmd and self._last_solid_mode == "white"):
+                    payload["kelvin"] = cmd.get("kelvin", self.kelvin)
+                    next_state = (True, "white", "")
+                else:
+                    payload["rgb"] = cmd.get("rgb", self.rgb)
+                    next_state = (True, "color", "")
             elif cmd.get("on") is True:
-                self.on = True
-                payload = {"on": True, "brightness": self.brightness}
-                if self.mode == "off":
-                    self.mode = self._last_solid_mode
-                    if self.mode == "white":
-                        payload["kelvin"] = self.kelvin
-                self._dispatch_parallel(devs, lambda _i, d: d.apply_command(payload))
-                if (self.mode == "stream" and self.effect in self.stream_effect_names()
-                        and not (self._stream_thread and self._stream_thread.is_alive())):
-                    self._start_stream(self.effect)
+                payload = {"on": True, "brightness": brightness}
+                mode = self._last_solid_mode if self.mode == "off" else self.mode
+                if self.mode == "off" and mode == "white":
+                    payload["kelvin"] = self.kelvin
+                next_state = (True, mode, self.effect)
             elif self.mode == "scene" and self.effect and {"speed", "palette", "custom_colors"}.intersection(cmd):
-                sc = self.catalog.find(self.effect)
-                if sc and sc.get("customizable"):
-                    payload = {"scene": sc["label"], "brightness": self.brightness, "speed": self.speed}
-                    if self.custom_colors:
-                        payload["custom_colors"] = list(self.custom_colors)
-                    else:
-                        payload["palette"] = self.palette
-                    self._dispatch_parallel(devs, lambda _i, d: d.apply_command(payload))
+                scene = self.catalog.find(self.effect)
+                if scene and scene.get("customizable"):
+                    payload = self._scene_command(scene["label"], brightness)
+            if payload is None and "brightness" in cmd:
+                payload = {"brightness": brightness}
+
+            if payload is None:
+                self._on_change(self)
+                return self.to_dict()
+
+            results = self._dispatch_command(devs, payload)
+            if not results["succeeded"]:
+                self._on_change(self)
+                raise GroupCommandError(results)
+
+            self.brightness = brightness
+            if next_state is not None:
+                self.on, self.mode, self.effect = next_state
+                if "kelvin" in payload:
+                    self.kelvin = payload["kelvin"]
+                    self._last_solid_mode = "white"
+                elif "rgb" in payload:
+                    self.rgb = payload["rgb"]
+                    self._last_solid_mode = "color"
+                if "effect" in cmd:
+                    self._start_stream(self.effect, preset=cmd.get("stream_preset"))
+                elif self.mode == "stream" and not (self._stream_thread and self._stream_thread.is_alive()):
+                    self._rebuild_stream()
 
             if self.mode in ("off", "color", "white", "scene"):
                 self._manual_state = (self.on, self.mode, self.effect)
             self._on_change(self)
+            if results["failed"] or results["skipped"]:
+                raise GroupCommandError(results)
             return self.to_dict()
 
     # ---------- Single-Pass Unified Music, Speech & Designer ----------

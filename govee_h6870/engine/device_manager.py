@@ -431,11 +431,35 @@ class H6870Device:
         self.expire_source()
 
     @serialized
+    def apply_member_command(self, cmd: dict[str, Any]) -> bool:
+        """Distinguish a strand closed during group dispatch from a completed write."""
+        if self._closed:
+            return False
+        self.apply_command(cmd)
+        return True
+
+    @serialized
     def apply_command(self, cmd: dict[str, Any]) -> dict[str, Any]:
         """Apply a unified state/control command dict from HA or Ingress UI."""
         if self._closed:
             return self.to_dict()
         cmd = normalize_command(cmd, catalog=self.catalog, presets=self.preset_store, sync_source=self.sync_source)
+        try:
+            return self._apply_validated_command(cmd)
+        except OSError:
+            # A multi-write command can fail after changing brightness or
+            # retiring a local worker. Publish what actually completed.
+            if self.mode == "stream" and self._owner is None and (
+                self._stream_pacer.stopped or not (self._stream_thread and self._stream_thread.is_alive())
+            ):
+                self.mode = self._last_solid_mode if self.on else "off"
+                self.effect = ""
+            if self._request_readback:
+                self._request_readback(self)
+            self._notify()
+            raise
+
+    def _apply_validated_command(self, cmd: dict[str, Any]) -> dict[str, Any]:
         if "sync_source" in cmd:
             self._set_sync_source(cmd["sync_source"])
         if "music_visualizer" in cmd:
@@ -488,19 +512,17 @@ class H6870Device:
 
         # Brightness scales in hardware across BOTH razer streaming and onboard scenes!
         if "brightness" in cmd:
-            self.brightness = cmd["brightness"]
             with self._io_lock:
-                self._client.set_brightness(self.brightness)
+                self._client.set_brightness(cmd["brightness"])
+                self.brightness = cmd["brightness"]
                 self._hw_brightness_dimmed = False
             if self._baseline is not None:
                 self._baseline["brightness"] = self.brightness
 
         manual = True
         if "effect" in cmd:
-            self.on = True
-            self.mode = "stream"
-            self.effect = cmd["effect"]
-            self._start_stream(self.effect, preset=cmd.get("stream_preset"))
+            self._start_stream(cmd["effect"], preset=cmd.get("stream_preset"))
+            self.on, self.mode, self.effect = True, "stream", cmd["effect"]
         elif "scene" in cmd:
             self._play_onboard_scene(cmd["scene"])
         elif "kelvin" in cmd:
@@ -533,10 +555,8 @@ class H6870Device:
             self._apply_solid_color()
         elif "on" in cmd and bool(cmd["on"]) and not self.on:
             if self._pre_off_mode == "stream" and self._pre_off_effect in self.stream_effect_names():
-                self.on = True
-                self.mode = "stream"
-                self.effect = self._pre_off_effect
                 self._start_stream(self._pre_off_effect)
+                self.on, self.mode, self.effect = True, "stream", self._pre_off_effect
             elif self._pre_off_mode == "scene" and self._pre_off_effect:
                 scene = self.catalog.find(self._pre_off_effect)
                 if scene:
@@ -1255,26 +1275,25 @@ class DeviceManager:
 
     def on_preset_deleted(self, preset_name: str) -> None:
         """Reset any device or group referencing a deleted custom preset."""
-        for dev in self.ordered_devices():
-            changed = False
-            if dev.music_visualizer == preset_name:
-                dev.music_visualizer = DEFAULT_VISUALIZER
-                changed = True
-            if dev.mode == "stream" and dev.effect == preset_name:
-                dev.apply_command({"stop_effect": True})
-                changed = False  # apply_command already notified
-            if changed:
-                self._broadcast_device(dev)
-        for grp in self.ordered_groups():
-            changed = False
-            if grp.music_visualizer == preset_name:
-                grp.music_visualizer = DEFAULT_VISUALIZER
-                changed = True
-            if grp.mode == "stream" and grp.effect == preset_name:
-                grp.apply_command({"stop_effect": True})
-                changed = False
-            if changed:
-                self._broadcast_group(grp)
+        for target in (*self.ordered_devices(), *self.ordered_groups()):
+            # Wait for a command that already resolved the deleted preset.
+            # Never hold the store lock while waiting for a controller.
+            with target._state_lock:
+                changed = target.music_visualizer == preset_name
+                if changed:
+                    target.music_visualizer = DEFAULT_VISUALIZER
+                if target.mode == "stream" and target.effect == preset_name:
+                    try:
+                        target.apply_command({"stop_effect": True})
+                    except OSError as exc:
+                        _LOGGER.warning("Could not stop deleted preset for %s: %s", target.id, exc)
+                    else:
+                        changed = False  # The command already published the reset.
+                if changed:
+                    if isinstance(target, StrandGroup):
+                        self._broadcast_group(target)
+                    else:
+                        self._broadcast_device(target)
 
     def on_music_stream_ended(self) -> None:
         """Backwards-compatible alias releasing Sendspin's lease."""

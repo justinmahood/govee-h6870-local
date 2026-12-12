@@ -141,6 +141,23 @@ Strands and groups [validate a command](../govee_h6870/engine/commands.py) befor
 
 Use `{"stop_effect": true}` to restore the last solid color or white temperature. The aliases `{"effect": "Off"}` and `{"scene": null}` do the same. A stop command can include a new RGB or Kelvin value to use instead. A group remembers its last solid mode across restarts.
 
+### Command delivery
+
+After validation, a controller write can still fail. A strand I/O failure or incomplete group command returns HTTP 502. A group error includes an `error` message and a `members` object. WebSocket clients receive the same member lists with `type` set to `error`, a `message` and the `group_id`.
+
+```json
+{
+  "error": "Failed on top. Skipped middle",
+  "members": {"succeeded": ["bottom"], "failed": ["top"], "skipped": ["middle"]}
+}
+```
+
+The lists follow group order. A completed member command counts as `succeeded`, an exception or timeout as `failed`, and a missing or closed member as `skipped`. A timeout can leave a write in progress. UDP sends have no delivery acknowledgement. Consult `reported_state` for the latest readback.
+
+Successful members keep their changes. After a partial strand write the engine publishes the completed changes and schedules a readback. The browser restores controls from the latest snapshot on rejection and keeps errors scoped to the selected target. If all members fail or are skipped, the engine does not start a replacement stream or adopt the requested lighting mode. Group preferences such as speed and palette can still change. Stream frame failures after startup use the separate stream diagnostics described above.
+
+### State updates
+
 Each device snapshot includes `reported_state` (last valid LAN reply), `last_seen` (UTC timestamp), and `reachable`. The top-level power, color, and mode fields describe engine state. A background worker probes strands in sequence and waits 15 seconds between passes. The engine also requests a readback about 200 ms after a light command and groups commands that arrive during that window. Idle polls refresh the timestamp in REST snapshots. WebSocket clients receive a health update when reachability or the reported state changes. Three consecutive scheduled misses mark a previously reachable strand offline. The engine retains its last reply and continues polling.
 
 `/ws` sends a `snapshot` on connect, followed by events including `device_update`, `presets_update`, `sendspin_status`, and `wled_status`. Clients can send a `command` message with `device_id` and `data`, or a `group_command` with `group_id` and `data`. See [server.py](../govee_h6870/engine/server.py) for payloads.

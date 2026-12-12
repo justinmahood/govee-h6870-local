@@ -112,3 +112,20 @@ class TestHomeAssistantHealth(unittest.TestCase):
 
         self.assertTrue("Music (Twin Trees): Spectrum".startswith(_EXTERNAL_EFFECT_PREFIXES))
         self.assertTrue("WLED Sync (Twin Trees): Bars".startswith(_EXTERNAL_EFFECT_PREFIXES))
+
+@unittest.skipUnless(find_spec("homeassistant"), "requires Home Assistant Core")
+class TestCommandErrors(unittest.IsolatedAsyncioTestCase):
+    async def test_command_delivery_errors_reach_home_assistant(self):
+        from homeassistant.core import HomeAssistant
+        from homeassistant.exceptions import HomeAssistantError
+        from custom_components.govee_h6870 import coordinator
+
+        with patch.object(coordinator, "async_get_clientsession"):
+            client = coordinator.GoveeH6870Client(unittest.mock.Mock(spec=HomeAssistant), "http://localhost")
+        response = client.session.post.return_value.__aenter__.return_value
+        response.status = 502
+        for send, message in ((client.async_send_command, "Command failed for tree"),
+                              (client.async_send_group_command, "Failed on left")):
+            response.json = unittest.mock.AsyncMock(return_value={"error": message, "members": {"failed": ["left"]}})
+            with self.assertRaisesRegex(HomeAssistantError, message):
+                await send("tree", {"brightness": 41})
