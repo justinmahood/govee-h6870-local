@@ -42,6 +42,10 @@ class TestPublicLibrarySurface(unittest.TestCase):
         full.razer_colors.assert_called_once_with(expected)
         short.razer_colors.assert_called_once_with([(252, 0, 0), (251, 0, 0), (250, 0, 0)], gradient=False)
 
+        bridge.strands[0].reverse = False
+        bridge.push_frame(force=True)
+        full.razer_colors.assert_called_with(govee_h6870.map_250_to_243([(i, 0, 0) for i in range(250)]))
+
     def test_direct_control_does_not_import_application(self) -> None:
         # Start fresh without site-packages, even if the test runner already loaded the server.
         check = dedent("""

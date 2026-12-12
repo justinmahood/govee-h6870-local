@@ -286,7 +286,7 @@ class H6870Device:
 
     @reverse.setter
     def reverse(self, reverse: bool) -> None:
-        self._output.reverse = reverse
+        self._output.reverse = bool(reverse)
 
     def render_points(self) -> list[Point3D]:
         """Return 3D points rotated by ``front_yaw_deg`` so directional 3D effects face the user."""
@@ -956,18 +956,18 @@ class H6870Device:
             self._notify()
         return True
 
-    def push_group_frame(self, leds_250: list[RGB], *, source: FrameSource, mode: str, label: str) -> bool:
+    def push_group_frame(self, leds_250: Frame, *, source: FrameSource, mode: str, label: str) -> bool:
         return self._push_live_frame(leds_250, source, mode, label, 2.5)
 
-    def push_designer_frame(self, leds_250: list[RGB], label: str = "Designer Preview",
+    def push_designer_frame(self, leds_250: Frame, label: str = "Designer Preview",
                             source: str = "designer") -> None:
         request = FrameSource("designer", source, override="designer")
         self._push_live_frame(leds_250, request, "designer", label, 2.0)
 
-    def push_external_ddp_frame(self, leds_250: list[RGB]) -> None:
+    def push_external_ddp_frame(self, leds_250: Frame) -> None:
         self._push_live_frame(leds_250, FrameSource("ddp", "ddp"), "ddp", "External DDP", 3.0)
 
-    def push_music_frame(self, leds_250: list[RGB], source: str | FrameSource = "sendspin",
+    def push_music_frame(self, leds_250: Frame, source: str | FrameSource = "sendspin",
                          *, priority: int | None = None, allow_when_off: bool = False,
                          label: str | None = None) -> None:
         if isinstance(source, str):

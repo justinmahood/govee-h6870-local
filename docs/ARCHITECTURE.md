@@ -33,7 +33,7 @@ Both builds use the same control source. While the standalone distribution is un
 
 ## Rendering and outputs
 
-The [rendering package](../govee_h6870/rendering/) defines the geometry and frame interfaces within the root distribution. An ordered list of `(x, y, z)` points defines the layout. Effects produce one `(r, g, b)` tuple per point in the same order, with integer channels from 0 to 255. A frame can be a list or another sequence. A renderer built with `STREAM_EFFECTS` keeps its points across frames. Rebuild it when the point count changes. Music and preset renderers resize their buffers as the supplied points change.
+The [rendering package](../govee_h6870/rendering/) defines the geometry and frame interfaces within the root distribution. An ordered list of `(x, y, z)` points defines the layout. Effects produce one `(r, g, b)` tuple per point in the same order, with integer channels from 0 to 255. A frame can be a list or another sequence. A renderer built with `STREAM_EFFECTS` keeps its points across frames. Rebuild it when the point count changes. Empty point lists produce empty frames. Cone layouts and outputs require a positive integer pixel count. Music and preset renderers resize their buffers as the supplied points change.
 
 An output implements `FrameOutput` by exposing `pixel_count` and a synchronous `write_frame(frame)` method. It checks the frame length, consumes the colors and copies any data it needs after returning. The caller owns pacing and any connection lifecycle. This example works offline from a checkout or a base installation of `govee-h6870`.
 
@@ -48,6 +48,7 @@ def render_sample(output: FrameOutput) -> None:
 
 preview = VirtualOutput(37)
 render_sample(preview)
+assert preview.last_frame is not None
 print(preview.last_frame[:3])
 ```
 

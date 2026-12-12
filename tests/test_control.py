@@ -12,6 +12,13 @@ else:
     from govee_h6870 import protocol as control
 
 
+class TestControlExports(unittest.TestCase):
+    def test_lazy_exports(self):
+        self.assertLessEqual(set(control.__all__), set(dir(control)))
+        with self.assertRaises(AttributeError):
+            getattr(control, "nonexistent")
+
+
 class TestScenes(unittest.TestCase):
     def setUp(self) -> None:
         self.catalog = control.SceneCatalog()

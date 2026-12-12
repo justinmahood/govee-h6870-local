@@ -57,6 +57,22 @@ class TestOwnership(unittest.TestCase):
         self.dev.push_external_ddp_frame(self.frame)
         self.assertEqual(self.dev.mode, "ddp")
 
+    def test_invalid_frame_cannot_interrupt_active_stream(self):
+        sent = threading.Event()
+        self.client.razer_colors.side_effect = lambda _: sent.set()
+        effect = self.dev.stream_effect_names()[0]
+        self.dev.apply_command({"effect": effect})
+        self.assertTrue(sent.wait(2))
+        worker = self.dev._stream_thread
+        owner = self.dev._arbiter.active_source()
+        with self.assertRaises(ValueError):
+            self.dev.push_designer_frame(tuple(self.frame[:-1]))
+        self.assertIs(self.dev._stream_thread, worker)
+        self.assertEqual((self.dev.mode, self.dev.effect), ("stream", effect))
+        self.assertEqual(self.dev._arbiter.active_source(), owner)
+        sent.clear()
+        self.assertTrue(sent.wait(2))
+
     def test_worker_and_live_input_share_strand_mapping(self):
         colors = [(i, 0, 0) for i in range(250)]
         sent = threading.Event()
