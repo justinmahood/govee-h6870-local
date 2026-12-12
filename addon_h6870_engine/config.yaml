@@ -50,7 +50,10 @@ schema:
   wled_mdns: bool
   wled_audiosync_port: int(0,65535)
   devices:
-    - ip: str
+    - ip: str?
+      driver: list(h6870|virtual)?
+      device_id: str?
+      pixel_count: int(1,4096)?
       name: str?
       reverse: bool?
       turns: float?

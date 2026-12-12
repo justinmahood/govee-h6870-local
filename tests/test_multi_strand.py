@@ -221,6 +221,28 @@ class TestMultiStrandServer(AioHTTPTestCase):
         self._patcher.stop()
         self._tmp.cleanup()
 
+    async def test_virtual_registration_commands_frame_and_removal(self):
+        url = "/api/devices"
+        body = {"driver": "virtual", "pixel_count": 37, "device_id": "desk"}
+        for invalid in ({"driver": "other"}, {"ip": "192.0.2.1"}, {"pixel_count": 0},
+                        {"pixel_count": 4097}, {"pixel_count": 1.5}, {"device_id": "../escape"}):
+            self.assertEqual((await self.client.post(url, json={**body, **invalid})).status, 400)
+        resp = await self.client.post(url, json=body)
+        self.assertEqual(resp.status, 200)
+        device = (await resp.json())["device"]
+        self.assertEqual((device["driver"], device["capabilities"]["pixel_count"]), ("virtual", 37))
+        self.assertTrue(device["reachable"])
+        self.assertEqual((await self.client.post(url, json=body)).status, 400)
+        self.assertEqual((await self.client.patch(url + "/desk", json={"pixel_count": 2})).status, 400)
+        response = await self.client.post(url + "/desk/command", json={"rgb": [34, 46, 52], "brightness": 50})
+        self.assertEqual(response.status, 200)
+        frame = await self.client.get(url + "/desk/frame")
+        self.assertEqual((await frame.json())["pixels"], [[17, 23, 26]] * 37)
+        self.assertEqual((await self.client.post(url + "/desk/command", json={"kelvin": 3100})).status, 400)
+        self.assertEqual((await self.client.delete(url + "/desk")).status, 200)
+        self.assertEqual((await self.client.get(url + "/desk/frame")).status, 404)
+        self.controller.get_status.assert_not_called()
+
     async def test_add_validates_ip_patch_reorder_and_delete(self) -> None:
         # Reject invalid / multicast / unspecified IPs
         for bad_ip in ("", "not-an-ip", "239.255.0.1", "0.0.0.0", "255.255.255.255"):

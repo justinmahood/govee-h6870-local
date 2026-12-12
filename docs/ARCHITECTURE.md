@@ -67,7 +67,15 @@ A caller can pass a driver to `H6870Device(..., driver=driver)` without opening 
 
 [VirtualDriver](../govee_h6870/outputs.py) is a managed RGB strand. It starts off, has no network address and retains only the latest logical frame. Its `last_frame` property shows the displayed colors after reversal and brightness scaling. Power-off displays black. Reading the frame does not open a socket or poll the device.
 
-The server registry, group geometry, calibration workflows and Home Assistant integration still target H6870 strands. Driver injection is available to Python callers. There is no new device type in the server configuration.
+For a virtual device, supply a stable lowercase `device_id` and 1–4096 pixels. The server limits each virtual strand to bound frame and renderer allocations. Legacy IP entries select the H6870 driver. Discovery only updates physical devices. For example, this options file runs a virtual strand without LAN discovery.
+
+~~~json
+{"auto_discover": false, "devices": [
+  {"driver": "virtual", "device_id": "demo", "pixel_count": 37, "name": "Desk"}
+]}
+~~~
+
+Send the same device object to `POST /api/devices` for runtime registration. Only this endpoint can generate an ID when omitted. Device order, driver, size and geometry survive restart. Displayed frames and power state are transient. Driver and size are fixed when registering a strand.
 
 ## Device state and frame sources
 
@@ -141,7 +149,8 @@ The engine listens on TCP `8099` by default. Keep it reachable only from clients
 | --- | --- |
 | `GET /`, `GET /static/{filename}` | Web interface and assets |
 | `GET /api/info`, `GET /api/scenes` | Engine metadata, bridge status, and scene catalog |
-| `GET /api/devices`, `POST /api/devices` | List strands or register one by IP |
+| `GET /api/devices`, `POST /api/devices` | List strands or register a physical or virtual device |
+| `GET /api/devices/{id}/frame` | Inspect the latest displayed RGB pixels of a virtual device |
 | `POST /api/discover` | Scan the LAN for strands |
 | `POST /api/devices/{id}/command` | Set power, brightness, RGB, white temperature, scene, effect, palette, speed, or sync settings |
 | `POST /api/groups/{id}/command` | Apply the same command to a unified canvas |

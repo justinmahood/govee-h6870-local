@@ -1,5 +1,6 @@
 """Virtual devices use the normal engine lifecycle without LAN hardware."""
 
+import json
 from pathlib import Path
 import tempfile
 import threading
@@ -7,7 +8,8 @@ import unittest
 from unittest.mock import Mock, patch
 
 from govee_h6870.devices import DeviceCapabilities
-from govee_h6870.engine.device_manager import H6870Device
+from govee_h6870.engine.config import EngineConfig
+from govee_h6870.engine.device_manager import DeviceManager, H6870Device
 from govee_h6870.outputs import VirtualDriver
 from govee_h6870.protocol import SceneCatalog
 
@@ -78,3 +80,53 @@ class TestVirtualDriver(unittest.TestCase):
             dev.apply_command({"stop_effect": True})
         self.assertEqual(driver.last_frame, ((5, 10, 15),) * 37)
         lan.assert_not_called()
+
+
+class TestVirtualInventory(unittest.TestCase):
+    def setUp(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.lan = self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
+        self.lan.return_value.get_status.return_value = {"onOff": 1}
+        self.demo = {"driver": "virtual", "device_id": "demo", "pixel_count": 37}
+
+    def start(self, devices=()):
+        manager = DeviceManager({"devices": devices, "auto_discover": False}, self.directory)
+        self.addCleanup(manager.close_all)
+        manager.initialize_devices()
+        return manager
+
+    def test_seed_merge_mixed_restart_and_removal(self):
+        options = self.directory / "options.json"
+        options.write_text(json.dumps({"devices": [self.demo]}))
+        cfg = EngineConfig.from_sources(options_file=options, env={"H6870_IP": "192.0.2.1"})
+        manager = self.start(cfg.devices)
+        virtual, physical = manager.ordered_devices()
+        self.lan.assert_called_once_with("192.0.2.1")
+        self.assertEqual(virtual.id, "demo")
+        virtual.apply_command({"rgb": [99, 0, 0]})
+        other = manager.add_virtual_device({"device_id": "second", "pixel_count": 12})
+        manager.update_device(other.id, {"reverse": True})
+        manager.reorder_devices([other.id, physical.id, virtual.id])
+        manager.close_all()
+
+        rows = json.loads((self.directory / "devices.json").read_text())
+        self.assertNotIn("ip", rows[0])
+        self.assertNotIn("driver", rows[1])
+        self.assertNotIn("capabilities", rows[2])
+        manager = self.start([{**self.demo, "name": "Seed name"}])
+        self.assertEqual(list(manager.devices), [other.id, physical.id, virtual.id])
+        self.assertTrue(manager.devices[other.id].reverse)
+        self.assertEqual(manager.devices["demo"].name, "Seed name")
+        self.assertEqual(manager.devices["demo"].virtual_frame(), ((0, 0, 0),) * 37)
+        manager.remove_device("second")
+        manager.close_all()
+        self.assertNotIn("second", self.start().devices)
+
+    def test_conflicting_and_invalid_seeds_never_register_lan_clients(self):
+        for seed in ({"driver": "unknown", "ip": "192.0.2.1"}, {**self.demo, "ip": "192.0.2.1"},
+                     {**self.demo, "device_id": ""}, {**self.demo, "pixel_count": True}):
+            with self.assertRaises(ValueError):
+                self.start([seed])
+        with self.assertRaises(ValueError):
+            self.start([self.demo, self.demo])
+        self.lan.assert_not_called()

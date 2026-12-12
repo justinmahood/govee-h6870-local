@@ -269,6 +269,17 @@ def create_app(
             return web.json_response({"error": "Invalid JSON body"}, status=400)
         if not isinstance(body, dict):
             return web.json_response({"error": "JSON object expected"}, status=400)
+        driver = body.get("driver", "h6870")
+        if driver == "virtual":
+            body.setdefault("device_id", f"virtual_{uuid4().hex}")
+            try:
+                dev = await asyncio.to_thread(manager.add_virtual_device, body)
+            except ValueError as exc:
+                return web.json_response({"error": str(exc)}, status=400)
+            return web.json_response({"device": await asyncio.to_thread(dev.to_dict),
+                                      "devices": await asyncio.to_thread(manager.list_devices)})
+        if driver != "h6870" or "pixel_count" in body:
+            return web.json_response({"error": "Expected an H6870 address or a virtual device"}, status=400)
         ip = str(body.get("ip", "")).strip()
         if not ip:
             return web.json_response({"error": "ip is required"}, status=400)
@@ -286,6 +297,16 @@ def create_app(
             str(body.get("sku", "H6870")),
         )
         return web.json_response({"device": await asyncio.to_thread(dev.to_dict), "devices": await asyncio.to_thread(manager.list_devices)})
+
+    async def handle_virtual_frame(req: web.Request) -> web.Response:
+        dev = manager.devices.get(req.match_info["id"])
+        if dev is None or dev.driver_type != "virtual":
+            return web.json_response({"error": "Virtual device not found"}, status=404)
+        try:
+            pixels = await asyncio.to_thread(dev.virtual_frame)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=404)
+        return web.json_response({"id": dev.id, "pixels": pixels}, headers={"Cache-Control": "no-store"})
 
     async def handle_update_device(req: web.Request) -> web.Response:
         dev_id = req.match_info["id"]
@@ -1518,6 +1539,7 @@ def create_app(
             web.post("/api/sendspin", handle_sendspin),
             web.get("/api/speech/options", handle_speech_options),
             web.post("/api/speech/say", handle_speech_say),
+            web.get("/api/devices/{id}/frame", handle_virtual_frame),
             web.post("/api/devices/{id}/command", handle_command),
             web.post("/api/devices/{id}/speech/arm", handle_device_speech_arm),
             web.get("/api/devices/{id}/map", handle_device_map),

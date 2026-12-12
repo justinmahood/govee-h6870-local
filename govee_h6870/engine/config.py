@@ -122,7 +122,7 @@ class EngineConfig:
         base = cls()
         merged_devices: list[dict[str, Any]] = []
         for item in raw.get("devices") or []:
-            if isinstance(item, Mapping) and item.get("ip"):
+            if isinstance(item, Mapping) and (item.get("ip") or "driver" in item):
                 merged_devices.append(dict(item))
         resolved_dir = data_dir
         if resolved_dir is None:
@@ -201,7 +201,7 @@ class EngineConfig:
 
         # Support H6870_IP or GOVEE_H6870_IP as convenience single-device seed
         devices: list[dict[str, Any]] = [
-            dict(d) for d in (data.get("devices") or []) if isinstance(d, Mapping) and d.get("ip")
+            dict(d) for d in (data.get("devices") or []) if isinstance(d, Mapping) and (d.get("ip") or "driver" in d)
         ]
         for ip_var in ("H6870_IP", "GOVEE_H6870_IP"):
             seed_ip = (environ.get(ip_var) or "").strip()

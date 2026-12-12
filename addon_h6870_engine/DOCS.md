@@ -28,6 +28,18 @@ Set these options on the add-on's **Configuration** tab.
 | `wled_audiosync_port` | int (`0..65535`) | `11988` | WLED AudioReactive V2 UDP port (`0` to disable). |
 | `devices` | list | `[]` | Optional static device list (recommended if another Govee integration binds UDP `4002`). |
 
+### Virtual device
+
+To preview an RGB strand without a controller, add a device with a stable lowercase ID and a pixel count from 1 to 4096. Omit the IP address. Set auto_discover to false to skip LAN discovery.
+
+~~~yaml
+devices:
+  - driver: virtual
+    device_id: demo
+    pixel_count: 37
+    name: Desk
+~~~
+
 ### Static devices example
 
 Use a static IP if discovery misses your strand. If UDP `4002` conflicts with another LAN integration, set `auto_discover: false` to skip discovery at startup.
