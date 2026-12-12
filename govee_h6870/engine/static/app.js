@@ -23,6 +23,7 @@
   let yawPending = null;
   let yawTargetBase = '';
   let talkMood = 'cheerful';
+  let talkBusy = false;
   let speechOptions = { available: false, tts_entities: [], media_players: [], moods: ['cheerful', 'santa', 'mischievous', 'surprised', 'sleepy'], prefs: {} };
   let liveMapper = null;
 
@@ -1301,14 +1302,28 @@
       if (typeof prefs.use_pre_announce === 'boolean') {
         $('chkTalkNoChime').checked = !prefs.use_pre_announce;
       }
-      $('btnTalkSpeak').disabled = !data.available || !players.length || !engines.length;
+      updateTalkControls();
       updateTalkSpeakerHint();
     } catch (e) {
       $('talkHint').textContent = 'Could not load HA speakers/voices: ' + e.message;
     }
   }
 
+  function canSpeak() {
+    return Boolean(
+      speechOptions.available
+      && $('selTalkSpeaker')?.value
+      && $('selTalkTts')?.value
+    );
+  }
+  function updateTalkControls() {
+    const enabled = !talkBusy && canSpeak();
+    if ($('btnTalkSpeak')) $('btnTalkSpeak').disabled = !enabled;
+    document.querySelectorAll('.talk-quick').forEach(b => { b.disabled = !enabled; });
+  }
+
   async function triggerTreeSpeak(overrideMsg, overrideMood) {
+    if (talkBusy || !canSpeak()) return;
     const msg = (overrideMsg !== undefined ? overrideMsg : $('txtTalkMsg').value).trim();
     if (!msg) return;
     const mood = overrideMood || talkMood;
@@ -1318,7 +1333,8 @@
     }
     const btn = $('btnTalkSpeak');
     const hint = $('talkHint');
-    btn.disabled = true;
+    talkBusy = true;
+    updateTalkControls();
     btn.textContent = 'Speaking...';
     hint.textContent = '';
     try {
@@ -1330,12 +1346,16 @@
         tts_entity_id: $('selTalkTts').value,
         use_pre_announce: !$('chkTalkNoChime').checked,
       });
-      hint.textContent = `Sent via ${res.method} (${MOOD_LABELS[mood] || mood} mood).`;
+      if (!res || res.error) {
+        throw new Error((res && res.error) || 'Speech request failed');
+      }
+      hint.textContent = `Sent via ${res.method || 'HA TTS'} (${MOOD_LABELS[mood] || mood} mood).`;
     } catch (e) {
       hint.textContent = 'Speak failed: ' + e.message;
     } finally {
-      btn.disabled = false;
+      talkBusy = false;
       btn.textContent = 'Speak';
+      updateTalkControls();
     }
   }
 
@@ -1343,17 +1363,20 @@
   $('txtTalkMsg').onkeydown = e => {
     if (e.key === 'Enter') {
       e.preventDefault();
-      triggerTreeSpeak();
+      if (!talkBusy && canSpeak()) triggerTreeSpeak();
     }
   };
-  $('selTalkSpeaker').onchange = updateTalkSpeakerHint;
+  $('selTalkSpeaker').onchange = () => { updateTalkControls(); updateTalkSpeakerHint(); };
+  $('selTalkTts').onchange = updateTalkControls;
   $('btnTalkRefresh').onclick = loadSpeechOptions;
   document.querySelectorAll('.talk-quick').forEach(b => {
     b.onclick = () => {
+      if (talkBusy || !canSpeak()) return;
       $('txtTalkMsg').value = b.dataset.msg;
       triggerTreeSpeak(b.dataset.msg, b.dataset.mood);
     };
   });
+  updateTalkControls();
   renderTalkMoods();
 
   $('sceneSearch').oninput = renderScenes;

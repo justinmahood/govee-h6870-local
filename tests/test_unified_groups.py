@@ -713,6 +713,27 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
             async_get=lambda eid: {group_ent.entity_id: group_ent}.get(eid),
         )
 
+        fake_ms = types.ModuleType("homeassistant.components.media_source")
+        fake_ms.async_resolve_media = unittest.mock.AsyncMock(
+            return_value=types.SimpleNamespace(url="/api/tts_proxy/test.mp3")
+        )
+        fake_tts_ms = types.ModuleType("homeassistant.components.tts.media_source")
+        fake_tts_ms.generate_media_source_id = unittest.mock.MagicMock(
+            return_value="media-source://tts/tts.google_ai_tts?message=hi"
+        )
+        fake_tts = types.ModuleType("homeassistant.components.tts")
+        fake_tts.media_source = fake_tts_ms
+        fake_tts.generate_media_source_id = fake_tts_ms.generate_media_source_id
+        fake_mp = types.ModuleType("homeassistant.components.media_player")
+        fake_mp.async_process_play_media_url = lambda hass, url: f"http://ha.local{url}"
+        fake_comp.media_source = fake_ms
+        fake_comp.tts = fake_tts
+        fake_comp.media_player = fake_mp
+        fake_cv.boolean = bool
+        fake_cv.entity_id = str
+        fake_vol.Optional = lambda x, **kw: x
+        fake_vol.In = lambda vals: vals
+
         stubs = {
             "homeassistant": fake_ha,
             "homeassistant.const": fake_const,
@@ -728,6 +749,10 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
             "homeassistant.helpers.aiohttp_client": fake_aio,
             "homeassistant.components": fake_comp,
             "homeassistant.components.light": fake_light,
+            "homeassistant.components.media_source": fake_ms,
+            "homeassistant.components.tts": fake_tts,
+            "homeassistant.components.tts.media_source": fake_tts_ms,
+            "homeassistant.components.media_player": fake_mp,
             "homeassistant.util": fake_util,
             "homeassistant.util.color": fake_color,
             "voluptuous": fake_vol,
@@ -740,16 +765,44 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
                 ha_init = importlib.import_module("custom_components.govee_h6870")
                 ha_light = importlib.import_module("custom_components.govee_h6870.light")
 
-                # Blocking #7: Music (<group>) and WLED Sync (<group>) are treated as external labels
+                # External effect prefixes cover Music, WLED Sync, and Speaking labels
                 self.assertTrue("Music (Giant Tree): Spectrum".startswith(ha_light._EXTERNAL_EFFECT_PREFIXES))
                 self.assertTrue("WLED Sync (Giant Tree): Bars".startswith(ha_light._EXTERNAL_EFFECT_PREFIXES))
+                self.assertTrue("Speaking: santa".startswith(ha_light._EXTERNAL_EFFECT_PREFIXES))
+                self.assertTrue("Speaking (Giant Tree): santa".startswith(ha_light._EXTERNAL_EFFECT_PREFIXES))
 
-                # Blocking #8: entity_id, device_id, and area_id resolve to unified group target
+                # entity_id, device_id, and area_id resolve to unified group target
+                arm_calls: list[dict[str, object]] = []
+
+                async def _fake_arm(tid, *, is_group=False, mood="cheerful", ttl_s=25.0, disarm=False, token=None):
+                    arm_calls.append(
+                        {"tid": tid, "is_group": is_group, "mood": mood, "disarm": disarm, "token": token}
+                    )
+                    return {"token": "tok_1"}
+
                 fake_client = types.SimpleNamespace(
                     devices={"s1": {"id": "s1"}, "s2": {"id": "s2"}},
                     groups={"grp_tree": {"id": "grp_tree", "member_ids": ["s1", "s2"]}},
+                    async_arm_speech=_fake_arm,
                 )
-                fake_hass = types.SimpleNamespace(data={"govee_h6870": {"e1": fake_client}})
+                registered_svcs: dict[str, object] = {}
+                ma_calls: list[tuple[str, str, dict[str, object]]] = []
+                created_tasks: list[asyncio.Task[object]] = []
+
+                async def _fake_svc_call(domain, service, data, blocking=False):
+                    ma_calls.append((domain, service, dict(data)))
+
+                fake_services = types.SimpleNamespace(
+                    has_service=lambda dom, svc: (dom, svc) == ("music_assistant", "play_announcement"),
+                    async_register=lambda dom, svc, handler, schema=None: registered_svcs.__setitem__(svc, handler),
+                    async_call=_fake_svc_call,
+                )
+                fake_hass = types.SimpleNamespace(
+                    data={"govee_h6870": {"e1": fake_client}},
+                    services=fake_services,
+                    states=types.SimpleNamespace(async_all=lambda dom: [types.SimpleNamespace(entity_id="tts.google_ai_tts")]),
+                    async_create_task=lambda coro: created_tasks.append(asyncio.create_task(coro)),
+                )
 
                 res_ent = ha_init._resolve_targets(fake_hass, types.SimpleNamespace(data={"entity_id": "light.megatree"}))
                 self.assertEqual(res_ent, [(fake_client, "group", "grp_tree")])
@@ -759,10 +812,158 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
 
                 res_area = ha_init._resolve_targets(fake_hass, types.SimpleNamespace(data={"area_id": "living_room"}))
                 self.assertEqual(res_area, [(fake_client, "group", "grp_tree")])
+
+                # Register and invoke govee_h6870.speak targeting the HA group entity
+                ha_init._async_register_services(fake_hass)
+                speak_handler = registered_svcs["speak"]
+                await speak_handler(
+                    types.SimpleNamespace(
+                        data={
+                            "entity_id": "light.megatree",
+                            "message": "Ho ho ho!",
+                            "media_player_entity_id": "media_player.main_floor",
+                            "mood": "santa",
+                            "use_pre_announce": False,
+                            "announcement_volume": 65,
+                        }
+                    )
+                )
+                self.assertEqual(arm_calls[0]["tid"], "grp_tree")
+                self.assertTrue(arm_calls[0]["is_group"])
+                self.assertEqual(arm_calls[0]["mood"], "santa")
+                fake_tts_ms.generate_media_source_id.assert_called_once()
+                self.assertEqual(ma_calls[0][0], "music_assistant")
+                self.assertEqual(ma_calls[0][1], "play_announcement")
+                self.assertEqual(ma_calls[0][2]["announce_volume"], 65)
+                self.assertEqual(ma_calls[0][2]["use_pre_announce"], False)
+                for t in created_tasks:
+                    t.cancel()
+                    try:
+                        await t
+                    except asyncio.CancelledError:
+                        pass
         finally:
             for k in [k for k in sys.modules if k.startswith("custom_components")]:
                 sys.modules.pop(k, None)
             sys.modules.update(prior_cc)
+
+    async def test_speech_arbitration_hard_ttl_concurrency_and_api_validation(self) -> None:
+        devs = (await (await self.client.get("/api/devices")).json())["devices"]
+        d0, d1 = devs[0]["id"], devs[1]["id"]
+        rc = await self.client.post(
+            "/api/groups",
+            json={"name": "Talk Tree", "member_ids": [d0, d1], "arrangement": "interleaved"},
+        )
+        self.assertEqual(rc.status, 200)
+        gid = (await rc.json())["group"]["id"]
+        mgr = self.app[KEY_MANAGER]
+        dev0 = mgr.devices[d0]
+        grp = mgr.groups[gid]
+
+        # 1. Single-device speech priority 32 preempts Designer (30) and yields to Mapper (40)
+        dev0.apply_command({"on": True, "rgb": [255, 180, 100]})
+        dev0.push_designer_frame([(10, 20, 30)] * LED_COUNT, source="designer:s1")
+        self.assertEqual(dev0._owner, "designer:s1")
+        dev0.arm_speech("santa", 20.0)
+        self.assertTrue(dev0.can_accept_source("sendspin"))
+        dev0.push_music_frame(
+            [(255, 50, 50)] * LED_COUNT,
+            source="sendspin",
+            priority=32,
+            allow_when_off=True,
+            label="Speaking: santa",
+        )
+        self.assertEqual(dev0._owner, "sendspin")
+        self.assertEqual(dev0.effect, "Speaking: santa")
+        dev0.release_realtime_source("sendspin")
+        dev0.release_realtime_source("designer:s1")
+
+        # When Mapper (priority 40) owns the strand, speech must NOT claim can_accept_source
+        dev0.mapper_show_pattern("all", arm=True, source="mapper:m1")
+        dev0.arm_speech("cheerful", 20.0)
+        self.assertFalse(dev0.can_accept_source("sendspin"))
+        dev0.mapper_show_pattern("release", source="mapper:m1")
+        dev0.disarm_speech()
+
+        # 2. Hard TTL cap stops speech from sticking permanently during continuous music playback
+        audio = AudioState(loudness=0.8, bass=0.7, mids=0.9, highs=0.5, spectrum=[0.6] * 16, playing=True)
+        grp.arm_speech("santa", 5.0)
+        tok1 = grp._speech_override["token"]
+        t_start = time.monotonic()
+        self.assertTrue(grp.render_and_push_music(audio, "sendspin", t_start))
+        self.assertTrue(grp.effect.startswith("Speaking ("))
+        # Simulate time passing beyond hard_expires_at while music keeps streaming
+        grp._speech_override["hard_expires_at"] = t_start - 1.0
+        grp._speech_override["expires_at"] = t_start + 50.0
+        self.assertTrue(grp.render_and_push_music(audio, "sendspin", t_start + 0.1))
+        self.assertTrue(grp.effect.startswith("Music ("), f"Expected regular music after hard TTL, got {grp.effect}")
+
+        # 3. Token-guarded disarm prevents stale utterance timer from cancelling a newer utterance
+        grp.arm_speech("mischievous", 20.0)
+        tok2 = grp._speech_override["token"]
+        self.assertNotEqual(tok1, tok2)
+        grp.disarm_speech(token=tok1)
+        self.assertEqual(grp.active_speech_mood(), "mischievous")
+        grp.disarm_speech(token=tok2)
+        self.assertIsNone(grp.active_speech_mood())
+        mgr.release_source("sendspin")
+
+        # 4. Concurrent touch_speech_override + disarm_speech never raises TypeError
+        import concurrent.futures
+
+        def _touch_loop() -> None:
+            for _ in range(100):
+                dev0.touch_speech_override()
+
+        def _toggle_loop() -> None:
+            for _ in range(50):
+                dev0.arm_speech("cheerful", 15.0)
+                dev0.disarm_speech()
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f1 = pool.submit(_touch_loop)
+            f2 = pool.submit(_toggle_loop)
+            f1.result()
+            f2.result()
+
+        # 5. Speech API input validation returns HTTP 400 (never 500)
+        for bad_body in ("[]", "null", "{bad json"):
+            r_arm = await self.client.post(
+                f"/api/groups/{gid}/speech/arm",
+                data=bad_body,
+                headers={"Content-Type": "application/json"},
+            )
+            self.assertEqual(r_arm.status, 400)
+            r_darm = await self.client.post(
+                f"/api/devices/{d0}/speech/arm",
+                data=bad_body,
+                headers={"Content-Type": "application/json"},
+            )
+            self.assertEqual(r_darm.status, 400)
+            r_say = await self.client.post(
+                "/api/speech/say",
+                data=bad_body,
+                headers={"Content-Type": "application/json"},
+            )
+            self.assertEqual(r_say.status, 400)
+
+        for bad_ttl in ("abc", True, "inf", "nan"):
+            r_bad_ttl = await self.client.post(f"/api/groups/{gid}/speech/arm", json={"ttl_s": bad_ttl})
+            self.assertEqual(r_bad_ttl.status, 400)
+
+        # With SUPERVISOR_TOKEN present, invalid volume / entity prefixes fail 400 BEFORE arming speech
+        grp.disarm_speech()
+        with patch.dict("os.environ", {"SUPERVISOR_TOKEN": "test_token"}):
+            for bad_payload in (
+                {"message": "hi", "media_player_entity_id": "media_player.sp", "tts_entity_id": "tts.g", "announcement_volume": "loud"},
+                {"message": "hi", "media_player_entity_id": "media_player.sp", "tts_entity_id": "tts.g", "announcement_volume": 50.5},
+                {"message": "hi", "media_player_entity_id": "media_player.sp", "tts_entity_id": "tts.g", "announcement_volume": 150},
+                {"message": "hi", "media_player_entity_id": "light.not_a_player", "tts_entity_id": "tts.g"},
+                {"message": "hi", "media_player_entity_id": "media_player.sp", "tts_entity_id": "sensor.not_tts"},
+            ):
+                r_bad = await self.client.post("/api/speech/say", json=bad_payload)
+                self.assertEqual(r_bad.status, 400, f"Expected 400 for {bad_payload}")
+                self.assertIsNone(grp.active_speech_mood(), "Failed validation must not arm speech")
 
 
 if __name__ == "__main__":

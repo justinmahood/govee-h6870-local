@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -263,60 +264,17 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 raise HomeAssistantError("No tts.* entity found in Home Assistant")
             tts_entity = tts_states[0]
 
-        # Resolve target unified groups / single strands (defaulting to groups if present)
-        targets: list[tuple[GoveeH6870Client, str, bool]] = []
-        clients: list[GoveeH6870Client] = list(hass.data.get(DOMAIN, {}).values())
-        req_entities = _as_str_list(call.data.get("entity_id"))
-        req_devices = _as_str_list(call.data.get("device_id"))
-        if not req_entities and not req_devices and not call.data.get("area_id") and not call.data.get("label_id"):
-            for c in clients:
-                if c.groups:
-                    for gid in c.groups:
-                        targets.append((c, gid, True))
-                else:
-                    for did in c.devices:
-                        targets.append((c, did, False))
-        else:
-            ent_reg = er.async_get(hass)
-            dev_reg = dr.async_get(hass)
-            seen: set[tuple[int, str, bool]] = set()
-            matched_ha_dev_ids: set[str] = set()
-            for eid in req_entities:
-                ent = ent_reg.async_get(eid)
-                if ent and ent.device_id:
-                    matched_ha_dev_ids.add(ent.device_id)
-            for item in req_devices:
-                matched_ha_dev_ids.add(item)
-            for ha_dev_id in matched_ha_dev_ids:
-                reg_entry = dev_reg.async_get(ha_dev_id)
-                if not reg_entry:
-                    continue
-                for dom, ident in reg_entry.identifiers:
-                    if dom != DOMAIN:
-                        continue
-                    for c in clients:
-                        if ident.startswith("group:") and ident[6:] in c.groups:
-                            key = (id(c), ident[6:], True)
-                            if key not in seen:
-                                seen.add(key)
-                                targets.append((c, ident[6:], True))
-                        elif ident in c.groups:
-                            key = (id(c), ident, True)
-                            if key not in seen:
-                                seen.add(key)
-                                targets.append((c, ident, True))
-                        elif ident in c.devices:
-                            key = (id(c), ident, False)
-                            if key not in seen:
-                                seen.add(key)
-                                targets.append((c, ident, False))
-            if not targets:
-                for c, did in _resolve_target_devices(hass, call):
-                    targets.append((c, did, False))
+        # Resolve target unified groups / single strands via shared resolver
+        targets: list[tuple[GoveeH6870Client, str, bool]] = [
+            (c, tid, kind == "group") for c, kind, tid in _resolve_targets(hass, call)
+        ]
 
         ttl_s = max(18.0, min(90.0, len(message) * 0.14 + 14.0))
+        armed: list[tuple[GoveeH6870Client, str, bool, str | None]] = []
         for c, tid, is_grp in targets:
-            await c.async_arm_speech(tid, is_group=is_grp, mood=mood, ttl_s=ttl_s)
+            res = await c.async_arm_speech(tid, is_group=is_grp, mood=mood, ttl_s=ttl_s)
+            tok = res.get("token") if isinstance(res, dict) else None
+            armed.append((c, tid, is_grp, str(tok) if tok is not None else None))
 
         try:
             played_via_ma = False
@@ -325,7 +283,11 @@ def _async_register_services(hass: HomeAssistant) -> None:
                     from homeassistant.components import media_source, tts as ha_tts
                     from homeassistant.components.media_player import async_process_play_media_url
 
-                    ms_id = ha_tts.async_generate_media_source_id(hass, message, engine=tts_entity)
+                    gen_ms_id = getattr(ha_tts, "generate_media_source_id", None)
+                    if gen_ms_id is None:
+                        from homeassistant.components.tts.media_source import generate_media_source_id as gen_ms_id
+
+                    ms_id = gen_ms_id(hass, message, engine=tts_entity)
                     resolved = await media_source.async_resolve_media(hass, ms_id, media_player)
                     tts_url = async_process_play_media_url(hass, resolved.url)
                     ma_data: dict[str, Any] = {
@@ -357,12 +319,23 @@ def _async_register_services(hass: HomeAssistant) -> None:
                     blocking=True,
                 )
         except Exception:
-            for c, tid, is_grp in targets:
+            for c, tid, is_grp, tok in armed:
                 try:
-                    await c.async_arm_speech(tid, is_group=is_grp, disarm=True)
+                    await c.async_arm_speech(tid, is_group=is_grp, disarm=True, token=tok)
                 except Exception:
                     pass
             raise
+
+        if played_via_ma and armed:
+            async def _delayed_disarm() -> None:
+                await asyncio.sleep(1.2)
+                for c, tid, is_grp, tok in armed:
+                    try:
+                        await c.async_arm_speech(tid, is_group=is_grp, disarm=True, token=tok)
+                    except Exception:
+                        pass
+
+            hass.async_create_task(_delayed_disarm())
 
     hass.services.async_register(
         DOMAIN,

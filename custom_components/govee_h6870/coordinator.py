@@ -324,9 +324,15 @@ class GoveeH6870Client:
         mood: str = "cheerful",
         ttl_s: float = 25.0,
         disarm: bool = False,
+        token: str | None = None,
     ) -> dict[str, Any]:
         path = f"/api/groups/{target_id}/speech/arm" if is_group else f"/api/devices/{target_id}/speech/arm"
-        payload: dict[str, Any] = {"disarm": True} if disarm else {"mood": mood, "ttl_s": float(ttl_s)}
+        if disarm:
+            payload: dict[str, Any] = {"disarm": True}
+            if token is not None:
+                payload["token"] = token
+        else:
+            payload = {"mood": mood, "ttl_s": float(ttl_s)}
         data = await self._async_post_json(path, payload)
         if is_group and data.get("group"):
             self._upsert_group(data["group"])

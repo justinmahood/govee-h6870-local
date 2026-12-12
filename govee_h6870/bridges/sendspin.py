@@ -474,13 +474,13 @@ class SendspinVisualizerBridge:
                         if engine is None:
                             engine = MusicEffectEngine()
                             self._engines[dev.id] = engine
-                        speech_mood = dev.active_speech_mood() if hasattr(dev, "active_speech_mood") else None
+                        if hasattr(dev, "touch_speech_override"):
+                            speech_mood = await asyncio.to_thread(dev.touch_speech_override)
+                        elif hasattr(dev, "active_speech_mood"):
+                            speech_mood = await asyncio.to_thread(dev.active_speech_mood)
+                        else:
+                            speech_mood = None
                         is_speech = speech_mood is not None
-                        if is_speech and getattr(dev, "_speech_override", None) is not None:
-                            dev._speech_override["expires_at"] = max(
-                                float(dev._speech_override["expires_at"]),
-                                time.monotonic() + 3.5,
-                            )
                         pts = dev.render_points() if hasattr(dev, "render_points") else dev.points_3d
                         leds = engine.render(
                             "3D Singing Tree" if is_speech else dev.music_visualizer,

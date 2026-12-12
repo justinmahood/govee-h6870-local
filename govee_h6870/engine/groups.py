@@ -565,14 +565,15 @@ class StrandGroup:
     # ---------- Single-Pass Unified Music, Speech & Designer ----------
 
     def active_speech_mood(self, now: float | None = None) -> str | None:
-        ov = self._speech_override
-        if not ov:
-            return None
-        t = time.monotonic() if now is None else now
-        if t > float(ov.get("expires_at", 0.0)):
-            self._speech_override = None
-            return None
-        return str(ov.get("mood", "cheerful"))
+        with self._state_lock:
+            ov = self._speech_override
+            if not ov:
+                return None
+            t = time.monotonic() if now is None else now
+            if t > float(ov.get("expires_at", 0.0)) or t > float(ov.get("hard_expires_at", float("inf"))):
+                self._speech_override = None
+                return None
+            return str(ov.get("mood", "cheerful"))
 
     def arm_speech(self, mood: str = "cheerful", ttl_s: float = 25.0) -> dict[str, Any]:
         """Temporarily override this group's visualizer to speech-tuned 3D Singing Tree."""
@@ -581,18 +582,35 @@ class StrandGroup:
             clean_mood = "cheerful"
         ttl = max(5.0, min(120.0, float(ttl_s)))
         with self._state_lock:
+            if self._closed:
+                return self.to_dict()
+            now = time.monotonic()
+            seq = int(getattr(self, "_speech_seq", 0)) + 1
+            self._speech_seq = seq
             self._speech_override = {
                 "mood": clean_mood,
-                "expires_at": time.monotonic() + ttl,
+                "expires_at": now + ttl,
+                "hard_expires_at": now + ttl,
+                "token": str(seq),
             }
             self._on_change(self)
             return self.to_dict()
 
-    def disarm_speech(self) -> dict[str, Any]:
+    def disarm_speech(self, *, token: str | None = None) -> dict[str, Any]:
         with self._state_lock:
-            if self._speech_override is not None:
+            ov = self._speech_override
+            if ov is not None:
+                if token is not None and ov.get("token") != token:
+                    return self.to_dict()
                 self._speech_override = None
-                self._on_change(self)
+                msrc = self._music_source_id("sendspin")
+                if self._active_music_source == msrc and (
+                    self.sync_source != "sendspin"
+                    or (self._music_baseline is not None and not self._music_baseline.get("on"))
+                ):
+                    self.release_music_source("sendspin")
+                else:
+                    self._on_change(self)
             return self.to_dict()
 
     def accepts_music_source(self, source: str) -> bool:
@@ -627,10 +645,11 @@ class StrandGroup:
             speech_mood = self.active_speech_mood(now) if norm == "sendspin" else None
             is_speech = speech_mood is not None
             if is_speech and self._speech_override is not None:
-                # Keep override alive while active Sendspin speech frames are still flowing
-                self._speech_override["expires_at"] = max(
-                    float(self._speech_override["expires_at"]),
-                    time.monotonic() + 3.5,
+                # Keep soft TTL alive up to non-extendable hard_expires_at cap
+                hard_cap = float(self._speech_override.get("hard_expires_at", self._speech_override["expires_at"]))
+                self._speech_override["expires_at"] = min(
+                    hard_cap,
+                    max(float(self._speech_override["expires_at"]), time.monotonic() + 3.5),
                 )
 
             # Save previous non-music group baseline once when music/speech takes over.

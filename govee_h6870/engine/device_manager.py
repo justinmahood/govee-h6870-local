@@ -640,31 +640,61 @@ class H6870Device:
     def _normalize_source_id(source: str) -> str:
         return "wled_audiosync" if source == "wled" else source
 
+    @serialized
     def active_speech_mood(self, now: float | None = None) -> str | None:
         ov = self._speech_override
         if not ov:
             return None
         t = time.monotonic() if now is None else now
-        if t > float(ov.get("expires_at", 0.0)):
+        if t > float(ov.get("expires_at", 0.0)) or t > float(ov.get("hard_expires_at", float("inf"))):
             self._speech_override = None
             return None
         return str(ov.get("mood", "cheerful"))
 
     @serialized
+    def touch_speech_override(self, now: float | None = None) -> str | None:
+        """Thread-safely inspect active speech mood and extend soft TTL up to hard_expires_at."""
+        mood = self.active_speech_mood(now)
+        if mood is None:
+            return None
+        ov = self._speech_override
+        if ov is not None:
+            t = time.monotonic() if now is None else now
+            hard_cap = float(ov.get("hard_expires_at", ov.get("expires_at", t)))
+            ov["expires_at"] = min(hard_cap, max(float(ov.get("expires_at", t)), t + 3.5))
+        return mood
+
+    @serialized
     def arm_speech(self, mood: str = "cheerful", ttl_s: float = 25.0) -> dict[str, Any]:
+        if self._closed:
+            return self.to_dict()
         clean_mood = str(mood or "cheerful").strip().lower()
         if clean_mood not in SPEECH_MOODS:
             clean_mood = "cheerful"
         ttl = max(5.0, min(120.0, float(ttl_s)))
-        self._speech_override = {"mood": clean_mood, "expires_at": time.monotonic() + ttl}
+        now = time.monotonic()
+        seq = int(getattr(self, "_speech_seq", 0)) + 1
+        self._speech_seq = seq
+        self._speech_override = {
+            "mood": clean_mood,
+            "expires_at": now + ttl,
+            "hard_expires_at": now + ttl,
+            "token": str(seq),
+        }
         self._notify()
         return self.to_dict()
 
     @serialized
-    def disarm_speech(self) -> dict[str, Any]:
-        if self._speech_override is not None:
+    def disarm_speech(self, *, token: str | None = None) -> dict[str, Any]:
+        ov = self._speech_override
+        if ov is not None:
+            if token is not None and ov.get("token") != token:
+                return self.to_dict()
             self._speech_override = None
-            self._notify()
+            if self._owner == "sendspin" and (self._manual_off or self.sync_source != "sendspin"):
+                self.release_realtime_source("sendspin")
+            else:
+                self._notify()
         return self.to_dict()
 
     @serialized
@@ -674,7 +704,7 @@ class H6870Device:
             return False
         norm = self._normalize_source_id(source)
         if norm == "sendspin" and self.active_speech_mood() is not None:
-            return True
+            return self._arbiter.can_accept(norm, custom_priority=32, allow_when_off=True)
         return not self._manual_off and self._arbiter.can_accept(norm, custom_priority=priority)
 
     def _restore_dimmed_brightness(self, target_brightness: int | None = None) -> None:
