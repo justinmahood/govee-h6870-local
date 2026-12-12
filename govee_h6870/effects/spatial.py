@@ -11,11 +11,8 @@ import random
 from typing import Any, Callable
 from xml.sax.saxutils import escape as xml_escape
 
-from ..protocol.lan import RGB
-from ..scenes.catalog import PALETTES
+from ..protocol import LED_COUNT, PALETTES, RAZER_COUNT, RGB, razer_index_to_physical_250
 
-LED_COUNT = 250
-RAZER_COUNT = 243
 Point3D = tuple[float, float, float]
 
 
@@ -62,15 +59,6 @@ def generate_cone_spiral(
         theta = direction * turns * math.tau * z
         pts.append((radius * math.cos(theta), radius * math.sin(theta), z))
     return pts
-
-
-def razer_index_to_physical_250(idx_243: int) -> list[int]:
-    if idx_243 < 4:
-        return [2 * idx_243, 2 * idx_243 + 1]
-    if idx_243 < 240:
-        return [idx_243 + 4]
-    tail = idx_243 - 240
-    return [244 + 2 * tail, 244 + 2 * tail + 1]
 
 
 def _median(vals: list[float]) -> float:

@@ -22,10 +22,9 @@ import time
 from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from govee_h6870.protocol.lan import GoveeLanClient, RGB, discover, map_250_to_243, resolve_device_ip
+from govee_h6870.protocol import LED_COUNT, GoveeLanClient, RGB, map_250_to_243, resolve_device_ip
 
 DEFAULT_MAP_PATH = Path(__file__).with_name("tree_map_3d.json")
-LED_COUNT = 250
 
 Point3D = tuple[float, float, float]
 

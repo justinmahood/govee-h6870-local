@@ -23,7 +23,7 @@ from ..effects.audio import (
     MusicEffectEngine,
 )
 from ..engine.config import atomic_write_text
-from ..protocol.lan import RGB
+from ..protocol import RGB
 
 if TYPE_CHECKING:
     from ..engine.device_manager import DeviceManager

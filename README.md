@@ -44,18 +44,26 @@ See [Music Assistant and external sync](addon_h6870_engine/DOCS.md#music-assista
 
 ## Use the Python library or CLI
 
-The core LAN library, scene catalog, and renderers use the Python standard library. Install the package without extras to use them directly. For example, play a scene on a strand with a known IP.
+For direct device control, install the [standalone library](govee_h6870/protocol/README.md) from a checkout. It includes LAN discovery, Razer streaming and the onboard scene catalog. Bluetooth support is available with `"./govee_h6870/protocol[ble]"`.
+
+```bash
+python -m pip install ./govee_h6870/protocol
+```
+
+To play a scene on a strand with a known IP, use the following Python code.
 
 ```python
-from govee_h6870 import GoveeLanClient, SceneCatalog, build_scene_frames
+from govee_h6870_control import GoveeLanClient, SceneCatalog, build_scene_frames
 
 scene = SceneCatalog().find("Classic Christmas")
+if scene is None:
+    raise LookupError("Scene unavailable")
 with GoveeLanClient("192.168.1.50") as client:
     client.set_power(True)
     client.send_pt_real(build_scene_frames(scene))
 ```
 
-From a repository checkout:
+The full `govee-h6870` package still provides these functions through `from govee_h6870 import ...` alongside the renderers. Existing users can keep their installation. The CLI scripts run directly from a checkout.
 
 ```bash
 python3 cli/probes/probe_lan.py discover

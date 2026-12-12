@@ -7,10 +7,8 @@ import math
 import random
 from typing import Any
 
-from ..protocol.lan import RGB
-from ..scenes.catalog import PALETTES
+from ..protocol import LED_COUNT, PALETTES, RGB
 from .spatial import (
-    LED_COUNT,
     Point3D,
     clamp8,
     compute_face_frame,

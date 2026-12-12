@@ -23,6 +23,8 @@ MULTICAST_GROUP = "239.255.255.250"
 SCAN_PORT = 4001
 LISTEN_PORT = 4002
 CONTROL_PORT = 4003
+LED_COUNT = 250
+RAZER_COUNT = 243
 
 RGB = tuple[int, int, int]
 
@@ -98,6 +100,18 @@ def build_razer_frame(colors: Sequence[RGB], gradient: bool = False) -> bytes:
     return bytes(buf)
 
 
+def razer_index_to_physical_250(idx_243: int) -> list[int]:
+    """Return the physical LEDs driven by a single H6870 Razer pixel."""
+    if not 0 <= idx_243 < RAZER_COUNT:
+        raise ValueError(f"Expected a Razer index in 0..{RAZER_COUNT - 1}, got {idx_243}")
+    if idx_243 < 4:
+        return [2 * idx_243, 2 * idx_243 + 1]
+    if idx_243 < 240:
+        return [idx_243 + 4]
+    tail = idx_243 - 240
+    return [244 + 2 * tail, 244 + 2 * tail + 1]
+
+
 def map_250_to_243(leds_250: Sequence[RGB]) -> list[RGB]:
     """Map a 250-LED frame onto the H6870's 243-pixel razer layout.
 
@@ -107,8 +121,8 @@ def map_250_to_243(leds_250: Sequence[RGB]) -> list[RGB]:
       - Indices 240..242 -> 2 physical LEDs each (physical 244..249)
     Paired physical LEDs are averaged so animations written for 250 LEDs stay spatially aligned.
     """
-    if len(leds_250) != 250:
-        raise ValueError(f"Expected 250 LEDs, got {len(leds_250)}")
+    if len(leds_250) != LED_COUNT:
+        raise ValueError(f"Expected {LED_COUNT} LEDs, got {len(leds_250)}")
 
     def avg(a: RGB, b: RGB) -> RGB:
         return ((a[0] + b[0]) // 2, (a[1] + b[1]) // 2, (a[2] + b[2]) // 2)
@@ -125,13 +139,13 @@ def map_250_to_243(leds_250: Sequence[RGB]) -> list[RGB]:
     return out
 
 
-def _primary_lan_ip() -> str | None:
+def primary_lan_ip() -> str | None:
+    """Choose a local IPv4 address for discovery and service advertisements."""
     for target in ("192.168.1.1", "10.0.0.1", "8.8.8.8"):
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-            s.connect((target, 80))
-            ip = s.getsockname()[0]
-            s.close()
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.connect((target, 80))
+                ip = s.getsockname()[0]
             if ip and not ip.startswith("127.") and not ip.startswith("172.30."):
                 return ip
         except OSError:
@@ -154,7 +168,7 @@ def discover(timeout: float = 3.0, retries: int = 2) -> list[GoveeDevice]:
     send_sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_TTL, struct.pack("b", 2))
     send_sock.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
 
-    lan_ip = _primary_lan_ip()
+    lan_ip = primary_lan_ip()
     subnet_bcast: str | None = None
     if lan_ip:
         try:
@@ -317,10 +331,12 @@ class GoveeLanClient:
 
 def _read_dotenv_var(key: str) -> str:
     """Read `KEY=VALUE` from a local gitignored `.env` file if present."""
-    candidates = [
-        Path.cwd() / ".env",
-        Path(__file__).resolve().parents[2] / ".env",
-    ]
+    candidates = [Path.cwd() / ".env"]
+    # The checkout's CLI scripts also support a repository-level .env.
+    source = Path(__file__).resolve().parent
+    root = source.parent.parent
+    if (source / "pyproject.toml").is_file() and (root / "pyproject.toml").is_file():
+        candidates.append(root / ".env")
     for path in candidates:
         if not path.is_file():
             continue

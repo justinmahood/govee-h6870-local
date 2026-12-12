@@ -12,10 +12,9 @@ import random
 import re
 from typing import Any, Mapping
 
-from ..protocol.lan import RGB
-from ..scenes.catalog import PALETTES
+from ..protocol import LED_COUNT, PALETTES, RGB
 from .audio import AudioState, SPECTRUM_BINS
-from .spatial import LED_COUNT, Point3D, clamp8, lerp_palette, scale_rgb
+from .spatial import Point3D, clamp8, lerp_palette, scale_rgb
 
 BLEND_MODES: tuple[str, ...] = ("replace", "add", "screen", "max", "multiply")
 MODULATOR_SOURCES: tuple[str, ...] = (

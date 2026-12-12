@@ -62,13 +62,13 @@ At `count = 243` (`rem = 7`):
 
 ## 3. Built-in Scenes & Custom Onboard Synthesis (`ptReal` over UDP `4003`)
 
-`ptReal` carries 20-byte scene frames over LAN UDP `4003`. The first 19 bytes contain the command and any zero padding. The last byte is their XOR. See the [scene encoder](../govee_h6870/scenes/catalog.py).
+`ptReal` carries 20-byte scene frames over LAN UDP `4003`. The first 19 bytes contain the command and any zero padding. The last byte is their XOR. See the [scene encoder](../govee_h6870/protocol/catalog.py).
 
 ```json
 {"msg":{"cmd":"ptReal","data":{"command":["<base64_20B_frame>", ...]}}}
 ```
 
-The [bundled catalog](../govee_h6870/scenes/scenes_h6870_raw.json) contains 161 scenes from the [Govee H6870 SKU catalog](https://app2.govee.com/appsku/v1/light-effect-libraries?sku=H6870).
+The [bundled catalog](../govee_h6870/protocol/scenes_h6870_raw.json) contains 161 scenes from the [Govee H6870 SKU catalog](https://app2.govee.com/appsku/v1/light-effect-libraries?sku=H6870).
 
 | `sceneType` | Count | Packet Format |
 | --- | --- | --- |

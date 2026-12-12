@@ -13,8 +13,6 @@ from typing import TYPE_CHECKING, Any, Callable
 from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState, MusicEffectEngine
 from ..effects.composer import ComposedEffectRenderer
 from ..effects.spatial import (
-    LED_COUNT,
-    RAZER_COUNT,
     STREAM_EFFECTS,
     Point3D,
     compose_unified_points,
@@ -23,8 +21,7 @@ from ..effects.spatial import (
     rotate_points_z,
     triangulate_captures,
 )
-from ..protocol.lan import RGB
-from ..scenes.catalog import PALETTES, SceneCatalog
+from ..protocol import LED_COUNT, PALETTES, RAZER_COUNT, RGB, SceneCatalog
 from .config import atomic_write_json
 from .presets import PresetStore
 

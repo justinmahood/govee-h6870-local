@@ -12,8 +12,7 @@ import threading
 from typing import TYPE_CHECKING
 
 from .. import __version__ as VERSION
-from ..effects.spatial import LED_COUNT
-from ..protocol.lan import RGB
+from ..protocol import LED_COUNT, RGB
 
 if TYPE_CHECKING:
     from ..engine.device_manager import DeviceManager

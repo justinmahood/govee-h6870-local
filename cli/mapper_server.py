@@ -32,26 +32,22 @@ import time
 from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from govee_h6870.protocol.lan import GoveeLanClient, RGB, resolve_device_ip
-from tree_3d import LED_COUNT, export_xlights_xmodel
+from govee_h6870.protocol import (
+    LED_COUNT,
+    RAZER_COUNT,
+    RGB,
+    GoveeLanClient,
+    razer_index_to_physical_250,
+    resolve_device_ip,
+)
+from tree_3d import export_xlights_xmodel
 
 BASE_DIR = Path(__file__).parent
 MAP_OUT = BASE_DIR / "tree_map_3d.json"
 XMODEL_OUT = BASE_DIR.parent / "exports" / "Govee_H6870_Tree_3D.xmodel"
 CAPTURES_FILE = BASE_DIR / "captures_2d.json"
 
-RAZER_COUNT = 243
 SWEEP_STRIDE = 81  # 81 * 3 = 243 exact!
-
-
-def razer_index_to_physical_250(idx_243: int) -> list[int]:
-    """Exact verified H6870 mapping from 243 razer indices to 250 physical LEDs."""
-    if idx_243 < 4:
-        return [2 * idx_243, 2 * idx_243 + 1]
-    if idx_243 < 240:
-        return [idx_243 + 4]
-    tail = idx_243 - 240
-    return [244 + 2 * tail, 244 + 2 * tail + 1]
 
 
 def get_lan_ip() -> str:

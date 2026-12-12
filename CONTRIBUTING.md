@@ -1,5 +1,7 @@
 # Contributing
 
+Develop each feature on a branch and merge it into `main` through a pull request.
+
 Use Python 3.11 or newer. From a checkout, install the server extras to run the test suite.
 
 ```bash
@@ -13,9 +15,21 @@ The HTTP and WebSocket tests open local sockets and mock the physical lights. To
 
 Run `node --check govee_h6870/engine/static/app.js` after editing the browser code. If you change English entity or config-flow strings, update both `custom_components/govee_h6870/strings.json` and `custom_components/govee_h6870/translations/en.json`.
 
+## Control library checks
+
+Run `python -m unittest discover -s tests -p 'test_control.py' -v` for offline packet and catalog tests. For packaging changes, build both wheels from their source distributions and test them in fresh environments.
+
+```bash
+python -m pip install build "setuptools>=77" wheel
+./scripts/check_packages.sh
+```
+
+The script uses the current Python build tools and installs the artifacts locally without downloading runtime dependencies. It runs the control tests against the standalone wheel and checks that the engine bundle works independently and alongside it.
+
 ## Where changes belong
 
-- Keep LAN packet handling in `govee_h6870/protocol/` and effect rendering in `govee_h6870/effects/`. Both can be tested without the server.
+- Keep device protocols, onboard scenes and physical pixel mapping in `govee_h6870/protocol/`. This directory builds independently. Use relative imports within it and keep Bluetooth dependencies in `ble.py`.
+- Keep effect rendering in `govee_h6870/effects/`. Both rendering and control can be tested without the server.
 - Route server-mode frame sources through the device engine so bridges share the same arbitration policy.
 - Keep Home Assistant imports in `custom_components/govee_h6870/`. The add-on runs the standalone engine.
 - Use the existing JSON write helpers for persisted settings. The Web UI is served as HTML, CSS, and JavaScript without a build step.
