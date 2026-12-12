@@ -502,6 +502,8 @@ class H6870Device:
             with self._io_lock:
                 self._client.set_brightness(self.brightness)
                 self._hw_brightness_dimmed = False
+            if self._baseline is not None:
+                self._baseline["brightness"] = self.brightness
 
         def _is_off_effect(val: Any) -> bool:
             return val is None or (isinstance(val, str) and val.strip().lower() in ("", "none", "off"))
@@ -1198,12 +1200,14 @@ class DeviceManager:
         if self.groups.get(grp.id) is not grp:
             return
         try:
-            self._save_groups(self._group_order)
+            self._save_groups()
         except OSError as exc:
             _LOGGER.warning("Could not persist groups.json: %s", exc)
-        if self.groups.get(grp.id) is not grp:
-            return
-        self.broadcast("group_update", {"group": grp.to_dict()})
+        self._publish_group(grp)
+
+    def _publish_group(self, grp: StrandGroup) -> None:
+        if self.groups.get(grp.id) is grp:
+            self.broadcast("group_update", {"group": grp.to_dict()})
 
     def broadcast_sendspin_status(self, status: dict[str, Any]) -> None:
         self.broadcast("sendspin_status", {"sendspin": status})
@@ -1400,9 +1404,14 @@ class DeviceManager:
     def _groups_file(self) -> Path:
         return self.data_dir / "groups.json"
 
-    def _save_groups(self, groups: tuple[StrandGroup, ...]) -> None:
+    def _save_groups(self, groups: tuple[StrandGroup, ...] | None = None) -> None:
+        # Read and publish the order under the same lock as the file. A delayed
+        # preference save must never resurrect a removed group.
         with self._groups_io_lock:
+            if groups is None:
+                groups = self._group_order
             atomic_write_json(self._groups_file(), [g.to_storage_dict() for g in groups])
+            self._group_order = groups
 
     @serialized
     def _load_groups(self) -> None:
@@ -1424,7 +1433,10 @@ class DeviceManager:
             if not gid or gid in self.groups:
                 continue
             name = str(row.get("name") or gid).strip()[:80]
-            members = [str(m) for m in (row.get("member_ids") or []) if m]
+            if not isinstance(row.get("member_ids"), list):
+                _LOGGER.warning("Skipping group %s with malformed member IDs", gid)
+                continue
+            members = [m for m in row["member_ids"] if isinstance(m, str) and m]
             if not members:
                 continue
             grp = StrandGroup(
@@ -1436,6 +1448,7 @@ class DeviceManager:
                 preset_store=self.preset_store,
                 data_dir=self.data_dir,
                 on_change=self._broadcast_group,
+                on_runtime_change=self._publish_group,
                 arrangement=str(row.get("arrangement") or "stacked"),
                 offsets=row.get("offsets") if isinstance(row.get("offsets"), dict) else None,
                 state=row.get("state") if isinstance(row.get("state"), dict) else None,
@@ -1475,13 +1488,13 @@ class DeviceManager:
             preset_store=self.preset_store,
             data_dir=self.data_dir,
             on_change=self._broadcast_group,
+            on_runtime_change=self._publish_group,
             arrangement=arrangement,
             offsets=offsets,
         )
         new_order = (*self._group_order, grp)
         self._save_groups(new_order)
         self.groups[gid] = grp
-        self._group_order = new_order
         self.broadcast("groups_update", {"groups": self.list_groups()})
         _LOGGER.info("Created unified group %s (%s) with members=%s", grp.name, grp.id, grp.member_ids)
         return grp.to_dict()
@@ -1506,7 +1519,6 @@ class DeviceManager:
         new_order = tuple(g for g in self._group_order if g.id != group_id)
         self._save_groups(new_order)
         del self.groups[group_id]
-        self._group_order = new_order
         grp.close()
         payload = self.list_groups()
         self.broadcast("groups_update", {"groups": payload})
@@ -1533,11 +1545,17 @@ class DeviceManager:
         except TimeoutError as exc:
             _LOGGER.warning("Timed out stopping stream while removing %s: %s", dev.id, exc)
         groups_changed = False
+        dropped = []
         for grp in self.ordered_groups():
             if grp.remove_member(device_id):
                 groups_changed = True
+                if not grp.member_ids:
+                    dropped.append(grp)
         if groups_changed:
-            self._save_groups(self._group_order)
+            self._save_groups(tuple(g for g in self._group_order if g not in dropped))
+            for grp in dropped:
+                del self.groups[grp.id]
+                grp.close()
             self.broadcast("groups_update", {"groups": self.list_groups()})
         payload = self.list_devices()
         self.broadcast("devices_update", {"devices": payload})
