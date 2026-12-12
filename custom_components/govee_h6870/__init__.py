@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import config_validation as cv, device_registry as dr, entity_registry as er
 
 from .const import (
@@ -18,6 +19,7 @@ from .const import (
     SERVICE_DISCOVER,
     SERVICE_PLAY_CUSTOM_SCENE,
     SERVICE_PLAY_SCENE,
+    SERVICE_SPEAK,
     SERVICE_STOP_EFFECT,
 )
 from .coordinator import GoveeH6870Client
@@ -82,7 +84,13 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     if client:
         await client.async_stop()
     if unload_ok and not hass.data.get(DOMAIN):
-        for svc in (SERVICE_PLAY_SCENE, SERVICE_PLAY_CUSTOM_SCENE, SERVICE_STOP_EFFECT, SERVICE_DISCOVER):
+        for svc in (
+            SERVICE_PLAY_SCENE,
+            SERVICE_PLAY_CUSTOM_SCENE,
+            SERVICE_STOP_EFFECT,
+            SERVICE_DISCOVER,
+            SERVICE_SPEAK,
+        ):
             if hass.services.has_service(DOMAIN, svc):
                 hass.services.async_remove(DOMAIN, svc)
     return unload_ok
@@ -240,6 +248,95 @@ def _async_register_services(hass: HomeAssistant) -> None:
         for client in list(hass.data.get(DOMAIN, {}).values()):
             await client.async_discover()
 
+    async def handle_speak(call: ServiceCall) -> None:
+        message = str(call.data["message"]).strip()
+        if not message:
+            return
+        media_player = str(call.data["media_player_entity_id"]).strip()
+        mood = str(call.data.get("mood", "cheerful")).strip().lower()
+        use_pre_announce = bool(call.data.get("use_pre_announce", False))
+        announce_volume = call.data.get("announcement_volume")
+
+        tts_entity = str(call.data.get("tts_entity_id") or "").strip()
+        if not tts_entity:
+            tts_states = [s.entity_id for s in hass.states.async_all("tts")]
+            if not tts_states:
+                raise HomeAssistantError("No tts.* entity found in Home Assistant")
+            tts_entity = tts_states[0]
+
+        # Resolve target unified groups / single strands via shared resolver
+        targets: list[tuple[GoveeH6870Client, str, bool]] = [
+            (c, tid, kind == "group") for c, kind, tid in _resolve_targets(hass, call)
+        ]
+
+        ttl_s = max(18.0, min(90.0, len(message) * 0.14 + 14.0))
+        armed: list[tuple[GoveeH6870Client, str, bool, str | None]] = []
+        for c, tid, is_grp in targets:
+            res = await c.async_arm_speech(tid, is_group=is_grp, mood=mood, ttl_s=ttl_s)
+            tok = res.get("token") if isinstance(res, dict) else None
+            armed.append((c, tid, is_grp, str(tok) if tok is not None else None))
+
+        try:
+            played_via_ma = False
+            if hass.services.has_service("music_assistant", "play_announcement"):
+                try:
+                    from homeassistant.components import media_source, tts as ha_tts
+                    from homeassistant.components.media_player import async_process_play_media_url
+
+                    gen_ms_id = getattr(ha_tts, "generate_media_source_id", None)
+                    if gen_ms_id is None:
+                        from homeassistant.components.tts.media_source import generate_media_source_id as gen_ms_id
+
+                    ms_id = gen_ms_id(hass, message, engine=tts_entity)
+                    resolved = await media_source.async_resolve_media(hass, ms_id, media_player)
+                    tts_url = async_process_play_media_url(hass, resolved.url)
+                    ma_data: dict[str, Any] = {
+                        "entity_id": media_player,
+                        "url": tts_url,
+                        "use_pre_announce": use_pre_announce,
+                    }
+                    if announce_volume is not None:
+                        ma_data["announce_volume"] = int(announce_volume)
+                    await hass.services.async_call(
+                        "music_assistant",
+                        "play_announcement",
+                        ma_data,
+                        blocking=True,
+                    )
+                    played_via_ma = True
+                except Exception as exc:
+                    _LOGGER.warning("music_assistant.play_announcement failed (%s); falling back to tts.speak", exc)
+
+            if not played_via_ma:
+                await hass.services.async_call(
+                    "tts",
+                    "speak",
+                    {
+                        "entity_id": tts_entity,
+                        "media_player_entity_id": media_player,
+                        "message": message,
+                    },
+                    blocking=True,
+                )
+        except Exception:
+            for c, tid, is_grp, tok in armed:
+                try:
+                    await c.async_arm_speech(tid, is_group=is_grp, disarm=True, token=tok)
+                except Exception:
+                    pass
+            raise
+
+        if played_via_ma and armed:
+            async def _delayed_disarm() -> None:
+                await asyncio.sleep(1.2)
+                for c, tid, is_grp, tok in armed:
+                    try:
+                        await c.async_arm_speech(tid, is_group=is_grp, disarm=True, token=tok)
+                    except Exception:
+                        pass
+
+            hass.async_create_task(_delayed_disarm())
+
     hass.services.async_register(
         DOMAIN,
         SERVICE_PLAY_SCENE,
@@ -279,3 +376,22 @@ def _async_register_services(hass: HomeAssistant) -> None:
     )
 
     hass.services.async_register(DOMAIN, SERVICE_DISCOVER, handle_discover)
+
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_SPEAK,
+        handle_speak,
+        schema=vol.Schema(
+            {
+                **_TARGET_SCHEMA_FIELDS,
+                vol.Required("message"): cv.string,
+                vol.Required("media_player_entity_id"): cv.entity_id,
+                vol.Optional("tts_entity_id"): cv.entity_id,
+                vol.Optional("mood", default="cheerful"): vol.In(
+                    ("cheerful", "santa", "mischievous", "surprised", "sleepy")
+                ),
+                vol.Optional("use_pre_announce", default=False): cv.boolean,
+                vol.Optional("announcement_volume"): vol.All(vol.Coerce(int), vol.Range(min=0, max=100)),
+            }
+        ),
+    )

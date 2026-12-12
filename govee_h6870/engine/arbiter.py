@@ -93,10 +93,10 @@ class FrameArbiter:
         """Read-only check whether ``source_id`` would win arbitration right now."""
         t = time.monotonic() if now is None else now
         self._prune(t)
-        if source_id in self._policy:
-            prio = self._policy[source_id]
-        elif custom_priority is not None and (len(self._policy) > 0 or allow_when_off):
+        if custom_priority is not None and (source_id in self._policy or len(self._policy) > 0 or allow_when_off):
             prio = int(custom_priority)
+        elif source_id in self._policy:
+            prio = self._policy[source_id]
         else:
             return False
         return not any(sid != source_id and lease.priority >= prio for sid, lease in self._leases.items())
@@ -118,11 +118,11 @@ class FrameArbiter:
         t = time.monotonic() if now is None else now
         self._prune(t)
 
-        if source_id in self._policy:
-            prio = self._policy[source_id]
-        elif custom_priority is not None and (len(self._policy) > 0 or allow_when_off):
-            # Allow custom third-party bridges (or interactive designer preview)
+        if custom_priority is not None and (source_id in self._policy or len(self._policy) > 0 or allow_when_off):
+            # Allow explicit priority override (e.g., speech announcement, interactive designer/mapper, or third-party bridge)
             prio = int(custom_priority)
+        elif source_id in self._policy:
+            prio = self._policy[source_id]
         else:
             return False
 

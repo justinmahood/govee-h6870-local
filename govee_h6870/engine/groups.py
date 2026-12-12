@@ -10,7 +10,7 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable
 
-from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
+from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState, MusicEffectEngine
 from ..effects.composer import ComposedEffectRenderer
 from ..effects.spatial import (
     LED_COUNT,
@@ -139,6 +139,8 @@ class StrandGroup:
         self.music_sensitivity: int = max(10, min(300, int(st.get("music_sensitivity", 100))))
         self.music_smoothing: int = max(0, min(95, int(st.get("music_smoothing", 35))))
         self._active_music_source: str | None = None
+        self._music_baseline: dict[str, Any] | None = None
+        self._speech_override: dict[str, Any] | None = None
 
         self._captures: list[dict[str, Any]] = []
         self._joint_points: list[Point3D] | None = None
@@ -314,6 +316,7 @@ class StrandGroup:
         src = self._source_id()
         msrc = self._active_music_source
         self._active_music_source = None
+        self._music_baseline = None
 
         def _rel(_i: int, d: H6870Device) -> None:
             d.release_realtime_source(src)
@@ -559,17 +562,70 @@ class StrandGroup:
             self._on_change(self)
             return self.to_dict()
 
-    # ---------- Single-Pass Unified Music & Designer ----------
+    # ---------- Single-Pass Unified Music, Speech & Designer ----------
+
+    def active_speech_mood(self, now: float | None = None) -> str | None:
+        with self._state_lock:
+            ov = self._speech_override
+            if not ov:
+                return None
+            t = time.monotonic() if now is None else now
+            if t > float(ov.get("expires_at", 0.0)) or t > float(ov.get("hard_expires_at", float("inf"))):
+                self._speech_override = None
+                return None
+            return str(ov.get("mood", "cheerful"))
+
+    def arm_speech(self, mood: str = "cheerful", ttl_s: float = 25.0) -> dict[str, Any]:
+        """Temporarily override this group's visualizer to speech-tuned 3D Singing Tree."""
+        clean_mood = str(mood or "cheerful").strip().lower()
+        if clean_mood not in SPEECH_MOODS:
+            clean_mood = "cheerful"
+        ttl = max(5.0, min(120.0, float(ttl_s)))
+        with self._state_lock:
+            if self._closed:
+                return self.to_dict()
+            now = time.monotonic()
+            seq = int(getattr(self, "_speech_seq", 0)) + 1
+            self._speech_seq = seq
+            self._speech_override = {
+                "mood": clean_mood,
+                "expires_at": now + ttl,
+                "hard_expires_at": now + ttl,
+                "token": str(seq),
+            }
+            self._on_change(self)
+            return self.to_dict()
+
+    def disarm_speech(self, *, token: str | None = None) -> dict[str, Any]:
+        with self._state_lock:
+            ov = self._speech_override
+            if ov is not None:
+                if token is not None and ov.get("token") != token:
+                    return self.to_dict()
+                self._speech_override = None
+                msrc = self._music_source_id("sendspin")
+                if self._active_music_source == msrc and (
+                    self.sync_source != "sendspin"
+                    or (self._music_baseline is not None and not self._music_baseline.get("on"))
+                ):
+                    self.release_music_source("sendspin")
+                else:
+                    self._on_change(self)
+            return self.to_dict()
 
     def accepts_music_source(self, source: str) -> bool:
         norm = "wled_audiosync" if source == "wled" else source
-        if self.sync_source == "off":
-            return False
-        if norm == "sendspin" and self.sync_source != "sendspin":
-            return False
+        speech_armed = norm == "sendspin" and self.active_speech_mood() is not None
+        if not speech_armed:
+            if self.sync_source == "off":
+                return False
+            if norm == "sendspin" and self.sync_source != "sendspin":
+                return False
         devs = self.members()
         if not devs:
             return False
+        if speech_armed:
+            return True
         # Require at least one member not manually off
         return any(not getattr(d, "_manual_off", False) for d in devs)
 
@@ -586,12 +642,43 @@ class StrandGroup:
                 return False
 
             norm = "wled_audiosync" if source == "wled" else source
+            speech_mood = self.active_speech_mood(now) if norm == "sendspin" else None
+            is_speech = speech_mood is not None
+            if is_speech and self._speech_override is not None:
+                # Keep soft TTL alive up to non-extendable hard_expires_at cap
+                hard_cap = float(self._speech_override.get("hard_expires_at", self._speech_override["expires_at"]))
+                self._speech_override["expires_at"] = min(
+                    hard_cap,
+                    max(float(self._speech_override["expires_at"]), time.monotonic() + 3.5),
+                )
+
+            # Save previous non-music group baseline once when music/speech takes over.
+            if self._active_music_source is None and self._music_baseline is None:
+                self._music_baseline = {
+                    "on": self.on,
+                    "mode": self.mode,
+                    "effect": self.effect,
+                    "brightness": self.brightness,
+                    "rgb": list(self.rgb),
+                    "kelvin": self.kelvin,
+                }
+
             msrc = self._music_source_id(norm)
-            prefix = {"wled_audiosync": "WLED Sync", "sendspin": "Music"}.get(norm, norm)
-            label = f"{prefix} ({self.name}): {self.music_visualizer}"
+            if is_speech:
+                viz_name = "3D Singing Tree"
+                label = f"Speaking ({self.name}): {speech_mood}"
+                custom_preset = None
+                prio = 32
+            else:
+                viz_name = self.music_visualizer
+                prefix = {"wled_audiosync": "WLED Sync", "sendspin": "Music"}.get(norm, norm)
+                label = f"{prefix} ({self.name}): {viz_name}"
+                custom_preset = self.preset_store.find_by_name(viz_name)
+                prio = 25 if norm == "sendspin" else 14
+
             frame = self.to_physical_frame(
                 self._music_engine.render(
-                    self.music_visualizer,
+                    viz_name,
                     audio,
                     pts,
                     self.active_palette_rgb(),
@@ -599,10 +686,11 @@ class StrandGroup:
                     sensitivity=self.music_sensitivity / 100.0,
                     smoothing=self.music_smoothing / 100.0,
                     speed=float(self.speed),
-                    custom_preset=self.preset_store.find_by_name(self.music_visualizer),
+                    custom_preset=custom_preset,
+                    speech_mode=is_speech,
+                    speech_mood=speech_mood or "cheerful",
                 )
             )
-            prio = 25 if norm == "sendspin" else 14
 
             def _push(idx: int, d: H6870Device) -> bool:
                 chunk = frame[idx * LED_COUNT : (idx + 1) * LED_COUNT]
@@ -614,6 +702,7 @@ class StrandGroup:
                     ttl=2.5,
                     priority=prio,
                     interactive=True,
+                    allow_when_off=is_speech,
                 )
 
             accepted = self._dispatch_parallel(devs, _push)
@@ -636,24 +725,45 @@ class StrandGroup:
             msrc = self._music_source_id(source)
             devs = self.members()
             self._dispatch_parallel(devs, lambda _i, d: d.release_realtime_source(msrc))
+            had_speech = self._speech_override is not None
+            if source in ("sendspin", "speech"):
+                self._speech_override = None
             if self._active_music_source == msrc:
                 self._active_music_source = None
+                baseline = self._music_baseline
+                self._music_baseline = None
                 if self.mode == "music":
-                    if (
-                        not self._closed
-                        and self._pre_music_mode == "stream"
-                        and self._pre_music_effect
-                        and self._stream_thread is not None
-                        and self._stream_thread.is_alive()
-                    ):
-                        self.mode = "stream"
-                        self.effect = self._pre_music_effect
+                    if baseline is not None:
+                        if not baseline.get("on"):
+                            self.on = False
+                            self.mode = "off"
+                            self.effect = ""
+                        elif baseline.get("mode") == "stream" and baseline.get("effect") in self.stream_effect_names():
+                            self.on = True
+                            self.mode = "stream"
+                            self.effect = str(baseline["effect"])
+                            if not self._closed and (self._stream_thread is None or not self._stream_thread.is_alive()):
+                                self._start_stream(self.effect)
+                        elif baseline.get("mode") == "scene" and baseline.get("effect"):
+                            self.on = True
+                            self.mode = "scene"
+                            self.effect = str(baseline["effect"])
+                        elif baseline.get("mode") == "white":
+                            self.on = True
+                            self.mode = "white"
+                            self.effect = ""
+                        else:
+                            self.on = True
+                            self.mode = "color"
+                            self.effect = ""
                     else:
                         self.mode = "color" if self.on else "off"
                         self.effect = ""
                     self._pre_music_mode = None
                     self._pre_music_effect = ""
                     self._on_change(self)
+            elif had_speech:
+                self._on_change(self)
 
     def push_designer_frame(self, leds: list[RGB], label: str = "Designer Preview", source: str = "designer") -> None:
         if self._closed:
@@ -963,6 +1073,8 @@ class StrandGroup:
             "music_visualizers": self.music_visualizer_names(),
             "music_sensitivity": self.music_sensitivity,
             "music_smoothing": self.music_smoothing,
+            "speech_active": self.active_speech_mood() is not None,
+            "speech_mood": self.active_speech_mood() or "",
             "effects": self.effect_list(),
             "stream_effects": self.stream_effect_names(),
             "palettes": list(PALETTES.keys()),

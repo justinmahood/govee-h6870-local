@@ -103,3 +103,70 @@ stop_effect:
 discover:
   name: Discover H6870 Devices
   description: Trigger a LAN UDP scan on the H6870 Engine Add-on to detect newly connected strands.
+
+speak:
+  name: Make Tree Speak (TTS)
+  description: Generate speech via Home Assistant TTS, play it through a Music Assistant Sync Group (or speaker), and lip-sync the 3D talking face on your tree before restoring its previous lights.
+  target:
+    entity:
+      integration: govee_h6870
+      domain: light
+    device:
+      integration: govee_h6870
+  fields:
+    message:
+      name: Message
+      description: What the tree should say out loud.
+      required: true
+      example: "Ho Ho Ho! Welcome to our home!"
+      selector:
+        text:
+          multiline: true
+    media_player_entity_id:
+      name: Speaker / Sync Group
+      description: Music Assistant Sync Group (recommended, e.g. media_player.main_floor) or media player paired with Christmas Tree Lights.
+      required: true
+      selector:
+        entity:
+          domain: media_player
+    tts_entity_id:
+      name: TTS Voice Engine
+      description: Optional Home Assistant TTS entity (auto-selects your first configured tts.* entity if omitted).
+      required: false
+      selector:
+        entity:
+          domain: tts
+    mood:
+      name: Face Mood
+      description: Facial expression and color style while speaking.
+      required: false
+      default: cheerful
+      selector:
+        select:
+          options:
+            - label: Cheerful
+              value: cheerful
+            - label: Santa
+              value: santa
+            - label: Mischievous
+              value: mischievous
+            - label: Surprised
+              value: surprised
+            - label: Sleepy
+              value: sleepy
+    use_pre_announce:
+      name: Play Pre-Announcement Chime
+      description: Keep off so the tree does not open its mouth to the Music Assistant chime before talking.
+      required: false
+      default: false
+      selector:
+        boolean:
+    announcement_volume:
+      name: Announcement Volume
+      description: Optional temporary volume override (0-100%) for Music Assistant announcements.
+      required: false
+      selector:
+        number:
+          min: 0
+          max: 100
+          unit_of_measurement: "%"

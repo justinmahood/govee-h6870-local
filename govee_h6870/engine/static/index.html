@@ -298,6 +298,60 @@
               </div>
             </div>
           </div>
+
+          <!-- Make the Tree Talk (HA TTS + Music Assistant Sendspin Sync) -->
+          <div class="card" id="talkCard">
+            <div class="card-hdr">
+              <div class="card-title-group">
+                <h2>
+                  Make the Tree Talk
+                  <button type="button" class="tip" data-tip-id="talkTree" aria-label="Make the Tree Talk help">?</button>
+                </h2>
+                <p class="card-sub">Speaks via Home Assistant TTS &amp; Music Assistant, lip-syncing the 3D tree face</p>
+              </div>
+              <span id="talkStatusBadge" class="count-badge" style="display:none">Speaking...</span>
+            </div>
+
+            <div class="row" style="gap:8px">
+              <input id="txtTalkMsg" type="text" placeholder="Type what the tree should say..." maxlength="800" style="flex:1;min-width:180px" aria-label="Message for the tree to speak" />
+              <button id="btnTalkSpeak" type="button">Speak</button>
+            </div>
+
+            <div class="section-label" style="margin-top:12px">
+              <span>Face Mood</span>
+              <span style="font-weight:500;text-transform:none;letter-spacing:0">Expression while speaking</span>
+            </div>
+            <div id="talkMoodChips" class="chip-grid"></div>
+
+            <div class="section-label" style="margin-top:12px">
+              <span>Quick Phrases</span>
+            </div>
+            <div id="talkQuickChips" class="chip-grid">
+              <button type="button" class="chip mini-btn talk-quick" data-mood="santa" data-msg="Ho ho ho! Merry Christmas everyone!">Ho Ho Ho!</button>
+              <button type="button" class="chip mini-btn talk-quick" data-mood="cheerful" data-msg="Welcome to our home! So glad you are here.">Welcome!</button>
+              <button type="button" class="chip mini-btn talk-quick" data-mood="mischievous" data-msg="Hey! Stop staring at my ornaments, you're making me blush!">Ornaments</button>
+              <button type="button" class="chip mini-btn talk-quick" data-mood="surprised" data-msg="Whoa! Did someone just say hot cocoa and cookies?">Hot Cocoa?</button>
+            </div>
+
+            <div class="divider"></div>
+
+            <div class="row" style="gap:8px;flex-wrap:wrap">
+              <select id="selTalkSpeaker" style="flex:1;min-width:160px" aria-label="Speaker or Music Assistant Sync Group">
+                <option value="">Loading speakers...</option>
+              </select>
+              <select id="selTalkTts" style="flex:1;min-width:140px" aria-label="Home Assistant TTS voice engine">
+                <option value="">Loading TTS voices...</option>
+              </select>
+            </div>
+            <div class="row row-between" style="margin-top:8px">
+              <label class="check-pill">
+                <input type="checkbox" id="chkTalkNoChime" checked />
+                <span>Skip pre-announce chime</span>
+              </label>
+              <button id="btnTalkRefresh" class="ghost mini-btn" type="button">Refresh Speakers</button>
+            </div>
+            <div id="talkHint" class="card-sub" style="margin-top:8px;line-height:1.4"></div>
+          </div>
         </div>
       </div>
     </section>
