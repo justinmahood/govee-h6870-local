@@ -19,19 +19,19 @@ If you change English entity or config-flow strings, update both `custom_compone
 
 ## Control and rendering checks
 
-Run `python -m unittest discover -s tests -p 'test_control.py' -v` for offline packet and catalog tests. Use `-p 'test_rendering.py'` to exercise effects on multiple layouts and check virtual and hardware output behavior. For packaging changes, build both wheels from their source distributions and test them in fresh environments.
+Run `python -m unittest discover -s tests -p 'test_control.py' -v` for offline packet and catalog tests. Use `-p 'test_rendering.py'` for portable effects and layouts, or `-p 'test_outputs.py'` for bundled device capabilities and hardware mapping. For packaging changes, build all three wheels from their source distributions and test them in fresh environments.
 
 ```bash
 python -m pip install build "setuptools>=77" wheel
 ./scripts/check_packages.sh
 ```
 
-The script uses the current Python build tools and installs the artifacts locally without downloading runtime dependencies. It runs the control tests against the standalone wheel and the rendering tests against the bundle, then checks both packages together.
+The script uses the current Python build tools and installs the artifacts locally without downloading runtime dependencies. It tests control and rendering separately and in the bundle, then installs all three together. It checks for file collisions and feeds a rendered frame through both control encoders.
 
 ## Where changes belong
 
 - Keep device protocols, onboard scenes and physical pixel mapping in `govee_h6870/protocol/`. This directory builds independently. Use relative imports within it and keep Bluetooth dependencies in `ble.py`.
-- Keep geometry, effects, audio features, preset rendering and logical frame interfaces in `govee_h6870/rendering/`. Derive frame length from the points. Keep its `colors.py` in sync with `protocol/colors.py`. Use `FrameOutput` for frame-only consumers.
+- Keep geometry, effects, audio features, preset rendering and logical frame interfaces in `govee_h6870/rendering/`. This directory builds independently and uses only relative imports for its own modules. Derive frame length from the points. Keep its `colors.py` in sync with `protocol/colors.py`. Use `FrameOutput` for frame-only consumers.
 - Keep camera mapping and compatibility imports in `govee_h6870/effects/`. Use the renderer directly for new effects. Audio acquisition belongs in bridges and preset persistence belongs in the engine.
 - Keep managed device contracts in `govee_h6870/devices.py` and device-specific output adapters in `govee_h6870/outputs.py`. Run `test_drivers.py` when changing controller sequencing or lifecycle handling.
 - Route server-mode frame sources through the device engine so bridges share the same arbitration policy.

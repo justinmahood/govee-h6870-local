@@ -35,4 +35,4 @@ include = ["govee_h6870*"]
 namespaces = false
 
 [tool.setuptools.package-data]
-govee_h6870 = ["py.typed", "protocol/py.typed", "protocol/scenes_h6870_raw.json", "engine/static/*"]
+govee_h6870 = ["py.typed", "protocol/py.typed", "rendering/py.typed", "protocol/scenes_h6870_raw.json", "engine/static/*"]
