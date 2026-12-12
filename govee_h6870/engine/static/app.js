@@ -948,8 +948,12 @@
     $('syncSourceGroup').querySelectorAll('button').forEach(b => {
       b.classList.toggle('selected', b.dataset.src === syncSrc);
     });
-    const hints = {
-      off: 'Manual control only. Sendspin, WLED AudioSync, and DDP takeover are paused.',
+    const hints = d.kind === 'unified_group' ? {
+      off: 'Unified music is off for this group. Strands can still follow other groups or direct inputs, including DDP. Turn Live Sync off on each strand to block automatic input.',
+      sendspin: 'This group uses Sendspin first, then WLED AudioSync. Each strand must also allow the input. DDP goes directly to each strand.',
+      wled_ddp: 'This group uses WLED AudioSync on eligible strands. Direct Sendspin and DDP follow each strand’s own Live Sync setting.',
+    } : {
+      off: 'This strand ignores automatic music and pixel streams, including group music. Explicit speech and calibration still work.',
       sendspin: 'Sendspin (clock-synced audio + album art) takes priority for 3D visualizers. WLED AudioSync & DDP still work whenever Sendspin is idle.',
       wled_ddp: 'Sendspin paused. Driven by WLED AudioSync (UDP 11988) or external DDP pixel passthrough (UDP 4048 from LedFx / xLights).',
     };

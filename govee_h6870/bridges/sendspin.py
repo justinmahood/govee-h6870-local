@@ -20,7 +20,6 @@ from ..effects.audio import (
     MUSIC_VISUALIZERS,
     SPECTRUM_BINS,
     AudioState,
-    MusicEffectEngine,
 )
 from ..engine.config import atomic_write_text
 from ..protocol import RGB
@@ -123,7 +122,6 @@ class SendspinVisualizerBridge:
         self.server_name: str = ""
         self.streaming: bool = False
         self.audio = AudioState()
-        self._engines: dict[str, MusicEffectEngine] = {}
 
         self._task: asyncio.Task[None] | None = None
         self._release_pending = False
@@ -457,54 +455,6 @@ class SendspinVisualizerBridge:
                 else:
                     self._consume_due_frames()
                     self.audio.playing = True
-                    claimed = await asyncio.to_thread(
-                        self.manager.push_music_audio_groups, self.audio, "sendspin", t0
-                    )
-                    ordered = self.manager.ordered_devices()
-                    active_ids = {d.id for d in ordered}
-                    for stale_id in list(self._engines):
-                        if stale_id not in active_ids:
-                            self._engines.pop(stale_id, None)
-                    for dev in ordered:
-                        if dev.id in claimed:
-                            continue
-                        if not await asyncio.to_thread(dev.can_accept_source, "sendspin"):
-                            continue
-                        engine = self._engines.get(dev.id)
-                        if engine is None:
-                            engine = MusicEffectEngine()
-                            self._engines[dev.id] = engine
-                        if hasattr(dev, "touch_speech_override"):
-                            speech_mood = await asyncio.to_thread(dev.touch_speech_override)
-                        elif hasattr(dev, "active_speech_mood"):
-                            speech_mood = await asyncio.to_thread(dev.active_speech_mood)
-                        else:
-                            speech_mood = None
-                        is_speech = speech_mood is not None
-                        pts = dev.render_points() if hasattr(dev, "render_points") else dev.points_3d
-                        leds = engine.render(
-                            "3D Singing Tree" if is_speech else dev.music_visualizer,
-                            self.audio,
-                            pts,
-                            dev.active_palette_rgb(),
-                            t0,
-                            sensitivity=dev.music_sensitivity / 100.0,
-                            smoothing=dev.music_smoothing / 100.0,
-                            speed=float(dev.speed),
-                            custom_preset=None if is_speech else self.manager.preset_store.find_by_name(dev.music_visualizer),
-                            speech_mode=is_speech,
-                            speech_mood=speech_mood or "cheerful",
-                        )
-                        try:
-                            await asyncio.to_thread(
-                                dev.push_music_frame,
-                                leds,
-                                source="sendspin",
-                                priority=32 if is_speech else None,
-                                allow_when_off=is_speech,
-                                label=f"Speaking: {speech_mood}" if is_speech else None,
-                            )
-                        except OSError as exc:
-                            _LOGGER.debug("Sendspin frame skipped for %s: %s", dev.id, exc)
+                    await asyncio.to_thread(self.manager.push_music_audio, replace(self.audio), "sendspin", t0)
             sleep_s = period - (time.monotonic() - t0)
             await asyncio.sleep(max(0.005, sleep_s))

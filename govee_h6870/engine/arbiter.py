@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import time
-from typing import Mapping
+from typing import Literal, Mapping
 
 SYNC_POLICIES: dict[str, dict[str, int]] = {
     "off": {},
@@ -22,6 +22,34 @@ SYNC_POLICIES: dict[str, dict[str, int]] = {
         "wled_audiosync": 10,
     },
 }
+_AUTOMATIC_INPUTS = frozenset().union(*SYNC_POLICIES.values())
+
+
+@dataclass(frozen=True)
+class FrameSource:
+    """The policy key is independent of the session that owns and releases a lease."""
+
+    kind: str
+    session_id: str
+    group_id: str | None = None
+    override: Literal["speech", "designer", "mapper", "stream"] | None = None
+
+    @classmethod
+    def music(cls, source: str, group_id: str | None = None, *, speech: bool = False) -> FrameSource:
+        kind = "wled_audiosync" if source == "wled" else source
+        session = f"group_music:{group_id}:{kind}" if group_id else kind
+        return cls(kind, session, group_id, "speech" if speech else None)
+
+    def priority_for(self, policy: Mapping[str, int]) -> int | None:
+        if self.override == "speech":
+            return 32 if self.group_id is None else 31
+        if self.override is not None:
+            return {"mapper": 40, "designer": 30, "stream": 5}[self.override]
+        if self.kind not in policy:
+            return None
+        # Prefer unified rendering of the same input without crossing the next
+        # transport's priority (in particular, AudioSync must still yield to DDP).
+        return policy[self.kind] + int(self.group_id is not None)
 
 
 @dataclass
@@ -32,6 +60,7 @@ class SourceLease:
     priority: int
     expires_at: float
     allow_when_off: bool = False
+    request: FrameSource | None = None
 
 
 class FrameArbiter:
@@ -71,84 +100,102 @@ class FrameArbiter:
         self._prune(t)
         prev_winner = self.active_source(t)
         self._policy = dict(policy)
-        # Drop any leases not permitted by the new policy and refresh surviving priorities
-        for sid in list(self._leases):
-            if self._leases[sid].allow_when_off:
+        for sid, lease in list(self._leases.items()):
+            if lease.allow_when_off:
                 continue
-            if sid not in self._policy:
+            priority = lease.request.priority_for(self._policy) if lease.request else self._policy.get(sid)
+            if priority is None:
                 del self._leases[sid]
             else:
-                self._leases[sid].priority = self._policy[sid]
+                lease.priority = priority
         new_winner = self.active_source(t)
         return prev_winner is not None and prev_winner != new_winner
 
+    def _candidate(
+        self,
+        source: str | FrameSource,
+        now: float,
+        custom_priority: int | None,
+        allow_when_off: bool,
+    ) -> SourceLease | None:
+        self._prune(now)
+        request = source if isinstance(source, FrameSource) else FrameSource(source, source)
+        priority = request.priority_for(self._policy)
+        # External bridges can supply a priority. Built-in inputs still require
+        # an eligible transport or an explicit override.
+        if custom_priority is not None and request.group_id is None and request.override is None:
+            external = request.kind not in _AUTOMATIC_INPUTS
+            if priority is not None or allow_when_off or (external and self._policy):
+                priority = int(custom_priority)
+        if priority is None or any(
+            sid != request.session_id and lease.priority >= priority for sid, lease in self._leases.items()
+        ):
+            return None
+        return SourceLease(request.session_id, priority, now, allow_when_off, request)
+
     def can_accept(
         self,
-        source_id: str,
+        source_id: str | FrameSource,
         *,
         now: float | None = None,
         custom_priority: int | None = None,
         allow_when_off: bool = False,
     ) -> bool:
-        """Read-only check whether ``source_id`` would win arbitration right now."""
+        """Check eligibility without changing ownership."""
         t = time.monotonic() if now is None else now
-        self._prune(t)
-        if custom_priority is not None and (source_id in self._policy or len(self._policy) > 0 or allow_when_off):
-            prio = int(custom_priority)
-        elif source_id in self._policy:
-            prio = self._policy[source_id]
-        else:
-            return False
-        return not any(sid != source_id and lease.priority >= prio for sid, lease in self._leases.items())
+        return self._candidate(source_id, t, custom_priority, allow_when_off) is not None
 
     def try_acquire(
         self,
-        source_id: str,
+        source_id: str | FrameSource,
         *,
         ttl_s: float = 2.5,
         now: float | None = None,
         custom_priority: int | None = None,
         allow_when_off: bool = False,
     ) -> bool:
-        """Attempt to acquire or refresh a lease for ``source_id``.
-
-        Returns True iff ``source_id`` is allowed by the current policy and no
-        other active lease has equal or higher priority.
-        """
+        """Acquire or refresh a permitted lease unless an equal or higher priority wins."""
         t = time.monotonic() if now is None else now
-        self._prune(t)
-
-        if custom_priority is not None and (source_id in self._policy or len(self._policy) > 0 or allow_when_off):
-            # Allow explicit priority override (e.g., speech announcement, interactive designer/mapper, or third-party bridge)
-            prio = int(custom_priority)
-        elif source_id in self._policy:
-            prio = self._policy[source_id]
-        else:
+        lease = self._candidate(source_id, t, custom_priority, allow_when_off)
+        if lease is None:
             return False
-
-        for sid, lease in self._leases.items():
-            if sid != source_id and lease.priority >= prio:
-                return False
-
-        self._leases[source_id] = SourceLease(
-            source_id=source_id,
-            priority=prio,
-            expires_at=t + max(0.1, float(ttl_s)),
-            allow_when_off=allow_when_off,
-        )
+        lease.expires_at = t + max(0.1, float(ttl_s))
+        self._leases[lease.source_id] = lease
         return True
 
-    def release(self, source_id: str, now: float | None = None) -> bool:
-        """Explicitly release ``source_id``'s lease.
+    @staticmethod
+    def _session(source: str | FrameSource) -> str:
+        return source.session_id if isinstance(source, FrameSource) else source
 
-        Returns True if ``source_id`` was the active winner and no other lease
-        remains active (signaling the device should restore its prior state).
-        """
+    def holds_speech(self, session_id: str | FrameSource, now: float | None = None) -> bool:
+        self._prune(time.monotonic() if now is None else now)
+        lease = self._leases.get(self._session(session_id))
+        return bool(lease and lease.request and lease.request.override == "speech")
+
+    def downgrade_speech(self, music: FrameSource, now: float | None = None) -> bool:
+        """Drop the override without extending the current transport lease."""
         t = time.monotonic() if now is None else now
-        self._prune(t)
+        if music.override or not self.holds_speech(music, t):
+            return False
+        candidate = self._candidate(music, t, None, False)
+        if candidate is None:
+            return False
+        candidate.expires_at = self._leases[music.session_id].expires_at
+        self._leases[music.session_id] = candidate
+        return True
+
+    def has_lease(self, session_id: str | FrameSource, now: float | None = None) -> bool:
+        """Include sessions temporarily preempted by a higher-priority source."""
+        self._prune(time.monotonic() if now is None else now)
+        return self._session(session_id) in self._leases
+
+    def release(self, source_id: str | FrameSource, now: float | None = None) -> bool:
+        """Return whether removing the winner leaves no active lease."""
+        t = time.monotonic() if now is None else now
+        session = self._session(source_id)
         prev_winner = self.active_source(t)
-        self._leases.pop(source_id, None)
-        return prev_winner == source_id and self.active_source(t) is None
+        self._leases.pop(session, None)
+        return prev_winner == session and self.active_source(t) is None
 
     def clear(self) -> None:
         self._leases.clear()

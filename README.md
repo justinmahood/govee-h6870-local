@@ -38,7 +38,7 @@ Keep engine and bridge ports on a trusted network. The engine's direct HTTP and 
 | **Designer** | Build and preview layered effects, test them with synthetic or live audio, and import or export presets. |
 | **3D Map & Setup** | Register a device, inspect the default cone model, capture a camera map, or export an xLights model. |
 
-For camera capture from a phone, open the Web UI over HTTPS, for example through Home Assistant Ingress on an HTTPS Home Assistant instance. Use **Off (Manual)** under **Live Sync Priority** while mapping or when you want to prevent automatic takeover by music and external pixel streams.
+For camera capture from a phone, open the Web UI over HTTPS, for example through Home Assistant Ingress on an HTTPS Home Assistant instance. To prevent automatic takeover while mapping, select **Off (Manual)** under **Live Sync Priority** on each strand. Turning Live Sync off on a group only pauses unified music for that group. Its members can still follow other groups or direct inputs.
 
 See [Music Assistant and external sync](addon_h6870_engine/DOCS.md#music-assistant-and-external-sync) for source selection, pairing, and ports.
 

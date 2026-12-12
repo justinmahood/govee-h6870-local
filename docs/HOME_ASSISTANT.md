@@ -12,7 +12,7 @@ The integration connects to the engine over HTTP and receives state updates over
 | `button` | Stop Effect, Discover LAN Devices, and Reconnect Sendspin. |
 | `sensor` | Active Mode, Live Sync Status, DDP Stream FPS, and 3D Geometry Map. |
 
-The light's effect picker includes favorite onboard scenes. Use **Built-in Scene (All 161)** to browse the full catalog. **Stop Effect** returns the strand to its last solid RGB or white setting. Select **Off (Manual)** under **Live Sync Priority** to keep music and external pixel senders from taking over.
+The light's effect picker includes favorite onboard scenes. Use **Built-in Scene (All 161)** to browse the full catalog. **Stop Effect** returns the strand to its last solid RGB or white setting. Select **Off (Manual)** under **Live Sync Priority** on a strand to block automatic music, including group music, and external pixel senders. The group setting only controls unified music for that group. Explicit speech and calibration still work.
 
 The light shows power, brightness, RGB, and white temperature from the strand's last LAN status reply. A change made in the Govee app appears after the next successful poll. After a light command, the engine requests a fresh reading. The light's `last_seen` attribute shows the latest reply timestamp delivered to Home Assistant. Idle polls refresh the timestamp in the engine's REST API without sending entity updates. Its `engine_mode`, `engine_power`, and `engine_brightness_pct` attributes show what the engine requested. The Active Mode sensor also reports the engine's mode.
 
