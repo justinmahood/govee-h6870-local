@@ -29,6 +29,7 @@ from ..rendering import Frame, Point3D, RGB, check_frame_size, generate_cone_spi
 from ..rendering.geometry import normalize_yaw_deg
 from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
 from .camera_map import decode_camera_map
+from .commands import normalize_command
 from .config import atomic_write_json
 from .groups import StrandGroup
 from .pacing import FramePacer
@@ -432,61 +433,33 @@ class H6870Device:
         """Apply a unified state/control command dict from HA or Ingress UI."""
         if self._closed:
             return self.to_dict()
+        cmd = normalize_command(cmd, catalog=self.catalog, presets=self.preset_store, sync_source=self.sync_source)
         if "sync_source" in cmd:
-            self._set_sync_source(str(cmd["sync_source"]))
-        else:
-            if "ddp_enabled" in cmd:
-                if bool(cmd["ddp_enabled"]):
-                    self._set_sync_source("wled_ddp")
-                elif self.sync_source == "wled_ddp":
-                    self._set_sync_source("off")
-            if "music_sync_enabled" in cmd:
-                if bool(cmd["music_sync_enabled"]):
-                    self._set_sync_source("sendspin")
-                elif self.sync_source == "sendspin":
-                    self._set_sync_source("off")
-
-        if "music_visualizer" in cmd and cmd["music_visualizer"] in self.music_visualizer_names():
-            self.music_visualizer = str(cmd["music_visualizer"])
+            self._set_sync_source(cmd["sync_source"])
+        if "music_visualizer" in cmd:
+            self.music_visualizer = cmd["music_visualizer"]
             if self.mode == "music":
                 prefix = "WLED Sync" if self.effect.startswith("WLED Sync:") else "Music"
                 self.effect = f"{prefix}: {self.music_visualizer}"
-
         if "music_sensitivity" in cmd:
-            self.music_sensitivity = max(10, min(300, int(cmd["music_sensitivity"])))
-
+            self.music_sensitivity = cmd["music_sensitivity"]
         if "music_smoothing" in cmd:
-            self.music_smoothing = max(0, min(95, int(cmd["music_smoothing"])))
-
+            self.music_smoothing = cmd["music_smoothing"]
         if "stream_fps" in cmd:
             self.stream_fps = cmd["stream_fps"]
-
         if "speed" in cmd:
-            self.speed = max(0, min(100, int(cmd["speed"])))
-
-        if "front_yaw_deg" in cmd:
-            new_yaw = self._normalize_yaw_deg(cmd["front_yaw_deg"])
-            if new_yaw != self.front_yaw_deg:
-                self.front_yaw_deg = new_yaw
-                self._save_preferences()
-
-        if "palette" in cmd and cmd["palette"] in PALETTES:
-            self.palette = str(cmd["palette"])
+            self.speed = cmd["speed"]
+        if "front_yaw_deg" in cmd and cmd["front_yaw_deg"] != self.front_yaw_deg:
+            self.front_yaw_deg = cmd["front_yaw_deg"]
+            self._save_preferences()
+        if "palette" in cmd:
+            self.palette = cmd["palette"]
             self.custom_colors = []
-
-        if "custom_colors" in cmd and isinstance(cmd["custom_colors"], list):
-            parsed: list[list[int]] = []
-            for c in cmd["custom_colors"]:
-                if isinstance(c, (list, tuple)) and len(c) == 3:
-                    parsed.append([int(c[0]) & 0xFF, int(c[1]) & 0xFF, int(c[2]) & 0xFF])
-                elif isinstance(c, str):
-                    h = c.strip().lstrip("#")
-                    if len(h) == 6:
-                        parsed.append([int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)])
-            self.custom_colors = parsed
+        if "custom_colors" in cmd:
+            self.custom_colors = cmd["custom_colors"]
 
         # Power OFF takes immediate priority
-        if "on" in cmd and not bool(cmd["on"]):
+        if cmd.get("on") is False:
             if self._baseline and self._baseline["on"]:
                 self._pre_off_mode = self._baseline["mode"]
                 self._pre_off_effect = self._baseline["effect"]
@@ -513,39 +486,21 @@ class H6870Device:
 
         # Brightness scales in hardware across BOTH razer streaming and onboard scenes!
         if "brightness" in cmd:
-            self.brightness = max(1, min(100, int(cmd["brightness"])))
+            self.brightness = cmd["brightness"]
             with self._io_lock:
                 self._client.set_brightness(self.brightness)
                 self._hw_brightness_dimmed = False
 
-        def _is_off_effect(val: Any) -> bool:
-            return val is None or (isinstance(val, str) and val.strip().lower() in ("", "none", "off"))
-
-        wants_stop_effect = bool(cmd.get("stop_effect")) or (
-            ("effect" in cmd and _is_off_effect(cmd.get("effect")))
-            or ("scene" in cmd and _is_off_effect(cmd.get("scene")))
-        )
-
-        # Effect or explicit scene trigger
-        target_effect = None if wants_stop_effect else (cmd.get("effect") or cmd.get("scene"))
         manual = True
-        if target_effect:
-            eff_str = str(target_effect)
-            if eff_str in STREAM_EFFECTS or (
-                self.preset_store.find_by_name(eff_str) is not None
-                and self.preset_store.find_by_name(eff_str).category in ("stream", "both")  # type: ignore[union-attr]
-            ):
-                self.on = True
-                self.mode = "stream"
-                self.effect = eff_str
-                self._start_stream(eff_str)
-            else:
-                scene = self.catalog.find(eff_str)
-                if not scene:
-                    raise ValueError(f"Unknown effect or scene: {eff_str!r}")
-                self._play_onboard_scene(scene)
-        elif "kelvin" in cmd and cmd["kelvin"]:
-            k = max(2000, min(9000, int(cmd["kelvin"])))
+        if "effect" in cmd:
+            self.on = True
+            self.mode = "stream"
+            self.effect = cmd["effect"]
+            self._start_stream(self.effect)
+        elif "scene" in cmd:
+            self._play_onboard_scene(cmd["scene"])
+        elif "kelvin" in cmd:
+            k = cmd["kelvin"]
             self._stop_stream()
             with self._io_lock:
                 self._disarm_razer_locked()
@@ -557,8 +512,8 @@ class H6870Device:
             self._last_solid_mode = "white"
             self.mode = "white"
             self.effect = ""
-        elif "rgb" in cmd and isinstance(cmd["rgb"], (list, tuple)) and len(cmd["rgb"]) == 3:
-            r, g, b = int(cmd["rgb"][0]) & 0xFF, int(cmd["rgb"][1]) & 0xFF, int(cmd["rgb"][2]) & 0xFF
+        elif "rgb" in cmd:
+            r, g, b = cmd["rgb"]
             self._stop_stream()
             with self._io_lock:
                 self._disarm_razer_locked()
@@ -570,7 +525,7 @@ class H6870Device:
             self._last_solid_mode = "color"
             self.mode = "color"
             self.effect = ""
-        elif wants_stop_effect:
+        elif cmd.get("stop_effect"):
             self._apply_solid_color()
         elif "on" in cmd and bool(cmd["on"]) and not self.on:
             if self._pre_off_mode == "stream" and self._pre_off_effect in self.stream_effect_names():

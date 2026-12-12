@@ -25,6 +25,7 @@ from ..rendering.geometry import (
 )
 from .arbiter import SYNC_POLICIES, FrameSource
 from .camera_map import decode_camera_map
+from .commands import normalize_command
 from .config import atomic_write_json
 from .pacing import FramePacer
 from .presets import PresetStore
@@ -122,6 +123,7 @@ class StrandGroup:
         self.mode = mode if self.on else "off"
         self.effect = str(st.get("effect", "")) if self.mode == "scene" else ""
         self._manual_state = (self.on, self.mode, self.effect)
+        self._last_solid_mode = "white" if st.get("last_solid_mode", mode) == "white" else "color"
         self.brightness = _saved_int(st.get("brightness"), 100, 1, 100)
         self.rgb = _saved_rgb(st.get("rgb")) or [255, 180, 100]
         self.kelvin = _saved_int(st.get("kelvin"), 2700, 2000, 9000)
@@ -421,49 +423,33 @@ class StrandGroup:
         with self._state_lock:
             if self._closed:
                 return self.to_dict()
+            cmd = normalize_command(cmd, catalog=self.catalog, presets=self.preset_store, sync_source=self.sync_source)
             devs = self.members()
             if "speed" in cmd:
-                self.speed = max(0, min(100, int(cmd["speed"])))
+                self.speed = cmd["speed"]
             if "front_yaw_deg" in cmd:
-                self.front_yaw_deg = self._normalize_yaw_deg(cmd["front_yaw_deg"])
+                self.front_yaw_deg = cmd["front_yaw_deg"]
             if "stream_fps" in cmd:
                 self.stream_fps = cmd["stream_fps"]
             if "palette" in cmd:
-                pal = str(cmd["palette"])
-                if pal in PALETTES:
-                    self.palette = pal
-                    self.custom_colors = []
-            if "custom_colors" in cmd and isinstance(cmd["custom_colors"], list):
-                parsed_colors: list[list[int]] = []
-                for c in cmd["custom_colors"]:
-                    if isinstance(c, (list, tuple)) and len(c) == 3:
-                        parsed_colors.append([int(c[0]) & 0xFF, int(c[1]) & 0xFF, int(c[2]) & 0xFF])
-                    elif isinstance(c, str):
-                        h = c.strip().lstrip("#")
-                        if len(h) == 6:
-                            try:
-                                parsed_colors.append([int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)])
-                            except ValueError:
-                                continue
-                self.custom_colors = parsed_colors[:6]
+                self.palette = cmd["palette"]
+                self.custom_colors = []
+            if "custom_colors" in cmd:
+                self.custom_colors = cmd["custom_colors"][:6]
             if "music_visualizer" in cmd:
-                vis = str(cmd["music_visualizer"])
-                if vis in self.music_visualizer_names():
-                    self.music_visualizer = vis
+                self.music_visualizer = cmd["music_visualizer"]
             if "music_sensitivity" in cmd:
-                self.music_sensitivity = max(10, min(300, int(cmd["music_sensitivity"])))
+                self.music_sensitivity = cmd["music_sensitivity"]
             if "music_smoothing" in cmd:
-                self.music_smoothing = max(0, min(95, int(cmd["music_smoothing"])))
+                self.music_smoothing = cmd["music_smoothing"]
             if "sync_source" in cmd:
-                src = str(cmd["sync_source"]).strip().lower()
-                if src in SYNC_POLICIES:
-                    self.sync_source = src
-                    for request, _label in list(self._music_sessions.values()):
-                        if request.priority_for(SYNC_POLICIES[src]) is None:
-                            self._release_music_session(request.kind)
+                self.sync_source = cmd["sync_source"]
+                for request, _label in list(self._music_sessions.values()):
+                    if request.priority_for(SYNC_POLICIES[self.sync_source]) is None:
+                        self._release_music_session(request.kind)
 
             if "brightness" in cmd:
-                self.brightness = max(1, min(100, int(cmd["brightness"])))
+                self.brightness = cmd["brightness"]
                 if not any(k in cmd for k in ("on", "rgb", "kelvin", "scene", "effect", "stop_effect")):
                     bri = self.brightness
                     self._dispatch_parallel(devs, lambda _i, d: d.apply_command({"brightness": bri}))
@@ -475,45 +461,16 @@ class StrandGroup:
                 self.mode = "off"
                 self.effect = ""
                 self._dispatch_parallel(devs, lambda _i, d: d.apply_command({"on": False}))
-            elif cmd.get("stop_effect"):
-                self._stop_stream()
+            elif "effect" in cmd:
                 self._release_group_leases(devs)
                 self.on = True
-                self.mode = "color"
-                self.effect = ""
-                rgb = list(self.rgb)
+                self.mode = "stream"
+                self.effect = cmd["effect"]
                 bri = self.brightness
-                self._dispatch_parallel(devs, lambda _i, d: d.apply_command({"on": True, "brightness": bri, "rgb": rgb}))
-            elif "effect" in cmd and cmd["effect"]:
-                eff = str(cmd["effect"])
-                if eff in self.stream_effect_names():
-                    self._release_group_leases(devs)
-                    self.on = True
-                    self.mode = "stream"
-                    self.effect = eff
-                    bri = self.brightness
-                    # Ensure members are powered on and at group brightness so they accept group frames
-                    self._dispatch_parallel(devs, lambda _i, d: d.apply_command({"on": True, "brightness": bri}))
-                    self._start_stream(eff)
-                else:
-                    sc = self.catalog.find(eff)
-                    if sc is None:
-                        raise ValueError(f"Unknown effect or scene: {eff}")
-                    self._stop_stream()
-                    self._release_group_leases(devs)
-                    self.on = True
-                    self.mode = "scene"
-                    self.effect = sc["label"]
-                    payload = {"scene": sc["label"], "brightness": self.brightness, "speed": self.speed}
-                    if self.custom_colors:
-                        payload["custom_colors"] = list(self.custom_colors)
-                    else:
-                        payload["palette"] = self.palette
-                    self._dispatch_parallel(devs, lambda _i, d: d.apply_command(payload))
-            elif "scene" in cmd and cmd["scene"]:
-                sc = self.catalog.find(str(cmd["scene"]))
-                if sc is None:
-                    raise ValueError(f"Unknown scene: {cmd['scene']}")
+                self._dispatch_parallel(devs, lambda _i, d: d.apply_command({"on": True, "brightness": bri}))
+                self._start_stream(self.effect)
+            elif "scene" in cmd:
+                sc = cmd["scene"]
                 self._stop_stream()
                 self._release_group_leases(devs)
                 self.on = True
@@ -525,24 +482,21 @@ class StrandGroup:
                 else:
                     payload["palette"] = self.palette
                 self._dispatch_parallel(devs, lambda _i, d: d.apply_command(payload))
-            elif "kelvin" in cmd:
+            elif "kelvin" in cmd or "rgb" in cmd or cmd.get("stop_effect"):
                 self._stop_stream()
                 self._release_group_leases(devs)
-                self.kelvin = max(2000, min(9000, int(cmd["kelvin"])))
+                if "kelvin" in cmd:
+                    self.kelvin = cmd["kelvin"]
+                    self._last_solid_mode = "white"
+                elif "rgb" in cmd:
+                    self.rgb = cmd["rgb"]
+                    self._last_solid_mode = "color"
                 self.on = True
-                self.mode = "white"
+                self.mode = self._last_solid_mode
                 self.effect = ""
-                k_val, bri = self.kelvin, self.brightness
-                self._dispatch_parallel(devs, lambda _i, d: d.apply_command({"on": True, "brightness": bri, "kelvin": k_val}))
-            elif "rgb" in cmd and isinstance(cmd["rgb"], (list, tuple)) and len(cmd["rgb"]) == 3:
-                self._stop_stream()
-                self._release_group_leases(devs)
-                self.rgb = [int(cmd["rgb"][0]) & 0xFF, int(cmd["rgb"][1]) & 0xFF, int(cmd["rgb"][2]) & 0xFF]
-                self.on = True
-                self.mode = "color"
-                self.effect = ""
-                rgb, bri = list(self.rgb), self.brightness
-                self._dispatch_parallel(devs, lambda _i, d: d.apply_command({"on": True, "brightness": bri, "rgb": rgb}))
+                solid = {"kelvin": self.kelvin} if self.mode == "white" else {"rgb": list(self.rgb)}
+                payload = {"on": True, "brightness": self.brightness, **solid}
+                self._dispatch_parallel(devs, lambda _i, d: d.apply_command(payload))
             elif cmd.get("on") is True:
                 self.on = True
                 if self.mode == "off":
@@ -555,7 +509,7 @@ class StrandGroup:
             elif self.mode == "scene" and self.effect and {"speed", "palette", "custom_colors"}.intersection(cmd):
                 sc = self.catalog.find(self.effect)
                 if sc and sc.get("customizable"):
-                    payload: dict[str, Any] = {"scene": sc["label"], "brightness": self.brightness, "speed": self.speed}
+                    payload = {"scene": sc["label"], "brightness": self.brightness, "speed": self.speed}
                     if self.custom_colors:
                         payload["custom_colors"] = list(self.custom_colors)
                     else:
@@ -1031,6 +985,7 @@ class StrandGroup:
                 "on": on,
                 "brightness": self.brightness,
                 "mode": mode,
+                "last_solid_mode": self._last_solid_mode,
                 "rgb": list(self.rgb),
                 "kelvin": self.kelvin,
                 "effect": effect,

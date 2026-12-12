@@ -127,6 +127,7 @@ The engine listens on TCP `8099` by default. Keep it reachable only from clients
 | `GET /api/devices`, `POST /api/devices` | List strands or register one by IP |
 | `POST /api/discover` | Scan the LAN for strands |
 | `POST /api/devices/{id}/command` | Set power, brightness, RGB, white temperature, scene, effect, palette, speed, or sync settings |
+| `POST /api/groups/{id}/command` | Apply the same command to a unified canvas |
 | `GET /api/devices/{id}/map`, `GET /api/devices/{id}/xmodel` | Read the geometry or download an xLights model |
 | `POST /api/devices/{id}/mapper/{pattern,capture,reset,solve}` | Run the camera calibration steps |
 | `GET /api/sendspin`, `POST /api/sendspin` | Read bridge status, change latency, or reconnect |
@@ -134,8 +135,12 @@ The engine listens on TCP `8099` by default. Keep it reachable only from clients
 | `WS /ws` | Initial snapshot, update events, and device commands |
 | `WS /ws/designer` | Designer controls, RGB preview, and meters |
 
+Strands and groups [validate a command](../govee_h6870/engine/commands.py) before changing settings, stopping streams or writing to controllers. Send a JSON object with at most one of `effect`, `scene`, `rgb` and `kelvin`. The engine rejects unknown fields, unknown effects, conflicting actions and malformed colors with HTTP 400 or a WebSocket `error`. Brightness, speed and other slider values retain their range limits. RGB channels must be integers from 0 to 255. A custom palette accepts RGB triples and six-digit hex strings.
+
+Use `{"stop_effect": true}` to restore the last solid color or white temperature. The aliases `{"effect": "Off"}` and `{"scene": null}` do the same. A stop command can include a new RGB or Kelvin value to use instead. A group remembers its last solid mode across restarts.
+
 Each device snapshot includes `reported_state` (last valid LAN reply), `last_seen` (UTC timestamp), and `reachable`. The top-level power, color, and mode fields describe engine state. A background worker probes strands in sequence and waits 15 seconds between passes. The engine also requests a readback about 200 ms after a light command and groups commands that arrive during that window. Idle polls refresh the timestamp in REST snapshots. WebSocket clients receive a health update when reachability or the reported state changes. Three consecutive scheduled misses mark a previously reachable strand offline. The engine retains its last reply and continues polling.
 
-`/ws` sends a `snapshot` on connect, followed by events including `device_update`, `presets_update`, `sendspin_status`, and `wled_status`. Clients can send a `command` message with `device_id` and `data`. See [server.py](../govee_h6870/engine/server.py) for payloads.
+`/ws` sends a `snapshot` on connect, followed by events including `device_update`, `presets_update`, `sendspin_status`, and `wled_status`. Clients can send a `command` message with `device_id` and `data`, or a `group_command` with `group_id` and `data`. See [server.py](../govee_h6870/engine/server.py) for payloads.
 
 With Virtual WLED enabled, its `/json` routes are available on the engine port and, when configured, a separate HTTP port. Use `GET /json/info` for device information and `GET /json/state` or `POST /json/state` to read or change state. See [wled.py](../govee_h6870/bridges/wled.py) for the compatibility routes.

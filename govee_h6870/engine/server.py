@@ -378,9 +378,6 @@ def create_app(
             return web.json_response({"error": f"Unknown group {gid}"}, status=404)
         try:
             body = await req.json()
-        except Exception:
-            return web.json_response({"error": "Invalid JSON body"}, status=400)
-        try:
             state = await asyncio.to_thread(grp.apply_command, body)
             return web.json_response({"group": state})
         except ValueError as exc:
@@ -453,8 +450,8 @@ def create_app(
         dev = manager.devices.get(dev_id)
         if not dev:
             return web.json_response({"error": f"Unknown device {dev_id}"}, status=404)
-        body = await req.json()
         try:
+            body = await req.json()
             state = await asyncio.to_thread(dev.apply_command, body)
             return web.json_response({"device": state})
         except ValueError as exc:
@@ -1109,21 +1106,22 @@ def create_app(
                         try:
                             payload = json.loads(msg.data)
                         except json.JSONDecodeError:
+                            await ws.send_json({"type": "error", "message": "Invalid JSON"})
                             continue
-                        if payload.get("type") == "command":
-                            dev = manager.devices.get(payload.get("device_id", ""))
-                            if dev:
-                                try:
-                                    await asyncio.to_thread(dev.apply_command, payload.get("data", {}))
-                                except Exception as exc:
-                                    await ws.send_json({"type": "error", "message": str(exc)})
-                        elif payload.get("type") == "group_command":
-                            grp = manager.groups.get(payload.get("group_id", ""))
-                            if grp:
-                                try:
-                                    await asyncio.to_thread(grp.apply_command, payload.get("data", {}))
-                                except Exception as exc:
-                                    await ws.send_json({"type": "error", "message": str(exc)})
+                        if not isinstance(payload, dict):
+                            await ws.send_json({"type": "error", "message": "Expected a JSON object"})
+                            continue
+                        if payload.get("type") in ("command", "group_command"):
+                            group = payload["type"] == "group_command"
+                            target_id = payload.get("group_id" if group else "device_id")
+                            targets = manager.groups if group else manager.devices
+                            if not isinstance(target_id, str) or target_id not in targets:
+                                await ws.send_json({"type": "error", "message": "Unknown command target"})
+                                continue
+                            try:
+                                await asyncio.to_thread(targets[target_id].apply_command, payload.get("data"))
+                            except Exception as exc:
+                                await ws.send_json({"type": "error", "message": str(exc)})
                         elif payload.get("type") == "ping":
                             await ws.send_json({"type": "pong"})
                     elif msg.type == WSMsgType.ERROR:
