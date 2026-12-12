@@ -28,6 +28,7 @@ from ..protocol import (
 from ..rendering import Frame, Point3D, RGB, check_frame_size, generate_cone_spiral, rotate_points_z
 from ..rendering.geometry import normalize_yaw_deg
 from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
+from .camera_map import decode_camera_map
 from .config import atomic_write_json
 from .groups import StrandGroup
 from .pacing import FramePacer
@@ -186,18 +187,9 @@ class H6870Device:
         if self.map_file.is_file():
             try:
                 data = json.loads(self.map_file.read_text(encoding="utf-8"))
-                leds = data.get("leds", [])
-                if len(leds) == self._output.pixel_count:
-                    self.has_camera_map = True
-                    self._map_meta = {
-                        "saved_at": data.get("saved_at"),
-                        "captures_used": data.get("captures_used"),
-                        "stats": data.get("stats"),
-                        "cameras": data.get("cameras"),
-                        "method": data.get("method"),
-                        "observed_views": [int(p.get("observed_views", 0)) for p in leds],
-                    }
-                    return [(float(p["x"]), float(p["y"]), float(p["z"])) for p in leds]
+                points, self._map_meta = decode_camera_map(data, self._output.pixel_count)
+                self.has_camera_map = True
+                return points
             except Exception as exc:
                 _LOGGER.warning("Failed loading camera map %s: %s", self.map_file, exc)
         self.has_camera_map = False
@@ -1047,17 +1039,10 @@ class H6870Device:
         """Persist a solved 3D map dict (from fixed-angle or live-video SfM) and activate it."""
         if self._closed:
             raise ValueError("Device has been removed")
-        result["saved_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        result = {**result, "saved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        points, meta = decode_camera_map(result, self._output.pixel_count)
         atomic_write_json(self.map_file, result)
-        self.points_3d = [(p["x"], p["y"], p["z"]) for p in result["leds"]]
-        self._map_meta = {
-            "saved_at": result["saved_at"],
-            "captures_used": result.get("captures_used"),
-            "stats": result.get("stats"),
-            "cameras": result.get("cameras"),
-            "method": result.get("method"),
-            "observed_views": [int(p.get("observed_views", 0)) for p in result["leds"]],
-        }
+        self.points_3d, self._map_meta = points, meta
         self.has_camera_map = True
         if self.mode == "stream" and self.effect:
             self._start_stream(self.effect)
@@ -1068,6 +1053,7 @@ class H6870Device:
         result = triangulate_captures(self._captures, self._output.pixel_count)
         return self.mapper_save_result(result)
 
+    @serialized
     def mapper_clear_saved(self) -> None:
         if self.map_file.is_file():
             self.map_file.unlink()
@@ -1548,11 +1534,8 @@ class DeviceManager:
             _LOGGER.warning("Timed out stopping stream while removing %s: %s", dev.id, exc)
         groups_changed = False
         for grp in self.ordered_groups():
-            with grp._state_lock:
-                if device_id in grp.member_ids:
-                    grp._stop_stream()
-                    grp.member_ids = [m for m in grp.member_ids if m != device_id]
-                    groups_changed = True
+            if grp.remove_member(device_id):
+                groups_changed = True
         if groups_changed:
             self._save_groups(self._group_order)
             self.broadcast("groups_update", {"groups": self.list_groups()})

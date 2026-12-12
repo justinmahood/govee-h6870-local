@@ -24,6 +24,7 @@ from ..rendering.geometry import (
     rotate_points_z,
 )
 from .arbiter import SYNC_POLICIES, FrameSource
+from .camera_map import decode_camera_map
 from .config import atomic_write_json
 from .pacing import FramePacer
 from .presets import PresetStore
@@ -124,37 +125,30 @@ class StrandGroup:
         self._joint_points: list[Point3D] | None = None
         self._map_meta: dict[str, Any] = {}
         self.has_joint_camera_map: bool = False
-        self._load_joint_map()
+        # Readers on the event loop must not wait on the state lock during
+        # controller writes or file I/O. Only hold this lock to swap snapshots.
+        self._geometry_lock = threading.Lock()
+        self._set_joint_map(*self._read_joint_map(self.member_ids))
 
-    def _load_joint_map(self) -> None:
-        if not self.map_file.is_file():
-            self._joint_points = None
-            self._map_meta = {}
-            self.has_joint_camera_map = False
-            return
-        try:
-            data = json.loads(self.map_file.read_text(encoding="utf-8"))
-            leds = data.get("leds", [])
-            if leds and len(leds) % LED_COUNT == 0:
-                self._joint_points = [(float(p["x"]), float(p["y"]), float(p["z"])) for p in leds]
-                self._map_meta = {
-                    "saved_at": data.get("saved_at"),
-                    "captures_used": data.get("captures_used"),
-                    "stats": data.get("stats"),
-                    "cameras": data.get("cameras"),
-                    "method": data.get("method"),
-                    "observed_views": [int(p.get("observed_views", 0)) for p in leds],
-                }
-                self.has_joint_camera_map = True
-                return
-        except Exception as exc:
-            _LOGGER.warning("Failed to load joint 3D map %s: %s", self.map_file, exc)
-        self._joint_points = None
-        self._map_meta = {}
-        self.has_joint_camera_map = False
+    def _read_joint_map(self, ids: list[str]) -> tuple[list[Point3D] | None, dict[str, Any]]:
+        if self.map_file.is_file():
+            try:
+                data = json.loads(self.map_file.read_text(encoding="utf-8"))
+                if not isinstance(data, dict) or data.get("group_id", self.id) != self.id:
+                    raise ValueError("Camera map belongs to a different group")
+                return decode_camera_map(data, len(ids) * LED_COUNT, member_ids=ids)
+            except (OSError, ValueError) as exc:
+                _LOGGER.warning("Ignoring joint 3D map %s: %s", self.map_file, exc)
+        return None, {}
+
+    def _set_joint_map(self, points: list[Point3D] | None, meta: dict[str, Any]) -> None:
+        self._joint_points, self._map_meta = points, meta
+        self.has_joint_camera_map = points is not None
+        if points is None and self.arrangement == "joint_camera_map":
+            self.arrangement = "stacked"
 
     def members(self) -> list[H6870Device]:
-        return [self._manager.devices[mid] for mid in self.member_ids if mid in self._manager.devices]
+        return [d for mid in self.member_ids if (d := self._manager.devices.get(mid)) is not None]
 
     @property
     def led_count(self) -> int:
@@ -162,25 +156,27 @@ class StrandGroup:
 
     @property
     def points_3d(self) -> list[Point3D]:
-        devs = self.members()
+        with self._geometry_lock:
+            devs = self.members()
+            arr, joint, offsets = self.arrangement, self._joint_points, self.offsets
         if not devs:
             return []
         expected = len(devs) * LED_COUNT
-        if self.arrangement == "joint_camera_map" and self._joint_points and len(self._joint_points) == expected:
-            return list(self._joint_points)
+        if arr == "joint_camera_map" and joint and len(joint) == expected:
+            return list(joint)
         offsets_list: list[Point3D] | None = None
-        if self.offsets:
+        if offsets:
             offsets_list = []
             m = len(devs)
             for i, d in enumerate(devs):
-                raw = self.offsets.get(d.id)
+                raw = offsets.get(d.id)
                 if raw and len(raw) >= 3:
                     offsets_list.append((float(raw[0]), float(raw[1]), float(raw[2])))
-                elif self.arrangement == "side_by_side":
+                elif arr == "side_by_side":
                     offsets_list.append(((i - (m - 1) / 2.0) * 2.2, 0.0, 0.0))
                 else:
                     offsets_list.append((0.0, 0.0, 0.0))
-        eff_arr = "stacked" if self.arrangement == "joint_camera_map" else self.arrangement
+        eff_arr = "stacked" if arr == "joint_camera_map" else arr
         return compose_unified_points([d.points_3d for d in devs], arrangement=eff_arr, offsets=offsets_list)
 
     @staticmethod
@@ -778,9 +774,7 @@ class StrandGroup:
     def mapper_show_pattern(self, mode: str, k: int = 0, arm: bool = False, source: str = "mapper") -> None:
         if self._closed:
             return
-        devs = self.members()
-        if not devs:
-            raise ValueError("Group has no registered member strands")
+        devs = self.members() if mode == "release" else list(self.calibration_members())
         if mode == "release":
             self._dispatch_parallel(devs, lambda _i, d: d.mapper_show_pattern("release", source=source))
             return
@@ -836,13 +830,10 @@ class StrandGroup:
         arm: bool = False,
         source: str = "mapper",
         rearm: bool = False,
+        expected_members: tuple[H6870Device, ...] | None = None,
     ) -> None:
-        """Display an arbitrary N*243-LED Razer frame across all member strands simultaneously."""
-        if self._closed:
-            raise ValueError("Group has been removed")
-        devs = self.members()
-        if not devs:
-            raise ValueError("Group has no registered member strands")
+        """Display an arbitrary N*243-LED Razer frame across the original scan members."""
+        devs = list(self.calibration_members(expected_members))
         if arm:
             self._stop_stream()
 
@@ -858,35 +849,50 @@ class StrandGroup:
             raise
 
     def mapper_add_capture(self, angle_deg: float, points: list[dict[str, Any]]) -> int:
-        self._captures = [c for c in self._captures if c["angle_deg"] != angle_deg]
-        self._captures.append({"angle_deg": angle_deg, "points": points})
-        return len(self._captures)
+        with self._state_lock:
+            self._captures = [c for c in self._captures if c["angle_deg"] != angle_deg]
+            self._captures.append({"angle_deg": angle_deg, "points": points})
+            return len(self._captures)
 
     def mapper_reset(self) -> None:
-        self._captures = []
+        with self._state_lock:
+            self._captures = []
 
-    def mapper_save_result(self, result: dict[str, Any]) -> dict[str, Any]:
-        """Persist a solved multi-strand 3D map dict and activate joint_camera_map."""
+    def calibration_members(
+        self, expected: tuple[H6870Device, ...] | None = None
+    ) -> tuple[H6870Device, ...]:
+        """Snapshot or verify the exact ordered strands addressed by the beacon codes."""
         with self._state_lock:
             if self._closed:
                 raise ValueError("Group has been removed")
-            devs = self.members()
-            result["group_id"] = self.id
-            result["member_ids"] = [d.id for d in devs]
-            result["arrangement"] = "joint_camera_map"
-            result["saved_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-            atomic_write_json(self.map_file, result)
-            self._joint_points = [(p["x"], p["y"], p["z"]) for p in result["leds"]]
-            self._map_meta = {
-                "saved_at": result["saved_at"],
-                "captures_used": result.get("captures_used"),
-                "stats": result.get("stats"),
-                "cameras": result.get("cameras"),
-                "method": result.get("method"),
-                "observed_views": [int(p.get("observed_views", 0)) for p in result["leds"]],
+            members = tuple(self.members())
+            if not members or len(members) != len(self.member_ids):
+                raise ValueError("All group members must be registered to calibrate")
+            if expected is not None and members != expected:
+                raise ValueError("Group membership or order changed during calibration. Start a new scan.")
+            return members
+
+    def mapper_save_result(
+        self, result: dict[str, Any], *, expected_members: tuple[H6870Device, ...] | None = None
+    ) -> dict[str, Any]:
+        """Validate the scan against current membership and commit under the same lock."""
+        with self._state_lock:
+            members = self.calibration_members(expected_members)
+            ids = [d.id for d in members]
+            if result.get("group_id", self.id) != self.id or result.get("member_ids", ids) != ids:
+                raise ValueError("Camera map does not match this group and member order")
+            result = {
+                **result,
+                "group_id": self.id,
+                "member_ids": ids,
+                "arrangement": "joint_camera_map",
+                "saved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
-            self.has_joint_camera_map = True
-            self.arrangement = "joint_camera_map"
+            points, meta = decode_camera_map(result, len(ids) * LED_COUNT, member_ids=ids)
+            atomic_write_json(self.map_file, result)
+            with self._geometry_lock:
+                self._set_joint_map(points, meta)
+                self.arrangement = "joint_camera_map"
             if self.mode == "stream" and self.effect:
                 self._start_stream(self.effect)
             self._on_change(self)
@@ -894,11 +900,7 @@ class StrandGroup:
 
     def mapper_solve(self) -> dict[str, Any]:
         with self._state_lock:
-            if self._closed:
-                raise ValueError("Group has been removed")
-            devs = self.members()
-            if not devs:
-                raise ValueError("Group has no registered member strands")
+            devs = self.calibration_members()
             count = len(devs) * LED_COUNT
             result = triangulate_captures(self._captures, count=count, strand_count=len(devs))
             return self.mapper_save_result(result)
@@ -909,16 +911,30 @@ class StrandGroup:
                 return
             if self.map_file.is_file():
                 self.map_file.unlink()
-            self._joint_points = None
-            self._map_meta = {}
-            self.has_joint_camera_map = False
-            if self.arrangement == "joint_camera_map":
-                self.arrangement = "stacked"
+            with self._geometry_lock:
+                self._set_joint_map(None, {})
             if self.mode == "stream" and self.effect:
                 self._start_stream(self.effect)
             self._on_change(self)
 
     # ---------- Config, Maps, Export, Serialization ----------
+
+    def _replace_members(self, ids: list[str]) -> None:
+        self._stop_stream()
+        self._release_group_leases()
+        points, meta = self._read_joint_map(ids)
+        with self._geometry_lock:
+            self.member_ids = ids
+            self._set_joint_map(points, meta)
+        self._captures.clear()
+
+    def remove_member(self, device_id: str) -> bool:
+        """Also handle removal of the last strand from the device registry."""
+        with self._state_lock:
+            if device_id not in self.member_ids:
+                return False
+            self._replace_members([mid for mid in self.member_ids if mid != device_id])
+            return True
 
     def update_config(
         self,
@@ -931,25 +947,26 @@ class StrandGroup:
         with self._state_lock:
             if self._closed:
                 return self.to_dict()
-            geometry_changed = False
-            if name is not None:
-                cleaned = str(name).strip()
-                if not cleaned:
-                    raise ValueError("Group name cannot be empty")
-                self.name = cleaned[:80]
+            cleaned = self.name if name is None else str(name).strip()[:80]
+            if not cleaned:
+                raise ValueError("Group name cannot be empty")
+            cleaned_ids = self.member_ids
             if member_ids is not None:
-                cleaned_ids = list(dict.fromkeys(str(m) for m in member_ids if m in self._manager.devices))
-                if len(cleaned_ids) < 1:
-                    raise ValueError("Group must contain at least one registered strand")
-                if cleaned_ids != self.member_ids:
-                    self._stop_stream()
-                    self._release_group_leases()
-                    self.member_ids = cleaned_ids
-                    geometry_changed = True
+                if not isinstance(member_ids, list) or not member_ids or not all(
+                    isinstance(mid, str) and mid in self._manager.devices for mid in member_ids
+                ):
+                    raise ValueError("Group members must be registered strands")
+                cleaned_ids = list(dict.fromkeys(member_ids))
+            arr = self.arrangement if arrangement is None else str(arrangement).strip().lower()
+            if arr not in VALID_ARRANGEMENTS:
+                raise ValueError(f"Invalid arrangement {arr!r}. Expected one of {VALID_ARRANGEMENTS}")
+            geometry_changed = cleaned_ids != self.member_ids
+            if geometry_changed:
+                self._replace_members(cleaned_ids)
+            self.name = cleaned
             if arrangement is not None:
-                arr = str(arrangement).strip().lower()
-                if arr not in VALID_ARRANGEMENTS:
-                    raise ValueError(f"Invalid arrangement {arr!r}; expected one of {VALID_ARRANGEMENTS}")
+                if arr == "joint_camera_map" and not self.has_joint_camera_map:
+                    arr = "stacked"
                 if arr != self.arrangement:
                     self.arrangement = arr
                     geometry_changed = True
@@ -962,6 +979,10 @@ class StrandGroup:
             return self.to_dict()
 
     def get_map_info(self) -> dict[str, Any]:
+        with self._state_lock:
+            return self._map_info()
+
+    def _map_info(self) -> dict[str, Any]:
         pts = self.points_3d
         obs = self._map_meta.get("observed_views") or []
         leds = [
@@ -999,7 +1020,8 @@ class StrandGroup:
         }
 
     def export_xmodel(self) -> str:
-        return export_xlights_xml(self.points_3d, name=f"{self.name} Unified 3D")
+        with self._state_lock:
+            return export_xlights_xml(self.points_3d, name=f"{self.name} Unified 3D")
 
     def to_storage_dict(self) -> dict[str, Any]:
         return {
@@ -1028,7 +1050,14 @@ class StrandGroup:
         }
 
     def to_dict(self) -> dict[str, Any]:
-        devs = self.members()
+        with self._geometry_lock:
+            devs = self.members()
+            member_ids = list(self.member_ids)
+            arrangement, calibrated = self.arrangement, self.has_joint_camera_map
+        speech = self._speech_override
+        mood = ""
+        if speech and time.monotonic() <= min(speech["expires_at"], speech["hard_expires_at"]):
+            mood = speech["mood"]
         any_reachable = any(d.reachable for d in devs)
         all_reachable = bool(devs) and all(d.reachable for d in devs)
         any_on = any(d.on for d in devs) if devs else self.on
@@ -1036,14 +1065,14 @@ class StrandGroup:
             "id": self.id,
             "name": self.name,
             "kind": "unified_group",
-            "member_ids": list(self.member_ids),
+            "member_ids": member_ids,
             "member_names": [d.name for d in devs],
             "strand_count": len(devs),
             "led_count": len(devs) * LED_COUNT,
             "razer_count": len(devs) * RAZER_COUNT,
-            "arrangement": self.arrangement,
+            "arrangement": arrangement,
             "offsets": self.offsets,
-            "has_joint_camera_map": self.has_joint_camera_map,
+            "has_joint_camera_map": calibrated,
             "reachable": any_reachable,
             "all_reachable": all_reachable,
             "on": self.on and any_on if devs else self.on,
@@ -1062,8 +1091,8 @@ class StrandGroup:
             "music_visualizers": self.music_visualizer_names(),
             "music_sensitivity": self.music_sensitivity,
             "music_smoothing": self.music_smoothing,
-            "speech_active": self.active_speech_mood() is not None,
-            "speech_mood": self.active_speech_mood() or "",
+            "speech_active": bool(mood),
+            "speech_mood": mood,
             "effects": self.effect_list(),
             "stream_effects": self.stream_effect_names(),
             "palettes": list(PALETTES.keys()),
