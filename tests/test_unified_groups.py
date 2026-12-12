@@ -369,6 +369,29 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         self.assertEqual(retry.status, 200)
         self.assertEqual((await retry.json())["group"]["brightness"], 22)
 
+    async def test_mixed_designer_frame_uses_physical_order(self):
+        physical = (await (await self.client.get("/api/devices")).json())["devices"][0]
+        added = await self.client.post("/api/devices", json={"driver": "virtual", "pixel_count": 37})
+        virtual = (await added.json())["device"]
+        res = await self.client.post("/api/groups", json={
+            "name": "Mixed", "arrangement": "interleaved", "member_ids": [virtual["id"], physical["id"]],
+        })
+        group_id = (await res.json())["group"]["id"]
+
+        def render(points, *args, **kwargs):
+            return [(i % 256, i // 256, 0) for i in range(len(points))]
+
+        with patch("govee_h6870.engine.server.ComposedEffectRenderer.render", side_effect=render):
+            async with self.client.ws_connect("/ws/designer") as ws:
+                await ws.send_json({"type": "config", "group_id": group_id, "paused": False})
+                for _ in range(10):
+                    msg = await ws.receive(timeout=2)
+                    if isinstance(msg.data, bytes) and len(msg.data) == 861:
+                        order = [*range(0, 74, 2), *range(1, 74, 2), *range(74, 287)]
+                        self.assertEqual(msg.data, b"".join(bytes((i % 256, i // 256, 0)) for i in order))
+                        return
+        self.fail("Expected a 287-pixel Designer frame")
+
     async def test_unified_group_lifecycle_streaming_designer_and_joint_calibration(self) -> None:
         devs = (await (await self.client.get("/api/devices")).json())["devices"]
         self.assertEqual(len(devs), 2)

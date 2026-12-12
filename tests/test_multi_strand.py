@@ -319,6 +319,34 @@ class TestMultiStrandServer(AioHTTPTestCase):
         self.assertEqual((await self.client.get(url + "/desk/frame")).status, 404)
         self.controller.get_status.assert_not_called()
 
+    async def test_generated_id_and_frame_inspection(self):
+        from govee_h6870.engine.server import KEY_MANAGER
+
+        base = "/api/devices"
+        for row in ({"driver": "h6870", "ip": "192.0.2.1", "pixel_count": 37},
+                    {"driver": "virtual", "pixel_count": 2, "device_id": "group_tree"},
+                    {"driver": "virtual", "pixel_count": 2, "device_id": "тест"},
+                    {"driver": "virtual", "pixel_count": 2, "name": ""}):
+            self.assertEqual((await self.client.post(base, json=row)).status, 400)
+        created = await self.client.post(base, json={"driver": "virtual", "pixel_count": 2})
+        device = (await created.json())["device"]
+        self.assertRegex(device["id"], r"^virtual_[0-9a-f]{32}$")
+        path = f"{base}/{device['id']}"
+        frame = await self.client.get(path + "/frame")
+        self.assertEqual(frame.headers["Cache-Control"], "no-store")
+        self.assertEqual((await frame.json())["pixels"], [[0, 0, 0]] * 2)
+        self.assertEqual((await self.client.patch(path, json={"driver": "h6870"})).status, 400)
+        strand = self.app[KEY_MANAGER].devices[device["id"]]
+        strand.apply_command({"on": True})
+        strand.push_external_ddp_frame([(1, 2, 3), (4, 5, 6)])
+        updated = await self.client.patch(path, json={"reverse": True, "name": "Preview"})
+        self.assertEqual((await updated.json())["device"]["name"], "Preview")
+        frame = await self.client.get(path + "/frame")
+        self.assertEqual((await frame.json())["pixels"], [[4, 5, 6], [1, 2, 3]])
+        physical = await self.client.post(base, json={"ip": "192.0.2.1"})
+        real_id = (await physical.json())["device"]["id"]
+        self.assertEqual((await self.client.get(f"{base}/{real_id}/frame")).status, 404)
+
     async def test_add_validates_ip_patch_reorder_and_delete(self) -> None:
         # Reject invalid / multicast / unspecified IPs
         for bad_ip in ("", "not-an-ip", "239.255.0.1", "0.0.0.0", "255.255.255.255"):
