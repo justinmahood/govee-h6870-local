@@ -159,6 +159,50 @@ class TestStaticAndCatalog(unittest.TestCase):
         self.assertEqual(decode_sendspin_peak(255), 1.0)
 
 
+class TestServerMaintenance(unittest.IsolatedAsyncioTestCase):
+    async def test_cleanup_drains_readbacks_before_closing_devices(self):
+        from govee_h6870.engine.server import KEY_MANAGER
+
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
+        app = create_app({
+            "auto_discover": False, "ddp_port": 0, "artnet_port": 0,
+            "sendspin_enabled": False, "wled_enabled": False,
+            "devices": [{"ip": "192.0.2.1"}],
+        }, data_dir=Path(tmp))
+        app.freeze()
+        await app.startup()
+        manager = app[KEY_MANAGER]
+        device = manager.ordered_devices()[0]
+        entered, release = threading.Event(), threading.Event()
+        events = []
+
+        def poll(*, after_command):
+            entered.set()
+            release.wait(3)
+            events.append("read")
+
+        close = device.close
+
+        def record_close():
+            events.append("close")
+            self.assertIsNone(manager.request_readback)
+            close()
+
+        with patch.object(device, "poll_status_once", poll), patch.object(device, "close", record_close):
+            manager.request_readback(device)
+            self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+            await app.shutdown()
+            cleanup = asyncio.create_task(app.cleanup())
+            try:
+                await asyncio.sleep(0)
+                self.assertFalse(cleanup.done())
+            finally:
+                release.set()
+                await cleanup
+        self.assertEqual(events, ["read", "close"])
+
+
 class TestAddonServerAPI(AioHTTPTestCase):
     async def get_application(self):
         self._tmpdir = tempfile.TemporaryDirectory()
