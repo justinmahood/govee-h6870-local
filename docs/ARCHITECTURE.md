@@ -7,9 +7,13 @@ flowchart LR
     UI["Web UI and Home Assistant"] --> API["HTTP and WebSocket"]
     API --> Engine["DeviceManager and H6870Device"]
     Bridges["Sendspin, WLED, DDP and Art-Net"] --> Engine
-    Engine --> Effects["Effects and geometry"]
-    Effects --> Frames["Logical RGB frames"]
-    Frames --> Virtual["VirtualOutput"]
+    Library["Other Python applications"] --> Effects
+    Engine --> Effects
+    subgraph Rendering["Rendering library"]
+        Effects["Geometry, effects and presets"] --> Frames["Logical RGB frames"]
+        Frames --> Virtual["VirtualOutput"]
+    end
+    Frames --> Custom["Custom FrameOutput"]
     Frames --> Adapter["H6870Driver"]
     Engine -->|Commands, status and calibration| Adapter
     Adapter --> Control["H6870 control library"]
@@ -27,19 +31,22 @@ The [control library](../govee_h6870/protocol/README.md) owns discovery, LAN and
 | Build directory | Distribution | Python import | Contents |
 | --- | --- | --- | --- |
 | `govee_h6870/protocol/` | `govee-h6870-control` | `govee_h6870_control` | Standalone device control |
+| `govee_h6870/rendering/` | `govee-h6870-rendering` | `govee_h6870_rendering` | Logical frames, effects, music, presets and xLights export |
 | Repository root | `govee-h6870` | `govee_h6870` | Control, rendering, engine, bridges and Web UI |
 
-Both builds use the same control source. While the standalone distribution is unpublished, the root wheel bundles it under `govee_h6870.protocol` so existing installations, CLI scripts and add-on builds remain self-contained. The two wheels have distinct module paths and can be installed together. Use one import path consistently in a given application because each loads its own Python classes. The former `govee_h6870.scenes.catalog` path re-exports the bundled catalog.
+Build either standalone library directly from its directory. Each has an independent version and needs only the standard library for its core features. The engine wheel bundles those same sources under `govee_h6870.protocol` and `govee_h6870.rendering`. Existing CLI scripts, installations and add-on builds remain self-contained.
+
+All three wheels can be installed together. Pick one import path per component because Python loads separate classes for each path. Exchange RGB tuples or preset JSON between installations. The former `govee_h6870.scenes.catalog` path re-exports the bundled catalog.
 
 ## Rendering and outputs
 
-The [rendering package](../govee_h6870/rendering/) defines the geometry and frame interfaces within the root distribution. An ordered list of `(x, y, z)` points defines the layout. Effects produce one `(r, g, b)` tuple per point in the same order, with integer channels from 0 to 255. A frame can be a list or another sequence. A renderer built with `STREAM_EFFECTS` keeps its points across frames. Rebuild it when the point count changes. Empty point lists produce empty frames. Cone layouts and outputs require a positive integer pixel count. Music and preset renderers resize their buffers as the supplied points change.
+The [rendering package](../govee_h6870/rendering/README.md) defines geometry, effects and frame interfaces for arbitrary point counts. An ordered list of `(x, y, z)` points defines the layout. Effects produce one `(r, g, b)` tuple per point in the same order, with integer channels from 0 to 255. A frame can be a list or another sequence. A renderer built with `STREAM_EFFECTS` keeps its points across frames. Rebuild it when the point count changes. Empty point lists produce empty frames. Cone layouts and outputs require a positive integer pixel count. Music and preset renderers resize their buffers as the supplied points change.
 
 Use `govee_h6870.rendering.spatial` for spatial effects and xLights export. The older `govee_h6870.effects.spatial` module keeps its 250-point default, H6870 model name and camera calibration imports. The renderer and control library each carry a small copy of the built-in palettes so either can run alone. A parity test keeps the shipped names and RGB values in sync. The built-in `PALETTES` mappings and their tuples of colors are read-only. To customize a palette, copy it with `list(PALETTES["Aurora"])` and pass the edited colors through the palette callback or the scene encoder.
 
 The `rendering.audio_features` module defines `AudioState` and its 16 spectrum bins. The preset composer consumes these values or generates synthetic inputs. The music renderer can run either a built-in visualizer or a user preset. Both return logical frames and leave audio capture, preset storage, timing and device selection to the caller. The engine provides those services for the Web UI and bridges.
 
-An output implements `FrameOutput` by exposing `pixel_count` and a synchronous `write_frame(frame)` method. It checks the frame length, consumes the colors and copies any data it needs after returning. The caller owns pacing and any connection lifecycle. This example works offline from a checkout or a base installation of `govee-h6870`.
+An output implements `FrameOutput` by exposing `pixel_count` and a synchronous `write_frame(frame)` method. It checks the frame length, consumes the colors and copies any data it needs after returning. The caller owns pacing and any connection lifecycle. This example works offline from a checkout or a base installation of `govee-h6870`. With only the standalone renderer installed, replace `govee_h6870.rendering` with `govee_h6870_rendering` in both imports.
 
 ```python
 from govee_h6870.rendering.spatial import STREAM_EFFECTS

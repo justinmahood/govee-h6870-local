@@ -78,7 +78,13 @@ See the [CLI scripts](cli) for animation, DDP, and BLE commands. The direct-cont
 
 ## Render without a controller
 
-The full package can render effects on any positive number of points using only Python's standard library. The [offline example](docs/ARCHITECTURE.md#rendering-and-outputs) renders a 37-pixel double helix into memory and shows how to supply your own output.
+Install the [standalone renderer](govee_h6870/rendering/README.md) from a checkout to use spatial effects, audio visualizers, Designer presets and xLights export in your own Python program. It runs on the standard library and accepts layouts of any positive size.
+
+```bash
+python -m pip install ./govee_h6870/rendering
+```
+
+Import `govee_h6870_rendering` in that installation. The full package includes the same code as `govee_h6870.rendering`. The [offline example](docs/ARCHITECTURE.md#rendering-and-outputs) renders a 37-pixel double helix into memory and shows how to supply your own output.
 
 ## More documentation
 
