@@ -71,6 +71,24 @@ class TestCameraMaps(unittest.TestCase):
         self.assertTrue(self.group.has_joint_camera_map)
         self.assertEqual(self.group.points_3d[LED_COUNT], (1, 0, 0))
 
+    def test_virtual_member_suspends_joint_map_even_at_hardware_length(self):
+        preview = self.manager.add_virtual_device({"device_id": "preview", "pixel_count": LED_COUNT})
+        self.group.update_config(member_ids=[self.left, preview.id, self.right])
+        info = self.group.get_map_info()
+        self.assertEqual((info["arrangement"], info["razer_count"]), ("stacked", 0))
+        self.assertFalse(info["has_joint_camera_map"])
+        self.assertEqual(self.group.map_file.read_bytes(), self.original)
+        self.group.update_config(member_ids=[self.left, self.right], arrangement="joint_camera_map")
+        self.assertEqual(self.group.get_map_info()["source"], "joint_camera")
+        self.assertEqual(self.group.map_file.read_bytes(), self.original)
+
+    def test_last_removal_skips_joint_map_lookup(self):
+        self.group.update_config(member_ids=[self.left])
+        self.group.mapper_save_result(solved_map(1))
+        with self.assertNoLogs("govee_h6870.engine.groups", level="WARNING"):
+            self.manager.remove_device(self.left)
+        self.assertNotIn(self.gid, self.manager.groups)
+
     def test_device_removal_invalidates_joint_map_and_captures(self):
         self.group.mapper_add_capture(0, [{"index": 1}])
         with patch.object(self.manager, "broadcast") as publish:

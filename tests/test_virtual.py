@@ -332,6 +332,80 @@ class TestMixedGroup(unittest.TestCase):
         self.assertEqual(self.virtual.virtual_frame(), tuple(self.frame[1:74:2]))
         self.client.razer_colors.assert_called_with(map_250_to_243(self.frame[:74:2] + self.frame[74:]))
 
+    def test_layout_retains_one_member_order_across_a_concurrent_edit(self):
+        self.group.update_config(arrangement="interleaved")
+        layout = self.group.layout_snapshot()
+        points = layout.base_render_points()
+        self.group.update_config(member_ids=[self.real.id, self.virtual.id], arrangement="stacked")
+        self.assertEqual(layout.base_render_points(), points)
+        physical = layout.to_physical_frame(self.frame)
+        self.assertEqual(physical[:37], self.frame[:74:2])
+        self.assertEqual(self.group.to_physical_frame(self.frame), self.frame)
+        self.group.push_designer_frame(physical, layout=layout)
+        self.client.razer_colors.assert_not_called()
+
+    def test_short_strand_failure_recovery_and_removal_during_stream(self):
+        failed, recovered, resized = threading.Event(), threading.Event(), threading.Event()
+        original = self.group._on_runtime_change
+        push = self.virtual.push_group_frame
+
+        def observe(group):
+            if group.to_dict()["failed_stream_members"] == [self.virtual.id]:
+                failed.set()
+            elif failed.is_set():
+                recovered.set()
+            original(group)
+
+        def build(points, *_):
+            return lambda _: self.frame[:len(points)]
+
+        def record(frame):
+            if frame == map_250_to_243(self.frame[:250]):
+                resized.set()
+
+        self.client.razer_colors.side_effect = record
+        with (
+            patch.object(self.group, "_on_runtime_change", observe),
+            patch.object(self.virtual, "push_group_frame", side_effect=OSError("offline")) as send,
+            patch.dict("govee_h6870.engine.groups.STREAM_EFFECTS", {"probe": build}),
+        ):
+            self.group.apply_command({"effect": "probe"})
+            self.assertTrue(failed.wait(2))
+            send.side_effect = push
+            self.assertTrue(recovered.wait(2))
+            self.assertEqual(self.virtual.virtual_frame(), tuple(self.frame[:37]))
+            self.assertEqual(self.group.to_dict()["failed_stream_members"], [])
+            self.assertGreater(self.client.razer_colors.call_count, 1)
+            for write in self.client.razer_colors.call_args_list:
+                self.assertEqual(write.args[0], map_250_to_243(self.frame[37:]))
+            self.manager.remove_device(self.virtual.id)
+            self.assertTrue(resized.wait(2))
+            self.assertEqual(self.group.led_count, 250)
+            self.group.apply_command({"stop_effect": True})
+
+    def test_music_resizes_across_interleaved_membership_edits(self):
+        audio = AudioState(loudness=0.8, playing=True)
+        for ids in ([self.virtual.id, self.real.id], [self.real.id], [self.real.id, self.virtual.id]):
+            self.group.update_config(member_ids=ids, arrangement="interleaved")
+            for effect in ("Beat Scroll", "3D Sparkle Twinkle"):
+                self.group.music_visualizer = effect
+                claimed = self.group.render_and_push_music(audio, "sendspin", time.monotonic(),
+                                                           exclude={self.virtual.id})
+                self.assertEqual(claimed, {self.real.id})
+                self.group.release_music_source("sendspin")
+
+    def test_member_disappearing_mid_render_does_not_change_music_scatter(self):
+        self.group.update_config(arrangement="interleaved")
+        renderer = self.group._music_engine_for("sendspin")
+
+        def remove_during_render(*args, **kwargs):
+            self.manager.devices.pop(self.virtual.id)
+            return self.frame
+
+        with patch.dict(self.manager.devices), patch.object(renderer, "render", side_effect=remove_during_render):
+            self.group.render_and_push_music(AudioState(playing=True), "sendspin", 1.0, exclude={self.virtual.id})
+        self.client.razer_colors.assert_called_with(map_250_to_243(self.frame[1:74:2] + self.frame[74:]))
+
     def test_skipped_music_member_still_reserves_its_pixels(self):
         renderer = self.group._music_engine_for("sendspin")
         with patch.object(renderer, "render", return_value=self.frame) as render:

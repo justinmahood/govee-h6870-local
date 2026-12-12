@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from functools import lru_cache
 import math
 from typing import Any, TypeVar
@@ -168,24 +169,30 @@ def _interleaved_indices(counts: tuple[int, ...]) -> tuple[int, ...]:
     return tuple(indices)
 
 
-def _order(length: int, strands: int | tuple[int, ...]) -> tuple[int, ...]:
-    if isinstance(strands, int):
+def _order(length: int, strands: int | Sequence[int]) -> tuple[int, ...]:
+    if type(strands) is int:
         if strands < 1 or length % strands:
             raise ValueError("Interleaving requires equal-length strands")
         if not length:
             return ()
-        strands = (length // strands,) * strands
+        return _interleaved_indices((length // strands,) * strands)
+    if not isinstance(strands, Sequence):
+        raise ValueError("Expected a strand count or a sequence of pixel counts")
+    strands = tuple(strands)
+    # Nested bool/float values can compare equal to cached integer tuples.
+    if any(type(count) is not int or count <= 0 for count in strands):
+        raise ValueError("Expected positive pixel counts")
     if sum(strands) != length:
         raise ValueError("Frame length does not match strand sizes")
     return _interleaved_indices(strands)
 
 
-def interleave(items: list[_T], strand_count: int | tuple[int, ...]) -> list[_T]:
+def interleave(items: list[_T], strand_count: int | Sequence[int]) -> list[_T]:
     """Gather by pixel then strand. An integer denotes equal-length strands."""
     return [items[i] for i in _order(len(items), strand_count)]
 
 
-def deinterleave(items: list[_T], strand_count: int | tuple[int, ...]) -> list[_T]:
+def deinterleave(items: list[_T], strand_count: int | Sequence[int]) -> list[_T]:
     """Scatter the same render order into contiguous per-strand blocks."""
     result = list(items)
     for i, index in enumerate(_order(len(items), strand_count)):

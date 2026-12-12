@@ -78,6 +78,15 @@ class TestRendering(unittest.TestCase):
             with self.assertRaises(ValueError):
                 interleave(source, bad)
 
+    def test_interleaving_validates_before_cache_lookup(self):
+        for reorder in (interleave, deinterleave):
+            self.assertEqual(reorder([], ()), [])
+            self.assertEqual(reorder([1, 2, 3], (3,)), [1, 2, 3])
+            self.assertEqual(reorder([1, 2, 3], [1, 2]), [1, 2, 3])
+            for counts in (True, False, 1.0, (True, 2), (1.0, 2.0), (1, "2"), (0, 3), (-1, 4), (2, 2), ()):
+                with self.subTest(counts=counts), self.assertRaises(ValueError):
+                    reorder([1, 2, 3], counts)
+
     def test_interleaving_tracks_point_and_color_order(self):
         physical = list(range(12))
         logical = interleave(physical, 3)
