@@ -12,6 +12,7 @@ WLED AudioReactive V2 UDP packets (UDP 11988) to drive our 12 3D tree visualizer
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 import hashlib
 import logging
 import socket
@@ -21,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
-from ..effects.audio import AudioState, MusicEffectEngine
+from ..effects.audio import AudioState
 from ..effects.spatial import STREAM_EFFECTS
 from ..protocol import LED_COUNT, PALETTES, primary_lan_ip
 
@@ -107,7 +108,6 @@ class WledBridge:
         self._udp_transport: asyncio.DatagramTransport | None = None
         self._audiosync_active: bool = False
         self._audiosync_last_rx: float = 0.0
-        self._engines: dict[str, MusicEffectEngine] = {}
         self._audio = AudioState()
         self._render_task: asyncio.Task[None] | None = None
         self._stop = False
@@ -509,39 +509,7 @@ class WledBridge:
                     self.manager.broadcast("wled_status", {"wled": self.status_dict()})
                     await asyncio.to_thread(self.manager.release_source, "wled_audiosync")
                 else:
-                    claimed = await asyncio.to_thread(
-                        self.manager.push_music_audio_groups, self._audio, "wled_audiosync", t0
-                    )
-                    ordered = self.manager.ordered_devices()
-                    active_ids = {d.id for d in ordered}
-                    for stale_id in list(self._engines):
-                        if stale_id not in active_ids:
-                            self._engines.pop(stale_id, None)
-                    for dev in ordered:
-                        if dev.id in claimed:
-                            continue
-                        if not await asyncio.to_thread(dev.can_accept_source, "wled_audiosync"):
-                            continue
-                        eng = self._engines.get(dev.id)
-                        if eng is None:
-                            eng = MusicEffectEngine()
-                            self._engines[dev.id] = eng
-                        pts = dev.render_points() if hasattr(dev, "render_points") else dev.points_3d
-                        leds = eng.render(
-                            dev.music_visualizer,
-                            self._audio,
-                            pts,
-                            dev.active_palette_rgb(),
-                            t0,
-                            sensitivity=dev.music_sensitivity / 100.0,
-                            smoothing=dev.music_smoothing / 100.0,
-                            speed=float(dev.speed),
-                            custom_preset=self.manager.preset_store.find_by_name(dev.music_visualizer),
-                        )
-                        try:
-                            await asyncio.to_thread(dev.push_music_frame, leds, source="wled_audiosync")
-                        except OSError as exc:
-                            _LOGGER.debug("WLED AudioSync frame skipped for %s: %s", dev.id, exc)
+                    await asyncio.to_thread(self.manager.push_music_audio, replace(self._audio), "wled_audiosync", t0)
             sleep_s = period - (time.monotonic() - t0)
             await asyncio.sleep(max(0.005, sleep_s))
 

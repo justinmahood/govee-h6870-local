@@ -64,7 +64,7 @@ Each local strand or group stream has its own [FramePacer](../govee_h6870/engine
 
 Before rendering again, a group waits until every member it currently drives can accept the next frame at its configured limit. This keeps the strands together when one member is slower. If a higher-priority source takes over all members, the group retries after 150 ms. Externally timed inputs such as DDP and Sendspin keep their own cadence and pass through the strand's rate and ownership checks.
 
-Each strand's `FrameArbiter` gives live inputs priority and time-limited leases.
+Each strand's [FrameArbiter](../govee_h6870/engine/arbiter.py) gives live inputs priority and time-limited leases. A `FrameSource` describes the input kind, session ID, optional group and explicit override. The strand checks the input kind against its Live Sync policy and releases leases by session ID. Changing policy also revokes ineligible leases hidden behind a higher-priority session.
 
 | Live Sync Priority | Eligible automatic sources, highest first |
 | --- | --- |
@@ -72,15 +72,19 @@ Each strand's `FrameArbiter` gives live inputs priority and time-limited leases.
 | `wled_ddp` | DDP/Art-Net (15), WLED AudioSync (10) |
 | `off` | None |
 
-Sendspin and WLED AudioSync renew 2.5-second leases and DDP/Art-Net renews a 3-second lease. Designer can acquire a 2-second lease at priority 30 when **Send Live to Tree** is on, including with sync set to `off`. The sync policy governs live frames. Manual commands, camera calibration patterns, and WLED HTTP control also go through the device engine.
+Sendspin and WLED AudioSync renew 2.5-second leases and DDP/Art-Net renews a 3-second lease. DDP/Art-Net always targets strands directly. A group can render music only where both the group and the strand allow that input. Group `off` disables unified music for that group alone. Strand `off` blocks all automatic inputs, including music from every group.
 
-The first live source saves the manual setting (power, RGB or white, scene, or stream). Higher-priority inputs can take over without replacing that saved setting. When the active input ends or expires, the next eligible lease holder can resume on its next frame. The engine restores the manual setting when the last live lease ends. Inputs still sending eligible frames can take over again. A manual power-off suppresses live frames until the user turns the strand on or selects a new color or effect.
+`DeviceManager.push_music_audio` routes one audio snapshot. Groups with speech go first, then other groups in registry order. Each group renders the full canvas so skipped members keep their positions. Only members that accept a slice are claimed. Remaining strands can render individually. A grouped input gets one extra priority point to take over from the same direct input. An existing equal-priority lease wins a tie.
+
+Explicit commands can bypass Live Sync. A manual group effect runs at priority 5. Designer acquires a 2-second lease at priority 30 when **Send Live to Tree** is on. Group speech (31) takes precedence over Designer, and speech addressed to a specific strand (32) uses its own renderer even during group speech. Camera calibration (40) retains control through both.
+
+The first live source saves the manual setting (power, RGB or white, scene, or stream). Higher-priority inputs can take over without replacing that saved setting. When the active input ends or expires, the next eligible lease holder can resume on its next frame. The engine restores the manual setting when the last live lease ends. Manual power-off suppresses automatic input and previews. Explicit speech and calibration can temporarily wake the strand.
 
 Designer ownership belongs to the preview session on its selected strand. Camera calibration has priority 40 and holds a renewable five-second lease. The browser releases it when capture finishes. An engine timer checks for abandoned leases even when DDP is disabled.
 
 ## Runtime and storage
 
-The server uses aiohttp. Local animation loops and the DDP/Art-Net receiver run on worker threads. Sendspin and WLED AudioSync render on the server event loop. The Home Assistant add-on launches the server, and the HACS integration is a client of its REST and WebSocket APIs.
+The server uses aiohttp. Local animation loops and the DDP/Art-Net receiver run on worker threads. Sendspin and WLED AudioSync schedule audio snapshots on the event loop and hand rendering and delivery to the engine on worker threads. The Home Assistant add-on launches the server, and the HACS integration is a client of its REST and WebSocket APIs.
 
 The package has no mandatory dependencies. Install `[server]` for HTTP, WebSocket, and Virtual WLED discovery, `[sendspin]` for Music Assistant's Sendspin protocol, or `[ble]` for direct Bluetooth control. The browser assets are served from `govee_h6870/engine/static/`.
 

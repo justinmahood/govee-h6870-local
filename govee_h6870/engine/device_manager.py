@@ -12,7 +12,7 @@ import threading
 import time
 from typing import Any, Callable
 
-from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState
+from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState, MusicEffectEngine
 from ..effects.calibration import triangulate_captures
 from ..effects.composer import ComposedEffectRenderer
 from ..effects.spatial import STREAM_EFFECTS, export_xlights_xml
@@ -27,7 +27,7 @@ from ..protocol import (
 )
 from ..rendering import Frame, Point3D, RGB, check_frame_size, generate_cone_spiral, rotate_points_z
 from ..rendering.geometry import normalize_yaw_deg
-from .arbiter import SYNC_POLICIES, FrameArbiter
+from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
 from .config import atomic_write_json
 from .groups import StrandGroup
 from .pacing import FramePacer
@@ -125,6 +125,7 @@ class H6870Device:
         self.music_visualizer: str = DEFAULT_VISUALIZER
         self.music_sensitivity: int = 100   # 10..300%
         self.music_smoothing: int = 35      # 0..95%
+        self._music_engines: dict[str, MusicEffectEngine] = {}
         self._speech_override: dict[str, Any] | None = None
         self._manual_off = False
         self._owner: str | None = None
@@ -690,21 +691,32 @@ class H6870Device:
             if token is not None and ov.get("token") != token:
                 return self.to_dict()
             self._speech_override = None
-            if self._owner == "sendspin" and (self._manual_off or self.sync_source != "sendspin"):
+            if self._arbiter.holds_speech("sendspin"):
                 self.release_realtime_source("sendspin")
             else:
                 self._notify()
         return self.to_dict()
 
-    @serialized
-    def can_accept_source(self, source: str, *, priority: int | None = None) -> bool:
-        """Read-only check whether ``source`` is currently permitted to drive this strand."""
-        if self._closed:
+    def _eligible(self, request: FrameSource) -> bool:
+        if self._closed or (self._manual_off and request.override not in ("speech", "mapper")):
             return False
-        norm = self._normalize_source_id(source)
-        if norm == "sendspin" and self.active_speech_mood() is not None:
-            return self._arbiter.can_accept(norm, custom_priority=32, allow_when_off=True)
-        return not self._manual_off and self._arbiter.can_accept(norm, custom_priority=priority)
+        # A targeted announcement needs this strand's own renderer, even if a
+        # group has an announcement of its own. Recheck under lock at delivery.
+        return not (request.group_id and request.kind == "sendspin" and self.active_speech_mood())
+
+    @serialized
+    def can_accept_source(self, source: str | FrameSource, *, priority: int | None = None) -> bool:
+        """Check eligibility before rendering. Actual delivery must still acquire the lease."""
+        if isinstance(source, str):
+            speech = source == "sendspin" and self.active_speech_mood() is not None
+            request = FrameSource.music(source, speech=speech)
+        else:
+            request = source
+        return self._eligible(request) and self._arbiter.can_accept(request, custom_priority=priority)
+
+    @serialized
+    def has_lease(self, session_id: str) -> bool:
+        return not self._closed and self._arbiter.has_lease(session_id)
 
     def _restore_dimmed_brightness(self, target_brightness: int | None = None) -> None:
         """Restore hardware brightness if structured-light calibration temporarily dimmed it."""
@@ -764,7 +776,13 @@ class H6870Device:
             self._notify()
 
     @serialized
+    def expire_speech(self, now: float | None = None) -> None:
+        if self._arbiter.holds_speech("sendspin") and self.active_speech_mood(now) is None:
+            self.release_realtime_source("sendspin")
+
+    @serialized
     def expire_source(self) -> None:
+        self.expire_speech()
         if self._owner and self._arbiter.active_source() != self._owner:
             self.release_realtime_source(self._owner)
 
@@ -784,18 +802,16 @@ class H6870Device:
         return self._last_live_frame + 1.0 / self.max_fps
 
     @serialized
-    def _push_live_frame(self, leds: Frame, source: str, mode: str, effect: str,
-                         ttl: float, priority: int | None = None, interactive: bool = False,
-                         allow_when_off: bool = False) -> bool:
-        if self._closed:
+    def _push_live_frame(self, leds: Frame, request: FrameSource, mode: str, effect: str,
+                         ttl: float, *, priority: int | None = None) -> bool:
+        if not self._eligible(request):
             return False
         # Reject malformed input before it can acquire a lease or stop a running stream.
         check_frame_size(self._output, leds)
         now = time.monotonic()
-        if (self._manual_off and not allow_when_off) or not self._arbiter.try_acquire(
-            source, ttl_s=ttl, now=now, custom_priority=priority, allow_when_off=(interactive or allow_when_off)
-        ):
+        if not self._arbiter.try_acquire(request, ttl_s=ttl, now=now, custom_priority=priority):
             return False
+        source = request.session_id
         if now < self.next_frame_time(source):
             return True
         self._take_owner(source)
@@ -817,51 +833,51 @@ class H6870Device:
             self._notify()
         return True
 
-    def push_group_frame(
-        self,
-        leds_250: list[RGB],
-        *,
-        source: str,
-        mode: str = "stream",
-        label: str = "Unified Group",
-        ttl: float = 2.5,
-        priority: int = 18,
-        interactive: bool = True,
-        allow_when_off: bool = False,
-    ) -> bool:
-        return self._push_live_frame(
-            leds_250,
-            source,
-            mode,
-            label,
-            ttl,
-            priority=priority,
-            interactive=interactive,
-            allow_when_off=allow_when_off,
-        )
+    def push_group_frame(self, leds_250: list[RGB], *, source: FrameSource, mode: str, label: str) -> bool:
+        return self._push_live_frame(leds_250, source, mode, label, 2.5)
 
     def push_designer_frame(self, leds_250: list[RGB], label: str = "Designer Preview",
                             source: str = "designer") -> None:
-        self._push_live_frame(leds_250, source, "designer", label, 2.0, priority=30, interactive=True)
+        request = FrameSource("designer", source, override="designer")
+        self._push_live_frame(leds_250, request, "designer", label, 2.0)
 
     def push_external_ddp_frame(self, leds_250: list[RGB]) -> None:
-        self._push_live_frame(leds_250, "ddp", "ddp", "External DDP", 3.0)
+        self._push_live_frame(leds_250, FrameSource("ddp", "ddp"), "ddp", "External DDP", 3.0)
 
-    def push_music_frame(self, leds_250: list[RGB], source: str = "sendspin",
+    def push_music_frame(self, leds_250: list[RGB], source: str | FrameSource = "sendspin",
                          *, priority: int | None = None, allow_when_off: bool = False,
                          label: str | None = None) -> None:
-        source = self._normalize_source_id(source)
-        prefix = {"wled_audiosync": "WLED Sync", "sendspin": "Music"}.get(source, source)
-        eff_label = label or f"{prefix}: {self.music_visualizer}"
-        self._push_live_frame(
-            leds_250,
-            source,
-            "music",
-            eff_label,
-            2.5,
-            priority,
-            allow_when_off=allow_when_off,
+        if isinstance(source, str):
+            request = FrameSource.music(source, speech=source == "sendspin" and allow_when_off)
+        else:
+            request = source
+        prefix = {"wled_audiosync": "WLED Sync", "sendspin": "Music"}.get(request.kind, request.kind)
+        label = label or f"{prefix}: {self.music_visualizer}"
+        self._push_live_frame(leds_250, request, "music", label, 2.5, priority=priority)
+
+    @serialized
+    def render_and_push_music(self, audio: AudioState, source: str, now: float) -> None:
+        """Render a direct input only when this strand can accept it."""
+        mood = self.touch_speech_override(now) if source == "sendspin" else None
+        request = FrameSource.music(source, speech=mood is not None)
+        if not self.can_accept_source(request):
+            return
+        if request.kind not in self._music_engines:
+            self._music_engines[request.kind] = MusicEffectEngine()
+        leds = self._music_engines[request.kind].render(
+            "3D Singing Tree" if mood else self.music_visualizer,
+            audio,
+            self.render_points(),
+            self.active_palette_rgb(),
+            now,
+            sensitivity=self.music_sensitivity / 100.0,
+            smoothing=self.music_smoothing / 100.0,
+            speed=float(self.speed),
+            custom_preset=None if mood else self.preset_store.find_by_name(self.music_visualizer),
+            speech_mode=mood is not None,
+            speech_mood=mood or "cheerful",
         )
+        self.push_music_frame(leds, request, label=f"Speaking: {mood}" if mood else None)
 
     def _restore_saved_state(self, prev: dict[str, Any] | None) -> None:
         if not prev:
@@ -901,7 +917,7 @@ class H6870Device:
             return
         if not arm and self._owner != source:
             raise ValueError("Start a calibration session before sending patterns")
-        if not self._arbiter.try_acquire(source, ttl_s=5.0, custom_priority=40, allow_when_off=True):
+        if not self._arbiter.try_acquire(FrameSource("mapper", source, override="mapper"), ttl_s=5.0):
             raise ValueError("Another session is controlling the strand")
         self._take_owner(source)
         self._stop_stream()
@@ -951,7 +967,7 @@ class H6870Device:
             raise ValueError("Device has been removed")
         if not arm and self._owner != source:
             raise ValueError("Start a calibration session before sending patterns")
-        if not self._arbiter.try_acquire(source, ttl_s=5.0, custom_priority=40, allow_when_off=True):
+        if not self._arbiter.try_acquire(FrameSource("mapper", source, override="mapper"), ttl_s=5.0):
             raise ValueError("Another session is controlling the strand")
         self._take_owner(source)
         self._stop_stream()
@@ -1187,10 +1203,29 @@ class DeviceManager:
     def push_music_audio_groups(self, audio: AudioState, source: str, now: float) -> set[str]:
         """Drive unified music-synced groups in a single N*250-LED pass and return claimed strand IDs."""
         claimed: set[str] = set()
-        for grp in self.ordered_groups():
-            if grp.accepts_music_source(source) and grp.render_and_push_music(audio, source, now):
-                claimed.update(grp.member_ids)
+        groups = self.ordered_groups()
+        if source == "sendspin":
+            # Retire expired overrides before any overlapping target tests eligibility.
+            for dev in self.ordered_devices():
+                try:
+                    dev.expire_speech(now)
+                except OSError as exc:
+                    _LOGGER.debug("Could not restore %s after speech: %s", dev.id, exc)
+            speaking = {group.id for group in groups if group.prepare_speech(now)}
+            groups.sort(key=lambda group: group.id not in speaking)
+        for group in groups:
+            claimed.update(group.render_and_push_music(audio, source, now, exclude=claimed))
         return claimed
+
+    def push_music_audio(self, audio: AudioState, source: str, now: float) -> None:
+        """Route one audio snapshot through unified canvases and remaining strands."""
+        claimed = self.push_music_audio_groups(audio, source, now)
+        for dev in self.ordered_devices():
+            if dev.id not in claimed:
+                try:
+                    dev.render_and_push_music(audio, source, now)
+                except OSError as exc:
+                    _LOGGER.debug("%s frame skipped for %s: %s", source, dev.id, exc)
 
     def release_source(self, source_id: str) -> None:
         """Release ``source_id``'s real-time lease across all managed groups and devices."""
