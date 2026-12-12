@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from functools import wraps
 import ipaddress
@@ -1265,6 +1266,10 @@ class DeviceManager:
     def attach_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
 
+    def detach_loop(self) -> None:
+        self._loop = None
+        self._subscribers.clear()
+
     def _schedule_readback(self, device: H6870Device) -> None:
         # Devices may be registered before maintenance starts or outlive it.
         callback = self.request_readback
@@ -1281,7 +1286,8 @@ class DeviceManager:
 
     def broadcast(self, event_type: str, payload: dict[str, Any]) -> None:
         """Thread-safe generic event fan-out to all WebSocket subscribers."""
-        if self._loop is None or not self._subscribers:
+        loop = self._loop
+        if loop is None or not self._subscribers:
             return
         event = {"type": event_type, **payload}
 
@@ -1292,7 +1298,7 @@ class DeviceManager:
                 except asyncio.QueueFull:
                     pass
 
-        self._loop.call_soon_threadsafe(_put)
+        loop.call_soon_threadsafe(_put)
 
     def _broadcast_device(self, dev: H6870Device) -> None:
         if self.devices.get(dev.id) is not dev:
@@ -1765,7 +1771,10 @@ class DeviceManager:
         return [d.to_dict() for d in self.ordered_devices()]
 
     def close_all(self) -> None:
-        for g in self.ordered_groups():
-            g.close()
-        for d in self.ordered_devices():
-            d.close()
+        # Groups release leases on their members. Close them first, and
+        # still attempt every remaining close if one driver fails.
+        with ExitStack() as closing:
+            for device in reversed(self.ordered_devices()):
+                closing.callback(device.close)
+            for group in reversed(self.ordered_groups()):
+                closing.callback(group.close)
