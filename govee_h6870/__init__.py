@@ -24,12 +24,12 @@ if TYPE_CHECKING:
         MUSIC_VISUALIZERS,
         ModulatorSpec,
         MusicEffectEngine,
-        Point3D,
         SyntheticAudioGenerator,
         export_xlights_xml,
         generate_cone_spiral,
         triangulate_captures,
     )
+    from .rendering import Point3D
     from .rendering.spatial import STREAM_EFFECTS
     from .engine.config import EngineConfig
 
@@ -78,6 +78,8 @@ def __getattr__(name: str):
         value = getattr(protocol, name)
     elif name == "STREAM_EFFECTS":
         from .rendering.spatial import STREAM_EFFECTS as value
+    elif name == "Point3D":
+        from .rendering import Point3D as value
     elif name in __all__:
         from . import effects
 

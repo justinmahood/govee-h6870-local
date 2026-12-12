@@ -10,11 +10,11 @@ from dataclasses import dataclass, field
 import math
 import random
 import re
-from typing import Any, Mapping
+from typing import Any, Mapping, Sequence
 
 from ..rendering import PALETTES, Point3D, RGB
-from .audio import AudioState, SPECTRUM_BINS
 from ..rendering.spatial import clamp8, density_scale, lerp_palette, scale_rgb
+from .audio import AudioState, SPECTRUM_BINS
 
 BLEND_MODES: tuple[str, ...] = ("replace", "add", "screen", "max", "multiply")
 MODULATOR_SOURCES: tuple[str, ...] = (
@@ -361,7 +361,7 @@ class EffectPreset:
             "layers": [l.to_dict() for l in self.layers],
         }
 
-    def resolve_palette(self, fallback_pal: list[RGB], album_colors: list[RGB]) -> list[RGB]:
+    def resolve_palette(self, fallback_pal: Sequence[RGB], album_colors: Sequence[RGB]) -> list[RGB]:
         if self.custom_colors:
             return [_parse_hex_or_rgb(c) for c in self.custom_colors]
         if self.palette != "Default" and self.palette in PALETTES:
@@ -502,7 +502,7 @@ class ComposedEffectRenderer:
         points: list[Point3D],
         now: float,
         *,
-        palette: list[RGB] | None = None,
+        palette: Sequence[RGB] | None = None,
         audio: AudioState | None = None,
         speed_pct: float = 50.0,
     ) -> list[RGB]:

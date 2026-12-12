@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 import math
 import random
-from typing import Any
+from typing import Any, Sequence
 
 from ..rendering import PALETTES, Point3D, RGB
 from ..rendering.spatial import (
@@ -153,7 +153,7 @@ class MusicEffectEngine:
         effect_name: str,
         audio: AudioState,
         points: list[Point3D],
-        palette: list[RGB],
+        palette: Sequence[RGB],
         now: float,
         sensitivity: float = 1.0,
         smoothing: float = 0.35,
@@ -216,7 +216,7 @@ class MusicEffectEngine:
             return self._render_album_pulse(shaped, points, eff_pal, now)
         return self._render_beat_scroll(shaped, len(points), eff_pal, spd)
 
-    def _mix_energy_pixel(self, audio: AudioState, pal: list[RGB]) -> RGB:
+    def _mix_energy_pixel(self, audio: AudioState, pal: Sequence[RGB]) -> RGB:
         c_low = pal[0] if len(pal) >= 1 else (255, 20, 15)
         c_mid = pal[1] if len(pal) >= 2 else (15, 230, 45)
         c_hi = pal[2] if len(pal) >= 3 else (255, 225, 140)
@@ -229,7 +229,7 @@ class MusicEffectEngine:
             b += 140 * audio.downbeat_flash
         return (clamp8(r), clamp8(g), clamp8(b))
 
-    def _render_beat_scroll(self, audio: AudioState, count: int, pal: list[RGB], spd: float) -> list[RGB]:
+    def _render_beat_scroll(self, audio: AudioState, count: int, pal: Sequence[RGB], spd: float) -> list[RGB]:
         """Bass/mid/high color waves launching from the base and spiraling up the canvas."""
         n = self._ensure_led_count(count)
         head = self._mix_energy_pixel(audio, pal)
@@ -243,7 +243,7 @@ class MusicEffectEngine:
             buf[i] = head
         return list(buf)
 
-    def _render_center_burst(self, audio: AudioState, count: int, pal: list[RGB], spd: float) -> list[RGB]:
+    def _render_center_burst(self, audio: AudioState, count: int, pal: Sequence[RGB], spd: float) -> list[RGB]:
         """Symmetrical energy waves radiating outward from the middle to both ends."""
         n = self._ensure_led_count(count)
         head = self._mix_energy_pixel(audio, pal)
@@ -263,7 +263,7 @@ class MusicEffectEngine:
             out[i] = cb[d]
         return out
 
-    def _render_bass_vu(self, audio: AudioState, points: list[Point3D], pal: list[RGB]) -> list[RGB]:
+    def _render_bass_vu(self, audio: AudioState, points: list[Point3D], pal: Sequence[RGB]) -> list[RGB]:
         """Vertical 3D VU meter filling from bottom (z=0) to treetop (z=1)."""
         level = min(1.0, max(0.0, audio.bass * 0.65 + audio.loudness * 0.55))
         self._vu_peak = max(level, self._vu_peak * 0.94)
@@ -283,7 +283,7 @@ class MusicEffectEngine:
         return out
 
     def _render_bass_ripples(
-        self, audio: AudioState, points: list[Point3D], pal: list[RGB], now: float, spd: float
+        self, audio: AudioState, points: list[Point3D], pal: Sequence[RGB], now: float, spd: float
     ) -> list[RGB]:
         """Horizontal 3D shockwave rings shooting upward from base to treetop on bass & beats."""
         trigger = audio.downbeat_flash > 0.55 or audio.peak_flash > 0.50 or audio.bass > 0.62
@@ -317,7 +317,7 @@ class MusicEffectEngine:
             out.append((clamp8(tr), clamp8(tg), clamp8(tb)))
         return out
 
-    def _render_spectrum(self, audio: AudioState, points: list[Point3D], pal: list[RGB]) -> list[RGB]:
+    def _render_spectrum(self, audio: AudioState, points: list[Point3D], pal: Sequence[RGB]) -> list[RGB]:
         """Maps 16 mel-scale FFT frequency bins smoothly along tree height z."""
         spec = audio.spectrum
         n_bins = len(spec)
@@ -334,7 +334,7 @@ class MusicEffectEngine:
         return out
 
     def _render_frequency_bands(
-        self, audio: AudioState, points: list[Point3D], pal: list[RGB], now: float
+        self, audio: AudioState, points: list[Point3D], pal: Sequence[RGB], now: float
     ) -> list[RGB]:
         """Three independent 3D horizontal zones: Bottom=Bass, Middle=Mids, Top=Highs."""
         c_bass = pal[0] if len(pal) >= 1 else (255, 25, 20)
@@ -360,7 +360,7 @@ class MusicEffectEngine:
         return out
 
     def _render_fireworks(
-        self, audio: AudioState, points: list[Point3D], pal: list[RGB], now: float
+        self, audio: AudioState, points: list[Point3D], pal: Sequence[RGB], now: float
     ) -> list[RGB]:
         """Detonates 3D spherical shockwaves inside the tree on detected beats/peaks."""
         trigger = audio.downbeat_flash > 0.60 or audio.peak_flash > 0.50 or audio.bass > 0.70
@@ -403,7 +403,7 @@ class MusicEffectEngine:
         return out
 
     def _render_candy_spin(
-        self, audio: AudioState, points: list[Point3D], pal: list[RGB], now: float, dt: float, spd: float
+        self, audio: AudioState, points: list[Point3D], pal: Sequence[RGB], now: float, dt: float, spd: float
     ) -> list[RGB]:
         """Rotating 3D barber-pole spiral whose spin velocity & brightness surge on bass/beats."""
         if audio.downbeat_flash > 0.70 and (now - self._last_dir_flip_t) > 1.2:
@@ -426,7 +426,7 @@ class MusicEffectEngine:
         return out
 
     def _render_radar(
-        self, audio: AudioState, points: list[Point3D], pal: list[RGB], dt: float, spd: float
+        self, audio: AudioState, points: list[Point3D], pal: Sequence[RGB], dt: float, spd: float
     ) -> list[RGB]:
         """3D vertical light beam sweeping around the tree, widening & flaring on bass hits."""
         self._radar_angle = (self._radar_angle + dt * spd * (1.5 + 3.2 * audio.bass)) % math.tau
@@ -445,7 +445,7 @@ class MusicEffectEngine:
         return out
 
     def _render_sparkle_twinkle(
-        self, audio: AudioState, points: list[Point3D], pal: list[RGB], now: float
+        self, audio: AudioState, points: list[Point3D], pal: Sequence[RGB], now: float
     ) -> list[RGB]:
         """Cozy glowing backdrop with audio-triggered treble/beat starlight sparkles."""
         n = self._ensure_led_count(len(points))
@@ -477,7 +477,7 @@ class MusicEffectEngine:
         return out
 
     def _render_beat_strobe(
-        self, audio: AudioState, points: list[Point3D], pal: list[RGB], now: float, spd: float
+        self, audio: AudioState, points: list[Point3D], pal: Sequence[RGB], now: float, spd: float
     ) -> list[RGB]:
         """Smooth drifting holiday gradient that punches with crisp beat & downbeat flashes."""
         flash = max(audio.downbeat_flash, audio.peak_flash * 0.75)
@@ -501,7 +501,7 @@ class MusicEffectEngine:
         return out
 
     def _render_album_pulse(
-        self, audio: AudioState, points: list[Point3D], pal: list[RGB], now: float
+        self, audio: AudioState, points: list[Point3D], pal: Sequence[RGB], now: float
     ) -> list[RGB]:
         """Classy ambient glow using live album-art colors pulsing gently with loudness."""
         pulse = 0.22 + 0.78 * min(1.0, audio.loudness * 0.8 + audio.bass * 0.4)
@@ -521,7 +521,7 @@ class MusicEffectEngine:
         self,
         audio: AudioState,
         points: list[Point3D],
-        pal: list[RGB],
+        pal: Sequence[RGB],
         now: float,
         dt: float,
         spd: float,
