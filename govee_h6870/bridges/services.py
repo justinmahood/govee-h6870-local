@@ -1,0 +1,68 @@
+"""Optional network inputs for an already running lighting engine."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import AsyncExitStack, asynccontextmanager
+from typing import TYPE_CHECKING
+
+from ..rendering.audio_features import AudioState
+from .ddp import DdpArtnetReceiver
+from .sendspin import SendspinVisualizerBridge
+from .wled import WledBridge
+
+if TYPE_CHECKING:
+    from ..engine import DeviceManager, EngineConfig
+
+
+class BridgeServices:
+    """Construct the configured bridges once, without starting any listeners."""
+
+    def __init__(self, manager: DeviceManager, config: EngineConfig) -> None:
+        self.ddp = DdpArtnetReceiver(
+            manager, ddp_port=config.ddp_port, artnet_port=config.artnet_port,
+        )
+        self.sendspin = SendspinVisualizerBridge(
+            manager=manager,
+            url=config.sendspin_url,
+            client_name=config.sendspin_name,
+            data_dir=config.data_dir,
+            enabled=config.sendspin_enabled,
+            latency_ms=config.sendspin_latency_ms,
+        )
+        self.wled = WledBridge(
+            manager=manager,
+            enabled=config.wled_enabled,
+            http_port=config.wled_port,
+            fallback_port=config.api_port,
+            mdns_enabled=config.wled_mdns,
+            audiosync_port=config.wled_audiosync_port,
+            ddp_port=config.ddp_port,
+        )
+        self._used = False
+
+    @asynccontextmanager
+    async def running(self) -> AsyncIterator[None]:
+        """Start after device initialization and unwind before the runtime closes."""
+        if self._used:
+            raise RuntimeError("Bridge services can only be started once")
+        self._used = True
+        async with AsyncExitStack() as cleanup:
+            # A start can fail after acquiring resources. Register each stop first.
+            cleanup.push_async_callback(asyncio.to_thread, self.ddp.stop)
+            self.ddp.start()
+            cleanup.push_async_callback(self.sendspin.stop)
+            self.sendspin.start()
+            cleanup.push_async_callback(self.wled.stop)
+            await self.wled.start()
+            yield
+
+    def live_audio(self) -> tuple[str, AudioState]:
+        """Select the Designer's live input in priority order."""
+        if self.sendspin.streaming:
+            return "sendspin", self.sendspin.audio
+        sample = self.wled.live_audio
+        if sample is not None:
+            return "wled", sample
+        return "idle", AudioState()

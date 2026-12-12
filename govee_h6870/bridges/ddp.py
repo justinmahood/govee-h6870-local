@@ -172,7 +172,7 @@ class DdpArtnetReceiver:
                     readable, _, _ = select.select(sock_list, [], [], 0.2)
                     for s in readable:
                         kind = sockets[s]
-                        while True:
+                        while not self._stop.is_set():
                             try:
                                 data, addr = s.recvfrom(4096)
                             except BlockingIOError:
