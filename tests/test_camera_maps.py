@@ -1,6 +1,8 @@
 """Camera maps belong to physical strands, including after group edits and restart."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
+import threading
 from pathlib import Path
 import tempfile
 import unittest
@@ -84,7 +86,10 @@ class TestCameraMaps(unittest.TestCase):
         for target, count in ((device, 1), (self.group, 2)):
             before = target.map_file.read_bytes()
             original = target.get_map_info()
-            for invalid in ({"x": float("nan")}, {"y": float("inf")}, {"observed_views": "bad"}, {"index": 3}):
+            for invalid in ({"x": float("nan")}, {"y": float("inf")}, {"observed_views": "bad"}, {"index": 3},
+                            {"x": True}, {"x": "1.0"}, {"index": False}, {"index": 0.0},
+                            {"strand_index": False}, {"strand_index": 1}, {"observed_views": True},
+                            {"observed_views": -1}):
                 result = solved_map(count)
                 result["leds"][0].update(invalid)
                 with self.subTest(target=target.id, invalid=invalid):
@@ -131,3 +136,57 @@ class TestCameraMaps(unittest.TestCase):
                 group = self._start().groups[self.gid]
                 self.assertFalse(group.has_joint_camera_map)
                 self.assertEqual(group.arrangement, "stacked")
+
+    def test_reorder_keeps_published_geometry_while_disk_read_blocks(self):
+        entered, proceed = threading.Event(), threading.Event()
+        read_map = self.group._read_joint_map
+
+        def delayed(ids):
+            entered.set()
+            if not proceed.wait(3):
+                raise TimeoutError
+            return read_map(ids)
+
+        with ThreadPoolExecutor(2) as pool, patch.object(self.group, "_read_joint_map", delayed):
+            edit = pool.submit(self.group.update_config, member_ids=[self.right, self.left])
+            try:
+                self.assertTrue(entered.wait(2))
+                state = pool.submit(self.group.to_dict).result(timeout=1)
+                self.assertEqual(state["member_ids"], [self.left, self.right])
+                self.assertTrue(state["has_joint_camera_map"])
+                self.assertEqual(pool.submit(lambda: self.group.points_3d[0]).result(timeout=1), (0, 0, 0))
+            finally:
+                proceed.set()
+            edit.result(timeout=2)
+        self.assertEqual(self.group.points_3d[0], (1, 0, 0))
+
+    def test_invalid_edit_preserves_calibration_and_name(self):
+        self.group.mapper_add_capture(0, [{"index": 1}])
+        before = self.group.get_map_info()
+        with self.assertRaises(ValueError):
+            self.group.update_config(name="new", member_ids=[self.spare], arrangement="bad")
+        self.assertEqual(self.group.name, "pair")
+        self.assertEqual(self.group.get_map_info(), before)
+        self.group.member_ids.append("missing")
+        with self.assertRaises(ValueError):
+            self.group.mapper_show_pattern("all")
+
+    def test_corrupt_file_or_wrong_group_is_rejected(self):
+        for extra in ({"group_id": "other"}, {"led_count": 500.0}, {"led_count": 250}):
+            with self.assertRaises(ValueError):
+                self.group.mapper_save_result({**solved_map(), **extra})
+        self.assertEqual(self.group.map_file.read_bytes(), self.original)
+        for raw in ("{", "[]", json.dumps({**json.loads(self.original), "group_id": "other"})):
+            self.group.map_file.write_text(raw)
+            self.assertFalse(self._start().groups[self.gid].has_joint_camera_map)
+
+    def test_failed_strand_replace_preserves_map_and_cleans_temp_file(self):
+        device = self.manager.devices[self.left]
+        device.mapper_save_result(solved_map(1))
+        before = device.get_map_info(), device.map_file.read_bytes(), set(self.folder.iterdir())
+        replacement = solved_map(1)
+        replacement["leds"][0]["x"] = 99
+        with patch("govee_h6870.engine.config.os.replace", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                device.mapper_save_result(replacement)
+        self.assertEqual((device.get_map_info(), device.map_file.read_bytes(), set(self.folder.iterdir())), before)

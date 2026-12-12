@@ -320,6 +320,7 @@ class H6870Device:
         return self._stream_pacer.fps
 
     @stream_fps.setter
+    @serialized
     def stream_fps(self, value: int) -> None:
         self._stream_pacer.fps = max(5, min(self.max_fps, int(value)))
 
@@ -684,13 +685,28 @@ class H6870Device:
                 return self.to_dict()
             self._speech_override = None
             if self._arbiter.holds_speech("sendspin"):
-                self.release_realtime_source("sendspin")
+                self.finish_speech(FrameSource.music("sendspin"), f"Music: {self.music_visualizer}")
             else:
                 self._notify()
         return self.to_dict()
 
-    def _eligible(self, request: FrameSource) -> bool:
-        if self._closed or (self._manual_off and request.override not in ("speech", "mapper")):
+    @serialized
+    def finish_speech(self, music: FrameSource, label: str, now: float | None = None) -> bool:
+        """Keep Razer armed if the ordinary input still wins on this strand."""
+        if self._closed:
+            return False
+        if self._eligible(music) and self._arbiter.downgrade_speech(music, now):
+            self.effect = label
+            self._notify()
+            return True
+        if self._arbiter.holds_speech(music, now) or self._owner == music.session_id:
+            self.release_realtime_source(music.session_id)
+        if music.group_id is None:
+            self._notify()
+        return False
+
+    def _eligible(self, request: FrameSource, *, allow_when_off: bool = False) -> bool:
+        if self._closed or (self._manual_off and not allow_when_off and request.override not in ("speech", "mapper")):
             return False
         # A targeted announcement needs this strand's own renderer, even if a
         # group has an announcement of its own. Recheck under lock at delivery.
@@ -760,6 +776,8 @@ class H6870Device:
                 self._restore_dimmed_brightness()
                 self._owner = successor
                 self._last_live_frame = 0.0
+                if had_speech and source == "sendspin":
+                    self._notify()
                 return
             baseline = self._baseline
             self._restore_saved_state(baseline)
@@ -769,8 +787,12 @@ class H6870Device:
 
     @serialized
     def expire_speech(self, now: float | None = None) -> None:
-        if self._arbiter.holds_speech("sendspin") and self.active_speech_mood(now) is None:
-            self.release_realtime_source("sendspin")
+        had_override = self._speech_override is not None
+        if self.active_speech_mood(now) is None:
+            if self._arbiter.holds_speech("sendspin", now):
+                self.finish_speech(FrameSource.music("sendspin"), f"Music: {self.music_visualizer}", now)
+            elif had_override:
+                self._notify()
 
     @serialized
     def expire_source(self) -> None:
@@ -787,21 +809,24 @@ class H6870Device:
         if self.mode == "music" and self._owner is not None:
             self.release_realtime_source(self._owner)
 
+    @serialized
     def next_frame_time(self, source: str) -> float:
         """Earliest monotonic time for this source. Rechecked on actual delivery."""
-        if source != self._owner:
+        if self._normalize_source_id(source) != self._owner:
             return 0.0
         return self._last_live_frame + 1.0 / self.max_fps
 
     @serialized
     def _push_live_frame(self, leds: Frame, request: FrameSource, mode: str, effect: str,
-                         ttl: float, *, priority: int | None = None) -> bool:
-        if not self._eligible(request):
+                         ttl: float, *, priority: int | None = None, allow_when_off: bool = False) -> bool:
+        if not self._eligible(request, allow_when_off=allow_when_off):
             return False
         # Reject malformed input before it can acquire a lease or stop a running stream.
         check_frame_size(self._output, leds)
         now = time.monotonic()
-        if not self._arbiter.try_acquire(request, ttl_s=ttl, now=now, custom_priority=priority):
+        if not self._arbiter.try_acquire(
+            request, ttl_s=ttl, now=now, custom_priority=priority, allow_when_off=allow_when_off
+        ):
             return False
         source = request.session_id
         if now < self.next_frame_time(source):
@@ -840,12 +865,12 @@ class H6870Device:
                          *, priority: int | None = None, allow_when_off: bool = False,
                          label: str | None = None) -> None:
         if isinstance(source, str):
-            request = FrameSource.music(source, speech=source == "sendspin" and allow_when_off)
+            request = FrameSource.music(source)
         else:
             request = source
         prefix = {"wled_audiosync": "WLED Sync", "sendspin": "Music"}.get(request.kind, request.kind)
         label = label or f"{prefix}: {self.music_visualizer}"
-        self._push_live_frame(leds_250, request, "music", label, 2.5, priority=priority)
+        self._push_live_frame(leds_250, request, "music", label, 2.5, priority=priority, allow_when_off=allow_when_off)
 
     @serialized
     def render_and_push_music(self, audio: AudioState, source: str, now: float) -> None:
