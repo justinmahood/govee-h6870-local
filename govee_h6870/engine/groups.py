@@ -24,6 +24,7 @@ from ..rendering.geometry import (
     rotate_points_z,
 )
 from .config import atomic_write_json
+from .pacing import FramePacer
 from .presets import PresetStore
 
 if TYPE_CHECKING:
@@ -88,7 +89,6 @@ class StrandGroup:
         self._state_lock = threading.RLock()
         self._closed: bool = False
         self._stream_thread: threading.Thread | None = None
-        self._stream_stop = threading.Event()
         self._executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix=f"grp-{self.id[:8]}")
         self._music_engine = MusicEffectEngine(led_count=max(1, len(self.member_ids)) * LED_COUNT)
         self._pre_music_mode: str | None = None
@@ -110,7 +110,7 @@ class StrandGroup:
             for c in (st.get("custom_colors") or [])
             if isinstance(c, (list, tuple)) and len(c) == 3
         ][:6]
-        self.stream_fps: int = max(10, min(50, int(st.get("stream_fps", 30))))
+        self._stream_pacer = FramePacer(max(10, min(50, int(st.get("stream_fps", 30)))))
         self.front_yaw_deg: int = self._normalize_yaw_deg(st.get("front_yaw_deg", 0))
         src = str(st.get("sync_source", "sendspin")).strip().lower()
         self.sync_source: str = src if src in ("off", "sendspin", "wled_ddp") else "sendspin"
@@ -284,9 +284,18 @@ class StrandGroup:
             raise first_err
         return results
 
+    @property
+    def stream_fps(self) -> int:
+        return self._stream_pacer.fps
+
+    @stream_fps.setter
+    def stream_fps(self, value: int) -> None:
+        with self._state_lock:
+            self._stream_pacer.fps = max(10, min(50, int(value)))
+
     def _stop_stream(self) -> None:
         if self._stream_thread and self._stream_thread.is_alive():
-            self._stream_stop.set()
+            self._stream_pacer.stop()
             self._stream_thread.join(timeout=1.5)
         self._stream_thread = None
 
@@ -323,18 +332,19 @@ class StrandGroup:
             def renderer(t: float) -> list[RGB]:
                 return composed.render(pts, t, palette=self.active_palette_rgb(), speed_pct=float(self.speed))
 
-        stop_ev = threading.Event()
-        self._stream_stop = stop_ev
+        pacer = self._stream_pacer = FramePacer(self.stream_fps)
         src_id = self._source_id()
         label = f"{self.name}: {effect_name}"
 
         def worker() -> None:
             nonlocal last_yaw
-            t_start = time.monotonic()
             ended_by_override = False
+            not_before = 0.0
             try:
-                while not stop_ev.is_set() and not self._closed:
-                    loop_t0 = time.monotonic()
+                while not self._closed:
+                    elapsed = pacer.wait_for_frame(not_before=not_before)
+                    if elapsed is None:
+                        break
                     cur_devs = self.members()
                     if not cur_devs or len(cur_devs) * LED_COUNT != len(pts):
                         break
@@ -342,9 +352,13 @@ class StrandGroup:
                     if cur_yaw != last_yaw:
                         pts[:] = rotate_points_z(base_pts, cur_yaw)
                         last_yaw = cur_yaw
-                    frame = self.to_physical_frame(renderer(loop_t0 - t_start))
+                    frame = self.to_physical_frame(renderer(elapsed))
+                    if pacer.stopped or self._closed:
+                        break
 
                     def _send(idx: int, d: H6870Device) -> bool:
+                        if pacer.stopped or self._closed:
+                            return False
                         chunk = frame[idx * LED_COUNT : (idx + 1) * LED_COUNT]
                         if len(chunk) < LED_COUNT:
                             return False
@@ -369,18 +383,17 @@ class StrandGroup:
                             for d in cur_devs
                         )
                         if preempted:
-                            stop_ev.wait(0.15)
+                            not_before = time.monotonic() + 0.15
                             continue
                         ended_by_override = True
                         break
-                    fps = max(10, min(50, self.stream_fps))
-                    sleep_s = (1.0 / fps) - (time.monotonic() - loop_t0)
-                    if sleep_s > 0.002:
-                        stop_ev.wait(sleep_s)
+                    # Wait for the last member to be ready. Otherwise small differences
+                    # in dispatch time can cause only part of a frame to be delivered.
+                    not_before = max(d.next_frame_time(src_id) for d in cur_devs)
             finally:
-                if ended_by_override and not stop_ev.is_set() and not self._closed:
+                if ended_by_override and not pacer.stopped and not self._closed:
                     with self._state_lock:
-                        if self._stream_stop is stop_ev and not self._closed and self.mode == "stream":
+                        if self._stream_pacer is pacer and not self._closed and self.mode == "stream":
                             cur_devs = self.members()
                             any_on = any(d.on for d in cur_devs)
                             self.on = any_on
@@ -402,7 +415,7 @@ class StrandGroup:
             if "front_yaw_deg" in cmd:
                 self.front_yaw_deg = self._normalize_yaw_deg(cmd["front_yaw_deg"])
             if "stream_fps" in cmd:
-                self.stream_fps = max(10, min(50, int(cmd["stream_fps"])))
+                self.stream_fps = cmd["stream_fps"]
             if "palette" in cmd:
                 pal = str(cmd["palette"])
                 if pal in PALETTES:

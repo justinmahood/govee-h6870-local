@@ -58,7 +58,11 @@ The device registry, group configuration, calibration and Home Assistant integra
 
 `DeviceManager` holds the strand registry and publishes updates to WebSocket subscribers. Each `H6870Device` holds the engine's view of the strand, owns its UDP client, and serializes writes through an I/O lock. On registration it tries to read device status. Later state changes generally reflect what the engine has sent to the controller.
 
-An onboard scene is uploaded and activated with `ptReal`. The controller then runs the effect. For streamed effects, the engine renders 250 RGB values per strand, maps them to 243 addressable entries, and sends `razer` frames. The default target for built-in streams is 30 FPS and the configurable cap is 50 FPS. Actual throughput depends on the host and workload.
+An onboard scene is uploaded and activated with `ptReal`. The controller then runs the effect. For streamed effects, the engine renders 250 RGB values per strand, maps them to 243 addressable entries, and sends `razer` frames. The default target is 30 FPS. The strand setting allows 5 FPS up to the configured maximum, which defaults to 50 FPS. Groups accept 10–50 FPS. Actual throughput depends on the host and workload.
+
+Each local strand or group stream has its own [FramePacer](../govee_h6870/engine/pacing.py). The first frame starts a monotonic animation clock. Changing FPS wakes the worker and schedules the next frame relative to the most recent frame start. Elapsed animation time continues across the change. Small wakeup delays preserve the scheduled cadence. If rendering or I/O runs past the next deadline, the worker starts the next frame as soon as the output permits and schedules a fresh interval from there. Stopping a stream interrupts its wait.
+
+Before rendering again, a group waits until every member it currently drives can accept the next frame at its configured limit. This keeps the strands together when one member is slower. Rendering and dispatch time can therefore reduce throughput near the member limit. For example, a 50 FPS cap requires 20 ms between writes. With 8 ms of rendering after that wait, a group can deliver about 36 FPS. If a higher-priority source takes over all members, the group retries after 150 ms. Externally timed inputs such as DDP and Sendspin keep their own cadence and pass through the strand's rate and ownership checks.
 
 Each strand's `FrameArbiter` gives live inputs priority and time-limited leases.
 
