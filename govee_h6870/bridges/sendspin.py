@@ -24,6 +24,8 @@ from ..rendering.audio import MUSIC_VISUALIZERS
 from ..rendering.audio_features import AudioState, SPECTRUM_BINS
 
 if TYPE_CHECKING:
+    from aiosendspin.noise import Identity
+
     from ..engine.device_manager import DeviceManager
 
 _LOGGER = logging.getLogger(__name__)
@@ -65,7 +67,7 @@ def decode_sendspin_dbu16(value: int, gain_db: float) -> float:
     norm = max(0.0, min(1.0, float(value) / 65535.0))
     db = norm * 60.0 - 60.0
     amp = 10.0 ** (db / 20.0)
-    boosted = amp * (10.0 ** (gain_db / 20.0))
+    boosted: float = amp * (10.0 ** (gain_db / 20.0))
     return max(0.0, min(1.0, boosted))
 
 
@@ -74,7 +76,8 @@ def decode_sendspin_loudness(loudness: int, gain_db: float = SENDSPIN_BASE_GAIN_
     amp = decode_sendspin_dbu16(loudness, gain_db + SENDSPIN_LOUDNESS_OFFSET_DB)
     if amp < SENDSPIN_NOISE_GATE:
         return 0.0
-    return min(1.0, amp**0.5)
+    energy: float = amp**0.5
+    return min(1.0, energy)
 
 
 def decode_sendspin_spectrum(bins: list[int], gain_db: float = SENDSPIN_BASE_GAIN_DB) -> list[float]:
@@ -184,7 +187,7 @@ class SendspinVisualizerBridge:
             pass
         return self.paired
 
-    def _load_or_create_identity(self):
+    def _load_or_create_identity(self) -> Identity:
         from aiosendspin.noise import Identity, b64url_decode
 
         self.data_dir.mkdir(parents=True, exist_ok=True)
