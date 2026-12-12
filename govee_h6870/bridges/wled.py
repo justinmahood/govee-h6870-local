@@ -22,8 +22,7 @@ import struct
 import time
 from typing import TYPE_CHECKING, Any
 
-from aiohttp import web
-
+from .._async import drain
 from ..devices import DeviceCapabilities
 from ..protocol import LED_COUNT, PALETTES, primary_lan_ip
 from ..rendering.audio_features import AudioState
@@ -31,6 +30,8 @@ from ..rendering.geometry import pixel_spans
 from ..rendering.spatial import STREAM_EFFECTS
 
 if TYPE_CHECKING:
+    from aiohttp import web
+
     from ..engine.device_manager import DeviceManager, H6870Device
 
 _LOGGER = logging.getLogger(__name__)
@@ -454,6 +455,8 @@ class WledBridge:
     # ---------- HTTP Route Registration ----------
 
     def attach_routes(self, app: web.Application, include_root: bool = False) -> None:
+        from aiohttp import web
+
         async def handle_json(_req: web.Request) -> web.Response:
             return web.json_response(self.build_full())
 
@@ -554,15 +557,18 @@ class WledBridge:
         # 1. Optional dedicated HTTP port (default 80) for strict WLED clients
         if self.http_port > 0 and self.http_port != self.fallback_port:
             try:
+                from aiohttp import web
+
                 wled_app = web.Application()
                 self.attach_routes(wled_app, include_root=True)
-                runner = web.AppRunner(wled_app)
+                self._runner = runner = web.AppRunner(wled_app)
                 await runner.setup()
-                self._runner = runner
                 site = web.TCPSite(runner, "0.0.0.0", self.http_port)
                 await site.start()
                 self._bound_port = self.http_port
                 _LOGGER.info("WLED virtual controller HTTP API listening on http://0.0.0.0:%d/json", self.http_port)
+            except ImportError:
+                _LOGGER.warning("Install the server extra for dedicated WLED HTTP support")
             except OSError as exc:
                 if self._runner is not None:
                     await self._runner.cleanup()
@@ -624,7 +630,7 @@ class WledBridge:
             mac = _device_mac_hex(primary.id if primary else "h6870")
             name = primary.name if primary else "Govee H6870 Tree"
             svc_name = f"wled-{mac[-6:]}._wled._tcp.local."
-            self._svc_info = ServiceInfo(
+            info = ServiceInfo(
                 type_="_wled._tcp.local.",
                 name=svc_name,
                 addresses=[socket.inet_aton(local_ip)],
@@ -632,8 +638,14 @@ class WledBridge:
                 properties={"mac": mac, "name": name},
                 server=f"govee-h6870-{mac[-6:]}.local.",
             )
-            self._azc = AsyncZeroconf()
-            await self._azc.async_register_service(self._svc_info)
+            azc = AsyncZeroconf()
+            try:
+                await azc.async_register_service(info)
+            except BaseException:
+                with suppress(Exception):
+                    await drain(azc.async_close())
+                raise
+            self._azc, self._svc_info = azc, info
             self._mdns_active = True
             _LOGGER.info("Advertised WLED mDNS service %s at %s:%d", svc_name, local_ip, self.active_port)
         except Exception as exc:
@@ -641,6 +653,9 @@ class WledBridge:
 
     async def stop(self) -> None:
         self._stop = True
+        await drain(self._shutdown())
+
+    async def _shutdown(self) -> None:
         if self._udp_transport:
             self._udp_transport.close()
             self._udp_transport = None
@@ -648,8 +663,7 @@ class WledBridge:
         try:
             if self._render_task:
                 try:
-                    with suppress(asyncio.CancelledError):
-                        await self._render_task
+                    await self._render_task
                 finally:
                     self._render_task = None
                     await asyncio.to_thread(self.manager.release_source, "wled_audiosync")

@@ -158,6 +158,38 @@ class TestPublicLibrarySurface(unittest.TestCase):
         self.assertEqual(govee_h6870.export_xlights_xml(points),
                          spatial.export_xlights_xml(points, "Govee H6870 Tree 3D"))
 
+    def test_bridges_without_http_require_no_server_extras(self) -> None:
+        check = dedent("""
+            import asyncio
+            import sys
+            from pathlib import Path
+            import tempfile
+            from govee_h6870.bridges import BridgeServices, DdpArtnetReceiver
+            from govee_h6870.engine import EngineConfig, EngineRuntime
+
+            async def run(directory):
+                config = EngineConfig(data_dir=Path(directory), auto_discover=False,
+                                      ddp_port=0, artnet_port=0, sendspin_enabled=False, wled_enabled=False)
+                async with EngineRuntime(config) as runtime:
+                    async with BridgeServices(runtime.manager, config).running():
+                        assert "aiohttp" not in sys.modules
+                        assert "govee_h6870.engine.server" not in sys.modules
+
+            with tempfile.TemporaryDirectory() as tmp:
+                asyncio.run(run(tmp))
+        """)
+        subprocess.run([sys.executable, "-B", "-S", "-c", check], cwd=ROOT, check=True)
+
+    def test_engine_requires_no_server_or_bridge_imports(self) -> None:
+        check = dedent("""
+            import sys
+            from govee_h6870.engine import EngineConfig, EngineRuntime
+            for name in ("govee_h6870.engine.server", "govee_h6870.bridges", "govee_h6870.protocol.ble",
+                         "aiohttp", "zeroconf", "aiosendspin", "homeassistant"):
+                assert name not in sys.modules, name
+        """)
+        subprocess.run([sys.executable, "-B", "-S", "-c", check], cwd=ROOT, check=True)
+
     def test_direct_control_does_not_import_application(self) -> None:
         # Start fresh without site-packages, even if the test runner already loaded the server.
         check = dedent("""

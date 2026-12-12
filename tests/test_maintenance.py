@@ -23,7 +23,7 @@ class TestMaintenance(unittest.IsolatedAsyncioTestCase):
     async def test_worker_requests_coalesce_per_device_and_detach_on_exit(self):
         ready = threading.Event()
         self.first.poll_status_once = Mock()
-        async with maintain_devices(self.manager, readback_delay=0.02):
+        async with maintain_devices(self.manager, readback_delay=0.08):
             other = self.manager._add_device("192.0.2.2")
             other.poll_status_once = Mock(side_effect=lambda **kwargs: ready.set())
 
@@ -55,6 +55,8 @@ class TestMaintenance(unittest.IsolatedAsyncioTestCase):
     async def test_independent_timers_drain_before_shutdown(self):
         entered, release, finished, expired = (threading.Event() for _ in range(4))
 
+        exiting = asyncio.Event()
+
         def slow_poll():
             entered.set()
             release.wait(3)
@@ -68,17 +70,67 @@ class TestMaintenance(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(await asyncio.to_thread(entered.wait, 2))
                 expired.clear()
                 self.assertTrue(await asyncio.to_thread(expired.wait, 2))
+                exiting.set()
 
         task = asyncio.create_task(run())
         try:
-            async with asyncio.timeout(2):
-                while self.manager.request_readback is not None or not entered.is_set():
-                    await asyncio.sleep(0.005)
-            self.assertFalse(task.done())
+            await asyncio.wait_for(exiting.wait(), 2)
+            for _ in range(2):
+                task.cancel()
+                await asyncio.sleep(0)
+                self.assertFalse(task.done())
+                with self.assertRaisesRegex(RuntimeError, "owner"):
+                    async with maintain_devices(self.manager):
+                        self.fail("Started a second owner while polling")
         finally:
             release.set()
-            await task
+            with self.assertRaises(asyncio.CancelledError):
+                await task
         self.assertTrue(finished.is_set())
+        self.assertIsNone(self.manager.request_readback)
+
+        # Devices registered before either session must follow the new owner.
+        ready = threading.Event()
+        self.first.poll_status_once = Mock(side_effect=lambda **kwargs: ready.set())
+        async with maintain_devices(self.manager, readback_delay=0):
+            await asyncio.to_thread(self.first.apply_command, {"brightness": 42})
+            self.assertTrue(await asyncio.to_thread(ready.wait, 2))
+
+    async def test_loop_closure_during_post_is_harmless(self):
+        loop = asyncio.get_running_loop()
+        async with maintain_devices(self.manager):
+            callback = self.manager.request_readback
+            with patch.object(loop, "call_soon_threadsafe", side_effect=RuntimeError("Event loop is closed")), \
+                    patch.object(loop, "is_closed", return_value=True):
+                callback(self.first)
+        with patch.object(loop, "call_soon_threadsafe") as post:
+            callback(self.first)
+            post.assert_not_called()
+
+    async def test_invalid_intervals_do_not_acquire_ownership(self):
+        for name in ("lease_interval", "status_interval", "readback_delay"):
+            invalid = [True, False, -0.01, float("nan"), float("inf"), float("-inf")]
+            if name != "readback_delay":
+                invalid.append(0)
+            for value in invalid:
+                with self.subTest(name=name, value=value), self.assertRaises(ValueError):
+                    async with maintain_devices(self.manager, **{name: value}):
+                        self.fail("Invalid timer started")
+                self.assertIsNone(self.manager.request_readback)
+
+    async def test_late_write_extends_only_its_own_settling_time(self):
+        other = self.manager._add_device("192.0.2.2")
+        order = []
+        ready = threading.Event()
+        self.first.poll_status_once = lambda **kwargs: (order.append("first"), ready.set())
+        other.poll_status_once = lambda **kwargs: order.append("other")
+        async with maintain_devices(self.manager, readback_delay=0.08):
+            self.manager.request_readback(self.first)
+            self.manager.request_readback(other)
+            await asyncio.sleep(0.01)
+            self.manager.request_readback(self.first)
+            self.assertTrue(await asyncio.to_thread(ready.wait, 2))
+        self.assertEqual(order, ["other", "first"])
 
     async def test_one_failing_strand_does_not_stop_other_leases(self):
         other = self.manager._add_device("192.0.2.2")

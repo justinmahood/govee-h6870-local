@@ -6,7 +6,9 @@ import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 import logging
+import math
 
+from .._async import drain, post_to_loop
 from .device_manager import DeviceManager, H6870Device
 
 _LOGGER = logging.getLogger(__name__)
@@ -21,6 +23,9 @@ async def maintain_devices(
     readback_delay: float = 0.2,
 ) -> AsyncIterator[None]:
     """Run independent timers and coalesce readbacks requested from worker threads."""
+    for value in (lease_interval, status_interval, readback_delay):
+        if isinstance(value, bool) or not math.isfinite(value):
+            raise ValueError("Maintenance intervals must be finite numbers")
     if lease_interval <= 0 or status_interval <= 0 or readback_delay < 0:
         raise ValueError("Maintenance needs positive intervals and a nonnegative readback delay")
     if manager.request_readback is not None:
@@ -28,16 +33,16 @@ async def maintain_devices(
     loop = asyncio.get_running_loop()
     stopped = asyncio.Event()
     wake = asyncio.Event()
-    pending: dict[H6870Device, None] = {}
+    pending: dict[H6870Device, float] = {}
 
     def enqueue(device: H6870Device) -> None:
         if not stopped.is_set():
-            pending[device] = None
+            pending[device] = loop.time() + readback_delay
             wake.set()
 
     def request_readback(device: H6870Device) -> None:
         if not stopped.is_set():
-            loop.call_soon_threadsafe(enqueue, device)
+            post_to_loop(loop, lambda: enqueue(device))
 
     async def delay(seconds: float) -> bool:
         """Return true when the interval elapsed, false when shutdown interrupted it."""
@@ -64,13 +69,19 @@ async def maintain_devices(
 
     async def read_after_commands() -> None:
         while not stopped.is_set():
-            await wake.wait()
-            if not await delay(readback_delay):
-                return
-            batch = list(pending)
-            pending.clear()
-            wake.clear()
-            await visit(batch, lambda device: device.poll_status_once(after_command=True))
+            if not pending:
+                wake.clear()
+                await wake.wait()
+                continue
+            # Only this loop edits pending. Later writes can push a deadline
+            # back, but cannot introduce an earlier one than the current min.
+            device = min(pending, key=pending.__getitem__)
+            remaining = pending[device] - loop.time()
+            if remaining > 0:
+                await delay(remaining)
+                continue
+            del pending[device]
+            await visit([device], lambda dev: dev.poll_status_once(after_command=True))
 
     manager.request_readback = request_readback
     tasks = (
@@ -81,8 +92,14 @@ async def maintain_devices(
     try:
         yield
     finally:
-        manager.request_readback = None
         stopped.set()
         wake.set()
-        # Cancelling to_thread would leave work running against a closing driver.
-        await asyncio.gather(*tasks)
+        try:
+            # Keep ownership until every worker has finished, even if another
+            # fails or the task requesting shutdown is cancelled.
+            await drain(asyncio.gather(*tasks, return_exceptions=True))
+            for task in tasks:
+                task.result()
+        finally:
+            if manager.request_readback is request_readback:
+                manager.request_readback = None
