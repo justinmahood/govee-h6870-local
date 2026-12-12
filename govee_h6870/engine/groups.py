@@ -91,7 +91,7 @@ class StrandGroup:
         self._closed: bool = False
         self._stream_thread: threading.Thread | None = None
         self._executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix=f"grp-{self.id[:8]}")
-        self._music_engine = MusicEffectEngine(led_count=max(1, len(self.member_ids)) * LED_COUNT)
+        self._music_engines: dict[str, MusicEffectEngine] = {}
 
         st = state or {}
         self.on: bool = bool(st.get("on", False))
@@ -285,7 +285,8 @@ class StrandGroup:
 
     @stream_fps.setter
     def stream_fps(self, value: int) -> None:
-        self._stream_pacer.fps = max(10, min(50, int(value)))
+        with self._state_lock:
+            self._stream_pacer.fps = max(10, min(50, int(value)))
 
     def _stop_stream(self) -> None:
         if self._stream_thread and self._stream_thread.is_alive():
@@ -432,9 +433,7 @@ class StrandGroup:
                 src = str(cmd["sync_source"]).strip().lower()
                 if src in SYNC_POLICIES:
                     self.sync_source = src
-                    for request, _label in list(self._music_sessions.values()):
-                        if request.priority_for(SYNC_POLICIES[src]) is None:
-                            self._release_music_session(request.kind)
+                    self._drop_ineligible_music()
 
             if "brightness" in cmd:
                 self.brightness = max(1, min(100, int(cmd["brightness"])))
@@ -581,22 +580,46 @@ class StrandGroup:
                 if token is not None and ov.get("token") != token:
                     return self.to_dict()
                 self._speech_override = None
-                self._release_speech_session()
+                self._finish_speech(time.monotonic())
                 self._on_change(self)
             return self.to_dict()
 
-    def _release_speech_session(self) -> None:
+    def _finish_speech(self, now: float) -> None:
         current = self._music_sessions.get("sendspin")
-        if current and current[0].override == "speech":
-            self._release_music_session("sendspin")
+        if not current or current[0].override != "speech":
+            return
+        music = FrameSource.music("sendspin", self.id)
+        if self.sync_source == "sendspin":
+            label = f"Music ({self.name}): {self.music_visualizer}"
+            retained = self._dispatch_parallel(self.members(), lambda _i, d: d.finish_speech(music, label, now))
+            if any(retained):
+                self._music_sessions["sendspin"] = (music, label)
+                self._show_music_session()
+                return
+        self._release_music_session("sendspin")
+        self._update_music_state()
 
     def prepare_speech(self, now: float) -> str | None:
-        """Release an expired speech lease before resolving overlapping groups."""
+        """End expired overrides before resolving overlapping groups."""
         with self._state_lock:
+            armed = self._speech_override is not None
             mood = self.active_speech_mood(now)
-            if mood is None:
-                self._release_speech_session()
+            session = self._music_sessions.get("sendspin")
+            if mood is None and (armed or (session and session[0].override == "speech")):
+                self._finish_speech(now)
+                self._on_change(self)
             return mood
+
+    def _music_engine_for(self, source: str) -> MusicEffectEngine:
+        if source not in self._music_engines:
+            self._music_engines[source] = MusicEffectEngine(led_count=max(1, len(self.member_ids)) * LED_COUNT)
+        return self._music_engines[source]
+
+    def _retire_unused_music(self, request: FrameSource, devs: list[H6870Device]) -> None:
+        if request.kind in self._music_sessions and not any(d.has_lease(request.session_id) for d in devs):
+            self._release_music_session(request.kind)
+            self._update_music_state()
+            self._on_change(self)
 
     def render_and_push_music(
         self, audio: AudioState, source: str, now: float, *, exclude: set[str] | None = None
@@ -617,8 +640,7 @@ class StrandGroup:
                 if (not exclude or d.id not in exclude) and d.can_accept_source(request)
             }
             if not positions:
-                if request.kind in self._music_sessions and not any(d.has_lease(request.session_id) for d in devs):
-                    self._release_music_session(request.kind)
+                self._retire_unused_music(request, devs)
                 return set()
             pts = self.render_points()
             if len(pts) != len(devs) * LED_COUNT:
@@ -643,7 +665,7 @@ class StrandGroup:
                 custom_preset = self.preset_store.find_by_name(viz_name)
 
             frame = self.to_physical_frame(
-                self._music_engine.render(
+                self._music_engine_for(request.kind).render(
                     viz_name,
                     audio,
                     pts,
@@ -666,14 +688,16 @@ class StrandGroup:
             results = self._dispatch_parallel(targets, _push)
             accepted = {d.id for d, ok in zip(targets, results) if ok}
             if not accepted:
+                self._retire_unused_music(request, devs)
                 return set()
             if self._music_baseline is None:
                 self._music_baseline = (self.on, self.mode, self.effect)
             self._music_sessions[request.kind] = (request, label)
-            self._show_music_session()
+            if self._show_music_session():
+                self._on_change(self)
             return accepted
 
-    def _show_music_session(self) -> None:
+    def _show_music_session(self) -> bool:
         # Different members can accept different inputs on the same tick.
         # Report the highest priority so the status stays stable between ticks.
         policy = SYNC_POLICIES[self.sync_source]
@@ -682,28 +706,43 @@ class StrandGroup:
             self.on = True
             self.mode = "music"
             self.effect = label
-            self._on_change(self)
+            return True
+        return False
+
+    def _drop_ineligible_music(self) -> None:
+        removed = False
+        for request, _ in list(self._music_sessions.values()):
+            if request.priority_for(SYNC_POLICIES[self.sync_source]) is None:
+                self._release_music_session(request.kind)
+                removed = True
+        if removed:
+            self._update_music_state()
 
     def release_music_source(self, source: str) -> None:
         with self._state_lock:
-            if source in ("sendspin", "speech") and self._speech_override is not None:
+            changed = source in ("sendspin", "speech") and self._speech_override is not None
+            if changed:
                 self._speech_override = None
+            kind = "sendspin" if source == "speech" else FrameSource.music(source).kind
+            current = self._music_sessions.get(kind)
+            if current and (source != "speech" or current[0].override == "speech"):
+                self._release_music_session(kind)
+                self._update_music_state()
+                changed = True
+            if changed:
                 self._on_change(self)
-            self._release_music_session(FrameSource.music(source).kind)
 
     def _release_music_session(self, kind: str) -> None:
-        session = self._music_sessions.pop(kind, None)
-        if session is None:
-            return
-        request, _label = session
+        request, _ = self._music_sessions.pop(kind)
         self._dispatch_parallel(self.members(), lambda _i, d: d.release_realtime_source(request.session_id))
+
+    def _update_music_state(self) -> None:
         if self._music_sessions:
             self._show_music_session()
             return
         self._restore_music_baseline()
         if self.mode == "stream" and not self._closed and not (self._stream_thread and self._stream_thread.is_alive()):
             self._start_stream(self.effect)
-        self._on_change(self)
 
     def _restore_music_baseline(self) -> None:
         if self._music_baseline is None:
