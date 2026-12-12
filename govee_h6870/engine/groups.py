@@ -28,6 +28,7 @@ from .camera_map import decode_camera_map
 from .config import atomic_write_json
 from .pacing import FramePacer
 from .presets import PresetStore
+from .streaming import FrameDeliveryError, StreamEvent, StreamRunner, StreamStatus
 
 if TYPE_CHECKING:
     from .device_manager import DeviceManager, H6870Device
@@ -111,6 +112,7 @@ class StrandGroup:
         self._state_lock = threading.RLock()
         self._closed: bool = False
         self._stream_thread: threading.Thread | None = None
+        self._stream_status = StreamStatus()
         self._executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix=f"grp-{self.id[:8]}")
         self._music_engines: dict[str, MusicEffectEngine] = {}
 
@@ -254,52 +256,30 @@ class StrandGroup:
         fn: Callable[[int, H6870Device], Any],
         *,
         raise_errors: bool = False,
+        recoverable: type[Exception] = Exception,
     ) -> list[Any]:
         if not devs:
             return []
-        if len(devs) == 1 or self._closed:
-            results_seq: list[Any] = []
-            first_err: Exception | None = None
-            for i, d in enumerate(devs):
+        # Drain all submitted writes before propagating a fatal exception.
+        # If shutdown interrupts submission, only run unscheduled calls inline.
+        futures = []
+        if len(devs) > 1 and not self._closed:
+            for i, dev in enumerate(devs):
                 try:
-                    results_seq.append(fn(i, d))
-                except Exception as exc:
-                    if raise_errors and first_err is None:
-                        first_err = exc
-                    else:
-                        _LOGGER.debug("Group %s member dispatch error: %s", self.id, exc)
-                    results_seq.append(None)
-            if first_err is not None:
-                raise first_err
-            return results_seq
-        try:
-            futs = [self._executor.submit(fn, i, d) for i, d in enumerate(devs)]
-        except RuntimeError:
-            # Executor was shut down concurrently during close(); fall back sequentially.
-            results_fb: list[Any] = []
-            first_err = None
-            for i, d in enumerate(devs):
-                try:
-                    results_fb.append(fn(i, d))
-                except Exception as exc:
-                    if raise_errors and first_err is None:
-                        first_err = exc
-                    else:
-                        _LOGGER.debug("Group %s fallback dispatch error: %s", self.id, exc)
-                    results_fb.append(None)
-            if first_err is not None:
-                raise first_err
-            return results_fb
+                    futures.append(self._executor.submit(fn, i, dev))
+                except RuntimeError:
+                    break
         results: list[Any] = []
         first_err: Exception | None = None
-        for f in futs:
+        for i, dev in enumerate(devs):
             try:
-                results.append(f.result(timeout=3.0))
+                result = futures[i].result(timeout=3.0) if i < len(futures) else fn(i, dev)
+                results.append(result)
             except Exception as exc:
-                if raise_errors and first_err is None:
+                if (raise_errors or not isinstance(exc, recoverable)) and first_err is None:
                     first_err = exc
                 else:
-                    _LOGGER.debug("Group %s parallel member dispatch error: %s", self.id, exc)
+                    _LOGGER.debug("Group %s member %s dispatch error: %s", self.id, dev.id, exc)
                 results.append(None)
         if first_err is not None:
             raise first_err
@@ -357,64 +337,82 @@ class StrandGroup:
         request = FrameSource("stream", self._source_id(), self.id, override="stream")
         label = f"{self.name}: {effect_name}"
 
-        def worker() -> None:
+        def publish(event: StreamEvent) -> None:
+            if self._closed or self._stream_pacer is not pacer:
+                return
+            if event != "running":
+                # Only retire this stream. A live source may still be driving
+                # the same group and must keep its independent lease.
+                self.release_realtime_source(request.session_id)
+                if self.mode == "music":
+                    self._music_baseline = self._manual_state
+                elif self.mode == "stream":
+                    # Starting a stream powers members on. A newly created
+                    # group can still have an idle "off" manual snapshot.
+                    any_on = any(d.on for d in self.members())
+                    if event == "failed" and self._manual_state[0] and any_on:
+                        self.on, self.mode, self.effect = self._manual_state
+                    else:
+                        self.on = any_on
+                        self.mode = "color" if self.on else "off"
+                        self.effect = ""
+            self._on_runtime_change(self)
+
+        retry_after: dict[str, float] = {}
+
+        def step(elapsed: float) -> float | None:
             nonlocal last_yaw
-            ended_by_override = False
-            not_before = 0.0
-            try:
-                while not self._closed:
-                    elapsed = pacer.wait_for_frame(not_before=not_before)
-                    if elapsed is None:
-                        break
-                    cur_devs = self.members()
-                    if not cur_devs or len(cur_devs) * LED_COUNT != len(pts):
-                        break
-                    cur_yaw = self.front_yaw_deg
-                    if cur_yaw != last_yaw:
-                        pts[:] = rotate_points_z(base_pts, cur_yaw)
-                        last_yaw = cur_yaw
-                    frame = self.to_physical_frame(renderer(elapsed))
-                    if pacer.stopped or self._closed:
-                        break
+            cur_devs = self.members()
+            if self._closed or not cur_devs or len(cur_devs) * LED_COUNT != len(pts):
+                # Inventory edits own the next worker and its state. This
+                # worker must not publish a manual override while they run.
+                pacer.stop()
+                return None
+            cur_yaw = self.front_yaw_deg
+            if cur_yaw != last_yaw:
+                pts[:] = rotate_points_z(base_pts, cur_yaw)
+                last_yaw = cur_yaw
+            frame = self.to_physical_frame(renderer(elapsed))
+            if pacer.stopped or self._closed:
+                return None
+            if len(frame) != len(pts):
+                raise ValueError(f"Expected {len(pts)} pixels, got {len(frame)}")
+            now = pacer.now()
 
-                    def _send(idx: int, d: H6870Device) -> bool:
-                        if pacer.stopped or self._closed:
-                            return False
-                        chunk = frame[idx * LED_COUNT : (idx + 1) * LED_COUNT]
-                        if len(chunk) < LED_COUNT:
-                            return False
-                        return d.push_group_frame(chunk, source=request, mode="stream", label=label)
+            def _send(idx: int, d: H6870Device) -> bool:
+                if pacer.stopped or self._closed or now < retry_after.get(d.id, 0):
+                    return False
+                chunk = frame[idx * LED_COUNT : (idx + 1) * LED_COUNT]
+                return d.push_group_frame(chunk, source=request, mode="stream", label=label)
 
-                    accepted = self._dispatch_parallel(cur_devs, _send)
-                    if not any(bool(a) for a in accepted):
-                        # Yield while a higher-priority live source (Sendspin/WLED/DDP/Designer/Mapper)
-                        # transiently preempts members; only exit when all members are manually off/overridden.
-                        preempted = any(
-                            not getattr(d, "_closed", False)
-                            and not getattr(d, "_manual_off", False)
-                            and getattr(d, "_owner", None) is not None
-                            for d in cur_devs
-                        )
-                        if preempted:
-                            not_before = time.monotonic() + 0.15
-                            continue
-                        ended_by_override = True
-                        break
-                    # Wait for the last member to be ready. Otherwise small differences
-                    # in dispatch time can cause only part of a frame to be delivered.
-                    not_before = max(d.next_frame_time(request.session_id) for d in cur_devs)
-            finally:
-                if ended_by_override and not pacer.stopped and not self._closed:
-                    with self._state_lock:
-                        if self._stream_pacer is pacer and not self._closed and self.mode == "stream":
-                            cur_devs = self.members()
-                            any_on = any(d.on for d in cur_devs)
-                            self.on = any_on
-                            self.mode = "color" if any_on else "off"
-                            self.effect = ""
-                            self._on_runtime_change(self)
+            # False means preemption or backoff. Dispatch returns None for a
+            # failed call. A failed member never shifts another member's slice.
+            accepted = self._dispatch_parallel(cur_devs, _send, recoverable=OSError)
+            failed = tuple(
+                d.id for d, ok in zip(cur_devs, accepted)
+                if ok is None or now < retry_after.get(d.id, 0)
+            )
+            if not any(accepted):
+                if any(d.id not in failed and not d._closed and not d._manual_off and d._owner is not None
+                       for d in cur_devs):
+                    runner.report_members(failed)
+                    return pacer.now() + 0.15
+                if failed:
+                    retry_after.clear()
+                    raise FrameDeliveryError(failed)
+                return None
+            for dev, ok in zip(cur_devs, accepted):
+                if ok is None:
+                    retry_after[dev.id] = pacer.now() + 0.15
+                elif ok:
+                    retry_after.pop(dev.id, None)
+            runner.report_members(failed)
+            # Wait for the last member to be ready to avoid partial frames.
+            return max(d.next_frame_time(request.session_id) for d in cur_devs)
 
-        self._stream_thread = threading.Thread(target=worker, name=f"group-stream-{self.id}", daemon=True)
+        runner = StreamRunner(pacer, self._state_lock, publish)
+        self._stream_status = runner.status
+        self._stream_thread = threading.Thread(target=runner.run, args=(step,), name=f"group-stream-{self.id}", daemon=True)
         self._stream_thread.start()
 
     def apply_command(self, cmd: dict[str, Any]) -> dict[str, Any]:
@@ -1134,6 +1132,9 @@ class StrandGroup:
             "palette": self.palette,
             "custom_colors": list(self.custom_colors),
             "stream_fps": self.stream_fps,
+            "stream_error_count": self._stream_status.errors,
+            "last_stream_error": self._stream_status.last_error,
+            "failed_stream_members": list(self._stream_status.failed_members),
             "front_yaw_deg": self.front_yaw_deg,
             "sync_source": self.sync_source,
             "music_visualizer": self.music_visualizer,

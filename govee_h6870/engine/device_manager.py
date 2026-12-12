@@ -33,6 +33,7 @@ from .config import atomic_write_json
 from .groups import StrandGroup
 from .pacing import FramePacer
 from .presets import PresetStore
+from .streaming import StreamEvent, StreamRunner, StreamStatus
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -94,6 +95,7 @@ class H6870Device:
         self._io_lock = threading.Lock()
         self._stream_pacer = FramePacer(max(5, min(self.max_fps, int(default_fps))))
         self._stream_thread: threading.Thread | None = None
+        self._stream_status = StreamStatus()
         self._razer_armed = False
         self._hw_brightness_dimmed: bool = False
         self._closed: bool = False
@@ -293,6 +295,8 @@ class H6870Device:
             "palette": self.palette,
             "custom_colors": self.custom_colors,
             "stream_fps": self.stream_fps,
+            "stream_error_count": self._stream_status.errors,
+            "last_stream_error": self._stream_status.last_error,
             "sync_source": self.sync_source,
             "ddp_enabled": self.ddp_enabled,
             "ddp_fps": round(self.ddp_fps, 1),
@@ -375,23 +379,36 @@ class H6870Device:
 
         pacer = self._stream_pacer = FramePacer(self.stream_fps)
 
-        def worker() -> None:
+        def publish(event: StreamEvent) -> None:
+            if self._closed or self._stream_pacer is not pacer:
+                return
+            if event != "running" and self._owner is None and self.mode == "stream":
+                self.effect = ""
+                self.mode = self._last_solid_mode
+                try:
+                    self._write_solid_color()
+                except OSError as exc:
+                    self._stream_status.last_error = f"{self._stream_status.last_error}. Restore failed: {exc}"
+                    _LOGGER.warning("Could not restore %s after stream failure: %s", self.id, exc)
+            self._notify()
+
+        def step(elapsed: float) -> float:
             nonlocal last_yaw
+            cur_yaw = self.front_yaw_deg
+            if cur_yaw != last_yaw:
+                live_pts[:] = rotate_points_z(base_pts, cur_yaw)
+                last_yaw = cur_yaw
+            leds = renderer(elapsed)
             with self._io_lock:
-                if pacer.stopped:
-                    return
-                self._arm_razer_locked()
-            while (elapsed := pacer.wait_for_frame()) is not None:
-                cur_yaw = self.front_yaw_deg
-                if cur_yaw != last_yaw:
-                    live_pts[:] = rotate_points_z(base_pts, cur_yaw)
-                    last_yaw = cur_yaw
-                leds = renderer(elapsed)
-                with self._io_lock:
+                if not pacer.stopped:
+                    self._arm_razer_locked()
                     if not pacer.stopped:
                         self._output.write_frame(leds)
+            return 0.0
 
-        self._stream_thread = threading.Thread(target=worker, name=f"stream-{self.id}", daemon=True)
+        runner = StreamRunner(pacer, self._state_lock, publish)
+        self._stream_status = runner.status
+        self._stream_thread = threading.Thread(target=runner.run, args=(step,), name=f"stream-{self.id}", daemon=True)
         self._stream_thread.start()
 
     # ---------- High-Level Commands ----------
@@ -601,6 +618,9 @@ class H6870Device:
     def _apply_solid_color(self) -> None:
         """Exit any scene or stream and push the saved solid RGB or Kelvin white to hardware."""
         self._stop_stream()
+        self._write_solid_color()
+
+    def _write_solid_color(self) -> None:
         with self._io_lock:
             self._disarm_razer_locked()
             self._client.set_power(True)
@@ -782,7 +802,21 @@ class H6870Device:
                     self._notify()
                 return
             baseline = self._baseline
-            self._restore_saved_state(baseline)
+            try:
+                self._restore_saved_state(baseline)
+            except OSError as exc:
+                # The lease is already gone. A failed restore must not leave
+                # an owner that can no longer renew or release its session.
+                self._clear_owner()
+                if baseline is not None and not baseline["on"]:
+                    self.on = False
+                    self._manual_off = baseline["manual_off"]
+                self.mode = self._last_solid_mode if self.on else "off"
+                self.effect = ""
+                self._stream_status.errors += 1
+                self._stream_status.last_error = f"Restore failed: {exc}"
+                self._notify()
+                raise
             self._clear_owner()
         elif had_speech and source == "sendspin":
             self._notify()
@@ -826,18 +860,29 @@ class H6870Device:
         # Reject malformed input before it can acquire a lease or stop a running stream.
         check_frame_size(self._output, leds)
         now = time.monotonic()
-        if not self._arbiter.try_acquire(
-            request, ttl_s=ttl, now=now, custom_priority=priority, allow_when_off=allow_when_off
-        ):
+        if not self._arbiter.can_accept(request, now=now, custom_priority=priority, allow_when_off=allow_when_off):
             return False
         source = request.session_id
         if now < self.next_frame_time(source):
             return True
+        # Serialized from eligibility through acquisition. Failed writes must
+        # not refresh the previous lease or strand a new owner without a lease.
         self._take_owner(source)
-        self._stop_stream()
-        with self._io_lock:
-            self._arm_razer_locked()
-            self._output.write_frame(leds)
+        try:
+            self._stop_stream()
+            with self._io_lock:
+                self._arm_razer_locked()
+                self._output.write_frame(leds)
+        except Exception:
+            if not self._arbiter.has_lease(request):
+                try:
+                    self.release_realtime_source(source)
+                except OSError as exc:
+                    _LOGGER.debug("Could not restore %s after failed delivery: %s", self.id, exc)
+            raise
+        self._arbiter.try_acquire(
+            request, ttl_s=ttl, now=now, custom_priority=priority, allow_when_off=allow_when_off
+        )
         self._last_live_frame = now
         if mode == "ddp":
             self._ddp_frame_times.append(now)

@@ -27,6 +27,10 @@ class FramePacer:
         self._last_deadline = 0.0
         self._last_fps = fps
 
+    def now(self) -> float:
+        """Return a timestamp in the same timebase as wait_for_frame."""
+        return self._clock()
+
     @property
     def fps(self) -> int:
         with self._changed:
