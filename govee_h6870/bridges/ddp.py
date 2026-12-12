@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack, suppress
 import json
 import logging
 import select
@@ -34,13 +35,15 @@ ARTNET_OP_SYNC = 0x5200
 
 def _make_udp_socket(port: int) -> socket.socket:
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     try:
-        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
-    except (AttributeError, OSError):
-        pass
-    s.bind(("0.0.0.0", port))
-    s.setblocking(False)
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        with suppress(AttributeError, OSError):
+            s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+        s.bind(("0.0.0.0", port))
+        s.setblocking(False)
+    except BaseException:
+        s.close()
+        raise
     return s
 
 
@@ -149,49 +152,50 @@ class DdpArtnetReceiver:
 
     def start(self) -> None:
         sockets: dict[socket.socket, str] = {}
+        with ExitStack() as startup:
+            for port, kind in ((self.ddp_port, "ddp"), (self.artnet_port, "artnet")):
+                if port <= 0:
+                    continue
+                try:
+                    sock = _make_udp_socket(port)
+                except OSError as exc:
+                    _LOGGER.warning("Could not bind %s port %d: %s", kind, port, exc)
+                    continue
+                startup.callback(sock.close)
+                sockets[sock] = kind
+                _LOGGER.info("Listening for %s on udp://0.0.0.0:%d", kind, port)
+            if not sockets:
+                return
+            self._thread = threading.Thread(
+                target=self._run, args=(sockets,), name="ddp-artnet-rx", daemon=True,
+            )
+            self._thread.start()
+            startup.pop_all()  # The receiver now owns all bound sockets.
+
+    def _run(self, sockets: dict[socket.socket, str]) -> None:
+        sock_list = list(sockets.keys())
         try:
-            if self.ddp_port > 0:
-                sockets[_make_udp_socket(self.ddp_port)] = "ddp"
-                _LOGGER.info("Listening for DDP on udp://0.0.0.0:%d", self.ddp_port)
-        except OSError as exc:
-            _LOGGER.warning("Could not bind DDP port %d: %s", self.ddp_port, exc)
-        try:
-            if self.artnet_port > 0:
-                sockets[_make_udp_socket(self.artnet_port)] = "artnet"
-                _LOGGER.info("Listening for Art-Net on udp://0.0.0.0:%d", self.artnet_port)
-        except OSError as exc:
-            _LOGGER.warning("Could not bind Art-Net port %d: %s", self.artnet_port, exc)
-
-        if not sockets:
-            return
-
-        def run() -> None:
-            sock_list = list(sockets.keys())
-            try:
-                while not self._stop.is_set():
-                    readable, _, _ = select.select(sock_list, [], [], 0.2)
-                    for s in readable:
-                        kind = sockets[s]
-                        while not self._stop.is_set():
-                            try:
-                                data, addr = s.recvfrom(4096)
-                            except BlockingIOError:
-                                break
-                            try:
-                                if kind == "ddp":
-                                    self._handle_ddp(data, addr, s)
-                                else:
-                                    self._handle_artnet(data)
-                            except Exception:
-                                _LOGGER.exception("Failed handling %s packet from %s", kind, addr)
-            finally:
-                for s in sock_list:
-                    s.close()
-
-        self._thread = threading.Thread(target=run, name="ddp-artnet-rx", daemon=True)
-        self._thread.start()
+            while not self._stop.is_set():
+                readable, _, _ = select.select(sock_list, [], [], 0.2)
+                for s in readable:
+                    kind = sockets[s]
+                    while not self._stop.is_set():
+                        try:
+                            data, addr = s.recvfrom(4096)
+                        except BlockingIOError:
+                            break
+                        try:
+                            if kind == "ddp":
+                                self._handle_ddp(data, addr, s)
+                            else:
+                                self._handle_artnet(data)
+                        except Exception:
+                            _LOGGER.exception("Failed handling %s packet from %s", kind, addr)
+        finally:
+            for s in sock_list:
+                s.close()
 
     def stop(self) -> None:
         self._stop.set()
         if self._thread and self._thread.is_alive():
-            self._thread.join(timeout=1.5)
+            self._thread.join()

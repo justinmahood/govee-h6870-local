@@ -9,6 +9,7 @@ frames into `DeviceManager`.
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 from dataclasses import replace
 import heapq
 import logging
@@ -16,6 +17,7 @@ from pathlib import Path
 import time
 from typing import TYPE_CHECKING, Any
 
+from .._async import drain
 from ..engine.config import atomic_write_text
 from ..rendering import RGB
 from ..rendering.audio import MUSIC_VISUALIZERS
@@ -204,24 +206,31 @@ class SendspinVisualizerBridge:
         self._render_task = asyncio.create_task(self._render_loop(), name="sendspin-render")
 
     async def stop(self) -> None:
+        if self._stop and self._task is None and self._render_task is None and self._client is None:
+            return
         self._stop = True
-        for t in (self._task, self._render_task):
-            if t:
-                if t is self._task:
-                    t.cancel()
-                try:
-                    await t
-                except asyncio.CancelledError:
-                    pass
-        if self._client:
+        await drain(self._shutdown())
+
+    async def _shutdown(self) -> None:
+        # Interrupt the connection wait, but let in-flight render I/O finish.
+        tasks = [t for t in (self._task, self._render_task) if t is not None]
+        if self._task is not None:
+            self._task.cancel()
+        try:
+            await asyncio.gather(*tasks, return_exceptions=True)
+            for task in tasks:
+                if not task.cancelled():
+                    task.result()
+        finally:
+            self._task = self._render_task = None
+            client, self._client = self._client, None
+            self.connected = self.streaming = False
             try:
-                await self._client.disconnect()
-            except Exception:
-                pass
-            self._client = None
-        await asyncio.to_thread(self.manager.release_source, "sendspin")
-        self.connected = False
-        self.streaming = False
+                if client is not None:
+                    with suppress(Exception):
+                        await client.disconnect()
+            finally:
+                await asyncio.to_thread(self.manager.release_source, "sendspin")
 
     def _on_visualizer_frames(self, frames: list[Any]) -> None:
         if not self._client:

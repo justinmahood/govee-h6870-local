@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import TYPE_CHECKING
 
+from .._async import drain
 from ..rendering.audio_features import AudioState
 from .ddp import DdpArtnetReceiver
 from .sendspin import SendspinVisualizerBridge
@@ -48,7 +49,8 @@ class BridgeServices:
         if self._used:
             raise RuntimeError("Bridge services can only be started once")
         self._used = True
-        async with AsyncExitStack() as cleanup:
+        cleanup = AsyncExitStack()
+        try:
             # A start can fail after acquiring resources. Register each stop first.
             cleanup.push_async_callback(asyncio.to_thread, self.ddp.stop)
             self.ddp.start()
@@ -57,6 +59,9 @@ class BridgeServices:
             cleanup.push_async_callback(self.wled.stop)
             await self.wled.start()
             yield
+        finally:
+            # The engine must outlive every input worker, even on cancellation.
+            await drain(cleanup.aclose())
 
     def live_audio(self) -> tuple[str, AudioState]:
         """Select the Designer's live input in priority order."""
