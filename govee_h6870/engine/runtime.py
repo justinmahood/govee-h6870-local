@@ -3,34 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Coroutine
 from contextlib import AsyncExitStack
-from typing import Any, Self, TypeVar
+from typing import Self
 
+from .._async import drain
 from .config import EngineConfig
 from .device_manager import DeviceManager
 from .maintenance import maintain_devices
-
-_T = TypeVar("_T")
-
-
-async def _drain(operation: Coroutine[Any, Any, _T]) -> _T:
-    """Finish outstanding work before propagating cancellation to the owner.
-
-    Cancelling a to_thread awaitable cannot stop a worker that is already
-    opening or using a device. Shutdown must never race that worker.
-    """
-    task = asyncio.create_task(operation)
-    cancelled = False
-    while not task.done():
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError:
-            cancelled = True
-    result = task.result()
-    if cancelled:
-        raise asyncio.CancelledError
-    return result
 
 
 class EngineRuntime:
@@ -57,11 +36,11 @@ class EngineRuntime:
             loop = asyncio.get_running_loop()
             self.manager.attach_loop(loop)
             try:
-                await _drain(asyncio.to_thread(self.manager.initialize_devices))
+                await drain(asyncio.to_thread(self.manager.initialize_devices))
                 await self._resources.enter_async_context(maintain_devices(self.manager))
             except BaseException:
                 self._closed = True
-                await _drain(self._resources.aclose())
+                await drain(self._resources.aclose())
                 raise
             self._loop = loop
 
@@ -74,7 +53,7 @@ class EngineRuntime:
                 raise RuntimeError("Stop the engine on the loop that started it")
             self._closed = True
             self._loop = None
-            await _drain(self._resources.aclose())
+            await drain(self._resources.aclose())
 
     async def __aenter__(self) -> Self:
         await self.start()

@@ -15,6 +15,7 @@ import threading
 import time
 from typing import Any, Callable, Container
 
+from .._async import post_to_loop
 from ..devices import DeviceCapabilities, DeviceDriver
 from ..effects.calibration import triangulate_captures
 from ..outputs import H6870Driver, VirtualDriver, supports_h6870_calibration
@@ -1298,7 +1299,7 @@ class DeviceManager:
                 except asyncio.QueueFull:
                     pass
 
-        loop.call_soon_threadsafe(_put)
+        post_to_loop(loop, _put)
 
     def _broadcast_device(self, dev: H6870Device) -> None:
         if self.devices.get(dev.id) is not dev:
@@ -1556,7 +1557,6 @@ class DeviceManager:
             return
         if not isinstance(raw, list):
             return
-        loaded: list[StrandGroup] = []
         for row in raw:
             if not isinstance(row, dict):
                 continue
@@ -1585,8 +1585,8 @@ class DeviceManager:
                 state=row.get("state") if isinstance(row.get("state"), dict) else None,
             )
             self.groups[gid] = grp
-            loaded.append(grp)
-        self._group_order = tuple(loaded)
+            # Failed startup must still close every group constructed so far.
+            self._group_order = (*self._group_order, grp)
 
     @serialized
     def create_group(
