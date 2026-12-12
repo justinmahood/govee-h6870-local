@@ -1313,7 +1313,7 @@ class DeviceManager:
         self.broadcast("wled_status", {"wled": status})
 
     def push_music_audio_groups(self, audio: AudioState, source: str, now: float) -> set[str]:
-        """Drive unified music-synced groups in a single N*250-LED pass and return claimed strand IDs."""
+        """Render music once per group and return claimed strand IDs."""
         claimed: set[str] = set()
         groups = self.ordered_groups()
         if source == "sendspin":

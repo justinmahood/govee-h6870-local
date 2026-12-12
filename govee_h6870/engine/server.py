@@ -645,10 +645,13 @@ def create_app(
                             active_target = manager.devices.get(did) or (
                                 manager.ordered_devices()[0] if manager.ordered_devices() else None
                             )
-                        if active_target is not None and hasattr(active_target, "render_points"):
+                        layout = active_target.layout_snapshot() if isinstance(active_target, StrandGroup) else None
+                        if layout is not None:
+                            pts = layout.render_points(active_target.front_yaw_deg) or fallback_pts
+                        elif active_target is not None:
                             pts = active_target.render_points() or fallback_pts
                         else:
-                            pts = (active_target.points_3d if active_target is not None else []) or fallback_pts
+                            pts = fallback_pts
                         pal = active_target.active_palette_rgb() if active_target is not None else []
                         amode = str(state["audio_mode"])
                         live_src = "synth"
@@ -677,15 +680,12 @@ def create_app(
                             audio=aud,
                             speed_pct=float(state["speed"]),
                         )
-                        if active_target is not None and hasattr(active_target, "to_physical_frame"):
-                            leds = active_target.to_physical_frame(leds)
-
-                        target_is_on = False
-                        if active_target is not None:
-                            if hasattr(active_target, "members"):
-                                target_is_on = any(m.on for m in active_target.members())
-                            else:
-                                target_is_on = bool(active_target.on)
+                        if layout is not None:
+                            if layout.devices:
+                                leds = layout.to_physical_frame(leds)
+                            target_is_on = any(m.on for m in layout.devices)
+                        else:
+                            target_is_on = active_target is not None and active_target.on
 
                         if state["send_to_tree"] and active_target is not None and not target_is_on:
                             state["send_to_tree"] = False
@@ -699,7 +699,8 @@ def create_app(
                                 await release_target()
                                 target = active_target
                             await asyncio.to_thread(
-                                active_target.push_designer_frame, leds, f"Designer: {renderer.preset.name}", session_source
+                                active_target.push_designer_frame, leds, f"Designer: {renderer.preset.name}", session_source,
+                                **({"layout": layout} if layout is not None else {}),
                             )
                         else:
                             await release_target()

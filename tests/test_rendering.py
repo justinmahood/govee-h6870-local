@@ -16,7 +16,7 @@ from govee_h6870.effects import (
 from govee_h6870.outputs import H6870Output
 from govee_h6870.protocol import GoveeLanClient
 from govee_h6870.rendering import FrameOutput, VirtualOutput, generate_cone_spiral
-from govee_h6870.rendering.geometry import deinterleave, interleave
+from govee_h6870.rendering.geometry import deinterleave, interleave, pixel_spans
 
 
 class TestDeviceCapabilities(unittest.TestCase):
@@ -66,6 +66,26 @@ class TestRendering(unittest.TestCase):
             for name, renderer in layers.items():
                 with self.subTest(count=count, layer=name):
                     output.write_frame(renderer.render(points, t, audio=audio))
+
+    def test_unequal_strands_interleave_until_each_runs_out(self):
+        counts = (2, 4, 1)
+        source = list("abCDEFz")
+        self.assertEqual(pixel_spans(counts), (slice(0, 2), slice(2, 6), slice(6, 7)))
+        logical = interleave(source, counts)
+        self.assertEqual(logical, list("aCzbDEF"))
+        self.assertEqual(deinterleave(logical, counts), source)
+        for bad in ((2, 5, 1), (0, 7), (-1, 8)):
+            with self.assertRaises(ValueError):
+                interleave(source, bad)
+
+    def test_interleaving_validates_before_cache_lookup(self):
+        for reorder in (interleave, deinterleave):
+            self.assertEqual(reorder([], ()), [])
+            self.assertEqual(reorder([1, 2, 3], (3,)), [1, 2, 3])
+            self.assertEqual(reorder([1, 2, 3], [1, 2]), [1, 2, 3])
+            for counts in (True, False, 1.0, (True, 2), (1.0, 2.0), (1, "2"), (0, 3), (-1, 4), (2, 2), ()):
+                with self.subTest(counts=counts), self.assertRaises(ValueError):
+                    reorder([1, 2, 3], counts)
 
     def test_interleaving_tracks_point_and_color_order(self):
         physical = list(range(12))
