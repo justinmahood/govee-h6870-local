@@ -67,7 +67,7 @@ A caller can pass a driver to `H6870Device(..., driver=driver)` without opening 
 
 [VirtualDriver](../govee_h6870/outputs.py) is a managed RGB strand. It starts off, has no network address and retains only the latest logical frame. Its `last_frame` property shows the displayed colors after reversal and brightness scaling. Power-off displays black. Reading the frame does not open a socket or poll the device.
 
-For a virtual device, supply a stable lowercase `device_id` and 1–4096 pixels. The server limits each virtual strand to bound frame and renderer allocations. Legacy IP entries select the H6870 driver. Discovery only updates physical devices. For example, this options file runs a virtual strand without LAN discovery.
+For a virtual device, supply a stable `device_id` (1–80 lowercase ASCII letters, digits or internal underscores, excluding the `group_` prefix) and 1–4096 pixels. The server limits each virtual strand to bound frame and renderer allocations. Legacy IP entries select the H6870 driver. Discovery only updates physical devices. For example, this options file runs a virtual strand without LAN discovery.
 
 ~~~json
 {"auto_discover": false, "devices": [
@@ -129,7 +129,7 @@ The package has no mandatory dependencies. Install `[server]` for HTTP, WebSocke
 
 | File under the data directory | Contents |
 | --- | --- |
-| `devices.json` | Stable strand IDs, hardware IDs learned during discovery, addresses, names, SKUs, and geometry settings |
+| `devices.json` | Stable strand IDs, names and geometry, physical addresses, SKUs and discovered hardware IDs, virtual `driver` and `pixel_count` |
 | `settings_<id>.json` | Strand's live sync priority |
 | `map_<id>.json` | Saved camera reconstruction for a strand |
 | `groups.json` | Group membership, arrangement, offsets and settings |
