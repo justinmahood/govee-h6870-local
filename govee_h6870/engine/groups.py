@@ -41,6 +41,22 @@ def _clamp(v: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, v))
 
 
+def _saved_int(raw: Any, default: int, minimum: int, maximum: int) -> int:
+    try:
+        return max(minimum, min(maximum, int(raw)))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _saved_rgb(raw: Any) -> list[int] | None:
+    if not isinstance(raw, list) or len(raw) != 3:
+        return None
+    try:
+        return [max(0, min(255, int(c))) for c in raw]
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def _sanitize_offsets(raw: Any) -> dict[str, list[float]]:
     if not isinstance(raw, dict):
         return {}
@@ -53,7 +69,7 @@ def _sanitize_offsets(raw: Any) -> dict[str, list[float]]:
                     round(_clamp(float(val[1]), -20.0, 20.0), 3),
                     round(_clamp(float(val[2]), -20.0, 20.0), 3),
                 ]
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
     return out
 
@@ -72,6 +88,7 @@ class StrandGroup:
         preset_store: PresetStore,
         data_dir: Path,
         on_change: Callable[[StrandGroup], None],
+        on_runtime_change: Callable[[StrandGroup], None] | None = None,
         arrangement: str = "stacked",
         offsets: dict[str, list[float]] | None = None,
         state: dict[str, Any] | None = None,
@@ -84,6 +101,7 @@ class StrandGroup:
         self.preset_store = preset_store
         self.data_dir = data_dir
         self._on_change = on_change
+        self._on_runtime_change = on_runtime_change or on_change
         self.arrangement = arrangement if arrangement in VALID_ARRANGEMENTS else "stacked"
         self.offsets: dict[str, list[float]] = _sanitize_offsets(offsets or {})
         self.map_file = self.data_dir / f"map_group_{self.id}.json"
@@ -95,28 +113,30 @@ class StrandGroup:
         self._music_engine = MusicEffectEngine(led_count=max(1, len(self.member_ids)) * LED_COUNT)
 
         st = state or {}
-        self.on: bool = bool(st.get("on", False))
-        self.brightness: int = max(1, min(100, int(st.get("brightness", 100))))
-        self.mode: str = str(st.get("mode", "off"))
-        rgb = st.get("rgb")
-        self.rgb: list[int] = [int(rgb[0]), int(rgb[1]), int(rgb[2])] if isinstance(rgb, list) and len(rgb) == 3 else [255, 180, 100]
-        self.kelvin: int = max(2000, min(9000, int(st.get("kelvin", 2700))))
-        self.effect: str = str(st.get("effect", ""))
-        self.speed: int = max(0, min(100, int(st.get("speed", 50))))
+        # Older files may have captured a worker or lease mid-frame. Loading
+        # preferences never starts a worker or sends a command to a strand.
+        mode = st.get("mode")
+        self.on = st.get("on") is True and mode in ("color", "white", "scene")
+        self.mode = mode if self.on else "off"
+        self.effect = str(st.get("effect", "")) if self.mode == "scene" else ""
+        self._manual_state = (self.on, self.mode, self.effect)
+        self.brightness = _saved_int(st.get("brightness"), 100, 1, 100)
+        self.rgb = _saved_rgb(st.get("rgb")) or [255, 180, 100]
+        self.kelvin = _saved_int(st.get("kelvin"), 2700, 2000, 9000)
+        self.speed = _saved_int(st.get("speed"), 50, 0, 100)
         pal = str(st.get("palette", "Default"))
         self.palette: str = pal if pal in PALETTES else "Default"
-        self.custom_colors: list[list[int]] = [
-            [int(c[0]) & 0xFF, int(c[1]) & 0xFF, int(c[2]) & 0xFF]
-            for c in (st.get("custom_colors") or [])
-            if isinstance(c, (list, tuple)) and len(c) == 3
-        ][:6]
-        self._stream_pacer = FramePacer(max(10, min(50, int(st.get("stream_fps", 30)))))
+        colors = st.get("custom_colors")
+        self.custom_colors: list[list[int]] = []
+        if isinstance(colors, list):
+            self.custom_colors = [rgb for c in colors[:6] if (rgb := _saved_rgb(c)) is not None]
+        self._stream_pacer = FramePacer(_saved_int(st.get("stream_fps"), 30, 10, 50))
         self.front_yaw_deg: int = self._normalize_yaw_deg(st.get("front_yaw_deg", 0))
         src = str(st.get("sync_source", "sendspin")).strip().lower()
         self.sync_source: str = src if src in ("off", "sendspin", "wled_ddp") else "sendspin"
         self.music_visualizer: str = str(st.get("music_visualizer", DEFAULT_VISUALIZER))
-        self.music_sensitivity: int = max(10, min(300, int(st.get("music_sensitivity", 100))))
-        self.music_smoothing: int = max(0, min(95, int(st.get("music_smoothing", 35))))
+        self.music_sensitivity: int = _saved_int(st.get("music_sensitivity"), 100, 10, 300)
+        self.music_smoothing: int = _saved_int(st.get("music_smoothing"), 35, 0, 95)
         self._music_sessions: dict[str, tuple[FrameSource, str]] = {}
         self._music_baseline: tuple[bool, str, str] | None = None
         self._speech_override: dict[str, Any] | None = None
@@ -377,7 +397,7 @@ class StrandGroup:
                             self.on = any_on
                             self.mode = "color" if any_on else "off"
                             self.effect = ""
-                            self._on_change(self)
+                            self._on_runtime_change(self)
 
         self._stream_thread = threading.Thread(target=worker, name=f"group-stream-{self.id}", daemon=True)
         self._stream_thread.start()
@@ -514,11 +534,10 @@ class StrandGroup:
                 if self.mode == "off":
                     self.mode = "color"
                 bri = self.brightness
-                if self.mode == "stream" and self.effect in self.stream_effect_names():
-                    self._dispatch_parallel(devs, lambda _i, d: d.apply_command({"on": True, "brightness": bri}))
+                self._dispatch_parallel(devs, lambda _i, d: d.apply_command({"on": True, "brightness": bri}))
+                if (self.mode == "stream" and self.effect in self.stream_effect_names()
+                        and not (self._stream_thread and self._stream_thread.is_alive())):
                     self._start_stream(self.effect)
-                else:
-                    self._dispatch_parallel(devs, lambda _i, d: d.apply_command({"on": True, "brightness": bri}))
             elif self.mode == "scene" and self.effect and {"speed", "palette", "custom_colors"}.intersection(cmd):
                 sc = self.catalog.find(self.effect)
                 if sc and sc.get("customizable"):
@@ -529,6 +548,8 @@ class StrandGroup:
                         payload["palette"] = self.palette
                     self._dispatch_parallel(devs, lambda _i, d: d.apply_command(payload))
 
+            if self.mode in ("off", "color", "white", "scene"):
+                self._manual_state = (self.on, self.mode, self.effect)
             self._on_change(self)
             return self.to_dict()
 
@@ -563,7 +584,7 @@ class StrandGroup:
                 "hard_expires_at": now + ttl,
                 "token": str(seq),
             }
-            self._on_change(self)
+            self._on_runtime_change(self)
             return self.to_dict()
 
     def disarm_speech(self, *, token: str | None = None) -> dict[str, Any]:
@@ -574,7 +595,7 @@ class StrandGroup:
                     return self.to_dict()
                 self._speech_override = None
                 self._release_speech_session()
-                self._on_change(self)
+                self._on_runtime_change(self)
             return self.to_dict()
 
     def _release_speech_session(self) -> None:
@@ -674,13 +695,13 @@ class StrandGroup:
             self.on = True
             self.mode = "music"
             self.effect = label
-            self._on_change(self)
+            self._on_runtime_change(self)
 
     def release_music_source(self, source: str) -> None:
         with self._state_lock:
             if source in ("sendspin", "speech") and self._speech_override is not None:
                 self._speech_override = None
-                self._on_change(self)
+                self._on_runtime_change(self)
             self._release_music_session(FrameSource.music(source).kind)
 
     def _release_music_session(self, kind: str) -> None:
@@ -695,7 +716,7 @@ class StrandGroup:
         self._restore_music_baseline()
         if self.mode == "stream" and not self._closed and not (self._stream_thread and self._stream_thread.is_alive()):
             self._start_stream(self.effect)
-        self._on_change(self)
+        self._on_runtime_change(self)
 
     def _restore_music_baseline(self) -> None:
         if self._music_baseline is None:
@@ -885,6 +906,7 @@ class StrandGroup:
         self._stop_stream()
         self._release_group_leases()
         self.member_ids = ids
+        self.offsets = {mid: self.offsets[mid] for mid in ids if mid in self.offsets}
         self._captures.clear()
         self._load_joint_map()
 
@@ -894,6 +916,8 @@ class StrandGroup:
             if device_id not in self.member_ids:
                 return False
             self._replace_members([mid for mid in self.member_ids if mid != device_id])
+            if self.member_ids and self.mode == "stream" and self.effect:
+                self._start_stream(self.effect)
             return True
 
     def update_config(
@@ -982,6 +1006,7 @@ class StrandGroup:
         return export_xlights_xml(self.points_3d, name=f"{self.name} Unified 3D")
 
     def to_storage_dict(self) -> dict[str, Any]:
+        on, mode, effect = self._manual_state
         return {
             "id": self.id,
             "name": self.name,
@@ -989,12 +1014,12 @@ class StrandGroup:
             "arrangement": self.arrangement,
             "offsets": self.offsets,
             "state": {
-                "on": self.on,
+                "on": on,
                 "brightness": self.brightness,
-                "mode": self.mode,
+                "mode": mode,
                 "rgb": list(self.rgb),
                 "kelvin": self.kelvin,
-                "effect": self.effect,
+                "effect": effect,
                 "speed": self.speed,
                 "palette": self.palette,
                 "custom_colors": list(self.custom_colors),

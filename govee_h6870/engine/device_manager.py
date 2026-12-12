@@ -1176,9 +1176,11 @@ class DeviceManager:
             self._save_groups(self._group_order)
         except OSError as exc:
             _LOGGER.warning("Could not persist groups.json: %s", exc)
-        if self.groups.get(grp.id) is not grp:
-            return
-        self.broadcast("group_update", {"group": grp.to_dict()})
+        self._publish_group(grp)
+
+    def _publish_group(self, grp: StrandGroup) -> None:
+        if self.groups.get(grp.id) is grp:
+            self.broadcast("group_update", {"group": grp.to_dict()})
 
     def broadcast_sendspin_status(self, status: dict[str, Any]) -> None:
         self.broadcast("sendspin_status", {"sendspin": status})
@@ -1399,7 +1401,10 @@ class DeviceManager:
             if not gid or gid in self.groups:
                 continue
             name = str(row.get("name") or gid).strip()[:80]
-            members = [str(m) for m in (row.get("member_ids") or []) if m]
+            if not isinstance(row.get("member_ids"), list):
+                _LOGGER.warning("Skipping group %s with malformed member IDs", gid)
+                continue
+            members = [m for m in row["member_ids"] if isinstance(m, str) and m]
             if not members:
                 continue
             grp = StrandGroup(
@@ -1411,6 +1416,7 @@ class DeviceManager:
                 preset_store=self.preset_store,
                 data_dir=self.data_dir,
                 on_change=self._broadcast_group,
+                on_runtime_change=self._publish_group,
                 arrangement=str(row.get("arrangement") or "stacked"),
                 offsets=row.get("offsets") if isinstance(row.get("offsets"), dict) else None,
                 state=row.get("state") if isinstance(row.get("state"), dict) else None,
@@ -1450,6 +1456,7 @@ class DeviceManager:
             preset_store=self.preset_store,
             data_dir=self.data_dir,
             on_change=self._broadcast_group,
+            on_runtime_change=self._publish_group,
             arrangement=arrangement,
             offsets=offsets,
         )
@@ -1511,7 +1518,11 @@ class DeviceManager:
         for grp in self.ordered_groups():
             if grp.remove_member(device_id):
                 groups_changed = True
+                if not grp.member_ids:
+                    del self.groups[grp.id]
+                    grp.close()
         if groups_changed:
+            self._group_order = tuple(g for g in self._group_order if g.id in self.groups)
             self._save_groups(self._group_order)
             self.broadcast("groups_update", {"groups": self.list_groups()})
         payload = self.list_devices()
