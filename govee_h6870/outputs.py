@@ -14,6 +14,11 @@ H6870_CAPABILITIES = DeviceCapabilities(
 )
 
 
+def supports_h6870_calibration(capabilities: DeviceCapabilities) -> bool:
+    """Both camera solvers map 243 raw addresses to 250 logical LEDs per strand."""
+    return capabilities.pixel_count == LED_COUNT and capabilities.calibration_pixel_count == RAZER_COUNT
+
+
 class H6870Output:
     """Write logical frames to an already armed client. The caller owns the client."""
 

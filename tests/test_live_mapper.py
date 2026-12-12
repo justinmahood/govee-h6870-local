@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from aiohttp.test_utils import AioHTTPTestCase
+from govee_h6870.devices import DeviceCapabilities
 from govee_h6870.effects.mapper_sfm import (
     RB_COLORS,
     SYMBOL_COLORS,
@@ -347,6 +348,27 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
         points = [{"index": i, "u": i / 10, "v": 0.5} for i in range(8)]
         for burst in range(2):
             await ws.send_json({"type": "keyframe", "burst": burst, "points": points})
+
+    async def test_incompatible_layout_rejected_before_scan_or_fixed_angle_solve(self):
+        dev = self.app[KEY_MANAGER].ordered_devices()[0]
+        async with self.client.ws_connect("/ws/mapper") as ws:
+            for caps in (DeviceCapabilities(250), DeviceCapabilities(250, 100), DeviceCapabilities(37, 243)):
+                with (
+                    self.subTest(caps=caps),
+                    patch.object(dev._output, "capabilities", caps),
+                    patch.object(dev, "mapper_show_colors") as write,
+                    patch("govee_h6870.engine.device_manager.triangulate_captures") as solve,
+                ):
+                    await ws.send_json({"type": "start", "device_id": dev.id})
+                    message = await ws.receive_json(timeout=2)
+                    self.assertEqual(message["type"], "error")
+                    self.assertIn("calibration", message["message"])
+                    response = await self.client.post(f"/api/devices/{dev.id}/mapper/solve")
+                    self.assertEqual(response.status, 400)
+                    self.assertIn("calibration", (await response.json())["error"])
+                    solve.assert_not_called()
+                    write.assert_not_called()
+                    self.assertIsNone(dev._owner)
 
     async def test_finish_with_preview_in_flight_saves_exactly_once(self):
         dev = self.app[KEY_MANAGER].ordered_devices()[0]

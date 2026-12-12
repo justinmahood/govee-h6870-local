@@ -924,15 +924,12 @@ def create_app(
                     if active_target is None:
                         await ws.send_json({"type": "error", "message": "Select a strand or unified group first."})
                         continue
-                    if isinstance(active_target, StrandGroup):
-                        try:
-                            scan_members = await asyncio.to_thread(active_target.calibration_members)
-                        except ValueError as exc:
-                            active_target = None
-                            await ws.send_json({"type": "error", "message": str(exc)})
-                            continue
-                    else:
-                        scan_members = (active_target,)
+                    try:
+                        scan_members = await asyncio.to_thread(active_target.calibration_members)
+                    except ValueError as exc:
+                        active_target = None
+                        await ws.send_json({"type": "error", "message": str(exc)})
+                        continue
                     strand_count = len(scan_members)
                     led_count = strand_count * LED_COUNT
                     total_razer = strand_count * RAZER_COUNT
