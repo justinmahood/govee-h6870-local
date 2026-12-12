@@ -5,7 +5,7 @@ from __future__ import annotations
 import colorsys
 import math
 import random
-from typing import Callable
+from typing import Callable, Sequence
 from xml.sax.saxutils import escape as xml_escape
 
 from .colors import PALETTES, RGB
@@ -25,7 +25,7 @@ def scale_rgb(c: RGB, f: float) -> RGB:
     return (clamp8(c[0] * f), clamp8(c[1] * f), clamp8(c[2] * f))
 
 
-def lerp_palette(palette: list[RGB], u: float) -> RGB:
+def lerp_palette(palette: Sequence[RGB], u: float) -> RGB:
     if not palette:
         r, g, b = colorsys.hsv_to_rgb(u % 1.0, 1.0, 1.0)
         return (clamp8(r * 255), clamp8(g * 255), clamp8(b * 255))
@@ -86,7 +86,7 @@ def export_xlights_xml(points: list[Point3D], name: str = "Tree 3D", grid_xy: in
 # Signature: builder(points, speed_getter, palette_getter) -> (t -> one RGB tuple per point)
 
 EffectRenderer = Callable[[float], list[RGB]]
-EffectBuilder = Callable[[list[Point3D], Callable[[], float], Callable[[], list[RGB]]], EffectRenderer]
+EffectBuilder = Callable[[list[Point3D], Callable[[], float], Callable[[], Sequence[RGB]]], EffectRenderer]
 
 
 def _speed_factor(speed_pct: float) -> float:

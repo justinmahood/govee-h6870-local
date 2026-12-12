@@ -48,6 +48,19 @@ class TestOwnership(unittest.TestCase):
         self.dev.push_music_frame(self.frame)
         self.assertEqual(self.dev.mode, "music")
 
+    def test_tuple_frames_reach_each_live_input_with_boolean_reverse(self):
+        self.dev.reverse = 1
+        self.assertIs(self.dev.reverse, True)
+        frame = tuple((i, 0, 0) for i in range(250))
+        for push in (self.dev.push_external_ddp_frame, self.dev.push_music_frame, self.dev.push_designer_frame):
+            with self.subTest(push=push.__name__):
+                self.client.razer_colors.reset_mock()
+                push(frame)
+                self.client.razer_colors.assert_called_once()
+                self.assertEqual(self.client.razer_colors.call_args.args[0][0], (248, 0, 0))
+        self.dev.reverse = 0
+        self.assertIs(self.dev.reverse, False)
+
     def test_invalid_frame_cannot_claim_output(self):
         self.client.reset_mock()
         with self.assertRaises(ValueError):

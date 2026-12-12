@@ -23,6 +23,12 @@ class TestH6870Driver(unittest.TestCase):
         self.trace.attach_mock(self.client, "lan")
         self.trace.attach_mock(self.clock.sleep, "sleep")
 
+    def test_reverse_is_always_boolean(self):
+        driver = H6870Driver(self.client, reverse=1)
+        self.assertIs(driver.reverse, True)
+        driver.reverse = 0
+        self.assertIs(driver.reverse, False)
+
     def test_reuse_stream_then_restore_brightness_and_color_in_order(self):
         self.driver.ensure_stream(42)
         self.driver.ensure_stream(42)

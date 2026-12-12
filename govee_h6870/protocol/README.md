@@ -23,6 +23,8 @@ with GoveeLanClient("192.168.1.50") as client:
 
 Use `discover()` to list LAN devices. `resolve_device_ip()` accepts an explicit address, then checks `GOVEE_H6870_IP`, a local `.env`, and finally LAN discovery.
 
+The built-in `PALETTES` mapping and its color tuples are read-only. To customize a scene, edit a copy such as `colors = list(PALETTES["Aurora"])` and pass it to `build_scene_frames(scene, colors=colors)`.
+
 ## Stream RGB frames
 
 Each input frame has 250 RGB tuples in physical order. The H6870 accepts 243 Razer pixels, so the mapping averages the seven pairs that share a pixel. The caller controls timing and releases streaming mode when finished.
