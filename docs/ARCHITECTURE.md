@@ -10,9 +10,10 @@ flowchart LR
     Engine --> Effects["Effects and geometry"]
     Effects --> Frames["Logical RGB frames"]
     Frames --> Virtual["VirtualOutput"]
-    Frames --> Adapter["H6870Output"]
+    Frames --> Adapter["H6870Driver"]
+    Engine -->|Commands, status and calibration| Adapter
     Adapter --> Control["H6870 control library"]
-    Engine -->|Device commands and calibration| Control
+    Engine -->|Discovery and scene catalog| Control
     CLI["Direct CLI and library callers"] --> Control
     Control --> Strand["H6870 controller"]
 ```
@@ -50,19 +51,25 @@ render_sample(preview)
 print(preview.last_frame[:3])
 ```
 
-`VirtualOutput` retains only the latest frame in memory. [H6870Output](../govee_h6870/outputs.py) takes an already armed LAN client. It reverses the logical colors when configured, then uses the control library's mapping to pair the correct LEDs at each end. Both the strand's stream worker and live sources use this adapter under the same I/O lock. Camera calibration addresses the 243 controller pixels directly. Applying the adapter to those patterns would pair them a second time.
+`VirtualOutput` retains only the latest frame in memory. [H6870Output](../govee_h6870/outputs.py) takes an already armed LAN client. It reverses the logical colors when configured, then uses the control library's mapping to pair the correct LEDs at each end. The managed driver reuses this mapping for logical frames. Camera calibration addresses the 243 controller pixels directly and bypasses both reversal and pairing.
+
+## Managed devices
 
 [DeviceCapabilities](../govee_h6870/devices.py) describes the controls available to the engine. Strand and group snapshots include a `capabilities` object. The H6870 has 250 logical pixels (`pixel_count`), 243 raw calibration addresses (`calibration_pixel_count`), an inclusive `kelvin_range` of 2000–9000 K, `onboard_scenes` and `status_readback`. A zero calibration count or a null Kelvin range means that feature is unavailable. Power, brightness, RGB and logical frame writes are common to all strands.
 
 Group snapshots sum pixel counts and report the shared temperature range and features of registered members. Calibration requires support from every member. An empty group reports null capabilities. Commands use the common range before dispatch. Unsupported white and onboard scene requests fail before changing preferences, stopping streams or issuing writes. Streamed effects and presets remain available independently of onboard scenes.
 
-The device registry, group configuration, calibration and Home Assistant integration still target H6870 strands. A new output can consume the renderers directly. Exposing a new device in the server also requires integration with its command and lifecycle handling.
+[DeviceDriver](../govee_h6870/devices.py) extends `FrameOutput` with synchronous control and lifecycle methods. The default [H6870Driver](../govee_h6870/outputs.py) owns its LAN client, translates status replies, sequences power and color changes, uploads scenes and tracks whether the controller is armed. It handles the hardware delays between packets. The engine decides when to render, which source can write and what to restore when it finishes.
+
+A caller can pass a driver to `H6870Device(..., driver=driver)` without opening a LAN socket. Its frame size must match its capabilities. The strand sets the driver's reversal flag from its configuration, serializes writes, and closes the driver on shutdown. Status reads can overlap writes. A driver without status readback is considered available without recording a last-seen time. The [driver tests](../tests/test_drivers.py) exercise this path with a 37-pixel in-memory output.
+
+The server registry, group geometry, calibration workflows and Home Assistant integration still target H6870 strands. Driver injection is available to Python callers. There is no new device type in the server configuration.
 
 ## Device state and frame sources
 
-`DeviceManager` holds the strand registry and publishes updates to WebSocket subscribers. Each `H6870Device` holds the engine's view of the strand, owns its UDP client, and serializes writes through an I/O lock. On registration it tries to read device status. Later state changes generally reflect what the engine has sent to the controller.
+`DeviceManager` holds the strand registry and publishes updates to WebSocket subscribers. Each `H6870Device` holds the engine's view of the strand and shares one driver and I/O lock across local streams, live sources and manual commands. On registration it tries to read device status. Later state changes generally reflect what the engine has sent to the controller.
 
-An onboard scene is uploaded and activated with `ptReal`. The controller then runs the effect. For streamed effects, the engine renders 250 RGB values per strand, maps them to 243 addressable entries, and sends `razer` frames. The default target is 30 FPS. The strand setting allows 5 FPS up to the configured maximum, which defaults to 50 FPS. Groups accept 10–50 FPS. Actual throughput depends on the host and workload.
+An onboard scene is uploaded and activated with `ptReal`. The controller then runs the effect. For streamed effects, the engine renders 250 RGB values per strand. The driver maps them to 243 addressable entries and sends `razer` frames. The default target is 30 FPS. The strand setting allows 5 FPS up to the configured maximum, which defaults to 50 FPS. Groups accept 10–50 FPS. Actual throughput depends on the host and workload.
 
 Each local strand or group stream has its own [FramePacer](../govee_h6870/engine/pacing.py). The first frame starts a monotonic animation clock. Changing FPS wakes the worker and schedules the next frame relative to the most recent frame start. Elapsed animation time continues across the change. Small wakeup delays preserve the scheduled cadence. If rendering or I/O runs past the next deadline, the worker starts the next frame as soon as the output permits and schedules a fresh interval from there. Stopping a stream interrupts its wait.
 

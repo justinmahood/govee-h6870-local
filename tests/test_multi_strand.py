@@ -195,8 +195,8 @@ class TestMultiStrandServer(AioHTTPTestCase):
         self._data_dir = Path(self._tmp.name)
         self._patcher = patch("govee_h6870.engine.device_manager.GoveeLanClient")
         mock_cls = self._patcher.start()
-        mock_inst = mock_cls.return_value
-        mock_inst.get_status.return_value = {
+        self.controller = mock_cls.return_value
+        self.controller.get_status.return_value = {
             "onOff": 1,
             "brightness": 80,
             "color": {"r": 255, "g": 120, "b": 40},
@@ -280,8 +280,8 @@ class TestMultiStrandServer(AioHTTPTestCase):
         from govee_h6870.engine.server import KEY_MANAGER
         mgr = self.app[KEY_MANAGER]
         stale_dev2 = mgr.devices[dev2["id"]]
-        stale_dev2._client.razer_colors.side_effect = OSError(9, "Bad file descriptor")
-        stale_dev2._client.set_power.side_effect = OSError(9, "Bad file descriptor")
+        self.controller.razer_colors.side_effect = OSError(9, "Bad file descriptor")
+        self.controller.set_power.side_effect = OSError(9, "Bad file descriptor")
 
         rd = await self.client.delete(f"/api/devices/{dev2['id']}")
         self.assertEqual(rd.status, 200)

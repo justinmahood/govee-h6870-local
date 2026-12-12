@@ -310,7 +310,13 @@ class _FakeClient:
 class TestLiveMapperWebSocket(AioHTTPTestCase):
     async def get_application(self):
         self._tmp = tempfile.TemporaryDirectory()
-        self._patch = patch("govee_h6870.engine.device_manager.GoveeLanClient", _FakeClient)
+        self.controllers: dict[str, _FakeClient] = {}
+
+        def connect(ip: str) -> _FakeClient:
+            self.controllers[ip] = _FakeClient(ip)
+            return self.controllers[ip]
+
+        self._patch = patch("govee_h6870.engine.device_manager.GoveeLanClient", connect)
         self._patch.start()
         opts = {
             "devices": [
@@ -451,11 +457,11 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
             await self._send_views(ws)
             await ws.send_json({"type": "finish"})
             self.assertIn("No active scan", (await ws.receive_json(timeout=2))["message"])
-        self.assertEqual(spare._client.sent_frames, [])
+        self.assertEqual(self.controllers[spare.ip].sent_frames, [])
         for dev in (first, second):
             self.assertIsNone(dev._owner)
             self.assertFalse(dev._hw_brightness_dimmed)
-            self.assertEqual(dev._client.brightness_calls[-1], dev.brightness)
+            self.assertEqual(self.controllers[dev.ip].brightness_calls[-1], dev.brightness)
 
     async def test_removal_during_scan_restores_surviving_members(self):
         manager = self.app[KEY_MANAGER]
@@ -590,7 +596,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
             self.assertIsNone(dev._arbiter.active_source(), f"Expected arbiter lease released on {dev_id}")
             self.assertNotEqual(dev.mode, "mapper", f"Expected mode restored on {dev_id}")
             self.assertFalse(dev._hw_brightness_dimmed, f"Expected hardware brightness restored on {dev_id}")
-            self.assertEqual(dev._client.brightness_calls[-1], dev.brightness)
+            self.assertEqual(self.controllers[dev.ip].brightness_calls[-1], dev.brightness)
 
     async def test_ws_mapper_cancel_releases_device_lease(self) -> None:
         dev = self.app[KEY_MANAGER].devices["h6870_0210"]
@@ -618,8 +624,8 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
         self.assertIsNone(dev._arbiter.active_source())
         self.assertNotEqual(dev.mode, "mapper")
         self.assertFalse(dev._hw_brightness_dimmed)
-        if dev._client.brightness_calls:
-            self.assertEqual(dev._client.brightness_calls[-1], 90)
+        if self.controllers[dev.ip].brightness_calls:
+            self.assertEqual(self.controllers[dev.ip].brightness_calls[-1], 90)
 
     async def test_ws_mapper_abrupt_disconnect_and_malformed_payloads(self) -> None:
         dev = self.app[KEY_MANAGER].devices["h6870_0210"]
@@ -669,7 +675,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
         self.assertIsNone(dev._arbiter.active_source())
         self.assertNotEqual(dev.mode, "mapper")
         self.assertFalse(dev._hw_brightness_dimmed)
-        self.assertEqual(dev._client.brightness_calls[-1], 85)
+        self.assertEqual(self.controllers[dev.ip].brightness_calls[-1], 85)
 
     async def test_brightness_restoration_off_preempted_override_and_closed_guards(self) -> None:
         mgr = self.app[KEY_MANAGER]
@@ -679,36 +685,36 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
         # (a) Strand started OFF: hardware brightness must restore BEFORE set_power(False)
         dev.apply_command({"brightness": 95})
         dev.apply_command({"on": False})
-        dev._client.brightness_calls.clear()
-        dev._client.power_calls.clear()
+        self.controllers[dev.ip].brightness_calls.clear()
+        self.controllers[dev.ip].power_calls.clear()
         dev.mapper_show_colors(frame, arm=True, source="mapper_live:off_case")
         self.assertTrue(dev._hw_brightness_dimmed)
-        self.assertEqual(dev._client.brightness_calls[-1], 30)
+        self.assertEqual(self.controllers[dev.ip].brightness_calls[-1], 30)
         dev.release_realtime_source("mapper_live:off_case")
         self.assertFalse(dev._hw_brightness_dimmed)
-        self.assertEqual(dev._client.brightness_calls[-1], 95)
+        self.assertEqual(self.controllers[dev.ip].brightness_calls[-1], 95)
         self.assertFalse(dev.on)
-        self.assertEqual(dev._client.power_calls[-1], False)
+        self.assertEqual(self.controllers[dev.ip].power_calls[-1], False)
 
         # (b) Preempted successor (Sendspin active while mapper finishes): brightness still restores
         dev.apply_command({"on": True, "brightness": 88, "rgb": [255, 100, 50]})
         dev.push_music_frame([(255, 0, 0)] * LED_COUNT, source="sendspin")
-        dev._client.brightness_calls.clear()
+        self.controllers[dev.ip].brightness_calls.clear()
         dev.mapper_show_colors(frame, arm=True, source="mapper_live:succ_case")
-        self.assertEqual(dev._client.brightness_calls[-1], 30)
+        self.assertEqual(self.controllers[dev.ip].brightness_calls[-1], 30)
         dev.release_realtime_source("mapper_live:succ_case")
         self.assertFalse(dev._hw_brightness_dimmed)
-        self.assertEqual(dev._client.brightness_calls[-1], 88)
+        self.assertEqual(self.controllers[dev.ip].brightness_calls[-1], 88)
         dev.release_realtime_source("sendspin")
 
         # (c) Manual command mid-scan (rgb without brightness): brightness still restores
         dev.apply_command({"on": True, "brightness": 77, "rgb": [200, 200, 200]})
-        dev._client.brightness_calls.clear()
+        self.controllers[dev.ip].brightness_calls.clear()
         dev.mapper_show_colors(frame, arm=True, source="mapper_live:manual_case")
-        self.assertEqual(dev._client.brightness_calls[-1], 30)
+        self.assertEqual(self.controllers[dev.ip].brightness_calls[-1], 30)
         dev.apply_command({"rgb": [0, 255, 0]})
         self.assertFalse(dev._hw_brightness_dimmed)
-        self.assertEqual(dev._client.brightness_calls[-1], 77)
+        self.assertEqual(self.controllers[dev.ip].brightness_calls[-1], 77)
 
         # (d) Closed device guards on mapper_show_colors & mapper_save_result
         dev2 = mgr.devices["h6870_0211"]
