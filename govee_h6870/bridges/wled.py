@@ -11,6 +11,7 @@ WLED AudioReactive V2 UDP packets (UDP 11988) to drive our 12 3D tree visualizer
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import replace
 from functools import reduce
@@ -72,7 +73,7 @@ def _device_mac_hex(dev_id: str) -> str:
 
 
 class _AudioSyncProtocol(asyncio.DatagramProtocol):
-    def __init__(self, on_packet) -> None:
+    def __init__(self, on_packet: Callable[[dict[str, Any]], None]) -> None:
         self._on_packet = on_packet
 
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
