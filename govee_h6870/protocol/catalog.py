@@ -7,7 +7,8 @@ import json
 from pathlib import Path
 from typing import Any
 
-from .lan import RGB, build_ble_frame
+from .colors import PALETTES, RGB
+from .lan import build_ble_frame
 
 CATALOG_PATH = Path(__file__).with_name("scenes_h6870_raw.json")
 
@@ -15,18 +16,6 @@ FIRST_CAPACITY = 15
 NEXT_CAPACITY = 17
 SCENE_HEADERS = {1: 0x01, 2: 0x02, 3: 0x07, 4: 0x04, 5: 0x58, 6: 0x0A}
 DIY_HEADERS = {0x00: [0x04], 0x41: [0x58, 0x5A]}
-
-# Curated palettes usable for both live type=5 onboard synthesis and 2D/3D streams
-PALETTES: dict[str, list[RGB]] = {
-    "Default": [],
-    "Christmas Classic": [(255, 16, 10), (10, 220, 35), (255, 175, 25), (255, 235, 190)],
-    "Candy Cane": [(255, 10, 10), (255, 235, 210)],
-    "Warm Starlight": [(255, 165, 35), (255, 210, 90), (255, 120, 20), (255, 240, 185)],
-    "Winter Ice": [(80, 180, 255), (20, 90, 255), (225, 245, 255), (140, 80, 255)],
-    "Aurora": [(0, 255, 120), (0, 190, 255), (120, 50, 255), (255, 40, 180)],
-    "Cyberpunk": [(255, 0, 140), (0, 220, 255), (130, 0, 255), (255, 210, 0)],
-    "Cozy Fireplace": [(255, 35, 0), (255, 110, 0), (255, 185, 30), (180, 15, 0)],
-}
 
 # Curated defaults for clients that show a subset of the catalog.
 FAVORITE_SCENE_NAMES = [

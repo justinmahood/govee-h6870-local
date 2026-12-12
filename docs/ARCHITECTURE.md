@@ -7,8 +7,12 @@ flowchart LR
     UI["Web UI and Home Assistant"] --> API["HTTP and WebSocket"]
     API --> Engine["DeviceManager and H6870Device"]
     Bridges["Sendspin, WLED, DDP and Art-Net"] --> Engine
-    Engine --> Effects["Renderers and geometry"]
-    Engine --> Control["H6870 control library"]
+    Engine --> Effects["Effects and geometry"]
+    Effects --> Frames["Logical RGB frames"]
+    Frames --> Virtual["VirtualOutput"]
+    Frames --> Adapter["H6870Output"]
+    Adapter --> Control["H6870 control library"]
+    Engine -->|Device commands and calibration| Control
     CLI["Direct CLI and library callers"] --> Control
     Control --> Strand["H6870 controller"]
 ```
@@ -26,7 +30,29 @@ The [control library](../govee_h6870/protocol/README.md) owns discovery, LAN and
 
 Both builds use the same control source. While the standalone distribution is unpublished, the root wheel bundles it under `govee_h6870.protocol` so existing installations, CLI scripts and add-on builds remain self-contained. The two wheels have distinct module paths and can be installed together. Use one import path consistently in a given application because each loads its own Python classes. The former `govee_h6870.scenes.catalog` path re-exports the bundled catalog.
 
-The next boundary is between rendering and device output. Renderers still default to the H6870 strand size. Moving frame size and geometry into explicit inputs will let another output consume the same rendered frames while Govee packet encoding stays in the control library. The engine continues to own scheduling, arbitration and persistence.
+## Rendering and outputs
+
+The [rendering package](../govee_h6870/rendering/) defines the geometry and frame interfaces within the root distribution. An ordered list of `(x, y, z)` points defines the layout. Effects produce one `(r, g, b)` tuple per point in the same order, with integer channels from 0 to 255. A frame can be a list or another sequence. A renderer built with `STREAM_EFFECTS` keeps its points across frames. Rebuild it when the point count changes. Music and preset renderers resize their buffers as the supplied points change.
+
+An output implements `FrameOutput` by exposing `pixel_count` and a synchronous `write_frame(frame)` method. It checks the frame length, consumes the colors and copies any data it needs after returning. The caller owns pacing and any connection lifecycle. This example works offline from a checkout or a base installation of `govee-h6870`.
+
+```python
+from govee_h6870.effects import STREAM_EFFECTS
+from govee_h6870.rendering import FrameOutput, VirtualOutput, generate_cone_spiral
+
+def render_sample(output: FrameOutput) -> None:
+    points = generate_cone_spiral(output.pixel_count)
+    render = STREAM_EFFECTS["3D: Double Helix"](points, lambda: 50, lambda: [])
+    output.write_frame(render(0.5))
+
+preview = VirtualOutput(37)
+render_sample(preview)
+print(preview.last_frame[:3])
+```
+
+`VirtualOutput` retains only the latest frame in memory. [H6870Output](../govee_h6870/outputs.py) takes an already armed LAN client. It reverses the logical colors when configured, then uses the control library's mapping to pair the correct LEDs at each end. Both the strand's stream worker and live sources use this adapter under the same I/O lock. Camera calibration addresses the 243 controller pixels directly. Applying the adapter to those patterns would pair them a second time.
+
+The device registry, group configuration, calibration and Home Assistant integration still target H6870 strands. A new output can consume the renderers directly. Exposing a new device in the server also requires integration with its command and lifecycle handling.
 
 ## Device state and frame sources
 

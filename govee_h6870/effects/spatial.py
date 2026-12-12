@@ -1,19 +1,24 @@
-"""2D & 3D volumetric real-time effects, 3D tree triangulation, and xLights .xmodel export."""
+"""Spatial effects and xLights export in logical pixel order."""
 
 from __future__ import annotations
 
-from collections import Counter
 import colorsys
-import json
 import math
-from pathlib import Path
 import random
-from typing import Any, Callable
+from typing import Callable
 from xml.sax.saxutils import escape as xml_escape
 
-from ..protocol import LED_COUNT, PALETTES, RAZER_COUNT, RGB, razer_index_to_physical_250
+from ..protocol.colors import PALETTES
+from ..rendering import Point3D, RGB, geometry
+from ..rendering.geometry import compose_unified_points, normalize_yaw_deg, rotate_points_z
 
-Point3D = tuple[float, float, float]
+# Preserve imports used by existing mapping clients.
+from .calibration import LED_COUNT, RAZER_COUNT, razer_index_to_physical_250, triangulate_captures
+
+
+def density_scale(pixel_count: int) -> float:
+    """Scale scroll speed and particle density from the original 250-point preset tuning."""
+    return max(1.0, pixel_count / 250.0)
 
 
 def clamp8(v: float) -> int:
@@ -48,219 +53,8 @@ def generate_cone_spiral(
     top_down: bool = False,
     clockwise: bool = True,
 ) -> list[Point3D]:
-    pts: list[Point3D] = []
-    direction = -1.0 if clockwise else 1.0
-    for i in range(count):
-        u = i / max(1, count - 1)
-        z = 1.0 - math.sqrt(max(0.0, 1.0 - u))
-        if top_down:
-            z = 1.0 - z
-        radius = max(0.04, 1.0 - 0.92 * z)
-        theta = direction * turns * math.tau * z
-        pts.append((radius * math.cos(theta), radius * math.sin(theta), z))
-    return pts
-
-
-def _median(vals: list[float]) -> float:
-    s = sorted(vals)
-    return s[len(s) // 2]
-
-
-def compose_unified_points(
-    member_points: list[list[Point3D]],
-    arrangement: str = "stacked",
-    offsets: list[Point3D] | None = None,
-) -> list[Point3D]:
-    """Combine multiple 250-LED strand point clouds into one canonical 3D canvas.
-
-    - ``stacked``: maps strand ``i`` into vertical slice ``z in [i/M, (i+1)/M]``
-      (ideal for two strands wrapped bottom + top on one tall tree).
-    - ``interleaved``: wraps all ``M`` strands across the full height ``z in [0, 1]``
-      with each strand rotated by ``i * (2*pi / M)`` around the Z axis for double
-      density on the same tree.
-    - ``side_by_side``: translates each strand by its ``(dx, dy, dz)`` offset
-      (defaulting to evenly spaced positions along X) and normalizes the combined
-      bounding volume into ``x, y in [-1, 1]`` and ``z in [0, 1]`` while preserving
-      aspect ratio.
-    """
-    m = len(member_points)
-    if m == 0:
-        return []
-    if m == 1 and not offsets:
-        return list(member_points[0])
-
-    arr = (arrangement or "stacked").strip().lower()
-    if arr == "interleaved":
-        out: list[Point3D] = []
-        for i, pts in enumerate(member_points):
-            phi = (i * math.tau) / m
-            cos_p, sin_p = math.cos(phi), math.sin(phi)
-            dx = float(offsets[i][0]) if offsets and i < len(offsets) else 0.0
-            dy = float(offsets[i][1]) if offsets and i < len(offsets) else 0.0
-            dz = float(offsets[i][2]) if offsets and i < len(offsets) else 0.0
-            for x, y, z in pts:
-                rx = float(x) * cos_p - float(y) * sin_p + dx
-                ry = float(x) * sin_p + float(y) * cos_p + dy
-                rz = max(0.0, min(1.0, float(z) + dz))
-                out.append((max(-1.1, min(1.1, rx)), max(-1.1, min(1.1, ry)), rz))
-        return out
-
-    if arr == "side_by_side":
-        raw: list[Point3D] = []
-        for i, pts in enumerate(member_points):
-            if offsets and i < len(offsets):
-                dx, dy, dz = float(offsets[i][0]), float(offsets[i][1]), float(offsets[i][2])
-            else:
-                dx, dy, dz = (i - (m - 1) / 2.0) * 2.2, 0.0, 0.0
-            for x, y, z in pts:
-                raw.append((x + dx, y + dy, z + dz))
-        if not raw:
-            return []
-        xs = [p[0] for p in raw]
-        ys = [p[1] for p in raw]
-        zs = [p[2] for p in raw]
-        cx = 0.5 * (min(xs) + max(xs))
-        cy = 0.5 * (min(ys) + max(ys))
-        span_xy = max(1.0, max(abs(x - cx) for x in xs), max(abs(y - cy) for y in ys))
-        zmin, zmax = min(zs), max(zs)
-        zspan = zmax - zmin
-        if zspan < 1e-4:
-            return [((x - cx) / span_xy, (y - cy) / span_xy, 0.5) for x, y, _z in raw]
-        return [((x - cx) / span_xy, (y - cy) / span_xy, (z - zmin) / zspan) for x, y, z in raw]
-
-    # Default: stacked vertically along Z (bottom strand -> lower slice, top strand -> upper slice)
-    out: list[Point3D] = []
-    for i, pts in enumerate(member_points):
-        dx = float(offsets[i][0]) if offsets and i < len(offsets) else 0.0
-        dy = float(offsets[i][1]) if offsets and i < len(offsets) else 0.0
-        dz = float(offsets[i][2]) if offsets and i < len(offsets) else 0.0
-        for x, y, z in pts:
-            zc = max(0.0, min(1.0, float(z)))
-            z_new = max(0.0, min(1.0, (i + zc) / m + dz))
-            out.append((max(-1.1, min(1.1, float(x) + dx)), max(-1.1, min(1.1, float(y) + dy)), z_new))
-    return out
-
-
-def triangulate_captures(
-    captures: list[dict[str, Any]],
-    count: int = LED_COUNT,
-    *,
-    strand_count: int | None = None,
-) -> dict[str, Any]:
-    if not captures:
-        raise ValueError("No captures available.")
-    strands = max(1, int(strand_count if strand_count is not None else max(1, round(count / LED_COUNT))))
-    total_razer = RAZER_COUNT * strands
-    obs: dict[int, list[tuple[float, float, float]]] = {}
-    for cap in captures:
-        theta = math.radians(float(cap["angle_deg"]))
-        pts_list = cap.get("points", [])
-        if not pts_list:
-            continue
-        bins = Counter((round(float(p["u"]) * 25), round(float(p["v"]) * 25)) for p in pts_list)
-        bad_bins = {b for b, cnt in bins.items() if cnt >= 4}
-        clean_pts = [
-            p for p in pts_list if (round(float(p["u"]) * 25), round(float(p["v"]) * 25)) not in bad_bins
-        ]
-        if not clean_pts:
-            continue
-        u_med = _median([float(p["u"]) for p in clean_pts])
-        for item in clean_pts:
-            r_idx = int(item["index"])
-            if 0 <= r_idx < total_razer:
-                u = float(item["u"]) - u_med
-                v = float(item["v"])
-                strand_i = r_idx // RAZER_COUNT
-                local_r = r_idx % RAZER_COUNT
-                base_phys = strand_i * LED_COUNT
-                for phys_idx in razer_index_to_physical_250(local_r):
-                    target_idx = base_phys + phys_idx
-                    if 0 <= target_idx < count:
-                        obs.setdefault(target_idx, []).append((theta, u, v))
-    if not obs:
-        raise ValueError("No valid LED observations found across captures.")
-
-    raw_pts: dict[int, Point3D] = {}
-    multi_view = 0
-    single_view = 0
-    for idx, samples in obs.items():
-        z_est = sum(v for _, _, v in samples) / len(samples)
-        if len(samples) >= 2:
-            a00 = a01 = a11 = b0 = b1 = 0.0
-            for th, u, _v in samples:
-                c0, c1 = -math.sin(th), math.cos(th)
-                a00 += c0 * c0
-                a01 += c0 * c1
-                a11 += c1 * c1
-                b0 += c0 * u
-                b1 += c1 * u
-            det = a00 * a11 - a01 * a01
-            if abs(det) > 1e-3:
-                raw_pts[idx] = ((a11 * b0 - a01 * b1) / det, (-a01 * b0 + a00 * b1) / det, z_est)
-                multi_view += 1
-                continue
-        th, u, _v = samples[0]
-        raw_pts[idx] = (-u * math.sin(th) + 0.15 * math.cos(th), u * math.cos(th) + 0.15 * math.sin(th), z_est)
-        single_view += 1
-
-    known = sorted(raw_pts.keys())
-    pts: list[Point3D] = [(0.0, 0.0, 0.0)] * count
-    for i in range(count):
-        if i in raw_pts:
-            pts[i] = raw_pts[i]
-        else:
-            prev_i = max((k for k in known if k < i), default=None)
-            next_i = min((k for k in known if k > i), default=None)
-            if prev_i is not None and next_i is not None:
-                a = (i - prev_i) / (next_i - prev_i)
-                p0, p1 = raw_pts[prev_i], raw_pts[next_i]
-                pts[i] = (p0[0] + a * (p1[0] - p0[0]), p0[1] + a * (p1[1] - p0[1]), p0[2] + a * (p1[2] - p0[2]))
-            elif prev_i is not None:
-                pts[i] = raw_pts[prev_i]
-            else:
-                assert next_i is not None
-                pts[i] = raw_pts[next_i]
-
-    cx = sum(p[0] for p in pts) / count
-    cy = sum(p[1] for p in pts) / count
-    zs = [p[2] for p in pts]
-    zmin, zmax = min(zs), max(zs)
-    zspan = max(1e-4, zmax - zmin)
-    radii = sorted(math.hypot(p[0] - cx, p[1] - cy) for p in pts)
-    scale_r = max(1e-4, radii[int(len(radii) * 0.97)])
-
-    norm = [
-        (max(-1.1, min(1.1, (x - cx) / scale_r)), max(-1.1, min(1.1, (y - cy) / scale_r)), (z - zmin) / zspan)
-        for x, y, z in pts
-    ]
-
-    outliers = 0
-    final_leds = []
-    for i in range(count):
-        strand_start = (i // LED_COUNT) * LED_COUNT
-        strand_end = min(count, strand_start + LED_COUNT)
-        win = norm[max(strand_start, i - 4) : min(strand_end, i + 5)]
-        mx, my, mz = _median([p[0] for p in win]), _median([p[1] for p in win]), _median([p[2] for p in win])
-        x, y, z = norm[i]
-        if math.sqrt((x - mx) ** 2 + (y - my) ** 2 + (z - mz) ** 2) > 0.40:
-            x, y, z = mx, my, mz
-            outliers += 1
-        final_leds.append(
-            {"index": i, "x": round(x, 4), "y": round(y, 4), "z": round(z, 4), "observed_views": len(obs.get(i, []))}
-        )
-
-    return {
-        "sku": "H6870",
-        "led_count": count,
-        "captures_used": len(captures),
-        "stats": {
-            "multi_view_leds": multi_view,
-            "single_view_leds": single_view,
-            "interpolated_leds": count - multi_view - single_view,
-            "outliers_repaired": outliers,
-        },
-        "leds": final_leds,
-    }
+    """Compatibility entry point with the original single-strand default."""
+    return geometry.generate_cone_spiral(count, turns, top_down, clockwise)
 
 
 def export_xlights_xml(points: list[Point3D], name: str = "Govee H6870 Tree 3D", grid_xy: int = 40, grid_z: int = 60) -> str:
@@ -303,7 +97,7 @@ def export_xlights_xml(points: list[Point3D], name: str = "Govee H6870 Tree 3D",
 
 
 # ---------- Unified 2D & 3D Real-Time Stream Effects ----------
-# Signature: builder(points, speed_getter, palette_getter) -> (t -> list[RGB] of len 250)
+# Signature: builder(points, speed_getter, palette_getter) -> (t -> one RGB tuple per point)
 
 EffectRenderer = Callable[[float], list[RGB]]
 EffectBuilder = Callable[[list[Point3D], Callable[[], float], Callable[[], list[RGB]]], EffectRenderer]
@@ -990,44 +784,6 @@ def _eff_3d_campfire(points: list[Point3D], get_speed, _get_pal) -> EffectRender
     return render
 
 
-def normalize_yaw_deg(raw: Any) -> int:
-    """Normalize a user-supplied yaw angle to integer degrees in [-180, 180], rejecting NaN/Inf/bool."""
-    if isinstance(raw, bool):
-        return 0
-    try:
-        val = float(raw)
-    except (TypeError, ValueError):
-        return 0
-    if not math.isfinite(val):
-        return 0
-    deg = int(round(val))
-    norm = ((deg + 180) % 360) - 180
-    return 180 if norm == -180 and deg > 0 else norm
-
-
-def rotate_points_z(points: list[Point3D], yaw_deg: float) -> list[Point3D]:
-    """Rotate 3D points around the vertical Z axis so azimuth ``yaw_deg`` faces canonical front (-Y).
-
-    Positive ``yaw_deg`` shifts directional 3D effects (such as Tree Face and
-    Singing Tree) clockwise / to the right as seen looking at the front of the tree.
-    """
-    try:
-        val = float(yaw_deg)
-    except (TypeError, ValueError):
-        return list(points)
-    if not math.isfinite(val):
-        return list(points)
-    deg = val % 360.0
-    if deg > 180.0:
-        deg -= 360.0
-    if abs(deg) < 1e-4:
-        return list(points)
-    rad = math.radians(-deg)
-    ca = math.cos(rad)
-    sa = math.sin(rad)
-    return [(x * ca - y * sa, x * sa + y * ca, z) for x, y, z in points]
-
-
 def compute_face_frame(points: list[Point3D]) -> tuple[float, float, float]:
     """Compute true horizontal trunk center ``(cx, cy, r_med)`` for angular conical face mapping.
 
@@ -1287,8 +1043,10 @@ def _eff_2d_fire(points: list[Point3D], get_speed, _get_pal) -> EffectRenderer:
                 heat[i] = max(0.0, heat[i] - rng.uniform(0.002, 0.014) * (0.5 + i / n))
             for i in range(n - 1, 2, -1):
                 heat[i] = (heat[i - 1] + heat[i - 2] + heat[i - 3]) / 3.0
-            heat[2] = (heat[1] + heat[0]) / 2.0
-            heat[1] = heat[0]
+            if n >= 3:
+                heat[2] = (heat[1] + heat[0]) / 2.0
+            if n >= 2:
+                heat[1] = heat[0]
             for i in range(min(18, n)):
                 heat[i] = min(1.0, max(heat[i], rng.uniform(0.55, 1.0)))
             for _ in range(3):

@@ -13,27 +13,20 @@ import time
 from typing import Any, Callable
 
 from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState
+from ..effects.calibration import triangulate_captures
 from ..effects.composer import ComposedEffectRenderer
-from ..effects.spatial import (
-    STREAM_EFFECTS,
-    Point3D,
-    export_xlights_xml,
-    generate_cone_spiral,
-    normalize_yaw_deg,
-    rotate_points_z,
-    triangulate_captures,
-)
+from ..effects.spatial import STREAM_EFFECTS, export_xlights_xml
+from ..outputs import H6870Output
 from ..protocol import (
-    LED_COUNT,
     PALETTES,
     RAZER_COUNT,
-    RGB,
     GoveeLanClient,
     SceneCatalog,
     build_scene_frames,
     discover,
-    map_250_to_243,
 )
+from ..rendering import Frame, Point3D, RGB, check_frame_size, generate_cone_spiral, rotate_points_z
+from ..rendering.geometry import normalize_yaw_deg
 from .arbiter import SYNC_POLICIES, FrameArbiter
 from .config import atomic_write_json
 from .groups import StrandGroup
@@ -89,12 +82,12 @@ class H6870Device:
         self._on_change = on_change
         self._request_readback = request_readback
         self.preset_store = preset_store or PresetStore(data_dir)
-        self.reverse = reverse
         self.turns = turns
         self.top_down = top_down
         self.max_fps = max(10, min(50, int(max_fps)))
 
         self._client = GoveeLanClient(ip)
+        self._output = H6870Output(self._client, reverse=reverse)
         self._state_lock = threading.RLock()
         self._io_lock = threading.Lock()
         self._stream_stop = threading.Event()
@@ -172,6 +165,14 @@ class H6870Device:
             {"sync_source": self.sync_source, "front_yaw_deg": self.front_yaw_deg},
         )
 
+    @property
+    def reverse(self) -> bool:
+        return self._output.reverse
+
+    @reverse.setter
+    def reverse(self, reverse: bool) -> None:
+        self._output.reverse = reverse
+
     def render_points(self) -> list[Point3D]:
         """Return 3D points rotated by ``front_yaw_deg`` so directional 3D effects face the user."""
         return rotate_points_z(self.points_3d, self.front_yaw_deg)
@@ -185,7 +186,7 @@ class H6870Device:
             try:
                 data = json.loads(self.map_file.read_text(encoding="utf-8"))
                 leds = data.get("leds", [])
-                if len(leds) == LED_COUNT:
+                if len(leds) == self._output.pixel_count:
                     self.has_camera_map = True
                     self._map_meta = {
                         "saved_at": data.get("saved_at"),
@@ -200,7 +201,7 @@ class H6870Device:
                 _LOGGER.warning("Failed loading camera map %s: %s", self.map_file, exc)
         self.has_camera_map = False
         self._map_meta = {}
-        return generate_cone_spiral(LED_COUNT, turns=self.turns, top_down=self.top_down)
+        return generate_cone_spiral(self._output.pixel_count, turns=self.turns, top_down=self.top_down)
 
     def poll_status_once(self, *, initial: bool = False, after_command: bool = False, address_changed: bool = False) -> None:
         if self._closed or (not initial and self.mode == "mapper"):
@@ -389,12 +390,9 @@ class H6870Device:
                     last_yaw = cur_yaw
                 elapsed = time.monotonic() - t0
                 leds = renderer(elapsed)
-                if self.reverse:
-                    leds = list(reversed(leds))
-                mapped = map_250_to_243(leds)
                 with self._io_lock:
                     if not stop.is_set():
-                        self._client.razer_colors(mapped)
+                        self._output.write_frame(leds)
                 frames += 1
                 next_t = t0 + frames * interval
                 wait_s = next_t - time.monotonic()
@@ -786,11 +784,13 @@ class H6870Device:
             self.release_realtime_source(self._owner)
 
     @serialized
-    def _push_live_frame(self, leds: list[RGB], source: str, mode: str, effect: str,
+    def _push_live_frame(self, leds: Frame, source: str, mode: str, effect: str,
                          ttl: float, priority: int | None = None, interactive: bool = False,
                          allow_when_off: bool = False) -> bool:
         if self._closed:
             return False
+        # Reject malformed input before it can acquire a lease or stop a running stream.
+        check_frame_size(self._output, leds)
         now = time.monotonic()
         if (self._manual_off and not allow_when_off) or not self._arbiter.try_acquire(
             source, ttl_s=ttl, now=now, custom_priority=priority, allow_when_off=(interactive or allow_when_off)
@@ -798,12 +798,11 @@ class H6870Device:
             return False
         if source == self._owner and now - self._last_live_frame < 1.0 / self.max_fps:
             return True
-        mapped = map_250_to_243(leds[::-1] if self.reverse else leds)
         self._take_owner(source)
         self._stop_stream()
         with self._io_lock:
             self._arm_razer_locked()
-            self._client.razer_colors(mapped)
+            self._output.write_frame(leds)
         self._last_live_frame = now
         if mode == "ddp":
             self._ddp_frame_times.append(now)
@@ -1025,13 +1024,13 @@ class H6870Device:
         return result
 
     def mapper_solve(self) -> dict[str, Any]:
-        result = triangulate_captures(self._captures, LED_COUNT)
+        result = triangulate_captures(self._captures, self._output.pixel_count)
         return self.mapper_save_result(result)
 
     def mapper_clear_saved(self) -> None:
         if self.map_file.is_file():
             self.map_file.unlink()
-        self.points_3d = generate_cone_spiral(LED_COUNT, turns=self.turns, top_down=self.top_down)
+        self.points_3d = generate_cone_spiral(self._output.pixel_count, turns=self.turns, top_down=self.top_down)
         self._map_meta = {}
         self.has_camera_map = False
         self._notify()
@@ -1102,7 +1101,7 @@ class H6870Device:
                 self.top_down = td_val
                 geometry_changed = True
         if geometry_changed and not self.has_camera_map:
-            self.points_3d = generate_cone_spiral(LED_COUNT, turns=self.turns, top_down=self.top_down)
+            self.points_3d = generate_cone_spiral(self._output.pixel_count, turns=self.turns, top_down=self.top_down)
             if self.mode == "stream" and self.effect:
                 self._start_stream(self.effect)
         return self.to_dict()

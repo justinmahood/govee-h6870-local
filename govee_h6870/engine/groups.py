@@ -11,17 +11,18 @@ import time
 from typing import TYPE_CHECKING, Any, Callable
 
 from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState, MusicEffectEngine
+from ..effects.calibration import triangulate_captures
 from ..effects.composer import ComposedEffectRenderer
-from ..effects.spatial import (
-    STREAM_EFFECTS,
-    Point3D,
+from ..effects.spatial import STREAM_EFFECTS, export_xlights_xml
+from ..protocol import LED_COUNT, PALETTES, RAZER_COUNT, SceneCatalog
+from ..rendering import Point3D, RGB
+from ..rendering.geometry import (
     compose_unified_points,
-    export_xlights_xml,
+    deinterleave as _scatter_interleaved,
+    interleave as _gather_interleaved,
     normalize_yaw_deg,
     rotate_points_z,
-    triangulate_captures,
 )
-from ..protocol import LED_COUNT, PALETTES, RAZER_COUNT, RGB, SceneCatalog
 from .config import atomic_write_json
 from .presets import PresetStore
 
@@ -31,25 +32,6 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 VALID_ARRANGEMENTS = ("stacked", "interleaved", "side_by_side", "joint_camera_map")
-
-
-def _gather_interleaved(items: list[Any], strand_count: int) -> list[Any]:
-    """Reorder physical [S0[0..249], S1[0..249], ...] into interleaved [S0[0], S1[0], S0[1], S1[1], ...]."""
-    out: list[Any] = []
-    for k in range(LED_COUNT):
-        for s in range(strand_count):
-            idx = s * LED_COUNT + k
-            if idx < len(items):
-                out.append(items[idx])
-    return out
-
-
-def _scatter_interleaved(items: list[Any], strand_count: int) -> list[Any]:
-    """Map interleaved render output back to physical [S0[0..249], S1[0..249], ...]."""
-    out: list[Any] = []
-    for s in range(strand_count):
-        out.extend(items[s::strand_count][:LED_COUNT])
-    return out
 
 
 def _clamp(v: float, lo: float, hi: float) -> float:

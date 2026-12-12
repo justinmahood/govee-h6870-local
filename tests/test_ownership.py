@@ -48,6 +48,34 @@ class TestOwnership(unittest.TestCase):
         self.dev.push_music_frame(self.frame)
         self.assertEqual(self.dev.mode, "music")
 
+    def test_invalid_frame_cannot_claim_output(self):
+        self.client.reset_mock()
+        with self.assertRaises(ValueError):
+            self.dev.push_designer_frame(self.frame[:-1])
+        self.assertFalse(self.client.mock_calls)
+        self.assertIsNone(self.dev._arbiter.active_source())
+        self.dev.push_external_ddp_frame(self.frame)
+        self.assertEqual(self.dev.mode, "ddp")
+
+    def test_worker_and_live_input_share_strand_mapping(self):
+        colors = [(i, 0, 0) for i in range(250)]
+        sent = threading.Event()
+        self.client.razer_colors.side_effect = lambda _: sent.set()
+        self.dev.update_config(reverse=True)
+        with patch.dict("govee_h6870.engine.device_manager.STREAM_EFFECTS",
+                        {"ramp": lambda *_: lambda _t: colors}):
+            self.dev.apply_command({"effect": "ramp"})
+            self.assertTrue(sent.wait(2))
+            self.dev._stop_stream()
+            worker_frame = self.client.razer_colors.call_args.args[0]
+            self.assertEqual((len(worker_frame), worker_frame[0]), (243, (248, 0, 0)))
+            self.client.razer_colors.reset_mock()
+            self.dev.push_external_ddp_frame(colors)
+            self.client.razer_colors.assert_called_once_with(worker_frame)
+            self.dev.update_config(reverse=False)
+            self.dev.push_music_frame(colors)
+            self.assertEqual(self.client.razer_colors.call_args.args[0][0], (0, 0, 0))
+
     def test_nested_preview_disconnect_restores_scene(self):
         scene = self.dev.apply_command({"scene": "Classic Christmas"})["effect"]
         self.dev.push_music_frame(self.frame)

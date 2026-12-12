@@ -2,20 +2,19 @@
 
 from typing import TYPE_CHECKING
 
-from .protocol import (
-    GoveeDevice,
-    GoveeLanClient,
-    LED_COUNT,
-    PALETTES,
-    RAZER_COUNT,
-    RGB,
-    SceneCatalog,
-    build_scene_frames,
-    discover,
-    map_250_to_243,
-)
-
 if TYPE_CHECKING:
+    from .protocol import (
+        GoveeDevice,
+        GoveeLanClient,
+        LED_COUNT,
+        PALETTES,
+        RAZER_COUNT,
+        RGB,
+        SceneCatalog,
+        build_scene_frames,
+        discover,
+        map_250_to_243,
+    )
     from .effects import (
         AudioState,
         ComposedEffectRenderer,
@@ -67,9 +66,16 @@ __all__ = [
 
 
 def __getattr__(name: str):
-    """Keep legacy app exports lazy so direct control never loads the engine."""
+    """Load only the subsystem that owns the requested compatibility export."""
     if name == "EngineConfig":
         from .engine.config import EngineConfig as value
+    elif name in {
+        "GoveeDevice", "GoveeLanClient", "LED_COUNT", "PALETTES", "RAZER_COUNT", "RGB",
+        "SceneCatalog", "build_scene_frames", "discover", "map_250_to_243",
+    }:
+        from . import protocol
+
+        value = getattr(protocol, name)
     elif name in __all__:
         from . import effects
 
