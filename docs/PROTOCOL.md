@@ -58,7 +58,7 @@ At `count = 243` (`rem = 7`):
 | `4..239` (236 entries) | `8..243` (236 LEDs) | 1:1 individual LEDs |
 | `240..242` (3 entries) | `244..249` (6 LEDs) | 3 pairs (2 LEDs per entry) |
 
-`map_250_to_243()` averages each edge pair when converting a 250-LED frame down to the 243-entry `razer` packet.
+[`map_250_to_243()`](../govee_h6870/protocol/layout.py) averages each edge pair when converting a 250-LED frame down to the 243-entry `razer` packet.
 
 ## 3. Built-in Scenes & Custom Onboard Synthesis (`ptReal` over UDP `4003`)
 

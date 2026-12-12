@@ -74,6 +74,10 @@ python3 cli/tree_3d.py export-xlights --out ./tree.xmodel
 
 See the [CLI scripts](cli) for animation, DDP, and BLE commands. The direct-control scripts send commands to the strand themselves. Stop any engine stream to that strand before using them.
 
+## Render without a controller
+
+The full package can render effects on any positive number of points using only Python's standard library. The [offline example](docs/ARCHITECTURE.md#rendering-and-outputs) renders a 37-pixel double helix into memory and shows how to supply your own output.
+
 ## More documentation
 
 - [Home Assistant entities and actions](docs/HOME_ASSISTANT.md)
