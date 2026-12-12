@@ -8,8 +8,8 @@ from pathlib import Path
 import threading
 from typing import Any, Mapping
 
-from ..effects.audio import MUSIC_VISUALIZERS
-from ..effects.composer import EffectPreset
+from ..rendering.audio import MUSIC_VISUALIZERS
+from ..rendering.composer import EffectPreset
 from ..rendering.spatial import STREAM_EFFECTS
 from .config import atomic_write_json
 

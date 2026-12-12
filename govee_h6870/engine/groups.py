@@ -12,12 +12,12 @@ import time
 from typing import TYPE_CHECKING, Any, Callable
 
 from ..devices import DeviceCapabilities
-from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState, MusicEffectEngine
 from ..effects.calibration import triangulate_captures
-from ..effects.composer import ComposedEffectRenderer, EffectPreset
 from ..outputs import H6870_CAPABILITIES, supports_h6870_calibration
 from ..protocol import LED_COUNT, PALETTES, RAZER_COUNT, SceneCatalog
 from ..rendering import Point3D, RGB
+from ..rendering.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState, MusicEffectEngine
+from ..rendering.composer import ComposedEffectRenderer, EffectPreset
 from ..rendering.geometry import (
     compose_unified_points,
     deinterleave as _scatter_interleaved,

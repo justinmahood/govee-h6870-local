@@ -102,7 +102,7 @@ A layer can choose its own color source.
 
 ## Generators Reference
 
-The parameter ranges below come from the [generator schema](../govee_h6870/effects/composer.py), also returned by `GET /api/presets`. The step controls the Designer slider increment.
+The parameter ranges below come from the [generator schema](../govee_h6870/rendering/composer.py), also returned by `GET /api/presets`. The step controls the Designer slider increment.
 
 ### `solid`
 

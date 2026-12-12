@@ -31,7 +31,8 @@ The script uses the current Python build tools and installs the artifacts locall
 ## Where changes belong
 
 - Keep device protocols, onboard scenes and physical pixel mapping in `govee_h6870/protocol/`. This directory builds independently. Use relative imports within it and keep Bluetooth dependencies in `ble.py`.
-- Keep geometry, spatial effects and logical frame interfaces in `govee_h6870/rendering/`. Derive frame length from the points. Keep its `colors.py` in sync with `protocol/colors.py`. Use `FrameOutput` for frame-only consumers.
+- Keep geometry, effects, audio features, preset rendering and logical frame interfaces in `govee_h6870/rendering/`. Derive frame length from the points. Keep its `colors.py` in sync with `protocol/colors.py`. Use `FrameOutput` for frame-only consumers.
+- Keep camera mapping and compatibility imports in `govee_h6870/effects/`. Use the renderer directly for new effects. Audio acquisition belongs in bridges and preset persistence belongs in the engine.
 - Keep managed device contracts in `govee_h6870/devices.py` and device-specific output adapters in `govee_h6870/outputs.py`. Run `test_drivers.py` when changing controller sequencing or lifecycle handling.
 - Route server-mode frame sources through the device engine so bridges share the same arbitration policy.
 - Keep Home Assistant imports in `custom_components/govee_h6870/`. The add-on runs the standalone engine.

@@ -15,9 +15,7 @@ import time
 from typing import Any, Callable, Container
 
 from ..devices import DeviceCapabilities, DeviceDriver
-from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState, MusicEffectEngine
 from ..effects.calibration import triangulate_captures
-from ..effects.composer import ComposedEffectRenderer, EffectPreset
 from ..outputs import H6870Driver, VirtualDriver, supports_h6870_calibration
 from ..protocol import (
     PALETTES,
@@ -26,6 +24,8 @@ from ..protocol import (
     discover,
 )
 from ..rendering import Frame, Point3D, RGB, check_frame_size, generate_cone_spiral, rotate_points_z
+from ..rendering.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState, MusicEffectEngine
+from ..rendering.composer import ComposedEffectRenderer, EffectPreset
 from ..rendering.geometry import normalize_yaw_deg
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
