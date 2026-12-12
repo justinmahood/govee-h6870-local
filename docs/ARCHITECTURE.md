@@ -65,6 +65,8 @@ Explicit white and onboard scene requests fail before changing preferences, stop
 
 A caller can pass a driver to `H6870Device(..., driver=driver)` without opening a LAN socket. Its frame size must match its capabilities. The strand sets the driver's reversal flag from its configuration, serializes writes, and closes the driver on shutdown. A status read can overlap writes or shutdown. The engine discards late replies and treats malformed observations as missed polls. Solid colors, white and onboard scenes must leave frame mode and turn power on. The [driver tests](../tests/test_drivers.py) exercise this path with a 37-pixel in-memory output.
 
+[VirtualDriver](../govee_h6870/outputs.py) is a managed RGB strand. It starts off, has no network address and retains only the latest logical frame. Its `last_frame` property shows the displayed colors after reversal and brightness scaling. Power-off displays black. Reading the frame does not open a socket or poll the device.
+
 The server registry, group geometry, calibration workflows and Home Assistant integration still target H6870 strands. Driver injection is available to Python callers. There is no new device type in the server configuration.
 
 ## Device state and frame sources
