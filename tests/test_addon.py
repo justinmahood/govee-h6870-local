@@ -271,6 +271,8 @@ class TestAddonServerAPI(AioHTTPTestCase):
         self.assertIn("Govee H6870 Local Engine", text)
         self.assertIn("./static/styles.css", text)
         self.assertIn("./static/app.js", text)
+        self.assertLess(text.index("./static/light_commands.js"), text.index("./static/app.js"))
+        self.assertEqual((await self.client.get("/static/light_commands.js")).status, 200)
 
         css_resp = await self.client.get("/static/styles.css")
         self.assertEqual(css_resp.status, 200)

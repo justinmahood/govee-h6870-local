@@ -120,29 +120,19 @@
       : `./api/devices/${encodeURIComponent(t.id)}`;
   }
 
-  const commandStatus = new Map();
-
-  function renderCommandError() {
-    const message = commandStatus.get(targetApiBase(currentDev()))?.error || '';
-    const alert = $('commandError');
-    if (alert.textContent !== message) alert.textContent = message;
-    alert.hidden = !message;
-  }
-
-  async function sendCmd(data, base = targetApiBase(currentDev())) {
-    if (!base) return;
-    // Keep replies tied to the selected target and ignore late replies
-    // superseded by a more recent command on the same target.
-    const status = { error: commandStatus.get(base)?.error };
-    commandStatus.set(base, status);
-    try {
-      const result = await api(`${base}/command`, data);
-      status.error = result.error;
-    } catch {
-      status.error = 'The lighting engine did not return a valid response. Check the connection and try again.';
-    }
-    renderCommandError();
-  }
+  const lightCommands = createLightCommands({
+    post: api,
+    selected: () => targetApiBase(currentDev()),
+    showError(message) {
+      const alert = $('commandError');
+      if (alert.textContent !== message) alert.textContent = message;
+      alert.hidden = !message;
+    },
+    restoreControls() {
+      if (!yawDragging) renderUI();
+    },
+  });
+  const sendCmd = lightCommands.send;
 
   // ---------- Viewport-Aware Singleton Tooltip Engine ----------
   const STATIC_TIPS = {
@@ -811,7 +801,7 @@
     }
 
     const d = currentDev();
-    renderCommandError();
+    lightCommands.updateTargets([...devices, ...groups].map(targetApiBase));
     renderStrandStrip();
     renderStrandManagement();
     renderGroupManagement();

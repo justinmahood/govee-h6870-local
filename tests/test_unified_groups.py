@@ -324,6 +324,13 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
                 reply = await ws.receive_json(timeout=2)
                 self.assertEqual(reply["type"], "error")
                 self.assertIn("Unknown effect", reply["message"])
+            for text in ("{", "[]"):
+                await ws.send_str(text)
+                self.assertEqual((await ws.receive_json(timeout=2))["type"], "error")
+            for message in ({"type": "command", "device_id": []}, {"type": "command", "device_id": ids[0]},
+                            {"type": "group_command", "group_id": "missing"}):
+                await ws.send_json(message)
+                self.assertEqual((await ws.receive_json(timeout=2))["type"], "error")
             await ws.send_json({"type": "ping"})
             self.assertEqual((await ws.receive_json(timeout=2))["type"], "pong")
         for client in self._mock_clients:
