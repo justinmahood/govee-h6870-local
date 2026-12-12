@@ -16,13 +16,10 @@ from pathlib import Path
 import time
 from typing import TYPE_CHECKING, Any
 
-from ..effects.audio import (
-    MUSIC_VISUALIZERS,
-    SPECTRUM_BINS,
-    AudioState,
-)
 from ..engine.config import atomic_write_text
-from ..protocol import RGB
+from ..rendering import RGB
+from ..rendering.audio import MUSIC_VISUALIZERS
+from ..rendering.audio_features import AudioState, SPECTRUM_BINS
 
 if TYPE_CHECKING:
     from ..engine.device_manager import DeviceManager

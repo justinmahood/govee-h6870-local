@@ -51,13 +51,22 @@ class TestPublicLibrarySurface(unittest.TestCase):
             import sys
             import govee_h6870 as app
             from govee_h6870.rendering import VirtualOutput, generate_cone_spiral
+            from govee_h6870.rendering.composer import EffectPreset, STARTER_TEMPLATES
             from govee_h6870.rendering.spatial import STREAM_EFFECTS
+
+            assert "govee_h6870.rendering.audio" not in sys.modules
+            from govee_h6870.rendering.audio import AudioState, MusicEffectEngine
 
             assert app.STREAM_EFFECTS is STREAM_EFFECTS
             output = VirtualOutput(37)
             points = generate_cone_spiral(output.pixel_count)
             render = STREAM_EFFECTS["3D: Double Helix"](points, lambda: 50, lambda: [])
             output.write_frame(render(0.5))
+            assert app.EffectPreset is EffectPreset
+            assert app.MusicEffectEngine is MusicEffectEngine
+            preset = EffectPreset.from_dict(STARTER_TEMPLATES[0])
+            music = MusicEffectEngine()
+            output.write_frame(music.render(preset.name, AudioState(), points, [], 0.5, custom_preset=preset))
             for name in ("protocol", "effects", "devices", "outputs", "engine", "bridges"):
                 assert f"govee_h6870.{name}" not in sys.modules, name
         """)
@@ -69,6 +78,11 @@ class TestPublicLibrarySurface(unittest.TestCase):
 
         self.assertEqual(list(rendering.PALETTES.items()), list(protocol.PALETTES.items()))
         self.assertIs(effects.STREAM_EFFECTS, spatial.STREAM_EFFECTS)
+        for name in ("MusicEffectEngine", "AudioState", "MUSIC_VISUALIZERS", "DEFAULT_VISUALIZER", "SPECTRUM_BINS"):
+            self.assertIs(getattr(effects, name), getattr(rendering.audio, name))
+        for name in ("EffectPreset", "ComposedEffectRenderer", "LayerSpec", "ModulatorSpec", "STARTER_TEMPLATES",
+                     "GENERATOR_SCHEMA", "SyntheticAudioGenerator", "designer_schema_dict", "BLEND_MODES"):
+            self.assertIs(getattr(effects, name), getattr(rendering.composer, name))
         points = effects.generate_cone_spiral()
         self.assertEqual(points, rendering.generate_cone_spiral(protocol.LED_COUNT))
         self.assertEqual(effects.export_xlights_xml(points), spatial.export_xlights_xml(points, "Govee H6870 Tree 3D"))

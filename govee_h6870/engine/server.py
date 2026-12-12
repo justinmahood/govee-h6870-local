@@ -19,17 +19,17 @@ from .. import __version__ as VERSION
 from ..bridges.ddp import DdpArtnetReceiver
 from ..bridges.sendspin import SendspinVisualizerBridge
 from ..bridges.wled import WledBridge
-from ..effects.audio import AudioState, MUSIC_VISUALIZERS, SPEECH_MOODS
-from ..effects.composer import (
+from ..effects.mapper_sfm import RedBlueCodebook, TernaryCodebook, solve_sfm_keyframes
+from ..protocol import LED_COUNT, PALETTES, RAZER_COUNT
+from ..rendering import generate_cone_spiral
+from ..rendering.audio import AudioState, MUSIC_VISUALIZERS, SPEECH_MOODS
+from ..rendering.composer import (
     STARTER_TEMPLATES,
     ComposedEffectRenderer,
     EffectPreset,
     SyntheticAudioGenerator,
     designer_schema_dict,
 )
-from ..effects.mapper_sfm import RedBlueCodebook, TernaryCodebook, solve_sfm_keyframes
-from ..protocol import LED_COUNT, PALETTES, RAZER_COUNT
-from ..rendering import generate_cone_spiral
 from ..rendering.spatial import STREAM_EFFECTS
 from .config import EngineConfig, atomic_write_json, parse_cli_args
 from .device_manager import DeviceManager, H6870Device, validate_device_entry

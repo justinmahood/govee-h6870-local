@@ -6,8 +6,8 @@ import re
 from typing import Any
 
 from ..devices import DeviceCapabilities
-from ..effects.audio import MUSIC_VISUALIZERS
 from ..protocol import PALETTES, SceneCatalog
+from ..rendering.audio import MUSIC_VISUALIZERS
 from ..rendering.geometry import normalize_yaw_deg
 from ..rendering.spatial import STREAM_EFFECTS
 from .arbiter import SYNC_POLICIES

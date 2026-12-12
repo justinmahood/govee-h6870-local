@@ -37,6 +37,8 @@ The [rendering package](../govee_h6870/rendering/) defines the geometry and fram
 
 Use `govee_h6870.rendering.spatial` for spatial effects and xLights export. The older `govee_h6870.effects.spatial` module keeps its 250-point default, H6870 model name and camera calibration imports. The renderer and control library each carry a small copy of the built-in palettes so either can run alone. A parity test keeps the shipped names and RGB values in sync. Pass custom colors through the palette callback.
 
+The `rendering.audio_features` module defines `AudioState` and its 16 spectrum bins. The preset composer consumes these values or generates synthetic inputs. The music renderer can run either a built-in visualizer or a user preset. Both return logical frames and leave audio capture, preset storage, timing and device selection to the caller. The engine provides those services for the Web UI and bridges.
+
 An output implements `FrameOutput` by exposing `pixel_count` and a synchronous `write_frame(frame)` method. It checks the frame length, consumes the colors and copies any data it needs after returning. The caller owns pacing and any connection lifecycle. This example works offline from a checkout or a base installation of `govee-h6870`.
 
 ```python

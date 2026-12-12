@@ -24,8 +24,8 @@ from typing import TYPE_CHECKING, Any
 from aiohttp import web
 
 from ..devices import DeviceCapabilities
-from ..effects.audio import AudioState
 from ..protocol import LED_COUNT, PALETTES, primary_lan_ip
+from ..rendering.audio_features import AudioState
 from ..rendering.geometry import pixel_spans
 from ..rendering.spatial import STREAM_EFFECTS
 
