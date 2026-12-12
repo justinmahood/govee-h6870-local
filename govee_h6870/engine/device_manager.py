@@ -30,6 +30,7 @@ from ..rendering.geometry import normalize_yaw_deg
 from .arbiter import SYNC_POLICIES, FrameArbiter
 from .config import atomic_write_json
 from .groups import StrandGroup
+from .pacing import FramePacer
 from .presets import PresetStore
 
 _LOGGER = logging.getLogger(__name__)
@@ -90,7 +91,7 @@ class H6870Device:
         self._output = H6870Output(self._client, reverse=reverse)
         self._state_lock = threading.RLock()
         self._io_lock = threading.Lock()
-        self._stream_stop = threading.Event()
+        self._stream_pacer = FramePacer(max(5, min(self.max_fps, int(default_fps))))
         self._stream_thread: threading.Thread | None = None
         self._razer_armed = False
         self._hw_brightness_dimmed: bool = False
@@ -109,7 +110,6 @@ class H6870Device:
         self.speed: int = 50
         self.palette: str = "Default"
         self.custom_colors: list[list[int]] = []
-        self.stream_fps: int = max(5, min(self.max_fps, int(default_fps)))
         # Live audio/pixel sync priority: "off" | "sendspin" | "wled_ddp"
         #   - sendspin: Sendspin 3D visualizers win during music; DDP/WLED still allowed when idle
         #   - wled_ddp: Sendspin paused; external WLED/DDP/Art-Net has exclusive control
@@ -322,9 +322,17 @@ class H6870Device:
 
     # ---------- Stream Lifecycle ----------
 
+    @property
+    def stream_fps(self) -> int:
+        return self._stream_pacer.fps
+
+    @stream_fps.setter
+    def stream_fps(self, value: int) -> None:
+        self._stream_pacer.fps = max(5, min(self.max_fps, int(value)))
+
     def _stop_stream(self) -> None:
         if self._stream_thread and self._stream_thread.is_alive():
-            self._stream_stop.set()
+            self._stream_pacer.stop()
             self._stream_thread.join(timeout=1.5)
             if self._stream_thread.is_alive() and self._io_lock.locked():
                 raise TimeoutError("Stream worker is still writing to the controller")
@@ -371,37 +379,23 @@ class H6870Device:
                     speed_pct=float(self.speed),
                 )
 
-        stop = threading.Event()
-        self._stream_stop = stop
+        pacer = self._stream_pacer = FramePacer(self.stream_fps)
 
         def worker() -> None:
             nonlocal last_yaw
             with self._io_lock:
-                if stop.is_set():
+                if pacer.stopped:
                     return
                 self._arm_razer_locked()
-            t0 = time.monotonic()
-            frames = 0
-            while not stop.is_set():
-                interval = 1.0 / max(5, min(self.max_fps, self.stream_fps))
+            while (elapsed := pacer.wait_for_frame()) is not None:
                 cur_yaw = self.front_yaw_deg
                 if cur_yaw != last_yaw:
                     live_pts[:] = rotate_points_z(base_pts, cur_yaw)
                     last_yaw = cur_yaw
-                elapsed = time.monotonic() - t0
                 leds = renderer(elapsed)
                 with self._io_lock:
-                    if not stop.is_set():
+                    if not pacer.stopped:
                         self._output.write_frame(leds)
-                frames += 1
-                next_t = t0 + frames * interval
-                wait_s = next_t - time.monotonic()
-                if wait_s > 0:
-                    stop.wait(wait_s)
-                elif wait_s < -0.5:
-                    # Resync clock if FPS changed dramatically
-                    t0 = time.monotonic()
-                    frames = 0
 
         self._stream_thread = threading.Thread(target=worker, name=f"stream-{self.id}", daemon=True)
         self._stream_thread.start()
@@ -456,7 +450,7 @@ class H6870Device:
             self.music_smoothing = max(0, min(95, int(cmd["music_smoothing"])))
 
         if "stream_fps" in cmd:
-            self.stream_fps = max(5, min(self.max_fps, int(cmd["stream_fps"])))
+            self.stream_fps = cmd["stream_fps"]
 
         if "speed" in cmd:
             self.speed = max(0, min(100, int(cmd["speed"])))
@@ -783,6 +777,12 @@ class H6870Device:
         if self.mode == "music" and self._owner is not None:
             self.release_realtime_source(self._owner)
 
+    def next_frame_time(self, source: str) -> float:
+        """Earliest monotonic time for this source. Rechecked on actual delivery."""
+        if source != self._owner:
+            return 0.0
+        return self._last_live_frame + 1.0 / self.max_fps
+
     @serialized
     def _push_live_frame(self, leds: Frame, source: str, mode: str, effect: str,
                          ttl: float, priority: int | None = None, interactive: bool = False,
@@ -796,7 +796,7 @@ class H6870Device:
             source, ttl_s=ttl, now=now, custom_priority=priority, allow_when_off=(interactive or allow_when_off)
         ):
             return False
-        if source == self._owner and now - self._last_live_frame < 1.0 / self.max_fps:
+        if now < self.next_frame_time(source):
             return True
         self._take_owner(source)
         self._stop_stream()
