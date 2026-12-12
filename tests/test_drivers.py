@@ -2,10 +2,12 @@
 
 from pathlib import Path
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, call, patch
 
 from govee_h6870.devices import DeviceCapabilities, DeviceDriver
+from govee_h6870.effects.audio import AudioState
 from govee_h6870.engine.device_manager import H6870Device
 from govee_h6870.outputs import H6870Driver
 from govee_h6870.protocol import GoveeLanClient, SceneCatalog
@@ -35,6 +37,57 @@ class TestH6870Driver(unittest.TestCase):
             call.lan.set_brightness(65), call.sleep(0.02),
             call.lan.set_color(1, 2, 3, kelvin=0),
         ])
+
+    def test_direct_power_off_invalidates_stream(self):
+        self.driver.ensure_stream(80)
+        self.driver.set_power(False)
+        self.client.reset_mock()
+        self.driver.ensure_stream(75)
+        self.assertEqual(self.client.mock_calls, [
+            call.set_power(True), call.set_brightness(75), call.razer_arm(True),
+        ])
+
+    def test_white_exits_frame_mode_and_optionally_restores_brightness(self):
+        for brightness in (None, 42):
+            self.driver.ensure_stream(80)
+            self.client.reset_mock()
+            self.driver.set_white(3500, brightness=brightness)
+            expected = [call.razer_arm(False), call.set_power(True)]
+            if brightness is not None:
+                expected.append(call.set_brightness(brightness))
+            self.assertEqual(self.client.mock_calls, [*expected, call.set_color(0, 0, 0, kelvin=3500)])
+
+    def test_scene_upload_exits_frame_mode_and_respects_customization(self):
+        palette = [(1, 2, 3)]
+        for customizable, colors in ((True, palette), (True, []), (False, palette)):
+            self.driver.ensure_stream(80)
+            self.client.reset_mock()
+            scene = {"customizable": customizable}
+            with patch("govee_h6870.outputs.build_scene_frames", return_value=[b"frame"]) as build:
+                self.driver.play_scene(scene, speed=60, colors=colors)
+                build.assert_called_once_with(scene, speed=60 if customizable else None,
+                                              colors=colors if customizable and colors else None)
+            self.assertEqual(self.client.mock_calls, [
+                call.razer_arm(False), call.set_power(True), call.send_pt_real([b"frame"]),
+            ])
+
+    def test_status_translation_and_client_lifecycle(self):
+        self.driver.update_address("192.0.2.2")
+        self.assertEqual(self.client.ip, "192.0.2.2")
+        self.client.get_status.return_value = {
+            "onOff": 1, "brightness": 120, "colorTemInKelvin": 3200, "color": {"r": 4, "g": 5, "b": 6},
+        }
+        self.assertEqual(self.driver.read_status(),
+                         {"on": True, "brightness": 100, "kelvin": 3200, "rgb": [4, 5, 6]})
+        self.client.get_status.assert_called_once_with(timeout=1.0)
+        self.client.get_status.return_value = {"onOff": 0, "brightness": 0}
+        self.assertEqual(self.driver.read_status(), {"on": False, "brightness": 1})
+        for raw in (None, {}, {"onOff": 2}, {"onOff": 1, "brightness": "invalid"}):
+            self.client.get_status.return_value = raw
+            with self.assertRaises(ValueError):
+                self.driver.read_status()
+        self.driver.close()
+        self.client.close.assert_called_once()
 
     def test_failed_forced_start_retries_before_next_frame(self):
         self.driver.ensure_stream(90)
@@ -89,9 +142,10 @@ class TestInjectedDriver(unittest.TestCase):
         self.driver.capabilities = DeviceCapabilities(pixel_count=37)
         self.driver.write_frame.side_effect = self.preview.write_frame
         self.readback = Mock()
+        self.changed = Mock()
 
     def create_device(self):
-        dev = H6870Device("preview", "", "Preview", SceneCatalog(), self.folder, Mock(),
+        dev = H6870Device("preview", "", "Preview", SceneCatalog(), self.folder, self.changed,
                           sku="preview", request_readback=self.readback, driver=self.driver)
         self.addCleanup(dev.close)
         return dev
@@ -120,6 +174,57 @@ class TestInjectedDriver(unittest.TestCase):
         self.driver.read_status.assert_not_called()
         self.readback.assert_not_called()
         self.lan.assert_not_called()
+
+    def test_write_only_brightness_updates_reuse_power_and_stream(self):
+        dev = self.create_device()
+        dev.apply_command({"on": True})
+        self.driver.set_rgb.assert_called_once()
+        dev.apply_command({"on": True, "brightness": 75})
+        self.driver.set_power.assert_not_called()
+        wrote = threading.Event()
+
+        def record(frame):
+            self.preview.write_frame(frame)
+            wrote.set()
+
+        self.driver.write_frame.side_effect = record
+        dev.apply_command({"effect": "3D: Rings"})
+        self.assertTrue(wrote.wait(2))
+        self.assertEqual(len(self.preview.last_frame), 37)
+        dev.apply_command({"on": True, "brightness": 50})
+        self.driver.set_brightness.assert_called_with(50)
+        dev.close()
+        self.assertFalse(any(c.kwargs.get("force") for c in self.driver.ensure_stream.call_args_list))
+        self.driver.set_power.assert_not_called()
+
+    def test_write_only_address_and_music_use_the_injected_driver(self):
+        dev = self.create_device()
+        dev.update_address("test-address")
+        self.driver.update_address.assert_called_once_with("test-address")
+        self.assertEqual(dev.ip, "test-address")
+        self.changed.assert_called_once_with(dev)
+        self.driver.read_status.assert_not_called()
+        dev.render_and_push_music(AudioState(playing=True, bass=0.8), "sendspin", 1.0)
+        self.assertEqual(dev.mode, "music")
+        self.assertEqual(len(self.preview.last_frame), 37)
+
+    def test_invalid_status_never_partially_updates_the_device(self):
+        self.driver.capabilities = DeviceCapabilities(37, status_readback=True)
+        self.driver.read_status.return_value = {}
+        dev = self.create_device()
+        self.assertFalse(dev.reachable)
+        self.assertIsNone(dev.last_seen)
+        self.driver.read_status.return_value = {"on": True, "kelvin": 4000, "brightness": 53}
+        dev.poll_status_once(initial=True)
+        self.assertEqual((dev.mode, dev.brightness), ("color", 53))
+        observed = dev.reported_state.copy()
+        for bad in ({"on": True, "kelvin": None}, {"on": "no"}, {"on": False, "rgb": [1, 2]},
+                    {"on": False, "brightness": -1}):
+            self.driver.read_status.return_value = bad
+            dev.poll_status_once(initial=True)
+            self.assertEqual(dev.reported_state, observed)
+            self.assertEqual((dev.mode, dev.brightness), ("color", 53))
+        self.assertFalse(dev.reachable)
 
     def test_inconsistent_driver_is_rejected_before_io(self):
         self.driver.pixel_count = 250

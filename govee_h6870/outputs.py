@@ -63,6 +63,8 @@ class H6870Driver(H6870Output):
 
     def set_power(self, on: bool) -> None:
         self.client.set_power(on)
+        if not on:
+            self._armed = False
 
     def set_brightness(self, brightness: int) -> None:
         self.client.set_brightness(brightness)

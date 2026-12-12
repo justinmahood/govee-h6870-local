@@ -71,8 +71,12 @@ class DeviceCapabilities:
 class DeviceDriver(FrameOutput, Protocol):
     """Synchronous strand I/O. The engine serializes writes and owns the driver.
 
-    Status reads can overlap writes. The engine calls readback, white, scene
-    and calibration methods only when the corresponding capability is present.
+    A status read may overlap writes or close(). Drivers must tolerate shutdown
+    during a read. The engine ignores late results and only calls readback,
+    white, scene and calibration methods when the device supports them.
+
+    set_rgb(), set_white() and play_scene() must leave frame mode and turn
+    power on. The engine can call them directly from an off or streaming state.
     """
 
     reverse: bool
@@ -81,7 +85,9 @@ class DeviceDriver(FrameOutput, Protocol):
     def capabilities(self) -> DeviceCapabilities: ...
 
     def read_status(self) -> dict[str, Any]:
-        """Return on and optional brightness, rgb and kelvin, or raise on failure."""
+        """Return a boolean on and optional brightness (1–100), rgb (three
+        byte values) and kelvin (nonnegative integer), or raise on failure.
+        """
         ...
 
     def update_address(self, address: str) -> None: ...
@@ -91,7 +97,7 @@ class DeviceDriver(FrameOutput, Protocol):
     def set_brightness(self, brightness: int) -> None: ...
 
     def set_rgb(self, rgb: RGB, *, brightness: int | None = None) -> None:
-        """Leave frame mode and display a solid color."""
+        """Display a solid color, optionally restoring brightness."""
         ...
 
     def set_white(self, kelvin: int, *, brightness: int | None = None) -> None: ...

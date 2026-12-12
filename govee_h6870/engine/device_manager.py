@@ -42,6 +42,31 @@ _LOGGER = logging.getLogger(__name__)
 _reply_lock = threading.Lock()
 
 
+def _validated_status(raw: dict[str, Any]) -> dict[str, Any]:
+    """Check the whole driver observation before publishing any of it."""
+    if not isinstance(raw, dict) or not isinstance(raw.get("on"), bool):
+        raise ValueError("Expected a boolean power state")
+    reported = {"on": raw["on"]}
+    if "brightness" in raw:
+        brightness = raw["brightness"]
+        if type(brightness) is not int or not 1 <= brightness <= 100:
+            raise ValueError("Expected brightness between 1 and 100")
+        reported["brightness"] = brightness
+    if "kelvin" in raw:
+        kelvin = raw["kelvin"]
+        if type(kelvin) is not int or kelvin < 0:
+            raise ValueError("Expected a nonnegative white temperature")
+        reported["kelvin"] = kelvin
+    if "rgb" in raw:
+        rgb = raw["rgb"]
+        if not isinstance(rgb, (tuple, list)) or len(rgb) != 3 or any(
+            type(c) is not int or not 0 <= c <= 255 for c in rgb
+        ):
+            raise ValueError("Expected three RGB channels between 0 and 255")
+        reported["rgb"] = list(rgb)
+    return reported
+
+
 def slugify_id(raw: str) -> str:
     return "".join(ch.lower() if ch.isalnum() else "_" for ch in raw).strip("_")
 
@@ -104,9 +129,11 @@ class H6870Device:
         self._closed: bool = False
 
         # Authoritative state exposed to Home Assistant & Ingress UI
-        self.on: bool = True
+        # A write-only device is available immediately, but its first power-on
+        # still needs to activate the output. Later commands can trust local state.
+        self.on: bool = self.capabilities.status_readback
         self.brightness: int = 100
-        self.mode: str = "color"  # off | color | white | scene | stream | ddp | music | designer | mapper
+        self.mode: str = "color" if self.on else "off"
         self.rgb: list[int] = [255, 180, 100]
         self.kelvin: int = self.capabilities.clamp_kelvin(2700) or 2700
         self.effect: str = ""
@@ -213,8 +240,8 @@ class H6870Device:
             if self._closed:
                 return
             try:
-                reported = self._output.read_status()
-            except (OSError, ValueError, TypeError, KeyError):
+                reported = _validated_status(self._output.read_status())
+            except (OSError, ValueError, TypeError, KeyError, OverflowError):
                 reported = None
 
             with self._state_lock:
@@ -554,7 +581,7 @@ class H6870Device:
                 self._apply_solid_color()
         else:
             manual = False
-            if cmd.get("on") and self.reported_state.get("on") is not True:
+            if cmd.get("on") and self.capabilities.status_readback and self.reported_state.get("on") is not True:
                 with self._io_lock:
                     if self.mode == "stream":
                         self._output.ensure_stream(self.brightness, force=True)

@@ -20,7 +20,7 @@ EFFECT = "3D: Rings"
 class TestStreamFailures(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch("govee_h6870.engine.device_manager.time.sleep"))
+        self.enterContext(patch("govee_h6870.outputs.time.sleep"))
         clients = self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
         self.clients = [Mock(), Mock()]
         for client in self.clients:
