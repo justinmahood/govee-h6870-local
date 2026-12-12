@@ -446,13 +446,68 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
             error = await self._next_result(ws)
             self.assertEqual(error["type"], "error")
             self.assertIn("member", error["message"].lower())
-            await ws.send_json({"type": "cancel"})
-            self.assertEqual((await self._next_result(ws))["type"], "cancelled")
+            self.assertIsNone(first._owner)
+            self.assertIsNone(second._owner)
+            await self._send_views(ws)
+            await ws.send_json({"type": "finish"})
+            self.assertIn("No active scan", (await ws.receive_json(timeout=2))["message"])
         self.assertEqual(spare._client.sent_frames, [])
         for dev in (first, second):
             self.assertIsNone(dev._owner)
             self.assertFalse(dev._hw_brightness_dimmed)
             self.assertEqual(dev._client.brightness_calls[-1], dev.brightness)
+
+    async def test_removal_during_scan_restores_surviving_members(self):
+        manager = self.app[KEY_MANAGER]
+        first, second = manager.ordered_devices()
+        for remove_group in (True, False):
+            gid = manager.create_group(name="Pair", member_ids=[first.id, second.id])["id"]
+            async with self.client.ws_connect("/ws/mapper") as ws:
+                await ws.send_json({"type": "start", "group_id": gid})
+                self.assertEqual((await self._next_result(ws))["type"], "started")
+                self.assertEqual((await ws.receive_json(timeout=3))["type"], "slot")
+                if remove_group:
+                    await asyncio.to_thread(manager.remove_group, gid)
+                else:
+                    await asyncio.to_thread(manager.remove_device, first.id)
+                self.assertEqual((await self._next_result(ws))["type"], "error")
+                self.assertIsNone(second._owner)
+                self.assertFalse(second._hw_brightness_dimmed)
+
+    async def test_handler_cancellation_drains_blocked_beacon(self):
+        from aiohttp import web
+
+        dev = self.app[KEY_MANAGER].ordered_devices()[0]
+        original, prepare = dev.mapper_show_colors, web.WebSocketResponse.prepare
+        entered, proceed = threading.Event(), threading.Event()
+        handler = None
+
+        async def capture(socket, request):
+            nonlocal handler
+            handler = asyncio.current_task()
+            return await prepare(socket, request)
+
+        def delayed(*args, **kwargs):
+            original(*args, **kwargs)
+            entered.set()
+            if not proceed.wait(4):
+                raise TimeoutError
+
+        with patch.object(dev, "mapper_show_colors", delayed), patch.object(web.WebSocketResponse, "prepare", capture):
+            ws = await self.client.ws_connect("/ws/mapper")
+            try:
+                await ws.send_json({"type": "start", "device_id": dev.id})
+                self.assertTrue(await asyncio.to_thread(entered.wait, 3))
+                handler.cancel()
+                await asyncio.sleep(0)
+                self.assertIsNotNone(dev._owner)
+                self.assertFalse(handler.done())
+            finally:
+                proceed.set()
+                await asyncio.wait_for(asyncio.gather(handler, return_exceptions=True), 3)
+                await ws.close()
+            self.assertIsNone(dev._owner)
+            self.assertFalse(dev._hw_brightness_dimmed)
 
     async def test_ws_mapper_group_scan_preview_save_and_release(self) -> None:
         resp_g = await self.client.post(
