@@ -6,6 +6,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from govee_h6870.engine.device_manager import DeviceManager
+from govee_h6870.engine.groups import GroupCommandError
 
 
 class TestCommands(unittest.TestCase):
@@ -104,3 +105,54 @@ class TestCommands(unittest.TestCase):
             self.assertEqual(target.sync_source, "sendspin")
             target.apply_command({"ddp_enabled": True, "sync_source": "off"})
             self.assertEqual(target.sync_source, "off")
+
+    def test_group_reports_partial_write_and_retries_only_on_next_request(self):
+        self.clients[0].set_brightness.side_effect = OSError("no route")
+        original = self.left.brightness
+        with self.assertRaises(GroupCommandError) as caught:
+            self.group.apply_command({"brightness": 44, "kelvin": 3300})
+        self.assertEqual(caught.exception.members, {
+            "succeeded": [self.right.id], "failed": [self.left.id], "skipped": [],
+        })
+        self.assertEqual(self.left.brightness, original)
+        self.assertEqual(self.right.brightness, 44)
+        self.clients[0].set_brightness.assert_called_once_with(44)
+        self.clients[1].set_color.assert_called_once_with(0, 0, 0, kelvin=3300)
+        self.assertEqual((self.group.mode, self.group.kelvin), ("white", 3300))
+        self.clients[0].set_brightness.side_effect = None
+        self.group.apply_command({"brightness": 47})
+        self.assertEqual((self.left.brightness, self.right.brightness), (47, 47))
+
+    def test_group_all_failed_cannot_launch_worker_or_replace_solid(self):
+        self.group.apply_command({"kelvin": 3200, "brightness": 41})
+        for client in self.clients:
+            client.set_brightness.side_effect = OSError("disconnected")
+        with self.assertRaises(GroupCommandError) as caught:
+            self.group.apply_command({"effect": "3D: Rings", "brightness": 55})
+        self.assertEqual(caught.exception.members["failed"], [self.left.id, self.right.id])
+        self.assertEqual((self.group.mode, self.group.brightness), ("white", 41))
+        self.assertIsNone(self.group._stream_thread)
+
+    def test_group_skipped_closed_or_missing_members(self):
+        self.left.close()
+        self.group.member_ids.append("missing")
+        with self.assertRaises(GroupCommandError) as caught:
+            self.group.apply_command({"on": False})
+        self.assertEqual(caught.exception.members, {
+            "succeeded": [self.right.id], "failed": [], "skipped": [self.left.id, "missing"],
+        })
+        self.clients[0].set_power.assert_not_called()
+        self.clients[1].set_power.assert_called_once_with(False)
+
+    def test_failed_scene_replacement_retires_old_worker_and_preserves_manual_mode(self):
+        self.group.apply_command({"kelvin": 3200})
+        self.group.apply_command({"effect": "3D: Rings"})
+        worker = self.group._stream_thread
+        self.assertTrue(worker.is_alive())
+        for client in self.clients:
+            client.send_pt_real.side_effect = OSError("scene upload failed")
+        with self.assertRaises(GroupCommandError):
+            self.group.apply_command({"scene": "Classic Christmas"})
+        self.assertFalse(worker.is_alive())
+        self.assertEqual((self.group.mode, self.group.kelvin, self.group.effect), ("white", 3200, ""))
+        self.assertEqual(self.group.to_storage_dict()["state"]["mode"], "white")

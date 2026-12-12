@@ -31,7 +31,7 @@ from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
 from .camera_map import decode_camera_map
 from .commands import normalize_command
 from .config import atomic_write_json
-from .groups import StrandGroup
+from .groups import GroupCommandError, StrandGroup
 from .pacing import FramePacer
 from .presets import PresetStore
 from .streaming import StreamRunner, StreamStatus
@@ -429,6 +429,14 @@ class H6870Device:
         self.expire_source()
 
     @serialized
+    def apply_member_command(self, cmd: dict[str, Any]) -> bool:
+        """Distinguish a strand closed during group dispatch from a completed write."""
+        if self._closed:
+            return False
+        self.apply_command(cmd)
+        return True
+
+    @serialized
     def apply_command(self, cmd: dict[str, Any]) -> dict[str, Any]:
         """Apply a unified state/control command dict from HA or Ingress UI."""
         if self._closed:
@@ -486,9 +494,9 @@ class H6870Device:
 
         # Brightness scales in hardware across BOTH razer streaming and onboard scenes!
         if "brightness" in cmd:
-            self.brightness = cmd["brightness"]
             with self._io_lock:
-                self._client.set_brightness(self.brightness)
+                self._client.set_brightness(cmd["brightness"])
+                self.brightness = cmd["brightness"]
                 self._hw_brightness_dimmed = False
 
         manual = True
@@ -1229,7 +1237,10 @@ class DeviceManager:
                 grp.music_visualizer = DEFAULT_VISUALIZER
                 changed = True
             if grp.mode == "stream" and grp.effect == preset_name:
-                grp.apply_command({"stop_effect": True})
+                try:
+                    grp.apply_command({"stop_effect": True})
+                except GroupCommandError as exc:
+                    _LOGGER.warning("Could not stop deleted preset for %s: %s", grp.id, exc)
                 changed = False
             if changed:
                 self._broadcast_group(grp)

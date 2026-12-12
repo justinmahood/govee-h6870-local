@@ -95,7 +95,9 @@
       opts.method = method;
     }
     const r = await fetch(relUrl(path), opts);
-    return r.json();
+    const result = await r.json();
+    if (!r.ok && !result?.error) return { error: `Request failed (HTTP ${r.status})` };
+    return result;
   }
 
   function isGroupSelected() {
@@ -118,10 +120,28 @@
       : `./api/devices/${encodeURIComponent(t.id)}`;
   }
 
-  async function sendCmd(data) {
-    const d = currentDev();
-    if (!d) return;
-    await api(`${targetApiBase(d)}/command`, data);
+  const commandStatus = new Map();
+
+  function renderCommandError() {
+    const message = commandStatus.get(targetApiBase(currentDev()))?.error || '';
+    const alert = $('commandError');
+    if (alert.textContent !== message) alert.textContent = message;
+    alert.hidden = !message;
+  }
+
+  async function sendCmd(data, base = targetApiBase(currentDev())) {
+    if (!base) return;
+    // Keep replies tied to the selected target and ignore late replies
+    // superseded by a more recent command on the same target.
+    const status = { error: commandStatus.get(base)?.error };
+    commandStatus.set(base, status);
+    try {
+      const result = await api(`${base}/command`, data);
+      status.error = result.error;
+    } catch {
+      status.error = 'The lighting engine did not return a valid response. Check the connection and try again.';
+    }
+    renderCommandError();
   }
 
   // ---------- Viewport-Aware Singleton Tooltip Engine ----------
@@ -461,7 +481,7 @@
       yawPending = null;
       yawTargetBase = '';
       if (base) {
-        api(`${base}/command`, { front_yaw_deg: val }).catch(() => {});
+        sendCmd({ front_yaw_deg: val }, base);
       }
     }
   }
@@ -791,6 +811,7 @@
     }
 
     const d = currentDev();
+    renderCommandError();
     renderStrandStrip();
     renderStrandManagement();
     renderGroupManagement();

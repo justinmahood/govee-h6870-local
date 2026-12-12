@@ -288,6 +288,16 @@ html, body {
 
 /* ---------- Persistent Global Hardware Strip ---------- */
 
+#commandError {
+  padding: 8px 12px;
+  border: 1px solid var(--danger-border);
+  border-radius: 8px;
+  background: var(--danger-soft);
+  color: var(--danger-text);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
 .hw-strip {
   display: flex;
   align-items: center;
