@@ -5,6 +5,12 @@ import unittest
 from unittest.mock import patch
 
 
+def device_info_field(entity, key):
+    # Core represents device info as a dataclass in newer versions and a dict on older ones.
+    info = entity.device_info
+    return getattr(info, key) if hasattr(info, key) else info[key]
+
+
 @unittest.skipUnless(find_spec("homeassistant"), "requires Home Assistant Core")
 class TestHomeAssistantHealth(unittest.TestCase):
     def test_light_tracks_snapshot_and_legacy_engine(self):
@@ -47,7 +53,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
             client = coordinator.GoveeH6870Client(unittest.mock.Mock(spec=HomeAssistant), "http://localhost")
         caps = {"pixel_count": 37, "kelvin_range": None, "onboard_scenes": False, "status_readback": False}
         strand = {
-            "id": "short", "driver": "virtual", "on": True, "brightness": 100,
+            "id": "short", "driver": "virtual", "sku": "Virtual RGB", "on": True, "brightness": 100,
             "rgb": [5, 6, 7], "reported_state": {}, "capabilities": caps,
         }
         group = {"id": "pair", "led_count": 287, "capabilities": {**caps, "pixel_count": 287}}
@@ -58,6 +64,16 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertEqual(light.rgb_color, (5, 6, 7))
         self.assertEqual(light.supported_color_modes, {ColorMode.RGB})
         self.assertIsNone(light.min_color_temp_kelvin)
+        self.assertTrue(light.available)
+        self.assertEqual(device_info_field(light, "manufacturer"), "Govee H6870 Local")
+        self.assertEqual(device_info_field(light, "model"), "Virtual RGB")
+        client.connected = False
+        self.assertFalse(light.available)
+        client.connected = True
+        client._handle_ws_message({"type": "devices_update", "devices": []})
+        self.assertFalse(light.available)
+        self.assertEqual(light.supported_color_modes, {ColorMode.RGB})
+        self.assertIsNone(light.max_color_temp_kelvin)
         canvas = H6870GroupLight(client, "pair")
         self.assertEqual(canvas.supported_color_modes, {ColorMode.RGB})
         self.assertEqual(canvas.extra_state_attributes["led_count"], 287)
@@ -66,6 +82,9 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertEqual(canvas.supported_color_modes, {ColorMode.RGB, ColorMode.COLOR_TEMP})
         self.assertEqual(canvas.color_mode, ColorMode.COLOR_TEMP)
         self.assertEqual((canvas.min_color_temp_kelvin, canvas.max_color_temp_kelvin), (2700, 6500))
+        client._handle_ws_message({"type": "groups_update", "groups": [{"id": "pair", "capabilities": None}]})
+        self.assertEqual(device_info_field(canvas, "model"), "Unified Canvas")
+        self.assertEqual(canvas.supported_color_modes, {ColorMode.RGB})
 
     def test_multi_strand_hub_and_per_strand_sync_sensor(self):
         from homeassistant.core import HomeAssistant
@@ -99,7 +118,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
         light1 = H6870Light(client, "s1")
         self.assertTrue(discover.available)
         self.assertEqual(latency.native_value, 150.0)
-        self.assertEqual(light1.device_info["via_device"], client.hub_identifier)
+        self.assertEqual(device_info_field(light1, "via_device"), client.hub_identifier)
 
         # Per-strand sync sensor respects sync_source
         sens1 = H6870MusicStatusSensor(client, "s1")
@@ -135,7 +154,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertTrue(glight.is_on)
         self.assertEqual(glight.effect, "3D: Rings")
         self.assertEqual(glight.extra_state_attributes["led_count"], 500)
-        self.assertEqual(glight.device_info["via_device"], client.hub_identifier)
+        self.assertEqual(device_info_field(glight, "via_device"), client.hub_identifier)
 
         # Synthetic group music labels must be treated as external effects so turn_on won't HTTP 400
         from custom_components.govee_h6870.light import _EXTERNAL_EFFECT_PREFIXES
@@ -161,6 +180,13 @@ class TestCommandErrors(unittest.IsolatedAsyncioTestCase):
         await select.async_setup_entry(hass, unittest.mock.Mock(entry_id="entry"), entities.extend)
         scenes = [e._device_id for e in entities if isinstance(e, select.H6870AllScenesSelect)]
         self.assertEqual(scenes, ["old"])
+        for name, supported in (("preview", False), ("tree", True)):
+            client._handle_ws_message({"type": "device_update", "device": {
+                "id": name, "capabilities": {"onboard_scenes": supported},
+            }})
+        self.assertEqual([e._device_id for e in entities if isinstance(e, select.H6870AllScenesSelect)],
+                         ["old", "tree"])
+        self.assertIn("preview", [e._device_id for e in entities])
 
     async def test_scene_broadcast_includes_hardware_in_mixed_group_and_checks_explicit_targets(self):
         from homeassistant.exceptions import HomeAssistantError
@@ -184,6 +210,40 @@ class TestCommandErrors(unittest.IsolatedAsyncioTestCase):
         client.async_send_command.assert_awaited_once()
         await _async_dispatch_targets(hass, unittest.mock.Mock(data={}), {"stop_effect": True})
         client.async_send_group_command.assert_awaited_once_with("pair", {"stop_effect": True})
+
+    async def test_scene_collections_filter_before_group_dedup_but_explicit_targets_still_fail(self):
+        from types import SimpleNamespace
+        from homeassistant.exceptions import HomeAssistantError
+        from custom_components.govee_h6870 import _async_dispatch_targets, dr, er
+        from custom_components.govee_h6870.const import DOMAIN
+
+        client = unittest.mock.AsyncMock()
+        rgb_only = {"capabilities": {"onboard_scenes": False}}
+        client.devices = {"tree": {"id": "tree"}, "desk": {"id": "desk", **rgb_only}}
+        client.groups = {"pair": {"member_ids": ["tree", "desk"], **rgb_only}}
+        hass = unittest.mock.Mock(data={DOMAIN: {"entry": client}})
+        devices = {
+            key: SimpleNamespace(id=key, identifiers={(DOMAIN, name)}, area_id="room", labels=set())
+            for key, name in (("a", "tree"), ("b", "desk"), ("c", "group_pair"))
+        }
+        entities = {
+            f"light.{key}": SimpleNamespace(device_id=key, platform=DOMAIN, area_id=None, labels={"holiday"})
+            for key in devices
+        }
+        dev_reg = SimpleNamespace(devices=devices, async_get=devices.get)
+        ent_reg = SimpleNamespace(entities=entities, async_get=entities.get)
+        with patch.object(dr, "async_get", return_value=dev_reg), patch.object(er, "async_get", return_value=ent_reg):
+            for data in ({"area_id": "room"}, {"label_id": "holiday"}, {"device_id": "tree", "area_id": "room"}):
+                for payload in ({"scene": "Classic Christmas"}, {"scene": "Custom", "custom_colors": [[1, 2, 3]]}):
+                    await _async_dispatch_targets(hass, SimpleNamespace(data=data), payload)
+                    client.async_send_command.assert_awaited_once_with("tree", payload)
+                    client.async_send_command.reset_mock()
+            for data in ({"device_id": "pair"}, {"device_id": "c", "label_id": "holiday"},
+                         {"entity_id": "light.b", "area_id": "room"}, {"entity_id": "light.c"}):
+                with self.assertRaisesRegex(HomeAssistantError, "does not support"):
+                    await _async_dispatch_targets(hass, SimpleNamespace(data=data), {"scene": "Custom"})
+        client.async_send_command.assert_not_awaited()
+        client.async_send_group_command.assert_not_awaited()
 
     async def test_command_delivery_errors_reach_home_assistant(self):
         from homeassistant.core import HomeAssistant

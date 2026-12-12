@@ -29,7 +29,7 @@ A physical strand starts unavailable until it replies. After three consecutive m
 | `govee_h6870.stop_effect` | Return to the last solid RGB or white setting. |
 | `govee_h6870.discover` | Start discovery on all configured engines. |
 
-The scene and stop actions support `entity_id`, `device_id`, `area_id`, and `label_id` targets. Omit the target to stop effects everywhere or play a scene on every compatible strand, including H6870 members of mixed groups. Explicitly targeting an RGB-only strand or mixed group for a scene returns an error before sending commands.
+The scene and stop actions support `entity_id`, `device_id`, `area_id`, and `label_id` targets. Omit the target to stop effects everywhere or play a scene on every compatible strand, including H6870 members of mixed groups. Area and label targets skip unsupported devices and groups while retaining compatible members in the selected area or label. Explicitly targeting an RGB-only strand or mixed group for a scene returns an error before sending commands.
 
 ```yaml
 action: govee_h6870.play_scene

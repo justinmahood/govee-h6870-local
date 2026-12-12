@@ -1,0 +1,115 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { execFileSync } = require('node:child_process');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const test = require('node:test');
+const { pathToFileURL } = require('node:url');
+
+const chrome = process.env.CHROME_BIN || [
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
+].find(file => fs.existsSync(file));
+
+// Run the shipped DOM and scripts with deterministic WebSocket vs HTTP ordering.
+function installTransport() {
+  window.WebSocket = class {
+    constructor() { window.socket = this; }
+    emit(msg) { this.onmessage({ data: JSON.stringify(msg) }); }
+  };
+  window.confirm = () => true;
+  window.mapRequests = [];
+  window.fetch = async (url, options = {}) => {
+    const reply = data => ({ ok: true, json: async () => data });
+    if (url.endsWith('/api/devices') && options.method === 'POST') {
+      const body = JSON.parse(options.body);
+      const device = {
+        id: 'desk', name: 'Desk', driver: body.driver, mode: 'off', on: false,
+        capabilities: { pixel_count: body.pixel_count, onboard_scenes: false,
+                        calibration_pixel_count: 0, kelvin_range: null, status_readback: false },
+      };
+      window.device = device;
+      socket.emit({ type: 'device_update', device });
+      return reply({ device, devices: [device] });
+    }
+    if (options.method === 'DELETE') {
+      socket.emit({ type: 'devices_update', devices: [] });
+      return reply({ devices: [] });
+    }
+    if (url.endsWith('/map')) {
+      const count = device.capabilities?.pixel_count ?? 250;
+      mapRequests.push(count);
+      const leds = Array.from({ length: count }, (_, index) => ({ index, x: 0, y: 0, z: index / count }));
+      return reply({ led_count: count, leds });
+    }
+    if (url.endsWith('/frame')) {
+      return reply({ id: device.id, pixels: Array(device.capabilities.pixel_count).fill([10, 20, 30]) });
+    }
+    return reply({});
+  };
+}
+
+async function exerciseControls() {
+  const byId = id => document.getElementById(id);
+  const tab = name => document.querySelector('[data-tab="' + name + '"]');
+  const tick = () => new Promise(resolve => setTimeout(resolve, 10));
+  function check(value, message) {
+    if (!value) throw new Error(message);
+  }
+  try {
+    socket.emit({ type: 'snapshot', devices: [] });
+    tab('mapper').click();
+    byId('addDriver').value = 'virtual';
+    byId('addDriver').dispatchEvent(new Event('change'));
+    for (const count of [250, 37]) {
+      byId('txtAddPixels').value = count;
+      byId('btnAddDevice').click();
+      await tick();
+      check(byId('mapMetaBox').textContent.includes(count + ' LEDs'), 'Missing map for ' + count);
+      check(tab('scenes').hidden && byId('scannerCard').hidden && byId('whiteControls').hidden, 'RGB controls');
+      if (count === 250) {
+        document.querySelector('.sm-del').click();
+        await tick();
+        check(byId('mapGrid').hidden && !byId('mapMetaBox').textContent, 'Stale deleted map');
+      }
+    }
+    check(mapRequests.join() === '250,37', 'Unexpected map requests ' + mapRequests);
+    tab('control').click();
+    await tick();
+    const strip = byId('virtualStrip');
+    check(!strip.hidden && strip.width === 37, 'Initial preview');
+    device.capabilities.pixel_count = 12;
+    socket.emit({ type: 'snapshot', devices: [device] });
+    await tick();
+    check(!strip.hidden && strip.width === 12 && mapRequests.at(-1) === 12, 'Preview after resize');
+    window.device = { id: 'tree', name: 'Tree', ip: '192.0.2.1', mode: 'off' };
+    socket.emit({ type: 'snapshot', devices: [device] });
+    check(strip.hidden && !tab('scenes').hidden && !byId('scannerCard').hidden &&
+          !byId('whiteControls').hidden && byId('rngKelvin').max === '9000', 'Legacy H6870 controls');
+    document.body.dataset.result = 'pass';
+  } catch (error) {
+    document.body.dataset.result = String(error);
+  }
+}
+
+test('registration, deletion, reconnect and legacy controls in the Web UI', {
+  skip: !chrome && 'Set CHROME_BIN to run the headless browser check',
+}, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h6870-ui-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
+  const assets = path.resolve(__dirname, '../govee_h6870/engine/static');
+  fs.cpSync(assets, path.join(dir, 'static'), { recursive: true });
+  const html = fs.readFileSync(path.join(assets, 'index.html'), 'utf8')
+    .replace('<body>', '<body><script>(' + installTransport + ')()</script>')
+    .replace('</body>', '<script>(' + exerciseControls + ')()</script></body>');
+  const page = path.join(dir, 'test.html');
+  fs.writeFileSync(page, html);
+  const dom = execFileSync(chrome, [
+    '--headless', '--disable-background-networking', '--no-first-run', '--disable-gpu',
+    '--user-data-dir=' + path.join(dir, 'profile'), '--virtual-time-budget=1000',
+    '--dump-dom', pathToFileURL(page).href,
+  ], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] });
+  assert.equal(dom.match(/<body[^>]*data-result="([^"]+)"/)?.[1], 'pass');
+});

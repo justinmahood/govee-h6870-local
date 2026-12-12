@@ -72,9 +72,10 @@ class _LightCapabilities:
 
     @property
     def _kelvin_range(self) -> tuple[int, int] | None:
-        if "capabilities" not in self._target:
+        target = self._target
+        if target and "capabilities" not in target:
             return (2000, 9000)  # Older engines only register H6870 strands.
-        bounds = (self._target.get("capabilities") or {}).get("kelvin_range")
+        bounds = (target.get("capabilities") or {}).get("kelvin_range")
         return (bounds[0], bounds[1]) if bounds else None
 
     @property

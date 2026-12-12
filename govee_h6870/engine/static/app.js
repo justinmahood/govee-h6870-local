@@ -506,8 +506,6 @@
     if (liveMapper?.isRunning()) liveMapper.cancel();
     selectedId = devId;
     renderUI();
-    loadCurrentMap();
-    pushDesignerConfig();
   }
 
   function renderStrandStrip() {
@@ -658,7 +656,6 @@
           $('addDevStatus').textContent = `Removed ${dev ? dev.name : did}.`;
           renderStrandManagement(true);
           renderUI();
-          if (selectedId) loadCurrentMap();
         } catch (err) {
           $('addDevStatus').textContent = 'Remove failed: ' + err.message;
         }
@@ -780,7 +777,6 @@
         $('groupStatus').textContent = `Deleted ${grp ? grp.name : gid}.`;
         renderGroupManagement(true);
         renderUI();
-        if (selectedId) loadCurrentMap();
       };
     });
   }
@@ -799,8 +795,6 @@
     $('groupStatus').textContent = `Created ${res.group ? res.group.name : name} (${res.group ? res.group.led_count : 0} LEDs).`;
     renderGroupManagement(true);
     renderUI();
-    loadCurrentMap();
-    pushDesignerConfig();
   };
 
   // Sample displayed output only while the virtual strand is in view.
@@ -810,7 +804,9 @@
     const canvas = $('virtualStrip');
     const show = d?.driver === 'virtual' && !document.hidden && $('tab-control').classList.contains('active');
     const id = show ? d.id : null;
-    if (id === (previewRequest?.id ?? null)) return;
+    const width = show ? capabilities(d).pixel_count : 0;
+    if (!show && !previewRequest) return;
+    if (id === previewRequest?.id && width === previewRequest.width) return;
     previewRequest?.cancel();
     previewRequest = null;
     canvas.hidden = true;
@@ -818,9 +814,9 @@
 
     const controller = new AbortController();
     const ctx = canvas.getContext('2d');
-    canvas.width = capabilities(d).pixel_count;
+    canvas.width = width;
     let timer;
-    previewRequest = { id, cancel() { clearTimeout(timer); controller.abort(); } };
+    previewRequest = { id, width, cancel() { clearTimeout(timer); controller.abort(); } };
 
     async function sample() {
       try {
@@ -900,6 +896,8 @@
     if (validIds.size) {
       selectedId = validIds.has(prev) ? prev : (devices[0] ? devices[0].id : 'group:' + groups[0].id);
       sel.value = selectedId;
+    } else {
+      selectedId = null;
     }
 
     const d = currentDev();
@@ -910,10 +908,10 @@
     renderDiagnostics(d);
     renderDeviceControls(d);
     $('btnDesTree').disabled = !d?.on;
-    if (!d?.on && desSendToTree) {
-      desSendToTree = false;
-      pushDesignerConfig();
-    }
+    const stopDesigner = !d?.on && desSendToTree;
+    if (stopDesigner) desSendToTree = false;
+    const targetChanged = syncMapTarget(d);
+    if (targetChanged || stopDesigner) pushDesignerConfig();
     updateDesTreeBtn();
 
     if (!d) {
@@ -1521,11 +1519,11 @@
         return;
       }
       if (r.devices) devices = r.devices;
-      if (r.device?.id) selectStrand(r.device.id);
+      if (r.device?.id && r.device.id !== selectedId) selectStrand(r.device.id);
+      else renderUI();
       $('txtAddIp').value = '';
       $('txtAddName').value = '';
       $('addDevStatus').textContent = `Added ${r.device?.name || name || ip}.`;
-      renderUI();
     } catch (e) {
       $('addDevStatus').textContent = 'Failed: ' + e.message;
     } finally {
@@ -1559,7 +1557,6 @@
           renderDesPresetPicker();
         }
         renderUI();
-        if (!currentMapData && (devices.length || groups.length)) loadCurrentMap();
       } else if ((msg.type === 'sendspin_status' || msg.type === 'music_status') && msg.sendspin) {
         sendspinState = msg.sendspin;
         renderUI();
@@ -1582,7 +1579,6 @@
         }
         renderGroupManagement(true);
         renderUI();
-        if (selectedId) loadCurrentMap();
       } else if (msg.type === 'group_update' && msg.group) {
         const idx = groups.findIndex(g => g.id === msg.group.id);
         if (idx >= 0) groups[idx] = msg.group;
@@ -1595,7 +1591,6 @@
         }
         renderStrandManagement(true);
         renderUI();
-        if (selectedId) loadCurrentMap();
       } else if ((msg.type === 'device_update' || msg.type === 'state') && msg.device) {
         const idx = devices.findIndex(d => d.id === msg.device.id);
         if (idx >= 0) devices[idx] = msg.device;
@@ -1623,6 +1618,26 @@
   };
 
   let currentMapData = null;
+  let mapTarget = '';
+  let mapRequest = 0;
+
+  // Registration may arrive over WebSocket before the matching HTTP response.
+  // Refresh both views on the actual selection change, whichever event caused it.
+  function syncMapTarget(d) {
+    const key = d ? JSON.stringify([targetApiBase(d), capabilities(d).pixel_count,
+      d.member_ids, d.arrangement, d.offsets, d.turns, d.top_down, d.has_camera_map, d.has_joint_camera_map]) : '';
+    if (key === mapTarget) return false;
+    mapTarget = key;
+    ++mapRequest;
+    currentMapData = null;
+    desFrameBytes = null;
+    ctx.clearRect(0, 0, overlay.width, overlay.height);
+    desCtx.clearRect(0, 0, desCanvas.width, desCanvas.height);
+    $('mapMetaBox').textContent = d ? 'Loading active 3D map...' : '';
+    if (d) loadCurrentMap();
+    return true;
+  }
+
   let previewYaw = 0.6;
   let previewPitch = 0.28;
   let previewAutoSpin = true;
@@ -1644,9 +1659,11 @@
   async function loadCurrentMap() {
     const d = currentDev();
     if (!d) return;
+    const request = ++mapRequest;
     try {
       const map = await api(`${targetApiBase(d)}/map`);
-      if (targetApiBase(d) !== targetApiBase(currentDev())) return;
+      if (request !== mapRequest) return;
+      if (map.error) throw new Error(map.error);
       currentMapData = map;
       const maxR = capabilities(d).calibration_pixel_count || 0;
       $('prog').max = Math.max(1, maxR);
@@ -1658,7 +1675,7 @@
       updateMapMetaBox();
       draw3DMap();
     } catch (e) {
-      $('mapMetaBox').textContent = 'Failed loading active 3D map: ' + e.message;
+      if (request === mapRequest) $('mapMetaBox').textContent = 'Failed loading active 3D map: ' + e.message;
     }
   }
 

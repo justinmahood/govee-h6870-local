@@ -121,6 +121,48 @@ class TestMultiStrandDdp(unittest.TestCase):
             self.assertEqual(short.ddp_frames[0][-1], (0, 1, 2))
             self.assertEqual(long.ddp_frames[0][0], (3, 4, 5))
 
+    def test_dirty_removal_and_independent_delivery_after_io_error(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            first, second, third = [_FakeStrand(str(i)) for i in range(3)]
+            mgr = _FakeManager([first, second, third], Path(tmp))
+            rx = DdpArtnetReceiver(mgr)
+            addr, sock = ("192.0.2.5", 4048), _FakeSock()
+            data = bytes([1, 2, 3] * 250 + [4, 5, 6] * 250 + [7, 8, 9] * 250)
+            rx._handle_ddp(self._make_ddp_packet(0, data, push=False), addr, sock)
+            replacement = _FakeStrand(first.id)
+            mgr.devices[first.id] = replacement
+            with patch.object(second, "push_external_ddp_frame", side_effect=OSError("offline")) as send:
+                rx._handle_ddp(self._make_ddp_packet(0, b""), addr, sock)
+            send.assert_called_once_with([(4, 5, 6)] * 250)
+            self.assertEqual(third.ddp_frames, [[(7, 8, 9)] * 250])
+            self.assertEqual(first.ddp_frames + replacement.ddp_frames, [])
+            rx._handle_ddp(self._make_ddp_packet(0, b"\x07"), addr, sock)
+            self.assertEqual(replacement.ddp_frames[0][0], (7, 0, 0))
+
+    def test_artnet_automatic_flush_and_short_packets(self):
+        def packet(universe, payload):
+            header = b"Art-Net\0" + struct.pack("<H", 0x5000) + b"\0\x0e\0\0"
+            return header + struct.pack("<H", universe) + struct.pack("!H", len(payload)) + payload
+
+        with tempfile.TemporaryDirectory() as tmp:
+            short, long = _FakeStrand("short"), _FakeStrand("long")
+            short.capabilities = DeviceCapabilities(37)
+            mgr = _FakeManager([short, long], Path(tmp))
+            rx = DdpArtnetReceiver(mgr)
+            first = packet(0, bytes([1, 2, 3] * 170))
+            for length in (13, 14, 17):
+                rx._handle_artnet(first[:length])
+            rx._handle_ddp(bytes(9), ("192.0.2.5", 4048), _FakeSock())
+            self.assertFalse(rx._dirty_strands)
+            rx._handle_artnet(first)
+            self.assertEqual(short.ddp_frames + long.ddp_frames, [])
+            rx._handle_artnet(packet(1, bytes([4, 5, 6] * 117)))
+            self.assertEqual(short.ddp_frames, [[(1, 2, 3)] * 37])
+            self.assertEqual(long.ddp_frames, [[(1, 2, 3)] * 133 + [(4, 5, 6)] * 117])
+            del mgr.devices[long.id]
+            rx._handle_artnet(packet(0, bytes([7, 8, 9] * 37)))
+            self.assertEqual(short.ddp_frames[1], [(7, 8, 9)] * 37)
+
     def test_ddp_only_flushes_dirty_strand(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             s0 = _FakeStrand("s0")
@@ -196,6 +238,43 @@ class TestMultiStrandWled(unittest.TestCase):
             self.assertEqual(short.commands + long.commands, [])
             bridge.apply_wled_state({"seg": [{"id": 1, "cct": 255}]})
             self.assertEqual(long.commands, [{"kelvin": 9000}])
+
+    def test_wled_response_uses_one_inventory_and_per_segment_light_masks(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("govee_h6870.bridges.wled.primary_lan_ip", return_value=None):
+            short, long = _FakeStrand("short"), _FakeStrand("long")
+            short.capabilities = DeviceCapabilities(37)
+            long.capabilities = DeviceCapabilities(250, kelvin_range=(2700, 6500))
+            mgr = _FakeManager([short, long], Path(tmp))
+            bridge = WledBridge(mgr)
+            for build in (bridge.build_full, bridge.build_si):
+                with patch.object(mgr, "ordered_devices", side_effect=[[short, long], [short]]) as inventory:
+                    data = build()
+                inventory.assert_called_once()
+                leds = data["info"]["leds"]
+                self.assertEqual((leds["lc"], leds["seglc"]), (5, [1, 5]))
+                self.assertEqual(leds["count"], sum(s["len"] for s in data["state"]["seg"]))
+                if "effects" in data:
+                    self.assertEqual(data["info"]["fxcount"], len(data["effects"]))
+            for cct, kelvin in ((0, 2700), (255, 6500)):
+                bridge.apply_wled_state({"seg": [{"id": 1, "cct": cct}]})
+                self.assertEqual(long.commands[-1]["kelvin"], kelvin)
+                long.kelvin = kelvin
+                self.assertEqual(bridge.build_state()["seg"][1]["cct"], cct)
+            del mgr.devices[long.id]
+            self.assertEqual(bridge.build_info()["leds"]["lc"], 1)
+
+    def test_empty_inventory_preserves_wled_and_ddp_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp, patch("govee_h6870.bridges.wled.primary_lan_ip", return_value=None):
+            mgr = _FakeManager([], Path(tmp))
+            data = WledBridge(mgr).build_full()
+            leds = data["info"]["leds"]
+            self.assertEqual((leds["count"], leds["seglc"], leds["lc"]), (250, [5], 5))
+            self.assertEqual(data["state"]["seg"][0]["stop"], 250)
+            rx = DdpArtnetReceiver(mgr)
+            self.assertEqual(rx._ensure_fb_size(), 250)
+            rx._handle_ddp(struct.pack("!BBBBIH", DDP_FLAG_VER1 | DDP_FLAG_PUSH, 0, 1, 1, 0, 3)
+                           + bytes([1, 2, 3]), ("192.0.2.5", 4048), _FakeSock())
+            self.assertFalse(rx._dirty_strands)
 
     def test_wled_partial_segment_applies_global_to_untouched_strands(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

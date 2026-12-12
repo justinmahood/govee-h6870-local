@@ -12,8 +12,10 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from functools import reduce
 import hashlib
 import logging
+from operator import or_
 import socket
 import struct
 import time
@@ -149,6 +151,11 @@ class WledBridge:
 
     def build_info(self) -> dict[str, Any]:
         devs = self.manager.ordered_devices()
+        return self._info(devs, self.build_effects(devs))
+
+    def _info(self, devs: list[H6870Device], effects: list[str]) -> dict[str, Any]:
+        # WLED light capability bits are RGB (1), white channel (2) and CCT (4).
+        seglc = [5 if d.capabilities.kelvin_range else 1 for d in devs] or [5]
         primary = devs[0] if devs else None
         caps = DeviceCapabilities.combined([d.capabilities for d in devs])
         live = any(d.mode == "ddp" and d.ddp_fps > 0 for d in devs)
@@ -168,8 +175,8 @@ class WledBridge:
                 "rgbw": False,
                 "wv": False,
                 "cct": caps is None or caps.kelvin_range is not None,
-                "lc": 1,
-                "seglc": [1] * max(1, len(devs)),
+                "lc": reduce(or_, seglc),
+                "seglc": seglc,
             },
             "str": False,
             "name": name,
@@ -179,7 +186,7 @@ class WledBridge:
             "lm": "DDP" if live else "",
             "lip": "",
             "ws": 0,
-            "fxcount": len(self.build_effects(devs)),
+            "fxcount": len(effects),
             "palcount": len(self.build_palettes()),
             "cpalcount": 0,
             "maps": [{"id": 0}],
@@ -200,8 +207,9 @@ class WledBridge:
 
     def build_state(self) -> dict[str, Any]:
         devs = self.manager.ordered_devices()
-        primary = devs[0] if devs else None
-        effects = self.build_effects(devs)
+        return self._state(devs, self.build_effects(devs))
+
+    def _state(self, devs: list[H6870Device], effects: list[str]) -> dict[str, Any]:
         palettes = self.build_palettes()
 
         segs: list[dict[str, Any]] = []
@@ -344,13 +352,17 @@ class WledBridge:
         }
 
     def build_si(self) -> dict[str, Any]:
-        return {"state": self.build_state(), "info": self.build_info()}
+        devs = self.manager.ordered_devices()
+        effects = self.build_effects(devs)
+        return {"state": self._state(devs, effects), "info": self._info(devs, effects)}
 
     def build_full(self) -> dict[str, Any]:
+        devs = self.manager.ordered_devices()
+        effects = self.build_effects(devs)
         return {
-            "state": self.build_state(),
-            "info": self.build_info(),
-            "effects": self.build_effects(),
+            "state": self._state(devs, effects),
+            "info": self._info(devs, effects),
+            "effects": effects,
             "palettes": self.build_palettes(),
         }
 

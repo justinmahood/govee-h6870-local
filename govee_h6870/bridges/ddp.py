@@ -89,7 +89,11 @@ class DdpArtnetReceiver:
         for idx in dirty:
             chunk = self._fb[self._spans[idx]]
             leds: list[RGB] = [(chunk[i], chunk[i + 1], chunk[i + 2]) for i in range(0, len(chunk), 3)]
-            self._devices[idx].push_external_ddp_frame(leds)
+            dev = self._devices[idx]
+            try:
+                dev.push_external_ddp_frame(leds)
+            except OSError as exc:
+                _LOGGER.debug("External frame delivery failed for %s: %s", dev.id, exc)
 
     def _handle_ddp(self, data: bytes, addr: tuple[str, int], sock: socket.socket) -> None:
         if len(data) < 10:
