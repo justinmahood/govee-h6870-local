@@ -10,7 +10,7 @@ from typing import Any, Mapping
 
 from ..effects.audio import MUSIC_VISUALIZERS
 from ..effects.composer import EffectPreset
-from ..effects.spatial import STREAM_EFFECTS
+from ..rendering.spatial import STREAM_EFFECTS
 from .config import atomic_write_json
 
 _LOGGER = logging.getLogger(__name__)

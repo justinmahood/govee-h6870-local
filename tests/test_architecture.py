@@ -46,6 +46,34 @@ class TestPublicLibrarySurface(unittest.TestCase):
         bridge.push_frame(force=True)
         full.razer_colors.assert_called_with(govee_h6870.map_250_to_243([(i, 0, 0) for i in range(250)]))
 
+    def test_renderer_is_independent_of_device_and_application(self) -> None:
+        check = dedent("""
+            import sys
+            import govee_h6870 as app
+            from govee_h6870.rendering import VirtualOutput, generate_cone_spiral
+            from govee_h6870.rendering.spatial import STREAM_EFFECTS
+
+            assert app.STREAM_EFFECTS is STREAM_EFFECTS
+            output = VirtualOutput(37)
+            points = generate_cone_spiral(output.pixel_count)
+            render = STREAM_EFFECTS["3D: Double Helix"](points, lambda: 50, lambda: [])
+            output.write_frame(render(0.5))
+            for name in ("protocol", "effects", "devices", "outputs", "engine", "bridges"):
+                assert f"govee_h6870.{name}" not in sys.modules, name
+        """)
+        subprocess.run([sys.executable, "-B", "-S", "-c", check], cwd=ROOT, check=True)
+
+    def test_renderer_preserves_bundled_defaults_and_legacy_exports(self) -> None:
+        from govee_h6870 import effects, protocol, rendering
+        from govee_h6870.rendering import spatial
+
+        self.assertEqual(list(rendering.PALETTES.items()), list(protocol.PALETTES.items()))
+        self.assertIs(effects.STREAM_EFFECTS, spatial.STREAM_EFFECTS)
+        points = effects.generate_cone_spiral()
+        self.assertEqual(points, rendering.generate_cone_spiral(protocol.LED_COUNT))
+        self.assertEqual(effects.export_xlights_xml(points), spatial.export_xlights_xml(points, "Govee H6870 Tree 3D"))
+        self.assertIn('name="Tree 3D"', spatial.export_xlights_xml(points))
+
     def test_direct_control_does_not_import_application(self) -> None:
         # Start fresh without site-packages, even if the test runner already loaded the server.
         check = dedent("""
@@ -58,7 +86,7 @@ class TestPublicLibrarySurface(unittest.TestCase):
             assert app.SceneCatalog is SceneCatalog is protocol.SceneCatalog
             assert app.build_scene_frames is build_scene_frames is protocol.build_scene_frames
             assert len(SceneCatalog().scenes) == 161
-            for name in ("engine", "effects", "bridges", "protocol.ble"):
+            for name in ("engine", "effects", "rendering", "bridges", "protocol.ble"):
                 assert f"govee_h6870.{name}" not in sys.modules
             assert set(app.__all__) <= set(dir(app))
             for name in app.__all__:

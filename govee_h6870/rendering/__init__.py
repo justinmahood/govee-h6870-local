@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from typing import Protocol, Sequence, TypeAlias
 
+from .colors import PALETTES, RGB
 from .geometry import Point3D, compose_unified_points, generate_cone_spiral, rotate_points_z
 
-RGB: TypeAlias = tuple[int, int, int]
 Frame: TypeAlias = Sequence[RGB]
 
 
@@ -47,6 +47,7 @@ class VirtualOutput:
 __all__ = [
     "Frame",
     "FrameOutput",
+    "PALETTES",
     "Point3D",
     "RGB",
     "VirtualOutput",

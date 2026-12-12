@@ -15,7 +15,6 @@ from ..devices import DeviceCapabilities
 from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState, MusicEffectEngine
 from ..effects.calibration import triangulate_captures
 from ..effects.composer import ComposedEffectRenderer, EffectPreset
-from ..effects.spatial import STREAM_EFFECTS, export_xlights_xml
 from ..outputs import H6870_CAPABILITIES, supports_h6870_calibration
 from ..protocol import LED_COUNT, PALETTES, RAZER_COUNT, SceneCatalog
 from ..rendering import Point3D, RGB
@@ -27,6 +26,7 @@ from ..rendering.geometry import (
     pixel_spans,
     rotate_points_z,
 )
+from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 from .arbiter import SYNC_POLICIES, FrameSource
 from .camera_map import decode_camera_map
 from .commands import MAX_CUSTOM_COLORS, normalize_command

@@ -28,9 +28,9 @@ from ..effects.composer import (
     designer_schema_dict,
 )
 from ..effects.mapper_sfm import RedBlueCodebook, TernaryCodebook, solve_sfm_keyframes
-from ..effects.spatial import STREAM_EFFECTS
 from ..protocol import LED_COUNT, PALETTES, RAZER_COUNT
 from ..rendering import generate_cone_spiral
+from ..rendering.spatial import STREAM_EFFECTS
 from .config import EngineConfig, atomic_write_json, parse_cli_args
 from .device_manager import DeviceManager, H6870Device, validate_device_entry
 from .groups import GroupCommandError, StrandGroup

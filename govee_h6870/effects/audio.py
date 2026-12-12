@@ -7,9 +7,8 @@ import math
 import random
 from typing import Any
 
-from ..protocol.colors import PALETTES
-from ..rendering import Point3D, RGB
-from .spatial import (
+from ..rendering import PALETTES, Point3D, RGB
+from ..rendering.spatial import (
     clamp8,
     compute_face_frame,
     density_scale,

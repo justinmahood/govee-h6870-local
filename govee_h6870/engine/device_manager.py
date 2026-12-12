@@ -18,7 +18,6 @@ from ..devices import DeviceCapabilities, DeviceDriver
 from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState, MusicEffectEngine
 from ..effects.calibration import triangulate_captures
 from ..effects.composer import ComposedEffectRenderer, EffectPreset
-from ..effects.spatial import STREAM_EFFECTS, export_xlights_xml
 from ..outputs import H6870Driver, VirtualDriver, supports_h6870_calibration
 from ..protocol import (
     PALETTES,
@@ -28,6 +27,7 @@ from ..protocol import (
 )
 from ..rendering import Frame, Point3D, RGB, check_frame_size, generate_cone_spiral, rotate_points_z
 from ..rendering.geometry import normalize_yaw_deg
+from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
 from .camera_map import decode_camera_map
 from .commands import normalize_command

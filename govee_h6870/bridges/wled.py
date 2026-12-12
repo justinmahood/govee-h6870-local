@@ -25,9 +25,9 @@ from aiohttp import web
 
 from ..devices import DeviceCapabilities
 from ..effects.audio import AudioState
-from ..effects.spatial import STREAM_EFFECTS
 from ..protocol import LED_COUNT, PALETTES, primary_lan_ip
 from ..rendering.geometry import pixel_spans
+from ..rendering.spatial import STREAM_EFFECTS
 
 if TYPE_CHECKING:
     from ..engine.device_manager import DeviceManager, H6870Device
