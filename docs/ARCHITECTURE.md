@@ -77,6 +77,8 @@ For a virtual device, supply a stable lowercase `device_id` and 1–4096 pixels.
 
 Send the same device object to `POST /api/devices` for runtime registration. Only this endpoint can generate an ID when omitted. Device order, driver, size and geometry survive restart. Displayed frames and power state are transient. Driver and size are fixed when registering a strand.
 
+The Web UI samples the selected virtual strand's displayed frame at most four times per second while **Control** is visible. Changing targets or leaving the tab cancels the request. Frames stay out of the normal WebSocket snapshots. The Web UI and Home Assistant use the target's capabilities for white and scene controls. Write-only lights report engine state in Home Assistant.
+
 ## Device state and frame sources
 
 `DeviceManager` holds the strand registry and publishes updates to WebSocket subscribers. Each `H6870Device` holds the engine's view of the strand and shares one driver and I/O lock across local streams, live sources and manual commands. On registration it tries to read device status when supported. A strand without readback is available immediately. It starts in the off state until activated, tracks subsequent power changes locally and leaves `last_seen` unset and `reported_state` empty. Later state changes generally reflect what the engine has sent to the controller.
@@ -86,6 +88,8 @@ An onboard scene is uploaded and activated with `ptReal`. The controller then ru
 Each local strand or group stream has its own [FramePacer](../govee_h6870/engine/pacing.py). The first frame starts a monotonic animation clock. Changing FPS wakes the worker and schedules the next frame relative to the most recent frame start. Elapsed animation time continues across the change. Small wakeup delays preserve the scheduled cadence. If rendering or I/O runs past the next deadline, the worker starts the next frame as soon as the output permits and schedules a fresh interval from there. Stopping a stream interrupts its wait.
 
 Group frames use contiguous ranges in member order. A 37-pixel virtual strand followed by an H6870 produces one 287-pixel canvas. The virtual strand gets pixels 0–36 and the H6870 gets 37–286. Skipped members keep their positions. Interleaved layouts take one pixel per strand per round until each strand runs out, then scatter the rendered colors back to their original ranges.
+
+WLED segments and the DDP and Art-Net receivers use the same range calculation in registry order, independent of group membership. WLED advertises the total logical size and only the effects supported across the inventory. A segment can still accept white temperature if its strand supports it. The receivers keep partial RGB updates attached to the same device across reordering. Removing a device discards its pending data.
 
 Before rendering again, a group waits until every member it currently drives can accept the next frame at its configured limit. This keeps the strands together when one member is slower. Rendering and dispatch time can therefore reduce throughput near the member limit. For example, a 50 FPS cap requires 20 ms between writes. With 8 ms of rendering after that wait, a group can deliver about 36 FPS. If a higher-priority source takes over all members, the group retries after 150 ms. Externally timed inputs such as DDP and Sendspin keep their own cadence and pass through the strand's rate and ownership checks.
 

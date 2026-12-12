@@ -63,23 +63,58 @@ async def async_setup_entry(
     entry.async_on_unload(client.add_new_group_listener(_on_new_group))
 
 
-class H6870Light(H6870BaseEntity, LightEntity):
-    """Main light entity combining RGB, Kelvin white, 161 scenes, and 3D streaming."""
+class _LightCapabilities:
+    """Use each snapshot so a membership edit can change group controls."""
+
+    @property
+    def _target(self) -> dict[str, Any]:
+        raise NotImplementedError
+
+    @property
+    def _kelvin_range(self) -> tuple[int, int] | None:
+        if "capabilities" not in self._target:
+            return (2000, 9000)  # Older engines only register H6870 strands.
+        bounds = (self._target.get("capabilities") or {}).get("kelvin_range")
+        return (bounds[0], bounds[1]) if bounds else None
+
+    @property
+    def supported_color_modes(self) -> set[ColorMode]:
+        return {ColorMode.RGB, ColorMode.COLOR_TEMP} if self._kelvin_range else {ColorMode.RGB}
+
+    @property
+    def min_color_temp_kelvin(self) -> int | None:
+        bounds = self._kelvin_range
+        return bounds[0] if bounds else None
+
+    @property
+    def max_color_temp_kelvin(self) -> int | None:
+        bounds = self._kelvin_range
+        return bounds[1] if bounds else None
+
+
+class H6870Light(_LightCapabilities, H6870BaseEntity, LightEntity):
+    """Strand light with optional hardware readback and white temperature."""
 
     _attr_name = None  # Use device name directly
-    _attr_supported_color_modes = {ColorMode.RGB, ColorMode.COLOR_TEMP}
     _attr_supported_features = LightEntityFeature.EFFECT
-    _attr_min_color_temp_kelvin = 2000
-    _attr_max_color_temp_kelvin = 9000
 
     def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
         super().__init__(client, device_id)
         self._attr_unique_id = f"{device_id}_light"
 
     @property
+    def _target(self) -> dict[str, Any]:
+        return self._dev
+
+    @property
+    def _uses_readback(self) -> bool:
+        caps = self._dev.get("capabilities") or {}
+        return "reported_state" in self._dev and caps.get("status_readback", True)
+
+    @property
     def _reported(self) -> dict[str, Any]:
-        # Older engines expose only the engine's state at the top level.
-        return self._dev.get("reported_state", self._dev)
+        # Write-only devices and older engines expose state at the top level.
+        return self._dev["reported_state"] if self._uses_readback else self._dev
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
@@ -101,7 +136,9 @@ class H6870Light(H6870BaseEntity, LightEntity):
 
     @property
     def color_mode(self) -> ColorMode:
-        if "reported_state" in self._dev:
+        if not self._kelvin_range:
+            return ColorMode.RGB
+        if self._uses_readback:
             white = self._reported.get("kelvin", 0) > 0
         else:
             white = self._dev.get("mode") == "white"
@@ -160,14 +197,15 @@ class H6870Light(H6870BaseEntity, LightEntity):
         await self._client.async_send_command(self._device_id, {"on": False})
 
 
-class H6870GroupLight(H6870GroupBaseEntity, LightEntity):
-    """Unified multi-strand 3D canvas light entity (single-pass N*250-LED control)."""
+class H6870GroupLight(_LightCapabilities, H6870GroupBaseEntity, LightEntity):
+    """Unified multi-strand 3D canvas light entity."""
+
+    @property
+    def _target(self) -> dict[str, Any]:
+        return self._grp
 
     _attr_name = None
-    _attr_supported_color_modes = {ColorMode.RGB, ColorMode.COLOR_TEMP}
     _attr_supported_features = LightEntityFeature.EFFECT
-    _attr_min_color_temp_kelvin = 2000
-    _attr_max_color_temp_kelvin = 9000
 
     def __init__(self, client: GoveeH6870Client, group_id: str) -> None:
         super().__init__(client, group_id)
@@ -195,7 +233,7 @@ class H6870GroupLight(H6870GroupBaseEntity, LightEntity):
 
     @property
     def color_mode(self) -> ColorMode:
-        return ColorMode.COLOR_TEMP if self._grp.get("mode") == "white" else ColorMode.RGB
+        return ColorMode.COLOR_TEMP if self._kelvin_range and self._grp.get("mode") == "white" else ColorMode.RGB
 
     @property
     def rgb_color(self) -> tuple[int, int, int] | None:

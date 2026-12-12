@@ -1,7 +1,6 @@
 """Virtual WLED controller shim (HTTP JSON API, mDNS `_wled._tcp`, and AudioSync V2 UDP).
 
-Makes the Govee H6870 Local Engine discoverable and controllable as a native 250-LED (or
-multi-strand) WLED controller by:
+Makes the Govee H6870 Local Engine discoverable and controllable as a multi-strand WLED controller by:
   - Music Assistant 2.11+ WLED Audio Sync / DDP Light Sync provider
   - LedFx, xLights, Hyperion, WLED mobile app, and Home Assistant's WLED integration
 
@@ -22,9 +21,11 @@ from typing import TYPE_CHECKING, Any
 
 from aiohttp import web
 
+from ..devices import DeviceCapabilities
 from ..effects.audio import AudioState
 from ..effects.spatial import STREAM_EFFECTS
 from ..protocol import LED_COUNT, PALETTES, primary_lan_ip
+from ..rendering.geometry import pixel_spans
 
 if TYPE_CHECKING:
     from ..engine.device_manager import DeviceManager, H6870Device
@@ -133,12 +134,14 @@ class WledBridge:
         devs = self.manager.ordered_devices()
         return devs[0] if devs else None
 
-    def build_effects(self) -> list[str]:
+    def build_effects(self, devices: list[H6870Device] | None = None) -> list[str]:
+        devs = self.manager.ordered_devices() if devices is None else devices
+        favorites = self.manager.catalog.favorite_labels() if all(d.capabilities.onboard_scenes for d in devs) else []
         return [
             "Solid",
             *STREAM_EFFECTS.keys(),
             *self.manager.preset_store.stream_names(),
-            *self.manager.catalog.favorite_labels(),
+            *favorites,
         ]
 
     def build_palettes(self) -> list[str]:
@@ -147,7 +150,7 @@ class WledBridge:
     def build_info(self) -> dict[str, Any]:
         devs = self.manager.ordered_devices()
         primary = devs[0] if devs else None
-        total_leds = max(1, len(devs)) * LED_COUNT
+        caps = DeviceCapabilities.combined([d.capabilities for d in devs])
         live = any(d.mode == "ddp" and d.ddp_fps > 0 for d in devs)
         fps = int(round(primary.ddp_fps if (primary and primary.ddp_fps > 0) else (primary.stream_fps if primary else 30)))
         name = primary.name if primary else "Govee H6870 Tree"
@@ -157,14 +160,14 @@ class WledBridge:
             "ver": "0.14.4",
             "vid": 2406180,
             "leds": {
-                "count": total_leds,
+                "count": caps.pixel_count if caps else LED_COUNT,
                 "pwr": 0,
                 "fps": fps,
                 "maxpwr": 0,
                 "maxseg": max(1, len(devs)),
                 "rgbw": False,
                 "wv": False,
-                "cct": True,
+                "cct": caps is None or caps.kelvin_range is not None,
                 "lc": 1,
                 "seglc": [1] * max(1, len(devs)),
             },
@@ -176,7 +179,7 @@ class WledBridge:
             "lm": "DDP" if live else "",
             "lip": "",
             "ws": 0,
-            "fxcount": len(self.build_effects()),
+            "fxcount": len(self.build_effects(devs)),
             "palcount": len(self.build_palettes()),
             "cpalcount": 0,
             "maps": [{"id": 0}],
@@ -198,7 +201,7 @@ class WledBridge:
     def build_state(self) -> dict[str, Any]:
         devs = self.manager.ordered_devices()
         primary = devs[0] if devs else None
-        effects = self.build_effects()
+        effects = self.build_effects(devs)
         palettes = self.build_palettes()
 
         segs: list[dict[str, Any]] = []
@@ -236,23 +239,27 @@ class WledBridge:
                 }
             )
         else:
+            spans = pixel_spans(tuple(d.capabilities.pixel_count for d in devs))
             for idx, d in enumerate(devs):
                 fx_idx = effects.index(d.effect) if d.effect in effects else 0
                 pal_idx = palettes.index(d.palette) if d.palette in palettes else 0
-                cct_val = max(0, min(255, round((d.kelvin - 2000) * 255 / 7000)))
+                bounds = d.capabilities.kelvin_range
+                if bounds:
+                    lo, hi = bounds
+                    cct_val = max(0, min(255, round((d.kelvin - lo) * 255 / max(1, hi - lo))))
                 segs.append(
                     {
                         "id": idx,
-                        "start": idx * LED_COUNT,
-                        "stop": (idx + 1) * LED_COUNT,
-                        "len": LED_COUNT,
+                        "start": spans[idx].start,
+                        "stop": spans[idx].stop,
+                        "len": d.capabilities.pixel_count,
                         "grp": 1,
                         "spc": 0,
                         "of": 0,
                         "on": bool(d.on),
                         "frz": False,
                         "bri": max(1, min(255, round(d.brightness * 255 / 100))),
-                        "cct": cct_val,
+                        **({"cct": cct_val} if bounds else {}),
                         "col": [list(d.rgb), [0, 0, 0], [0, 0, 0]],
                         "fx": fx_idx,
                         "sx": max(0, min(255, round(d.speed * 255 / 100))),
@@ -293,7 +300,9 @@ class WledBridge:
         }
 
     def build_cfg(self) -> dict[str, Any]:
-        primary = self._primary_device()
+        devs = self.manager.ordered_devices()
+        primary = devs[0] if devs else None
+        caps = DeviceCapabilities.combined([d.capabilities for d in devs])
         return {
             "rev": [1, 0],
             "vid": 2406180,
@@ -304,9 +313,9 @@ class WledBridge:
             },
             "hw": {
                 "led": {
-                    "total": max(1, len(self.manager.ordered_devices())) * LED_COUNT,
+                    "total": caps.pixel_count if caps else LED_COUNT,
                     "maxpwr": 0,
-                    "cct": True,
+                    "cct": caps is None or caps.kelvin_range is not None,
                     "fps": primary.stream_fps if primary else 30,
                 }
             },
@@ -353,7 +362,7 @@ class WledBridge:
         if not devs:
             return {"success": True}
 
-        effects = self.build_effects()
+        effects = self.build_effects(devs)
         palettes = self.build_palettes()
 
         # Global fields applied across all managed strands
@@ -372,6 +381,7 @@ class WledBridge:
 
         if isinstance(segs, list) and segs:
             touched: set[str] = set()
+            pending = []
             for s in segs:
                 if not isinstance(s, dict):
                     continue
@@ -402,10 +412,16 @@ class WledBridge:
                     if isinstance(c0, list) and len(c0) >= 3 and "effect" not in cmd:
                         cmd["rgb"] = [int(c0[0]) & 0xFF, int(c0[1]) & 0xFF, int(c0[2]) & 0xFF]
                 elif "cct" in s and "effect" not in cmd and "rgb" not in cmd:
+                    bounds = target.capabilities.kelvin_range
+                    if bounds is None:
+                        raise ValueError(f"Segment {seg_id} does not support white temperature")
+                    lo, hi = bounds
                     cct = max(0, min(255, int(s["cct"])))
-                    cmd["kelvin"] = 2000 + round(cct * 7000 / 255)
+                    cmd["kelvin"] = lo + round(cct * (hi - lo) / 255)
                 if cmd:
-                    target.apply_command(cmd)
+                    pending.append((target, cmd))
+            for target, cmd in pending:
+                target.apply_command(cmd)
             if global_cmd:
                 for d in devs:
                     if d.id not in touched:
@@ -426,7 +442,10 @@ class WledBridge:
 
         async def handle_json_post(req: web.Request) -> web.Response:
             body = await req.json()
-            res = await asyncio.to_thread(self.apply_wled_state, body)
+            try:
+                res = await asyncio.to_thread(self.apply_wled_state, body)
+            except ValueError as exc:
+                return web.json_response({"error": str(exc)}, status=400)
             return web.json_response(res)
 
         async def handle_info(_req: web.Request) -> web.Response:
@@ -434,11 +453,6 @@ class WledBridge:
 
         async def handle_state_get(_req: web.Request) -> web.Response:
             return web.json_response(self.build_state())
-
-        async def handle_state_post(req: web.Request) -> web.Response:
-            body = await req.json()
-            res = await asyncio.to_thread(self.apply_wled_state, body)
-            return web.json_response(res)
 
         async def handle_si(_req: web.Request) -> web.Response:
             return web.json_response(self.build_si())
@@ -463,7 +477,7 @@ class WledBridge:
             web.post("/json", handle_json_post),
             web.get("/json/info", handle_info),
             web.get("/json/state", handle_state_get),
-            web.post("/json/state", handle_state_post),
+            web.post("/json/state", handle_json_post),
             web.get("/json/si", handle_si),
             web.get("/json/eff", handle_eff),
             web.get("/json/effects", handle_eff),

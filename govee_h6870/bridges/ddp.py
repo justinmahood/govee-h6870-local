@@ -12,10 +12,12 @@ import threading
 from typing import TYPE_CHECKING
 
 from .. import __version__ as VERSION
-from ..protocol import LED_COUNT, RGB
+from ..protocol import LED_COUNT
+from ..rendering import RGB
+from ..rendering.geometry import pixel_spans
 
 if TYPE_CHECKING:
-    from ..engine.device_manager import DeviceManager
+    from ..engine.device_manager import DeviceManager, H6870Device
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -53,43 +55,41 @@ class DdpArtnetReceiver:
         self._thread: threading.Thread | None = None
         self._fb = bytearray(LED_COUNT * 3)
         self._dirty_strands: set[int] = set()
+        self._devices: tuple[H6870Device, ...] = ()
+        self._spans: tuple[slice, ...] = ()
 
     def _ensure_fb_size(self) -> int:
-        total_leds = max(1, len(self.manager.ordered_devices())) * LED_COUNT
-        needed = total_leds * 3
-        if len(self._fb) != needed:
-            new_fb = bytearray(needed)
-            keep = min(len(self._fb), needed)
-            new_fb[:keep] = self._fb[:keep]
-            self._fb = new_fb
-        return total_leds
+        devices = tuple(self.manager.ordered_devices())
+        if devices != self._devices:
+            # Keep partial updates tied to the same device across reorders.
+            spans = pixel_spans(tuple(d.capabilities.pixel_count * 3 for d in devices))
+            fb = bytearray(spans[-1].stop if spans else LED_COUNT * 3)
+            previous = {id(d): i for i, d in enumerate(self._devices)}
+            dirty = set()
+            for i, dev in enumerate(devices):
+                old = previous.get(id(dev))
+                if old is not None:
+                    fb[spans[i]] = self._fb[self._spans[old]]
+                    if old in self._dirty_strands:
+                        dirty.add(i)
+            self._fb, self._dirty_strands = fb, dirty
+            self._devices, self._spans = devices, spans
+        return len(self._fb) // 3
 
     def _mark_dirty_range(self, offset: int, length: int) -> None:
-        if length <= 0:
-            return
-        strand_bytes = LED_COUNT * 3
-        start_idx = offset // strand_bytes
-        end_idx = (offset + length - 1) // strand_bytes
-        for idx in range(start_idx, end_idx + 1):
-            self._dirty_strands.add(idx)
+        if length > 0:
+            for index, span in enumerate(self._spans):
+                if offset < span.stop and offset + length > span.start:
+                    self._dirty_strands.add(index)
 
     def _flush_to_devices(self) -> None:
-        if not self._dirty_strands:
-            return
-        devs = self.manager.ordered_devices()
-        fb = self._fb
-        strand_bytes = LED_COUNT * 3
+        # Use the same inventory snapshot that interpreted this packet.
         dirty = sorted(self._dirty_strands)
         self._dirty_strands.clear()
         for idx in dirty:
-            if not (0 <= idx < len(devs)):
-                continue
-            base = idx * strand_bytes
-            chunk = fb[base : base + strand_bytes]
-            if len(chunk) < strand_bytes:
-                continue
+            chunk = self._fb[self._spans[idx]]
             leds: list[RGB] = [(chunk[i], chunk[i + 1], chunk[i + 2]) for i in range(0, len(chunk), 3)]
-            devs[idx].push_external_ddp_frame(leds)
+            self._devices[idx].push_external_ddp_frame(leds)
 
     def _handle_ddp(self, data: bytes, addr: tuple[str, int], sock: socket.socket) -> None:
         if len(data) < 10:
@@ -119,7 +119,7 @@ class DdpArtnetReceiver:
             self._flush_to_devices()
 
     def _handle_artnet(self, data: bytes) -> None:
-        if len(data) < 18 or data[:8] != ARTNET_HEADER:
+        if len(data) < 14 or data[:8] != ARTNET_HEADER:
             return
         total_leds = self._ensure_fb_size()
         opcode = struct.unpack("<H", data[8:10])[0]
@@ -127,7 +127,7 @@ class DdpArtnetReceiver:
             if self._dirty_strands:
                 self._flush_to_devices()
             return
-        if opcode != ARTNET_OP_DMX:
+        if opcode != ARTNET_OP_DMX or len(data) < 18:
             return
         universe = struct.unpack("<H", data[14:16])[0]
         dmx_len = struct.unpack("!H", data[16:18])[0]

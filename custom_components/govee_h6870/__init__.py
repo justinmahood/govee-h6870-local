@@ -22,7 +22,7 @@ from .const import (
     SERVICE_SPEAK,
     SERVICE_STOP_EFFECT,
 )
-from .coordinator import GoveeH6870Client
+from .coordinator import GoveeH6870Client, supports_onboard_scenes
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -104,7 +104,9 @@ def _as_str_list(raw: Any) -> list[str]:
     return [str(x) for x in raw if x]
 
 
-def _resolve_targets(hass: HomeAssistant, call: ServiceCall) -> list[tuple[GoveeH6870Client, str, str]]:
+def _resolve_targets(
+    hass: HomeAssistant, call: ServiceCall, *, require_scenes: bool = False,
+) -> list[tuple[GoveeH6870Client, str, str]]:
     """Resolve HA service targets to ``(client, kind, target_id)`` where kind is ``device`` or ``group``."""
     clients: list[GoveeH6870Client] = list(hass.data.get(DOMAIN, {}).values())
     req_devices = _as_str_list(call.data.get("device_id"))
@@ -117,10 +119,13 @@ def _resolve_targets(hass: HomeAssistant, call: ServiceCall) -> list[tuple[Govee
         for c in clients:
             grouped_members: set[str] = set()
             for gid, grp in c.groups.items():
+                # A mixed group cannot play a scene. Its H6870 members still can.
+                if require_scenes and not supports_onboard_scenes(grp):
+                    continue
                 results_all.append((c, "group", gid))
                 grouped_members.update(str(m) for m in (grp.get("member_ids") or []))
-            for dev_id in c.devices:
-                if dev_id not in grouped_members:
+            for dev_id, dev in c.devices.items():
+                if dev_id not in grouped_members and (not require_scenes or supports_onboard_scenes(dev)):
                     results_all.append((c, "device", dev_id))
         return results_all
 
@@ -206,7 +211,15 @@ async def _async_dispatch_targets(
     call: ServiceCall,
     payload: dict[str, Any],
 ) -> None:
-    for client, kind, target_id in _resolve_targets(hass, call):
+    scene = "scene" in payload
+    targets = _resolve_targets(hass, call, require_scenes=scene)
+    if scene:
+        # Validate explicit targets before dispatch so ordering cannot cause partial scene changes.
+        for client, kind, target_id in targets:
+            target = client.groups[target_id] if kind == "group" else client.devices[target_id]
+            if not supports_onboard_scenes(target):
+                raise HomeAssistantError(f"{target_id} does not support onboard scenes")
+    for client, kind, target_id in targets:
         if kind == "group":
             await client.async_send_group_command(target_id, payload)
         else:

@@ -30,7 +30,7 @@ Set these options on the add-on's **Configuration** tab.
 
 ### Virtual device
 
-To preview an RGB strand without a controller, add a device with a stable lowercase ID and a pixel count from 1 to 4096. Omit the IP address. Set auto_discover to false to skip LAN discovery.
+To preview a strand without hardware, choose **Virtual RGB** under **3D Map & Setup**, then inspect the output under **Control**. To configure it here instead, supply a stable lowercase ID and 1–4096 pixels. Omit the IP address. Set `auto_discover: false` to skip LAN discovery.
 
 ~~~yaml
 devices:
@@ -89,4 +89,4 @@ If Music Assistant is on another host, set `sendspin_url` to `ws://<MA_HOST>:892
 
 ### WLED AudioSync, DDP, and Art-Net
 
-Select **WLED Sync / DDP** and point your sender at the engine host and the appropriate port above. Compatible WLED clients can use mDNS discovery if `wled_mdns` is enabled. For DDP and Art-Net, allocate 250 RGB pixels per strand in the order the engine lists them. The engine performs the conversion to the controller's 243-pixel format.
+Select **WLED Sync / DDP** and point your sender at the engine host and the appropriate port above. Compatible WLED clients can use mDNS discovery if `wled_mdns` is enabled. For DDP and Art-Net, use the RGB pixel ranges shown under **Registered Strands & Segment Order**. Each H6870 takes 250 pixels and the engine converts them to 243 controller addresses. Each virtual strand takes its configured pixel count. A 37-pixel virtual strand followed by an H6870 uses pixels 0–36 and 37–286 respectively.

@@ -18,8 +18,10 @@ from aiohttp.test_utils import AioHTTPTestCase
 from govee_h6870 import __version__ as VERSION
 from govee_h6870.bridges.ddp import DDP_FLAG_PUSH, DDP_FLAG_QUERY, DDP_FLAG_VER1, DdpArtnetReceiver
 from govee_h6870.bridges.wled import WledBridge
+from govee_h6870.devices import DeviceCapabilities
 from govee_h6870.engine.presets import PresetStore
 from govee_h6870.engine.server import create_app
+from govee_h6870.outputs import H6870_CAPABILITIES
 from govee_h6870.scenes.catalog import SceneCatalog
 
 
@@ -35,11 +37,13 @@ class _FakeSock:
 class _FakeStrand:
     def __init__(self, dev_id: str, *, on: bool = True, brightness: int = 100, ddp_enabled: bool = True):
         self.id = dev_id
+        self.capabilities = H6870_CAPABILITIES
         self.name = f"Strand {dev_id}"
         self.on = on
         self.brightness = brightness
         self.ddp_enabled = ddp_enabled
         self.ddp_fps = 0.0
+        self.stream_fps = 30
         self.mode = "color"
         self.effect = ""
         self.speed = 50
@@ -81,6 +85,41 @@ class TestMultiStrandDdp(unittest.TestCase):
         flags = DDP_FLAG_VER1 | (DDP_FLAG_PUSH if push else 0)
         header = struct.pack("!BBBBIH", flags, 0, 1, 1, offset_bytes, len(rgb_bytes))
         return header + rgb_bytes
+
+    def test_ddp_crosses_unequal_strands_and_preserves_pending_writes_on_reorder(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            short, long = _FakeStrand("short"), _FakeStrand("long")
+            short.capabilities = DeviceCapabilities(37)
+            mgr = _FakeManager([short, long], Path(tmp))
+            rx = DdpArtnetReceiver(mgr)
+            addr, sock = ("192.0.2.5", 4048), _FakeSock()
+            query = struct.pack("!BBBBIH", DDP_FLAG_VER1 | DDP_FLAG_QUERY, 0, 0, 250, 0, 0)
+            rx._handle_ddp(query, addr, sock)
+            self.assertEqual(json.loads(sock.sent[0][10:])["status"]["num_leds"], 287)
+            rx._handle_ddp(self._make_ddp_packet(36 * 3, bytes(range(6))), addr, sock)
+            self.assertEqual([len(s.ddp_frames[0]) for s in (short, long)], [37, 250])
+            self.assertEqual(short.ddp_frames[0][-1], (0, 1, 2))
+            self.assertEqual(long.ddp_frames[0][0], (3, 4, 5))
+
+            rx._handle_ddp(self._make_ddp_packet(0, b"\x09\x08\x07", push=False), addr, sock)
+            mgr.devices = {long.id: long, short.id: short}
+            rx._handle_ddp(self._make_ddp_packet(0, b""), addr, sock)
+            self.assertEqual(len(long.ddp_frames), 1)
+            self.assertEqual(short.ddp_frames[1][0], (9, 8, 7))
+            self.assertEqual(short.ddp_frames[1][-1], (0, 1, 2))
+
+    def test_artnet_sync_flushes_both_sides_of_short_strand_boundary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            short, long = _FakeStrand("short"), _FakeStrand("long")
+            short.capabilities = DeviceCapabilities(37)
+            rx = DdpArtnetReceiver(_FakeManager([short, long], Path(tmp)))
+            header = b"Art-Net\x00"
+            dmx = header + struct.pack("<H", 0x5000) + b"\0\x0e\0\0\0\0" + struct.pack("!H", 114)
+            rx._handle_artnet(dmx + bytes(108) + bytes(range(6)))
+            self.assertFalse(short.ddp_frames)
+            rx._handle_artnet(header + struct.pack("<H", 0x5200) + b"\0\x0e\0\0")
+            self.assertEqual(short.ddp_frames[0][-1], (0, 1, 2))
+            self.assertEqual(long.ddp_frames[0][0], (3, 4, 5))
 
     def test_ddp_only_flushes_dirty_strand(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -137,6 +176,27 @@ class TestMultiStrandDdp(unittest.TestCase):
 
 
 class TestMultiStrandWled(unittest.TestCase):
+    def test_wled_mixed_segments_share_only_supported_controls(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp, patch("govee_h6870.bridges.wled.primary_lan_ip", return_value=None):
+            short, long = _FakeStrand("short"), _FakeStrand("long")
+            short.capabilities = DeviceCapabilities(37)
+            mgr = _FakeManager([short, long], Path(tmp))
+            bridge = WledBridge(mgr)
+            segments = bridge.build_state()["seg"]
+            self.assertEqual([(s["start"], s["stop"], s["len"]) for s in segments], [(0, 37, 37), (37, 287, 250)])
+            self.assertNotIn("cct", segments[0])
+            self.assertIn("cct", segments[1])
+            self.assertFalse(bridge.build_info()["leds"]["cct"])
+            self.assertEqual(bridge.build_info()["leds"]["count"], 287)
+            self.assertEqual(bridge.build_cfg()["hw"]["led"]["total"], 287)
+            self.assertTrue(mgr.catalog.favorite_labels())
+            self.assertTrue(set(mgr.catalog.favorite_labels()).isdisjoint(bridge.build_effects()))
+            with self.assertRaisesRegex(ValueError, "white temperature"):
+                bridge.apply_wled_state({"seg": [{"id": 1, "on": False}, {"id": 0, "cct": 10}]})
+            self.assertEqual(short.commands + long.commands, [])
+            bridge.apply_wled_state({"seg": [{"id": 1, "cct": 255}]})
+            self.assertEqual(long.commands, [{"kelvin": 9000}])
+
     def test_wled_partial_segment_applies_global_to_untouched_strands(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             s0 = _FakeStrand("s0", on=True, brightness=100)
@@ -208,7 +268,7 @@ class TestMultiStrandServer(AioHTTPTestCase):
             "artnet_port": 0,
             "auto_discover": False,
             "sendspin_enabled": False,
-            "wled_enabled": False,
+            "wled_enabled": True,  # JSON routes only, no dedicated listeners
             "wled_port": 0,
             "wled_mdns": False,
             "wled_audiosync_port": 0,
@@ -220,6 +280,22 @@ class TestMultiStrandServer(AioHTTPTestCase):
         await super().tearDownAsync()
         self._patcher.stop()
         self._tmp.cleanup()
+
+    async def test_wled_http_virtual_segment(self):
+        registered = await self.client.post("/api/devices", json={"driver": "virtual", "pixel_count": 37})
+        strand = (await registered.json())["device"]
+        state = await (await self.client.get("/json/state")).json()
+        self.assertEqual(state["seg"][0]["stop"], 37)
+        self.assertNotIn("cct", state["seg"][0])
+        for path in ("/json", "/json/state"):
+            rejected = await self.client.post(path, json={"seg": [{"id": 0, "cct": 100}]})
+            self.assertEqual(rejected.status, 400)
+            self.assertIn("white temperature", (await rejected.json())["error"])
+        accepted = await self.client.post("/json/state", json={"seg": [{"id": 0, "col": [[20, 30, 40]]}]})
+        self.assertEqual(accepted.status, 200)
+        frame = await self.client.get(f"/api/devices/{strand['id']}/frame")
+        self.assertEqual((await frame.json())["pixels"], [[20, 30, 40]] * 37)
+        self.controller.get_status.assert_not_called()
 
     async def test_virtual_registration_commands_frame_and_removal(self):
         url = "/api/devices"

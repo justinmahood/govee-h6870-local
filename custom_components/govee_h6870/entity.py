@@ -56,7 +56,7 @@ class H6870BaseEntity(Entity):
         kwargs: dict[str, Any] = {
             "identifiers": {(DOMAIN, self._device_id)},
             "name": d.get("name", f"Govee H6870 ({self._device_id})"),
-            "manufacturer": "Govee",
+            "manufacturer": "Govee H6870 Local" if d.get("driver") == "virtual" else "Govee",
             "model": str(d.get("sku", "H6870")),
             "sw_version": self._client.version or None,
             "configuration_url": _public_configuration_url(self._client.base_url),
@@ -151,13 +151,13 @@ class H6870GroupBaseEntity(Entity):
     @property
     def device_info(self) -> DeviceInfo:
         g = self._grp
-        led_count = int(g.get("led_count") or 500)
+        led_count = (g.get("capabilities") or {}).get("pixel_count", g.get("led_count"))
         hub_id = self._client.hub_identifier
         kwargs: dict[str, Any] = {
             "identifiers": {(DOMAIN, f"group_{self._group_id}")},
             "name": g.get("name", f"Govee H6870 Group ({self._group_id})"),
             "manufacturer": "Govee H6870 Local",
-            "model": f"Unified {led_count}-LED Canvas",
+            "model": f"Unified {led_count}-LED Canvas" if led_count else "Unified Canvas",
             "sw_version": self._client.version or None,
             "configuration_url": _public_configuration_url(self._client.base_url),
         }
