@@ -8,8 +8,10 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
+from govee_h6870.devices import DeviceCapabilities
 from govee_h6870.effects.audio import AudioState, DEFAULT_VISUALIZER
 from govee_h6870.engine.device_manager import DeviceManager
+from govee_h6870.outputs import H6870Output
 
 
 class TestGroupRuntime(unittest.TestCase):
@@ -52,6 +54,44 @@ class TestGroupRuntime(unittest.TestCase):
         for client in self.clients[-2:]:
             client.set_power.assert_not_called()
             client.razer_colors.assert_not_called()
+
+    def test_reload_uses_registered_members_temperature_limits(self):
+        caps = DeviceCapabilities(250, kelvin_range=(1800, 5000))
+        with patch.object(H6870Output, "capabilities", caps):
+            self.group.apply_command({"kelvin": 1800})
+            self.manager.close_all()
+            restored = self.start().groups[self.gid]
+            self.assertEqual((restored.mode, restored.kelvin), ("white", 1800))
+            for client in self.clients[-2:]:
+                client.set_color.assert_not_called()
+
+    def test_calibration_metadata_matches_solver_layout_requirements(self):
+        for caps in (DeviceCapabilities(250, 100), DeviceCapabilities(37, 243)):
+            with patch.object(self.left._output, "capabilities", caps):
+                self.assertEqual(self.group.to_dict()["capabilities"]["calibration_pixel_count"], 0)
+                with self.assertRaisesRegex(ValueError, "calibration"):
+                    self.group.calibration_members()
+
+    def test_music_and_stream_failure_cannot_restore_unsupported_white(self):
+        self.group.apply_command({"kelvin": 3100})
+        self.manager.push_music_audio_groups(AudioState(playing=True), "sendspin", time.monotonic())
+        self.assertEqual(self.group.mode, "music")
+        with patch.object(self.left._output, "capabilities", DeviceCapabilities(250)):
+            self.manager.release_source("sendspin")
+            self.assertEqual((self.group.mode, self.group.effect), ("color", ""))
+
+        def fail(_elapsed):
+            raise ValueError("renderer failed")
+
+        self.group.apply_command({"kelvin": 3100})
+        with (
+            patch.object(self.left._output, "capabilities", DeviceCapabilities(250)),
+            patch.dict("govee_h6870.engine.groups.STREAM_EFFECTS", {"probe": lambda *_: fail}),
+        ):
+            self.group.apply_command({"effect": "probe"})
+            self.group._stream_thread.join(2)
+            self.assertFalse(self.group._stream_thread.is_alive())
+            self.assertEqual((self.group.mode, self.group.effect), ("color", ""))
 
     def test_white_power_cycle_before_and_after_restart(self):
         self.group.apply_command({"kelvin": 3300})

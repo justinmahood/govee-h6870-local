@@ -6,6 +6,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
+from govee_h6870.devices import DeviceCapabilities
 from govee_h6870.engine.device_manager import DeviceManager
 from govee_h6870.engine.groups import GroupCommandError
 
@@ -43,6 +44,169 @@ class TestCommands(unittest.TestCase):
                     self.assertEqual(client.mock_calls, [])
                 self.assertEqual(saved(), files)
                 self.assertEqual(target.to_dict(), before)
+
+    def test_snapshots_describe_logical_pixels_and_raw_calibration_addresses(self):
+        expected = {"pixel_count": 250, "calibration_pixel_count": 243, "kelvin_range": [2000, 9000],
+                    "onboard_scenes": True, "status_readback": True}
+        self.assertEqual(self.left.to_dict()["capabilities"], expected)
+        self.assertEqual(self.group.to_dict()["capabilities"],
+                         {**expected, "pixel_count": 500, "calibration_pixel_count": 486})
+        self.left.to_dict()["capabilities"]["kelvin_range"].clear()
+        self.assertEqual(self.left.to_dict()["capabilities"], expected)
+
+    def test_unsupported_commands_cannot_change_a_device_or_any_group_member(self):
+        restricted = DeviceCapabilities(pixel_count=250)
+        with patch.object(self.left._output, "capabilities", restricted):
+            for target in (self.left, self.group):
+                snapshot = target.to_dict()
+                self.assertEqual(snapshot["effects"], snapshot["stream_effects"])
+                self.assertEqual(snapshot["capabilities"]["calibration_pixel_count"], 0)
+                self.assertIsNone(snapshot["capabilities"]["kelvin_range"])
+            for command in ({"scene": "Classic Christmas"}, {"effect": "Classic Christmas"}, {"kelvin": 3000}):
+                self.assert_rejected({"speed": 90, "brightness": 20, **command})
+            for target in (self.left, self.group):
+                with self.assertRaisesRegex(ValueError, "calibration"):
+                    target.mapper_show_pattern("all", arm=True)
+                with self.assertRaisesRegex(ValueError, "calibration"):
+                    target.mapper_show_colors([], arm=True)
+            self.left.poll_status_once()
+            self.assertIsNone(self.left._owner)
+            for client in self.clients:
+                self.assertEqual(client.mock_calls, [])
+            self.group.apply_command({"effect": "Off"})
+            self.assertEqual(self.left.mode, "color")
+
+    def test_white_temperature_uses_the_intersection_before_dispatch(self):
+        with patch.object(self.left._output, "capabilities", DeviceCapabilities(250, kelvin_range=(1800, 5000))):
+            self.assertEqual(self.group.to_dict()["capabilities"]["kelvin_range"], [2000, 5000])
+            self.left.apply_command({"kelvin": 1000})
+            self.assertEqual(self.left.kelvin, 1800)
+            for kelvin, expected in [(1000, 2000), (9500, 5000)]:
+                self.group.apply_command({"kelvin": kelvin})
+                self.assertEqual(self.group.kelvin, expected)
+                for client in self.clients:
+                    client.set_color.assert_called_with(0, 0, 0, kelvin=expected)
+
+    def test_saved_white_uses_one_supported_color_after_membership_changes(self):
+        for left_range, right_range, expected in (
+            ((2000, 9000), None, None),
+            ((2000, 3000), (3200, 5000), None),
+            ((2000, 9000), (1800, 5000), 5000),
+        ):
+            for cmd in ({"stop_effect": True}, {"effect": "Off"}, {"scene": None}, {"on": True}):
+                with self.subTest(ranges=(left_range, right_range), cmd=cmd):
+                    self.group.update_config(member_ids=[self.left.id])
+                    self.group.apply_command({"rgb": [1, 2, 3]})
+                    self.group.apply_command({"kelvin": 7000})
+                    self.group.apply_command({"on": False} if "on" in cmd else {"scene": "Classic Christmas"})
+                    with (
+                        patch.object(self.left._output, "capabilities", DeviceCapabilities(250, kelvin_range=left_range)),
+                        patch.object(self.right._output, "capabilities", DeviceCapabilities(250, kelvin_range=right_range)),
+                    ):
+                        self.group.update_config(member_ids=[self.left.id, self.right.id])
+                        for client in self.clients:
+                            client.reset_mock()
+                        self.group.apply_command(cmd)
+                        mode = "white" if expected else "color"
+                        for target in (self.group, self.left, self.right):
+                            self.assertEqual((target.mode, target.effect), (mode, ""))
+                            if expected:
+                                self.assertEqual(target.kelvin, expected)
+                            else:
+                                self.assertEqual(target.rgb, [1, 2, 3])
+                        for client in self.clients:
+                            if expected:
+                                client.set_color.assert_called_once_with(0, 0, 0, kelvin=expected)
+                            else:
+                                client.set_color.assert_called_once_with(1, 2, 3, kelvin=0)
+                        self.assertEqual(self.group.to_storage_dict()["state"]["mode"], mode)
+
+    def test_removing_running_preset_restores_rgb_after_adding_rgb_only_member(self):
+        self.group.update_config(member_ids=[self.left.id])
+        self.group.apply_command({"kelvin": 7000})
+        store = self.manager.preset_store
+        preset = store.save({"name": "Glow", "category": "stream", "layers": [{"generator": "helix"}]})
+        self.group.apply_command({"effect": preset.name})
+        with patch.object(self.right._output, "capabilities", DeviceCapabilities(250)):
+            wrote = threading.Event()
+            self.clients[1].razer_colors.side_effect = lambda *_: wrote.set()
+            self.group.update_config(member_ids=[self.left.id, self.right.id])
+            self.assertTrue(wrote.wait(2))
+            store.delete(preset.id)
+            self.manager.on_preset_deleted(preset.name)
+            self.assertIsNone(self.group._stream_thread)
+            for target in (self.group, self.left, self.right):
+                self.assertEqual((target.mode, target.effect), ("color", ""))
+            for client in self.clients:
+                client.set_color.assert_called_with(*self.group.rgb, kelvin=0)
+
+    def test_disjoint_white_is_rejected_before_any_group_write(self):
+        with (
+            patch.object(self.left._output, "capabilities", DeviceCapabilities(250, kelvin_range=(2000, 3000))),
+            patch.object(self.right._output, "capabilities", DeviceCapabilities(250, kelvin_range=(3200, 5000))),
+        ):
+            before = self.group.to_dict()
+            self.assertIsNone(before["capabilities"]["kelvin_range"])
+            with self.assertRaisesRegex(ValueError, "white temperature"):
+                self.group.apply_command({"kelvin": 3000, "brightness": 32})
+            self.assertEqual(self.group.to_dict(), before)
+            for client in self.clients:
+                client.set_brightness.assert_not_called()
+                client.set_color.assert_not_called()
+
+    def test_unsupported_scene_refresh_saves_preferences_without_uploads(self):
+        self.group.apply_command({"scene": "Christmas Stripe B"})
+        for client in self.clients:
+            client.reset_mock()
+        with patch.object(self.left._output, "capabilities", DeviceCapabilities(250)):
+            for target in (self.group, self.left):
+                target.apply_command({"speed": 75})
+                target.apply_command({"palette": "Aurora"})
+                target.apply_command({"custom_colors": ["#112233"]})
+                self.assertEqual((target.speed, target.palette, target.custom_colors), (75, "Aurora", [[17, 34, 51]]))
+            for client in self.clients:
+                self.assertEqual(client.mock_calls, [])
+
+    def test_missing_members_report_skips_and_no_capabilities(self):
+        self.group.member_ids = ["gone1", "gone2"]
+        self.assertIsNone(self.group.to_dict()["capabilities"])
+        with self.assertRaises(GroupCommandError) as error:
+            self.group.apply_command({"kelvin": 3100})
+        self.assertEqual(error.exception.members, {"skipped": ["gone1", "gone2"], "failed": [], "succeeded": []})
+
+    def test_single_strand_restores_only_supported_modes(self):
+        dev, client = self.left, self.clients[0]
+        dev.apply_command({"kelvin": 7000})
+        dev.apply_command({"on": False})
+        with patch.object(dev._output, "capabilities", DeviceCapabilities(250, kelvin_range=(1800, 5000))):
+            dev.apply_command({"on": True})
+            self.assertEqual((dev.mode, dev.kelvin), ("white", 5000))
+            client.set_color.assert_called_with(0, 0, 0, kelvin=5000)
+        for cmd in ({"kelvin": 7000}, {"scene": "Classic Christmas"}):
+            for live in (False, True):
+                dev.apply_command(cmd)
+                if live:
+                    dev.push_external_ddp_frame([(0, 0, 1)] * 250)
+                else:
+                    dev.apply_command({"on": False})
+                client.reset_mock()
+                with patch.object(dev._output, "capabilities", DeviceCapabilities(250)):
+                    if live:
+                        dev.release_realtime_source("ddp")
+                    else:
+                        dev.apply_command({"on": True})
+                    self.assertIsNone(dev._owner)
+                    self.assertEqual(dev.mode, "color")
+                    client.set_color.assert_called_with(*dev.rgb, kelvin=0)
+                    client.send_pt_real.assert_not_called()
+
+    def test_invalid_saved_state_cannot_strand_a_live_owner(self):
+        self.left.push_external_ddp_frame([(1, 2, 3)] * 250)
+        with patch.object(self.left, "_restore_saved_state", side_effect=ValueError("invalid baseline")):
+            with self.assertRaisesRegex(ValueError, "invalid baseline"):
+                self.left.release_realtime_source("ddp")
+        self.assertIsNone(self.left._owner)
+        self.assertFalse(self.left.has_lease("ddp"))
 
     def test_invalid_effect_cannot_write_brightness_or_preferences(self):
         self.assert_rejected({"brightness": 14, "sync_source": "off", "front_yaw_deg": 90,
@@ -137,6 +301,33 @@ class TestCommands(unittest.TestCase):
             if target is self.group:
                 self.assertTrue(self.left.has_lease(self.group._source_id()))
             target.apply_command({"stop_effect": True})
+
+    def test_restricted_device_keeps_streams_and_leases_on_unsupported_commands(self):
+        preset = self.manager.preset_store.save({
+            "name": "Classic Christmas", "category": "stream", "layers": [{"generator": "helix"}],
+        })
+        with patch.object(self.left._output, "capabilities", DeviceCapabilities(250)):
+            for target in (self.left, self.group):
+                for effect in ("3D: Rings", preset.name):
+                    with self.subTest(target=target.id, effect=effect):
+                        wrote = threading.Event()
+                        self.clients[0].razer_colors.side_effect = lambda *_: wrote.set()
+                        target.apply_command({"effect": effect})
+                        self.assertTrue(wrote.wait(2))
+                        worker = target._stream_thread
+                        for cmd in ({"kelvin": 3100}, {"scene": preset.name}):
+                            with self.assertRaises(ValueError):
+                                target.apply_command(cmd)
+                        with self.assertRaisesRegex(ValueError, "calibration"):
+                            target.mapper_show_pattern("all", arm=True)
+                        with self.assertRaisesRegex(ValueError, "calibration"):
+                            target.mapper_show_colors([], arm=True)
+                        self.assertTrue(worker.is_alive())
+                        self.assertIs(target._stream_thread, worker)
+                        if target is self.group:
+                            self.assertTrue(self.left.has_lease(self.group._source_id()))
+                        target.apply_command({"stop_effect": True})
+        self.clients[0].send_pt_real.assert_not_called()
 
     def test_preset_removed_during_dispatch_uses_validated_snapshot(self):
         store = self.manager.preset_store

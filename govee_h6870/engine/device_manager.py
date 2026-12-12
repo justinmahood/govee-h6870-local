@@ -12,14 +12,14 @@ import threading
 import time
 from typing import Any, Callable
 
+from ..devices import DeviceCapabilities
 from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState, MusicEffectEngine
 from ..effects.calibration import triangulate_captures
 from ..effects.composer import ComposedEffectRenderer, EffectPreset
 from ..effects.spatial import STREAM_EFFECTS, export_xlights_xml
-from ..outputs import H6870Output
+from ..outputs import H6870Output, supports_h6870_calibration
 from ..protocol import (
     PALETTES,
-    RAZER_COUNT,
     GoveeLanClient,
     SceneCatalog,
     build_scene_frames,
@@ -84,7 +84,6 @@ class H6870Device:
         self.catalog = catalog
         self.data_dir = data_dir
         self._on_change = on_change
-        self._request_readback = request_readback
         self.preset_store = preset_store or PresetStore(data_dir)
         self.turns = turns
         self.top_down = top_down
@@ -92,6 +91,7 @@ class H6870Device:
 
         self._client = GoveeLanClient(ip)
         self._output = H6870Output(self._client, reverse=reverse)
+        self._request_readback = request_readback if self.capabilities.status_readback else None
         self._state_lock = threading.RLock()
         self._io_lock = threading.Lock()
         self._stream_pacer = FramePacer(max(5, min(self.max_fps, int(default_fps))))
@@ -106,7 +106,7 @@ class H6870Device:
         self.brightness: int = 100
         self.mode: str = "color"  # off | color | white | scene | stream | ddp | music | designer | mapper
         self.rgb: list[int] = [255, 180, 100]
-        self.kelvin: int = 2700
+        self.kelvin: int = self.capabilities.clamp_kelvin(2700) or 2700
         self.effect: str = ""
         self._last_solid_mode: str = "color"  # color | white (target when stopping an effect)
         self._pre_off_mode: str = "color"
@@ -144,7 +144,7 @@ class H6870Device:
         self.points_3d: list[Point3D] = self._load_points_3d()
 
         # Sync initial state from device if reachable
-        self.reachable = False
+        self.reachable = not self.capabilities.status_readback
         self.last_seen: str | None = None
         self.reported_state: dict[str, Any] = {}
         self._missed_polls = 0
@@ -169,6 +169,10 @@ class H6870Device:
             self._settings_file,
             {"sync_source": self.sync_source, "front_yaw_deg": self.front_yaw_deg},
         )
+
+    @property
+    def capabilities(self) -> DeviceCapabilities:
+        return self._output.capabilities
 
     @property
     def reverse(self) -> bool:
@@ -200,7 +204,7 @@ class H6870Device:
         return generate_cone_spiral(self._output.pixel_count, turns=self.turns, top_down=self.top_down)
 
     def poll_status_once(self, *, initial: bool = False, after_command: bool = False, address_changed: bool = False) -> None:
-        if self._closed or (not initial and self.mode == "mapper"):
+        if self._closed or not self.capabilities.status_readback or (not initial and self.mode == "mapper"):
             return
         # Waiting for a UDP reply must not stall frame delivery.
         with _reply_lock:
@@ -242,9 +246,11 @@ class H6870Device:
                     self.on = reported["on"]
                     self.brightness = reported.get("brightness", self.brightness)
                     self.rgb = reported.get("rgb", self.rgb)
-                    if reported.get("kelvin", 0) > 0:
-                        self.kelvin = reported["kelvin"]
-                        self._last_solid_mode = "white"
+                    kelvin = reported.get("kelvin", 0)
+                    white = self.capabilities.clamp_kelvin(kelvin) if kelvin > 0 else None
+                    self._last_solid_mode = "white" if white is not None else "color"
+                    if white is not None:
+                        self.kelvin = white
                     self._pre_off_mode = self._last_solid_mode
                     self.mode = self._last_solid_mode if self.on else "off"
                 elif changed or address_changed:
@@ -274,7 +280,8 @@ class H6870Device:
 
     def effect_list(self) -> list[str]:
         """Unified HA LightEntity effect list: 3D/2D streams + custom presets + curated favorites."""
-        return [*self.stream_effect_names(), *self.catalog.favorite_labels()]
+        favorites = self.catalog.favorite_labels() if self.capabilities.onboard_scenes else []
+        return [*self.stream_effect_names(), *favorites]
 
     @serialized
     def to_dict(self) -> dict[str, Any]:
@@ -283,6 +290,7 @@ class H6870Device:
             "name": self.name,
             "ip": self.ip,
             "sku": self.sku,
+            "capabilities": self.capabilities.to_dict(),
             "reachable": self.reachable,
             "last_seen": self.last_seen,
             "reported_state": dict(self.reported_state),
@@ -443,7 +451,10 @@ class H6870Device:
         """Apply a unified state/control command dict from HA or Ingress UI."""
         if self._closed:
             return self.to_dict()
-        cmd = normalize_command(cmd, catalog=self.catalog, presets=self.preset_store, sync_source=self.sync_source)
+        cmd = normalize_command(
+            cmd, catalog=self.catalog, presets=self.preset_store, sync_source=self.sync_source,
+            capabilities=self.capabilities,
+        )
         try:
             return self._apply_validated_command(cmd)
         except OSError:
@@ -557,7 +568,7 @@ class H6870Device:
             if self._pre_off_mode == "stream" and self._pre_off_effect in self.stream_effect_names():
                 self._start_stream(self._pre_off_effect)
                 self.on, self.mode, self.effect = True, "stream", self._pre_off_effect
-            elif self._pre_off_mode == "scene" and self._pre_off_effect:
+            elif self.capabilities.onboard_scenes and self._pre_off_mode == "scene" and self._pre_off_effect:
                 scene = self.catalog.find(self._pre_off_effect)
                 if scene:
                     self._play_onboard_scene(scene)
@@ -576,7 +587,10 @@ class H6870Device:
                         self._arm_razer_locked()
                     else:
                         self._client.set_power(True)
-            if self.mode == "scene" and self.effect and {"speed", "palette", "custom_colors"}.intersection(cmd):
+            if (
+                self.capabilities.onboard_scenes and self.mode == "scene" and self.effect
+                and {"speed", "palette", "custom_colors"}.intersection(cmd)
+            ):
                 scene = self.catalog.find(self.effect)
                 if scene and scene.get("customizable"):
                     self._play_onboard_scene(scene)
@@ -596,18 +610,20 @@ class H6870Device:
         self._write_solid_color()
 
     def _write_solid_color(self) -> None:
+        kelvin = self.capabilities.clamp_kelvin(self.kelvin) if self._last_solid_mode == "white" else None
         with self._io_lock:
             self._disarm_razer_locked()
             self._client.set_power(True)
             time.sleep(0.03)
             self._client.set_brightness(self.brightness)
             time.sleep(0.02)
-            if self._last_solid_mode == "white":
-                self._client.set_color(0, 0, 0, kelvin=self.kelvin)
+            if kelvin is not None:
+                self._client.set_color(0, 0, 0, kelvin=kelvin)
+                self.kelvin = kelvin
             else:
                 self._client.set_color(self.rgb[0], self.rgb[1], self.rgb[2], kelvin=0)
         self.on = True
-        self.mode = "white" if self._last_solid_mode == "white" else "color"
+        self.mode = self._last_solid_mode = "white" if kelvin is not None else "color"
         self.effect = ""
 
     def _play_onboard_scene(self, scene: dict[str, Any]) -> None:
@@ -779,7 +795,7 @@ class H6870Device:
             baseline = self._baseline
             try:
                 self._restore_saved_state(baseline)
-            except OSError as exc:
+            except (OSError, ValueError) as exc:
                 # The lease is already gone. A failed restore must not leave
                 # an owner that can no longer renew or release its session.
                 self._clear_owner()
@@ -934,17 +950,26 @@ class H6870Device:
         if not prev.get("on"):
             self.apply_command({"on": False})
             self._manual_off = prev["manual_off"]
-        elif prev.get("mode") == "scene" and prev.get("effect"):
+        elif (
+            self.capabilities.onboard_scenes and prev.get("mode") == "scene"
+            and prev.get("effect") and self.catalog.find(prev["effect"]) is not None
+        ):
             self.apply_command({"scene": prev["effect"]})
         elif prev.get("mode") == "stream" and prev.get("effect"):
             if prev["effect"] in self.stream_effect_names():
                 self.apply_command({"effect": prev["effect"]})
             else:
                 self._apply_solid_color()
-        elif prev.get("mode") == "white" and prev.get("kelvin"):
+        elif self.capabilities.kelvin_range is not None and prev.get("mode") == "white" and prev.get("kelvin"):
             self.apply_command({"kelvin": prev["kelvin"]})
         elif prev.get("rgb"):
             self.apply_command({"rgb": prev["rgb"]})
+
+    def _calibration_count(self) -> int:
+        count = self.capabilities.calibration_pixel_count
+        if not count:
+            raise ValueError("This device does not support camera calibration")
+        return count
 
     @serialized
     def mapper_show_pattern(self, mode: str, k: int = 0, arm: bool = False,
@@ -954,18 +979,17 @@ class H6870Device:
         if mode == "release":
             self.release_realtime_source(source)
             return
+        count = self._calibration_count()
         if not arm and self._owner != source:
             raise ValueError("Start a calibration session before sending patterns")
         if not self._arbiter.try_acquire(FrameSource("mapper", source, override="mapper"), ttl_s=5.0):
             raise ValueError("Another session is controlling the strand")
         self._take_owner(source)
         self._stop_stream()
-        leds: list[RGB] = [(0, 0, 0)] * RAZER_COUNT
+        leds: list[RGB] = [(0, 0, 0)] * count
         if mode == "all":
-            leds = [(180, 180, 180)] * RAZER_COUNT
-        elif mode == "clear":
-            leds = [(0, 0, 0)] * RAZER_COUNT
-        elif mode == "single" and 0 <= k < RAZER_COUNT:
+            leds = [(180, 180, 180)] * count
+        elif mode == "single" and 0 <= k < count:
             leds[k] = (255, 255, 255)
         with self._io_lock:
             if arm:
@@ -1001,18 +1025,19 @@ class H6870Device:
         source: str = "mapper",
         rearm: bool = False,
     ) -> None:
-        """Display an arbitrary 243-LED Razer frame during structured-light 3D calibration."""
+        """Display a raw controller frame during structured-light 3D calibration."""
         if self._closed:
             raise ValueError("Device has been removed")
+        count = self._calibration_count()
         if not arm and self._owner != source:
             raise ValueError("Start a calibration session before sending patterns")
         if not self._arbiter.try_acquire(FrameSource("mapper", source, override="mapper"), ttl_s=5.0):
             raise ValueError("Another session is controlling the strand")
         self._take_owner(source)
         self._stop_stream()
-        frame = list(leds_243[:RAZER_COUNT])
-        if len(frame) < RAZER_COUNT:
-            frame.extend([(0, 0, 0)] * (RAZER_COUNT - len(frame)))
+        frame = list(leds_243[:count])
+        if len(frame) < count:
+            frame.extend([(0, 0, 0)] * (count - len(frame)))
         dimmed_now = False
         try:
             with self._io_lock:
@@ -1071,7 +1096,17 @@ class H6870Device:
         self._notify()
         return result
 
+    def calibration_members(self) -> tuple[H6870Device, ...]:
+        """Validate the layout before a camera solver or beacon session starts."""
+        if self._closed:
+            raise ValueError("Device has been removed")
+        self._calibration_count()
+        if not supports_h6870_calibration(self.capabilities):
+            raise ValueError("Camera calibration requires H6870 calibration frames")
+        return (self,)
+
     def mapper_solve(self) -> dict[str, Any]:
+        self.calibration_members()
         result = triangulate_captures(self._captures, self._output.pixel_count)
         return self.mapper_save_result(result)
 

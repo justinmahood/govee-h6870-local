@@ -52,11 +52,17 @@ print(preview.last_frame[:3])
 
 `VirtualOutput` retains only the latest frame in memory. [H6870Output](../govee_h6870/outputs.py) takes an already armed LAN client. It reverses the logical colors when configured, then uses the control library's mapping to pair the correct LEDs at each end. Both the strand's stream worker and live sources use this adapter under the same I/O lock. Camera calibration addresses the 243 controller pixels directly. Applying the adapter to those patterns would pair them a second time.
 
+[DeviceCapabilities](../govee_h6870/devices.py) describes the controls available to the engine. Strand and group snapshots include a `capabilities` object. The H6870 has 250 logical pixels (`pixel_count`), 243 raw calibration addresses (`calibration_pixel_count`), an inclusive `kelvin_range` of 2000–9000 K, `onboard_scenes` and `status_readback`. A zero calibration count or a null Kelvin range means that feature is unavailable. Power, brightness, RGB and logical frame writes are common to all strands.
+
+Group snapshots sum pixel counts and report the shared temperature range and features of registered members. An empty group reports null capabilities. Live scans and fixed-angle solves require each strand to have the H6870 layout of 250 logical pixels and 243 calibration addresses. A group reports zero calibration addresses if any configured member is missing or incompatible.
+
+Explicit white and onboard scene requests fail before changing preferences, stopping streams or issuing writes when a target lacks the feature. When stopping an effect or powering back on, the engine clamps saved white settings to the current shared range. If there is no overlap it restores the saved RGB color. Speed and palette changes still update preferences when an onboard scene can no longer run. Streamed effects and presets remain available independently of onboard scenes.
+
 The device registry, group configuration, calibration and Home Assistant integration still target H6870 strands. A new output can consume the renderers directly. Exposing a new device in the server also requires integration with its command and lifecycle handling.
 
 ## Device state and frame sources
 
-`DeviceManager` holds the strand registry and publishes updates to WebSocket subscribers. Each `H6870Device` holds the engine's view of the strand, owns its UDP client, and serializes writes through an I/O lock. On registration it tries to read device status. Later state changes generally reflect what the engine has sent to the controller.
+`DeviceManager` holds the strand registry and publishes updates to WebSocket subscribers. Each `H6870Device` holds the engine's view of the strand, owns its UDP client, and serializes writes through an I/O lock. On registration it tries to read device status when supported. A strand without readback is considered available and leaves `last_seen` unset and `reported_state` empty. Later state changes generally reflect what the engine has sent to the controller.
 
 An onboard scene is uploaded and activated with `ptReal`. The controller then runs the effect. For streamed effects, the engine renders 250 RGB values per strand, maps them to 243 addressable entries, and sends `razer` frames. The default target is 30 FPS. The strand setting allows 5 FPS up to the configured maximum, which defaults to 50 FPS. Groups accept 10–50 FPS. Actual throughput depends on the host and workload.
 

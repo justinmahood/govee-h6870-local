@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 import json
 import logging
 from pathlib import Path
@@ -10,10 +11,12 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable
 
+from ..devices import DeviceCapabilities
 from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState, MusicEffectEngine
 from ..effects.calibration import triangulate_captures
 from ..effects.composer import ComposedEffectRenderer, EffectPreset
 from ..effects.spatial import STREAM_EFFECTS, export_xlights_xml
+from ..outputs import H6870_CAPABILITIES, supports_h6870_calibration
 from ..protocol import LED_COUNT, PALETTES, RAZER_COUNT, SceneCatalog
 from ..rendering import Point3D, RGB
 from ..rendering.geometry import (
@@ -144,11 +147,14 @@ class StrandGroup:
                 self.on, self.mode = False, "off"
             else:
                 self.effect = scene["label"]
-        self._manual_state = (self.on, self.mode, self.effect)
         self._last_solid_mode = "white" if st.get("last_solid_mode", mode) == "white" else "color"
         self.brightness = _saved_int(st.get("brightness"), 100, 1, 100)
         self.rgb = _saved_rgb(st.get("rgb")) or [255, 180, 100]
-        self.kelvin = _saved_int(st.get("kelvin"), 2700, 2000, 9000)
+        caps = self._control_capabilities(self.members())
+        bounds = caps.kelvin_range or H6870_CAPABILITIES.kelvin_range
+        self.kelvin = _saved_int(st.get("kelvin"), caps.clamp_kelvin(2700) or 2700, *bounds)
+        self._restore_mode((self.on, self.mode, self.effect), caps)
+        self._manual_state = (self.on, self.mode, self.effect)
         self.speed = _saved_int(st.get("speed"), 50, 0, 100)
         pal = str(st.get("palette", "Default"))
         self.palette: str = pal if pal in PALETTES else "Default"
@@ -196,6 +202,29 @@ class StrandGroup:
 
     def members(self) -> list[H6870Device]:
         return [d for mid in self.member_ids if (d := self._manager.devices.get(mid)) is not None]
+
+    @staticmethod
+    def _control_capabilities(devs: list[H6870Device]) -> DeviceCapabilities:
+        # With every member missing, still validate before reporting skipped IDs.
+        return DeviceCapabilities.combined([d.capabilities for d in devs]) or H6870_CAPABILITIES
+
+    def _restore_mode(
+        self, state: tuple[bool, str, str], caps: DeviceCapabilities | None = None,
+    ) -> None:
+        """Reconcile a saved mode with the current members without sending commands."""
+        self.on, self.mode, self.effect = state
+        if not self.on:
+            self.mode, self.effect = "off", ""
+            return
+        caps = caps or self._control_capabilities(self.members())
+        if self.mode == "white":
+            kelvin = caps.clamp_kelvin(self.kelvin)
+            if kelvin is None:
+                self.mode, self.effect = "color", ""
+            else:
+                self.kelvin = kelvin
+        elif self.mode == "scene" and not caps.onboard_scenes:
+            self.mode, self.effect = "color", ""
 
     @property
     def led_count(self) -> int:
@@ -260,7 +289,11 @@ class StrandGroup:
         return [*MUSIC_VISUALIZERS, *self.preset_store.music_names()]
 
     def effect_list(self) -> list[str]:
-        return [*self.stream_effect_names(), *self.catalog.favorite_labels()]
+        return self._effects_for(DeviceCapabilities.combined([d.capabilities for d in self.members()]))
+
+    def _effects_for(self, capabilities: DeviceCapabilities | None) -> list[str]:
+        favorites = self.catalog.favorite_labels() if capabilities and capabilities.onboard_scenes else []
+        return [*self.stream_effect_names(), *favorites]
 
     def _source_id(self) -> str:
         return f"group:{self.id}"
@@ -368,11 +401,9 @@ class StrandGroup:
                     # group can still have an idle "off" manual snapshot.
                     any_on = any(d.on for d in self.members())
                     if event == "failed" and self._manual_state[0] and any_on:
-                        self.on, self.mode, self.effect = self._manual_state
+                        self._restore_mode(self._manual_state)
                     else:
-                        self.on = any_on
-                        self.mode = self._last_solid_mode if self.on else "off"
-                        self.effect = ""
+                        self._restore_mode((any_on, self._last_solid_mode, ""))
             self._on_runtime_change(self)
 
         retry_after: dict[str, float] = {}
@@ -459,8 +490,12 @@ class StrandGroup:
         with self._state_lock:
             if self._closed:
                 return self.to_dict()
-            cmd = normalize_command(cmd, catalog=self.catalog, presets=self.preset_store, sync_source=self.sync_source)
             devs = self.members()
+            capabilities = self._control_capabilities(devs)
+            cmd = normalize_command(
+                cmd, catalog=self.catalog, presets=self.preset_store, sync_source=self.sync_source,
+                capabilities=capabilities,
+            )
             if "speed" in cmd:
                 self.speed = cmd["speed"]
             if "front_yaw_deg" in cmd:
@@ -491,7 +526,7 @@ class StrandGroup:
                 self._stop_stream()
                 self._release_group_leases(devs)
                 if self.mode == "stream":
-                    self.on, self.mode, self.effect = self._manual_state
+                    self._restore_mode(self._manual_state, capabilities)
 
             if cmd.get("on") is False:
                 payload = {"on": False}
@@ -503,21 +538,30 @@ class StrandGroup:
                 label = cmd["scene"]["label"]
                 payload = self._scene_command(label, brightness)
                 next_state = (True, "scene", label)
-            elif "kelvin" in cmd or "rgb" in cmd or cmd.get("stop_effect"):
+            elif (
+                cmd.keys() & {"kelvin", "rgb", "stop_effect"}
+                or (cmd.get("on") and self.mode == "off" and self._last_solid_mode == "white")
+            ):
+                # A saved white preference may predate the current membership.
+                # Choose one shared color before any member can clamp it locally.
                 payload = {"on": True, "brightness": brightness}
-                if "kelvin" in cmd or ("rgb" not in cmd and self._last_solid_mode == "white"):
-                    payload["kelvin"] = cmd.get("kelvin", self.kelvin)
+                kelvin = cmd.get("kelvin")
+                if kelvin is None and "rgb" not in cmd and self._last_solid_mode == "white":
+                    kelvin = capabilities.clamp_kelvin(self.kelvin)
+                if kelvin is not None:
+                    payload["kelvin"] = kelvin
                     next_state = (True, "white", "")
                 else:
-                    payload["rgb"] = cmd.get("rgb", self.rgb)
+                    payload["rgb"] = list(cmd.get("rgb", self.rgb))
                     next_state = (True, "color", "")
             elif cmd.get("on") is True:
                 payload = {"on": True, "brightness": brightness}
                 mode = self._last_solid_mode if self.mode == "off" else self.mode
-                if self.mode == "off" and mode == "white":
-                    payload["kelvin"] = self.kelvin
                 next_state = (True, mode, self.effect)
-            elif self.mode == "scene" and self.effect and {"speed", "palette", "custom_colors"}.intersection(cmd):
+            elif (
+                capabilities.onboard_scenes and self.mode == "scene" and self.effect
+                and {"speed", "palette", "custom_colors"}.intersection(cmd)
+            ):
                 scene = self.catalog.find(self.effect)
                 if scene and scene.get("customizable"):
                     payload = self._scene_command(scene["label"], brightness)
@@ -762,12 +806,11 @@ class StrandGroup:
     def _restore_music_baseline(self) -> None:
         if self._music_baseline is None:
             return
-        self.on, self.mode, self.effect = self._music_baseline
+        on, mode, effect = self._music_baseline
         self._music_baseline = None
-        if not self.on:
-            self.mode, self.effect = "off", ""
-        elif self.mode == "music" or (self.mode == "stream" and self.effect not in self.stream_effect_names()):
-            self.mode, self.effect = self._last_solid_mode, ""
+        if mode == "music" or (mode == "stream" and effect not in self.stream_effect_names()):
+            mode, effect = self._last_solid_mode, ""
+        self._restore_mode((on, mode, effect))
 
     def push_designer_frame(self, leds: list[RGB], label: str = "Designer Preview", source: str = "designer") -> None:
         if self._closed:
@@ -887,6 +930,8 @@ class StrandGroup:
             members = tuple(self.members())
             if not members or len(members) != len(self.member_ids):
                 raise ValueError("All group members must be registered to calibrate")
+            if any(not supports_h6870_calibration(d.capabilities) for d in members):
+                raise ValueError("Group calibration requires H6870 calibration frames")
             if expected is not None and members != expected:
                 raise ValueError("Group membership or order changed during calibration. Start a new scan.")
             return members
@@ -961,7 +1006,7 @@ class StrandGroup:
                 _LOGGER.warning("Cannot rebuild stream for %s: %s", self.id, exc)
         self._stop_stream()
         self._release_group_leases()
-        self.on, self.mode, self.effect = self._manual_state
+        self._restore_mode(self._manual_state)
 
     def remove_member(self, device_id: str) -> bool:
         """Also handle removal of the last strand from the device registry."""
@@ -1096,6 +1141,11 @@ class StrandGroup:
         mood = ""
         if speech and time.monotonic() <= min(speech["expires_at"], speech["hard_expires_at"]):
             mood = speech["mood"]
+        capabilities = DeviceCapabilities.combined([d.capabilities for d in devs])
+        if capabilities and (
+            len(devs) != len(member_ids) or any(not supports_h6870_calibration(d.capabilities) for d in devs)
+        ):
+            capabilities = replace(capabilities, calibration_pixel_count=0)
         any_reachable = any(d.reachable for d in devs)
         all_reachable = bool(devs) and all(d.reachable for d in devs)
         any_on = any(d.on for d in devs) if devs else self.on
@@ -1103,6 +1153,7 @@ class StrandGroup:
             "id": self.id,
             "name": self.name,
             "kind": "unified_group",
+            "capabilities": capabilities.to_dict() if capabilities else None,
             "member_ids": member_ids,
             "member_names": [d.name for d in devs],
             "strand_count": len(devs),
@@ -1134,7 +1185,7 @@ class StrandGroup:
             "music_smoothing": self.music_smoothing,
             "speech_active": bool(mood),
             "speech_mood": mood,
-            "effects": self.effect_list(),
+            "effects": self._effects_for(capabilities),
             "stream_effects": self.stream_effect_names(),
             "palettes": list(PALETTES.keys()),
         }
