@@ -10,10 +10,12 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable
 
+from ..devices import DeviceCapabilities
 from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState, MusicEffectEngine
 from ..effects.calibration import triangulate_captures
 from ..effects.composer import ComposedEffectRenderer, EffectPreset
 from ..effects.spatial import STREAM_EFFECTS, export_xlights_xml
+from ..outputs import H6870_CAPABILITIES
 from ..protocol import LED_COUNT, PALETTES, RAZER_COUNT, SceneCatalog
 from ..rendering import Point3D, RGB
 from ..rendering.geometry import (
@@ -260,7 +262,11 @@ class StrandGroup:
         return [*MUSIC_VISUALIZERS, *self.preset_store.music_names()]
 
     def effect_list(self) -> list[str]:
-        return [*self.stream_effect_names(), *self.catalog.favorite_labels()]
+        return self._effects_for(DeviceCapabilities.combined([d.capabilities for d in self.members()]))
+
+    def _effects_for(self, capabilities: DeviceCapabilities | None) -> list[str]:
+        favorites = self.catalog.favorite_labels() if capabilities and capabilities.onboard_scenes else []
+        return [*self.stream_effect_names(), *favorites]
 
     def _source_id(self) -> str:
         return f"group:{self.id}"
@@ -459,8 +465,13 @@ class StrandGroup:
         with self._state_lock:
             if self._closed:
                 return self.to_dict()
-            cmd = normalize_command(cmd, catalog=self.catalog, presets=self.preset_store, sync_source=self.sync_source)
             devs = self.members()
+            capabilities = DeviceCapabilities.combined([d.capabilities for d in devs])
+            # With every member missing, still validate before reporting skipped IDs.
+            cmd = normalize_command(
+                cmd, catalog=self.catalog, presets=self.preset_store, sync_source=self.sync_source,
+                capabilities=capabilities or H6870_CAPABILITIES,
+            )
             if "speed" in cmd:
                 self.speed = cmd["speed"]
             if "front_yaw_deg" in cmd:
@@ -887,6 +898,8 @@ class StrandGroup:
             members = tuple(self.members())
             if not members or len(members) != len(self.member_ids):
                 raise ValueError("All group members must be registered to calibrate")
+            if any(d.capabilities.calibration_pixel_count != RAZER_COUNT for d in members):
+                raise ValueError("Group calibration requires H6870 calibration frames")
             if expected is not None and members != expected:
                 raise ValueError("Group membership or order changed during calibration. Start a new scan.")
             return members
@@ -1096,6 +1109,7 @@ class StrandGroup:
         mood = ""
         if speech and time.monotonic() <= min(speech["expires_at"], speech["hard_expires_at"]):
             mood = speech["mood"]
+        capabilities = DeviceCapabilities.combined([d.capabilities for d in devs])
         any_reachable = any(d.reachable for d in devs)
         all_reachable = bool(devs) and all(d.reachable for d in devs)
         any_on = any(d.on for d in devs) if devs else self.on
@@ -1103,6 +1117,7 @@ class StrandGroup:
             "id": self.id,
             "name": self.name,
             "kind": "unified_group",
+            "capabilities": capabilities.to_dict() if capabilities else None,
             "member_ids": member_ids,
             "member_names": [d.name for d in devs],
             "strand_count": len(devs),
@@ -1134,7 +1149,7 @@ class StrandGroup:
             "music_smoothing": self.music_smoothing,
             "speech_active": bool(mood),
             "speech_mood": mood,
-            "effects": self.effect_list(),
+            "effects": self._effects_for(capabilities),
             "stream_effects": self.stream_effect_names(),
             "palettes": list(PALETTES.keys()),
         }

@@ -12,6 +12,7 @@ import threading
 import time
 from typing import Any, Callable
 
+from ..devices import DeviceCapabilities
 from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState, MusicEffectEngine
 from ..effects.calibration import triangulate_captures
 from ..effects.composer import ComposedEffectRenderer, EffectPreset
@@ -19,7 +20,6 @@ from ..effects.spatial import STREAM_EFFECTS, export_xlights_xml
 from ..outputs import H6870Output
 from ..protocol import (
     PALETTES,
-    RAZER_COUNT,
     GoveeLanClient,
     SceneCatalog,
     build_scene_frames,
@@ -84,7 +84,6 @@ class H6870Device:
         self.catalog = catalog
         self.data_dir = data_dir
         self._on_change = on_change
-        self._request_readback = request_readback
         self.preset_store = preset_store or PresetStore(data_dir)
         self.turns = turns
         self.top_down = top_down
@@ -92,6 +91,7 @@ class H6870Device:
 
         self._client = GoveeLanClient(ip)
         self._output = H6870Output(self._client, reverse=reverse)
+        self._request_readback = request_readback if self.capabilities.status_readback else None
         self._state_lock = threading.RLock()
         self._io_lock = threading.Lock()
         self._stream_pacer = FramePacer(max(5, min(self.max_fps, int(default_fps))))
@@ -171,6 +171,10 @@ class H6870Device:
         )
 
     @property
+    def capabilities(self) -> DeviceCapabilities:
+        return self._output.capabilities
+
+    @property
     def reverse(self) -> bool:
         return self._output.reverse
 
@@ -200,7 +204,7 @@ class H6870Device:
         return generate_cone_spiral(self._output.pixel_count, turns=self.turns, top_down=self.top_down)
 
     def poll_status_once(self, *, initial: bool = False, after_command: bool = False, address_changed: bool = False) -> None:
-        if self._closed or (not initial and self.mode == "mapper"):
+        if self._closed or not self.capabilities.status_readback or (not initial and self.mode == "mapper"):
             return
         # Waiting for a UDP reply must not stall frame delivery.
         with _reply_lock:
@@ -274,7 +278,8 @@ class H6870Device:
 
     def effect_list(self) -> list[str]:
         """Unified HA LightEntity effect list: 3D/2D streams + custom presets + curated favorites."""
-        return [*self.stream_effect_names(), *self.catalog.favorite_labels()]
+        favorites = self.catalog.favorite_labels() if self.capabilities.onboard_scenes else []
+        return [*self.stream_effect_names(), *favorites]
 
     @serialized
     def to_dict(self) -> dict[str, Any]:
@@ -283,6 +288,7 @@ class H6870Device:
             "name": self.name,
             "ip": self.ip,
             "sku": self.sku,
+            "capabilities": self.capabilities.to_dict(),
             "reachable": self.reachable,
             "last_seen": self.last_seen,
             "reported_state": dict(self.reported_state),
@@ -443,7 +449,10 @@ class H6870Device:
         """Apply a unified state/control command dict from HA or Ingress UI."""
         if self._closed:
             return self.to_dict()
-        cmd = normalize_command(cmd, catalog=self.catalog, presets=self.preset_store, sync_source=self.sync_source)
+        cmd = normalize_command(
+            cmd, catalog=self.catalog, presets=self.preset_store, sync_source=self.sync_source,
+            capabilities=self.capabilities,
+        )
         try:
             return self._apply_validated_command(cmd)
         except OSError:
@@ -946,6 +955,12 @@ class H6870Device:
         elif prev.get("rgb"):
             self.apply_command({"rgb": prev["rgb"]})
 
+    def _calibration_count(self) -> int:
+        count = self.capabilities.calibration_pixel_count
+        if not count:
+            raise ValueError("This device does not support camera calibration")
+        return count
+
     @serialized
     def mapper_show_pattern(self, mode: str, k: int = 0, arm: bool = False,
                             source: str = "mapper", *, rearm: bool = False) -> None:
@@ -954,18 +969,17 @@ class H6870Device:
         if mode == "release":
             self.release_realtime_source(source)
             return
+        count = self._calibration_count()
         if not arm and self._owner != source:
             raise ValueError("Start a calibration session before sending patterns")
         if not self._arbiter.try_acquire(FrameSource("mapper", source, override="mapper"), ttl_s=5.0):
             raise ValueError("Another session is controlling the strand")
         self._take_owner(source)
         self._stop_stream()
-        leds: list[RGB] = [(0, 0, 0)] * RAZER_COUNT
+        leds: list[RGB] = [(0, 0, 0)] * count
         if mode == "all":
-            leds = [(180, 180, 180)] * RAZER_COUNT
-        elif mode == "clear":
-            leds = [(0, 0, 0)] * RAZER_COUNT
-        elif mode == "single" and 0 <= k < RAZER_COUNT:
+            leds = [(180, 180, 180)] * count
+        elif mode == "single" and 0 <= k < count:
             leds[k] = (255, 255, 255)
         with self._io_lock:
             if arm:
@@ -1001,18 +1015,19 @@ class H6870Device:
         source: str = "mapper",
         rearm: bool = False,
     ) -> None:
-        """Display an arbitrary 243-LED Razer frame during structured-light 3D calibration."""
+        """Display a raw controller frame during structured-light 3D calibration."""
         if self._closed:
             raise ValueError("Device has been removed")
+        count = self._calibration_count()
         if not arm and self._owner != source:
             raise ValueError("Start a calibration session before sending patterns")
         if not self._arbiter.try_acquire(FrameSource("mapper", source, override="mapper"), ttl_s=5.0):
             raise ValueError("Another session is controlling the strand")
         self._take_owner(source)
         self._stop_stream()
-        frame = list(leds_243[:RAZER_COUNT])
-        if len(frame) < RAZER_COUNT:
-            frame.extend([(0, 0, 0)] * (RAZER_COUNT - len(frame)))
+        frame = list(leds_243[:count])
+        if len(frame) < count:
+            frame.extend([(0, 0, 0)] * (count - len(frame)))
         dimmed_now = False
         try:
             with self._io_lock:

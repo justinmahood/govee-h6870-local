@@ -52,6 +52,10 @@ print(preview.last_frame[:3])
 
 `VirtualOutput` retains only the latest frame in memory. [H6870Output](../govee_h6870/outputs.py) takes an already armed LAN client. It reverses the logical colors when configured, then uses the control library's mapping to pair the correct LEDs at each end. Both the strand's stream worker and live sources use this adapter under the same I/O lock. Camera calibration addresses the 243 controller pixels directly. Applying the adapter to those patterns would pair them a second time.
 
+[DeviceCapabilities](../govee_h6870/devices.py) describes the controls available to the engine. Strand and group snapshots include a `capabilities` object. The H6870 has 250 logical pixels (`pixel_count`), 243 raw calibration addresses (`calibration_pixel_count`), an inclusive `kelvin_range` of 2000–9000 K, `onboard_scenes` and `status_readback`. A zero calibration count or a null Kelvin range means that feature is unavailable. Power, brightness, RGB and logical frame writes are common to all strands.
+
+Group snapshots sum pixel counts and report the shared temperature range and features of registered members. Calibration requires support from every member. An empty group reports null capabilities. Commands use the common range before dispatch. Unsupported white and onboard scene requests fail before changing preferences, stopping streams or issuing writes. Streamed effects and presets remain available independently of onboard scenes.
+
 The device registry, group configuration, calibration and Home Assistant integration still target H6870 strands. A new output can consume the renderers directly. Exposing a new device in the server also requires integration with its command and lifecycle handling.
 
 ## Device state and frame sources

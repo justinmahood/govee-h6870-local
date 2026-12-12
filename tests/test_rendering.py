@@ -3,6 +3,7 @@
 import unittest
 from unittest.mock import Mock
 
+from govee_h6870.devices import DeviceCapabilities
 from govee_h6870.effects import (
     GENERATOR_SCHEMA,
     MUSIC_VISUALIZERS,
@@ -16,6 +17,21 @@ from govee_h6870.outputs import H6870Output
 from govee_h6870.protocol import GoveeLanClient
 from govee_h6870.rendering import FrameOutput, VirtualOutput, generate_cone_spiral
 from govee_h6870.rendering.geometry import deinterleave, interleave
+
+
+class TestDeviceCapabilities(unittest.TestCase):
+    def test_invalid_counts_ranges_and_flags(self):
+        for fields in ({"pixel_count": 0}, {"pixel_count": True}, {"calibration_pixel_count": -1},
+                       {"kelvin_range": (3000, 2000)}, {"kelvin_range": (0, 4000)}, {"kelvin_range": [1, 2]},
+                       {"onboard_scenes": 1}, {"status_readback": "false"}):
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                DeviceCapabilities(**{"pixel_count": 37, **fields})
+
+    def test_no_common_white_range_and_no_members(self):
+        warm = DeviceCapabilities(37, kelvin_range=(2000, 3000))
+        cool = DeviceCapabilities(37, kelvin_range=(3200, 5000))
+        self.assertIsNone(DeviceCapabilities.combined([]))
+        self.assertEqual(DeviceCapabilities.combined([warm, cool]), DeviceCapabilities(74))
 
 
 class TestRendering(unittest.TestCase):

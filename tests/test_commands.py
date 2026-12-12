@@ -6,6 +6,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
+from govee_h6870.devices import DeviceCapabilities
 from govee_h6870.engine.device_manager import DeviceManager
 from govee_h6870.engine.groups import GroupCommandError
 
@@ -43,6 +44,48 @@ class TestCommands(unittest.TestCase):
                     self.assertEqual(client.mock_calls, [])
                 self.assertEqual(saved(), files)
                 self.assertEqual(target.to_dict(), before)
+
+    def test_snapshots_describe_logical_pixels_and_raw_calibration_addresses(self):
+        expected = {"pixel_count": 250, "calibration_pixel_count": 243, "kelvin_range": [2000, 9000],
+                    "onboard_scenes": True, "status_readback": True}
+        self.assertEqual(self.left.to_dict()["capabilities"], expected)
+        self.assertEqual(self.group.to_dict()["capabilities"],
+                         {**expected, "pixel_count": 500, "calibration_pixel_count": 486})
+        self.left.to_dict()["capabilities"]["kelvin_range"].clear()
+        self.assertEqual(self.left.to_dict()["capabilities"], expected)
+
+    def test_unsupported_commands_cannot_change_a_device_or_any_group_member(self):
+        restricted = DeviceCapabilities(pixel_count=250)
+        with patch.object(self.left._output, "capabilities", restricted):
+            for target in (self.left, self.group):
+                snapshot = target.to_dict()
+                self.assertEqual(snapshot["effects"], snapshot["stream_effects"])
+                self.assertEqual(snapshot["capabilities"]["calibration_pixel_count"], 0)
+                self.assertIsNone(snapshot["capabilities"]["kelvin_range"])
+            for command in ({"scene": "Classic Christmas"}, {"effect": "Classic Christmas"}, {"kelvin": 3000}):
+                self.assert_rejected({"speed": 90, "brightness": 20, **command})
+            for target in (self.left, self.group):
+                with self.assertRaisesRegex(ValueError, "calibration"):
+                    target.mapper_show_pattern("all", arm=True)
+                with self.assertRaisesRegex(ValueError, "calibration"):
+                    target.mapper_show_colors([], arm=True)
+            self.left.poll_status_once()
+            self.assertIsNone(self.left._owner)
+            for client in self.clients:
+                self.assertEqual(client.mock_calls, [])
+            self.group.apply_command({"effect": "Off"})
+            self.assertEqual(self.left.mode, "color")
+
+    def test_white_temperature_uses_the_intersection_before_dispatch(self):
+        with patch.object(self.left._output, "capabilities", DeviceCapabilities(250, kelvin_range=(1800, 5000))):
+            self.assertEqual(self.group.to_dict()["capabilities"]["kelvin_range"], [2000, 5000])
+            self.left.apply_command({"kelvin": 1000})
+            self.assertEqual(self.left.kelvin, 1800)
+            for kelvin, expected in [(1000, 2000), (9500, 5000)]:
+                self.group.apply_command({"kelvin": kelvin})
+                self.assertEqual(self.group.kelvin, expected)
+                for client in self.clients:
+                    client.set_color.assert_called_with(0, 0, 0, kelvin=expected)
 
     def test_invalid_effect_cannot_write_brightness_or_preferences(self):
         self.assert_rejected({"brightness": 14, "sync_source": "off", "front_yaw_deg": 90,

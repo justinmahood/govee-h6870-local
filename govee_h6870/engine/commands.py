@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from ..devices import DeviceCapabilities
 from ..effects.audio import MUSIC_VISUALIZERS
 from ..effects.spatial import STREAM_EFFECTS
 from ..protocol import PALETTES, SceneCatalog
@@ -16,14 +17,13 @@ MAX_CUSTOM_COLORS = 15
 
 _LIMITS = {
     "brightness": (1, 100),
-    "kelvin": (2000, 9000),
     "speed": (0, 100),
     "music_sensitivity": (10, 300),
     "music_smoothing": (0, 95),
 }
 _FLAGS = {"on", "stop_effect", "ddp_enabled", "music_sync_enabled"}
 _FIELDS = _FLAGS | set(_LIMITS) | {
-    "stream_fps", "front_yaw_deg", "rgb", "custom_colors", "palette",
+    "kelvin", "stream_fps", "front_yaw_deg", "rgb", "custom_colors", "palette",
     "sync_source", "music_visualizer", "effect", "scene",
 }
 
@@ -57,6 +57,7 @@ def _custom_color(value: Any) -> list[int]:
 
 def normalize_command(
     raw: dict[str, Any], *, catalog: SceneCatalog, presets: PresetStore, sync_source: str,
+    capabilities: DeviceCapabilities,
 ) -> dict[str, Any]:
     """Return a fresh command with a resolved scene record or a stream name.
 
@@ -74,6 +75,11 @@ def normalize_command(
     for key, (lo, hi) in _LIMITS.items():
         if key in cmd:
             cmd[key] = max(lo, min(hi, _integer(cmd[key], key)))
+    if "kelvin" in cmd:
+        if capabilities.kelvin_range is None:
+            raise ValueError("This target does not support white temperature")
+        lo, hi = capabilities.kelvin_range
+        cmd["kelvin"] = max(lo, min(hi, _integer(cmd["kelvin"], "kelvin")))
     if "stream_fps" in cmd:
         cmd["stream_fps"] = _integer(cmd["stream_fps"], "stream_fps")
     if "front_yaw_deg" in cmd:
@@ -112,6 +118,8 @@ def normalize_command(
                 sync_source = cmd["sync_source"] = "off"
 
     _resolve_effect(cmd, catalog, presets)
+    if "scene" in cmd and not capabilities.onboard_scenes:
+        raise ValueError("This target does not support onboard scenes")
     if sum(key in cmd for key in ("effect", "scene", "kelvin", "rgb")) > 1:
         raise ValueError("Choose a single effect, scene, white temperature or RGB color")
     return cmd
