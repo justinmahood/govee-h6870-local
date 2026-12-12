@@ -1,6 +1,7 @@
 """The engine owns resources even when startup, a caller or a driver fails."""
 
 import asyncio
+import json
 from pathlib import Path
 import tempfile
 import threading
@@ -8,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from govee_h6870.engine import EngineConfig, EngineRuntime
+from govee_h6870.engine.groups import StrandGroup
 
 
 class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
@@ -50,6 +52,134 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
             close.assert_called_once_with()
         with self.assertRaises(RuntimeError):
             await self.engine.start()
+
+    async def test_stop_before_start_and_wrong_loop(self):
+        unused = EngineRuntime(self.config)
+        await unused.stop()
+        with self.assertRaises(RuntimeError):
+            await unused.start()
+
+        await self.engine.start()
+        with self.assertRaisesRegex(RuntimeError, "loop"):
+            await asyncio.to_thread(asyncio.run, self.engine.stop())
+        self.assertTrue(self.engine.running)
+        await self.engine.stop()
+        self.assertTrue(self.engine.manager.devices["desk"]._closed)
+
+    async def test_serialized_start_and_stop_while_initializing(self):
+        manager = self.engine.manager
+        initialize = manager.initialize_devices
+        entered, release = threading.Event(), threading.Event()
+
+        def blocked():
+            entered.set()
+            release.wait(3)
+            return initialize()
+
+        with patch.object(manager, "initialize_devices", blocked):
+            first = asyncio.create_task(self.engine.start())
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                second = asyncio.create_task(self.engine.start())
+                stop = asyncio.create_task(self.engine.stop())
+                await asyncio.sleep(0)
+                self.assertFalse(second.done())
+                self.assertFalse(stop.done())
+            finally:
+                release.set()
+            await first
+            with self.assertRaises(RuntimeError):
+                await second
+            await stop
+        self.assertTrue(manager.devices["desk"]._closed)
+
+    async def test_repeated_cancel_during_close_still_detaches_loop(self):
+        await self.engine.start()
+        manager = self.engine.manager
+        device = manager.devices["desk"]
+        close = device.close
+        entered, release = threading.Event(), threading.Event()
+
+        def blocked():
+            entered.set()
+            release.wait(3)
+            close()
+
+        with patch.object(device, "close", blocked):
+            stop = asyncio.create_task(self.engine.stop())
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                for _ in range(2):
+                    stop.cancel()
+                    await asyncio.sleep(0)
+                    self.assertFalse(stop.done())
+                    self.assertIsNotNone(manager._loop)
+            finally:
+                release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await stop
+        self.assertTrue(device._closed)
+        self.assertIsNone(manager._loop)
+
+    async def test_failed_maintenance_does_not_displace_existing_owner(self):
+        manager = self.engine.manager
+        owner = manager.request_readback = lambda dev: None
+        with self.assertRaisesRegex(RuntimeError, "owner"):
+            await self.engine.start()
+        self.assertIs(manager.request_readback, owner)
+        self.assertIsNone(manager._loop)
+        self.assertTrue(manager.devices["desk"]._closed)
+
+    async def test_late_broadcast_to_closed_loop(self):
+        manager = self.engine.manager
+        loop = asyncio.new_event_loop()
+        manager.attach_loop(loop)
+        manager.subscribe()
+        loop.close()
+        await asyncio.to_thread(manager.broadcast, "state", {})
+        manager.detach_loop()
+
+    async def test_partial_group_load_closes_constructed_groups(self):
+        manager = self.engine.manager
+        rows = [{"id": gid, "member_ids": ["desk"]} for gid in ("one", "two")]
+        (self.config.data_dir / "groups.json").write_text(json.dumps(rows))
+
+        def create(gid, *args, **kwargs):
+            if gid == "two":
+                raise OSError("invalid group")
+            return StrandGroup(gid, *args, **kwargs)
+
+        with patch("govee_h6870.engine.device_manager.StrandGroup", side_effect=create):
+            with self.assertRaisesRegex(OSError, "invalid group"):
+                await self.engine.start()
+        self.assertTrue(manager.groups["one"]._closed)
+        self.assertTrue(manager.devices["desk"]._closed)
+        self.assertIsNone(manager._loop)
+
+    async def test_group_failure_still_closes_remaining_groups_before_devices(self):
+        await self.engine.start()
+        manager = self.engine.manager
+        for name in ("one", "two"):
+            manager.create_group(name=name, member_ids=["desk"])
+        order = []
+
+        def record(target):
+            close = target.close
+
+            def wrapped():
+                order.append(target.id)
+                close()
+                if target.id == "grp_one":
+                    raise OSError("group close failed")
+
+            self.enterContext(patch.object(target, "close", wrapped))
+
+        for target in [*manager.ordered_groups(), *manager.ordered_devices()]:
+            record(target)
+        with self.assertRaisesRegex(OSError, "group close failed"):
+            await self.engine.stop()
+        self.assertEqual(order, ["grp_one", "grp_two", "desk"])
+        self.assertIsNone(manager._loop)
 
     async def test_failed_start_closes_partial_inventory(self):
         manager = self.engine.manager

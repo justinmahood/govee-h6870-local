@@ -139,7 +139,7 @@ Changing membership clears pending fixed-angle captures. If a saved joint map ha
 
 ## Runtime and storage
 
-[`EngineRuntime`](../govee_h6870/engine/runtime.py) owns one device manager for a single async lifetime. Startup attaches the event loop, initializes devices and groups in a worker, then starts [maintenance](../govee_h6870/engine/maintenance.py). Independent tasks check leases every 250 ms, poll status every 15 seconds and combine readbacks requested within 200 ms. Shutdown drains pending I/O, closes groups before their devices and detaches the loop. A cancelled startup waits for the initialization worker and closes any partially registered inventory.
+[`EngineRuntime`](../govee_h6870/engine/runtime.py) owns one device manager for a single async lifetime. Startup attaches the event loop, initializes devices and groups in a worker, then starts [maintenance](../govee_h6870/engine/maintenance.py). Independent tasks check leases every 250 ms, poll status every 15 seconds and read back each strand 200 ms after its latest command. Shutdown drains pending I/O, closes groups before their devices and detaches the loop. A cancelled startup waits for the initialization worker and closes any partially registered inventory.
 
 The HTTP server hosts the same runtime. An embedding application can supply an `EngineConfig` and enter the runtime directly without starting the server or any bridge. Discovery and configured LAN devices still use the network. For offline use, disable discovery and select a separate data directory with only virtual devices.
 
