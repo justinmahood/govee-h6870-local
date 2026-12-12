@@ -22,43 +22,15 @@ import time
 from typing import Callable
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from govee_h6870.protocol import LED_COUNT, GoveeLanClient, RGB, map_250_to_243, resolve_device_ip
+from govee_h6870.outputs import H6870Output
+from govee_h6870.protocol import LED_COUNT, GoveeLanClient, RGB, resolve_device_ip
+from govee_h6870.rendering import Point3D, generate_cone_spiral
 
 DEFAULT_MAP_PATH = Path(__file__).with_name("tree_map_3d.json")
-
-Point3D = tuple[float, float, float]
 
 
 def clamp8(v: float) -> int:
     return max(0, min(255, int(round(v))))
-
-
-def generate_cone_spiral(
-    count: int = LED_COUNT,
-    turns: float = 11.0,
-    top_down: bool = False,
-    clockwise: bool = True,
-) -> list[Point3D]:
-    """Generate a uniform-arc-length conical spiral of `count` LEDs wrapped around a tree.
-
-    Because LED spacing along the wire is physically constant, the wire spends more
-    length near the wide base than near the narrow tip. Integrating arc length on a
-    cone gives `z(u) = 1 - sqrt(1 - u)` for constant-pitch wrapping!
-    """
-    pts: list[Point3D] = []
-    direction = -1.0 if clockwise else 1.0
-    for i in range(count):
-        u = i / max(1, count - 1)
-        # Constant-density area distribution on a cone: more wire at bottom, less at top
-        z = 1.0 - math.sqrt(max(0.0, 1.0 - u))
-        if top_down:
-            z = 1.0 - z
-        radius = max(0.04, 1.0 - 0.92 * z)
-        theta = direction * turns * math.tau * z
-        x = radius * math.cos(theta)
-        y = radius * math.sin(theta)
-        pts.append((x, y, z))
-    return pts
 
 
 def load_map(path: Path | None, turns: float = 11.0, top_down: bool = False) -> list[Point3D]:
@@ -332,6 +304,7 @@ def main() -> int:
 
     print(f"Streaming 3D effect '{args.effect}' to {args.ip} at {args.fps:.0f} FPS...")
     with GoveeLanClient(args.ip) as client:
+        output = H6870Output(client)
         if args.brightness is not None:
             client.set_brightness(args.brightness)
             time.sleep(0.05)
@@ -342,8 +315,7 @@ def main() -> int:
                 elapsed = time.monotonic() - t0
                 if args.duration > 0 and elapsed >= args.duration:
                     break
-                leds_250 = render(elapsed)
-                client.razer_colors(map_250_to_243(leds_250))
+                output.write_frame(render(elapsed))
                 frames += 1
                 sleep_s = (t0 + frames * interval) - time.monotonic()
                 if sleep_s > 0:

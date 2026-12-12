@@ -12,9 +12,10 @@ import random
 import re
 from typing import Any, Mapping
 
-from ..protocol import LED_COUNT, PALETTES, RGB
+from ..protocol.colors import PALETTES
+from ..rendering import Point3D, RGB
 from .audio import AudioState, SPECTRUM_BINS
-from .spatial import Point3D, clamp8, lerp_palette, scale_rgb
+from .spatial import clamp8, density_scale, lerp_palette, scale_rgb
 
 BLEND_MODES: tuple[str, ...] = ("replace", "add", "screen", "max", "multiply")
 MODULATOR_SOURCES: tuple[str, ...] = (
@@ -45,7 +46,7 @@ CATEGORIES: tuple[str, ...] = ("stream", "music", "both")
 GENERATOR_SCHEMA: dict[str, dict[str, Any]] = {
     "solid": {
         "label": "Solid Wash",
-        "help": "Fills all 250 LEDs with a uniform color. Great as a dim ambient backdrop under sparkles or ripples.",
+        "help": "Fills every pixel with a uniform color. Great as a dim ambient backdrop under sparkles or ripples.",
         "axes": [],
         "params": [
             {"key": "intensity", "label": "Intensity", "type": "float", "min": 0.0, "max": 1.0, "step": 0.05, "default": 0.35, "help": "Brightness of the solid wash (left = dim glow, right = full brightness)."},
@@ -404,7 +405,7 @@ def _eval_mod_source(source: str, audio: AudioState, now: float, lfo_hz: float) 
 
 
 def _axis_coord(
-    axis: str, idx: int, x: float, y: float, z: float, twists: float = 2.0, count: int = LED_COUNT
+    axis: str, idx: int, x: float, y: float, z: float, twists: float = 2.0, *, count: int
 ) -> float:
     if axis == "z":
         return z
@@ -458,8 +459,8 @@ class _LayerRuntime:
         self.vu_peak: float = 0.0
         self.ripples: list[dict[str, Any]] = []
         self.last_ripple_t: float = -10.0
-        self.sparkles: list[float] = [0.0] * LED_COUNT
-        self.scroll_buf: list[RGB] = [(0, 0, 0)] * LED_COUNT
+        self.sparkles: list[float] = []
+        self.scroll_buf: list[RGB] = []
         self.rng = random.Random(seed)
 
     def ensure_size(self, n: int) -> int:
@@ -478,7 +479,7 @@ class _LayerRuntime:
 
 
 class ComposedEffectRenderer:
-    """Stateful renderer executing an `EffectPreset` onto 250 3D LEDs."""
+    """Stateful renderer executing an `EffectPreset` onto the supplied 3D points."""
 
     def __init__(self, preset: EffectPreset) -> None:
         self.preset = preset
@@ -506,6 +507,8 @@ class ComposedEffectRenderer:
         audio: AudioState | None = None,
         speed_pct: float = 50.0,
     ) -> list[RGB]:
+        if not points:
+            return []
         dt = 0.033 if self._last_t <= 0 else min(0.15, max(0.004, now - self._last_t))
         self._last_t = now
         aud = audio if audio is not None else AudioState()
@@ -581,7 +584,7 @@ class ComposedEffectRenderer:
             st.phase = (st.phase + dt * speed * spd_mult) % 1000.0
             out: list[RGB] = []
             for i, (x, y, z) in enumerate(points):
-                u = _axis_coord(axis, i, x, y, z, twists, n) * scale - st.phase + color_shift
+                u = _axis_coord(axis, i, x, y, z, twists, count=n) * scale - st.phase + color_shift
                 out.append(lerp_palette(pal, u))
             return (out, opacity)
 
@@ -595,7 +598,7 @@ class ComposedEffectRenderer:
             st.phase = (st.phase + dt * speed * spd_mult) % 1000.0
             out = []
             for i, (x, y, z) in enumerate(points):
-                coord = _axis_coord(axis, i, x, y, z, twists, n)
+                coord = _axis_coord(axis, i, x, y, z, twists, count=n)
                 p = (coord * freq - st.phase) % 1.0
                 if shape == "triangle":
                     w = 2.0 * p if p < 0.5 else 2.0 * (1.0 - p)
@@ -726,8 +729,7 @@ class ComposedEffectRenderer:
             density = max(0.0, min(1.0, float(params.get("density", 0.35))))
             decay = max(0.5, min(0.98, float(params.get("decay", 0.85))))
             warmth = max(0.0, min(1.0, float(params.get("warmth", 0.65))))
-            st.ensure_size(n)
-            scale = max(1.0, n / LED_COUNT)
+            scale = density_scale(n)
             for i in range(n):
                 st.sparkles[i] *= decay
             spawn_n = int(round(density * 22.0 * scale))
@@ -751,8 +753,7 @@ class ComposedEffectRenderer:
             speed = max(0.3, float(params.get("speed", 1.8)))
             decay = max(0.85, min(0.995, float(params.get("decay", 0.97))))
             inten = max(0.0, min(1.0, float(params.get("intensity", 0.75))))
-            st.ensure_size(n)
-            scale = max(1.0, n / LED_COUNT)
+            scale = density_scale(n)
             shift = max(1, min(n, int(round(speed * spd_mult * scale))))
             head_c = scale_rgb(lerp_palette(pal, color_shift + now * 0.12), inten)
             buf = st.scroll_buf

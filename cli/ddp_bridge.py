@@ -22,7 +22,8 @@ from pathlib import Path
 from dataclasses import dataclass
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-from govee_h6870.protocol import LED_COUNT, RAZER_COUNT, GoveeLanClient, RGB, discover, map_250_to_243
+from govee_h6870.outputs import H6870Output
+from govee_h6870.protocol import LED_COUNT, RAZER_COUNT, GoveeLanClient, RGB, discover
 
 DDP_PORT = 4048
 ARTNET_PORT = 6454
@@ -117,13 +118,13 @@ class H6870Bridge:
             leds: list[RGB] = [
                 (chunk[i], chunk[i + 1], chunk[i + 2]) for i in range(0, len(chunk), 3)
             ]
-            if s.reverse:
-                leds.reverse()
             if len(leds) == LED_COUNT:
-                mapped = map_250_to_243(leds)
+                H6870Output(s.client, reverse=s.reverse).write_frame(leds)
             else:
-                mapped = leds[:RAZER_COUNT]
-            s.client.razer_colors(mapped, gradient=False)
+                # Preserve the CLI's direct Razer mode for custom pixel counts.
+                if s.reverse:
+                    leds.reverse()
+                s.client.razer_colors(leds[:RAZER_COUNT], gradient=False)
 
         self._last_push = now
         self._last_frame_rx = now

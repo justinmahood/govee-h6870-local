@@ -1,4 +1,4 @@
-"""Audio-reactive 2D & 3D visualizers rendering 250-LED RGB frames from audio features."""
+"""Audio-reactive 2D & 3D visualizers rendering RGB frames from audio features."""
 
 from __future__ import annotations
 
@@ -7,11 +7,12 @@ import math
 import random
 from typing import Any
 
-from ..protocol import LED_COUNT, PALETTES, RGB
+from ..protocol.colors import PALETTES
+from ..rendering import Point3D, RGB
 from .spatial import (
-    Point3D,
     clamp8,
     compute_face_frame,
+    density_scale,
     lerp_palette,
     render_3d_face,
     scale_rgb,
@@ -58,8 +59,8 @@ class AudioState:
 class MusicEffectEngine:
     """Stateful per-device or per-group audio-reactive renderer producing N-LED RGB frames."""
 
-    def __init__(self, led_count: int = LED_COUNT) -> None:
-        n = max(1, int(led_count))
+    def __init__(self, led_count: int = 0) -> None:
+        n = max(0, int(led_count))
         self._scroll_buf: list[RGB] = [(0, 0, 0)] * n
         self._center_buf: list[RGB] = [(0, 0, 0)] * (n // 2 + 1)
         self._bursts: list[dict[str, Any]] = []
@@ -162,6 +163,8 @@ class MusicEffectEngine:
         speech_mode: bool = False,
         speech_mood: str = "cheerful",
     ) -> list[RGB]:
+        if not points:
+            return []
         dt = 0.03 if self._last_render_t <= 0 else min(0.15, max(0.005, now - self._last_render_t))
         self._last_render_t = now
         shaped = self._shape_audio(audio, sensitivity, smoothing)
@@ -231,7 +234,7 @@ class MusicEffectEngine:
         """Bass/mid/high color waves launching from the base and spiraling up the canvas."""
         n = self._ensure_led_count(count)
         head = self._mix_energy_pixel(audio, pal)
-        scale = max(1.0, n / LED_COUNT)
+        scale = density_scale(n)
         shift = max(1, min(n, int(round(2.5 * spd * scale))))
         buf = self._scroll_buf
         for i in range(n - 1, shift - 1, -1):
@@ -246,7 +249,7 @@ class MusicEffectEngine:
         n = self._ensure_led_count(count)
         head = self._mix_energy_pixel(audio, pal)
         half = len(self._center_buf)
-        scale = max(1.0, n / LED_COUNT)
+        scale = density_scale(n)
         shift = max(1, min(half, int(round(2.0 * spd * scale))))
         cb = self._center_buf
         for i in range(half - 1, shift - 1, -1):
@@ -447,7 +450,7 @@ class MusicEffectEngine:
     ) -> list[RGB]:
         """Cozy glowing backdrop with audio-triggered treble/beat starlight sparkles."""
         n = self._ensure_led_count(len(points))
-        scale = max(1.0, n / LED_COUNT)
+        scale = density_scale(n)
         # Decay existing sparkles
         for i in range(n):
             self._sparkles[i] *= 0.84

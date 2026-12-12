@@ -10,7 +10,7 @@ import sys
 import tempfile
 from textwrap import dedent
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -28,6 +28,20 @@ from govee_h6870.engine import (
 
 
 class TestPublicLibrarySurface(unittest.TestCase):
+    def test_cli_ddp_maps_full_strands_and_preserves_raw_pixel_counts(self) -> None:
+        from cli.ddp_bridge import H6870Bridge, StrandOutput
+
+        full, short = Mock(spec=govee_h6870.GoveeLanClient), Mock(spec=govee_h6870.GoveeLanClient)
+        bridge = H6870Bridge([
+            StrandOutput("192.0.2.1", full, 0, reverse=True),
+            StrandOutput("192.0.2.2", short, 250, led_count=3, reverse=True),
+        ])
+        bridge.framebuffer[:] = bytes(v for i in range(253) for v in (i, 0, 0))
+        bridge.push_frame()
+        expected = govee_h6870.map_250_to_243([(i, 0, 0) for i in reversed(range(250))])
+        full.razer_colors.assert_called_once_with(expected)
+        short.razer_colors.assert_called_once_with([(252, 0, 0), (251, 0, 0), (250, 0, 0)], gradient=False)
+
     def test_direct_control_does_not_import_application(self) -> None:
         # Start fresh without site-packages, even if the test runner already loaded the server.
         check = dedent("""
