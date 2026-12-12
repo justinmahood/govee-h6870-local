@@ -64,6 +64,10 @@ Each local strand or group stream has its own [FramePacer](../govee_h6870/engine
 
 Before rendering again, a group waits until every member it currently drives can accept the next frame at its configured limit. This keeps the strands together when one member is slower. If a higher-priority source takes over all members, the group retries after 150 ms. Externally timed inputs such as DDP and Sendspin keep their own cadence and pass through the strand's rate and ownership checks.
 
+The [stream runner](../govee_h6870/engine/streaming.py) retries failed I/O after 50 and 100 ms. Three consecutive failures or a renderer error end the animation and trigger a best-effort return to manual settings. A group keeps animating healthy members and retries failed members after 150 ms. An intentional takeover by another source does not count as a delivery failure.
+
+Device and group snapshots report `stream_error_count` and `last_stream_error` for the latest local animation. Groups also report `failed_stream_members` and publish changes when members fail or recover. Starting a new animation resets its diagnostics. These describe software delivery attempts. Device status polling provides separate evidence of what reached a controller.
+
 Each strand's [FrameArbiter](../govee_h6870/engine/arbiter.py) gives live inputs priority and time-limited leases. A `FrameSource` describes the input kind, session ID, optional group and explicit override. The strand checks the input kind against its Live Sync policy and releases leases by session ID. Changing policy also revokes ineligible leases hidden behind a higher-priority session.
 
 | Live Sync Priority | Eligible automatic sources, highest first |
