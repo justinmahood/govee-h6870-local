@@ -1,0 +1,193 @@
+"""Group preferences, runtime activity and worker lifecycle across inventory edits."""
+
+import json
+from pathlib import Path
+import tempfile
+import threading
+import time
+import unittest
+from unittest.mock import Mock, patch
+
+from govee_h6870.effects.audio import AudioState, DEFAULT_VISUALIZER
+from govee_h6870.engine.device_manager import DeviceManager
+
+
+class TestGroupRuntime(unittest.TestCase):
+    def setUp(self):
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.file = self.folder / "groups.json"
+        clients = self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
+        self.enterContext(patch("govee_h6870.engine.device_manager.time.sleep"))
+        self.clients = []
+
+        def new_client(*args, **kwargs):
+            client = Mock()
+            client.get_status.return_value = {"onOff": 1}
+            self.clients.append(client)
+            return client
+
+        clients.side_effect = new_client
+        self.manager = self.start()
+        self.left, self.right = [self.manager._add_device(f"192.0.2.{i}") for i in (1, 2)]
+        self.ids = [self.left.id, self.right.id]
+        self.gid = self.manager.create_group(name="pair", member_ids=self.ids)["id"]
+        self.group = self.manager.groups[self.gid]
+
+    def start(self):
+        manager = DeviceManager({"auto_discover": False}, self.folder)
+        self.addCleanup(manager.close_all)
+        manager.initialize_devices()
+        return manager
+
+    def test_restart_during_stream_keeps_white_setting_and_preferences_without_replaying(self):
+        self.group.apply_command({"kelvin": 3200, "brightness": 48})
+        self.group.apply_command({"effect": "3D: Rings", "speed": 77})
+        self.group.apply_command({"stream_fps": 25})
+        self.assertEqual(self.group.mode, "stream")
+        self.manager.close_all()
+        restored = self.start().groups[self.gid]
+        self.assertEqual((restored.mode, restored.effect, restored.kelvin), ("white", "", 3200))
+        self.assertEqual((restored.speed, restored.stream_fps, restored.brightness), (77, 25, 48))
+        self.assertIsNone(restored._stream_thread)
+        for client in self.clients[-2:]:
+            client.set_power.assert_not_called()
+            client.razer_colors.assert_not_called()
+
+    def test_white_power_cycle_before_and_after_restart(self):
+        self.group.apply_command({"kelvin": 3300})
+        self.group.apply_command({"on": False})
+        self.group.apply_command({"on": True})
+        self.assertEqual((self.group.mode, self.left.mode), ("white", "white"))
+        self.group.apply_command({"on": False})
+        self.manager.close_all()
+        restored = self.start().groups[self.gid]
+        restored.apply_command({"on": True})
+        self.assertEqual(restored.mode, "white")
+        for client in self.clients[-2:]:
+            client.set_color.assert_called_with(0, 0, 0, kelvin=3300)
+
+    def test_stop_after_restarting_in_scene_restores_previous_white(self):
+        self.group.apply_command({"kelvin": 4100})
+        self.group.apply_command({"scene": "Classic Christmas"})
+        self.manager.close_all()
+        restored = self.start().groups[self.gid]
+        self.assertEqual(restored.mode, "scene")
+        restored.apply_command({"stop_effect": True})
+        self.assertEqual((restored.mode, restored.kelvin), ("white", 4100))
+        for client in self.clients[-2:]:
+            client.set_color.assert_called_with(0, 0, 0, kelvin=4100)
+
+    def test_music_and_speech_publish_without_saving_transient_state(self):
+        with patch.object(self.manager, "_save_groups", wraps=self.manager._save_groups) as save:
+            with patch.object(self.manager, "broadcast") as publish:
+                self.group.arm_speech("santa")
+                self.manager.push_music_audio_groups(AudioState(playing=True), "sendspin", time.monotonic())
+                self.assertTrue(any(args[0] == "group_update" for args, _ in publish.call_args_list))
+            self.assertEqual(self.group.mode, "music")
+            save.assert_not_called()
+            self.group.apply_command({"speed": 80})
+            state = json.loads(self.file.read_text())[0]["state"]
+            self.assertEqual((state["on"], state["mode"], state["effect"]), (False, "off", ""))
+            self.assertEqual(state["speed"], 80)
+            self.manager.release_source("sendspin")
+            save.assert_called_once()
+
+    def test_legacy_activity_and_bad_settings_do_not_block_later_groups(self):
+        row = json.loads(self.file.read_text())[0]
+        rows = [{**row, "id": mode, "state": {"on": True, "mode": mode, "effect": "stale", "speed": 65}}
+                for mode in ("stream", "music", "mapper", "ddp", "designer", "unknown")]
+        rows += [
+            {**row, "id": "malformed", "member_ids": 123},
+            {**row, "id": "bad", "state": {"brightness": "bad", "rgb": [1, None, 3], "custom_colors": 1,
+                                            "stream_fps": float("inf"), "speed": 70}},
+            {**row, "id": "null", "state": {"mode": "scene", "on": True, "effect": None,
+                                              "brightness": True, "rgb": [True, False, True], "music_visualizer": None}},
+            {**row, "id": "last", "state": {"on": True, "mode": "color", "rgb": [4, 5, 6]}},
+        ]
+        self.file.write_text(json.dumps(rows))
+        groups = self.start().groups
+        for entry in rows[:6]:
+            current = groups[entry["id"]]
+            self.assertEqual((current.on, current.mode, current.effect, current.speed), (False, "off", "", 65))
+        self.assertEqual((groups["bad"].brightness, groups["bad"].stream_fps, groups["bad"].speed), (100, 30, 70))
+        self.assertEqual(groups["last"].rgb, [4, 5, 6])
+        bad = groups["null"]
+        self.assertEqual((bad.mode, bad.on, bad.effect), ("off", False, ""))
+        self.assertEqual((bad.brightness, bad.rgb, bad.music_visualizer), (100, [255, 180, 100], DEFAULT_VISUALIZER))
+
+    def test_brightness_preserves_worker_and_removal_rebuilds_only_for_remaining_members(self):
+        self.group.update_config(offsets={mid: [1, 2, 3] for mid in self.ids})
+        wrote = threading.Event()
+        self.clients[1].razer_colors.side_effect = lambda *_: wrote.set()
+        self.group.apply_command({"effect": "3D: Rings"})
+        self.assertTrue(wrote.wait(2))
+        original = self.group._stream_thread
+        self.group.apply_command({"on": True, "brightness": 51})
+        self.assertIs(self.group._stream_thread, original)
+        for client in self.clients:
+            client.set_brightness.assert_called_with(51)
+        self.manager.remove_device(self.left.id)
+        wrote.clear()
+        removed_writes = self.clients[0].razer_colors.call_count
+        self.assertTrue(wrote.wait(2))
+        self.assertEqual(self.clients[0].razer_colors.call_count, removed_writes)
+        self.assertEqual(len(self.clients[1].razer_colors.call_args.args[0]), 243)
+        self.assertEqual(self.right.brightness, 51)
+        self.clients[1].set_brightness.assert_called_with(51)
+        self.assertEqual(json.loads(self.file.read_text())[0]["state"]["brightness"], 51)
+        self.assertFalse(original.is_alive())
+        self.assertEqual(self.group.member_ids, [self.right.id])
+        self.assertEqual(list(self.group.offsets), [self.right.id])
+        self.assertEqual(self.group.mode, "stream")
+        self.assertTrue(self.group._stream_thread.is_alive())
+        self.manager.remove_device(self.right.id)
+        self.assertTrue(self.group._closed)
+        self.assertEqual(self.manager.list_groups(), [])
+        self.assertEqual(json.loads(self.file.read_text()), [])
+
+    def test_renamed_preset_cannot_abort_removal_or_resurrect_empty_group(self):
+        store = self.manager.preset_store
+        preset = store.save({"name": "My Glow", "category": "stream", "layers": [{"generator": "helix"}]})
+        self.group.apply_command({"kelvin": 3100})
+        self.group.apply_command({"effect": preset.name})
+        store.save({**preset.to_dict(), "name": "Holiday Glow"})
+        solo = self.manager.create_group(name="solo", member_ids=[self.left.id])
+        removed = self.manager.groups[solo["id"]]
+        close = removed.close
+
+        def check_close():
+            self.assertNotIn(removed, self.manager.ordered_groups())
+            self.assertEqual([r["id"] for r in json.loads(self.file.read_text())], [self.gid])
+            close()
+
+        with patch.object(removed, "close", side_effect=check_close):
+            self.manager.remove_device(self.left.id)
+        self.assertEqual((self.group.mode, self.group.effect), ("white", ""))
+        self.assertEqual(json.loads(self.file.read_text())[0]["member_ids"], [self.right.id])
+
+    def test_live_brightness_survives_release_and_group_rebuild_resyncs(self):
+        self.left.push_external_ddp_frame([(1, 2, 3)] * 250)
+        self.left.apply_command({"brightness": 32})
+        self.left.release_realtime_source("ddp")
+        self.assertEqual(self.left.brightness, 32)
+        self.group.apply_command({"effect": "3D: Rings", "brightness": 51})
+        self.right.apply_command({"brightness": 21})
+        self.manager.remove_device(self.left.id)
+        self.assertEqual(self.right.brightness, 51)
+
+    def test_disarm_and_manual_member_override_only_publish_runtime(self):
+        self.group.arm_speech()
+        self.manager.push_music_audio_groups(AudioState(playing=True), "sendspin", time.monotonic())
+        with patch.object(self.manager, "_save_groups") as save, patch.object(self.manager, "broadcast") as publish:
+            self.group.disarm_speech()
+            save.assert_not_called()
+            self.assertEqual(sum(c.args[0] == "group_update" for c in publish.call_args_list), 1)
+        self.manager.release_source("sendspin")
+        self.group.apply_command({"effect": "3D: Rings"})
+        with patch.object(self.manager, "_save_groups") as save, patch.object(self.manager, "broadcast") as publish:
+            self.left.apply_command({"on": False})
+            self.right.apply_command({"on": False})
+            self.group._stream_thread.join(2)
+            self.assertEqual(self.group.mode, "off")
+            self.assertTrue(any(c.args[0] == "group_update" for c in publish.call_args_list))
+            save.assert_not_called()

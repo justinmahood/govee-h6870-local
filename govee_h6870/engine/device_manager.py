@@ -12,9 +12,9 @@ import threading
 import time
 from typing import Any, Callable
 
-from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState
+from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState, MusicEffectEngine
 from ..effects.calibration import triangulate_captures
-from ..effects.composer import ComposedEffectRenderer
+from ..effects.composer import ComposedEffectRenderer, EffectPreset
 from ..effects.spatial import STREAM_EFFECTS, export_xlights_xml
 from ..outputs import H6870Output
 from ..protocol import (
@@ -27,11 +27,14 @@ from ..protocol import (
 )
 from ..rendering import Frame, Point3D, RGB, check_frame_size, generate_cone_spiral, rotate_points_z
 from ..rendering.geometry import normalize_yaw_deg
-from .arbiter import SYNC_POLICIES, FrameArbiter
+from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
+from .camera_map import decode_camera_map
+from .commands import normalize_command
 from .config import atomic_write_json
 from .groups import StrandGroup
 from .pacing import FramePacer
 from .presets import PresetStore
+from .streaming import StreamEvent, StreamRunner, StreamStatus
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -93,6 +96,7 @@ class H6870Device:
         self._io_lock = threading.Lock()
         self._stream_pacer = FramePacer(max(5, min(self.max_fps, int(default_fps))))
         self._stream_thread: threading.Thread | None = None
+        self._stream_status = StreamStatus()
         self._razer_armed = False
         self._hw_brightness_dimmed: bool = False
         self._closed: bool = False
@@ -125,6 +129,7 @@ class H6870Device:
         self.music_visualizer: str = DEFAULT_VISUALIZER
         self.music_sensitivity: int = 100   # 10..300%
         self.music_smoothing: int = 35      # 0..95%
+        self._music_engines: dict[str, MusicEffectEngine] = {}
         self._speech_override: dict[str, Any] | None = None
         self._manual_off = False
         self._owner: str | None = None
@@ -185,18 +190,9 @@ class H6870Device:
         if self.map_file.is_file():
             try:
                 data = json.loads(self.map_file.read_text(encoding="utf-8"))
-                leds = data.get("leds", [])
-                if len(leds) == self._output.pixel_count:
-                    self.has_camera_map = True
-                    self._map_meta = {
-                        "saved_at": data.get("saved_at"),
-                        "captures_used": data.get("captures_used"),
-                        "stats": data.get("stats"),
-                        "cameras": data.get("cameras"),
-                        "method": data.get("method"),
-                        "observed_views": [int(p.get("observed_views", 0)) for p in leds],
-                    }
-                    return [(float(p["x"]), float(p["y"]), float(p["z"])) for p in leds]
+                points, self._map_meta = decode_camera_map(data, self._output.pixel_count)
+                self.has_camera_map = True
+                return points
             except Exception as exc:
                 _LOGGER.warning("Failed loading camera map %s: %s", self.map_file, exc)
         self.has_camera_map = False
@@ -300,6 +296,8 @@ class H6870Device:
             "palette": self.palette,
             "custom_colors": self.custom_colors,
             "stream_fps": self.stream_fps,
+            "stream_error_count": self._stream_status.errors,
+            "last_stream_error": self._stream_status.last_error,
             "sync_source": self.sync_source,
             "ddp_enabled": self.ddp_enabled,
             "ddp_fps": round(self.ddp_fps, 1),
@@ -355,7 +353,7 @@ class H6870Device:
             self._razer_armed = True
             time.sleep(0.05)
 
-    def _start_stream(self, effect_name: str) -> None:
+    def _start_stream(self, effect_name: str, *, preset: EffectPreset | None = None) -> None:
         self._stop_stream()
         base_pts = list(self.points_3d)
         last_yaw = self.front_yaw_deg
@@ -364,8 +362,8 @@ class H6870Device:
             builder = STREAM_EFFECTS[effect_name]
             renderer = builder(live_pts, lambda: float(self.speed), self.active_palette_rgb)
         else:
-            preset = self.preset_store.find_by_name(effect_name)
-            if preset is None:
+            preset = preset or self.preset_store.find_by_name(effect_name)
+            if preset is None or preset.category not in ("stream", "both"):
                 raise ValueError(f"Unknown stream effect: {effect_name!r}")
             comp = ComposedEffectRenderer(preset)
 
@@ -382,23 +380,36 @@ class H6870Device:
 
         pacer = self._stream_pacer = FramePacer(self.stream_fps)
 
-        def worker() -> None:
+        def publish(event: StreamEvent) -> None:
+            if self._closed or self._stream_pacer is not pacer:
+                return
+            if event != "running" and self._owner is None and self.mode == "stream":
+                self.effect = ""
+                self.mode = self._last_solid_mode
+                try:
+                    self._write_solid_color()
+                except OSError as exc:
+                    self._stream_status.last_error = f"{self._stream_status.last_error}. Restore failed: {exc}"
+                    _LOGGER.warning("Could not restore %s after stream failure: %s", self.id, exc)
+            self._notify()
+
+        def step(elapsed: float) -> float:
             nonlocal last_yaw
+            cur_yaw = self.front_yaw_deg
+            if cur_yaw != last_yaw:
+                live_pts[:] = rotate_points_z(base_pts, cur_yaw)
+                last_yaw = cur_yaw
+            leds = renderer(elapsed)
             with self._io_lock:
-                if pacer.stopped:
-                    return
-                self._arm_razer_locked()
-            while (elapsed := pacer.wait_for_frame()) is not None:
-                cur_yaw = self.front_yaw_deg
-                if cur_yaw != last_yaw:
-                    live_pts[:] = rotate_points_z(base_pts, cur_yaw)
-                    last_yaw = cur_yaw
-                leds = renderer(elapsed)
-                with self._io_lock:
+                if not pacer.stopped:
+                    self._arm_razer_locked()
                     if not pacer.stopped:
                         self._output.write_frame(leds)
+            return 0.0
 
-        self._stream_thread = threading.Thread(target=worker, name=f"stream-{self.id}", daemon=True)
+        runner = StreamRunner(pacer, self._state_lock, publish)
+        self._stream_status = runner.status
+        self._stream_thread = threading.Thread(target=runner.run, args=(step,), name=f"stream-{self.id}", daemon=True)
         self._stream_thread.start()
 
     # ---------- High-Level Commands ----------
@@ -420,65 +431,61 @@ class H6870Device:
         self.expire_source()
 
     @serialized
+    def apply_member_command(self, cmd: dict[str, Any]) -> bool:
+        """Distinguish a strand closed during group dispatch from a completed write."""
+        if self._closed:
+            return False
+        self.apply_command(cmd)
+        return True
+
+    @serialized
     def apply_command(self, cmd: dict[str, Any]) -> dict[str, Any]:
         """Apply a unified state/control command dict from HA or Ingress UI."""
         if self._closed:
             return self.to_dict()
-        if "sync_source" in cmd:
-            self._set_sync_source(str(cmd["sync_source"]))
-        else:
-            if "ddp_enabled" in cmd:
-                if bool(cmd["ddp_enabled"]):
-                    self._set_sync_source("wled_ddp")
-                elif self.sync_source == "wled_ddp":
-                    self._set_sync_source("off")
-            if "music_sync_enabled" in cmd:
-                if bool(cmd["music_sync_enabled"]):
-                    self._set_sync_source("sendspin")
-                elif self.sync_source == "sendspin":
-                    self._set_sync_source("off")
+        cmd = normalize_command(cmd, catalog=self.catalog, presets=self.preset_store, sync_source=self.sync_source)
+        try:
+            return self._apply_validated_command(cmd)
+        except OSError:
+            # A multi-write command can fail after changing brightness or
+            # retiring a local worker. Publish what actually completed.
+            if self.mode == "stream" and self._owner is None and (
+                self._stream_pacer.stopped or not (self._stream_thread and self._stream_thread.is_alive())
+            ):
+                self.mode = self._last_solid_mode if self.on else "off"
+                self.effect = ""
+            if self._request_readback:
+                self._request_readback(self)
+            self._notify()
+            raise
 
-        if "music_visualizer" in cmd and cmd["music_visualizer"] in self.music_visualizer_names():
-            self.music_visualizer = str(cmd["music_visualizer"])
+    def _apply_validated_command(self, cmd: dict[str, Any]) -> dict[str, Any]:
+        if "sync_source" in cmd:
+            self._set_sync_source(cmd["sync_source"])
+        if "music_visualizer" in cmd:
+            self.music_visualizer = cmd["music_visualizer"]
             if self.mode == "music":
                 prefix = "WLED Sync" if self.effect.startswith("WLED Sync:") else "Music"
                 self.effect = f"{prefix}: {self.music_visualizer}"
-
         if "music_sensitivity" in cmd:
-            self.music_sensitivity = max(10, min(300, int(cmd["music_sensitivity"])))
-
+            self.music_sensitivity = cmd["music_sensitivity"]
         if "music_smoothing" in cmd:
-            self.music_smoothing = max(0, min(95, int(cmd["music_smoothing"])))
-
+            self.music_smoothing = cmd["music_smoothing"]
         if "stream_fps" in cmd:
             self.stream_fps = cmd["stream_fps"]
-
         if "speed" in cmd:
-            self.speed = max(0, min(100, int(cmd["speed"])))
-
-        if "front_yaw_deg" in cmd:
-            new_yaw = self._normalize_yaw_deg(cmd["front_yaw_deg"])
-            if new_yaw != self.front_yaw_deg:
-                self.front_yaw_deg = new_yaw
-                self._save_preferences()
-
-        if "palette" in cmd and cmd["palette"] in PALETTES:
-            self.palette = str(cmd["palette"])
+            self.speed = cmd["speed"]
+        if "front_yaw_deg" in cmd and cmd["front_yaw_deg"] != self.front_yaw_deg:
+            self.front_yaw_deg = cmd["front_yaw_deg"]
+            self._save_preferences()
+        if "palette" in cmd:
+            self.palette = cmd["palette"]
             self.custom_colors = []
-
-        if "custom_colors" in cmd and isinstance(cmd["custom_colors"], list):
-            parsed: list[list[int]] = []
-            for c in cmd["custom_colors"]:
-                if isinstance(c, (list, tuple)) and len(c) == 3:
-                    parsed.append([int(c[0]) & 0xFF, int(c[1]) & 0xFF, int(c[2]) & 0xFF])
-                elif isinstance(c, str):
-                    h = c.strip().lstrip("#")
-                    if len(h) == 6:
-                        parsed.append([int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)])
-            self.custom_colors = parsed
+        if "custom_colors" in cmd:
+            self.custom_colors = cmd["custom_colors"]
 
         # Power OFF takes immediate priority
-        if "on" in cmd and not bool(cmd["on"]):
+        if cmd.get("on") is False:
             if self._baseline and self._baseline["on"]:
                 self._pre_off_mode = self._baseline["mode"]
                 self._pre_off_effect = self._baseline["effect"]
@@ -505,39 +512,21 @@ class H6870Device:
 
         # Brightness scales in hardware across BOTH razer streaming and onboard scenes!
         if "brightness" in cmd:
-            self.brightness = max(1, min(100, int(cmd["brightness"])))
             with self._io_lock:
-                self._client.set_brightness(self.brightness)
+                self._client.set_brightness(cmd["brightness"])
+                self.brightness = cmd["brightness"]
                 self._hw_brightness_dimmed = False
+            if self._baseline is not None:
+                self._baseline["brightness"] = self.brightness
 
-        def _is_off_effect(val: Any) -> bool:
-            return val is None or (isinstance(val, str) and val.strip().lower() in ("", "none", "off"))
-
-        wants_stop_effect = bool(cmd.get("stop_effect")) or (
-            ("effect" in cmd and _is_off_effect(cmd.get("effect")))
-            or ("scene" in cmd and _is_off_effect(cmd.get("scene")))
-        )
-
-        # Effect or explicit scene trigger
-        target_effect = None if wants_stop_effect else (cmd.get("effect") or cmd.get("scene"))
         manual = True
-        if target_effect:
-            eff_str = str(target_effect)
-            if eff_str in STREAM_EFFECTS or (
-                self.preset_store.find_by_name(eff_str) is not None
-                and self.preset_store.find_by_name(eff_str).category in ("stream", "both")  # type: ignore[union-attr]
-            ):
-                self.on = True
-                self.mode = "stream"
-                self.effect = eff_str
-                self._start_stream(eff_str)
-            else:
-                scene = self.catalog.find(eff_str)
-                if not scene:
-                    raise ValueError(f"Unknown effect or scene: {eff_str!r}")
-                self._play_onboard_scene(scene)
-        elif "kelvin" in cmd and cmd["kelvin"]:
-            k = max(2000, min(9000, int(cmd["kelvin"])))
+        if "effect" in cmd:
+            self._start_stream(cmd["effect"], preset=cmd.get("stream_preset"))
+            self.on, self.mode, self.effect = True, "stream", cmd["effect"]
+        elif "scene" in cmd:
+            self._play_onboard_scene(cmd["scene"])
+        elif "kelvin" in cmd:
+            k = cmd["kelvin"]
             self._stop_stream()
             with self._io_lock:
                 self._disarm_razer_locked()
@@ -549,8 +538,8 @@ class H6870Device:
             self._last_solid_mode = "white"
             self.mode = "white"
             self.effect = ""
-        elif "rgb" in cmd and isinstance(cmd["rgb"], (list, tuple)) and len(cmd["rgb"]) == 3:
-            r, g, b = int(cmd["rgb"][0]) & 0xFF, int(cmd["rgb"][1]) & 0xFF, int(cmd["rgb"][2]) & 0xFF
+        elif "rgb" in cmd:
+            r, g, b = cmd["rgb"]
             self._stop_stream()
             with self._io_lock:
                 self._disarm_razer_locked()
@@ -562,14 +551,12 @@ class H6870Device:
             self._last_solid_mode = "color"
             self.mode = "color"
             self.effect = ""
-        elif wants_stop_effect:
+        elif cmd.get("stop_effect"):
             self._apply_solid_color()
         elif "on" in cmd and bool(cmd["on"]) and not self.on:
             if self._pre_off_mode == "stream" and self._pre_off_effect in self.stream_effect_names():
-                self.on = True
-                self.mode = "stream"
-                self.effect = self._pre_off_effect
                 self._start_stream(self._pre_off_effect)
+                self.on, self.mode, self.effect = True, "stream", self._pre_off_effect
             elif self._pre_off_mode == "scene" and self._pre_off_effect:
                 scene = self.catalog.find(self._pre_off_effect)
                 if scene:
@@ -606,6 +593,9 @@ class H6870Device:
     def _apply_solid_color(self) -> None:
         """Exit any scene or stream and push the saved solid RGB or Kelvin white to hardware."""
         self._stop_stream()
+        self._write_solid_color()
+
+    def _write_solid_color(self) -> None:
         with self._io_lock:
             self._disarm_razer_locked()
             self._client.set_power(True)
@@ -691,21 +681,47 @@ class H6870Device:
             if token is not None and ov.get("token") != token:
                 return self.to_dict()
             self._speech_override = None
-            if self._owner == "sendspin" and (self._manual_off or self.sync_source != "sendspin"):
-                self.release_realtime_source("sendspin")
+            if self._arbiter.holds_speech("sendspin"):
+                self.finish_speech(FrameSource.music("sendspin"), f"Music: {self.music_visualizer}")
             else:
                 self._notify()
         return self.to_dict()
 
     @serialized
-    def can_accept_source(self, source: str, *, priority: int | None = None) -> bool:
-        """Read-only check whether ``source`` is currently permitted to drive this strand."""
+    def finish_speech(self, music: FrameSource, label: str, now: float | None = None) -> bool:
+        """Keep Razer armed if the ordinary input still wins on this strand."""
         if self._closed:
             return False
-        norm = self._normalize_source_id(source)
-        if norm == "sendspin" and self.active_speech_mood() is not None:
-            return self._arbiter.can_accept(norm, custom_priority=32, allow_when_off=True)
-        return not self._manual_off and self._arbiter.can_accept(norm, custom_priority=priority)
+        if self._eligible(music) and self._arbiter.downgrade_speech(music, now):
+            self.effect = label
+            self._notify()
+            return True
+        if self._arbiter.holds_speech(music, now) or self._owner == music.session_id:
+            self.release_realtime_source(music.session_id)
+        if music.group_id is None:
+            self._notify()
+        return False
+
+    def _eligible(self, request: FrameSource, *, allow_when_off: bool = False) -> bool:
+        if self._closed or (self._manual_off and not allow_when_off and request.override not in ("speech", "mapper")):
+            return False
+        # A targeted announcement needs this strand's own renderer, even if a
+        # group has an announcement of its own. Recheck under lock at delivery.
+        return not (request.group_id and request.kind == "sendspin" and self.active_speech_mood())
+
+    @serialized
+    def can_accept_source(self, source: str | FrameSource, *, priority: int | None = None) -> bool:
+        """Check eligibility before rendering. Actual delivery must still acquire the lease."""
+        if isinstance(source, str):
+            speech = source == "sendspin" and self.active_speech_mood() is not None
+            request = FrameSource.music(source, speech=speech)
+        else:
+            request = source
+        return self._eligible(request) and self._arbiter.can_accept(request, custom_priority=priority)
+
+    @serialized
+    def has_lease(self, session_id: str) -> bool:
+        return not self._closed and self._arbiter.has_lease(session_id)
 
     def _restore_dimmed_brightness(self, target_brightness: int | None = None) -> None:
         """Restore hardware brightness if structured-light calibration temporarily dimmed it."""
@@ -757,15 +773,41 @@ class H6870Device:
                 self._restore_dimmed_brightness()
                 self._owner = successor
                 self._last_live_frame = 0.0
+                if had_speech and source == "sendspin":
+                    self._notify()
                 return
             baseline = self._baseline
-            self._restore_saved_state(baseline)
+            try:
+                self._restore_saved_state(baseline)
+            except OSError as exc:
+                # The lease is already gone. A failed restore must not leave
+                # an owner that can no longer renew or release its session.
+                self._clear_owner()
+                if baseline is not None and not baseline["on"]:
+                    self.on = False
+                    self._manual_off = baseline["manual_off"]
+                self.mode = self._last_solid_mode if self.on else "off"
+                self.effect = ""
+                self._stream_status.errors += 1
+                self._stream_status.last_error = f"Restore failed: {exc}"
+                self._notify()
+                raise
             self._clear_owner()
         elif had_speech and source == "sendspin":
             self._notify()
 
     @serialized
+    def expire_speech(self, now: float | None = None) -> None:
+        had_override = self._speech_override is not None
+        if self.active_speech_mood(now) is None:
+            if self._arbiter.holds_speech("sendspin", now):
+                self.finish_speech(FrameSource.music("sendspin"), f"Music: {self.music_visualizer}", now)
+            elif had_override:
+                self._notify()
+
+    @serialized
     def expire_source(self) -> None:
+        self.expire_speech()
         if self._owner and self._arbiter.active_source() != self._owner:
             self.release_realtime_source(self._owner)
 
@@ -786,25 +828,36 @@ class H6870Device:
         return self._last_live_frame + 1.0 / self.max_fps
 
     @serialized
-    def _push_live_frame(self, leds: Frame, source: str, mode: str, effect: str,
-                         ttl: float, priority: int | None = None, interactive: bool = False,
-                         allow_when_off: bool = False) -> bool:
-        if self._closed:
+    def _push_live_frame(self, leds: Frame, request: FrameSource, mode: str, effect: str,
+                         ttl: float, *, priority: int | None = None, allow_when_off: bool = False) -> bool:
+        if not self._eligible(request, allow_when_off=allow_when_off):
             return False
         # Reject malformed input before it can acquire a lease or stop a running stream.
         check_frame_size(self._output, leds)
         now = time.monotonic()
-        if (self._manual_off and not allow_when_off) or not self._arbiter.try_acquire(
-            source, ttl_s=ttl, now=now, custom_priority=priority, allow_when_off=(interactive or allow_when_off)
-        ):
+        if not self._arbiter.can_accept(request, now=now, custom_priority=priority, allow_when_off=allow_when_off):
             return False
+        source = request.session_id
         if now < self.next_frame_time(source):
             return True
+        # Serialized from eligibility through acquisition. Failed writes must
+        # not refresh the previous lease or strand a new owner without a lease.
         self._take_owner(source)
-        self._stop_stream()
-        with self._io_lock:
-            self._arm_razer_locked()
-            self._output.write_frame(leds)
+        try:
+            self._stop_stream()
+            with self._io_lock:
+                self._arm_razer_locked()
+                self._output.write_frame(leds)
+        except Exception:
+            if not self._arbiter.has_lease(request):
+                try:
+                    self.release_realtime_source(source)
+                except OSError as exc:
+                    _LOGGER.debug("Could not restore %s after failed delivery: %s", self.id, exc)
+            raise
+        self._arbiter.try_acquire(
+            request, ttl_s=ttl, now=now, custom_priority=priority, allow_when_off=allow_when_off
+        )
         self._last_live_frame = now
         if mode == "ddp":
             self._ddp_frame_times.append(now)
@@ -819,51 +872,51 @@ class H6870Device:
             self._notify()
         return True
 
-    def push_group_frame(
-        self,
-        leds_250: list[RGB],
-        *,
-        source: str,
-        mode: str = "stream",
-        label: str = "Unified Group",
-        ttl: float = 2.5,
-        priority: int = 18,
-        interactive: bool = True,
-        allow_when_off: bool = False,
-    ) -> bool:
-        return self._push_live_frame(
-            leds_250,
-            source,
-            mode,
-            label,
-            ttl,
-            priority=priority,
-            interactive=interactive,
-            allow_when_off=allow_when_off,
-        )
+    def push_group_frame(self, leds_250: list[RGB], *, source: FrameSource, mode: str, label: str) -> bool:
+        return self._push_live_frame(leds_250, source, mode, label, 2.5)
 
     def push_designer_frame(self, leds_250: list[RGB], label: str = "Designer Preview",
                             source: str = "designer") -> None:
-        self._push_live_frame(leds_250, source, "designer", label, 2.0, priority=30, interactive=True)
+        request = FrameSource("designer", source, override="designer")
+        self._push_live_frame(leds_250, request, "designer", label, 2.0)
 
     def push_external_ddp_frame(self, leds_250: list[RGB]) -> None:
-        self._push_live_frame(leds_250, "ddp", "ddp", "External DDP", 3.0)
+        self._push_live_frame(leds_250, FrameSource("ddp", "ddp"), "ddp", "External DDP", 3.0)
 
-    def push_music_frame(self, leds_250: list[RGB], source: str = "sendspin",
+    def push_music_frame(self, leds_250: list[RGB], source: str | FrameSource = "sendspin",
                          *, priority: int | None = None, allow_when_off: bool = False,
                          label: str | None = None) -> None:
-        source = self._normalize_source_id(source)
-        prefix = {"wled_audiosync": "WLED Sync", "sendspin": "Music"}.get(source, source)
-        eff_label = label or f"{prefix}: {self.music_visualizer}"
-        self._push_live_frame(
-            leds_250,
-            source,
-            "music",
-            eff_label,
-            2.5,
-            priority,
-            allow_when_off=allow_when_off,
+        if isinstance(source, str):
+            request = FrameSource.music(source)
+        else:
+            request = source
+        prefix = {"wled_audiosync": "WLED Sync", "sendspin": "Music"}.get(request.kind, request.kind)
+        label = label or f"{prefix}: {self.music_visualizer}"
+        self._push_live_frame(leds_250, request, "music", label, 2.5, priority=priority, allow_when_off=allow_when_off)
+
+    @serialized
+    def render_and_push_music(self, audio: AudioState, source: str, now: float) -> None:
+        """Render a direct input only when this strand can accept it."""
+        mood = self.touch_speech_override(now) if source == "sendspin" else None
+        request = FrameSource.music(source, speech=mood is not None)
+        if not self.can_accept_source(request):
+            return
+        if request.kind not in self._music_engines:
+            self._music_engines[request.kind] = MusicEffectEngine()
+        leds = self._music_engines[request.kind].render(
+            "3D Singing Tree" if mood else self.music_visualizer,
+            audio,
+            self.render_points(),
+            self.active_palette_rgb(),
+            now,
+            sensitivity=self.music_sensitivity / 100.0,
+            smoothing=self.music_smoothing / 100.0,
+            speed=float(self.speed),
+            custom_preset=None if mood else self.preset_store.find_by_name(self.music_visualizer),
+            speech_mode=mood is not None,
+            speech_mood=mood or "cheerful",
         )
+        self.push_music_frame(leds, request, label=f"Speaking: {mood}" if mood else None)
 
     def _restore_saved_state(self, prev: dict[str, Any] | None) -> None:
         if not prev:
@@ -903,7 +956,7 @@ class H6870Device:
             return
         if not arm and self._owner != source:
             raise ValueError("Start a calibration session before sending patterns")
-        if not self._arbiter.try_acquire(source, ttl_s=5.0, custom_priority=40, allow_when_off=True):
+        if not self._arbiter.try_acquire(FrameSource("mapper", source, override="mapper"), ttl_s=5.0):
             raise ValueError("Another session is controlling the strand")
         self._take_owner(source)
         self._stop_stream()
@@ -953,7 +1006,7 @@ class H6870Device:
             raise ValueError("Device has been removed")
         if not arm and self._owner != source:
             raise ValueError("Start a calibration session before sending patterns")
-        if not self._arbiter.try_acquire(source, ttl_s=5.0, custom_priority=40, allow_when_off=True):
+        if not self._arbiter.try_acquire(FrameSource("mapper", source, override="mapper"), ttl_s=5.0):
             raise ValueError("Another session is controlling the strand")
         self._take_owner(source)
         self._stop_stream()
@@ -1008,17 +1061,10 @@ class H6870Device:
         """Persist a solved 3D map dict (from fixed-angle or live-video SfM) and activate it."""
         if self._closed:
             raise ValueError("Device has been removed")
-        result["saved_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        result = {**result, "saved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
+        points, meta = decode_camera_map(result, self._output.pixel_count)
         atomic_write_json(self.map_file, result)
-        self.points_3d = [(p["x"], p["y"], p["z"]) for p in result["leds"]]
-        self._map_meta = {
-            "saved_at": result["saved_at"],
-            "captures_used": result.get("captures_used"),
-            "stats": result.get("stats"),
-            "cameras": result.get("cameras"),
-            "method": result.get("method"),
-            "observed_views": [int(p.get("observed_views", 0)) for p in result["leds"]],
-        }
+        self.points_3d, self._map_meta = points, meta
         self.has_camera_map = True
         if self.mode == "stream" and self.effect:
             self._start_stream(self.effect)
@@ -1029,6 +1075,7 @@ class H6870Device:
         result = triangulate_captures(self._captures, self._output.pixel_count)
         return self.mapper_save_result(result)
 
+    @serialized
     def mapper_clear_saved(self) -> None:
         if self.map_file.is_file():
             self.map_file.unlink()
@@ -1173,12 +1220,14 @@ class DeviceManager:
         if self.groups.get(grp.id) is not grp:
             return
         try:
-            self._save_groups(self._group_order)
+            self._save_groups()
         except OSError as exc:
             _LOGGER.warning("Could not persist groups.json: %s", exc)
-        if self.groups.get(grp.id) is not grp:
-            return
-        self.broadcast("group_update", {"group": grp.to_dict()})
+        self._publish_group(grp)
+
+    def _publish_group(self, grp: StrandGroup) -> None:
+        if self.groups.get(grp.id) is grp:
+            self.broadcast("group_update", {"group": grp.to_dict()})
 
     def broadcast_sendspin_status(self, status: dict[str, Any]) -> None:
         self.broadcast("sendspin_status", {"sendspin": status})
@@ -1189,10 +1238,29 @@ class DeviceManager:
     def push_music_audio_groups(self, audio: AudioState, source: str, now: float) -> set[str]:
         """Drive unified music-synced groups in a single N*250-LED pass and return claimed strand IDs."""
         claimed: set[str] = set()
-        for grp in self.ordered_groups():
-            if grp.accepts_music_source(source) and grp.render_and_push_music(audio, source, now):
-                claimed.update(grp.member_ids)
+        groups = self.ordered_groups()
+        if source == "sendspin":
+            # Retire expired overrides before any overlapping target tests eligibility.
+            for dev in self.ordered_devices():
+                try:
+                    dev.expire_speech(now)
+                except OSError as exc:
+                    _LOGGER.debug("Could not restore %s after speech: %s", dev.id, exc)
+            speaking = {group.id for group in groups if group.prepare_speech(now)}
+            groups.sort(key=lambda group: group.id not in speaking)
+        for group in groups:
+            claimed.update(group.render_and_push_music(audio, source, now, exclude=claimed))
         return claimed
+
+    def push_music_audio(self, audio: AudioState, source: str, now: float) -> None:
+        """Route one audio snapshot through unified canvases and remaining strands."""
+        claimed = self.push_music_audio_groups(audio, source, now)
+        for dev in self.ordered_devices():
+            if dev.id not in claimed:
+                try:
+                    dev.render_and_push_music(audio, source, now)
+                except OSError as exc:
+                    _LOGGER.debug("%s frame skipped for %s: %s", source, dev.id, exc)
 
     def release_source(self, source_id: str) -> None:
         """Release ``source_id``'s real-time lease across all managed groups and devices."""
@@ -1207,26 +1275,25 @@ class DeviceManager:
 
     def on_preset_deleted(self, preset_name: str) -> None:
         """Reset any device or group referencing a deleted custom preset."""
-        for dev in self.ordered_devices():
-            changed = False
-            if dev.music_visualizer == preset_name:
-                dev.music_visualizer = DEFAULT_VISUALIZER
-                changed = True
-            if dev.mode == "stream" and dev.effect == preset_name:
-                dev.apply_command({"stop_effect": True})
-                changed = False  # apply_command already notified
-            if changed:
-                self._broadcast_device(dev)
-        for grp in self.ordered_groups():
-            changed = False
-            if grp.music_visualizer == preset_name:
-                grp.music_visualizer = DEFAULT_VISUALIZER
-                changed = True
-            if grp.mode == "stream" and grp.effect == preset_name:
-                grp.apply_command({"stop_effect": True})
-                changed = False
-            if changed:
-                self._broadcast_group(grp)
+        for target in (*self.ordered_devices(), *self.ordered_groups()):
+            # Wait for a command that already resolved the deleted preset.
+            # Never hold the store lock while waiting for a controller.
+            with target._state_lock:
+                changed = target.music_visualizer == preset_name
+                if changed:
+                    target.music_visualizer = DEFAULT_VISUALIZER
+                if target.mode == "stream" and target.effect == preset_name:
+                    try:
+                        target.apply_command({"stop_effect": True})
+                    except OSError as exc:
+                        _LOGGER.warning("Could not stop deleted preset for %s: %s", target.id, exc)
+                    else:
+                        changed = False  # The command already published the reset.
+                if changed:
+                    if isinstance(target, StrandGroup):
+                        self._broadcast_group(target)
+                    else:
+                        self._broadcast_device(target)
 
     def on_music_stream_ended(self) -> None:
         """Backwards-compatible alias releasing Sendspin's lease."""
@@ -1356,9 +1423,14 @@ class DeviceManager:
     def _groups_file(self) -> Path:
         return self.data_dir / "groups.json"
 
-    def _save_groups(self, groups: tuple[StrandGroup, ...]) -> None:
+    def _save_groups(self, groups: tuple[StrandGroup, ...] | None = None) -> None:
+        # Read and publish the order under the same lock as the file. A delayed
+        # preference save must never resurrect a removed group.
         with self._groups_io_lock:
+            if groups is None:
+                groups = self._group_order
             atomic_write_json(self._groups_file(), [g.to_storage_dict() for g in groups])
+            self._group_order = groups
 
     @serialized
     def _load_groups(self) -> None:
@@ -1380,7 +1452,10 @@ class DeviceManager:
             if not gid or gid in self.groups:
                 continue
             name = str(row.get("name") or gid).strip()[:80]
-            members = [str(m) for m in (row.get("member_ids") or []) if m]
+            if not isinstance(row.get("member_ids"), list):
+                _LOGGER.warning("Skipping group %s with malformed member IDs", gid)
+                continue
+            members = [m for m in row["member_ids"] if isinstance(m, str) and m]
             if not members:
                 continue
             grp = StrandGroup(
@@ -1392,6 +1467,7 @@ class DeviceManager:
                 preset_store=self.preset_store,
                 data_dir=self.data_dir,
                 on_change=self._broadcast_group,
+                on_runtime_change=self._publish_group,
                 arrangement=str(row.get("arrangement") or "stacked"),
                 offsets=row.get("offsets") if isinstance(row.get("offsets"), dict) else None,
                 state=row.get("state") if isinstance(row.get("state"), dict) else None,
@@ -1431,13 +1507,13 @@ class DeviceManager:
             preset_store=self.preset_store,
             data_dir=self.data_dir,
             on_change=self._broadcast_group,
+            on_runtime_change=self._publish_group,
             arrangement=arrangement,
             offsets=offsets,
         )
         new_order = (*self._group_order, grp)
         self._save_groups(new_order)
         self.groups[gid] = grp
-        self._group_order = new_order
         self.broadcast("groups_update", {"groups": self.list_groups()})
         _LOGGER.info("Created unified group %s (%s) with members=%s", grp.name, grp.id, grp.member_ids)
         return grp.to_dict()
@@ -1462,7 +1538,6 @@ class DeviceManager:
         new_order = tuple(g for g in self._group_order if g.id != group_id)
         self._save_groups(new_order)
         del self.groups[group_id]
-        self._group_order = new_order
         grp.close()
         payload = self.list_groups()
         self.broadcast("groups_update", {"groups": payload})
@@ -1489,14 +1564,17 @@ class DeviceManager:
         except TimeoutError as exc:
             _LOGGER.warning("Timed out stopping stream while removing %s: %s", dev.id, exc)
         groups_changed = False
+        dropped = []
         for grp in self.ordered_groups():
-            with grp._state_lock:
-                if device_id in grp.member_ids:
-                    grp._stop_stream()
-                    grp.member_ids = [m for m in grp.member_ids if m != device_id]
-                    groups_changed = True
+            if grp.remove_member(device_id):
+                groups_changed = True
+                if not grp.member_ids:
+                    dropped.append(grp)
         if groups_changed:
-            self._save_groups(self._group_order)
+            self._save_groups(tuple(g for g in self._group_order if g not in dropped))
+            for grp in dropped:
+                del self.groups[grp.id]
+                grp.close()
             self.broadcast("groups_update", {"groups": self.list_groups()})
         payload = self.list_devices()
         self.broadcast("devices_update", {"devices": payload})

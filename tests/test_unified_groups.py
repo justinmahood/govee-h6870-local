@@ -304,6 +304,71 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         self._patcher.stop()
         self._tmp.cleanup()
 
+    async def test_invalid_light_commands_return_errors_without_writing(self) -> None:
+        devices = (await (await self.client.get("/api/devices")).json())["devices"]
+        ids = [d["id"] for d in devices]
+        created = await self.client.post("/api/groups", json={"name": "Pair", "member_ids": ids})
+        gid = (await created.json())["group"]["id"]
+        invalid = {"brightness": 14, "effect": "no such effect"}
+        async with self.client.ws_connect("/ws") as ws:
+            await ws.receive_json()
+            for endpoint, kind, key, target in (
+                ("devices", "command", "device_id", ids[0]),
+                ("groups", "group_command", "group_id", gid),
+            ):
+                for body in ({"json": invalid}, {"json": []}, {"data": "{"}):
+                    response = await self.client.post(f"/api/{endpoint}/{target}/command", **body)
+                    self.assertEqual(response.status, 400)
+                    self.assertIn("error", await response.json())
+                await ws.send_json({"type": kind, key: target, "data": invalid})
+                reply = await ws.receive_json(timeout=2)
+                self.assertEqual(reply["type"], "error")
+                self.assertIn("Unknown effect", reply["message"])
+            for text in ("{", "[]"):
+                await ws.send_str(text)
+                self.assertEqual((await ws.receive_json(timeout=2))["type"], "error")
+            for message in ({"type": "command", "device_id": []}, {"type": "command", "device_id": ids[0]},
+                            {"type": "group_command", "group_id": "missing"}):
+                await ws.send_json(message)
+                self.assertEqual((await ws.receive_json(timeout=2))["type"], "error")
+            await ws.send_json({"type": "ping"})
+            self.assertEqual((await ws.receive_json(timeout=2))["type"], "pong")
+        for client in self._mock_clients:
+            client.set_brightness.assert_not_called()
+
+    async def test_group_command_reports_partial_failure_on_http_and_ws(self) -> None:
+        devices = (await (await self.client.get("/api/devices")).json())["devices"]
+        left, right = [d["id"] for d in devices]
+        created = await self.client.post("/api/groups", json={"name": "Pair", "member_ids": [left, right]})
+        gid = (await created.json())["group"]["id"]
+        self._mock_clients[0].set_brightness.side_effect = OSError("no route")
+        payload = {"brightness": 22}
+        single = await self.client.post(f"/api/devices/{left}/command", json=payload)
+        self.assertEqual(single.status, 502)
+        self.assertIn(left, (await single.json())["error"])
+        expected = {"succeeded": [right], "failed": [left], "skipped": []}
+        response = await self.client.post(f"/api/groups/{gid}/command", json=payload)
+        self.assertEqual(response.status, 502)
+        result = await response.json()
+        self.assertIn(left, result["error"])
+        self.assertEqual(result["members"], expected)
+        self._mock_clients[1].set_brightness.assert_called_once_with(22)
+
+        async with self.client.ws_connect("/ws") as ws:
+            await ws.receive_json()
+            await ws.send_json({"type": "group_command", "group_id": gid, "data": {"brightness": 42}})
+            async with asyncio.timeout(2):
+                while (reply := await ws.receive_json())["type"] != "error":
+                    self.assertIn(reply["type"], ("device_update", "group_update"))
+            self.assertEqual(reply["members"], expected)
+            self.assertEqual(reply["group_id"], gid)
+            self._mock_clients[1].set_brightness.assert_called_with(42)
+
+        self._mock_clients[0].set_brightness.side_effect = None
+        retry = await self.client.post(f"/api/groups/{gid}/command", json=payload)
+        self.assertEqual(retry.status, 200)
+        self.assertEqual((await retry.json())["group"]["brightness"], 22)
+
     async def test_unified_group_lifecycle_streaming_designer_and_joint_calibration(self) -> None:
         devs = (await (await self.client.get("/api/devices")).json())["devices"]
         self.assertEqual(len(devs), 2)

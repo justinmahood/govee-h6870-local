@@ -34,6 +34,7 @@ from ..protocol import LED_COUNT, PALETTES, RAZER_COUNT
 from ..rendering import generate_cone_spiral
 from .config import EngineConfig, atomic_write_json, parse_cli_args
 from .device_manager import DeviceManager, H6870Device
+from .groups import GroupCommandError, StrandGroup
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 _LOGGER = logging.getLogger("h6870.server")
@@ -377,13 +378,13 @@ def create_app(
             return web.json_response({"error": f"Unknown group {gid}"}, status=404)
         try:
             body = await req.json()
-        except Exception:
-            return web.json_response({"error": "Invalid JSON body"}, status=400)
-        try:
             state = await asyncio.to_thread(grp.apply_command, body)
             return web.json_response({"group": state})
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
+        except GroupCommandError as exc:
+            _LOGGER.warning("Incomplete group command for %s: %s", gid, exc)
+            return web.json_response({"error": str(exc), "members": exc.members}, status=502)
 
     async def handle_group_map(req: web.Request) -> web.Response:
         grp = manager.groups.get(req.match_info["id"])
@@ -424,7 +425,7 @@ def create_app(
         if not grp:
             return web.json_response({"error": "Group not found"}, status=404)
         body = await req.json()
-        cnt = grp.mapper_add_capture(float(body["angle_deg"]), body.get("points", []))
+        cnt = await asyncio.to_thread(grp.mapper_add_capture, float(body["angle_deg"]), body.get("points", []))
         return web.json_response({"ok": True, "captures": cnt})
 
     async def handle_group_mapper_reset(req: web.Request) -> web.Response:
@@ -432,7 +433,7 @@ def create_app(
         if not grp:
             return web.json_response({"error": "Group not found"}, status=404)
         body = await req.json() if req.can_read_body else {}
-        grp.mapper_reset()
+        await asyncio.to_thread(grp.mapper_reset)
         if body.get("clear_saved"):
             await asyncio.to_thread(grp.mapper_clear_saved)
         return web.json_response({"ok": True})
@@ -452,12 +453,15 @@ def create_app(
         dev = manager.devices.get(dev_id)
         if not dev:
             return web.json_response({"error": f"Unknown device {dev_id}"}, status=404)
-        body = await req.json()
         try:
+            body = await req.json()
             state = await asyncio.to_thread(dev.apply_command, body)
             return web.json_response({"device": state})
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
+        except OSError as exc:
+            _LOGGER.warning("Command failed for %s: %s", dev_id, exc)
+            return web.json_response({"error": f"Command failed for {dev_id}"}, status=502)
 
     async def handle_xmodel(req: web.Request) -> web.Response:
         dev_id = req.match_info["id"]
@@ -763,7 +767,8 @@ def create_app(
         await ws.prepare(req)
 
         session_source = f"mapper_live:{uuid4()}"
-        active_target: Any = None
+        active_target: H6870Device | StrandGroup | None = None
+        scan_members: tuple[H6870Device, ...] = ()
         strand_count = 1
         led_count = LED_COUNT
         codebook: RedBlueCodebook | None = None
@@ -775,39 +780,47 @@ def create_app(
         seen_obs_counts: dict[int, int] = {}
         stopping = False
 
-        async def run_mapper_io(fn: Any, *args: Any, **kwargs: Any) -> Any:
+        async def send_beacon(frame: list[tuple[int, int, int]], *, arm: bool, rearm: bool) -> None:
             nonlocal in_flight_io
-            fut: asyncio.Future[Any] = asyncio.ensure_future(asyncio.to_thread(fn, *args, **kwargs))
+            assert active_target is not None
+            kwargs: dict[str, Any] = {"arm": arm, "source": session_source, "rearm": rearm}
+            if isinstance(active_target, StrandGroup):
+                kwargs["expected_members"] = scan_members
+            fut = asyncio.create_task(asyncio.to_thread(active_target.mapper_show_colors, frame, **kwargs))
             in_flight_io = fut
             try:
-                return await asyncio.shield(fut)
+                await asyncio.shield(fut)
             finally:
                 if fut.done() and in_flight_io is fut:
+                    if not fut.cancelled():
+                        fut.exception()  # also consume a simultaneous cancellation/write failure
                     in_flight_io = None
 
-        async def stop_beacon_and_release() -> None:
-            nonlocal beacon_task, in_flight_io, active_target, stopping
+        async def release_scan_members() -> None:
+            nonlocal scan_members
+            # A group may have gained or lost members since the first beacon.
+            await asyncio.gather(
+                *(asyncio.to_thread(dev.release_realtime_source, session_source) for dev in scan_members),
+                return_exceptions=True,
+            )
+            scan_members = ()
+
+        async def stop_scan() -> None:
+            nonlocal beacon_task, preview_task, in_flight_io, active_target, scan_members, stopping
             stopping = True
-            if beacon_task is not None:
-                task = beacon_task
-                beacon_task = None
+            children = [task for task in (beacon_task, preview_task) if task is not None]
+            for task in children:
                 task.cancel()
-                try:
-                    await task
-                except Exception:
-                    pass
+            # Child cancellation is expected. Cancellation of this handler must still
+            # propagate. Drain both tasks before another scan can use this socket.
+            await asyncio.gather(*children, return_exceptions=True)
+            beacon_task = preview_task = None
             if in_flight_io is not None:
-                fut = in_flight_io
+                # Cancelling the beacon stops its await, not the controller write.
+                await asyncio.gather(asyncio.shield(in_flight_io), return_exceptions=True)
                 in_flight_io = None
-                try:
-                    await fut
-                except Exception:
-                    pass
-            if active_target is not None:
-                try:
-                    await asyncio.to_thread(active_target.release_realtime_source, session_source)
-                except Exception:
-                    pass
+            await release_scan_members()
+            active_target = None
 
         async def run_preview_solve() -> None:
             if active_target is None or len(keyframes) < 2 or ws.closed:
@@ -821,10 +834,10 @@ def create_app(
                     strand_count=strand_count,
                     fast_preview=True,
                 )
-                if not ws.closed:
+                if not stopping and not ws.closed:
                     await ws.send_json({"type": "preview_3d", "map": solved})
             except ValueError as exc:
-                if not ws.closed:
+                if not stopping and not ws.closed:
                     try:
                         await ws.send_json({"type": "preview_status", "message": str(exc)})
                     except (ConnectionResetError, RuntimeError):
@@ -833,7 +846,7 @@ def create_app(
                 _LOGGER.debug("Live SfM preview solve skipped: %s", exc)
 
         async def beacon_loop() -> None:
-            nonlocal stopping
+            nonlocal stopping, active_target
             assert active_target is not None and codebook is not None
             total_slots = codebook.total_frames
             burst = 0
@@ -847,22 +860,7 @@ def create_app(
                         frame = codebook.frame_colors_for_slot(slot)
                         is_first = burst == 0 and slot == 0
                         need_rearm = (not is_first) and (slot == 0) and (burst % 4 == 0)
-                        try:
-                            await run_mapper_io(
-                                active_target.mapper_show_colors,
-                                frame,
-                                arm=is_first,
-                                source=session_source,
-                                rearm=need_rearm,
-                            )
-                        except (ValueError, OSError) as exc:
-                            if not ws.closed:
-                                try:
-                                    await ws.send_json({"type": "error", "message": str(exc)})
-                                except (ConnectionResetError, RuntimeError):
-                                    pass
-                            stopping = True
-                            return
+                        await send_beacon(frame, arm=is_first, rearm=need_rearm)
                         now_t = loop.time()
                         if is_first:
                             next_tick = now_t
@@ -882,21 +880,21 @@ def create_app(
                             await asyncio.sleep(0.025)
                             if stopping or ws.closed:
                                 return
-                            try:
-                                await run_mapper_io(
-                                    active_target.mapper_show_colors,
-                                    frame,
-                                    arm=False,
-                                    source=session_source,
-                                    rearm=False,
-                                )
-                            except (ValueError, OSError):
-                                pass
+                            await send_beacon(frame, arm=False, rearm=False)
                         rem = next_tick - loop.time()
                         if rem > 0.005:
                             await asyncio.sleep(rem)
                     burst += 1
-            except (asyncio.CancelledError, ConnectionResetError, RuntimeError):
+            except (ValueError, OSError) as exc:
+                stopping = True
+                active_target = None
+                await release_scan_members()
+                if not ws.closed:
+                    try:
+                        await ws.send_json({"type": "error", "message": str(exc)})
+                    except (ConnectionResetError, RuntimeError):
+                        pass
+            except (asyncio.CancelledError, RuntimeError):
                 return
 
         try:
@@ -914,7 +912,7 @@ def create_app(
                 mtype = payload.get("type")
 
                 if mtype == "start":
-                    await stop_beacon_and_release()
+                    await stop_scan()
                     stopping = False
                     keyframes.clear()
                     seen_obs_counts.clear()
@@ -926,10 +924,16 @@ def create_app(
                     if active_target is None:
                         await ws.send_json({"type": "error", "message": "Select a strand or unified group first."})
                         continue
-                    if hasattr(active_target, "members"):
-                        strand_count = max(1, len(active_target.members()))
+                    if isinstance(active_target, StrandGroup):
+                        try:
+                            scan_members = await asyncio.to_thread(active_target.calibration_members)
+                        except ValueError as exc:
+                            active_target = None
+                            await ws.send_json({"type": "error", "message": str(exc)})
+                            continue
                     else:
-                        strand_count = 1
+                        scan_members = (active_target,)
+                    strand_count = len(scan_members)
                     led_count = strand_count * LED_COUNT
                     total_razer = strand_count * RAZER_COUNT
                     try:
@@ -941,6 +945,7 @@ def create_app(
                         codebook = RedBlueCodebook(total_razer)
                     except ValueError as exc:
                         active_target = None
+                        scan_members = ()
                         await ws.send_json({"type": "error", "message": str(exc)})
                         continue
                     await ws.send_json(
@@ -965,7 +970,7 @@ def create_app(
                         pass
 
                 elif mtype == "keyframe":
-                    if active_target is None or codebook is None:
+                    if stopping or active_target is None or codebook is None:
                         continue
                     pts = payload.get("points")
                     if not isinstance(pts, list) or len(pts) < 6:
@@ -1038,15 +1043,8 @@ def create_app(
                         preview_task = asyncio.create_task(run_preview_solve(), name="live-mapper-preview")
 
                 elif mtype == "finish":
-                    target_to_save = active_target
-                    await stop_beacon_and_release()
-                    active_target = None
-                    if preview_task is not None and not preview_task.done():
-                        preview_task.cancel()
-                        try:
-                            await preview_task
-                        except Exception:
-                            pass
+                    target_to_save, members_to_save = active_target, scan_members
+                    await stop_scan()
                     if target_to_save is None:
                         await ws.send_json({"type": "error", "message": "No active scan session."})
                         continue
@@ -1058,23 +1056,30 @@ def create_app(
                             strand_count=strand_count,
                             fast_preview=False,
                         )
-                        saved = await asyncio.to_thread(target_to_save.mapper_save_result, solved)
+                        if isinstance(target_to_save, StrandGroup):
+                            saved = await asyncio.to_thread(
+                                target_to_save.mapper_save_result, solved, expected_members=members_to_save
+                            )
+                        else:
+                            saved = await asyncio.to_thread(target_to_save.mapper_save_result, solved)
                         await ws.send_json({"type": "saved", "map": saved})
                     except Exception as exc:
                         await ws.send_json({"type": "error", "message": str(exc)})
 
                 elif mtype == "cancel":
-                    await stop_beacon_and_release()
-                    active_target = None
+                    await stop_scan()
                     keyframes.clear()
                     seen_obs_counts.clear()
                     await ws.send_json({"type": "cancelled"})
         finally:
+            # A disconnect can cancel the handler during teardown. Finish the
+            # controller release even then, and preserve the handler's cancellation.
+            cleanup = asyncio.create_task(stop_scan())
             try:
-                await stop_beacon_and_release()
-            finally:
-                if preview_task is not None and not preview_task.done():
-                    preview_task.cancel()
+                await asyncio.shield(cleanup)
+            except asyncio.CancelledError:
+                await cleanup
+                raise
         return ws
 
     async def handle_ws(req: web.Request) -> web.WebSocketResponse:
@@ -1111,21 +1116,28 @@ def create_app(
                         try:
                             payload = json.loads(msg.data)
                         except json.JSONDecodeError:
+                            await ws.send_json({"type": "error", "message": "Invalid JSON"})
                             continue
-                        if payload.get("type") == "command":
-                            dev = manager.devices.get(payload.get("device_id", ""))
-                            if dev:
-                                try:
-                                    await asyncio.to_thread(dev.apply_command, payload.get("data", {}))
-                                except Exception as exc:
-                                    await ws.send_json({"type": "error", "message": str(exc)})
-                        elif payload.get("type") == "group_command":
-                            grp = manager.groups.get(payload.get("group_id", ""))
-                            if grp:
-                                try:
-                                    await asyncio.to_thread(grp.apply_command, payload.get("data", {}))
-                                except Exception as exc:
-                                    await ws.send_json({"type": "error", "message": str(exc)})
+                        if not isinstance(payload, dict):
+                            await ws.send_json({"type": "error", "message": "Expected a JSON object"})
+                            continue
+                        if payload.get("type") in ("command", "group_command"):
+                            group = payload["type"] == "group_command"
+                            target_id = payload.get("group_id" if group else "device_id")
+                            targets = manager.groups if group else manager.devices
+                            target = targets.get(target_id) if isinstance(target_id, str) else None
+                            if target is None:
+                                await ws.send_json({"type": "error", "message": "Unknown command target"})
+                                continue
+                            try:
+                                await asyncio.to_thread(target.apply_command, payload.get("data"))
+                            except GroupCommandError as exc:
+                                await ws.send_json({
+                                    "type": "error", "message": str(exc),
+                                    "group_id": target_id, "members": exc.members,
+                                })
+                            except Exception as exc:
+                                await ws.send_json({"type": "error", "message": str(exc)})
                         elif payload.get("type") == "ping":
                             await ws.send_json({"type": "pong"})
                     elif msg.type == WSMsgType.ERROR:

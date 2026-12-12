@@ -12,7 +12,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from ..effects.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState, MusicEffectEngine
 from ..effects.calibration import triangulate_captures
-from ..effects.composer import ComposedEffectRenderer
+from ..effects.composer import ComposedEffectRenderer, EffectPreset
 from ..effects.spatial import STREAM_EFFECTS, export_xlights_xml
 from ..protocol import LED_COUNT, PALETTES, RAZER_COUNT, SceneCatalog
 from ..rendering import Point3D, RGB
@@ -23,9 +23,13 @@ from ..rendering.geometry import (
     normalize_yaw_deg,
     rotate_points_z,
 )
+from .arbiter import SYNC_POLICIES, FrameSource
+from .camera_map import decode_camera_map
+from .commands import MAX_CUSTOM_COLORS, normalize_command
 from .config import atomic_write_json
 from .pacing import FramePacer
 from .presets import PresetStore
+from .streaming import FrameDeliveryError, StreamEvent, StreamRunner, StreamStatus
 
 if TYPE_CHECKING:
     from .device_manager import DeviceManager, H6870Device
@@ -37,6 +41,24 @@ VALID_ARRANGEMENTS = ("stacked", "interleaved", "side_by_side", "joint_camera_ma
 
 def _clamp(v: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, v))
+
+
+def _saved_int(raw: Any, default: int, minimum: int, maximum: int) -> int:
+    if isinstance(raw, bool):
+        return default
+    try:
+        return max(minimum, min(maximum, int(raw)))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _saved_rgb(raw: Any) -> list[int] | None:
+    if not isinstance(raw, list) or len(raw) != 3 or any(isinstance(c, bool) for c in raw):
+        return None
+    try:
+        return [max(0, min(255, int(c))) for c in raw]
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 def _sanitize_offsets(raw: Any) -> dict[str, list[float]]:
@@ -51,9 +73,22 @@ def _sanitize_offsets(raw: Any) -> dict[str, list[float]]:
                     round(_clamp(float(val[1]), -20.0, 20.0), 3),
                     round(_clamp(float(val[2]), -20.0, 20.0), 3),
                 ]
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, OverflowError):
                 continue
     return out
+
+
+class GroupCommandError(OSError):
+    """At least one member did not complete a manual group command."""
+
+    def __init__(self, members: dict[str, list[str]]) -> None:
+        self.members = members
+        problems = []
+        if members["failed"]:
+            problems.append("Failed on " + ", ".join(members["failed"]))
+        if members["skipped"]:
+            problems.append("Skipped " + ", ".join(members["skipped"]))
+        super().__init__(". ".join(problems) or "No members available")
 
 
 class StrandGroup:
@@ -70,6 +105,7 @@ class StrandGroup:
         preset_store: PresetStore,
         data_dir: Path,
         on_change: Callable[[StrandGroup], None],
+        on_runtime_change: Callable[[StrandGroup], None] | None = None,
         arrangement: str = "stacked",
         offsets: dict[str, list[float]] | None = None,
         state: dict[str, Any] | None = None,
@@ -82,6 +118,7 @@ class StrandGroup:
         self.preset_store = preset_store
         self.data_dir = data_dir
         self._on_change = on_change
+        self._on_runtime_change = on_runtime_change or on_change
         self.arrangement = arrangement if arrangement in VALID_ARRANGEMENTS else "stacked"
         self.offsets: dict[str, list[float]] = _sanitize_offsets(offsets or {})
         self.map_file = self.data_dir / f"map_group_{self.id}.json"
@@ -89,73 +126,76 @@ class StrandGroup:
         self._state_lock = threading.RLock()
         self._closed: bool = False
         self._stream_thread: threading.Thread | None = None
+        self._stream_status = StreamStatus()
         self._executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix=f"grp-{self.id[:8]}")
-        self._music_engine = MusicEffectEngine(led_count=max(1, len(self.member_ids)) * LED_COUNT)
-        self._pre_music_mode: str | None = None
-        self._pre_music_effect: str = ""
+        self._music_engines: dict[str, MusicEffectEngine] = {}
 
         st = state or {}
-        self.on: bool = bool(st.get("on", False))
-        self.brightness: int = max(1, min(100, int(st.get("brightness", 100))))
-        self.mode: str = str(st.get("mode", "off"))
-        rgb = st.get("rgb")
-        self.rgb: list[int] = [int(rgb[0]), int(rgb[1]), int(rgb[2])] if isinstance(rgb, list) and len(rgb) == 3 else [255, 180, 100]
-        self.kelvin: int = max(2000, min(9000, int(st.get("kelvin", 2700))))
-        self.effect: str = str(st.get("effect", ""))
-        self.speed: int = max(0, min(100, int(st.get("speed", 50))))
+        # Older files may have captured a worker or lease mid-frame. Loading
+        # preferences never starts a worker or sends a command to a strand.
+        mode = st.get("mode")
+        self.on = st.get("on") is True and mode in ("color", "white", "scene")
+        self.mode = mode if self.on else "off"
+        self.effect = ""
+        if self.mode == "scene":
+            label = st.get("effect")
+            scene = self.catalog.find(label) if isinstance(label, str) and label.strip() else None
+            if scene is None:
+                self.on, self.mode = False, "off"
+            else:
+                self.effect = scene["label"]
+        self._manual_state = (self.on, self.mode, self.effect)
+        self._last_solid_mode = "white" if st.get("last_solid_mode", mode) == "white" else "color"
+        self.brightness = _saved_int(st.get("brightness"), 100, 1, 100)
+        self.rgb = _saved_rgb(st.get("rgb")) or [255, 180, 100]
+        self.kelvin = _saved_int(st.get("kelvin"), 2700, 2000, 9000)
+        self.speed = _saved_int(st.get("speed"), 50, 0, 100)
         pal = str(st.get("palette", "Default"))
         self.palette: str = pal if pal in PALETTES else "Default"
-        self.custom_colors: list[list[int]] = [
-            [int(c[0]) & 0xFF, int(c[1]) & 0xFF, int(c[2]) & 0xFF]
-            for c in (st.get("custom_colors") or [])
-            if isinstance(c, (list, tuple)) and len(c) == 3
-        ][:6]
-        self._stream_pacer = FramePacer(max(10, min(50, int(st.get("stream_fps", 30)))))
+        colors = st.get("custom_colors")
+        self.custom_colors: list[list[int]] = []
+        if isinstance(colors, list):
+            self.custom_colors = [rgb for c in colors[:MAX_CUSTOM_COLORS] if (rgb := _saved_rgb(c)) is not None]
+        self._stream_pacer = FramePacer(_saved_int(st.get("stream_fps"), 30, 10, 50))
         self.front_yaw_deg: int = self._normalize_yaw_deg(st.get("front_yaw_deg", 0))
         src = str(st.get("sync_source", "sendspin")).strip().lower()
         self.sync_source: str = src if src in ("off", "sendspin", "wled_ddp") else "sendspin"
-        self.music_visualizer: str = str(st.get("music_visualizer", DEFAULT_VISUALIZER))
-        self.music_sensitivity: int = max(10, min(300, int(st.get("music_sensitivity", 100))))
-        self.music_smoothing: int = max(0, min(95, int(st.get("music_smoothing", 35))))
-        self._active_music_source: str | None = None
-        self._music_baseline: dict[str, Any] | None = None
+        vis = st.get("music_visualizer")
+        self.music_visualizer = vis if isinstance(vis, str) and vis in self.music_visualizer_names() else DEFAULT_VISUALIZER
+        self.music_sensitivity: int = _saved_int(st.get("music_sensitivity"), 100, 10, 300)
+        self.music_smoothing: int = _saved_int(st.get("music_smoothing"), 35, 0, 95)
+        self._music_sessions: dict[str, tuple[FrameSource, str]] = {}
+        self._music_baseline: tuple[bool, str, str] | None = None
         self._speech_override: dict[str, Any] | None = None
 
         self._captures: list[dict[str, Any]] = []
         self._joint_points: list[Point3D] | None = None
         self._map_meta: dict[str, Any] = {}
         self.has_joint_camera_map: bool = False
-        self._load_joint_map()
+        # Readers on the event loop must not wait on the state lock during
+        # controller writes or file I/O. Only hold this lock to swap snapshots.
+        self._geometry_lock = threading.Lock()
+        self._set_joint_map(*self._read_joint_map(self.member_ids))
 
-    def _load_joint_map(self) -> None:
-        if not self.map_file.is_file():
-            self._joint_points = None
-            self._map_meta = {}
-            self.has_joint_camera_map = False
-            return
-        try:
-            data = json.loads(self.map_file.read_text(encoding="utf-8"))
-            leds = data.get("leds", [])
-            if leds and len(leds) % LED_COUNT == 0:
-                self._joint_points = [(float(p["x"]), float(p["y"]), float(p["z"])) for p in leds]
-                self._map_meta = {
-                    "saved_at": data.get("saved_at"),
-                    "captures_used": data.get("captures_used"),
-                    "stats": data.get("stats"),
-                    "cameras": data.get("cameras"),
-                    "method": data.get("method"),
-                    "observed_views": [int(p.get("observed_views", 0)) for p in leds],
-                }
-                self.has_joint_camera_map = True
-                return
-        except Exception as exc:
-            _LOGGER.warning("Failed to load joint 3D map %s: %s", self.map_file, exc)
-        self._joint_points = None
-        self._map_meta = {}
-        self.has_joint_camera_map = False
+    def _read_joint_map(self, ids: list[str]) -> tuple[list[Point3D] | None, dict[str, Any]]:
+        if self.map_file.is_file():
+            try:
+                data = json.loads(self.map_file.read_text(encoding="utf-8"))
+                if not isinstance(data, dict) or data.get("group_id", self.id) != self.id:
+                    raise ValueError("Camera map belongs to a different group")
+                return decode_camera_map(data, len(ids) * LED_COUNT, member_ids=ids)
+            except (OSError, ValueError) as exc:
+                _LOGGER.warning("Ignoring joint 3D map %s: %s", self.map_file, exc)
+        return None, {}
+
+    def _set_joint_map(self, points: list[Point3D] | None, meta: dict[str, Any]) -> None:
+        self._joint_points, self._map_meta = points, meta
+        self.has_joint_camera_map = points is not None
+        if points is None and self.arrangement == "joint_camera_map":
+            self.arrangement = "stacked"
 
     def members(self) -> list[H6870Device]:
-        return [self._manager.devices[mid] for mid in self.member_ids if mid in self._manager.devices]
+        return [d for mid in self.member_ids if (d := self._manager.devices.get(mid)) is not None]
 
     @property
     def led_count(self) -> int:
@@ -163,25 +203,27 @@ class StrandGroup:
 
     @property
     def points_3d(self) -> list[Point3D]:
-        devs = self.members()
+        with self._geometry_lock:
+            devs = self.members()
+            arr, joint, offsets = self.arrangement, self._joint_points, self.offsets
         if not devs:
             return []
         expected = len(devs) * LED_COUNT
-        if self.arrangement == "joint_camera_map" and self._joint_points and len(self._joint_points) == expected:
-            return list(self._joint_points)
+        if arr == "joint_camera_map" and joint and len(joint) == expected:
+            return list(joint)
         offsets_list: list[Point3D] | None = None
-        if self.offsets:
+        if offsets:
             offsets_list = []
             m = len(devs)
             for i, d in enumerate(devs):
-                raw = self.offsets.get(d.id)
+                raw = offsets.get(d.id)
                 if raw and len(raw) >= 3:
                     offsets_list.append((float(raw[0]), float(raw[1]), float(raw[2])))
-                elif self.arrangement == "side_by_side":
+                elif arr == "side_by_side":
                     offsets_list.append(((i - (m - 1) / 2.0) * 2.2, 0.0, 0.0))
                 else:
                     offsets_list.append((0.0, 0.0, 0.0))
-        eff_arr = "stacked" if self.arrangement == "joint_camera_map" else self.arrangement
+        eff_arr = "stacked" if arr == "joint_camera_map" else arr
         return compose_unified_points([d.points_3d for d in devs], arrangement=eff_arr, offsets=offsets_list)
 
     @staticmethod
@@ -223,62 +265,38 @@ class StrandGroup:
     def _source_id(self) -> str:
         return f"group:{self.id}"
 
-    def _music_source_id(self, source: str) -> str:
-        norm = "wled_audiosync" if source == "wled" else source
-        return f"group_music:{self.id}:{norm}"
-
     def _dispatch_parallel(
         self,
         devs: list[H6870Device],
         fn: Callable[[int, H6870Device], Any],
         *,
         raise_errors: bool = False,
+        recoverable: type[Exception] = Exception,
+        log_level: int = logging.DEBUG,
     ) -> list[Any]:
         if not devs:
             return []
-        if len(devs) == 1 or self._closed:
-            results_seq: list[Any] = []
-            first_err: Exception | None = None
-            for i, d in enumerate(devs):
+        # Drain all submitted writes before propagating a fatal exception.
+        # If shutdown interrupts submission, only run unscheduled calls inline.
+        futures = []
+        if len(devs) > 1 and not self._closed:
+            for i, dev in enumerate(devs):
                 try:
-                    results_seq.append(fn(i, d))
-                except Exception as exc:
-                    if raise_errors and first_err is None:
-                        first_err = exc
-                    else:
-                        _LOGGER.debug("Group %s member dispatch error: %s", self.id, exc)
-                    results_seq.append(None)
-            if first_err is not None:
-                raise first_err
-            return results_seq
-        try:
-            futs = [self._executor.submit(fn, i, d) for i, d in enumerate(devs)]
-        except RuntimeError:
-            # Executor was shut down concurrently during close(); fall back sequentially.
-            results_fb: list[Any] = []
-            first_err = None
-            for i, d in enumerate(devs):
-                try:
-                    results_fb.append(fn(i, d))
-                except Exception as exc:
-                    if raise_errors and first_err is None:
-                        first_err = exc
-                    else:
-                        _LOGGER.debug("Group %s fallback dispatch error: %s", self.id, exc)
-                    results_fb.append(None)
-            if first_err is not None:
-                raise first_err
-            return results_fb
+                    futures.append(self._executor.submit(fn, i, dev))
+                except RuntimeError:
+                    break
         results: list[Any] = []
         first_err: Exception | None = None
-        for f in futs:
+        for i, dev in enumerate(devs):
             try:
-                results.append(f.result(timeout=3.0))
+                result = futures[i].result(timeout=3.0) if i < len(futures) else fn(i, dev)
+                results.append(result)
             except Exception as exc:
-                if raise_errors and first_err is None:
+                if (raise_errors or not isinstance(exc, recoverable)) and first_err is None:
                     first_err = exc
                 else:
-                    _LOGGER.debug("Group %s parallel member dispatch error: %s", self.id, exc)
+                    _LOGGER.log(log_level, "Group %s member %s dispatch error: %s: %s",
+                                self.id, dev.id, type(exc).__name__, exc)
                 results.append(None)
         if first_err is not None:
             raise first_err
@@ -302,18 +320,18 @@ class StrandGroup:
     def _release_group_leases(self, devs: list[H6870Device] | None = None) -> None:
         targets = devs if devs is not None else self.members()
         src = self._source_id()
-        msrc = self._active_music_source
-        self._active_music_source = None
-        self._music_baseline = None
+        sessions = list(self._music_sessions.values())
+        self._music_sessions.clear()
+        self._restore_music_baseline()
 
         def _rel(_i: int, d: H6870Device) -> None:
             d.release_realtime_source(src)
-            if msrc:
-                d.release_realtime_source(msrc)
+            for request, _label in sessions:
+                d.release_realtime_source(request.session_id)
 
         self._dispatch_parallel(targets, _rel)
 
-    def _start_stream(self, effect_name: str) -> None:
+    def _start_stream(self, effect_name: str, *, preset: EffectPreset | None = None) -> None:
         self._stop_stream()
         devs = self.members()
         if not devs:
@@ -324,8 +342,8 @@ class StrandGroup:
         if effect_name in STREAM_EFFECTS:
             renderer = STREAM_EFFECTS[effect_name](pts, lambda: float(self.speed), self.active_palette_rgb)
         else:
-            preset = self.preset_store.find_by_name(effect_name)
-            if preset is None:
+            preset = preset or self.preset_store.find_by_name(effect_name)
+            if preset is None or preset.category not in ("stream", "both"):
                 raise ValueError(f"Unknown stream effect or custom preset: {effect_name}")
             composed = ComposedEffectRenderer(preset)
 
@@ -333,225 +351,207 @@ class StrandGroup:
                 return composed.render(pts, t, palette=self.active_palette_rgb(), speed_pct=float(self.speed))
 
         pacer = self._stream_pacer = FramePacer(self.stream_fps)
-        src_id = self._source_id()
+        request = FrameSource("stream", self._source_id(), self.id, override="stream")
         label = f"{self.name}: {effect_name}"
 
-        def worker() -> None:
+        def publish(event: StreamEvent) -> None:
+            if self._closed or self._stream_pacer is not pacer:
+                return
+            if event != "running":
+                # Only retire this stream. A live source may still be driving
+                # the same group and must keep its independent lease.
+                self.release_realtime_source(request.session_id)
+                if self.mode == "music":
+                    self._music_baseline = self._manual_state
+                elif self.mode == "stream":
+                    # Starting a stream powers members on. A newly created
+                    # group can still have an idle "off" manual snapshot.
+                    any_on = any(d.on for d in self.members())
+                    if event == "failed" and self._manual_state[0] and any_on:
+                        self.on, self.mode, self.effect = self._manual_state
+                    else:
+                        self.on = any_on
+                        self.mode = self._last_solid_mode if self.on else "off"
+                        self.effect = ""
+            self._on_runtime_change(self)
+
+        retry_after: dict[str, float] = {}
+
+        def step(elapsed: float) -> float | None:
             nonlocal last_yaw
-            ended_by_override = False
-            not_before = 0.0
-            try:
-                while not self._closed:
-                    elapsed = pacer.wait_for_frame(not_before=not_before)
-                    if elapsed is None:
-                        break
-                    cur_devs = self.members()
-                    if not cur_devs or len(cur_devs) * LED_COUNT != len(pts):
-                        break
-                    cur_yaw = self.front_yaw_deg
-                    if cur_yaw != last_yaw:
-                        pts[:] = rotate_points_z(base_pts, cur_yaw)
-                        last_yaw = cur_yaw
-                    frame = self.to_physical_frame(renderer(elapsed))
-                    if pacer.stopped or self._closed:
-                        break
+            cur_devs = self.members()
+            if self._closed or not cur_devs or len(cur_devs) * LED_COUNT != len(pts):
+                # Inventory edits own the next worker and its state. This
+                # worker must not publish a manual override while they run.
+                pacer.stop()
+                return None
+            cur_yaw = self.front_yaw_deg
+            if cur_yaw != last_yaw:
+                pts[:] = rotate_points_z(base_pts, cur_yaw)
+                last_yaw = cur_yaw
+            frame = self.to_physical_frame(renderer(elapsed))
+            if pacer.stopped or self._closed:
+                return None
+            if len(frame) != len(pts):
+                raise ValueError(f"Expected {len(pts)} pixels, got {len(frame)}")
+            now = pacer.now()
 
-                    def _send(idx: int, d: H6870Device) -> bool:
-                        if pacer.stopped or self._closed:
-                            return False
-                        chunk = frame[idx * LED_COUNT : (idx + 1) * LED_COUNT]
-                        if len(chunk) < LED_COUNT:
-                            return False
-                        return d.push_group_frame(
-                            chunk,
-                            source=src_id,
-                            mode="stream",
-                            label=label,
-                            ttl=2.5,
-                            priority=5,
-                            interactive=True,
-                        )
+            def _send(idx: int, d: H6870Device) -> bool:
+                if pacer.stopped or self._closed or now < retry_after.get(d.id, 0):
+                    return False
+                chunk = frame[idx * LED_COUNT : (idx + 1) * LED_COUNT]
+                return d.push_group_frame(chunk, source=request, mode="stream", label=label)
 
-                    accepted = self._dispatch_parallel(cur_devs, _send)
-                    if not any(bool(a) for a in accepted):
-                        # Yield while a higher-priority live source (Sendspin/WLED/DDP/Designer/Mapper)
-                        # transiently preempts members; only exit when all members are manually off/overridden.
-                        preempted = any(
-                            not getattr(d, "_closed", False)
-                            and not getattr(d, "_manual_off", False)
-                            and getattr(d, "_owner", None) is not None
-                            for d in cur_devs
-                        )
-                        if preempted:
-                            not_before = time.monotonic() + 0.15
-                            continue
-                        ended_by_override = True
-                        break
-                    # Wait for the last member to be ready. Otherwise small differences
-                    # in dispatch time can cause only part of a frame to be delivered.
-                    not_before = max(d.next_frame_time(src_id) for d in cur_devs)
-            finally:
-                if ended_by_override and not pacer.stopped and not self._closed:
-                    with self._state_lock:
-                        if self._stream_pacer is pacer and not self._closed and self.mode == "stream":
-                            cur_devs = self.members()
-                            any_on = any(d.on for d in cur_devs)
-                            self.on = any_on
-                            self.mode = "color" if any_on else "off"
-                            self.effect = ""
-                            self._on_change(self)
+            # False means preemption or backoff. Dispatch returns None for a
+            # failed call. A failed member never shifts another member's slice.
+            accepted = self._dispatch_parallel(cur_devs, _send, recoverable=OSError)
+            failed = tuple(
+                d.id for d, ok in zip(cur_devs, accepted)
+                if ok is None or now < retry_after.get(d.id, 0)
+            )
+            if not any(accepted):
+                if any(d.id not in failed and not d._closed and not d._manual_off and d._owner is not None
+                       for d in cur_devs):
+                    runner.report_members(failed)
+                    return pacer.now() + 0.15
+                if failed:
+                    retry_after.clear()
+                    raise FrameDeliveryError(failed)
+                return None
+            for dev, ok in zip(cur_devs, accepted):
+                if ok is None:
+                    retry_after[dev.id] = pacer.now() + 0.15
+                elif ok:
+                    retry_after.pop(dev.id, None)
+            runner.report_members(failed)
+            # Wait for the last member to be ready to avoid partial frames.
+            return max(d.next_frame_time(request.session_id) for d in cur_devs)
 
-        self._stream_thread = threading.Thread(target=worker, name=f"group-stream-{self.id}", daemon=True)
+        runner = StreamRunner(pacer, self._state_lock, publish)
+        self._stream_status = runner.status
+        self._stream_thread = threading.Thread(target=runner.run, args=(step,), name=f"group-stream-{self.id}", daemon=True)
         self._stream_thread.start()
+
+    def _dispatch_command(
+        self, devs: list[H6870Device], payload: dict[str, Any],
+    ) -> dict[str, list[str]]:
+        """Collect group-ordered outcomes. Only the manual command path uses these semantics."""
+        results = self._dispatch_parallel(
+            devs, lambda _i, d: d.apply_member_command(payload), log_level=logging.WARNING
+        )
+        outcomes = {d.id: result for d, result in zip(devs, results)}
+        return {
+            "succeeded": [mid for mid in self.member_ids if outcomes.get(mid) is True],
+            "failed": [mid for mid in self.member_ids if mid in outcomes and outcomes[mid] is None],
+            "skipped": [mid for mid in self.member_ids if outcomes.get(mid, False) is False],
+        }
+
+    def _scene_command(self, label: str, brightness: int) -> dict[str, Any]:
+        payload = {"scene": label, "brightness": brightness, "speed": self.speed}
+        if self.custom_colors:
+            payload["custom_colors"] = list(self.custom_colors)
+        else:
+            payload["palette"] = self.palette
+        return payload
 
     def apply_command(self, cmd: dict[str, Any]) -> dict[str, Any]:
         """Apply a lighting or config command across the unified group."""
         with self._state_lock:
             if self._closed:
                 return self.to_dict()
+            cmd = normalize_command(cmd, catalog=self.catalog, presets=self.preset_store, sync_source=self.sync_source)
             devs = self.members()
             if "speed" in cmd:
-                self.speed = max(0, min(100, int(cmd["speed"])))
+                self.speed = cmd["speed"]
             if "front_yaw_deg" in cmd:
-                self.front_yaw_deg = self._normalize_yaw_deg(cmd["front_yaw_deg"])
+                self.front_yaw_deg = cmd["front_yaw_deg"]
             if "stream_fps" in cmd:
                 self.stream_fps = cmd["stream_fps"]
             if "palette" in cmd:
-                pal = str(cmd["palette"])
-                if pal in PALETTES:
-                    self.palette = pal
-                    self.custom_colors = []
-            if "custom_colors" in cmd and isinstance(cmd["custom_colors"], list):
-                parsed_colors: list[list[int]] = []
-                for c in cmd["custom_colors"]:
-                    if isinstance(c, (list, tuple)) and len(c) == 3:
-                        parsed_colors.append([int(c[0]) & 0xFF, int(c[1]) & 0xFF, int(c[2]) & 0xFF])
-                    elif isinstance(c, str):
-                        h = c.strip().lstrip("#")
-                        if len(h) == 6:
-                            try:
-                                parsed_colors.append([int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)])
-                            except ValueError:
-                                continue
-                self.custom_colors = parsed_colors[:6]
+                self.palette = cmd["palette"]
+                self.custom_colors = []
+            if "custom_colors" in cmd:
+                self.custom_colors = cmd["custom_colors"]
             if "music_visualizer" in cmd:
-                vis = str(cmd["music_visualizer"])
-                if vis in self.music_visualizer_names():
-                    self.music_visualizer = vis
+                self.music_visualizer = cmd["music_visualizer"]
             if "music_sensitivity" in cmd:
-                self.music_sensitivity = max(10, min(300, int(cmd["music_sensitivity"])))
+                self.music_sensitivity = cmd["music_sensitivity"]
             if "music_smoothing" in cmd:
-                self.music_smoothing = max(0, min(95, int(cmd["music_smoothing"])))
+                self.music_smoothing = cmd["music_smoothing"]
             if "sync_source" in cmd:
-                src = str(cmd["sync_source"]).strip().lower()
-                if src in ("off", "sendspin", "wled_ddp"):
-                    self.sync_source = src
-                    if src == "off" and self._active_music_source:
-                        self.release_music_source("sendspin")
-                        self.release_music_source("wled_audiosync")
+                self.sync_source = cmd["sync_source"]
+                self._drop_ineligible_music()
 
-            if "brightness" in cmd:
-                self.brightness = max(1, min(100, int(cmd["brightness"])))
-                if not any(k in cmd for k in ("on", "rgb", "kelvin", "scene", "effect", "stop_effect")):
-                    bri = self.brightness
-                    self._dispatch_parallel(devs, lambda _i, d: d.apply_command({"brightness": bri}))
+            # Resolve one member command. Do not publish a new scene or start
+            # an animation unless at least one member completed the command.
+            brightness = cmd.get("brightness", self.brightness)
+            payload: dict[str, Any] | None = None
+            next_state: tuple[bool, str, str] | None = None
+            if cmd.get("on") is False or cmd.keys() & {"effect", "scene", "kelvin", "rgb", "stop_effect"}:
+                self._stop_stream()
+                self._release_group_leases(devs)
+                if self.mode == "stream":
+                    self.on, self.mode, self.effect = self._manual_state
 
             if cmd.get("on") is False:
-                self._stop_stream()
-                self._release_group_leases(devs)
-                self.on = False
-                self.mode = "off"
-                self.effect = ""
-                self._dispatch_parallel(devs, lambda _i, d: d.apply_command({"on": False}))
-            elif cmd.get("stop_effect"):
-                self._stop_stream()
-                self._release_group_leases(devs)
-                self.on = True
-                self.mode = "color"
-                self.effect = ""
-                rgb = list(self.rgb)
-                bri = self.brightness
-                self._dispatch_parallel(devs, lambda _i, d: d.apply_command({"on": True, "brightness": bri, "rgb": rgb}))
-            elif "effect" in cmd and cmd["effect"]:
-                eff = str(cmd["effect"])
-                if eff in self.stream_effect_names():
-                    self._release_group_leases(devs)
-                    self.on = True
-                    self.mode = "stream"
-                    self.effect = eff
-                    bri = self.brightness
-                    # Ensure members are powered on and at group brightness so they accept group frames
-                    self._dispatch_parallel(devs, lambda _i, d: d.apply_command({"on": True, "brightness": bri}))
-                    self._start_stream(eff)
+                payload = {"on": False}
+                next_state = (False, "off", "")
+            elif "effect" in cmd:
+                payload = {"on": True, "brightness": brightness}
+                next_state = (True, "stream", cmd["effect"])
+            elif "scene" in cmd:
+                label = cmd["scene"]["label"]
+                payload = self._scene_command(label, brightness)
+                next_state = (True, "scene", label)
+            elif "kelvin" in cmd or "rgb" in cmd or cmd.get("stop_effect"):
+                payload = {"on": True, "brightness": brightness}
+                if "kelvin" in cmd or ("rgb" not in cmd and self._last_solid_mode == "white"):
+                    payload["kelvin"] = cmd.get("kelvin", self.kelvin)
+                    next_state = (True, "white", "")
                 else:
-                    sc = self.catalog.find(eff)
-                    if sc is None:
-                        raise ValueError(f"Unknown effect or scene: {eff}")
-                    self._stop_stream()
-                    self._release_group_leases(devs)
-                    self.on = True
-                    self.mode = "scene"
-                    self.effect = sc["label"]
-                    payload = {"scene": sc["label"], "brightness": self.brightness, "speed": self.speed}
-                    if self.custom_colors:
-                        payload["custom_colors"] = list(self.custom_colors)
-                    else:
-                        payload["palette"] = self.palette
-                    self._dispatch_parallel(devs, lambda _i, d: d.apply_command(payload))
-            elif "scene" in cmd and cmd["scene"]:
-                sc = self.catalog.find(str(cmd["scene"]))
-                if sc is None:
-                    raise ValueError(f"Unknown scene: {cmd['scene']}")
-                self._stop_stream()
-                self._release_group_leases(devs)
-                self.on = True
-                self.mode = "scene"
-                self.effect = sc["label"]
-                payload = {"scene": sc["label"], "brightness": self.brightness, "speed": self.speed}
-                if self.custom_colors:
-                    payload["custom_colors"] = list(self.custom_colors)
-                else:
-                    payload["palette"] = self.palette
-                self._dispatch_parallel(devs, lambda _i, d: d.apply_command(payload))
-            elif "kelvin" in cmd:
-                self._stop_stream()
-                self._release_group_leases(devs)
-                self.kelvin = max(2000, min(9000, int(cmd["kelvin"])))
-                self.on = True
-                self.mode = "white"
-                self.effect = ""
-                k_val, bri = self.kelvin, self.brightness
-                self._dispatch_parallel(devs, lambda _i, d: d.apply_command({"on": True, "brightness": bri, "kelvin": k_val}))
-            elif "rgb" in cmd and isinstance(cmd["rgb"], (list, tuple)) and len(cmd["rgb"]) == 3:
-                self._stop_stream()
-                self._release_group_leases(devs)
-                self.rgb = [int(cmd["rgb"][0]) & 0xFF, int(cmd["rgb"][1]) & 0xFF, int(cmd["rgb"][2]) & 0xFF]
-                self.on = True
-                self.mode = "color"
-                self.effect = ""
-                rgb, bri = list(self.rgb), self.brightness
-                self._dispatch_parallel(devs, lambda _i, d: d.apply_command({"on": True, "brightness": bri, "rgb": rgb}))
+                    payload["rgb"] = cmd.get("rgb", self.rgb)
+                    next_state = (True, "color", "")
             elif cmd.get("on") is True:
-                self.on = True
-                if self.mode == "off":
-                    self.mode = "color"
-                bri = self.brightness
-                if self.mode == "stream" and self.effect in self.stream_effect_names():
-                    self._dispatch_parallel(devs, lambda _i, d: d.apply_command({"on": True, "brightness": bri}))
-                    self._start_stream(self.effect)
-                else:
-                    self._dispatch_parallel(devs, lambda _i, d: d.apply_command({"on": True, "brightness": bri}))
+                payload = {"on": True, "brightness": brightness}
+                mode = self._last_solid_mode if self.mode == "off" else self.mode
+                if self.mode == "off" and mode == "white":
+                    payload["kelvin"] = self.kelvin
+                next_state = (True, mode, self.effect)
             elif self.mode == "scene" and self.effect and {"speed", "palette", "custom_colors"}.intersection(cmd):
-                sc = self.catalog.find(self.effect)
-                if sc and sc.get("customizable"):
-                    payload: dict[str, Any] = {"scene": sc["label"], "brightness": self.brightness, "speed": self.speed}
-                    if self.custom_colors:
-                        payload["custom_colors"] = list(self.custom_colors)
-                    else:
-                        payload["palette"] = self.palette
-                    self._dispatch_parallel(devs, lambda _i, d: d.apply_command(payload))
+                scene = self.catalog.find(self.effect)
+                if scene and scene.get("customizable"):
+                    payload = self._scene_command(scene["label"], brightness)
+            if payload is None and "brightness" in cmd:
+                payload = {"brightness": brightness}
 
+            if payload is None:
+                self._on_change(self)
+                return self.to_dict()
+
+            results = self._dispatch_command(devs, payload)
+            if not results["succeeded"]:
+                self._on_change(self)
+                raise GroupCommandError(results)
+
+            self.brightness = brightness
+            if next_state is not None:
+                self.on, self.mode, self.effect = next_state
+                if "kelvin" in payload:
+                    self.kelvin = payload["kelvin"]
+                    self._last_solid_mode = "white"
+                elif "rgb" in payload:
+                    self.rgb = payload["rgb"]
+                    self._last_solid_mode = "color"
+                if "effect" in cmd:
+                    self._start_stream(self.effect, preset=cmd.get("stream_preset"))
+                elif self.mode == "stream" and not (self._stream_thread and self._stream_thread.is_alive()):
+                    self._rebuild_stream()
+
+            if self.mode in ("off", "color", "white", "scene"):
+                self._manual_state = (self.on, self.mode, self.effect)
             self._on_change(self)
+            if results["failed"] or results["skipped"]:
+                raise GroupCommandError(results)
             return self.to_dict()
 
     # ---------- Single-Pass Unified Music, Speech & Designer ----------
@@ -585,7 +585,7 @@ class StrandGroup:
                 "hard_expires_at": now + ttl,
                 "token": str(seq),
             }
-            self._on_change(self)
+            self._on_runtime_change(self)
             return self.to_dict()
 
     def disarm_speech(self, *, token: str | None = None) -> dict[str, Any]:
@@ -595,47 +595,72 @@ class StrandGroup:
                 if token is not None and ov.get("token") != token:
                     return self.to_dict()
                 self._speech_override = None
-                msrc = self._music_source_id("sendspin")
-                if self._active_music_source == msrc and (
-                    self.sync_source != "sendspin"
-                    or (self._music_baseline is not None and not self._music_baseline.get("on"))
-                ):
-                    self.release_music_source("sendspin")
-                else:
-                    self._on_change(self)
+                self._finish_speech(time.monotonic())
+                self._on_runtime_change(self)
             return self.to_dict()
 
-    def accepts_music_source(self, source: str) -> bool:
-        norm = "wled_audiosync" if source == "wled" else source
-        speech_armed = norm == "sendspin" and self.active_speech_mood() is not None
-        if not speech_armed:
-            if self.sync_source == "off":
-                return False
-            if norm == "sendspin" and self.sync_source != "sendspin":
-                return False
-        devs = self.members()
-        if not devs:
-            return False
-        if speech_armed:
-            return True
-        # Require at least one member not manually off
-        return any(not getattr(d, "_manual_off", False) for d in devs)
+    def _finish_speech(self, now: float) -> None:
+        current = self._music_sessions.get("sendspin")
+        if not current or current[0].override != "speech":
+            return
+        music = FrameSource.music("sendspin", self.id)
+        if self.sync_source == "sendspin":
+            label = f"Music ({self.name}): {self.music_visualizer}"
+            retained = self._dispatch_parallel(self.members(), lambda _i, d: d.finish_speech(music, label, now))
+            if any(retained):
+                self._music_sessions["sendspin"] = (music, label)
+                self._show_music_session()
+                return
+        self._release_music_session("sendspin")
+        self._update_music_state()
 
-    def render_and_push_music(self, audio: AudioState, source: str, now: float) -> bool:
-        """Render one unified N*250-LED audio-reactive frame and slice to all members."""
+    def prepare_speech(self, now: float) -> str | None:
+        """End expired overrides before resolving overlapping groups."""
         with self._state_lock:
-            if self._closed or not self.accepts_music_source(source):
-                return False
+            armed = self._speech_override is not None
+            mood = self.active_speech_mood(now)
+            session = self._music_sessions.get("sendspin")
+            if mood is None and (armed or (session and session[0].override == "speech")):
+                self._finish_speech(now)
+                self._on_runtime_change(self)
+            return mood
+
+    def _music_engine_for(self, source: str) -> MusicEffectEngine:
+        if source not in self._music_engines:
+            self._music_engines[source] = MusicEffectEngine(led_count=max(1, len(self.member_ids)) * LED_COUNT)
+        return self._music_engines[source]
+
+    def _retire_unused_music(self, request: FrameSource, devs: list[H6870Device]) -> None:
+        if request.kind in self._music_sessions and not any(d.has_lease(request.session_id) for d in devs):
+            self._release_music_session(request.kind)
+            self._update_music_state()
+            self._on_runtime_change(self)
+
+    def render_and_push_music(
+        self, audio: AudioState, source: str, now: float, *, exclude: set[str] | None = None
+    ) -> set[str]:
+        """Render the complete canvas, returning only members that accepted their slice."""
+        with self._state_lock:
+            if self._closed:
+                return set()
+            speech_mood = self.prepare_speech(now) if source == "sendspin" else None
+            is_speech = speech_mood is not None
+            request = FrameSource.music(source, self.id, speech=is_speech)
+            if request.priority_for(SYNC_POLICIES[self.sync_source]) is None:
+                return set()
             devs = self.members()
-            if not devs:
-                return False
+            # Do not compact the canvas when a member is ineligible or already claimed.
+            positions = {
+                d.id: idx for idx, d in enumerate(devs)
+                if (not exclude or d.id not in exclude) and d.can_accept_source(request)
+            }
+            if not positions:
+                self._retire_unused_music(request, devs)
+                return set()
             pts = self.render_points()
             if len(pts) != len(devs) * LED_COUNT:
-                return False
+                return set()
 
-            norm = "wled_audiosync" if source == "wled" else source
-            speech_mood = self.active_speech_mood(now) if norm == "sendspin" else None
-            is_speech = speech_mood is not None
             if is_speech and self._speech_override is not None:
                 # Keep soft TTL alive up to non-extendable hard_expires_at cap
                 hard_cap = float(self._speech_override.get("hard_expires_at", self._speech_override["expires_at"]))
@@ -644,32 +669,18 @@ class StrandGroup:
                     max(float(self._speech_override["expires_at"]), time.monotonic() + 3.5),
                 )
 
-            # Save previous non-music group baseline once when music/speech takes over.
-            if self._active_music_source is None and self._music_baseline is None:
-                self._music_baseline = {
-                    "on": self.on,
-                    "mode": self.mode,
-                    "effect": self.effect,
-                    "brightness": self.brightness,
-                    "rgb": list(self.rgb),
-                    "kelvin": self.kelvin,
-                }
-
-            msrc = self._music_source_id(norm)
             if is_speech:
                 viz_name = "3D Singing Tree"
                 label = f"Speaking ({self.name}): {speech_mood}"
                 custom_preset = None
-                prio = 32
             else:
                 viz_name = self.music_visualizer
-                prefix = {"wled_audiosync": "WLED Sync", "sendspin": "Music"}.get(norm, norm)
+                prefix = "Music" if request.kind == "sendspin" else "WLED Sync"
                 label = f"{prefix} ({self.name}): {viz_name}"
                 custom_preset = self.preset_store.find_by_name(viz_name)
-                prio = 25 if norm == "sendspin" else 14
 
             frame = self.to_physical_frame(
-                self._music_engine.render(
+                self._music_engine_for(request.kind).render(
                     viz_name,
                     audio,
                     pts,
@@ -684,78 +695,79 @@ class StrandGroup:
                 )
             )
 
-            def _push(idx: int, d: H6870Device) -> bool:
-                chunk = frame[idx * LED_COUNT : (idx + 1) * LED_COUNT]
-                return d.push_group_frame(
-                    chunk,
-                    source=msrc,
-                    mode="music",
-                    label=label,
-                    ttl=2.5,
-                    priority=prio,
-                    interactive=True,
-                    allow_when_off=is_speech,
-                )
+            def _push(_idx: int, d: H6870Device) -> bool:
+                start = positions[d.id] * LED_COUNT
+                return d.push_group_frame(frame[start : start + LED_COUNT], source=request, mode="music", label=label)
 
-            accepted = self._dispatch_parallel(devs, _push)
-            if any(bool(a) for a in accepted):
-                if self.mode != "music":
-                    self._pre_music_mode = self.mode
-                    self._pre_music_effect = self.effect
-                changed = self._active_music_source != msrc or self.mode != "music" or self.effect != label
-                self._active_music_source = msrc
-                self.on = True
-                self.mode = "music"
-                self.effect = label
-                if changed:
-                    self._on_change(self)
-                return True
-            return False
+            targets = [d for d in devs if d.id in positions]
+            results = self._dispatch_parallel(targets, _push)
+            accepted = {d.id for d, ok in zip(targets, results) if ok}
+            if not accepted:
+                self._retire_unused_music(request, devs)
+                return set()
+            if self._music_baseline is None:
+                self._music_baseline = (self.on, self.mode, self.effect)
+            self._music_sessions[request.kind] = (request, label)
+            if self._show_music_session():
+                self._on_runtime_change(self)
+            return accepted
+
+    def _show_music_session(self) -> bool:
+        # Different members can accept different inputs on the same tick.
+        # Report the highest priority so the status stays stable between ticks.
+        policy = SYNC_POLICIES[self.sync_source]
+        _, label = max(self._music_sessions.values(), key=lambda item: item[0].priority_for(policy) or 0)
+        if self.mode != "music" or self.effect != label:
+            self.on = True
+            self.mode = "music"
+            self.effect = label
+            return True
+        return False
+
+    def _drop_ineligible_music(self) -> None:
+        removed = False
+        for request, _ in list(self._music_sessions.values()):
+            if request.priority_for(SYNC_POLICIES[self.sync_source]) is None:
+                self._release_music_session(request.kind)
+                removed = True
+        if removed:
+            self._update_music_state()
 
     def release_music_source(self, source: str) -> None:
         with self._state_lock:
-            msrc = self._music_source_id(source)
-            devs = self.members()
-            self._dispatch_parallel(devs, lambda _i, d: d.release_realtime_source(msrc))
-            had_speech = self._speech_override is not None
-            if source in ("sendspin", "speech"):
+            changed = source in ("sendspin", "speech") and self._speech_override is not None
+            if changed:
                 self._speech_override = None
-            if self._active_music_source == msrc:
-                self._active_music_source = None
-                baseline = self._music_baseline
-                self._music_baseline = None
-                if self.mode == "music":
-                    if baseline is not None:
-                        if not baseline.get("on"):
-                            self.on = False
-                            self.mode = "off"
-                            self.effect = ""
-                        elif baseline.get("mode") == "stream" and baseline.get("effect") in self.stream_effect_names():
-                            self.on = True
-                            self.mode = "stream"
-                            self.effect = str(baseline["effect"])
-                            if not self._closed and (self._stream_thread is None or not self._stream_thread.is_alive()):
-                                self._start_stream(self.effect)
-                        elif baseline.get("mode") == "scene" and baseline.get("effect"):
-                            self.on = True
-                            self.mode = "scene"
-                            self.effect = str(baseline["effect"])
-                        elif baseline.get("mode") == "white":
-                            self.on = True
-                            self.mode = "white"
-                            self.effect = ""
-                        else:
-                            self.on = True
-                            self.mode = "color"
-                            self.effect = ""
-                    else:
-                        self.mode = "color" if self.on else "off"
-                        self.effect = ""
-                    self._pre_music_mode = None
-                    self._pre_music_effect = ""
-                    self._on_change(self)
-            elif had_speech:
-                self._on_change(self)
+            kind = "sendspin" if source == "speech" else FrameSource.music(source).kind
+            current = self._music_sessions.get(kind)
+            if current and (source != "speech" or current[0].override == "speech"):
+                self._release_music_session(kind)
+                self._update_music_state()
+                changed = True
+            if changed:
+                self._on_runtime_change(self)
+
+    def _release_music_session(self, kind: str) -> None:
+        request, _ = self._music_sessions.pop(kind)
+        self._dispatch_parallel(self.members(), lambda _i, d: d.release_realtime_source(request.session_id))
+
+    def _update_music_state(self) -> None:
+        if self._music_sessions:
+            self._show_music_session()
+            return
+        self._restore_music_baseline()
+        if self.mode == "stream" and not (self._stream_thread and self._stream_thread.is_alive()):
+            self._rebuild_stream()
+
+    def _restore_music_baseline(self) -> None:
+        if self._music_baseline is None:
+            return
+        self.on, self.mode, self.effect = self._music_baseline
+        self._music_baseline = None
+        if not self.on:
+            self.mode, self.effect = "off", ""
+        elif self.mode == "music" or (self.mode == "stream" and self.effect not in self.stream_effect_names()):
+            self.mode, self.effect = self._last_solid_mode, ""
 
     def push_designer_frame(self, leds: list[RGB], label: str = "Designer Preview", source: str = "designer") -> None:
         if self._closed:
@@ -781,9 +793,7 @@ class StrandGroup:
     def mapper_show_pattern(self, mode: str, k: int = 0, arm: bool = False, source: str = "mapper") -> None:
         if self._closed:
             return
-        devs = self.members()
-        if not devs:
-            raise ValueError("Group has no registered member strands")
+        devs = self.members() if mode == "release" else list(self.calibration_members())
         if mode == "release":
             self._dispatch_parallel(devs, lambda _i, d: d.mapper_show_pattern("release", source=source))
             return
@@ -839,13 +849,10 @@ class StrandGroup:
         arm: bool = False,
         source: str = "mapper",
         rearm: bool = False,
+        expected_members: tuple[H6870Device, ...] | None = None,
     ) -> None:
-        """Display an arbitrary N*243-LED Razer frame across all member strands simultaneously."""
-        if self._closed:
-            raise ValueError("Group has been removed")
-        devs = self.members()
-        if not devs:
-            raise ValueError("Group has no registered member strands")
+        """Display an arbitrary N*243-LED Razer frame across the original scan members."""
+        devs = list(self.calibration_members(expected_members))
         if arm:
             self._stop_stream()
 
@@ -861,47 +868,57 @@ class StrandGroup:
             raise
 
     def mapper_add_capture(self, angle_deg: float, points: list[dict[str, Any]]) -> int:
-        self._captures = [c for c in self._captures if c["angle_deg"] != angle_deg]
-        self._captures.append({"angle_deg": angle_deg, "points": points})
-        return len(self._captures)
+        with self._state_lock:
+            self._captures = [c for c in self._captures if c["angle_deg"] != angle_deg]
+            self._captures.append({"angle_deg": angle_deg, "points": points})
+            return len(self._captures)
 
     def mapper_reset(self) -> None:
-        self._captures = []
+        with self._state_lock:
+            self._captures = []
 
-    def mapper_save_result(self, result: dict[str, Any]) -> dict[str, Any]:
-        """Persist a solved multi-strand 3D map dict and activate joint_camera_map."""
+    def calibration_members(
+        self, expected: tuple[H6870Device, ...] | None = None
+    ) -> tuple[H6870Device, ...]:
+        """Snapshot or verify the exact ordered strands addressed by the beacon codes."""
         with self._state_lock:
             if self._closed:
                 raise ValueError("Group has been removed")
-            devs = self.members()
-            result["group_id"] = self.id
-            result["member_ids"] = [d.id for d in devs]
-            result["arrangement"] = "joint_camera_map"
-            result["saved_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-            atomic_write_json(self.map_file, result)
-            self._joint_points = [(p["x"], p["y"], p["z"]) for p in result["leds"]]
-            self._map_meta = {
-                "saved_at": result["saved_at"],
-                "captures_used": result.get("captures_used"),
-                "stats": result.get("stats"),
-                "cameras": result.get("cameras"),
-                "method": result.get("method"),
-                "observed_views": [int(p.get("observed_views", 0)) for p in result["leds"]],
+            members = tuple(self.members())
+            if not members or len(members) != len(self.member_ids):
+                raise ValueError("All group members must be registered to calibrate")
+            if expected is not None and members != expected:
+                raise ValueError("Group membership or order changed during calibration. Start a new scan.")
+            return members
+
+    def mapper_save_result(
+        self, result: dict[str, Any], *, expected_members: tuple[H6870Device, ...] | None = None
+    ) -> dict[str, Any]:
+        """Validate the scan against current membership and commit under the same lock."""
+        with self._state_lock:
+            members = self.calibration_members(expected_members)
+            ids = [d.id for d in members]
+            if result.get("group_id", self.id) != self.id or result.get("member_ids", ids) != ids:
+                raise ValueError("Camera map does not match this group and member order")
+            result = {
+                **result,
+                "group_id": self.id,
+                "member_ids": ids,
+                "arrangement": "joint_camera_map",
+                "saved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
-            self.has_joint_camera_map = True
-            self.arrangement = "joint_camera_map"
-            if self.mode == "stream" and self.effect:
-                self._start_stream(self.effect)
+            points, meta = decode_camera_map(result, len(ids) * LED_COUNT, member_ids=ids)
+            atomic_write_json(self.map_file, result)
+            with self._geometry_lock:
+                self._set_joint_map(points, meta)
+                self.arrangement = "joint_camera_map"
+            self._rebuild_stream()
             self._on_change(self)
             return result
 
     def mapper_solve(self) -> dict[str, Any]:
         with self._state_lock:
-            if self._closed:
-                raise ValueError("Group has been removed")
-            devs = self.members()
-            if not devs:
-                raise ValueError("Group has no registered member strands")
+            devs = self.calibration_members()
             count = len(devs) * LED_COUNT
             result = triangulate_captures(self._captures, count=count, strand_count=len(devs))
             return self.mapper_save_result(result)
@@ -912,16 +929,48 @@ class StrandGroup:
                 return
             if self.map_file.is_file():
                 self.map_file.unlink()
-            self._joint_points = None
-            self._map_meta = {}
-            self.has_joint_camera_map = False
-            if self.arrangement == "joint_camera_map":
-                self.arrangement = "stacked"
-            if self.mode == "stream" and self.effect:
-                self._start_stream(self.effect)
+            with self._geometry_lock:
+                self._set_joint_map(None, {})
+            self._rebuild_stream()
             self._on_change(self)
 
     # ---------- Config, Maps, Export, Serialization ----------
+
+    def _replace_members(self, ids: list[str]) -> None:
+        self._stop_stream()
+        self._release_group_leases()
+        points, meta = self._read_joint_map(ids)
+        with self._geometry_lock:
+            self.member_ids = ids
+            self.offsets = {mid: self.offsets[mid] for mid in ids if mid in self.offsets}
+            self._set_joint_map(points, meta)
+        self._captures.clear()
+
+    def _rebuild_stream(self, *, sync_brightness: bool = False) -> None:
+        if self._closed or not self.member_ids or self.mode != "stream":
+            return
+        if self.effect in self.stream_effect_names():
+            if sync_brightness:
+                changed = [d for d in self.members() if d.brightness != self.brightness]
+                self._dispatch_parallel(changed, lambda _i, d: d.apply_command({"brightness": self.brightness}))
+            try:
+                self._start_stream(self.effect)
+                return
+            except ValueError as exc:
+                # A preset can disappear while an inventory edit is underway.
+                _LOGGER.warning("Cannot rebuild stream for %s: %s", self.id, exc)
+        self._stop_stream()
+        self._release_group_leases()
+        self.on, self.mode, self.effect = self._manual_state
+
+    def remove_member(self, device_id: str) -> bool:
+        """Also handle removal of the last strand from the device registry."""
+        with self._state_lock:
+            if self._closed or device_id not in self.member_ids:
+                return False
+            self._replace_members([mid for mid in self.member_ids if mid != device_id])
+            self._rebuild_stream(sync_brightness=True)
+            return True
 
     def update_config(
         self,
@@ -934,37 +983,42 @@ class StrandGroup:
         with self._state_lock:
             if self._closed:
                 return self.to_dict()
-            geometry_changed = False
-            if name is not None:
-                cleaned = str(name).strip()
-                if not cleaned:
-                    raise ValueError("Group name cannot be empty")
-                self.name = cleaned[:80]
+            cleaned = self.name if name is None else str(name).strip()[:80]
+            if not cleaned:
+                raise ValueError("Group name cannot be empty")
+            cleaned_ids = self.member_ids
             if member_ids is not None:
-                cleaned_ids = list(dict.fromkeys(str(m) for m in member_ids if m in self._manager.devices))
-                if len(cleaned_ids) < 1:
-                    raise ValueError("Group must contain at least one registered strand")
-                if cleaned_ids != self.member_ids:
-                    self._stop_stream()
-                    self._release_group_leases()
-                    self.member_ids = cleaned_ids
-                    geometry_changed = True
+                if not isinstance(member_ids, list) or not member_ids or not all(
+                    isinstance(mid, str) and mid in self._manager.devices for mid in member_ids
+                ):
+                    raise ValueError("Group members must be registered strands")
+                cleaned_ids = list(dict.fromkeys(member_ids))
+            arr = self.arrangement if arrangement is None else str(arrangement).strip().lower()
+            if arr not in VALID_ARRANGEMENTS:
+                raise ValueError(f"Invalid arrangement {arr!r}. Expected one of {VALID_ARRANGEMENTS}")
+            geometry_changed = cleaned_ids != self.member_ids
+            if geometry_changed:
+                self._replace_members(cleaned_ids)
+            self.name = cleaned
             if arrangement is not None:
-                arr = str(arrangement).strip().lower()
-                if arr not in VALID_ARRANGEMENTS:
-                    raise ValueError(f"Invalid arrangement {arr!r}; expected one of {VALID_ARRANGEMENTS}")
+                if arr == "joint_camera_map" and not self.has_joint_camera_map:
+                    arr = "stacked"
                 if arr != self.arrangement:
                     self.arrangement = arr
                     geometry_changed = True
             if offsets is not None:
                 self.offsets = _sanitize_offsets(offsets)
                 geometry_changed = True
-            if geometry_changed and self.mode == "stream" and self.effect:
-                self._start_stream(self.effect)
+            if geometry_changed:
+                self._rebuild_stream(sync_brightness=True)
             self._on_change(self)
             return self.to_dict()
 
     def get_map_info(self) -> dict[str, Any]:
+        with self._state_lock:
+            return self._map_info()
+
+    def _map_info(self) -> dict[str, Any]:
         pts = self.points_3d
         obs = self._map_meta.get("observed_views") or []
         leds = [
@@ -1002,9 +1056,11 @@ class StrandGroup:
         }
 
     def export_xmodel(self) -> str:
-        return export_xlights_xml(self.points_3d, name=f"{self.name} Unified 3D")
+        with self._state_lock:
+            return export_xlights_xml(self.points_3d, name=f"{self.name} Unified 3D")
 
     def to_storage_dict(self) -> dict[str, Any]:
+        on, mode, effect = self._manual_state
         return {
             "id": self.id,
             "name": self.name,
@@ -1012,12 +1068,13 @@ class StrandGroup:
             "arrangement": self.arrangement,
             "offsets": self.offsets,
             "state": {
-                "on": self.on,
+                "on": on,
                 "brightness": self.brightness,
-                "mode": self.mode,
+                "mode": mode,
+                "last_solid_mode": self._last_solid_mode,
                 "rgb": list(self.rgb),
                 "kelvin": self.kelvin,
-                "effect": self.effect,
+                "effect": effect,
                 "speed": self.speed,
                 "palette": self.palette,
                 "custom_colors": list(self.custom_colors),
@@ -1031,7 +1088,14 @@ class StrandGroup:
         }
 
     def to_dict(self) -> dict[str, Any]:
-        devs = self.members()
+        with self._geometry_lock:
+            devs = self.members()
+            member_ids = list(self.member_ids)
+            arrangement, calibrated = self.arrangement, self.has_joint_camera_map
+        speech = self._speech_override
+        mood = ""
+        if speech and time.monotonic() <= min(speech["expires_at"], speech["hard_expires_at"]):
+            mood = speech["mood"]
         any_reachable = any(d.reachable for d in devs)
         all_reachable = bool(devs) and all(d.reachable for d in devs)
         any_on = any(d.on for d in devs) if devs else self.on
@@ -1039,14 +1103,14 @@ class StrandGroup:
             "id": self.id,
             "name": self.name,
             "kind": "unified_group",
-            "member_ids": list(self.member_ids),
+            "member_ids": member_ids,
             "member_names": [d.name for d in devs],
             "strand_count": len(devs),
             "led_count": len(devs) * LED_COUNT,
             "razer_count": len(devs) * RAZER_COUNT,
-            "arrangement": self.arrangement,
+            "arrangement": arrangement,
             "offsets": self.offsets,
-            "has_joint_camera_map": self.has_joint_camera_map,
+            "has_joint_camera_map": calibrated,
             "reachable": any_reachable,
             "all_reachable": all_reachable,
             "on": self.on and any_on if devs else self.on,
@@ -1059,14 +1123,17 @@ class StrandGroup:
             "palette": self.palette,
             "custom_colors": list(self.custom_colors),
             "stream_fps": self.stream_fps,
+            "stream_error_count": self._stream_status.errors,
+            "last_stream_error": self._stream_status.last_error,
+            "failed_stream_members": list(self._stream_status.failed_members),
             "front_yaw_deg": self.front_yaw_deg,
             "sync_source": self.sync_source,
             "music_visualizer": self.music_visualizer,
             "music_visualizers": self.music_visualizer_names(),
             "music_sensitivity": self.music_sensitivity,
             "music_smoothing": self.music_smoothing,
-            "speech_active": self.active_speech_mood() is not None,
-            "speech_mood": self.active_speech_mood() or "",
+            "speech_active": bool(mood),
+            "speech_mood": mood,
             "effects": self.effect_list(),
             "stream_effects": self.stream_effect_names(),
             "palettes": list(PALETTES.keys()),

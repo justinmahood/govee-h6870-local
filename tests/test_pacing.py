@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 
 from govee_h6870.engine.device_manager import DeviceManager
 from govee_h6870.engine.pacing import FramePacer
+from govee_h6870.engine.streaming import StreamRunner
 
 
 class FakeClock:
@@ -27,6 +28,16 @@ class TestFramePacer(unittest.TestCase):
         self.clock = FakeClock()
         self.pacer = FramePacer(30, clock=self.clock)
         self.enterContext(patch.object(self.pacer._changed, "wait", self.clock.advance))
+
+    def test_retries_use_pacer_clock_and_only_count_consecutive_failures(self):
+        self.pacer.fps = 50
+        publish = Mock()
+        runner = StreamRunner(self.pacer, threading.RLock(), publish)
+        step = Mock(side_effect=[OSError(), 0, OSError(), 0, OSError(), OSError(), None])
+        runner.run(step)
+        times = [round(c.args[0], 3) for c in step.call_args_list]
+        self.assertEqual(times, [0, 0.05, 0.07, 0.12, 0.14, 0.19, 0.29])
+        publish.assert_called_with("ended")
 
     def test_rate_changes_after_ten_minutes_keep_animation_time(self):
         for _ in range(18001):
@@ -218,11 +229,25 @@ class TestStreamWorkers(unittest.TestCase):
         self.assertEqual(times, [0.0, 0.04, 0.08, 0.12, 0.16])
         self.assertEqual([c.razer_colors.call_count for c in self.clients], [4, 4])
 
+    def test_slow_member_retry_is_measured_from_failure_completion(self):
+        clock, pacer = self._group_clock()
+        starts = []
+
+        def fail(*args, **kwargs):
+            starts.append(clock())
+            clock.advance(0.2)
+            raise OSError("slow write")
+
+        with patch.object(self.left, "push_group_frame", side_effect=fail):
+            self._run_group(clock, pacer, 13)
+        self.assertGreaterEqual(len(starts), 2)
+        self.assertGreaterEqual(starts[1] - starts[0], 0.35)
+
     def test_group_waits_for_last_write_when_dispatch_is_staggered(self):
         clock, pacer = self._group_clock()
         self.left.max_fps = self.right.max_fps = 50
 
-        def stagger(devs, send):
+        def stagger(devs, send, **kwargs):
             first = send(0, devs[0])
             clock.advance(0.003)
             return [first, send(1, devs[1])]

@@ -64,7 +64,13 @@ Each local strand or group stream has its own [FramePacer](../govee_h6870/engine
 
 Before rendering again, a group waits until every member it currently drives can accept the next frame at its configured limit. This keeps the strands together when one member is slower. Rendering and dispatch time can therefore reduce throughput near the member limit. For example, a 50 FPS cap requires 20 ms between writes. With 8 ms of rendering after that wait, a group can deliver about 36 FPS. If a higher-priority source takes over all members, the group retries after 150 ms. Externally timed inputs such as DDP and Sendspin keep their own cadence and pass through the strand's rate and ownership checks.
 
-Each strand's `FrameArbiter` gives live inputs priority and time-limited leases.
+The [stream runner](../govee_h6870/engine/streaming.py) retries failed I/O after 50 and 100 ms. Three consecutive failures or a renderer error end the animation and trigger a best-effort return to manual settings. A group keeps animating healthy members and retries failed members after 150 ms. The retry interval starts when dispatch finishes. A failed write does not refresh the strand's lease. Invalid output ends the animation immediately. An intentional takeover by another source does not count as a delivery failure.
+
+A group reports the last manual mode after terminal failure when that mode was on and members remain lit. Starting an animation can power on the members of a previously idle group. If they stay on after the failure, the group reports their solid fallback instead of its previous idle state. A later manual shutdown always takes precedence over historical errors.
+
+Device and group snapshots report `stream_error_count` and `last_stream_error` for the latest local animation. Groups also report `failed_stream_members` and publish changes when members fail or recover. Starting a new animation resets its diagnostics. These describe software delivery attempts. Device status polling provides separate evidence of what reached a controller.
+
+Each strand's [FrameArbiter](../govee_h6870/engine/arbiter.py) gives live inputs priority and time-limited leases. A `FrameSource` describes the input kind, session ID, optional group and explicit override. The strand checks the input kind against its Live Sync policy and releases leases by session ID. Changing policy also revokes ineligible leases hidden behind a higher-priority session.
 
 | Live Sync Priority | Eligible automatic sources, highest first |
 | --- | --- |
@@ -72,15 +78,27 @@ Each strand's `FrameArbiter` gives live inputs priority and time-limited leases.
 | `wled_ddp` | DDP/Art-Net (15), WLED AudioSync (10) |
 | `off` | None |
 
-Sendspin and WLED AudioSync renew 2.5-second leases and DDP/Art-Net renews a 3-second lease. Designer can acquire a 2-second lease at priority 30 when **Send Live to Tree** is on, including with sync set to `off`. The sync policy governs live frames. Manual commands, camera calibration patterns, and WLED HTTP control also go through the device engine.
+Sendspin and WLED AudioSync renew 2.5-second leases and DDP/Art-Net renews a 3-second lease. DDP/Art-Net always targets strands directly. A group can render music only where both the group and the strand allow that input. Group `off` disables unified music for that group alone. Strand `off` blocks all automatic inputs, including music from every group.
 
-The first live source saves the manual setting (power, RGB or white, scene, or stream). Higher-priority inputs can take over without replacing that saved setting. When the active input ends or expires, the next eligible lease holder can resume on its next frame. The engine restores the manual setting when the last live lease ends. Inputs still sending eligible frames can take over again. A manual power-off suppresses live frames until the user turns the strand on or selects a new color or effect.
+`DeviceManager.push_music_audio` routes one audio snapshot. Groups with speech go first, then other groups in registry order. Each group renders the full canvas so skipped members keep their positions. Only members that accept a slice are claimed. Remaining strands can render individually. A grouped input gets one extra priority point to take over from the same direct input. An existing equal-priority lease wins a tie.
+
+Explicit commands can bypass Live Sync. A manual group effect runs at priority 5. Designer acquires a 2-second lease at priority 30 when **Send Live to Tree** is on. Group speech (31) takes precedence over Designer, and speech addressed to a specific strand (32) uses its own renderer even during group speech. Camera calibration (40) retains control through both.
+
+The first live source saves the manual setting (power, RGB or white, scene, or stream). Higher-priority inputs can take over without replacing that saved setting. When the active input ends or expires, the next eligible lease holder can resume on its next frame. The engine restores the manual setting when the last live lease ends. Manual power-off suppresses automatic input and previews. Explicit speech and calibration can temporarily wake the strand.
 
 Designer ownership belongs to the preview session on its selected strand. Camera calibration has priority 40 and holds a renewable five-second lease. The browser releases it when capture finishes. An engine timer checks for abandoned leases even when DDP is disabled.
 
+### Camera calibration
+
+A live scan on `/ws/mapper` binds beacon indices to the ordered strands present at Start. Finish cancels the preview, waits for pending controller writes, releases those original strands and runs the final solve. A cancelled preview can finish computing in a worker thread, but it can no longer publish a result. The engine checks membership and order again under the group lock before committing. If either changed during the scan, start a new scan.
+
+The [camera map decoder](../govee_h6870/engine/camera_map.py) checks LED counts, positions, finite coordinates and observation counts before activation or file replacement. A joint map stores one block of 250 LEDs per strand in scan order. Reordering the group moves each block and its observation counts together in memory, including after a restart. The file keeps the original order.
+
+Changing membership clears pending fixed-angle captures. If a saved joint map has different or missing member IDs, the engine keeps the file and falls back to stacked geometry when joint mapping was selected. Restore the original strands and select **Joint Camera Map** to reuse their scan, or calibrate the new group.
+
 ## Runtime and storage
 
-The server uses aiohttp. Local animation loops and the DDP/Art-Net receiver run on worker threads. Sendspin and WLED AudioSync render on the server event loop. The Home Assistant add-on launches the server, and the HACS integration is a client of its REST and WebSocket APIs.
+The server uses aiohttp. Local animation loops and the DDP/Art-Net receiver run on worker threads. Sendspin and WLED AudioSync schedule audio snapshots on the event loop and hand rendering and delivery to the engine on worker threads. The Home Assistant add-on launches the server, and the HACS integration is a client of its REST and WebSocket APIs.
 
 The package has no mandatory dependencies. Install `[server]` for HTTP, WebSocket, and Virtual WLED discovery, `[sendspin]` for Music Assistant's Sendspin protocol, or `[ble]` for direct Bluetooth control. The browser assets are served from `govee_h6870/engine/static/`.
 
@@ -89,10 +107,14 @@ The package has no mandatory dependencies. Install `[server]` for HTTP, WebSocke
 | `devices.json` | Stable strand IDs, hardware IDs learned during discovery, addresses, names, SKUs, and geometry settings |
 | `settings_<id>.json` | Strand's live sync priority |
 | `map_<id>.json` | Saved camera reconstruction for a strand |
+| `groups.json` | Group membership, arrangement, offsets and settings |
+| `map_group_<id>.json` | Joint camera reconstruction with ordered strand IDs |
 | `custom_effects.json` | User presets |
 | `sendspin_pairing.json` | Pairing identity and credentials |
 
 The write helpers flush a temporary file and replace the destination. Discovery associates a hardware ID with the existing strand at its current address. Once recorded, that ID lets the engine follow a DHCP address change while retaining the entity ID and camera map. Inventories from older releases that contain only addresses and names use the same address-derived IDs as before.
+
+Groups save the last manual setting (off, color, white or onboard scene) and preferences such as speed and brightness. Local animations, speech, music and other live sessions only run in memory. Startup reads the saved settings without replaying commands. Older files that recorded temporary activity start idle. A brightness change leaves a running animation's clock intact. Removing a strand rebuilds a running group for the remaining members and drops the group when its last member is removed.
 
 Configuration is applied in order from built-in defaults to options file, environment variables, and command-line flags. Select the JSON options file with `--config` or `H6870_OPTIONS_FILE`. The default path is `/data/options.json`. Supply `--ip`, `H6870_IP`, or `GOVEE_H6870_IP` to seed device addresses.
 
@@ -107,6 +129,7 @@ The engine listens on TCP `8099` by default. Keep it reachable only from clients
 | `GET /api/devices`, `POST /api/devices` | List strands or register one by IP |
 | `POST /api/discover` | Scan the LAN for strands |
 | `POST /api/devices/{id}/command` | Set power, brightness, RGB, white temperature, scene, effect, palette, speed, or sync settings |
+| `POST /api/groups/{id}/command` | Apply the same command to a unified canvas |
 | `GET /api/devices/{id}/map`, `GET /api/devices/{id}/xmodel` | Read the geometry or download an xLights model |
 | `POST /api/devices/{id}/mapper/{pattern,capture,reset,solve}` | Run the camera calibration steps |
 | `GET /api/sendspin`, `POST /api/sendspin` | Read bridge status, change latency, or reconnect |
@@ -114,8 +137,29 @@ The engine listens on TCP `8099` by default. Keep it reachable only from clients
 | `WS /ws` | Initial snapshot, update events, and device commands |
 | `WS /ws/designer` | Designer controls, RGB preview, and meters |
 
+Strands and groups [validate a command](../govee_h6870/engine/commands.py) before changing settings, stopping streams or writing to controllers. Send a JSON object with at most one of `effect`, `scene`, `rgb` and `kelvin`. The engine rejects unknown fields, unknown effects, conflicting actions and malformed colors with HTTP 400 or a WebSocket `error`. Brightness, speed and other slider values retain their range limits. RGB channels must be integers from 0 to 255. A custom palette accepts up to 15 RGB triples or six-digit hex strings. An explicit `scene` selects an onboard scene. Use `effect` for a stream, custom preset or onboard scene. Non-numeric yaw values are rejected, except that booleans and non-finite values retain the legacy reset to zero.
+
+Use `{"stop_effect": true}` to restore the last solid color or white temperature. The aliases `{"effect": "Off"}` and `{"scene": null}` do the same. A stop command can include a new RGB or Kelvin value to use instead. A group remembers its last solid mode across restarts.
+
+### Command delivery
+
+After validation, a controller write can still fail. A strand I/O failure or incomplete group command returns HTTP 502. A group error includes an `error` message and a `members` object. WebSocket clients receive the same member lists with `type` set to `error`, a `message` and the `group_id`.
+
+```json
+{
+  "error": "Failed on top. Skipped middle",
+  "members": {"succeeded": ["bottom"], "failed": ["top"], "skipped": ["middle"]}
+}
+```
+
+The lists follow group order. A completed member command counts as `succeeded`, an exception or timeout as `failed`, and a missing or closed member as `skipped`. A timeout can leave a write in progress. UDP sends have no delivery acknowledgement. Consult `reported_state` for the latest readback.
+
+Successful members keep their changes. After a partial strand write the engine publishes the completed changes and schedules a readback. The browser restores controls from the latest snapshot on rejection and keeps errors scoped to the selected target. If all members fail or are skipped, the engine does not start a replacement stream or adopt the requested lighting mode. Group preferences such as speed and palette can still change. Stream frame failures after startup use the separate stream diagnostics described above.
+
+### State updates
+
 Each device snapshot includes `reported_state` (last valid LAN reply), `last_seen` (UTC timestamp), and `reachable`. The top-level power, color, and mode fields describe engine state. A background worker probes strands in sequence and waits 15 seconds between passes. The engine also requests a readback about 200 ms after a light command and groups commands that arrive during that window. Idle polls refresh the timestamp in REST snapshots. WebSocket clients receive a health update when reachability or the reported state changes. Three consecutive scheduled misses mark a previously reachable strand offline. The engine retains its last reply and continues polling.
 
-`/ws` sends a `snapshot` on connect, followed by events including `device_update`, `presets_update`, `sendspin_status`, and `wled_status`. Clients can send a `command` message with `device_id` and `data`. See [server.py](../govee_h6870/engine/server.py) for payloads.
+`/ws` sends a `snapshot` on connect, followed by events including `device_update`, `presets_update`, `sendspin_status`, and `wled_status`. Clients can send a `command` message with `device_id` and `data`, or a `group_command` with `group_id` and `data`. See [server.py](../govee_h6870/engine/server.py) for payloads.
 
 With Virtual WLED enabled, its `/json` routes are available on the engine port and, when configured, a separate HTTP port. Use `GET /json/info` for device information and `GET /json/state` or `POST /json/state` to read or change state. See [wled.py](../govee_h6870/bridges/wled.py) for the compatibility routes.
