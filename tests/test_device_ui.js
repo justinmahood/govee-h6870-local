@@ -149,7 +149,7 @@ test('registration, deletion, reconnect, legacy controls and speech refresh in t
 }, t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h6870-ui-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
-  const assets = path.resolve(__dirname, '../govee_h6870/engine/static');
+  const assets = path.resolve(__dirname, '../govee_h6870/server/static');
   fs.cpSync(assets, path.join(dir, 'static'), { recursive: true });
   const html = fs.readFileSync(path.join(assets, 'index.html'), 'utf8')
     .replace('<body>', '<body><script>(' + installTransport + ')()</script>')

@@ -6,7 +6,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const browser = vm.createContext({});
-const script = require.resolve('../govee_h6870/engine/static/light_commands.js');
+const script = require.resolve('../govee_h6870/server/static/light_commands.js');
 vm.runInContext(fs.readFileSync(script, 'utf8'), browser);
 
 function setup() {
