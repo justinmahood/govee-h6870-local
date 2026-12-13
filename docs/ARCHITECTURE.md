@@ -11,8 +11,7 @@ flowchart LR
     Runtime --> Engine["DeviceManager and H6870Device"]
     Music["Sendspin and WLED AudioSync"] -->|Audio inputs| Runtime
     Pixels["DDP and Art-Net"] -->|Pixel input| Runtime
-    WLED["WLED controls"] -->|Inventory and effects| Runtime
-    WLED -->|Commands| Engine
+    WLED["WLED controls"] -->|Snapshots and commands| Runtime
     Library["Other Python applications"] --> Runtime
     Library --> Effects
     Engine --> Effects
@@ -508,3 +507,7 @@ The engine publishes valid observations throughout, never repeats the write, and
 `/ws` consumes the [same state subscription](#subscribe-to-state-updates) as Python clients. The server sends a full `snapshot` on connect and again if the client falls behind. Each snapshot includes the current scene and preset lists and bridge status. Clients should replace their previous view when they receive a snapshot. The server serializes pushes and command replies on each connection. During shutdown it closes all three WebSocket endpoints before waiting for handlers to exit. Incremental events include `device_update`, `presets_update`, `sendspin_status`, and `wled_status`. Clients can send a `command` message with `device_id` and `data`, or a `group_command` with `group_id` and `data`. See [server.py](../govee_h6870/engine/server.py) for payloads.
 
 With Virtual WLED enabled, its `/json` routes are available on the engine port and, when configured, a separate HTTP port. Use `GET /json/info` for device information and `GET /json/state` or `POST /json/state` to read or change state. See [wled.py](../govee_h6870/bridges/wled.py) for the compatibility routes.
+
+Both `POST /json` and `POST /json/state` translate segment numbers and effects against one control snapshot before sending the first command. Each command uses the captured target. Global fields also apply to untouched strands. Out-of-range segments are ignored. A verbose request (`"v": true`) reads fresh state after dispatch. DDP and Art-Net frames continue directly through the pixel input.
+
+Invalid commands return HTTP 400. A removed target returns 404, a driver I/O failure returns 502 and an inactive runtime returns 503. Dispatch stops at the first failure. Earlier writes can have completed, so refresh state before retrying.

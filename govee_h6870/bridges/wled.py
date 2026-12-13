@@ -400,13 +400,13 @@ class WledBridge:
 
     # ---------- WLED State Mutation ----------
 
-    def apply_wled_state(self, body: dict[str, Any]) -> dict[str, Any]:
-        """Translate a WLED `POST /json/state` JSON payload into DeviceManager commands."""
-        devs = self.manager.ordered_devices()
+    def _commands(self, body: dict[str, Any], view: _View) -> list[tuple[int, dict[str, Any]]]:
+        """Translate the whole payload before sending any commands to its captured segments."""
+        if not isinstance(body, dict):
+            raise ValueError("Expected a WLED state object")
+        devs, effects = view.devices, view.effects
         if not devs:
-            return {"success": True}
-
-        effects = self.build_effects(devs)
+            return []
         palettes = self.build_palettes()
 
         # Global fields applied across all managed strands
@@ -416,16 +416,16 @@ class WledBridge:
         if "bri" in body:
             global_cmd["brightness"] = max(1, min(100, round(int(body["bri"]) * 100 / 255)))
         if "lor" in body:
-            # lor=0 allows live DDP/UDP override; lor=1/2 blocks live override
+            # The legacy flag toggles the WLED policy without disabling Sendspin.
             global_cmd["ddp_enabled"] = int(body["lor"]) == 0
 
         segs = body.get("seg")
         if isinstance(segs, dict):
             segs = [segs]
 
-        if isinstance(segs, list) and segs:
-            touched: set[str] = set()
-            pending = []
+        touched: set[int] = set()
+        pending: list[tuple[int, dict[str, Any]]] = []
+        if isinstance(segs, list):
             for s in segs:
                 if not isinstance(s, dict):
                     continue
@@ -433,7 +433,7 @@ class WledBridge:
                 if not (0 <= seg_id < len(devs)):
                     continue
                 target = devs[seg_id]
-                touched.add(target.id)
+                touched.add(seg_id)
                 cmd = dict(global_cmd)
                 if "on" in s:
                     cmd["on"] = bool(s["on"])
@@ -463,19 +463,32 @@ class WledBridge:
                     cct = max(0, min(255, int(s["cct"])))
                     cmd["kelvin"] = lo + round(cct * (hi - lo) / 255)
                 if cmd:
-                    pending.append((target, cmd))
-            for target, cmd in pending:
-                target.apply_command(cmd)
-            if global_cmd:
-                for d in devs:
-                    if d.id not in touched:
-                        d.apply_command(dict(global_cmd))
-        elif global_cmd:
-            for d in devs:
-                d.apply_command(dict(global_cmd))
+                    pending.append((seg_id, cmd))
+        if global_cmd:
+            pending.extend((i, dict(global_cmd)) for i in range(len(devs)) if i not in touched)
+        return pending
 
-        if body.get("v"):
+    def apply_wled_state(self, body: dict[str, Any]) -> dict[str, Any]:
+        """Synchronous compatibility entry point for standalone manager hosts."""
+        devices = self.manager.ordered_devices()
+        view = _View(devices, self.build_effects(devices))
+        for index, command in self._commands(body, view):
+            devices[index].apply_command(command)
+        if devices and body.get("v"):
             return self.build_state()
+        return {"success": True}
+
+    async def _apply(self, body: dict[str, Any]) -> dict[str, Any]:
+        if self._runtime is None:
+            return await drain(asyncio.to_thread(self.apply_wled_state, body))
+
+        snapshot = await self._runtime.control_snapshot()
+        pending = self._commands(body, _View.from_snapshot(snapshot))
+        for index, command in pending:
+            # Never resolve the index or device ID against a newer inventory.
+            await snapshot.devices[index].target.command(command)
+        if snapshot.devices and body.get("v"):
+            return self._state(await self._view())
         return {"success": True}
 
     # ---------- HTTP Route Registration ----------
@@ -496,10 +509,15 @@ class WledBridge:
             return handle
 
         async def handle_json_post(req: web.Request) -> web.Response:
-            body = await req.json()
             try:
-                res = await asyncio.to_thread(self.apply_wled_state, body)
-            except ValueError as exc:
+                res = await self._apply(await req.json())
+            except EngineNotRunningError as exc:
+                return web.json_response({"error": str(exc)}, status=503)
+            except KeyError:
+                return web.json_response({"error": "WLED segment is no longer registered"}, status=404)
+            except OSError as exc:
+                return web.json_response({"error": str(exc)}, status=502)
+            except (ValueError, TypeError, OverflowError) as exc:
                 return web.json_response({"error": str(exc)}, status=400)
             return web.json_response(res)
 
