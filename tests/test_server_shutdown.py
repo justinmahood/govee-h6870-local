@@ -6,7 +6,7 @@ import tempfile
 import threading
 from unittest.mock import patch
 
-from aiohttp import WSMsgType, web
+from aiohttp import WSCloseCode, WSMsgType, web
 from aiohttp.test_utils import AioHTTPTestCase
 
 from govee_h6870.engine import EngineConfig
@@ -71,6 +71,46 @@ class TestServerShutdown(AioHTTPTestCase):
                     resume.set()
                 self.assertIn((await ws.receive(timeout=2)).type, (WSMsgType.CLOSE, WSMsgType.CLOSED))
         self.assertFalse(engine.manager._subscribers)
+
+    async def test_server_shutdown_closes_persistent_clients_before_runtime_cleanup(self):
+        engine = self.app[KEY_RUNTIME]
+
+        async def receive_close(ws):
+            # Designer or mapper can send preview frames before the close.
+            while True:
+                msg = await ws.receive()
+                if msg.type not in (WSMsgType.TEXT, WSMsgType.BINARY):
+                    self.assertEqual(msg.type, WSMsgType.CLOSE)
+                    self.assertEqual(msg.data, WSCloseCode.GOING_AWAY)
+                    return
+
+        async with asyncio.timeout(4):
+            clients = [await self.client.ws_connect(path) for path in ("/ws", "/ws/designer", "/ws/mapper")]
+            await clients[0].receive_json()
+            await asyncio.gather(self.client.server.close(), *(receive_close(ws) for ws in clients))
+        self.assertFalse(engine.running)
+        self.assertFalse(engine.manager._streams)
+
+    async def test_stop_during_initial_snapshot_ends_upgraded_connection(self):
+        engine = self.app[KEY_RUNTIME]
+        entered, resume = asyncio.Event(), asyncio.Event()
+        snapshot = engine.snapshot
+
+        async def blocked():
+            initial = await snapshot()
+            entered.set()
+            await resume.wait()
+            return initial
+
+        with self.assertNoLogs("aiohttp.server", level="ERROR"), patch.object(engine, "snapshot", blocked):
+            async with self.client.ws_connect("/ws") as ws, asyncio.timeout(3):
+                try:
+                    await entered.wait()
+                    await engine.stop()
+                finally:
+                    resume.set()
+                self.assertIn((await ws.receive()).type, (WSMsgType.CLOSE, WSMsgType.CLOSED))
+        self.assertFalse(engine.manager._streams)
 
     async def test_command_during_drain_reports_error_then_closes(self):
         engine = self.app[KEY_RUNTIME]
