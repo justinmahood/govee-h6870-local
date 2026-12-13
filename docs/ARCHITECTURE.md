@@ -284,6 +284,29 @@ await engine.delete_preset(preset["id"])
 
 Use the saved ID to edit a preset. An omitted or empty string ID creates a new preset. The engine rejects duplicate display names and appends a numeric suffix if the derived ID is already in use. Explicit IDs must be strings containing an ASCII letter or digit. A null ID is invalid. Deleting a missing ID raises `KeyError`. Deleting, renaming or changing the category clears any selections that are no longer available, including suspended streams and saved power-on effects. Edits that keep the same display name and stream category update running renderers. Failed file writes leave the previous definitions in place.
 
+### Preview a preset in Python
+
+Use `engine.designer()` to try an unsaved preset. The session starts with a template, synthetic audio and live output disabled. This example uses the `desk` strand from the [offline example](../README.md#embed-the-engine-in-python).
+
+```python
+async with engine.designer() as preview:
+    await preview.configure({
+        "target": engine.devices["desk"],
+        "preset": {"name": "Evening Wave", "layers": [{"generator": "wave"}]},
+        "audio_mode": "manual", "manual": {"bass": 0.8},
+    })
+    preview.tap_downbeat()
+    async for frame in preview.frames():
+        print(len(frame.pixels), frame.audio.bass, frame.audio_source)
+        break
+```
+
+Each session has its own renderer and audio controls. A reader pulls up to 25 frames per second. The engine renders on demand, so a slow reader never builds up a backlog. Each `DesignerFrame` contains RGB tuples in physical member order and a detached audio sample. A device or group handle supplies the layout and palette. With no target the preview uses a 250-point cone.
+
+`configure()` accepts partial updates. Set `speed` from 0 to 100, `bpm` from 60 to 180, and manual levels from 0 to 1. The [audio modes](PRESETS.md#designer-api) support synthetic beats, manual levels and live audio. Use `tap_beat()` or `tap_downbeat()` with synthetic audio. For live input pass `live_audio` to `engine.designer()` as a synchronous callback returning a source name and an `AudioState` on the engine loop. Live mode defaults to idle audio.
+
+To drive a powered strand or group, set `live_output` to `True` and keep reading frames. If the target is off or unavailable, the session disables output and reports `"off"` or `"unavailable"` in `frame.output_disabled` once. Select a current handle and re-enable output to resume. Switching targets, disabling output, setting `paused` to `True`, leaving the context or stopping the engine releases the session's leases. Pausing suspends frame reads until resumed.
+
 ### Subscribe to state updates
 
 Use one `async with engine.events()` block per consumer on the runtime's event loop. The engine queues changes during both initial and recovery snapshots. When several changes overlap a read, an older queued update can briefly replace a newer snapshot value until the remaining updates arrive. Each subscription yields its own copies of the data. Exiting the context or stopping the runtime wakes a waiting reader and ends iteration.

@@ -2,6 +2,7 @@
 
 from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource, SourceLease
 from .config import EngineConfig, atomic_write_json, atomic_write_text, parse_cli_args
+from .designer import DesignerFrame, DesignerSession
 from .device_manager import DeviceManager, H6870Device
 from .driver_registry import DriverDiscovery, DriverFactory, DriverRegistry, DriverValidator
 from .groups import GroupCommandError
@@ -11,6 +12,8 @@ from .registration import DriverConfig
 from .runtime import EngineRuntime, EngineSnapshot, RuntimeTarget, SceneCatalogSnapshot
 
 __all__ = [
+    "DesignerFrame",
+    "DesignerSession",
     "DeviceManager",
     "DriverConfig",
     "DriverDiscovery",
