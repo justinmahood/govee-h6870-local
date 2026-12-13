@@ -200,6 +200,21 @@ Use `await device.update_config({"name": "Shelf", "reverse": True})` to edit a s
 
 Stopping rejects new calls and waits for accepted work. Cancelling a command waits for its worker to finish, so the command can still take effect. Removed targets raise `KeyError` even if a new device reuses the same ID. Using a target after shutdown raises `RuntimeError`. Calling the underlying `engine.manager` directly bypasses these lifetime checks.
 
+### Manage custom presets
+
+Use `await engine.list_presets()` for custom definitions or `await engine.preset_catalog()` to read `presets`, `stream_effects` and `music_visualizers` together. Both reads return detached data. A save or delete returns the affected `preset` and the resulting list of `presets`.
+
+```python
+change = await engine.save_preset({
+    "name": "Evening Wave", "category": "both", "layers": [{"generator": "wave"}],
+})
+preset = change["preset"]
+await engine.devices["desk"].command({"effect": preset["name"]})
+await engine.delete_preset(preset["id"])
+```
+
+Use the saved ID to edit a preset. Without an ID the engine derives one from the name. Deleting a missing ID raises `KeyError`. Deleting, renaming or changing the category clears any selections that are no longer available. Failed file writes leave the previous definitions in place.
+
 ### Subscribe to state updates
 
 Use one `async with engine.events()` block per consumer on the runtime's event loop. The engine queues changes during both initial and recovery snapshots. When several changes overlap a read, an older queued update can briefly replace a newer snapshot value until the remaining updates arrive. Each subscription yields its own copies of the data. Exiting the context or stopping the runtime wakes a waiting reader and ends iteration.
@@ -215,7 +230,7 @@ async with engine.events() as events:
     print(change["device"]["brightness"])  # 47
 ```
 
-For a long-running consumer, use `async for event in events`. Replace both lists on every `snapshot`. Apply `device_update` and `group_update` by ID, and replace the corresponding list on `devices_update` or `groups_update`. Hosts can also publish events such as `presets_update` or `sendspin_status`.
+For a long-running consumer, use `async for event in events`. Replace both lists on every `snapshot`. Apply `device_update` and `group_update` by ID, and replace the corresponding list on `devices_update` or `groups_update`. Apply `presets_update` as a replacement catalog. On initial and recovery snapshots, consumers displaying presets should also read `await engine.preset_catalog()`. The HTTP host adds this information to WebSocket snapshots and publishes bridge events such as `sendspin_status`.
 
 Each reader can have up to 64 queued changes. If a reader falls behind, the engine discards its backlog and supplies a fresh inventory snapshot on its next read. Other readers continue independently. Intermediate changes and host notifications can be lost. Use command results to verify delivery.
 

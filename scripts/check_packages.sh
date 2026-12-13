@@ -17,7 +17,7 @@ cp -R "$tmp/bundle/govee_h6870/protocol" "$tmp/control"
 cp -R "$tmp/bundle/govee_h6870/rendering" "$tmp/rendering"
 cp tests/test_control.py tests/test_rendering.py tests/test_outputs.py tests/test_headless.py \
   tests/test_events.py tests/test_inventory.py tests/test_driver_registry.py tests/test_runtime_drivers.py \
-  tests/test_driver_discovery.py "$tmp/tests/"
+  tests/test_driver_discovery.py tests/test_runtime_presets.py "$tmp/tests/"
 cd "$tmp"
 
 for name in control rendering bundle; do
@@ -80,6 +80,7 @@ from govee_h6870.engine import EngineRuntime, GroupCommandError, RuntimeTarget
 from govee_h6870.scenes.catalog import SceneCatalog as LegacyCatalog
 
 assert {"EngineConfig", "EngineRuntime", "EngineSnapshot", "RuntimeTarget", "GroupCommandError"} <= set(engine.__all__)
+assert {"PresetCatalog", "PresetChange"} <= set(engine.__all__)
 assert {"DriverConfig", "DriverDiscovery", "DriverFactory", "DriverRegistry", "DriverValidator"} <= set(engine.__all__)
 for name in engine.__all__:
     getattr(engine, name)

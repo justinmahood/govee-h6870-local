@@ -1364,16 +1364,22 @@ class DeviceManager:
             self._broadcast_device(dev)
 
     def on_preset_deleted(self, preset_name: str) -> None:
-        """Reset any device or group referencing a deleted custom preset."""
+        self.reset_preset_references(preset_name)
+
+    def reset_preset_references(self, preset_name: str, *, replacement: EffectPreset | None = None) -> None:
+        """Reset selections that no longer exist after a delete, rename or category change."""
+        category = replacement.category if replacement and replacement.name == preset_name else None
+        reset_music = category not in ("both", "music")
+        reset_stream = category not in ("both", "stream")
         targets: list[H6870Device | StrandGroup] = [*self.ordered_devices(), *self.ordered_groups()]
         for target in targets:
             # Wait for a command that already resolved the deleted preset.
             # Never hold the store lock while waiting for a controller.
             with target._state_lock:
-                changed = target.music_visualizer == preset_name
+                changed = reset_music and target.music_visualizer == preset_name
                 if changed:
                     target.music_visualizer = DEFAULT_VISUALIZER
-                if target.mode == "stream" and target.effect == preset_name:
+                if reset_stream and target.mode == "stream" and target.effect == preset_name:
                     try:
                         target.apply_command({"stop_effect": True})
                     except OSError as exc:
