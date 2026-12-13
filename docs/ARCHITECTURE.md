@@ -222,7 +222,9 @@ for device in controls.devices:
         await device.target.command({"brightness": 50})
 ```
 
-The engine reads one strand at a time in a worker without polling hardware. Membership stays fixed during the read, but different strands can reflect different instants. Virtual WLED uses one such snapshot per dynamic JSON response so segment bounds, light capabilities and effect indices use the same order.
+The engine reads one strand at a time in a worker without polling hardware. Membership stays fixed during the read, but different strands can reflect different instants. Handles for the same registration compare equal across reads and reorders. Removing a device and adding another with the same ID produces a different handle.
+
+Virtual WLED builds each dynamic JSON response from one snapshot so segment bounds, light capabilities and effect indices use the same order. Overlapping GET requests share a pending read. The next poll after completion starts a fresh one.
 
 ### Supply live audio
 
