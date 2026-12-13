@@ -152,6 +152,14 @@ class RuntimeTarget:
         """Read current engine state without polling the hardware."""
         return await self._run(lambda target: deepcopy(target.to_dict()))
 
+    async def map_info(self) -> dict[str, Any]:
+        """Read a detached layout in physical LED order, including calibration metadata."""
+        return await self._run(lambda target: deepcopy(target.get_map_info()))
+
+    async def export_xmodel(self) -> str:
+        """Build xLights custom model XML from the target's full-precision geometry."""
+        return await self._run(lambda target: target.export_xmodel())
+
     async def virtual_frame(self) -> tuple[RGB, ...]:
         """Read displayed pixels from a virtual device in display order."""
         def read(target: H6870Device | StrandGroup) -> tuple[RGB, ...]:

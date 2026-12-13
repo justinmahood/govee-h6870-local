@@ -200,6 +200,18 @@ Use `await device.update_config({"name": "Shelf", "reverse": True})` to edit a s
 
 Stopping rejects new calls and waits for accepted work. Cancelling a command waits for its worker to finish, so the command can still take effect. Removed targets raise `KeyError` even if a new device reuses the same ID. Using a target after shutdown raises `RuntimeError`. Calling the underlying `engine.manager` directly bypasses these lifetime checks.
 
+### Inspect a layout and export it to xLights
+
+Both device and group handles expose the current geometry without starting a calibration session or sending commands. The map includes the geometry source, LED coordinates rounded to four decimal places, and available camera metadata. For groups, the LEDs appear in member order, with a zero-based `strand_index` on each LED even for interleaved layouts. Changes to the returned dictionary stay local to the caller.
+
+```python
+layout = await room.map_info()
+print(layout["source"], layout["led_count"])
+xml = await room.export_xmodel()
+```
+
+Save `xml` as a UTF-8 `.xmodel` file to import the layout into xLights. The exporter uses the original coordinates. Each call reads the target independently, so an edit between calls can change the exported layout.
+
 ### Manage custom presets
 
 Use `await engine.list_presets()` for custom definitions or `await engine.preset_catalog()` to read `presets`, `stream_effects` and `music_visualizers` together. Both reads return detached data. A save or delete returns the affected `preset` and the resulting list of `presets`.
