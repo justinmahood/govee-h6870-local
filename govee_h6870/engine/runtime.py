@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from copy import deepcopy
+import math
 from types import MappingProxyType
 from typing import Any, Self, TypedDict, TypeVar
 
@@ -21,6 +22,15 @@ from .presets import PresetCatalog, PresetChange, PresetService
 from .registration import copy_config, validate_device_metadata
 
 _T = TypeVar("_T")
+
+
+def _finite_number(value: Any, field: str) -> float:
+    try:
+        if type(value) in (int, float) and math.isfinite(value):
+            return float(value)
+    except OverflowError:
+        pass
+    raise ValueError(f"Expected a finite number for {field}")
 
 
 def _validate_group_fields(values: dict[str, Any]) -> None:
@@ -161,6 +171,84 @@ class RuntimeTarget:
     async def map_info(self) -> dict[str, Any]:
         """Read a detached layout in physical LED order, including calibration metadata."""
         return await self._run(lambda target: target.get_map_info())
+
+    async def show_calibration_pattern(
+        self, mode: str, *, k: int = 0, arm: bool = False, session: str = "default",
+    ) -> None:
+        """Arm, renew or release a fixed-angle scan using raw controller addresses."""
+        self._engine._require_running()
+        if mode not in ("all", "single", "off", "clear", "release"):
+            raise ValueError("Unknown calibration pattern")
+        if type(arm) is not bool or type(k) is not int or not isinstance(session, str) or not session.strip():
+            raise ValueError("Expected a boolean arm, integer k and nonempty session")
+        source = "mapper:" + session
+
+        def show(target: H6870Device | StrandGroup) -> None:
+            if mode == "single":
+                devices = target.calibration_members() if isinstance(target, StrandGroup) else (target,)
+                count = sum(d.capabilities.calibration_pixel_count for d in devices)
+                if not 0 <= k < count:
+                    raise ValueError(f"Calibration index {k} out of range for {count} addresses")
+            try:
+                target.mapper_show_pattern(mode, k, arm, source)
+            except OSError:
+                # A failed first write can leave a strand holding the lease.
+                # Groups already unwind partial starts across their members.
+                if arm and isinstance(target, H6870Device):
+                    target.release_realtime_source(source)
+                raise
+
+        await self._run(show)
+
+    async def add_calibration_capture(self, angle_deg: float, points: list[dict[str, Any]]) -> int:
+        """Replace the view at this angle and return the number of pending views."""
+        self._engine._require_running()
+        angle = _finite_number(angle_deg, "angle_deg")
+        if not isinstance(points, list):
+            raise ValueError("Expected a list of calibration points")
+        observations = []
+        for point in points:
+            if not isinstance(point, dict) or type(point.get("index")) is not int or point["index"] < 0:
+                raise ValueError("Expected a nonnegative calibration index")
+            if "u" not in point and "v" not in point:
+                # An index alone records no detection for this address.
+                continue
+            observations.append({
+                "index": point["index"],
+                "u": _finite_number(point.get("u"), "u"),
+                "v": _finite_number(point.get("v"), "v"),
+            })
+        return await self._run(lambda target: target.mapper_add_capture(angle, observations))
+
+    async def reset_calibration(self, *, clear_saved: bool = False) -> None:
+        """Discard pending captures and optionally delete the active camera map."""
+        self._engine._require_running()
+        if type(clear_saved) is not bool:
+            raise ValueError("Expected a boolean clear_saved")
+
+        def reset(target: H6870Device | StrandGroup) -> None:
+            if clear_saved:
+                target.mapper_clear_saved()
+            target.mapper_reset()
+
+        await self._run(reset)
+
+    async def solve_calibration(self) -> dict[str, Any]:
+        """Triangulate pending captures and save the map if the scan is still current."""
+        def solve() -> dict[str, Any]:
+            # The solver locks its own snapshot and commit. An outer lock
+            # would prevent edits from invalidating an in-progress solve.
+            target = self._locked(lambda current: current)
+            try:
+                return deepcopy(target.mapper_solve())
+            except OverflowError as exc:
+                raise ValueError("Calibration coordinates out of range") from exc
+            except ValueError:
+                # Removal during triangulation expires the handle too.
+                self._locked(lambda _: None)
+                raise
+
+        return await self._engine._call(solve)
 
     async def export_xmodel(self) -> str:
         """Build xLights custom model XML from the target's full-precision geometry."""
