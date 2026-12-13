@@ -22,6 +22,26 @@ class TestMaintenance(unittest.IsolatedAsyncioTestCase):
         self.first = self.manager._add_device("192.0.2.1")
         self.client.reset_mock()
 
+    async def test_speech_expiry_skips_idle_groups_and_isolates_failures(self):
+        for name in ("idle", "broken", "healthy"):
+            self.manager.create_group(name=name, member_ids=[self.first.id])
+        idle, broken, healthy = self.manager.ordered_groups()
+        broken.arm_speech()
+        healthy.arm_speech()
+        healthy._speech_override["hard_expires_at"] = 0
+        expired = threading.Event()
+        with (
+            patch.object(idle, "prepare_speech") as unused,
+            patch.object(broken, "prepare_speech", side_effect=OSError("offline")),
+            patch.object(healthy, "_on_runtime_change", side_effect=lambda _: expired.set()),
+            self.assertLogs("govee_h6870.engine.maintenance", "ERROR") as logged,
+        ):
+            async with maintain_devices(self.manager, lease_interval=0.01):
+                self.assertTrue(await asyncio.to_thread(expired.wait, 2))
+        unused.assert_not_called()
+        self.assertIsNone(healthy._speech_override)
+        self.assertIn(broken.id, logged.output[0])
+
     async def test_group_color_settles_after_two_partial_replies_without_rewriting(self):
         with patch("govee_h6870.engine.device_manager.GoveeLanClient") as transport:
             second_client = transport.return_value
