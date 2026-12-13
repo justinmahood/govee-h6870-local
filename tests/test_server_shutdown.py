@@ -76,6 +76,46 @@ class TestServerShutdown(AioHTTPTestCase):
             await self.assert_unavailable(await self.client.patch(path, json={"name": "New"}))
             await self.assert_unavailable(await self.client.delete(path))
 
+    async def test_preset_validation_and_runtime_shutdown(self):
+        path = "/api/presets"
+        for body in ("{", "null", "[]", '{"name":"Bad","layers":[{"opacity":null}]}'):
+            response = await self.client.post(path, data=body)
+            self.assertEqual(response.status, 400)
+            self.assertIn("error", await response.json())
+        self.assertEqual((await self.client.delete(path + "/missing")).status, 404)
+        draft = {"name": "Wave", "layers": [{"generator": "wave"}]}
+        engine = self.app[KEY_RUNTIME]
+        saved = await engine.save_preset(draft)
+        self.assertEqual((await (await self.client.get(path)).json())["presets"], saved["presets"])
+        response = await self.client.delete(path + "/wave")
+        self.assertEqual(await response.json(), {"deleted": "wave", "presets": []})
+        self.assertEqual(await engine.list_presets(), [])
+        await engine.stop()
+        await self.assert_unavailable(await self.client.get(path))
+        await self.assert_unavailable(await self.client.post(path, json=draft))
+        await self.assert_unavailable(await self.client.delete(path + "/wave"))
+
+    async def test_stop_during_websocket_catalog_read(self):
+        engine = self.app[KEY_RUNTIME]
+        entered, release = asyncio.Event(), asyncio.Event()
+        catalog = engine.preset_catalog
+
+        async def blocked():
+            result = await catalog()
+            entered.set()
+            await release.wait()
+            return result
+
+        with self.assertNoLogs("aiohttp.server", level="ERROR"), patch.object(engine, "preset_catalog", blocked):
+            async with self.client.ws_connect("/ws") as ws, asyncio.timeout(3):
+                try:
+                    await entered.wait()
+                    await engine.stop()
+                finally:
+                    release.set()
+                self.assertIn((await ws.receive()).type, (WSMsgType.CLOSE, WSMsgType.CLOSED))
+        self.assertFalse(engine.manager._streams)
+
     async def test_stop_during_upgrade_closes_without_sending_a_snapshot(self):
         engine = self.app[KEY_RUNTIME]
         resume = asyncio.Event()
