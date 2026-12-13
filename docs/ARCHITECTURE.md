@@ -212,6 +212,12 @@ xml = await room.export_xmodel()
 
 Save `xml` as a UTF-8 `.xmodel` file to import the layout into xLights. The exporter uses the original coordinates. Each call reads the target independently, so an edit between calls can change the exported layout.
 
+### List onboard scenes
+
+Use `await engine.scene_catalog()` to get a `SceneCatalogSnapshot` containing `scenes` in catalog order and `favorite_scenes` as a list of labels. Each scene includes its display label, name, category, numeric code, type and whether it can be customized. The runtime returns independent copies and keeps the encoded controller payloads private.
+
+The catalog describes the bundled H6870 scenes. Check `(await target.snapshot())["capabilities"]["onboard_scenes"]` on a device before sending a scene command. A group needs support on every member, and an empty group has no capabilities.
+
 ### Manage custom presets
 
 Use `await engine.list_presets()` for custom definitions or `await engine.preset_catalog()` to read `presets`, `stream_effects` and `music_visualizers` together. Both reads return detached data. A save or delete returns the affected `preset` and the resulting list of `presets`.
@@ -250,7 +256,7 @@ Each reader can have up to 64 queued changes. If a reader falls behind, the engi
 
 [`EngineRuntime`](../govee_h6870/engine/runtime.py) owns one device manager for a single async lifetime. Startup attaches the event loop, initializes devices and groups in a worker, then starts [maintenance](../govee_h6870/engine/maintenance.py). Independent tasks check leases every 250 ms, poll status every 15 seconds and read back each strand 200 ms after its latest command. Shutdown drains pending I/O, closes groups before their devices and detaches the loop. A cancelled startup waits for the initialization worker and closes any partially registered inventory.
 
-The HTTP server hosts the same runtime. It uses the runtime for preset changes and reads one preset catalog per `/api/info` response and WebSocket snapshot, including recovery after a slow reader falls behind. The server supplies the Designer templates and schema.
+The HTTP server hosts the same runtime. It uses the runtime for preset changes and reads the scene and preset catalogs for each `/api/info` response and WebSocket snapshot, including recovery after a slow reader falls behind. The `/api/scenes` endpoint returns the runtime's scene summaries. The server supplies the Designer templates and schema.
 
 REST inventory edits, light commands, virtual frame reads, map reads and xLights exports use runtime handles. WebSocket light commands use the same handles. HTTP registration of a LAN strand uses `engine.add_lan_address(ip, suggested_id=...)`. An existing address returns the same strand and an ID collision gets a unique suffix. Use `engine.add_device(entry)` when an explicit ID must be available. Group creation rejects unknown members and malformed settings with HTTP 400. A command that loses its target during a request returns HTTP 404 or a WebSocket error, even if another target has taken the ID. Once shutdown starts, new REST inventory requests, light commands, frame reads, map reads and xLights downloads receive a JSON HTTP 503 response. If a write succeeds but the target disappears or shutdown starts before the response inventory is read, the error explains that the write completed. Refresh the inventory before retrying. A WebSocket command that reaches a stopped runtime gets an error before the connection closes. An embedding application can supply an `EngineConfig` and enter the runtime directly without starting the server or any bridge. Discovery and configured LAN devices still use the network. For offline use, disable discovery and select a separate data directory with only virtual devices.
 

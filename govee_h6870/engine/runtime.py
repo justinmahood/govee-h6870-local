@@ -49,6 +49,13 @@ class EngineSnapshot(TypedDict):
     groups: list[dict[str, Any]]
 
 
+class SceneCatalogSnapshot(TypedDict):
+    """Onboard scene summaries in catalog order and the curated favorite labels."""
+
+    scenes: list[dict[str, Any]]
+    favorite_scenes: list[str]
+
+
 class EngineNotRunningError(RuntimeError):
     """The runtime has not started or has stopped accepting calls."""
 
@@ -253,6 +260,14 @@ class EngineRuntime:
             initial = await self.snapshot()
             self._require_running()
             yield changes({"type": "snapshot", **initial})
+
+    async def scene_catalog(self) -> SceneCatalogSnapshot:
+        """Read detached scene choices without exposing the controller payloads."""
+        def read() -> SceneCatalogSnapshot:
+            catalog = self.manager.catalog
+            return {"scenes": catalog.summary_list(), "favorite_scenes": catalog.favorite_labels()}
+
+        return await self._call(read)
 
     async def preset_catalog(self) -> PresetCatalog:
         """Read the custom presets and available stream and music names together."""

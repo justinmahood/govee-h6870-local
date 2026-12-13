@@ -218,6 +218,7 @@ def create_app(
         }
 
     async def handle_info(_req: web.Request) -> web.Response:
+        catalog = await runtime.scene_catalog()
         return web.json_response(
             {
                 "name": "Govee H6870 Local Engine",
@@ -228,8 +229,8 @@ def create_app(
                 "speech_moods": list(SPEECH_MOODS),
                 "ha_speech_available": bool(_read_supervisor_token()),
                 "palettes": list(PALETTES.keys()),
-                "favorite_scenes": manager.catalog.favorite_labels(),
-                "scene_count": len(manager.catalog.scenes),
+                "favorite_scenes": catalog["favorite_scenes"],
+                "scene_count": len(catalog["scenes"]),
                 "sendspin": sendspin.status_dict(),
                 "wled": wled.status_dict(),
                 **await runtime.snapshot(),
@@ -237,7 +238,8 @@ def create_app(
         )
 
     async def handle_scenes(_req: web.Request) -> web.Response:
-        return web.json_response({"scenes": manager.catalog.summary_list()})
+        catalog = await runtime.scene_catalog()
+        return web.json_response({"scenes": catalog["scenes"]})
 
     async def handle_devices(_req: web.Request) -> web.Response:
         return web.json_response({"devices": await runtime.list_devices()})
@@ -1016,6 +1018,7 @@ def create_app(
         async def send_update(event: dict[str, Any]) -> None:
             if event["type"] == "snapshot":
                 # Both initial and recovery snapshots need the full host metadata.
+                catalog = await runtime.scene_catalog()
                 event = {
                     **event,
                     "version": VERSION,
@@ -1023,7 +1026,7 @@ def create_app(
                     **await _preset_info(),
                     "sendspin": sendspin.status_dict(),
                     "wled": wled.status_dict(),
-                    "all_scenes": manager.catalog.all_labels(),
+                    "all_scenes": [scene["label"] for scene in catalog["scenes"]],
                 }
                 if not runtime.running:
                     raise EngineNotRunningError("The engine is not running")

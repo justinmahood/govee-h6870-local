@@ -7,7 +7,7 @@ from .driver_registry import DriverDiscovery, DriverFactory, DriverRegistry, Dri
 from .groups import GroupCommandError
 from .presets import PresetCatalog, PresetChange, PresetStore
 from .registration import DriverConfig
-from .runtime import EngineRuntime, EngineSnapshot, RuntimeTarget
+from .runtime import EngineRuntime, EngineSnapshot, RuntimeTarget, SceneCatalogSnapshot
 
 __all__ = [
     "DeviceManager",
@@ -27,6 +27,7 @@ __all__ = [
     "PresetChange",
     "PresetStore",
     "RuntimeTarget",
+    "SceneCatalogSnapshot",
     "SYNC_POLICIES",
     "SourceLease",
     "atomic_write_json",
