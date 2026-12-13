@@ -76,16 +76,18 @@ class H6870Driver(H6870Output):
         reported: dict[str, Any] = {"on": bool(raw["onOff"])}
         # A coerced value (e.g. 20.9 -> 20) must not count as evidence for a resend.
         if "brightness" in raw:
-            if type(raw["brightness"]) is not int:
+            if type(raw["brightness"]) is not int or not 1 <= raw["brightness"] <= 100:
                 raise ValueError("invalid brightness")
-            reported["brightness"] = max(1, min(100, raw["brightness"]))
+            reported["brightness"] = raw["brightness"]
         if "colorTemInKelvin" in raw:
-            if type(raw["colorTemInKelvin"]) is not int:
+            if type(raw["colorTemInKelvin"]) is not int or raw["colorTemInKelvin"] < 0:
                 raise ValueError("invalid white temperature")
             reported["kelvin"] = raw["colorTemInKelvin"]
-        if raw.get("color"):
-            color = raw["color"]
-            if not isinstance(color, dict) or any(type(color.get(c)) is not int for c in "rgb"):
+        color = raw.get("color")
+        if color is not None:
+            if not isinstance(color, dict) or any(
+                type(color.get(c)) is not int or not 0 <= color[c] <= 255 for c in "rgb"
+            ):
                 raise ValueError("invalid color")
             reported["rgb"] = [color[c] for c in "rgb"]
         with self._power_lock:

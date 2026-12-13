@@ -40,14 +40,17 @@ async def maintain_devices(
     wake = asyncio.Event()
     pending: dict[H6870Device, tuple[float, int, int]] = {}
 
-    def enqueue(device: H6870Device) -> None:
-        if not stopped.is_set():
-            pending[device] = (loop.time() + readback_delay, 0, device._readback_generation)
+    def enqueue(device: H6870Device, generation: int) -> None:
+        if not stopped.is_set() and generation == device._readback_generation:
+            pending[device] = (loop.time() + readback_delay, 0, generation)
             wake.set()
 
     def request_readback(device: H6870Device) -> None:
         if not stopped.is_set():
-            post_to_loop(loop, lambda: enqueue(device))
+            # The writer still holds the strand lock here. The loop may
+            # receive this callback after another command has superseded it.
+            generation = device._readback_generation
+            post_to_loop(loop, lambda: enqueue(device, generation))
 
     async def delay(seconds: float) -> bool:
         """Return true when the interval elapsed, false when shutdown interrupted it."""
