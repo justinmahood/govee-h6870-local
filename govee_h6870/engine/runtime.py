@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping
-from contextlib import AsyncExitStack
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import AsyncExitStack, asynccontextmanager
 from copy import deepcopy
 from types import MappingProxyType
 from typing import Any, Self, TypedDict, TypeVar
@@ -145,6 +145,29 @@ class EngineRuntime:
         """Read detached group state without copying individual devices."""
         return (await self._call(lambda: self._snapshot(devices=False)))["groups"]
 
+    @asynccontextmanager
+    async def events(self) -> AsyncIterator[AsyncIterator[dict[str, Any]]]:
+        """Subscribe to an initial inventory snapshot followed by state changes.
+
+        Each reader has a private bounded buffer. If it falls behind, its next
+        update is a fresh snapshot. Leaving the context releases the reader.
+        """
+        self._require_running()
+        # Subscribe before collecting so changes during startup are queued.
+        with self.manager._event_buffer() as buffer:
+            async def changes(event: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
+                while self.running and not buffer.closed:
+                    self._require_running()
+                    yield event
+                    update = await buffer.receive()
+                    if not self.running or buffer.closed:
+                        return
+                    event = update if update is not None else {"type": "snapshot", **await self.snapshot()}
+
+            initial = await self.snapshot()
+            self._require_running()
+            yield changes({"type": "snapshot", **initial})
+
     async def create_group(
         self, *, name: str, member_ids: list[str], arrangement: str = "stacked",
         offsets: dict[str, list[float]] | None = None,
@@ -213,6 +236,7 @@ class EngineRuntime:
                 raise RuntimeError("Stop the engine on the loop that started it")
             self._closed = True
             self._loop = None
+            self.manager._close_streams()
             await drain(self._resources.aclose())
 
     async def __aenter__(self) -> Self:

@@ -19,7 +19,7 @@ If you change English entity or config-flow strings, update both `custom_compone
 
 ## Control, rendering and headless engine checks
 
-Run `python -m unittest discover -s tests -p 'test_control.py' -v` for offline packet and catalog tests. Use `-p 'test_rendering.py'` for portable effects and layouts, or `-p 'test_outputs.py'` for bundled device capabilities and hardware mapping. Run `python -B -S -m unittest discover -s tests -p 'test_headless.py'` to exercise the embedded engine without site packages.
+Run `python -m unittest discover -s tests -p 'test_control.py' -v` for offline packet and catalog tests. Use `-p 'test_rendering.py'` for portable effects and layouts, or `-p 'test_outputs.py'` for bundled device capabilities and hardware mapping. Run `python -B -S -m unittest discover -s tests -p 'test_headless.py'` to exercise the embedded engine without site packages. Use `-p 'test_events.py'` for subscription delivery, slow readers and shutdown.
 
 For packaging changes, build all three wheels from their source distributions and test them in fresh environments.
 
