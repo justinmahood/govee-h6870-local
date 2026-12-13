@@ -325,7 +325,7 @@ The HTTP server listens on TCP `8099` by default. Keep it reachable only from cl
 | `POST /api/groups/{id}/command` | Apply the same command to a unified canvas |
 | `GET /api/devices/{id}/map`, `GET /api/devices/{id}/xmodel` | Read the geometry or download an xLights model |
 | `GET /api/groups/{id}/map`, `GET /api/groups/{id}/xmodel` | Read the [group layout](#inspect-a-layout-and-export-it-to-xlights) or download a unified xLights model |
-| `POST /api/devices/{id}/mapper/{pattern,capture,reset,solve}` | Run the camera calibration steps |
+| `POST /api/{devices,groups}/{id}/mapper/{pattern,capture,reset,solve}` | Run [fixed-angle calibration](#calibrate-from-fixed-camera-angles) on a strand or group |
 | `GET /api/sendspin`, `POST /api/sendspin` | Read bridge status, change latency, or reconnect |
 | `GET /api/presets`, `POST /api/presets`, `DELETE /api/presets/{id}` | List, save, or delete user presets |
 | `WS /ws` | Initial snapshot, update events, and device commands |

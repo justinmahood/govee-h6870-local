@@ -89,6 +89,56 @@ class TestServerShutdown(AioHTTPTestCase):
                     self.assertEqual(fresh.status, 200)
                     await fresh.read()
 
+    async def test_mapper_routes_share_runtime_errors_and_lifetime(self):
+        engine = self.app[KEY_RUNTIME]
+        await engine.create_group(name="Room", member_ids=["desk"], group_id="room")
+        paths = ["/api/devices/desk/mapper/", "/api/groups/room/mapper/"]
+        for path in paths:
+            for operation, body, status in (
+                ("pattern", [], 400), ("pattern", {"arm": True}, 409),
+                ("capture", {}, 400), ("capture", {"angle_deg": 0, "points": [None]}, 400),
+                ("reset", {"clear_saved": "false"}, 400), ("solve", {}, 400),
+            ):
+                response = await self.client.post(path + operation, json=body)
+                self.assertEqual(response.status, status)
+                self.assertIn("error", await response.json())
+            capture = await self.client.post(path + "capture", json={"angle_deg": 15})
+            self.assertEqual(await capture.json(), {"ok": True, "captures": 1})
+            self.assertEqual(await (await self.client.post(path + "reset")).json(), {"ok": True})
+            with patch.object(RuntimeTarget, "solve_calibration", side_effect=OSError("disk full")):
+                failed = await self.client.post(path + "solve")
+                self.assertEqual(failed.status, 502)
+                self.assertEqual(await failed.json(), {"error": "Calibration solve failed"})
+        await engine.stop()
+        for path in paths:
+            for operation in ("pattern", "capture", "reset", "solve"):
+                await self.assert_unavailable(await self.client.post(path + operation))
+
+    async def test_queued_mapper_capture_cannot_reach_a_replacement(self):
+        engine = self.app[KEY_RUNTIME]
+        await engine.create_group(name="Room", member_ids=["desk"], group_id="room")
+        for kind, key in (("Group", "room"), ("Device", "desk")):
+            group = kind == "Group"
+            base = f"/api/{kind.lower()}s"
+            for operation in ("pattern", "capture", "reset", "solve"):
+                response = await self.client.post(f"{base}/missing/mapper/{operation}")
+                self.assertEqual(response.status, 404)
+                self.assertEqual(await response.json(), {"error": f"{kind} not found"})
+            owner = (engine.manager.groups if group else engine.manager.devices)[key]
+            with pause_before_first_lock(owner) as waiting:
+                pending = asyncio.create_task(self.client.post(
+                    f"{base}/{key}/mapper/capture", json={"angle_deg": 45},
+                ))
+                self.assertTrue(await asyncio.to_thread(waiting.wait, 2))
+                if group:
+                    await engine.groups[key].remove()
+                    fresh = await engine.create_group(name="New room", group_id=key, member_ids=["desk"])
+                else:
+                    await engine.devices[key].remove()
+                    fresh = await engine.add_device({"driver": "virtual", "device_id": key, "pixel_count": 3})
+            self.assertEqual((await pending).status, 404)
+            self.assertEqual((await fresh.map_info())["pending_captures"], [])
+
     async def test_device_capture_and_reset_can_wait_for_the_lock_off_the_http_loop(self):
         device = self.app[KEY_RUNTIME].manager.devices["desk"]
         path = "/api/devices/desk"
