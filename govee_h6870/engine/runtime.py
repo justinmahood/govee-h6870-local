@@ -655,7 +655,7 @@ class EngineRuntime:
             self.manager.attach_loop(loop)
             try:
                 await drain(asyncio.to_thread(self.manager.initialize_devices))
-                await self._resources.enter_async_context(maintain_devices(self.manager))
+                await self._resources.enter_async_context(maintain_devices(self.manager, running=lambda: self.running))
                 self._resources.push_async_callback(self._wait_for_calls)
                 self._resources.push_async_callback(self._stop_sessions)
                 self._resources.push_async_callback(self._stop_audio)

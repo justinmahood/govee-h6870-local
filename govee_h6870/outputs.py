@@ -71,15 +71,23 @@ class H6870Driver(H6870Output):
         with self._power_lock:
             seq = self._power_seq
         raw = self.client.get_status(timeout=1.0)
-        if not isinstance(raw, dict) or raw.get("onOff") not in (0, 1):
+        if not isinstance(raw, dict) or type(raw.get("onOff")) is not int or raw["onOff"] not in (0, 1):
             raise ValueError("missing power status")
         reported: dict[str, Any] = {"on": bool(raw["onOff"])}
+        # A coerced value (e.g. 20.9 -> 20) must not count as evidence for a resend.
         if "brightness" in raw:
-            reported["brightness"] = max(1, min(100, int(raw["brightness"])))
+            if type(raw["brightness"]) is not int:
+                raise ValueError("invalid brightness")
+            reported["brightness"] = max(1, min(100, raw["brightness"]))
         if "colorTemInKelvin" in raw:
-            reported["kelvin"] = int(raw["colorTemInKelvin"])
+            if type(raw["colorTemInKelvin"]) is not int:
+                raise ValueError("invalid white temperature")
+            reported["kelvin"] = raw["colorTemInKelvin"]
         if raw.get("color"):
-            reported["rgb"] = [int(raw["color"][c]) for c in ("r", "g", "b")]
+            color = raw["color"]
+            if not isinstance(color, dict) or any(type(color.get(c)) is not int for c in "rgb"):
+                raise ValueError("invalid color")
+            reported["rgb"] = [color[c] for c in "rgb"]
         with self._power_lock:
             # A poll can still report on just after a power-off. Wait for
             # confirmation before trusting on again for solid color timing.
@@ -131,6 +139,14 @@ class H6870Driver(H6870Output):
     def set_white(self, kelvin: int, *, brightness: int | None = None) -> None:
         self._prepare_solid(brightness)
         self.client.set_color(0, 0, 0, kelvin=kelvin)
+
+    def resend_color(self, rgb: RGB, *, kelvin: int) -> bool:
+        """Repeat only colorwc on an awake strand, without changing power or stream mode."""
+        with self._power_lock:
+            if self._armed or self._observed_on is not True:
+                return False
+        self.client.set_color(*rgb, kelvin=kelvin)
+        return True
 
     def play_scene(self, scene: dict[str, Any], *, speed: int, colors: list[RGB]) -> None:
         customizable = scene.get("customizable")

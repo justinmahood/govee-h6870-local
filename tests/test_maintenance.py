@@ -168,8 +168,12 @@ class TestMaintenance(unittest.IsolatedAsyncioTestCase):
 
             await asyncio.to_thread(commands)
             self.assertTrue(await asyncio.to_thread(ready.wait, 2))
-        self.first.poll_status_once.assert_called_once_with(after_command=True, final_attempt=False)
-        other.poll_status_once.assert_called_once_with(after_command=True, final_attempt=False)
+        self.first.poll_status_once.assert_called_once_with(
+            after_command=True, final_attempt=False, expected_generation=self.first._readback_generation,
+        )
+        other.poll_status_once.assert_called_once_with(
+            after_command=True, final_attempt=False, expected_generation=other._readback_generation,
+        )
         self.assertIsNone(self.manager.request_readback)
         await asyncio.to_thread(commands)
         self.assertEqual(other.poll_status_once.call_count, 1)
@@ -185,7 +189,9 @@ class TestMaintenance(unittest.IsolatedAsyncioTestCase):
             self.manager.request_readback(fresh)
             self.assertTrue(await asyncio.to_thread(ready.wait, 2))
         self.first.poll_status_once.assert_not_called()
-        fresh.poll_status_once.assert_called_once_with(after_command=True, final_attempt=False)
+        fresh.poll_status_once.assert_called_once_with(
+            after_command=True, final_attempt=False, expected_generation=fresh._readback_generation,
+        )
 
     async def test_independent_timers_drain_before_shutdown(self):
         entered, release, finished, expired = (threading.Event() for _ in range(4))
