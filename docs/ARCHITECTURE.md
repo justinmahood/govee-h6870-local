@@ -261,6 +261,8 @@ Each detection has a raw `index`, normalized `u` and `v`, and optional confidenc
 
 One consumer can read `slot`, `preview_3d`, `preview_status` and `error` events. Only the latest pending slot and preview are kept. Leaving the context, calling `await scan.cancel()` or stopping the engine ends the scan and releases its strands. Only `await scan.finish()` saves a map. A reset, a new capture, a newer map or changed membership invalidates the scan. Cancelling before a save starts discards the result. Once the engine accepts a save, it waits for the write to complete.
 
+If the camera adds views while a preview is computing, the next preview uses the newest available views. A clean engine shutdown ends iteration without an error event. If the controller is unreachable while restoring the previous lighting state, the engine logs a warning and still solves the captured views on Finish.
+
 ### List onboard scenes
 
 Use `await engine.scene_catalog()` to get a `SceneCatalogSnapshot` containing `scenes` in catalog order and `favorite_scenes` as a list of labels. Each scene includes its display label, name, category, numeric code, type and whether it can be customized. The runtime returns independent copies and keeps the encoded controller payloads private.

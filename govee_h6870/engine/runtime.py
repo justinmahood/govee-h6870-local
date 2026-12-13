@@ -510,6 +510,10 @@ class EngineRuntime:
             self._closed = True
             self._loop = None
             self.manager._close_streams()
+            # Close admission and stop queued beacon steps on the same loop
+            # turn. _stop_scans still drains all releases before driver close.
+            for scan in self._scans:
+                scan._begin_cancel()
             await drain(self._resources.aclose())
 
     async def __aenter__(self) -> Self:
