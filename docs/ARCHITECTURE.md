@@ -510,6 +510,8 @@ The engine publishes valid observations throughout, never repeats the write, and
 
 With Virtual WLED enabled, its `/json` routes are available on the engine port and, when configured, a separate HTTP port. Use `GET /json/info` for device information and `GET /json/state` or `POST /json/state` to read or change state. See [wled.py](../govee_h6870/bridges/wled.py) for the compatibility routes.
 
-Both `POST /json` and `POST /json/state` translate segment numbers and effects against one control snapshot before sending the first command. Each command uses the captured target. Global fields also apply to untouched strands. Out-of-range segments are ignored. A verbose request (`"v": true`) reads fresh state after dispatch. DDP and Art-Net frames continue directly through the pixel input.
+Both `POST /json` and `POST /json/state` translate segment numbers and effects against one control snapshot before sending the first command. Each command uses the captured target. DDP and Art-Net frames continue directly through the pixel input.
+
+An entry in the `seg` array defaults to its zero-based position when it omits `id`. Repeated IDs combine into one command per strand. Later settings override earlier ones, and segment settings override global fields. Global fields also apply to untouched strands. Out-of-range segments are ignored. Numeric fields reject booleans. A verbose request (`"v": true`) reads fresh state after dispatch, including the placeholder segment when the inventory is empty.
 
 Invalid commands return HTTP 400. A removed target returns 404, a driver I/O failure returns 502 and an inactive runtime returns 503. Dispatch stops at the first failure. Earlier writes can have completed, so refresh state before retrying.
