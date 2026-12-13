@@ -351,7 +351,9 @@ The HTTP server listens on TCP `8099` by default. Keep it reachable only from cl
 | `GET /api/presets`, `POST /api/presets`, `DELETE /api/presets/{id}` | List, save, or delete user presets |
 | `WS /ws` | Initial snapshot, update events, and device commands |
 | `WS /ws/designer` | Designer controls, RGB preview, and meters |
-| `WS /ws/mapper` | Live camera calibration, preview, and map capture |
+| `WS /ws/mapper` | [Live camera calibration](#calibrate-from-live-video), preview, and map capture |
+
+The browser sends `start` with a `device_id` or `group_id` on `/ws/mapper`. The server replies with `started` and the codebook before forwarding timing and preview events. Send `keyframe` for each decoded view, `set_speed` to change the slot interval and `finish` to solve and save. A new `start` or `cancel` releases the previous scan before acknowledging the request. The [runtime session](../govee_h6870/engine/live_calibration.py) owns the beacon timing, lease and map checks for both the WebSocket and embedded Python clients.
 
 Strands and groups [validate a command](../govee_h6870/engine/commands.py) before changing settings, stopping streams or writing to controllers. Send a JSON object with at most one of `effect`, `scene`, `rgb` and `kelvin`. The engine rejects unknown fields, unknown effects, conflicting actions and malformed colors with HTTP 400 or a WebSocket `error`. Brightness, speed and other slider values retain their range limits. RGB channels must be integers from 0 to 255. A custom palette accepts up to 15 RGB triples or six-digit hex strings. An explicit `scene` selects an onboard scene. Use `effect` for a stream, custom preset or onboard scene. Non-numeric yaw values are rejected, except that booleans and non-finite values retain the legacy reset to zero.
 

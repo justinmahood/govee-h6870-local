@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from contextlib import AsyncExitStack
 import json
 import logging
 import math
@@ -18,8 +19,7 @@ from aiohttp import WSMsgType, web
 
 from .. import __version__ as VERSION
 from ..bridges import BridgeServices, DdpArtnetReceiver, SendspinVisualizerBridge, WledBridge
-from ..effects.mapper_sfm import RedBlueCodebook, TernaryCodebook, solve_sfm_keyframes
-from ..protocol import LED_COUNT, PALETTES, RAZER_COUNT
+from ..protocol import LED_COUNT, PALETTES
 from ..rendering import generate_cone_spiral
 from ..rendering.audio import SPEECH_MOODS
 from ..rendering.composer import (
@@ -30,8 +30,9 @@ from ..rendering.composer import (
     designer_schema_dict,
 )
 from .config import EngineConfig, atomic_write_json, parse_cli_args
-from .device_manager import DeviceManager, H6870Device
+from .device_manager import DeviceManager
 from .groups import GroupCommandError, StrandGroup
+from .live_calibration import LiveCalibrationSession
 from .registration import validate_device_entry
 from .runtime import EngineNotRunningError, EngineRuntime, RuntimeTarget
 
@@ -635,325 +636,95 @@ def create_app(
 
     @websocket
     async def handle_ws_mapper(ws: web.WebSocketResponse) -> None:
-        """Continuous live-video RGB coded-beacon & real-time SfM 3D reconstruction WebSocket."""
+        """Translate browser messages and relay one runtime scan at a time."""
+        send_lock = asyncio.Lock()
 
-        session_source = f"mapper_live:{uuid4()}"
-        active_target: H6870Device | StrandGroup | None = None
-        scan_members: tuple[H6870Device, ...] = ()
-        strand_count = 1
-        led_count = LED_COUNT
-        codebook: RedBlueCodebook | None = None
-        beacon_task: asyncio.Task[None] | None = None
-        preview_task: asyncio.Task[None] | None = None
-        in_flight_io: asyncio.Future[Any] | None = None
-        slot_ms = 185
-        keyframes: list[dict[str, Any]] = []
-        seen_obs_counts: dict[int, int] = {}
-        stopping = False
+        async def send(message: dict[str, Any]) -> None:
+            async with send_lock:
+                await ws.send_json(message)
 
-        async def send_beacon(frame: list[tuple[int, int, int]], *, arm: bool, rearm: bool) -> None:
-            nonlocal in_flight_io
-            assert active_target is not None
-            if isinstance(active_target, StrandGroup):
-                write = asyncio.to_thread(
-                    active_target.mapper_show_colors, frame, arm=arm, source=session_source,
-                    rearm=rearm, expected_members=scan_members,
-                )
-            else:
-                write = asyncio.to_thread(
-                    active_target.mapper_show_colors, frame, arm=arm, source=session_source, rearm=rearm,
-                )
-            fut = asyncio.create_task(write)
-            in_flight_io = fut
+        async def relay(session: LiveCalibrationSession) -> None:
             try:
-                await asyncio.shield(fut)
-            finally:
-                if fut.done() and in_flight_io is fut:
-                    if not fut.cancelled():
-                        fut.exception()  # also consume a simultaneous cancellation/write failure
-                    in_flight_io = None
-
-        async def release_scan_members() -> None:
-            nonlocal scan_members
-            # A group may have gained or lost members since the first beacon.
-            await asyncio.gather(
-                *(asyncio.to_thread(dev.release_realtime_source, session_source) for dev in scan_members),
-                return_exceptions=True,
-            )
-            scan_members = ()
-
-        async def stop_scan() -> None:
-            nonlocal beacon_task, preview_task, in_flight_io, active_target, scan_members, stopping
-            stopping = True
-            children = [task for task in (beacon_task, preview_task) if task is not None]
-            for task in children:
-                task.cancel()
-            # Child cancellation is expected. Cancellation of this handler must still
-            # propagate. Drain both tasks before another scan can use this socket.
-            await asyncio.gather(*children, return_exceptions=True)
-            beacon_task = preview_task = None
-            if in_flight_io is not None:
-                # Cancelling the beacon stops its await, not the controller write.
-                await asyncio.gather(asyncio.shield(in_flight_io), return_exceptions=True)
-                in_flight_io = None
-            await release_scan_members()
-            active_target = None
-
-        async def run_preview_solve() -> None:
-            if active_target is None or len(keyframes) < 2 or ws.closed:
-                return
-            snap = list(keyframes)
-            try:
-                solved = await asyncio.to_thread(
-                    solve_sfm_keyframes,
-                    snap,
-                    count=led_count,
-                    strand_count=strand_count,
-                    fast_preview=True,
-                )
-                if not stopping and not ws.closed:
-                    await ws.send_json({"type": "preview_3d", "map": solved})
-            except ValueError as exc:
-                if not stopping and not ws.closed:
-                    try:
-                        await ws.send_json({"type": "preview_status", "message": str(exc)})
-                    except (ConnectionResetError, RuntimeError):
-                        pass
-            except Exception as exc:
-                _LOGGER.debug("Live SfM preview solve skipped: %s", exc)
-
-        async def beacon_loop() -> None:
-            nonlocal stopping, active_target
-            assert active_target is not None and codebook is not None
-            total_slots = codebook.total_frames
-            burst = 0
-            loop = asyncio.get_running_loop()
-            next_tick = loop.time()
-            try:
-                while not stopping and not ws.closed:
-                    for slot in range(total_slots):
-                        if stopping or ws.closed:
-                            return
-                        frame = codebook.frame_colors_for_slot(slot)
-                        is_first = burst == 0 and slot == 0
-                        need_rearm = (not is_first) and (slot == 0) and (burst % 4 == 0)
-                        await send_beacon(frame, arm=is_first, rearm=need_rearm)
-                        now_t = loop.time()
-                        if is_first:
-                            next_tick = now_t
-                        await ws.send_json(
-                            {
-                                "type": "slot",
-                                "burst": burst,
-                                "slot": slot,
-                                "total_slots": total_slots,
-                                "slot_ms": slot_ms,
-                                "server_ms": round(now_t * 1000.0, 1),
-                            }
-                        )
-                        dur_s = max(0.11, min(0.50, slot_ms / 1000.0))
-                        next_tick = max(now_t + 0.06, next_tick + dur_s)
-                        if next_tick - now_t >= 0.08:
-                            await asyncio.sleep(0.025)
-                            if stopping or ws.closed:
-                                return
-                            await send_beacon(frame, arm=False, rearm=False)
-                        rem = next_tick - loop.time()
-                        if rem > 0.005:
-                            await asyncio.sleep(rem)
-                    burst += 1
-            except (ValueError, OSError) as exc:
-                stopping = True
-                active_target = None
-                await release_scan_members()
-                if not ws.closed:
-                    try:
-                        await ws.send_json({"type": "error", "message": str(exc)})
-                    except (ConnectionResetError, RuntimeError):
-                        pass
-            except (asyncio.CancelledError, RuntimeError):
-                return
-
-        try:
-            async for msg in ws:
-                if msg.type != WSMsgType.TEXT:
-                    if msg.type == WSMsgType.ERROR:
+                async for event in session.events():
+                    if not runtime.running or ws.closed:
                         break
+                    await send(event)
+            except ConnectionError:
+                await ws.close()
+            if not runtime.running:
+                await ws.close(code=aiohttp.WSCloseCode.GOING_AWAY)
+
+        async def stop_relay(task: asyncio.Task[None]) -> None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+        scan: LiveCalibrationSession | None = None
+        async with AsyncExitStack() as current:
+            async for msg in ws:
+                if msg.type == WSMsgType.ERROR:
+                    break
+                if msg.type != WSMsgType.TEXT:
                     continue
                 try:
                     payload = json.loads(msg.data)
-                except json.JSONDecodeError:
+                except (ValueError, RecursionError):
                     continue
                 if not isinstance(payload, dict):
                     continue
-                mtype = payload.get("type")
-
-                if mtype == "start":
-                    await stop_scan()
-                    stopping = False
-                    keyframes.clear()
-                    seen_obs_counts.clear()
-                    gid = str(payload.get("group_id") or "")
-                    did = str(payload.get("device_id") or "")
-                    if not gid and did.startswith("group:"):
-                        gid = did[6:]
-                    active_target = manager.groups.get(gid) if gid else manager.devices.get(did)
-                    if active_target is None:
-                        await ws.send_json({"type": "error", "message": "Select a strand or unified group first."})
-                        continue
-                    try:
-                        scan_members = await asyncio.to_thread(active_target.calibration_members)
-                    except ValueError as exc:
-                        active_target = None
-                        await ws.send_json({"type": "error", "message": str(exc)})
-                        continue
-                    strand_count = len(scan_members)
-                    led_count = strand_count * LED_COUNT
-                    total_razer = strand_count * RAZER_COUNT
-                    try:
-                        raw_slot = float(payload.get("slot_ms", 185))
-                        slot_ms = max(120, min(400, int(raw_slot))) if math.isfinite(raw_slot) else 185
-                    except (TypeError, ValueError):
-                        slot_ms = 185
-                    try:
-                        codebook = RedBlueCodebook(total_razer)
-                    except ValueError as exc:
-                        active_target = None
-                        scan_members = ()
-                        await ws.send_json({"type": "error", "message": str(exc)})
-                        continue
-                    await ws.send_json(
-                        {
-                            "type": "started",
-                            "target_name": active_target.name,
-                            "led_count": led_count,
-                            "razer_count": total_razer,
-                            "strand_count": strand_count,
-                            "slot_ms": slot_ms,
-                            "codebook": codebook.to_client_dict(),
-                        }
-                    )
-                    beacon_task = asyncio.create_task(beacon_loop(), name="live-mapper-beacon")
-
-                elif mtype == "set_speed":
-                    try:
-                        raw_slot = float(payload.get("slot_ms", slot_ms))
-                        if math.isfinite(raw_slot):
-                            slot_ms = max(110, min(400, int(raw_slot)))
-                    except (TypeError, ValueError):
-                        pass
-
-                elif mtype == "keyframe":
-                    if stopping or active_target is None or codebook is None:
-                        continue
-                    pts = payload.get("points")
-                    if not isinstance(pts, list) or len(pts) < 6:
-                        continue
-                    total_razer = strand_count * RAZER_COUNT
-                    try:
-                        raw_aspect = float(payload.get("aspect", 4.0 / 3.0))
-                        if not math.isfinite(raw_aspect):
-                            continue
-                        aspect = max(0.4, min(3.0, raw_aspect))
-                    except (TypeError, ValueError):
-                        continue
-                    try:
-                        burst_num = int(payload.get("burst", len(keyframes)))
-                    except (TypeError, ValueError, OverflowError):
-                        burst_num = len(keyframes)
-                    clean_by_idx: dict[int, dict[str, Any]] = {}
-                    for item in pts[: total_razer * 2]:
-                        if not isinstance(item, dict):
-                            continue
-                        try:
-                            idx = int(item["index"])
-                            u_val = float(item["u"])
-                            v_val = float(item["v"])
-                            conf_val = float(item.get("conf", 1.0))
-                        except (KeyError, TypeError, ValueError, OverflowError):
-                            continue
-                        if not (0 <= idx < total_razer):
-                            continue
-                        if not (math.isfinite(u_val) and math.isfinite(v_val) and math.isfinite(conf_val)):
-                            continue
-                        conf_clamped = max(0.1, min(1.0, conf_val))
-                        prev_item = clean_by_idx.get(idx)
-                        if prev_item is None or conf_clamped >= prev_item["conf"]:
-                            clean_by_idx[idx] = {
-                                "index": idx,
-                                "u": max(-2.0, min(2.0, u_val)),
-                                "v": max(-1.0, min(2.0, v_val)),
-                                "conf": conf_clamped,
-                            }
-                        if len(clean_by_idx) >= total_razer:
-                            break
-                    clean_pts = list(clean_by_idx.values())
-                    if len(clean_pts) < 6:
-                        continue
-                    kf = {
-                        "burst": burst_num,
-                        "aspect": aspect,
-                        "points": clean_pts,
-                    }
-                    keyframes.append(kf)
-                    # Keep at most 36 evenly distributed keyframes so BA stays fast
-                    if len(keyframes) > 36:
-                        keyframes.pop(len(keyframes) // 2)
-                    for item in clean_pts:
-                        idx = item["index"]
-                        seen_obs_counts[idx] = seen_obs_counts.get(idx, 0) + 1
-                    multi_r = sum(1 for c in seen_obs_counts.values() if c >= 2)
-                    await ws.send_json(
-                        {
-                            "type": "keyframe_ack",
-                            "keyframes": len(keyframes),
-                            "points_in_keyframe": len(clean_pts),
-                            "unique_razer": len(seen_obs_counts),
-                            "multi_view_razer": multi_r,
-                            "led_views": dict(seen_obs_counts),
-                        }
-                    )
-                    if len(keyframes) >= 2 and (preview_task is None or preview_task.done()):
-                        preview_task = asyncio.create_task(run_preview_solve(), name="live-mapper-preview")
-
-                elif mtype == "finish":
-                    target_to_save, members_to_save = active_target, scan_members
-                    await stop_scan()
-                    if target_to_save is None:
-                        await ws.send_json({"type": "error", "message": "No active scan session."})
-                        continue
-                    try:
-                        solved = await asyncio.to_thread(
-                            solve_sfm_keyframes,
-                            list(keyframes),
-                            count=led_count,
-                            strand_count=strand_count,
-                            fast_preview=False,
+                operation = payload.get("type")
+                try:
+                    if operation == "start":
+                        await current.aclose()
+                        scan = None
+                        gid = str(payload.get("group_id") or "")
+                        did = str(payload.get("device_id") or "")
+                        if not gid and did.startswith("group:"):
+                            gid = did[6:]
+                        target = runtime.groups[gid] if gid else runtime.devices[did]
+                        scan = await current.enter_async_context(
+                            target.live_calibration(slot_ms=payload.get("slot_ms", 185))
                         )
-                        if isinstance(target_to_save, StrandGroup):
-                            saved = await asyncio.to_thread(
-                                target_to_save.mapper_save_result, solved, expected_members=members_to_save
-                            )
-                        else:
-                            saved = await asyncio.to_thread(target_to_save.mapper_save_result, solved)
-                        await ws.send_json({"type": "saved", "map": saved})
-                    except Exception as exc:
-                        await ws.send_json({"type": "error", "message": str(exc)})
-
-                elif mtype == "cancel":
-                    await stop_scan()
-                    keyframes.clear()
-                    seen_obs_counts.clear()
-                    await ws.send_json({"type": "cancelled"})
-        finally:
-            # A disconnect can cancel the handler during teardown. Finish the
-            # controller release even then, and preserve the handler's cancellation.
-            cleanup = asyncio.create_task(stop_scan())
-            try:
-                await asyncio.shield(cleanup)
-            except asyncio.CancelledError:
-                await cleanup
-                raise
+                        await send({"type": "started", **scan.info})
+                        sender = asyncio.create_task(relay(scan), name="live-mapper-events")
+                        current.push_async_callback(stop_relay, sender)
+                    elif operation == "cancel":
+                        await current.aclose()
+                        scan = None
+                        await send({"type": "cancelled"})
+                    elif operation == "finish":
+                        if scan is None:
+                            raise ValueError("No active scan session.")
+                        try:
+                            saved = await scan.finish()
+                        except EngineNotRunningError:
+                            raise
+                        except asyncio.CancelledError:
+                            # Shutdown can cancel the session's solve while this
+                            # request is still waiting for its result.
+                            if not runtime.running and not ws.closed:
+                                await ws.close(code=aiohttp.WSCloseCode.GOING_AWAY)
+                            raise
+                        except Exception as exc:
+                            await send({"type": "error", "message": str(exc)})
+                            continue
+                        finally:
+                            await current.aclose()
+                            scan = None
+                        await send({"type": "saved", "map": saved})
+                    elif operation == "set_speed" and scan is not None:
+                        scan.set_speed(payload.get("slot_ms"))
+                    elif operation == "keyframe" and scan is not None:
+                        progress = scan.submit_keyframe(
+                            payload.get("points"), aspect=payload.get("aspect", 4 / 3), burst=payload.get("burst"),
+                        )
+                        if progress is not None:
+                            await send({"type": "keyframe_ack", **progress})
+                except KeyError:
+                    await send({"type": "error", "message": "Select a strand or unified group first."})
+                except ConnectionError:
+                    break
+                except (ValueError, OSError) as exc:
+                    await send({"type": "error", "message": str(exc)})
 
     @websocket
     async def handle_ws(ws: web.WebSocketResponse) -> None:

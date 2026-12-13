@@ -15,6 +15,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
+from aiohttp import WSCloseCode, WSMsgType
 from aiohttp.test_utils import AioHTTPTestCase
 from govee_h6870.devices import DeviceCapabilities
 from govee_h6870.effects.mapper_sfm import (
@@ -33,7 +34,7 @@ from govee_h6870.effects.spatial import (
     generate_cone_spiral,
     razer_index_to_physical_250,
 )
-from govee_h6870.engine.server import KEY_MANAGER, create_app
+from govee_h6870.engine.server import KEY_MANAGER, KEY_RUNTIME, create_app
 
 
 def _dot(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
@@ -355,6 +356,72 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
         for burst in range(2):
             await ws.send_json({"type": "keyframe", "burst": burst, "points": points})
 
+    async def test_group_alias_speed_restart_and_failed_start_on_one_connection(self):
+        engine = self.app[KEY_RUNTIME]
+        room = await engine.create_group(name="Pair", member_ids=list(engine.devices))
+        async with self.client.ws_connect("/ws/mapper") as ws, asyncio.timeout(5):
+            await ws.send_json({"type": "start", "device_id": "group:" + room.id, "slot_ms": "bad"})
+            started = await ws.receive_json()
+            self.assertEqual(started["type"], "started")
+            self.assertEqual(started["slot_ms"], 185)
+            self.assertEqual(started["strand_count"], 2)
+            self.assertEqual((await ws.receive_json())["type"], "slot")
+            await ws.send_json({"type": "set_speed", "slot_ms": 1})
+            while (await ws.receive_json())["slot_ms"] != 110:
+                pass
+            await ws.send_json({"type": "start", "device_id": "missing"})
+            self.assertIn("Select a strand", (await self._next_result(ws))["message"])
+            self.assertTrue(all(d._owner is None for d in engine.manager.ordered_devices()))
+            self.assertFalse(engine._scans)
+            await ws.send_json({"type": "finish"})
+            self.assertIn("No active scan", (await ws.receive_json())["message"])
+            await ws.send_json({"type": "start", "device_id": next(iter(engine.devices))})
+            self.assertEqual((await ws.receive_json())["strand_count"], 1)
+            await ws.send_json({"type": "cancel"})
+            self.assertEqual(await self._next_result(ws), {"type": "cancelled"})
+            self.assertFalse(engine._scans)
+
+    async def test_stopping_runtime_ends_active_mapper_connection(self):
+        engine = self.app[KEY_RUNTIME]
+        device = engine.manager.ordered_devices()[0]
+        async with self.client.ws_connect("/ws/mapper") as ws, asyncio.timeout(4):
+            await ws.send_json({"type": "start", "device_id": device.id})
+            self.assertEqual((await ws.receive_json())["type"], "started")
+            self.assertEqual((await ws.receive_json())["type"], "slot")
+            await engine.stop()
+            while (message := await ws.receive()).type == WSMsgType.TEXT:
+                pass
+            self.assertEqual(message.type, WSMsgType.CLOSE)
+            self.assertEqual(message.data, WSCloseCode.GOING_AWAY)
+            self.assertIsNone(device._owner)
+            self.assertFalse(engine._scans)
+
+    async def test_shutdown_during_final_solve_discards_the_result(self):
+        engine = self.app[KEY_RUNTIME]
+        device = engine.manager.ordered_devices()[0]
+        entered, resume = threading.Event(), threading.Event()
+
+        def delayed(*_args, count, **_kwargs):
+            entered.set()
+            resume.wait(5)
+            return {"leds": [{"x": 1, "y": 2, "z": 3}] * count}
+
+        with patch("govee_h6870.engine.live_calibration.solve_sfm_keyframes", delayed):
+            async with self.client.ws_connect("/ws/mapper") as ws, asyncio.timeout(4):
+                try:
+                    await ws.send_json({"type": "start", "device_id": device.id})
+                    self.assertEqual((await ws.receive_json())["type"], "started")
+                    await ws.send_json({"type": "finish"})
+                    self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                    await engine.stop()
+                    while (message := await ws.receive()).type == WSMsgType.TEXT:
+                        pass
+                    self.assertEqual(message.type, WSMsgType.CLOSE)
+                    self.assertEqual(message.data, WSCloseCode.GOING_AWAY)
+                finally:
+                    resume.set()
+        self.assertFalse(device.map_file.exists())
+
     async def test_incompatible_layout_rejected_before_scan_or_fixed_angle_solve(self):
         dev = self.app[KEY_MANAGER].ordered_devices()[0]
         async with self.client.ws_connect("/ws/mapper") as ws:
@@ -387,7 +454,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
             return {"leds": [{"x": 1, "y": 2, "z": 3}] * count}
 
         with (
-            patch("govee_h6870.engine.server.solve_sfm_keyframes", side_effect=solve) as solver,
+            patch("govee_h6870.engine.live_calibration.solve_sfm_keyframes", side_effect=solve) as solver,
             patch.object(dev, "mapper_save_result", wraps=dev.mapper_save_result) as save,
         ):
             async with self.client.ws_connect("/ws/mapper") as ws:
@@ -416,7 +483,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
                 return {"source": "old"}
             return {"source": "new"}
 
-        with patch("govee_h6870.engine.server.solve_sfm_keyframes", side_effect=solve):
+        with patch("govee_h6870.engine.live_calibration.solve_sfm_keyframes", side_effect=solve):
             async with self.client.ws_connect("/ws/mapper") as ws:
                 try:
                     for dev in (first, second):
@@ -445,7 +512,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
             release.wait(8)
             return {"leds": [{"x": 7, "y": 8, "z": 9}] * count}
 
-        with patch("govee_h6870.engine.server.solve_sfm_keyframes", side_effect=solve):
+        with patch("govee_h6870.engine.live_calibration.solve_sfm_keyframes", side_effect=solve):
             async with self.client.ws_connect("/ws/mapper") as ws:
                 await ws.send_json({"type": "start", "group_id": group.id})
                 self.assertEqual((await self._next_result(ws))["type"], "started")
