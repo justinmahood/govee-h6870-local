@@ -320,7 +320,8 @@ class H6870Device:
                 or self.hardware_id != check.hardware_id or not isinstance(self._output, H6870Driver)):
             return
         kelvin = self.kelvin if self.mode == "white" else 0
-        rgb = (0, 0, 0) if kelvin else tuple(self.rgb)
+        r, g, b = self.rgb
+        rgb = (0, 0, 0) if kelvin else (r, g, b)
         with self._io_lock:
             if time.monotonic() > check.deadline or not active():
                 return
