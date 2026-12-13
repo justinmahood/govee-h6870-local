@@ -29,6 +29,7 @@ from ..rendering.composer import (
     SyntheticAudioGenerator,
     designer_schema_dict,
 )
+from .camera_map import CalibrationConflictError
 from .config import EngineConfig, atomic_write_json, parse_cli_args
 from .device_manager import DeviceManager, H6870Device
 from .groups import GroupCommandError, StrandGroup
@@ -65,12 +66,13 @@ async def runtime_errors(
         return web.json_response({"error": str(exc)}, status=503)
 
 
-async def _json_object(request: web.Request) -> dict[str, Any]:
+async def _json_object(request: web.Request, *, allow_empty: bool = False) -> dict[str, Any]:
     runtime = request.app[KEY_RUNTIME]
     if not runtime.running:
         raise EngineNotRunningError("The engine is not running")
     try:
-        body = await request.json()
+        # read() caches the bytes for json(), including chunked requests.
+        body = {} if allow_empty and not await request.read() else await request.json()
     except (ValueError, LookupError, RecursionError) as exc:
         raise ValueError("Invalid JSON body") from exc
     if not runtime.running:
@@ -366,51 +368,6 @@ def create_app(
     async def handle_group_xmodel(req: web.Request) -> web.Response:
         return await _target_xmodel(req, "group")
 
-    async def handle_group_mapper_pattern(req: web.Request) -> web.Response:
-        grp = manager.groups.get(req.match_info["id"])
-        if not grp:
-            return web.json_response({"error": "Group not found"}, status=404)
-        body = await req.json()
-        try:
-            await asyncio.to_thread(
-                grp.mapper_show_pattern,
-                str(body.get("mode", "off")),
-                int(body.get("k", 0)),
-                bool(body.get("arm", False)),
-                "mapper:" + str(body.get("session", "default")),
-            )
-        except ValueError as exc:
-            return web.json_response({"error": str(exc)}, status=409)
-        return web.json_response({"ok": True})
-
-    async def handle_group_mapper_capture(req: web.Request) -> web.Response:
-        grp = manager.groups.get(req.match_info["id"])
-        if not grp:
-            return web.json_response({"error": "Group not found"}, status=404)
-        body = await req.json()
-        cnt = await asyncio.to_thread(grp.mapper_add_capture, float(body["angle_deg"]), body.get("points", []))
-        return web.json_response({"ok": True, "captures": cnt})
-
-    async def handle_group_mapper_reset(req: web.Request) -> web.Response:
-        grp = manager.groups.get(req.match_info["id"])
-        if not grp:
-            return web.json_response({"error": "Group not found"}, status=404)
-        body = await req.json() if req.can_read_body else {}
-        await asyncio.to_thread(grp.mapper_reset)
-        if body.get("clear_saved"):
-            await asyncio.to_thread(grp.mapper_clear_saved)
-        return web.json_response({"ok": True})
-
-    async def handle_group_mapper_solve(req: web.Request) -> web.Response:
-        grp = manager.groups.get(req.match_info["id"])
-        if not grp:
-            return web.json_response({"error": "Group not found"}, status=404)
-        try:
-            res = await asyncio.to_thread(grp.mapper_solve)
-            return web.json_response(res)
-        except Exception as exc:
-            return web.json_response({"error": str(exc)}, status=400)
-
     async def handle_command(req: web.Request) -> web.Response:
         dev_id = req.match_info["id"]
         try:
@@ -433,46 +390,41 @@ def create_app(
     async def handle_device_map(req: web.Request) -> web.Response:
         return await _target_map(req, "device")
 
-    async def handle_mapper_pattern(req: web.Request) -> web.Response:
-        dev = manager.devices.get(req.match_info["id"])
-        if not dev:
-            return web.json_response({"error": "Device not found"}, status=404)
-        body = await req.json()
+    async def handle_mapper(req: web.Request) -> web.Response:
+        group = req.match_info["kind"] == "groups"
+        operation = req.match_info["operation"]
         try:
-            await asyncio.to_thread(dev.mapper_show_pattern, str(body.get("mode", "off")),
-                                    int(body.get("k", 0)), bool(body.get("arm", False)),
-                                    "mapper:" + str(body.get("session", "default")))
+            # Bind before reading the body, just as for light commands.
+            target = (runtime.groups if group else runtime.devices)[req.match_info["id"]]
+            if operation == "solve":
+                return web.json_response(await target.solve_calibration())
+            if operation == "reset":
+                body = await _json_object(req, allow_empty=True)
+                await target.reset_calibration(clear_saved=body.get("clear_saved", False))
+                return web.json_response({"ok": True})
+
+            body = await _json_object(req)
+            if operation == "capture":
+                if "angle_deg" not in body:
+                    raise ValueError("Expected angle_deg")
+                count = await target.add_calibration_capture(body["angle_deg"], body.get("points", []))
+                return web.json_response({"ok": True, "captures": count})
+            try:
+                await target.show_calibration_pattern(
+                    body.get("mode", "off"), k=body.get("k", 0),
+                    arm=body.get("arm", False), session=body.get("session", "default"),
+                )
+            except CalibrationConflictError as exc:
+                return web.json_response({"error": str(exc)}, status=409)
+            return web.json_response({"ok": True})
+        except KeyError:
+            kind = "Group" if group else "Device"
+            return web.json_response({"error": f"{kind} not found"}, status=404)
         except ValueError as exc:
-            return web.json_response({"error": str(exc)}, status=409)
-        return web.json_response({"ok": True})
-
-    async def handle_mapper_capture(req: web.Request) -> web.Response:
-        dev = manager.devices.get(req.match_info["id"])
-        if not dev:
-            return web.json_response({"error": "Device not found"}, status=404)
-        body = await req.json()
-        cnt = await asyncio.to_thread(dev.mapper_add_capture, float(body["angle_deg"]), body.get("points", []))
-        return web.json_response({"ok": True, "captures": cnt})
-
-    async def handle_mapper_reset(req: web.Request) -> web.Response:
-        dev = manager.devices.get(req.match_info["id"])
-        if not dev:
-            return web.json_response({"error": "Device not found"}, status=404)
-        body = await req.json() if req.can_read_body else {}
-        await asyncio.to_thread(dev.mapper_reset)
-        if body.get("clear_saved"):
-            await asyncio.to_thread(dev.mapper_clear_saved)
-        return web.json_response({"ok": True})
-
-    async def handle_mapper_solve(req: web.Request) -> web.Response:
-        dev = manager.devices.get(req.match_info["id"])
-        if not dev:
-            return web.json_response({"error": "Device not found"}, status=404)
-        try:
-            res = await asyncio.to_thread(dev.mapper_solve)
-            return web.json_response(res)
-        except Exception as exc:
             return web.json_response({"error": str(exc)}, status=400)
+        except OSError as exc:
+            _LOGGER.warning("Calibration %s failed for %s: %s", operation, req.match_info["id"], exc)
+            return web.json_response({"error": f"Calibration {operation} failed"}, status=502)
 
     async def handle_sendspin(req: web.Request) -> web.Response:
         if req.method == "POST":
@@ -1463,10 +1415,9 @@ def create_app(
             web.post("/api/groups/{id}/speech/arm", handle_group_speech_arm),
             web.get("/api/groups/{id}/map", handle_group_map),
             web.get("/api/groups/{id}/xmodel", handle_group_xmodel),
-            web.post("/api/groups/{id}/mapper/pattern", handle_group_mapper_pattern),
-            web.post("/api/groups/{id}/mapper/capture", handle_group_mapper_capture),
-            web.post("/api/groups/{id}/mapper/reset", handle_group_mapper_reset),
-            web.post("/api/groups/{id}/mapper/solve", handle_group_mapper_solve),
+            web.post(
+                "/api/{kind:devices|groups}/{id}/mapper/{operation:pattern|capture|reset|solve}", handle_mapper,
+            ),
             web.post("/api/discover", handle_discover),
             web.get("/api/sendspin", handle_sendspin),
             web.post("/api/sendspin", handle_sendspin),
@@ -1477,10 +1428,6 @@ def create_app(
             web.post("/api/devices/{id}/speech/arm", handle_device_speech_arm),
             web.get("/api/devices/{id}/map", handle_device_map),
             web.get("/api/devices/{id}/xmodel", handle_xmodel),
-            web.post("/api/devices/{id}/mapper/pattern", handle_mapper_pattern),
-            web.post("/api/devices/{id}/mapper/capture", handle_mapper_capture),
-            web.post("/api/devices/{id}/mapper/reset", handle_mapper_reset),
-            web.post("/api/devices/{id}/mapper/solve", handle_mapper_solve),
         ]
     )
     if wled.enabled:

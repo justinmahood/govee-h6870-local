@@ -28,7 +28,7 @@ from ..rendering.geometry import (
 )
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 from .arbiter import SYNC_POLICIES, FrameSource
-from .camera_map import camera_metadata, decode_camera_map
+from .camera_map import CalibrationConflictError, camera_metadata, decode_camera_map
 from .commands import MAX_CUSTOM_COLORS, normalize_command
 from .config import atomic_write_json
 from .pacing import FramePacer
@@ -1012,9 +1012,9 @@ class StrandGroup:
                 raise ValueError("Group has been removed")
             members = tuple(self.members())
             if not members or len(members) != len(self.member_ids):
-                raise ValueError("All group members must be registered to calibrate")
+                raise CalibrationConflictError("All group members must be registered to calibrate")
             if any(not supports_h6870_calibration(d.capabilities) for d in members):
-                raise ValueError("Group calibration requires H6870 calibration frames")
+                raise CalibrationConflictError("Group calibration requires H6870 calibration frames")
             if expected is not None and members != expected:
                 raise ValueError("Group membership or order changed during calibration. Start a new scan.")
             return members

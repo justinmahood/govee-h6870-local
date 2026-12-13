@@ -30,7 +30,7 @@ from ..rendering.composer import ComposedEffectRenderer, EffectPreset
 from ..rendering.geometry import normalize_yaw_deg
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
-from .camera_map import camera_metadata, decode_camera_map
+from .camera_map import CalibrationConflictError, camera_metadata, decode_camera_map
 from .commands import normalize_command
 from .config import atomic_write_json
 from .driver_registry import DriverDiscovery, DriverRegistry, close_after_failure, discovery_replies
@@ -1073,7 +1073,7 @@ class H6870Device:
     def _calibration_count(self) -> int:
         count = self.capabilities.calibration_pixel_count
         if not count:
-            raise ValueError("This device does not support camera calibration")
+            raise CalibrationConflictError("This device does not support camera calibration")
         return count
 
     @serialized
@@ -1086,9 +1086,9 @@ class H6870Device:
             return
         count = self._calibration_count()
         if not arm and self._owner != source:
-            raise ValueError("Start a calibration session before sending patterns")
+            raise CalibrationConflictError("Start a calibration session before sending patterns")
         if not self._arbiter.try_acquire(FrameSource("mapper", source, override="mapper"), ttl_s=5.0):
-            raise ValueError("Another session is controlling the strand")
+            raise CalibrationConflictError("Another session is controlling the strand")
         had_owner = self._owner == source
         self._take_owner(source)
         try:
@@ -1130,9 +1130,9 @@ class H6870Device:
             raise ValueError("Device has been removed")
         count = self._calibration_count()
         if not arm and self._owner != source:
-            raise ValueError("Start a calibration session before sending patterns")
+            raise CalibrationConflictError("Start a calibration session before sending patterns")
         if not self._arbiter.try_acquire(FrameSource("mapper", source, override="mapper"), ttl_s=5.0):
-            raise ValueError("Another session is controlling the strand")
+            raise CalibrationConflictError("Another session is controlling the strand")
         self._take_owner(source)
         self._stop_stream()
         frame = list(leds_243[:count])
@@ -1193,7 +1193,7 @@ class H6870Device:
             raise ValueError("Device has been removed")
         self._calibration_count()
         if not supports_h6870_calibration(self.capabilities):
-            raise ValueError("Camera calibration requires H6870 calibration frames")
+            raise CalibrationConflictError("Camera calibration requires H6870 calibration frames")
         return (self,)
 
     def mapper_solve(self) -> dict[str, Any]:

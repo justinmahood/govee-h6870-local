@@ -185,10 +185,10 @@ class RuntimeTarget:
 
         def show(target: H6870Device | StrandGroup) -> None:
             if mode == "single":
-                devices = target.calibration_members() if isinstance(target, StrandGroup) else (target,)
-                count = sum(d.capabilities.calibration_pixel_count for d in devices)
-                if not count:
-                    raise ValueError("This device does not support camera calibration")
+                if isinstance(target, StrandGroup):
+                    count = sum(d.capabilities.calibration_pixel_count for d in target.calibration_members())
+                else:
+                    count = target._calibration_count()
                 if not 0 <= k < count:
                     raise ValueError(f"Calibration index {k} out of range for {count} addresses")
             target.mapper_show_pattern(mode, k, arm, source)
