@@ -12,13 +12,10 @@ import threading
 
 from typing import TYPE_CHECKING
 
-from .. import __version__ as VERSION
-from ..engine import EngineRuntime, PixelInput, PixelTarget
-from ..protocol import LED_COUNT
-from ..rendering.geometry import pixel_spans
+from ._bindings import LED_COUNT, VERSION, EngineRuntime, PixelInput, PixelTarget, pixel_spans
 
 if TYPE_CHECKING:
-    from ..engine import DeviceManager
+    from ._bindings import DeviceManager
 
 _LOGGER = logging.getLogger(__name__)
 

@@ -3,7 +3,7 @@
 from collections.abc import Callable
 from typing import Any
 
-from ..engine import DeviceManager, EngineRuntime
+from ._bindings import DeviceManager, EngineRuntime
 
 
 def status_publisher(host: EngineRuntime | DeviceManager, name: str) -> Callable[[dict[str, Any]], None]:

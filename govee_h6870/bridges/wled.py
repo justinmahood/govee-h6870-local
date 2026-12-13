@@ -27,21 +27,16 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any
 
-from .._async import drain
-from ..devices import DeviceCapabilities
-from ..engine import (
-    AudioInput, ControlSnapshot, DeviceControl, EngineNotRunningError, EngineRuntime, atomic_write_json,
+from ._bindings import (
+    LED_COUNT, PALETTES, STREAM_EFFECTS, AudioInput, AudioState, ControlSnapshot, DeviceCapabilities,
+    DeviceControl, EngineNotRunningError, EngineRuntime, atomic_write_json, drain, pixel_spans, primary_lan_ip,
 )
-from ..protocol import LED_COUNT, PALETTES, primary_lan_ip
-from ..rendering.audio_features import AudioState
-from ..rendering.geometry import pixel_spans
-from ..rendering.spatial import STREAM_EFFECTS
 from ._host import status_publisher
 
 if TYPE_CHECKING:
     from aiohttp import web
 
-    from ..engine import DeviceManager, H6870Device
+    from ._bindings import DeviceManager, H6870Device
 
 _LOGGER = logging.getLogger(__name__)
 

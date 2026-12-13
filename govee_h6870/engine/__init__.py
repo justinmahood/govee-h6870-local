@@ -1,5 +1,6 @@
 """Headless lighting runtime, driver registration, configuration and arbitration."""
 
+from .._async import drain
 from ..devices import DeviceCapabilities, DeviceDriver
 from ..rendering import Frame, FrameOutput, RGB, check_frame_size
 from ..rendering.audio_features import AudioState, SPECTRUM_BINS
@@ -65,6 +66,7 @@ __all__ = [
     "atomic_write_json",
     "atomic_write_text",
     "check_frame_size",
+    "drain",
     "parse_cli_args",
     "validate_device_entry",
 ]

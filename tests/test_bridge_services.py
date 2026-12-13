@@ -17,7 +17,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
 from govee_h6870.bridges import BridgeConfig, BridgeServices, DdpArtnetReceiver, WledBridge
-from govee_h6870.engine import AudioInput, EngineConfig, EngineNotRunningError, EngineRuntime
+from govee_h6870.engine import AudioInput, DeviceManager, EngineConfig, EngineNotRunningError, EngineRuntime
 from govee_h6870.server import KEY_DDP_RX, KEY_MANAGER, KEY_RUNTIME, KEY_SENDSPIN, KEY_WLED, create_app
 from govee_h6870.rendering.audio_features import AudioState
 
@@ -931,7 +931,7 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
         for source in ("ddp", None, []):
             with self.assertRaises(ValueError):
                 AudioInput(Mock(), source)
-        primary = BridgeServices(Mock(), self.config).sendspin
+        primary = BridgeServices(Mock(spec=DeviceManager), self.config).sendspin
         for color in ([True, 0, 0], [256, 0, 0], [-1, 0, 0], [1.0, 2.0, 3.0], (1, 2), (1, 2, 3, 4), None):
             primary._on_color(SimpleNamespace(color=SimpleNamespace(primary=color)))
             self.assertEqual(primary.audio.album_colors, [])

@@ -9,17 +9,13 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .._async import drain
-from ..engine import EngineRuntime
-from ..rendering.audio_features import AudioState
+from ._bindings import AudioState, DeviceManager, EngineConfig, EngineRuntime, drain
 from .ddp import DdpArtnetReceiver
 from .sendspin import SendspinVisualizerBridge
 from .wled import WledBridge
 
 if TYPE_CHECKING:
     from aiohttp import web
-
-    from ..engine import DeviceManager, EngineConfig
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -57,11 +53,15 @@ class BridgeServices:
     """Construct the configured bridges once, without starting any listeners."""
 
     def __init__(self, manager: EngineRuntime | DeviceManager, config: BridgeConfig | EngineConfig) -> None:
-        if not isinstance(config, BridgeConfig):
+        if isinstance(config, EngineConfig):
             config = BridgeConfig.from_engine_config(config)
+        elif not isinstance(config, BridgeConfig):
+            raise TypeError("Use BridgeConfig from the same installation as BridgeServices")
         # Existing low-level hosts pass a standalone manager. Runtime hosts
         # also reserve their input channels alongside embedded producers.
         self._runtime = manager if isinstance(manager, EngineRuntime) else None
+        if self._runtime is None and not isinstance(manager, DeviceManager):
+            raise TypeError("Use EngineRuntime or DeviceManager from the same installation as BridgeServices")
         self.ddp = DdpArtnetReceiver(
             manager, ddp_port=config.ddp_port, artnet_port=config.artnet_port,
         )

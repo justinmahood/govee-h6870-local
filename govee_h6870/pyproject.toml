@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "govee-h6870-engine"
-version = "0.1.0"
+version = "0.1.1"
 description = "Embeddable lighting engine with device drivers, groups, effects, calibration and live inputs."
 readme = "standalone/README.md"
 license = "MIT"
