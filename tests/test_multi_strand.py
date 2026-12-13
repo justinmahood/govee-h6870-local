@@ -412,6 +412,28 @@ class TestMultiStrandServer(AioHTTPTestCase):
             self.assertEqual(info["sendspin"], edited["sendspin"])
             self.assertEqual(info["wled"], update["wled"])
 
+    async def test_sendspin_rejects_invalid_edits_before_side_effects(self):
+        primary = self.app[KEY_SENDSPIN]
+        previous = primary.status_dict()
+        with patch.object(primary, "reconnect") as reconnect, patch.object(primary, "publish_status") as publish:
+            for body in (
+                "{", "[]", "null", '{"latency_ms": true}', '{"latency_ms": null}',
+                '{"latency_ms": 1.5}', '{"latency_ms": "25"}', '{"latency_ms": []}',
+                '{"latency_ms": 125, "reconnect": "false"}',
+            ):
+                with self.subTest(body=body):
+                    response = await self.client.post(
+                        "/api/sendspin", data=body, headers={"Content-Type": "application/json"},
+                    )
+                    self.assertEqual(response.status, 400)
+                    self.assertIn("error", await response.json())
+            await self.app[KEY_RUNTIME].stop()
+            response = await self.client.post("/api/sendspin", json={"latency_ms": 123, "reconnect": True})
+            self.assertEqual(response.status, 503)
+            reconnect.assert_not_awaited()
+            publish.assert_not_called()
+            self.assertEqual(primary.status_dict(), previous)
+
     async def test_slow_websocket_recovers_full_current_state_and_continues(self):
         engine = self.app[KEY_RUNTIME]
         await asyncio.to_thread(engine.manager.add_virtual_device, {"device_id": "desk", "pixel_count": 2})

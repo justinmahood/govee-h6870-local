@@ -237,12 +237,9 @@ class SendspinVisualizerBridge:
                     task.result()
         finally:
             self._task = self._render_task = None
-            client, self._client = self._client, None
-            self.connected = self.streaming = False
             try:
-                if client is not None:
-                    with suppress(Exception):
-                        await client.disconnect()
+                if self._client is not None or self.connected or self.streaming:
+                    await self._disconnect(self._client)
             finally:
                 # An embedded host may already have drained the runtime.
                 if self.audio_input is not None:
@@ -254,6 +251,8 @@ class SendspinVisualizerBridge:
             return
         self._last_frame_rx_t = time.monotonic()
         if not self.streaming:
+            # A track can restart before the render loop releases the previous one.
+            self._release_pending = False
             self.streaming = True
             self.publish_status()
         for fr in frames:
@@ -307,12 +306,29 @@ class SendspinVisualizerBridge:
     def _on_stream_clear(self, _roles: Any) -> None:
         self._reset_audio_buffers()
 
-    def _on_stream_end(self, _roles: Any) -> None:
+    def _end_stream(self) -> None:
         self._reset_audio_buffers()
+        if self.streaming:
+            self._release_pending = True
         self.streaming = False
         self.audio.playing = False
-        self._release_pending = True
-        self.publish_status()
+
+    def _on_stream_end(self, _roles: Any) -> None:
+        if self.streaming:
+            self._end_stream()
+            self.publish_status()
+
+    async def _disconnect(self, client: Any) -> None:
+        # Queued frames must no longer be accepted while disconnect() yields.
+        self._client = None
+        self.connected = False
+        self._end_stream()
+        try:
+            if client is not None:
+                with suppress(Exception):
+                    await drain(client.disconnect())
+        finally:
+            self.publish_status()
 
     def _on_group_update(self, payload: Any) -> None:
         pb = getattr(payload, "playback_state", None)
@@ -396,7 +412,7 @@ class SendspinVisualizerBridge:
                 client.add_stream_clear_listener(self._on_stream_clear)
                 client.add_stream_end_listener(self._on_stream_end)
                 client.add_group_update_listener(self._on_group_update)
-                client.add_disconnect_listener(lambda: disconnected.set())
+                client.add_disconnect_listener(disconnected.set)
 
                 await client.connect(self.url)
                 self._client = client
@@ -418,16 +434,7 @@ class SendspinVisualizerBridge:
             except Exception as exc:
                 _LOGGER.warning("Sendspin connection to %s failed (%s); retrying in %.0fs", self.url, exc, backoff)
             finally:
-                self.connected = False
-                if self.streaming:
-                    self._on_stream_end(None)
-                if client:
-                    try:
-                        await client.disconnect()
-                    except Exception:
-                        pass
-                self._client = None
-                self.publish_status()
+                await self._disconnect(client)
 
             if self._stop:
                 return

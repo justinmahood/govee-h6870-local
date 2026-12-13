@@ -410,7 +410,9 @@ An embedded bridge can publish a public status change from an event callback or 
 
 The bridge owns the current status. Hosts that include it in a UI should read it directly when preparing initial and recovery snapshots. Publish on changes such as connecting or disconnecting. Audio samples and pixels use the dedicated input APIs.
 
-`BridgeServices.status()` returns the current public `sendspin` and `wled` objects. The HTTP host uses these for `/api/info` and every WebSocket snapshot. Between snapshots the bridges publish `sendspin_status` and `wled_status` changes. Pairing tokens are available only through the dedicated `GET /api/sendspin` response.
+`BridgeServices.status()` returns the current public `sendspin` and `wled` objects. The HTTP host uses these for `/api/info` and every WebSocket snapshot. Between snapshots the bridges publish `sendspin_status` and `wled_status` changes, including stream timeouts and changes to WLED listeners. Pairing tokens are available only through the dedicated `GET /api/sendspin` response.
+
+`POST /api/sendspin` accepts a JSON object with optional integer `latency_ms` and boolean `reconnect` fields. The bridge clamps latency to −500 through 2000 ms. Invalid input returns HTTP 400 before applying either change. A stopped runtime returns HTTP 503.
 
 ## Runtime and storage
 
