@@ -224,6 +224,35 @@ class TestVirtualInventory(unittest.TestCase):
         manager.close_all()
         self.assertNotIn("second", self.start().devices)
 
+    def test_factory_output_is_closed_if_strand_construction_or_persistence_fails(self):
+        manager = self.start()
+        with patch("govee_h6870.engine.device_manager.H6870Device", side_effect=ValueError("strand")):
+            with self.assertRaisesRegex(ValueError, "strand"):
+                manager._add_device("192.0.2.1")
+        self.lan.return_value.close.assert_called_once()
+        driver = VirtualDriver(37)
+        with (
+            patch("govee_h6870.engine.driver_registry.VirtualDriver", return_value=driver),
+            patch.object(manager, "_save_inventory", side_effect=OSError("storage full")),
+            self.assertRaisesRegex(OSError, "storage full"),
+        ):
+            manager.add_virtual_device(self.demo)
+        with self.assertRaisesRegex(OSError, "closed"):
+            driver.set_power(True)
+        self.assertFalse(manager.devices)
+        self.assertFalse(manager.ordered_devices())
+
+    def test_builtins_share_factory_path_and_rediscovery_reuses_the_driver(self):
+        manager = self.start()
+        with patch.object(manager._drivers, "_create", wraps=manager._drivers._create) as create:
+            virtual = manager.add_virtual_device(self.demo)
+            strand = manager._add_device("192.0.2.7", hardware_id="AA:01")
+            again = manager._add_device("192.0.2.8", hardware_id="AA:01")
+        self.assertIs(strand, again)
+        self.assertEqual((strand.ip, virtual.driver_type), ("192.0.2.8", "virtual"))
+        self.assertEqual([call.args[0].driver for call in create.call_args_list], ["virtual", "h6870"])
+        self.lan.assert_called_once_with("192.0.2.7")
+
     def test_preflight_rejects_bad_seeds_before_any_lan_io(self):
         physical = {"ip": "192.0.2.1"}
         for invalid in ({"name": ""}, {"name": False}, {"name": []}, {"name": 0},
