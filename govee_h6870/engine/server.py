@@ -111,11 +111,9 @@ def _designer_changes(runtime: EngineRuntime, payload: dict[str, Any]) -> dict[s
         device_id, group_id = payload.get("device_id", ""), payload.get("group_id", "")
         if not isinstance(device_id, str) or not isinstance(group_id, str):
             raise ValueError("Expected string device and group IDs")
-        if not group_id and device_id.startswith("group:"):
-            group_id = device_id[6:]
         # An explicit missing ID must never route live frames to another device.
-        if group_id:
-            changes["target"] = runtime.groups.get(group_id)
+        if group_id or device_id.startswith("group:"):
+            changes["target"] = runtime.groups.get(group_id or device_id[6:])
         elif device_id:
             changes["target"] = runtime.devices.get(device_id)
         else:
@@ -515,8 +513,11 @@ def create_app(
                         if ws.closed:
                             return
                         index += 1
-                        await send_frame(frame, index)
-                except (ConnectionError, EngineNotRunningError):
+                        try:
+                            await send_frame(frame, index)
+                        except ConnectionError:
+                            break
+                except EngineNotRunningError:
                     pass
                 except Exception:
                     _LOGGER.exception("Designer preview failed")
