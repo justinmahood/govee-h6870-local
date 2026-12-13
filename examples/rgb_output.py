@@ -13,55 +13,88 @@ from govee_h6870.engine import DriverConfig, DriverRegistry, EngineConfig, Engin
 from govee_h6870.rendering import Frame, RGB, check_frame_size
 
 
+def _pixel(rgb: RGB) -> RGB:
+    if not isinstance(rgb, (tuple, list)) or len(rgb) != 3 or any(
+        type(channel) is not int or not 0 <= channel <= 255 for channel in rgb
+    ):
+        raise ValueError("Expected three RGB bytes per pixel")
+    return rgb[0], rgb[1], rgb[2]
+
+
+def _brightness(value: int) -> int:
+    if type(value) is not int or not 1 <= value <= 100:
+        raise ValueError("Expected brightness between 1 and 100")
+    return value
+
+
 class RGBStreamDriver:
     """Send fixed-size, headerless RGB frames to an owned binary stream."""
 
     def __init__(self, stream: BinaryIO, count: int) -> None:
         self.capabilities = DeviceCapabilities(pixel_count=count)
-        self.pixel_count = count
+        self._stream_level: int | None = None
         self.reverse = False
         self._stream = stream
         self._on = False
         self._level = 100
         self._pixels: tuple[RGB, ...] = ((0, 0, 0),) * count
 
-    def _display(self) -> None:
-        # Keep the logical frame unscaled so repeated dimming never loses detail.
-        pixels = self._pixels[::-1] if self.reverse else self._pixels
-        level = self._level if self._on else 0
-        data = bytes((channel * level + 50) // 100 for rgb in pixels for channel in rgb)
+    @property
+    def pixel_count(self) -> int:
+        return self.capabilities.pixel_count
+
+    def _check_open(self) -> None:
+        if self._stream.closed:
+            raise OSError("RGB stream is closed")
+
+    def _display(self, pixels: tuple[RGB, ...], *, on: bool, level: int) -> None:
+        ordered = pixels[::-1] if self.reverse else pixels
+        scale = level if on else 0
+        data = bytes((channel * scale + 50) // 100 for rgb in ordered for channel in rgb)
         if self._stream.write(data) != len(data):
             raise OSError("Incomplete RGB frame")
         self._stream.flush()
+        # Only remember a successful display. Retain the unscaled logical pixels.
+        self._pixels, self._on, self._level = pixels, on, level
 
     def set_power(self, on: bool) -> None:
-        self._on = on
-        self._display()
+        self._check_open()
+        self._display(self._pixels, on=on, level=self._level)
+        if not on:
+            self._stream_level = None
 
     def set_brightness(self, brightness: int) -> None:
-        self._level = brightness
+        self._check_open()
+        level = _brightness(brightness)
         if self._on:
-            self._display()
+            self._display(self._pixels, on=True, level=level)
+        else:
+            self._level = level
+        if self._stream_level is not None:
+            self._stream_level = level
 
     def set_rgb(self, rgb: RGB, *, brightness: int | None = None) -> None:
-        self._on = True
-        if brightness is not None:
-            self._level = brightness
-        self._pixels = (rgb,) * self.pixel_count
-        self._display()
+        self._check_open()
+        level = self._level if brightness is None else _brightness(brightness)
+        self._display((_pixel(rgb),) * self.pixel_count, on=True, level=level)
+        self._stream_level = None
 
     def ensure_stream(self, brightness: int, *, force: bool = False) -> None:
-        self._on = True
-        self._level = brightness
+        self._check_open()
+        if force or self._stream_level is None:
+            self._stream_level = _brightness(brightness)
 
     def write_frame(self, frame: Frame) -> None:
+        self._check_open()
+        if self._stream_level is None:
+            raise ValueError("Start a stream before writing frames")
         check_frame_size(self, frame)
-        self._pixels = tuple(frame)
-        self._display()
+        pixels = tuple(_pixel(rgb) for rgb in frame)
+        self._display(pixels, on=True, level=self._stream_level)
 
     def stop_stream(self) -> None:
-        # The engine owns scheduling. This output has no background worker.
-        pass
+        self._check_open()
+        self._stream_level = None
 
     def close(self) -> None:
         self._stream.close()
@@ -98,8 +131,13 @@ async def main() -> None:
     def create_strip(config: DriverConfig) -> DeviceDriver:
         # An application can open a controller's binary transport here.
         stream = BytesIO()
+        try:
+            driver = RGBStreamDriver(stream, config.options["pixels"])
+        except BaseException:
+            stream.close()
+            raise
         streams[config.device_id] = stream
-        return RGBStreamDriver(stream, config.options["pixels"])
+        return driver
 
     registry = DriverRegistry()
     registry.register("rgb_stream", create_strip, validate=validate_strip)
