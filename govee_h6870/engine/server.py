@@ -685,10 +685,16 @@ def create_app(
         async def send_beacon(frame: list[tuple[int, int, int]], *, arm: bool, rearm: bool) -> None:
             nonlocal in_flight_io
             assert active_target is not None
-            kwargs: dict[str, Any] = {"arm": arm, "source": session_source, "rearm": rearm}
             if isinstance(active_target, StrandGroup):
-                kwargs["expected_members"] = scan_members
-            fut = asyncio.create_task(asyncio.to_thread(active_target.mapper_show_colors, frame, **kwargs))
+                write = asyncio.to_thread(
+                    active_target.mapper_show_colors, frame, arm=arm, source=session_source,
+                    rearm=rearm, expected_members=scan_members,
+                )
+            else:
+                write = asyncio.to_thread(
+                    active_target.mapper_show_colors, frame, arm=arm, source=session_source, rearm=rearm,
+                )
+            fut = asyncio.create_task(write)
             in_flight_io = fut
             try:
                 await asyncio.shield(fut)
@@ -984,14 +990,13 @@ def create_app(
     async def handle_ws(req: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(heartbeat=30.0)
         await ws.prepare(req)
-        q = manager.subscribe()
-        try:
-            # Push full snapshot immediately upon connect
-            await ws.send_json(
-                {
-                    "type": "snapshot",
+
+        async def send_update(event: dict[str, Any]) -> None:
+            if event["type"] == "snapshot":
+                # Both initial and recovery snapshots need the full host metadata.
+                event = {
+                    **event,
                     "version": VERSION,
-                    **await runtime.snapshot(),
                     "palettes": list(PALETTES.keys()),
                     "stream_effects": _all_stream_names(),
                     "music_visualizers": _all_music_names(),
@@ -1000,14 +1005,28 @@ def create_app(
                     "wled": wled.status_dict(),
                     "all_scenes": manager.catalog.all_labels(),
                 }
-            )
+            await ws.send_json(event)
+
+        async with runtime.events() as events, asyncio.TaskGroup() as tasks:
+            # Never let a command reply overtake the first snapshot.
+            initial = await anext(events, None)
+            if initial is None:
+                return ws
+            try:
+                await send_update(initial)
+            except ConnectionError:
+                return ws
 
             async def sender() -> None:
-                while True:
-                    ev = await q.get()
-                    await ws.send_json(ev)
+                try:
+                    async for event in events:
+                        await send_update(event)
+                except ConnectionError:
+                    pass
+                # Wake the receiver if the engine ends or the writer disconnects.
+                await ws.close()
 
-            send_task = asyncio.create_task(sender())
+            send_task = tasks.create_task(sender(), name="strand-ws-updates")
             try:
                 async for msg in ws:
                     if msg.type == WSMsgType.TEXT:
@@ -1027,7 +1046,10 @@ def create_app(
                             try:
                                 if target is None:
                                     raise KeyError(target_id)
-                                await target.command(payload.get("data"))
+                                data = payload.get("data")
+                                if not isinstance(data, dict):
+                                    raise ValueError("A light command must be a JSON object")
+                                await target.command(data)
                             except KeyError:
                                 await ws.send_json({"type": "error", "message": "Unknown command target"})
                             except GroupCommandError as exc:
@@ -1043,8 +1065,6 @@ def create_app(
                         break
             finally:
                 send_task.cancel()
-        finally:
-            manager.unsubscribe(q)
         return ws
 
     # ---------- Speech / Talking Tree TTS Orchestration ----------
