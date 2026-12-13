@@ -25,7 +25,7 @@ from ..protocol import (
     discover,
 )
 from ..rendering import Frame, Point3D, RGB, check_frame_size, generate_cone_spiral, rotate_points_z
-from ..rendering.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState, MusicEffectEngine
+from ..rendering.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
 from ..rendering.composer import ComposedEffectRenderer, EffectPreset
 from ..rendering.geometry import normalize_yaw_deg
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
@@ -42,6 +42,7 @@ from .registration import (
     DriverConfig, copy_config, physical_config, plan_inventory, slugify_id as slugify_id,
     validate_device_entry as validate_device_entry, validate_device_metadata, virtual_config,
 )
+from .speech import SpeechOverride, new_speech_override, speech_mood
 from .streaming import StreamEvent, StreamRunner, StreamStatus
 
 _LOGGER = logging.getLogger(__name__)
@@ -179,7 +180,7 @@ class H6870Device:
         self.music_sensitivity: int = 100   # 10..300%
         self.music_smoothing: int = 35      # 0..95%
         self._music_engines: dict[str, MusicEffectEngine] = {}
-        self._speech_override: dict[str, Any] | None = None
+        self._speech_override: SpeechOverride | None = None
         self._manual_off = False
         self._owner: str | None = None
         self._baseline: dict[str, Any] | None = None
@@ -401,6 +402,7 @@ class H6870Device:
 
     @serialized
     def to_dict(self) -> dict[str, Any]:
+        mood = self.active_speech_mood()
         return {
             "id": self.id,
             "name": self.name,
@@ -431,8 +433,8 @@ class H6870Device:
             "music_visualizers": self.music_visualizer_names(),
             "music_sensitivity": self.music_sensitivity,
             "music_smoothing": self.music_smoothing,
-            "speech_active": self.active_speech_mood() is not None,
-            "speech_mood": self.active_speech_mood() or "",
+            "speech_active": mood is not None,
+            "speech_mood": mood or "",
             "has_camera_map": self.has_camera_map,
             "front_yaw_deg": self.front_yaw_deg,
             "reverse": self.reverse,
@@ -742,14 +744,7 @@ class H6870Device:
 
     @serialized
     def active_speech_mood(self, now: float | None = None) -> str | None:
-        ov = self._speech_override
-        if not ov:
-            return None
-        t = time.monotonic() if now is None else now
-        if t > float(ov.get("expires_at", 0.0)) or t > float(ov.get("hard_expires_at", float("inf"))):
-            self._speech_override = None
-            return None
-        return str(ov.get("mood", "cheerful"))
+        return speech_mood(self._speech_override, now)
 
     @serialized
     def touch_speech_override(self, now: float | None = None) -> str | None:
@@ -768,19 +763,7 @@ class H6870Device:
     def arm_speech(self, mood: str = "cheerful", ttl_s: float = 25.0) -> dict[str, Any]:
         if self._closed:
             return self.to_dict()
-        clean_mood = str(mood or "cheerful").strip().lower()
-        if clean_mood not in SPEECH_MOODS:
-            clean_mood = "cheerful"
-        ttl = max(5.0, min(120.0, float(ttl_s)))
-        now = time.monotonic()
-        seq = int(getattr(self, "_speech_seq", 0)) + 1
-        self._speech_seq = seq
-        self._speech_override = {
-            "mood": clean_mood,
-            "expires_at": now + ttl,
-            "hard_expires_at": now + ttl,
-            "token": str(seq),
-        }
+        self._speech_override = new_speech_override(mood, ttl_s)
         self._notify()
         return self.to_dict()
 
@@ -910,6 +893,7 @@ class H6870Device:
     def expire_speech(self, now: float | None = None) -> None:
         had_override = self._speech_override is not None
         if self.active_speech_mood(now) is None:
+            self._speech_override = None
             if self._arbiter.holds_speech("sendspin", now):
                 self.finish_speech(FrameSource.music("sendspin"), f"Music: {self.music_visualizer}", now)
             elif had_override:

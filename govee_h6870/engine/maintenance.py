@@ -72,6 +72,19 @@ async def maintain_devices(
                     return
                 await visit(device, action)
 
+    async def expire_group_speech() -> None:
+        # Groups can be armed even if Sendspin never delivers a frame.
+        while await delay(lease_interval):
+            for group in manager.ordered_groups():
+                if stopped.is_set():
+                    return
+                if manager.groups.get(group.id) is not group:
+                    continue
+                try:
+                    await asyncio.to_thread(group.prepare_speech)
+                except Exception:
+                    _LOGGER.exception("Speech expiry failed for group %s", group.id)
+
     async def read_after_commands() -> None:
         while not stopped.is_set():
             wake.clear()
@@ -99,6 +112,7 @@ async def maintain_devices(
     tasks = (
         asyncio.create_task(periodic(lease_interval, lambda dev: dev.expire_source()), name="strand-leases"),
         asyncio.create_task(periodic(status_interval, lambda dev: dev.poll_status_once()), name="strand-status"),
+        asyncio.create_task(expire_group_speech(), name="group-speech"),
         asyncio.create_task(read_after_commands(), name="strand-command-readback"),
     )
     try:

@@ -30,6 +30,15 @@ class TestRendering(unittest.TestCase):
                 self.assertIs(type(channel), int)
                 self.assertTrue(0 <= channel <= 255, pixel)
 
+    def test_speech_takes_precedence_over_a_custom_music_preset(self):
+        points = generate_cone_spiral(37)
+        audio = AudioState(playing=True, mids=0.8, loudness=0.7)
+        preset = EffectPreset.from_dict(STARTER_TEMPLATES[0])
+        args = ("Beat Scroll", audio, points, [], 1.0)
+        expected = MusicEffectEngine().render(*args, speech_mode=True)
+        self.assertNotEqual(MusicEffectEngine().render(*args, custom_preset=preset), expected)
+        self.assertEqual(MusicEffectEngine().render(*args, speech_mode=True, custom_preset=preset), expected)
+
     def test_all_effects_follow_the_supplied_geometry(self):
         music = MusicEffectEngine()
         audio = AudioState(playing=True, bass=0.8, highs=0.7, loudness=0.6, peak_flash=1.0)

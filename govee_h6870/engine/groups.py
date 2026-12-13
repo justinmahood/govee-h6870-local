@@ -16,7 +16,7 @@ from ..effects.calibration import triangulate_captures
 from ..outputs import H6870_CAPABILITIES, supports_h6870_calibration
 from ..protocol import LED_COUNT, PALETTES, RAZER_COUNT, SceneCatalog
 from ..rendering import Point3D, RGB
-from ..rendering.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState, MusicEffectEngine
+from ..rendering.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
 from ..rendering.composer import ComposedEffectRenderer, EffectPreset
 from ..rendering.geometry import (
     compose_unified_points,
@@ -33,6 +33,7 @@ from .commands import MAX_CUSTOM_COLORS, normalize_command
 from .config import atomic_write_json
 from .pacing import FramePacer
 from .presets import PresetStore
+from .speech import SpeechOverride, new_speech_override, speech_mood
 from .streaming import FrameDeliveryError, StreamEvent, StreamRunner, StreamStatus
 
 if TYPE_CHECKING:
@@ -244,7 +245,7 @@ class StrandGroup:
         self.music_smoothing: int = _saved_int(st.get("music_smoothing"), 35, 0, 95)
         self._music_sessions: dict[str, tuple[FrameSource, str]] = {}
         self._music_baseline: tuple[bool, str, str] | None = None
-        self._speech_override: dict[str, Any] | None = None
+        self._speech_override: SpeechOverride | None = None
 
         self._captures: list[dict[str, Any]] = []
         self._calibration_revision = 0
@@ -662,33 +663,14 @@ class StrandGroup:
 
     def active_speech_mood(self, now: float | None = None) -> str | None:
         with self._state_lock:
-            ov = self._speech_override
-            if not ov:
-                return None
-            t = time.monotonic() if now is None else now
-            if t > float(ov.get("expires_at", 0.0)) or t > float(ov.get("hard_expires_at", float("inf"))):
-                self._speech_override = None
-                return None
-            return str(ov.get("mood", "cheerful"))
+            return speech_mood(self._speech_override, now)
 
     def arm_speech(self, mood: str = "cheerful", ttl_s: float = 25.0) -> dict[str, Any]:
         """Temporarily override this group's visualizer to speech-tuned 3D Singing Tree."""
-        clean_mood = str(mood or "cheerful").strip().lower()
-        if clean_mood not in SPEECH_MOODS:
-            clean_mood = "cheerful"
-        ttl = max(5.0, min(120.0, float(ttl_s)))
         with self._state_lock:
             if self._closed:
                 return self.to_dict()
-            now = time.monotonic()
-            seq = int(getattr(self, "_speech_seq", 0)) + 1
-            self._speech_seq = seq
-            self._speech_override = {
-                "mood": clean_mood,
-                "expires_at": now + ttl,
-                "hard_expires_at": now + ttl,
-                "token": str(seq),
-            }
+            self._speech_override = new_speech_override(mood, ttl_s)
             self._on_runtime_change(self)
             return self.to_dict()
 
@@ -718,14 +700,17 @@ class StrandGroup:
         self._release_music_session("sendspin")
         self._update_music_state()
 
-    def prepare_speech(self, now: float) -> str | None:
+    def prepare_speech(self, now: float | None = None) -> str | None:
         """End expired overrides before resolving overlapping groups."""
         with self._state_lock:
+            if self._closed:
+                return None
             armed = self._speech_override is not None
             mood = self.active_speech_mood(now)
             session = self._music_sessions.get("sendspin")
             if mood is None and (armed or (session and session[0].override == "speech")):
-                self._finish_speech(now)
+                self._speech_override = None
+                self._finish_speech(time.monotonic() if now is None else now)
                 self._on_runtime_change(self)
             return mood
 
@@ -1235,10 +1220,7 @@ class StrandGroup:
             member_ids = list(self.member_ids)
             arrangement, calibrated = self.arrangement, self.has_joint_camera_map
             offsets = self.offsets
-        speech = self._speech_override
-        mood = ""
-        if speech and time.monotonic() <= min(speech["expires_at"], speech["hard_expires_at"]):
-            mood = speech["mood"]
+        mood = speech_mood(self._speech_override) or ""
         capabilities = DeviceCapabilities.combined([d.capabilities for d in devs])
         calibration_size = self._calibration_size(devs, len(member_ids))
         if capabilities and not calibration_size:

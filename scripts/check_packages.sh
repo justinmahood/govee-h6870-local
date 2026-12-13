@@ -18,7 +18,7 @@ cp -R "$tmp/bundle/govee_h6870/rendering" "$tmp/rendering"
 cp tests/test_control.py tests/test_rendering.py tests/test_outputs.py tests/test_headless.py \
   tests/test_events.py tests/test_inventory.py tests/test_driver_registry.py tests/test_runtime_drivers.py \
   tests/test_driver_discovery.py tests/test_runtime_presets.py tests/test_runtime_calibration.py \
-  tests/test_live_calibration.py tests/test_runtime_designer.py "$tmp/tests/"
+  tests/test_live_calibration.py tests/test_runtime_designer.py tests/test_runtime_speech.py "$tmp/tests/"
 cd "$tmp"
 
 for name in control rendering bundle; do
@@ -83,7 +83,7 @@ from govee_h6870.scenes.catalog import SceneCatalog as LegacyCatalog
 assert {"EngineConfig", "EngineRuntime", "EngineSnapshot", "RuntimeTarget", "GroupCommandError"} <= set(engine.__all__)
 assert {"PresetCatalog", "PresetChange", "SceneCatalogSnapshot"} <= set(engine.__all__)
 assert "LiveCalibrationSession" in engine.__all__
-assert {"DesignerFrame", "DesignerSession"} <= set(engine.__all__)
+assert {"DesignerFrame", "DesignerSession", "SpeechActivation"} <= set(engine.__all__)
 assert {"DriverConfig", "DriverDiscovery", "DriverFactory", "DriverRegistry", "DriverValidator"} <= set(engine.__all__)
 for name in engine.__all__:
     getattr(engine, name)

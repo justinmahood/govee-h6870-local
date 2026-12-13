@@ -206,6 +206,22 @@ Use `await device.update_config({"name": "Shelf", "reverse": True})` to edit a s
 
 Stopping rejects new calls and waits for accepted work. Cancelling a command waits for its worker to finish, so the command can still take effect. Removed targets raise `KeyError` even if a new device reuses the same ID. Using a target after shutdown raises `RuntimeError`. Calling the underlying `engine.manager` directly bypasses these lifetime checks.
 
+### Arm the speech visualizer
+
+Both device and group handles can temporarily select the Singing Tree visualizer for incoming Sendspin audio. An application supplies its own speech playback. Arming alone sends no audio and needs no Home Assistant connection.
+
+```python
+announcement = await room.arm_speech("santa", ttl_s=25)
+try:
+    await play_announcement()
+finally:
+    await room.disarm_speech(token=announcement["token"])
+```
+
+A `SpeechActivation` pairs a detached `state` snapshot with an opaque `token`. Passing that token prevents late cleanup from ending a newer announcement. Omit it to clear the current override unconditionally. Disarming returns the resulting target snapshot. Tokens stay out of snapshots and events.
+
+The lifetime defaults to 25 seconds and is clamped to 5–120 seconds. Unknown moods use `cheerful`. Maintenance publishes expiry even if no audio arrives. Incoming speech takes precedence over a custom music preset and still respects camera calibration ownership.
+
 ### Inspect a layout and export it to xLights
 
 Both device and group handles expose the current geometry without starting a calibration session or sending commands. The map includes the geometry source, LED coordinates rounded to four decimal places, and available camera metadata. For groups, the LEDs appear in member order, with a zero-based `strand_index` on each LED even for interleaved layouts. Changes to the returned dictionary stay local to the caller.
