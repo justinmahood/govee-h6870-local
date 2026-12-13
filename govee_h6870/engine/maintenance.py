@@ -90,7 +90,7 @@ async def maintain_devices(
     def check_command(device: H6870Device, generation: int, last: bool) -> bool | None:
         settled = device.poll_status_once(after_command=True, final_attempt=last, expected_generation=generation)
         if last and settled is False:
-            device._recover_color(
+            device._recover_command(
                 generation, lambda: not stopped.is_set() and running() and manager.devices.get(device.id) is device,
             )
         return settled

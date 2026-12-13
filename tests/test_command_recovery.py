@@ -69,8 +69,86 @@ class TestCommandRecovery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.dev.reported_state["kelvin"], 0)
         self.assertEqual(self.dev.kelvin, 3500)
 
-    def failed_edit(self, replies=(OLD_COLOR,) * 3):
-        self.dev.apply_command(COMMAND)
+    async def test_dropped_ddp_brightness_and_one_read_timeout_keep_frames_moving(self):
+        frame = [(12, 34, 56)] * 250
+        self.dev.push_external_ddp_frame(frame)
+        self.client.reset_mock()
+        entered, release = threading.Event(), threading.Event()
+        replies = iter([WHITE, WHITE, dict(WHITE, brightness=14)])
+
+        def reply(**kwargs):
+            if not entered.is_set():
+                entered.set()
+                release.wait(3)
+                return None
+            return next(replies)
+
+        self.client.get_status.side_effect = reply
+        async with maintain_devices(self.manager, readback_delay=0):
+            self.dev.apply_command({"brightness": 14})
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                await asyncio.sleep(0.04)
+                await asyncio.wait_for(asyncio.to_thread(self.dev.push_external_ddp_frame, frame), 1)
+                self.client.razer_colors.assert_called_once()
+            finally:
+                release.set()
+            await self.wait_reads(4)
+        self.assertEqual(self.dev.reported_state["brightness"], 14)
+        self.assertEqual(self.dev.mode, "ddp")
+        self.assertTrue(self.dev.has_lease("ddp"))
+        self.assertEqual(self.client.set_brightness.call_args_list, [call(14), call(14)])
+        self.client.set_color.assert_not_called()
+        self.client.set_power.assert_not_called()
+        self.client.razer_arm.assert_not_called()
+
+    def test_ddp_does_not_replay_edits_on_ambiguous_readback(self):
+        for index, replies in enumerate((
+            (None, None, WHITE),
+            (WHITE, WHITE, None),
+            (WHITE, WHITE, dict(WHITE, onOff=0)),
+            (WHITE, WHITE, dict(WHITE, brightness=15)),
+            (WHITE, WHITE, dict(WHITE, brightness=14)),
+        ), start=2):
+            with self.subTest(replies=replies):
+                self.dev, self.client = self.add(f"192.0.2.{index}", WHITE)
+                self.dev.push_external_ddp_frame([(12, 34, 56)] * 250)
+                generation = self.failed_edit(replies, {"brightness": 14})
+                self.client.reset_mock()
+                self.dev._recover_command(generation, lambda: True)
+                self.assertEqual(self.client.mock_calls, [])
+
+    def test_ddp_brightness_cannot_cross_lease_boundaries(self):
+        frame = [(12, 34, 56)] * 250
+        for index, change in enumerate(("release", "new stream", "takeover", "expired"), start=2):
+            with self.subTest(change=change):
+                self.dev, self.client = self.add(f"192.0.2.{index}", WHITE)
+                self.dev.push_external_ddp_frame(frame)
+                generation = self.failed_edit((WHITE,) * 3, {"brightness": 14})
+                if change == "expired":
+                    self.dev._arbiter.active_source(now=float("inf"))
+                elif change == "takeover":
+                    self.dev.push_music_frame(frame)
+                    self.assertEqual(self.dev.mode, "music")
+                else:
+                    self.dev.release_realtime_source("ddp")
+                    if change == "new stream":
+                        self.dev.push_external_ddp_frame(frame)
+                self.client.reset_mock()
+                self.dev._recover_command(generation, lambda: True)
+                self.assertEqual(self.client.mock_calls, [])
+
+    def test_no_brightness_recovery_for_idle_or_combined_edits(self):
+        for cmd in ({"brightness": 14}, {"brightness": 14, "on": True}):
+            if "on" in cmd:
+                self.dev.push_external_ddp_frame([(12, 34, 56)] * 250)
+            generation = self.failed_edit((WHITE,) * 3, cmd)
+            self.client.reset_mock()
+            self.dev._recover_command(generation, lambda: True)
+            self.assertEqual(self.client.mock_calls, [])
+
+    def failed_edit(self, replies=(OLD_COLOR,) * 3, command=COMMAND):
+        self.dev.apply_command(command)
         generation = self.dev._readback_generation
         for index, reply in enumerate(replies):
             self.client.get_status.return_value = reply
@@ -99,29 +177,29 @@ class TestCommandRecovery(unittest.IsolatedAsyncioTestCase):
                 self.dev.poll_status_once()
                 self.client.reset_mock()
                 generation = self.failed_edit(replies)
-                self.dev._recover_color(generation, lambda: True)
+                self.dev._recover_command(generation, lambda: True)
                 self.client.set_color.assert_called_once()
 
     def test_expiry_and_identity_change_cancel_recovery(self):
         with patch("govee_h6870.engine.device_manager._RECOVERY_WINDOW", 0):
             generation = self.failed_edit()
-        self.dev._recover_color(generation, lambda: True)
+        self.dev._recover_command(generation, lambda: True)
         self.client.set_color.assert_called_once()
         self.client.reset_mock()
         generation = self.failed_edit()
         self.dev.hardware_id = "replacement"
-        self.dev._recover_color(generation, lambda: True)
+        self.dev._recover_command(generation, lambda: True)
         self.client.set_color.assert_called_once()
 
     def test_newer_command_owns_readback_and_repair_budget(self):
         old = self.failed_edit()
         new = self.failed_edit()
         self.client.reset_mock()
-        self.dev._recover_color(old, lambda: True)
+        self.dev._recover_command(old, lambda: True)
         self.assertIsNone(self.dev.poll_status_once(after_command=True, expected_generation=old))
         self.assertEqual(self.client.mock_calls, [])
-        self.dev._recover_color(new, lambda: True)
-        self.dev._recover_color(new, lambda: True)
+        self.dev._recover_command(new, lambda: True)
+        self.dev._recover_command(new, lambda: True)
         self.client.set_color.assert_called_once_with(55, 90, 105, kelvin=0)
 
     def test_recheck_after_final_poll_rejects_superseded_edits_and_takeover(self):
@@ -139,7 +217,7 @@ class TestCommandRecovery(unittest.IsolatedAsyncioTestCase):
                 generation = self.failed_edit()
                 action()
                 self.client.reset_mock()
-                self.dev._recover_color(generation, lambda: True)
+                self.dev._recover_command(generation, lambda: True)
                 self.assertEqual(self.client.mock_calls, [])
 
     async def test_shutdown_during_final_read_cannot_send_a_late_packet(self):
