@@ -247,6 +247,24 @@ class TestVirtualInventory(unittest.TestCase):
             self.start([self.demo])
         self.lan.assert_not_called()
 
+    def test_saved_identity_wins_over_seed_name_and_geometry_overrides(self):
+        path = self.directory / "devices.json"
+        path.write_text(json.dumps([self.demo, {"ip": "192.0.2.7", "device_id": "original"}]))
+        seed = {"ip": " 192.0.2.7 ", "device_id": "new", "name": "Desk", "reverse": True, "turns": 4}
+        manager = self.start([seed])
+        self.assertEqual(list(manager.devices), ["demo", "original"])
+        strand = manager.devices["original"]
+        self.assertEqual((strand.name, strand.reverse, strand.turns), ("Desk", True, 4))
+        self.assertEqual(seed["device_id"], "new")
+        self.lan.assert_called_once_with("192.0.2.7")
+
+    def test_malformed_saved_row_fails_before_opening_drivers(self):
+        path = self.directory / "devices.json"
+        path.write_text(json.dumps([{"ip": "192.0.2.7"}, None]))
+        with self.assertRaisesRegex(ValueError, "device object"):
+            self.start()
+        self.lan.assert_not_called()
+
     def test_incomplete_config_is_not_silently_dropped(self):
         data = {"devices": [{"device_id": "demo", "pixel_count": 37}]}
         options = self.directory / "options.json"
