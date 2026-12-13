@@ -386,6 +386,11 @@ class TestMultiStrandServer(AioHTTPTestCase):
             self.assertIn("wled", response)
         self.assertEqual(snapshot["type"], "snapshot")
         self.assertNotIn("type", info)
+        for name in ("version", "palettes", "custom_presets", "stream_effects", "music_visualizers"):
+            self.assertEqual(snapshot[name], info[name])
+        self.assertEqual(len(snapshot["all_scenes"]), info["scene_count"])
+        self.assertNotIn("all_scenes", info)
+        self.assertNotIn("scene_count", snapshot)
 
     async def test_bridge_events_match_http_status_without_exposing_the_pairing_token(self):
         engine = self.app[KEY_RUNTIME]

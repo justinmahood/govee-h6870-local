@@ -1,0 +1,347 @@
+"""WebSocket sessions for state, Designer previews and live calibration."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+from contextlib import AsyncExitStack
+import json
+import logging
+from typing import Any
+
+import aiohttp
+from aiohttp import WSMsgType, web
+
+from .._async import drain
+from ..bridges import BridgeServices
+from ..engine import DesignerFrame, EngineNotRunningError, EngineRuntime, GroupCommandError, LiveCalibrationSession
+from .catalog import catalog_fields
+
+_LOGGER = logging.getLogger("h6870.server")
+
+
+def _designer_changes(runtime: EngineRuntime, payload: dict[str, Any]) -> dict[str, Any]:
+    changes = {key: payload[key] for key in ("preset", "audio_mode", "bpm", "manual", "paused", "speed")
+               if key in payload}
+    if "send_to_tree" in payload:
+        changes["live_output"] = payload["send_to_tree"]
+    if "device_id" in payload or "group_id" in payload:
+        device_id, group_id = payload.get("device_id", ""), payload.get("group_id", "")
+        if not isinstance(device_id, str) or not isinstance(group_id, str):
+            raise ValueError("Expected string device and group IDs")
+        # An explicit missing ID must never route live frames to another device.
+        if group_id or device_id.startswith("group:"):
+            changes["target"] = runtime.groups.get(group_id or device_id[6:])
+        elif device_id:
+            changes["target"] = runtime.devices.get(device_id)
+        else:
+            changes["target"] = next(iter(runtime.devices.values()), None)
+    return changes
+
+
+def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: BridgeServices) -> None:
+    """Register the three sessions and drain this application's sockets on shutdown."""
+    # aiohttp waits for request handlers before running cleanup_ctx. Give live
+    # clients a close frame first so they can release their subscriptions/leases.
+    sockets: set[web.WebSocketResponse] = set()
+    shutting_down = False
+
+    async def close_sockets(_app: web.Application) -> None:
+        nonlocal shutting_down
+        shutting_down = True
+        await asyncio.gather(*(ws.close(code=aiohttp.WSCloseCode.GOING_AWAY) for ws in sockets))
+
+    app.on_shutdown.append(close_sockets)
+
+    def websocket(
+        session: Callable[[web.WebSocketResponse], Awaitable[None]],
+    ) -> Callable[[web.Request], Awaitable[web.WebSocketResponse]]:
+        async def handle(req: web.Request) -> web.WebSocketResponse:
+            if shutting_down or not runtime.running:
+                raise EngineNotRunningError("The engine is not running")
+            ws = web.WebSocketResponse(heartbeat=30.0)
+            await ws.prepare(req)
+            sockets.add(ws)
+            try:
+                if shutting_down or not runtime.running:
+                    await ws.close(code=aiohttp.WSCloseCode.GOING_AWAY)
+                else:
+                    await session(ws)
+            except EngineNotRunningError:
+                # Shutdown raced the initial snapshot after the HTTP upgrade.
+                await ws.close(code=aiohttp.WSCloseCode.GOING_AWAY)
+            finally:
+                sockets.discard(ws)
+            return ws
+
+        return handle
+
+    @websocket
+    async def handle_ws_designer(ws: web.WebSocketResponse) -> None:
+        """Translate browser controls and relay packed RGB frames and audio meters."""
+        send_lock = asyncio.Lock()
+
+        async def send_frame(frame: DesignerFrame, index: int) -> None:
+            async with send_lock:
+                if frame.output_disabled:
+                    message = ("Turn on the strand or group to send live frames."
+                               if frame.output_disabled == "off" else "Select an available strand or group.")
+                    await ws.send_json({"type": "tree_output", "enabled": False, "message": message})
+                await ws.send_bytes(bytes(channel for rgb in frame.pixels for channel in rgb))
+                if index % 3 == 0:
+                    audio = frame.audio
+                    await ws.send_json({
+                        "type": "meter",
+                        "loudness": round(audio.loudness, 3),
+                        "bass": round(audio.bass, 3),
+                        "mids": round(audio.mids, 3),
+                        "highs": round(audio.highs, 3),
+                        "peak": round(audio.peak_flash, 3),
+                        "downbeat": round(audio.downbeat_flash, 3),
+                        "live_source": frame.audio_source,
+                    })
+
+        async with runtime.designer(live_audio=bridges.live_audio) as preview:
+            await preview.configure({"target": next(iter(runtime.devices.values()), None)})
+
+            async def relay() -> None:
+                index = 0
+                try:
+                    async for frame in preview.frames():
+                        if ws.closed:
+                            return
+                        index += 1
+                        try:
+                            await send_frame(frame, index)
+                        except ConnectionError:
+                            break
+                except EngineNotRunningError:
+                    pass
+                except Exception:
+                    _LOGGER.exception("Designer preview failed")
+                    await ws.close(code=aiohttp.WSCloseCode.INTERNAL_ERROR)
+                    return
+                # Wake a reader waiting for commands when the runtime stops.
+                await ws.close(code=aiohttp.WSCloseCode.GOING_AWAY)
+
+            sender = asyncio.create_task(relay(), name="designer-preview")
+            try:
+                async for msg in ws:
+                    if msg.type == WSMsgType.ERROR:
+                        break
+                    if msg.type != WSMsgType.TEXT:
+                        continue
+                    try:
+                        payload = json.loads(msg.data)
+                        if not isinstance(payload, dict):
+                            raise ValueError("Expected a Designer command object")
+                        operation = payload.get("type", "config")
+                        if operation == "tap_beat":
+                            preview.tap_beat()
+                        elif operation == "tap_downbeat":
+                            preview.tap_downbeat()
+                        elif operation == "config":
+                            await preview.configure(_designer_changes(runtime, payload))
+                    except (ValueError, RecursionError) as exc:
+                        async with send_lock:
+                            await ws.send_json({"type": "error", "message": str(exc)})
+            except ConnectionError:
+                return
+            finally:
+                sender.cancel()
+                await drain(asyncio.gather(sender, return_exceptions=True))
+
+    @websocket
+    async def handle_ws_mapper(ws: web.WebSocketResponse) -> None:
+        """Translate browser messages and relay one runtime scan at a time."""
+        send_lock = asyncio.Lock()
+
+        async def send(message: dict[str, Any]) -> None:
+            async with send_lock:
+                # A cancelled relay must finish a frame already using the
+                # socket's compression state before the next reply starts.
+                await drain(ws.send_json(message))
+
+        async def relay(session: LiveCalibrationSession) -> None:
+            try:
+                async for event in session.events():
+                    if not runtime.running or ws.closed:
+                        break
+                    await send(event)
+            except ConnectionError:
+                await ws.close()
+            if not runtime.running:
+                await ws.close(code=aiohttp.WSCloseCode.GOING_AWAY)
+
+        async def stop_relay(task: asyncio.Task[None]) -> None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+
+        async def finish(session: LiveCalibrationSession) -> dict[str, Any]:
+            try:
+                return {"type": "saved", "map": await session.finish()}
+            except EngineNotRunningError:
+                raise
+            except asyncio.CancelledError as exc:
+                # Shutdown may cancel the solver without cancelling this
+                # handler. Let the WebSocket wrapper close after cleanup.
+                task = asyncio.current_task()
+                if not runtime.running and task is not None and not task.cancelling():
+                    raise EngineNotRunningError("The engine is not running") from exc
+                raise
+            except KeyError:
+                return {"type": "error", "message": "Calibration target has been removed."}
+            except Exception as exc:
+                return {"type": "error", "message": str(exc)}
+
+        try:
+            scan: LiveCalibrationSession | None = None
+            async with AsyncExitStack() as current:
+                async for msg in ws:
+                    if msg.type == WSMsgType.ERROR:
+                        break
+                    if msg.type != WSMsgType.TEXT:
+                        continue
+                    try:
+                        payload = json.loads(msg.data)
+                    except (ValueError, RecursionError):
+                        continue
+                    if not isinstance(payload, dict):
+                        continue
+                    operation = payload.get("type")
+                    try:
+                        if operation == "start":
+                            await current.aclose()
+                            scan = None
+                            gid = str(payload.get("group_id") or "")
+                            did = str(payload.get("device_id") or "")
+                            if not gid and did.startswith("group:"):
+                                gid = did[6:]
+                            target = runtime.groups[gid] if gid else runtime.devices[did]
+                            scan = await current.enter_async_context(
+                                target.live_calibration(slot_ms=payload.get("slot_ms", 185))
+                            )
+                            await send({"type": "started", **scan.info})
+                            sender = asyncio.create_task(relay(scan), name="live-mapper-events")
+                            current.push_async_callback(stop_relay, sender)
+                        elif operation == "cancel":
+                            await current.aclose()
+                            scan = None
+                            await send({"type": "cancelled"})
+                        elif operation == "finish":
+                            if scan is None:
+                                raise ValueError("No active scan session.")
+                            try:
+                                reply = await finish(scan)
+                            finally:
+                                await current.aclose()
+                                scan = None
+                            await send(reply)
+                        elif operation == "set_speed" and scan is not None:
+                            scan.set_speed(payload.get("slot_ms"))
+                        elif operation == "keyframe" and scan is not None:
+                            progress = scan.submit_keyframe(
+                                payload.get("points"), aspect=payload.get("aspect", 4 / 3), burst=payload.get("burst"),
+                            )
+                            if progress is not None:
+                                await send({"type": "keyframe_ack", **progress})
+                    except KeyError:
+                        await send({"type": "error", "message": "Select a strand or unified group first."})
+                    except ConnectionError:
+                        raise
+                    except (ValueError, OSError) as exc:
+                        await send({"type": "error", "message": str(exc)})
+        except ConnectionError:
+            # The peer can disappear during any reply, including an error.
+            return
+
+    @websocket
+    async def handle_ws(ws: web.WebSocketResponse) -> None:
+        # Compression and transport draining may yield mid-frame. Serialize
+        # pushes and replies, but never wait for this lock to close the socket.
+        send_lock = asyncio.Lock()
+
+        async def send_json(message: dict[str, Any]) -> None:
+            async with send_lock:
+                await ws.send_json(message)
+
+        async def send_update(event: dict[str, Any]) -> None:
+            if event["type"] == "snapshot":
+                # Both initial and recovery snapshots need the full host metadata.
+                event = {**event, **await catalog_fields(runtime, all_scenes=True), **bridges.status()}
+                if not runtime.running:
+                    raise EngineNotRunningError("The engine is not running")
+            await send_json(event)
+
+        async with runtime.events() as events:
+            # Never let a command reply overtake the first snapshot.
+            initial = await anext(events, None)
+            if initial is None:
+                raise EngineNotRunningError("The engine is not running")
+            try:
+                await send_update(initial)
+            except ConnectionError:
+                return
+
+            async def sender() -> None:
+                try:
+                    async for event in events:
+                        await send_update(event)
+                except (ConnectionError, EngineNotRunningError):
+                    pass
+                # Wake the receiver if the engine ends or the writer disconnects.
+                code = aiohttp.WSCloseCode.OK if runtime.running else aiohttp.WSCloseCode.GOING_AWAY
+                await ws.close(code=code)
+
+            async with asyncio.TaskGroup() as tasks:
+                send_task = tasks.create_task(sender(), name="strand-ws-updates")
+                try:
+                    async for msg in ws:
+                        if msg.type == WSMsgType.TEXT:
+                            try:
+                                payload = json.loads(msg.data)
+                            except (json.JSONDecodeError, RecursionError):
+                                await send_json({"type": "error", "message": "Invalid JSON"})
+                                continue
+                            if not isinstance(payload, dict):
+                                await send_json({"type": "error", "message": "Expected a JSON object"})
+                                continue
+                            if payload.get("type") in ("command", "group_command"):
+                                group = payload["type"] == "group_command"
+                                target_id = payload.get("group_id" if group else "device_id")
+                                try:
+                                    targets = runtime.groups if group else runtime.devices
+                                    target = targets.get(target_id) if isinstance(target_id, str) else None
+                                    if target is None:
+                                        raise KeyError(target_id)
+                                    data = payload.get("data")
+                                    if not isinstance(data, dict):
+                                        raise ValueError("A light command must be a JSON object")
+                                    await target.command(data)
+                                except EngineNotRunningError as exc:
+                                    await send_json({"type": "error", "message": str(exc)})
+                                    break
+                                except KeyError:
+                                    await send_json({"type": "error", "message": "Unknown command target"})
+                                except GroupCommandError as exc:
+                                    await send_json({
+                                        "type": "error", "message": str(exc),
+                                        "group_id": target_id, "members": exc.members,
+                                    })
+                                except Exception as exc:
+                                    await send_json({"type": "error", "message": str(exc)})
+                            elif payload.get("type") == "ping":
+                                await send_json({"type": "pong"})
+                        elif msg.type == WSMsgType.ERROR:
+                            break
+                except ConnectionError:
+                    # A peer or the sender may close while a command is in flight.
+                    pass
+                finally:
+                    send_task.cancel()
+
+    app.add_routes([
+        web.get("/ws", handle_ws),
+        web.get("/ws/designer", handle_ws_designer),
+        web.get("/ws/mapper", handle_ws_mapper),
+    ])
