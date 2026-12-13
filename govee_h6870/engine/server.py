@@ -31,9 +31,10 @@ from ..rendering.composer import (
 )
 from ..rendering.spatial import STREAM_EFFECTS
 from .config import EngineConfig, atomic_write_json, parse_cli_args
-from .device_manager import DeviceManager, H6870Device, validate_device_entry
+from .device_manager import DeviceManager, H6870Device
 from .groups import GroupCommandError, StrandGroup
-from .runtime import EngineNotRunningError, EngineRuntime
+from .registration import validate_device_entry
+from .runtime import EngineNotRunningError, EngineRuntime, RuntimeTarget
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 _LOGGER = logging.getLogger("h6870.server")
@@ -63,6 +64,22 @@ async def runtime_errors(
         return await handler(request)
     except EngineNotRunningError as exc:
         return web.json_response({"error": str(exc)}, status=503)
+
+
+async def _json_object(request: web.Request) -> dict[str, Any]:
+    try:
+        body = await request.json()
+    except (ValueError, RecursionError) as exc:
+        raise ValueError("Invalid JSON body") from exc
+    if not isinstance(body, dict):
+        raise ValueError("JSON object expected")
+    return body
+
+
+async def _inventory_response(target: RuntimeTarget, kind: str) -> web.Response:
+    rows = await target.inventory()
+    current = next(row for row in rows if row["id"] == target.id)
+    return web.json_response({kind: current, kind + "s": rows})
 
 
 async def _command_body(request: web.Request) -> Any:
@@ -215,32 +232,23 @@ def create_app(
 
     async def handle_add_device(req: web.Request) -> web.Response:
         try:
-            body = await req.json()
-        except Exception:
-            return web.json_response({"error": "Invalid JSON body"}, status=400)
-        if not isinstance(body, dict):
-            return web.json_response({"error": "JSON object expected"}, status=400)
-        driver = body.get("driver", "h6870")
-        if driver == "virtual":
-            body.setdefault("device_id", f"virtual_{uuid4().hex}")
-            try:
-                dev = await asyncio.to_thread(manager.add_virtual_device, body)
-            except ValueError as exc:
-                return web.json_response({"error": str(exc)}, status=400)
-            return web.json_response({"device": await asyncio.to_thread(dev.to_dict),
-                                      "devices": await asyncio.to_thread(manager.list_devices)})
-        try:
-            _, addr = validate_device_entry(body)
+            body = await _json_object(req)
+            if body.get("driver") == "virtual":
+                body.setdefault("device_id", f"virtual_{uuid4().hex}")
+                target = await runtime.add_device(body)
+            else:
+                # The HTTP API identifies LAN devices by address. Its optional
+                # ID is a suggestion and cannot change a hardware identity.
+                _, address = validate_device_entry(body)
+                target = await runtime.add_lan_address(
+                    address, suggested_id=body.get("device_id"), name=body.get("name"),
+                    sku=body.get("sku", "H6870"),
+                )
+            return await _inventory_response(target, "device")
+        except KeyError:
+            return web.json_response({"error": "Device removed during registration"}, status=404)
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
-        dev = await asyncio.to_thread(
-            manager._add_device,
-            addr,
-            body.get("device_id"),
-            body.get("name"),
-            str(body.get("sku", "H6870")),
-        )
-        return web.json_response({"device": await asyncio.to_thread(dev.to_dict), "devices": await asyncio.to_thread(manager.list_devices)})
 
     async def handle_virtual_frame(req: web.Request) -> web.Response:
         try:
@@ -252,40 +260,31 @@ def create_app(
             return web.json_response({"error": "Virtual device not found"}, status=404)
         return web.json_response({"id": dev.id, "pixels": pixels}, headers={"Cache-Control": "no-store"})
 
-    async def handle_update_device(req: web.Request) -> web.Response:
-        dev_id = req.match_info["id"]
+    async def _edit_target(req: web.Request, kind: str) -> web.Response:
+        target_id = req.match_info["id"]
         try:
-            body = await req.json()
-        except Exception:
-            return web.json_response({"error": "Invalid JSON body"}, status=400)
-        if not isinstance(body, dict):
-            return web.json_response({"error": "JSON object expected"}, status=400)
-        try:
-            updated = await asyncio.to_thread(manager.update_device, dev_id, body)
-            return web.json_response({"device": updated, "devices": await asyncio.to_thread(manager.list_devices)})
+            targets = runtime.devices if kind == "device" else runtime.groups
+            target = targets[target_id]
+            if req.method == "DELETE":
+                return web.json_response({"deleted": target_id, kind + "s": await target.remove()})
+            await target.update_config(await _json_object(req))
+            return await _inventory_response(target, kind)
         except KeyError:
-            return web.json_response({"error": f"Unknown device {dev_id}"}, status=404)
-        except (ValueError, TypeError) as exc:
+            return web.json_response({"error": f"Unknown {kind} {target_id}"}, status=404)
+        except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
 
-    async def handle_delete_device(req: web.Request) -> web.Response:
-        dev_id = req.match_info["id"]
-        try:
-            remaining = await asyncio.to_thread(manager.remove_device, dev_id)
-            return web.json_response({"deleted": dev_id, "devices": remaining})
-        except KeyError:
-            return web.json_response({"error": f"Unknown device {dev_id}"}, status=404)
+    async def handle_edit_device(req: web.Request) -> web.Response:
+        return await _edit_target(req, "device")
 
     async def handle_reorder_devices(req: web.Request) -> web.Response:
         try:
-            body = await req.json()
-        except Exception:
-            return web.json_response({"error": "Invalid JSON body"}, status=400)
-        ids = body.get("device_ids") if isinstance(body, dict) else None
-        if not isinstance(ids, list):
-            return web.json_response({"error": "device_ids list is required"}, status=400)
-        reordered = await asyncio.to_thread(manager.reorder_devices, ids)
-        return web.json_response({"devices": reordered})
+            body = await _json_object(req)
+            if "device_ids" not in body:
+                raise ValueError("device_ids list is required")
+            return web.json_response({"devices": await runtime.reorder_devices(body["device_ids"])})
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
 
     # ---------- Unified Multi-Strand Groups ----------
 
@@ -294,47 +293,23 @@ def create_app(
 
     async def handle_create_group(req: web.Request) -> web.Response:
         try:
-            body = await req.json()
-        except Exception:
-            return web.json_response({"error": "Invalid JSON body"}, status=400)
-        if not isinstance(body, dict):
-            return web.json_response({"error": "JSON object expected"}, status=400)
-        try:
-            grp = await asyncio.to_thread(
-                manager.create_group,
-                name=str(body.get("name", "")),
-                member_ids=list(body.get("member_ids") or []),
-                arrangement=str(body.get("arrangement", "stacked")),
-                offsets=body.get("offsets") if isinstance(body.get("offsets"), dict) else None,
+            body = await _json_object(req)
+            target = await runtime.create_group(
+                name=body.get("name", ""), member_ids=body.get("member_ids", []),
+                arrangement=body.get("arrangement", "stacked"), offsets=body.get("offsets"),
                 group_id=body.get("id"),
             )
-            return web.json_response({"group": grp, "groups": await asyncio.to_thread(manager.list_groups)})
-        except (ValueError, TypeError) as exc:
+        except KeyError as exc:
+            return web.json_response({"error": f"Unknown device {exc.args[0]}"}, status=400)
+        except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
-
-    async def handle_update_group(req: web.Request) -> web.Response:
-        gid = req.match_info["id"]
         try:
-            body = await req.json()
-        except Exception:
-            return web.json_response({"error": "Invalid JSON body"}, status=400)
-        if not isinstance(body, dict):
-            return web.json_response({"error": "JSON object expected"}, status=400)
-        try:
-            updated = await asyncio.to_thread(manager.update_group, gid, body)
-            return web.json_response({"group": updated, "groups": await asyncio.to_thread(manager.list_groups)})
+            return await _inventory_response(target, "group")
         except KeyError:
-            return web.json_response({"error": f"Unknown group {gid}"}, status=404)
-        except (ValueError, TypeError) as exc:
-            return web.json_response({"error": str(exc)}, status=400)
+            return web.json_response({"error": "Group removed during registration"}, status=404)
 
-    async def handle_delete_group(req: web.Request) -> web.Response:
-        gid = req.match_info["id"]
-        try:
-            remaining = await asyncio.to_thread(manager.remove_group, gid)
-            return web.json_response({"deleted": gid, "groups": remaining})
-        except KeyError:
-            return web.json_response({"error": f"Unknown group {gid}"}, status=404)
+    async def handle_edit_group(req: web.Request) -> web.Response:
+        return await _edit_target(req, "group")
 
     async def handle_group_command(req: web.Request) -> web.Response:
         gid = req.match_info["id"]
@@ -1484,12 +1459,12 @@ def create_app(
             web.get("/api/devices", handle_devices),
             web.post("/api/devices", handle_add_device),
             web.post("/api/devices/reorder", handle_reorder_devices),
-            web.patch("/api/devices/{id}", handle_update_device),
-            web.delete("/api/devices/{id}", handle_delete_device),
+            web.patch("/api/devices/{id}", handle_edit_device),
+            web.delete("/api/devices/{id}", handle_edit_device),
             web.get("/api/groups", handle_groups),
             web.post("/api/groups", handle_create_group),
-            web.patch("/api/groups/{id}", handle_update_group),
-            web.delete("/api/groups/{id}", handle_delete_group),
+            web.patch("/api/groups/{id}", handle_edit_group),
+            web.delete("/api/groups/{id}", handle_edit_group),
             web.post("/api/groups/{id}/command", handle_group_command),
             web.post("/api/groups/{id}/speech/arm", handle_group_speech_arm),
             web.get("/api/groups/{id}/map", handle_group_map),

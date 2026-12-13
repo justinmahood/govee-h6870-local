@@ -53,6 +53,19 @@ class TestServerShutdown(AioHTTPTestCase):
         for path in ("/api/info", "/api/devices", "/api/groups", "/api/devices/desk/frame", "/ws"):
             await self.assert_unavailable(await self.client.get(path))
 
+    async def test_inventory_writes_after_stop(self):
+        await self.app[KEY_RUNTIME].stop()
+        for path, row in (
+            ("/api/devices", {"driver": "virtual", "pixel_count": 2}),
+            ("/api/devices", {"ip": "192.0.2.1"}),
+            ("/api/devices/reorder", {"device_ids": ["desk"]}),
+            ("/api/groups", {"name": "Room", "member_ids": ["desk"]}),
+        ):
+            await self.assert_unavailable(await self.client.post(path, json=row))
+        for path in ("/api/devices/desk", "/api/groups/room"):
+            await self.assert_unavailable(await self.client.patch(path, json={"name": "New"}))
+            await self.assert_unavailable(await self.client.delete(path))
+
     async def test_stop_during_upgrade_closes_without_sending_a_snapshot(self):
         engine = self.app[KEY_RUNTIME]
         resume = asyncio.Event()
