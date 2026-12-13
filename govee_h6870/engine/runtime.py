@@ -408,6 +408,7 @@ class EngineRuntime:
         try:
             yield channel
         finally:
+            channel._begin_close()
             try:
                 await drain(channel._close())
             finally:
