@@ -93,7 +93,7 @@ def _physical_identity(ip: str, device_id: str | None, used: Container[str]) -> 
 
 def plan_inventory(
     seeds: list[dict[str, Any]], saved: list[dict[str, Any]], registered: Iterable[str],
-) -> list[dict[str, Any]]:
+) -> list[DriverConfig]:
     """Merge by stable key, keep saved order and preflight IDs before any I/O."""
     configured = {}
     for seed in seeds:
@@ -110,25 +110,31 @@ def plan_inventory(
         entries.append(entry)
     entries.extend(configured.values())
 
-    # Check the entire merged inventory before constructing any LAN client.
-    # Resolve physical IDs first so virtual collisions fail in either order.
+    # Allocate LAN identities before checking fixed IDs so a collision fails
+    # regardless of whether the fixed ID occurs first or last in the file.
     used = set(registered)
-    virtual_ids = []
-    for cfg in entries:
-        driver, key = validate_device_entry(cfg)
+    plan: list[DriverConfig] = []
+    for row in entries:
+        driver, address = validate_device_entry(row)
         if driver == "virtual":
-            virtual_ids.append(key)
-        else:
-            device_id = cfg.get("device_id")
-            if device_id and slugify_id(device_id) in used:
-                raise ValueError(f"Duplicate device ID: {device_id}")
-            planned_id, _ = _physical_identity(key, device_id, used)
-            used.add(planned_id)
-    for device_id in virtual_ids:
-        if device_id in used:
+            plan.append(virtual_config(row))
+            continue
+        device_id = row.get("device_id")
+        if device_id and slugify_id(device_id) in used:
             raise ValueError(f"Duplicate device ID: {device_id}")
-        used.add(device_id)
-    return entries
+        cfg = physical_config(
+            address, device_id, row.get("name"), row.get("sku", "H6870"), used,
+            reverse=row.get("reverse", False), turns=float(row.get("turns", 11.0)),
+            top_down=row.get("top_down", False), hardware_id=row.get("hardware_id"),
+        )
+        used.add(cfg.device_id)
+        plan.append(cfg)
+    for cfg in plan:
+        if cfg.driver != "h6870":
+            if cfg.device_id in used:
+                raise ValueError(f"Duplicate device ID: {cfg.device_id}")
+            used.add(cfg.device_id)
+    return plan
 
 
 def virtual_config(row: dict[str, Any]) -> DriverConfig:

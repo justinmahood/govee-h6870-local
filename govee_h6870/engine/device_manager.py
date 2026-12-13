@@ -33,6 +33,7 @@ from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
 from .camera_map import decode_camera_map
 from .commands import normalize_command
 from .config import atomic_write_json
+from .driver_registry import DriverRegistry
 from .events import EventBuffer
 from .groups import StrandGroup
 from .pacing import FramePacer
@@ -112,6 +113,7 @@ class H6870Device:
         request_readback: Callable[[H6870Device], None] | None = None,
         *,
         driver: DeviceDriver | None = None,
+        driver_config: DriverConfig | None = None,
     ) -> None:
         self.hardware_id: str | None = None
         self.id = device_id
@@ -126,6 +128,7 @@ class H6870Device:
         self.top_down = top_down
         self.max_fps = max(10, min(50, int(max_fps)))
 
+        self._driver_config = driver_config
         self._output: DeviceDriver = driver if driver is not None else H6870Driver(GoveeLanClient(ip))
         if self._output.pixel_count != self.capabilities.pixel_count:
             raise ValueError("Driver frame size does not match device capabilities")
@@ -212,6 +215,8 @@ class H6870Device:
 
     @property
     def driver_type(self) -> str:
+        if self._driver_config is not None:
+            return self._driver_config.driver
         if isinstance(self._output, VirtualDriver):
             return "virtual"
         return "h6870" if isinstance(self._output, H6870Driver) else "custom"
@@ -1195,6 +1200,7 @@ class DeviceManager:
 
     def __init__(self, options: dict[str, Any], data_dir: Path) -> None:
         self.options = options
+        self._drivers = DriverRegistry()._with_builtins(GoveeLanClient)
         self.data_dir = data_dir
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.catalog = SceneCatalog()
@@ -1384,10 +1390,7 @@ class DeviceManager:
 
     @serialized
     def add_virtual_device(self, row: dict[str, Any], *, persist: bool = True) -> H6870Device:
-        cfg = virtual_config(row)
-        if cfg.device_id in self.devices:
-            raise ValueError(f"Device ID already registered: {cfg.device_id}")
-        return self._register_device(cfg, persist=persist, driver=VirtualDriver(cfg.options["pixel_count"]))
+        return self._register_device(virtual_config(row), persist=persist)
 
     @serialized
     def _add_device(
@@ -1404,6 +1407,16 @@ class DeviceManager:
     ) -> H6870Device:
         if not ip:
             raise ValueError("ip is required")
+        cfg = physical_config(
+            ip, device_id, name, sku, self.devices,
+            reverse=reverse, turns=turns, top_down=top_down, hardware_id=hardware_id,
+        )
+        return self._register_device(cfg, persist=persist)
+
+    def _existing_lan_device(self, cfg: DriverConfig, *, persist: bool) -> H6870Device | None:
+        # DHCP can change an address. Preserve the original registration and
+        # driver on rediscovery, including for legacy rows without a hardware ID.
+        ip, hardware_id = cfg.ip, cfg.hardware_id
         if hardware_id:
             for existing in self.ordered_devices():
                 if existing.hardware_id == hardware_id:
@@ -1419,38 +1432,45 @@ class DeviceManager:
                         self._save_inventory(self._inventory, updated=existing, hardware_id=hardware_id)
                     existing.hardware_id = hardware_id
                 return existing
-        cfg = physical_config(
-            ip, device_id, name, sku, self.devices,
-            reverse=reverse, turns=turns, top_down=top_down, hardware_id=hardware_id,
-        )
-        return self._register_device(cfg, persist=persist)
+        return None
 
-    def _register_device(
-        self, cfg: DriverConfig, *, persist: bool, driver: DeviceDriver | None = None,
-    ) -> H6870Device:
-        dev = H6870Device(
-            driver=driver,
-            device_id=cfg.device_id,
-            ip=cfg.ip,
-            name=cfg.name,
-            catalog=self.catalog,
-            data_dir=self.data_dir,
-            on_change=self._broadcast_device,
-            request_readback=self._schedule_readback,
-            sku=cfg.sku,
-            reverse=cfg.reverse,
-            turns=cfg.turns,
-            top_down=cfg.top_down,
-            default_fps=int(self.options.get("default_fps", 30)),
-            max_fps=int(self.options.get("max_fps", 50)),
-            preset_store=self.preset_store,
-        )
+    @serialized
+    def _register_device(self, cfg: DriverConfig, *, persist: bool) -> H6870Device:
+        if cfg.driver == "h6870":
+            existing = self._existing_lan_device(cfg, persist=persist)
+            if existing is not None:
+                return existing
+        if cfg.device_id in self.devices:
+            raise ValueError(f"Device ID already registered: {cfg.device_id}")
+        driver = self._drivers._create(cfg)
+        try:
+            dev = H6870Device(
+                driver=driver,
+                driver_config=cfg,
+                device_id=cfg.device_id,
+                ip=cfg.ip,
+                name=cfg.name,
+                catalog=self.catalog,
+                data_dir=self.data_dir,
+                on_change=self._broadcast_device,
+                request_readback=self._schedule_readback,
+                sku=cfg.sku,
+                reverse=cfg.reverse,
+                turns=cfg.turns,
+                top_down=cfg.top_down,
+                default_fps=int(self.options.get("default_fps", 30)),
+                max_fps=int(self.options.get("max_fps", 50)),
+                preset_store=self.preset_store,
+            )
+        except BaseException:
+            driver.close()
+            raise
         dev.hardware_id = cfg.hardware_id
         inventory = (*self._inventory, dev)
         if persist:
             try:
                 self._save_inventory(inventory)
-            except OSError:
+            except BaseException:
                 dev.close()
                 raise
         self.devices[dev.id] = dev
@@ -1675,17 +1695,11 @@ class DeviceManager:
                 raise ValueError(f"Cannot load {self._devices_file()}") from exc
             if not isinstance(saved, list):
                 raise ValueError(f"Expected a list in {self._devices_file()}")
-        entries = plan_inventory(self.options.get("devices") or [], saved, self.devices)
-        for cfg in entries:
-            if cfg.get("driver") == "virtual":
-                self.add_virtual_device(cfg, persist=False)
-                continue
-            self._add_device(
-                ip=cfg["ip"].strip(), device_id=cfg.get("device_id"), hardware_id=cfg.get("hardware_id"),
-                name=cfg.get("name"), sku=cfg.get("sku", "H6870"),
-                reverse=bool(cfg.get("reverse", False)), turns=float(cfg.get("turns", 11.0)),
-                top_down=bool(cfg.get("top_down", False)), persist=False,
-            )
+        plan = plan_inventory(self.options.get("devices") or [], saved, self.devices)
+        for cfg in plan:
+            self._drivers._validate(cfg)
+        for cfg in plan:
+            self._register_device(cfg, persist=False)
         if self.devices:
             self._save_inventory(self._inventory)
         if self.options.get("auto_discover", True):

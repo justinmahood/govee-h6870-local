@@ -8,6 +8,8 @@ import re
 from typing import TypeAlias
 
 from ..devices import DeviceCapabilities, DeviceDriver
+from ..outputs import H6870Driver, VirtualDriver
+from ..protocol import GoveeLanClient
 from .registration import DriverConfig
 
 DriverFactory: TypeAlias = Callable[[DriverConfig], DeviceDriver]
@@ -37,6 +39,18 @@ class DriverRegistry:
     def _copy(self) -> DriverRegistry:
         result = DriverRegistry()
         result._factories = self._factories.copy()
+        return result
+
+    def _with_builtins(self, client: Callable[[str], GoveeLanClient]) -> DriverRegistry:
+        """Bind the host's LAN transport without modifying application registrations."""
+        def h6870(config: DriverConfig) -> DeviceDriver:
+            return H6870Driver(client(config.ip), reverse=config.reverse)
+
+        def virtual(config: DriverConfig) -> DeviceDriver:
+            return VirtualDriver(config.options["pixel_count"], reverse=config.reverse)
+
+        result = self._copy()
+        result._factories.update(h6870=(h6870, None), virtual=(virtual, None))
         return result
 
     def _lookup(self, name: str) -> tuple[DriverFactory, DriverValidator | None]:
