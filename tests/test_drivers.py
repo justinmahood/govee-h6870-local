@@ -1,6 +1,7 @@
 """Check both sides of the synchronous device driver boundary without sockets."""
 
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from pathlib import Path
 import tempfile
 import threading
@@ -48,7 +49,8 @@ class TestH6870Driver(unittest.TestCase):
     def test_rgb_restore_after_power_off_ignores_stale_on_reply(self):
         self.driver.set_power(False)
         self.client.get_status.return_value = {"onOff": 1}
-        self.driver.read_status()
+        for _ in range(2):
+            self.assertTrue(self.driver.read_status()["on"])
         self.trace.reset_mock()
         self.driver.set_rgb((4, 5, 6), brightness=65)
         self.assertEqual(self.trace.mock_calls, [
@@ -77,26 +79,47 @@ class TestH6870Driver(unittest.TestCase):
         self.driver.set_rgb((4, 5, 6))
         self.assertEqual(self.clock.sleep.call_args_list, [call(0.03), call(0.45)])
 
-    def test_poll_overlapping_power_on_cannot_restart_wake_delay(self):
+    @contextmanager
+    def _in_flight_poll(self, on_off):
         entered, finish = threading.Event(), threading.Event()
 
         def delayed_status(*, timeout):
             entered.set()
             self.assertTrue(finish.wait(2))
-            return {"onOff": 0}
+            return {"onOff": on_off}
 
-        self.client.get_status.side_effect = delayed_status
-        with ThreadPoolExecutor(max_workers=1) as worker:
+        with (
+            patch.object(self.client, "get_status", side_effect=delayed_status),
+            ThreadPoolExecutor(max_workers=1) as worker,
+        ):
             poll = worker.submit(self.driver.read_status)
             try:
                 self.assertTrue(entered.wait(1))
-                self.driver.set_power(True)
+                yield
             finally:
                 finish.set()
-            self.assertEqual(poll.result(timeout=1), {"on": False})
+            self.assertEqual(poll.result(timeout=1), {"on": bool(on_off)})
+
+    def test_poll_overlapping_power_on_cannot_restart_wake_delay(self):
+        with self._in_flight_poll(on_off=0):
+            self.driver.set_power(True)
         self.clock.monotonic.return_value = 0.5
         self.driver.set_rgb((1, 2, 3))
         self.clock.sleep.assert_called_once_with(0.03)
+
+    def test_poll_overlapping_power_off_cannot_confirm_it(self):
+        with self._in_flight_poll(on_off=0):
+            self.driver.set_power(False)
+        self.client.get_status.return_value = {"onOff": 1}
+        self.assertTrue(self.driver.read_status()["on"])
+        self.driver.set_rgb((1, 2, 3))
+        self.clock.sleep.assert_called_once_with(0.45)
+
+    def test_poll_overlapping_address_change_cannot_mark_new_address_on(self):
+        with self._in_flight_poll(on_off=1):
+            self.driver.update_address("192.0.2.2")
+        self.driver.set_rgb((1, 2, 3))
+        self.clock.sleep.assert_called_once_with(0.45)
 
     def test_scene_and_calibration_start_the_same_rgb_wake_interval(self):
         with patch("govee_h6870.outputs.build_scene_frames", return_value=[]):
@@ -126,19 +149,26 @@ class TestH6870Driver(unittest.TestCase):
         self.driver.set_rgb((1, 2, 3))
         self.assertEqual(self.clock.sleep.call_args_list, [call(0.03), call(0.25)])
 
-    def test_unconfirmed_power_off_blocks_stale_on_until_off_is_observed(self):
-        self.driver.set_power(False)
-        self.client.get_status.return_value = {"onOff": 1}
-        for _ in range(2):
-            self.assertTrue(self.driver.read_status()["on"])
+    def test_off_reply_without_confirmation_of_wake_requires_full_rgb_delay(self):
+        self.driver.set_white(3200)
+        self.client.get_status.return_value = {"onOff": 0}
+        self.driver.read_status()
+        self.clock.monotonic.return_value = 0.6
+        self.clock.sleep.reset_mock()
         self.driver.set_rgb((1, 2, 3))
+        self.clock.sleep.assert_called_once()
+        self.assertAlmostEqual(self.clock.sleep.call_args.args[0], 0.45)
+
+    def test_power_off_then_external_on_discards_previous_wake_deadline(self):
+        self.driver.set_white(3200)
+        self.clock.monotonic.return_value = 0.1
         self.driver.set_power(False)
         for power in (0, 1):
             self.client.get_status.return_value = {"onOff": power}
             self.driver.read_status()
-        self.clock.monotonic.return_value = 1.0
+        self.clock.monotonic.return_value = 0.2
         self.driver.set_rgb((4, 5, 6))
-        self.assertEqual(self.clock.sleep.call_args_list, [call(0.45), call(0.03)])
+        self.assertEqual(self.clock.sleep.call_args_list, [call(0.03), call(0.03)])
 
     def test_rgb_uses_normal_spacing_until_an_external_power_off(self):
         self.client.get_status.return_value = {"onOff": 1}

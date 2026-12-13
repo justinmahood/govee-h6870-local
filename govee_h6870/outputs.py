@@ -98,14 +98,15 @@ class H6870Driver(H6870Output):
 
     def set_power(self, on: bool) -> None:
         self.client.set_power(on)
-        if not on:
-            self._armed = False
         with self._power_lock:
             self._power_seq += 1
             # The newest observation since the last successful write takes
             # precedence. A confirmed wake keeps its original deadline.
             was_on = self._observed_on if self._observed_on is not None else self._commanded_on
-            if on and not was_on:
+            if not on:
+                self._armed = False
+                self._rgb_ready_at = float("-inf")
+            elif not was_on:
                 self._rgb_ready_at = time.monotonic() + self._RGB_WAKE_DELAY
             self._commanded_on = bool(on)
             self._observed_on = None
@@ -116,7 +117,10 @@ class H6870Driver(H6870Output):
     def _prepare_solid(self, brightness: int | None, *, rgb: bool = False) -> None:
         self.stop_stream()
         self.set_power(True)
-        delay = max(0.03, self._rgb_ready_at - time.monotonic()) if rgb else 0.03
+        delay = 0.03
+        if rgb:
+            with self._power_lock:
+                delay = max(delay, self._rgb_ready_at - time.monotonic())
         time.sleep(delay)
         if brightness is not None:
             self.client.set_brightness(brightness)
