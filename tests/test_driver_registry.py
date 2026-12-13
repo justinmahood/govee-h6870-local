@@ -1,0 +1,192 @@
+"""Factory registration, configuration isolation and driver ownership."""
+
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, PropertyMock
+
+from govee_h6870.devices import DeviceCapabilities, DeviceDriver
+from govee_h6870.engine.driver_registry import DriverRegistry
+from govee_h6870.engine.registration import DriverConfig
+from govee_h6870.outputs import VirtualDriver
+
+
+class TestDriverRegistry(unittest.TestCase):
+    def setUp(self):
+        self.registry = DriverRegistry()
+        self.config = DriverConfig("panel", "wall", "Wall", "RGB", options={"sizes": [7]})
+
+    def test_registration_is_explicit_and_scoped(self):
+        for name in ("", "Panel", "vendor.module", "1panel", "a" * 65, "virtual", "h6870"):
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                self.registry.register(name, Mock())
+        with self.assertRaises(TypeError):
+            self.registry.register("panel", None)
+        before = self.registry._copy()
+        self.registry.register("panel", Mock())
+        with self.assertRaisesRegex(ValueError, "already registered"):
+            self.registry.register("panel", Mock())
+        for registry in (before, DriverRegistry()):
+            with self.assertRaisesRegex(ValueError, "Unknown device driver"):
+                registry._validate(self.config)
+
+    def test_validation_and_creation_get_separate_options(self):
+        def validate(config):
+            config.options["sizes"].append(10)
+
+        def create(config):
+            self.assertEqual(config.options["sizes"], [7])
+            return VirtualDriver(config.options["sizes"].pop())
+
+        factory = Mock(side_effect=create)
+        self.registry.register("panel", factory, validate=validate)
+        copy = self.registry._copy()
+        copy._validate(self.config)
+        factory.assert_not_called()
+        one, two = copy._create(self.config), copy._create(self.config)
+        self.addCleanup(one.close)
+        self.addCleanup(two.close)
+        self.assertIsNot(one, two)
+        self.assertEqual(one.pixel_count, 7)
+        self.assertEqual(self.config.options, {"sizes": [7]})
+
+    def test_registry_name_boundaries_and_callback_validation(self):
+        for name in (None, [], {}, "_panel", "panel\n"):
+            with self.assertRaises(ValueError):
+                self.registry.register(name, Mock())
+            with self.assertRaises(ValueError):
+                self.registry._lookup(name)
+        for name in ("x", "a" * 64):
+            self.registry.register(name, Mock())
+        with self.assertRaises(TypeError):
+            self.registry.register("panel", Mock(), validate=42)
+        with self.assertRaises(ValueError):
+            self.registry._create(self.config)
+        self.registry.register("panel", Mock())
+        self.registry._validate(self.config)
+
+    def test_concurrent_registration_has_one_winner_and_callbacks_can_copy(self):
+        def register(_):
+            try:
+                self.registry.register("panel", lambda config: VirtualDriver(1),
+                                       validate=lambda config: self.registry._copy())
+                return True
+            except ValueError:
+                return False
+
+        with ThreadPoolExecutor(8) as pool:
+            self.assertEqual(sum(pool.map(register, range(32))), 1)
+        self.registry._validate(self.config)
+
+    def test_cannot_copy_deep_options(self):
+        callback = Mock()
+        self.registry.register("panel", callback, validate=callback)
+        nested = []
+        for _ in range(1500):
+            nested = [nested]
+        self.config.options["nested"] = nested
+        for method in (self.registry._validate, self.registry._create):
+            with self.assertRaises(ValueError):
+                method(self.config)
+        callback.assert_not_called()
+
+    def test_reverse_must_be_a_writable_boolean(self):
+        class ReadOnly:
+            capabilities = DeviceCapabilities(1)
+            pixel_count = 1
+            close = Mock()
+
+            @property
+            def reverse(self):
+                return False
+
+        factory = Mock()
+        self.registry.register("panel", factory)
+        cases = [ReadOnly(), SimpleNamespace()]
+        cases.extend(SimpleNamespace(reverse=value) for value in (1, "false", None))
+        for driver in cases:
+            if not isinstance(driver, ReadOnly):
+                driver.capabilities, driver.pixel_count, driver.close = DeviceCapabilities(1), 1, Mock()
+            factory.return_value = driver
+            with self.assertRaisesRegex(TypeError, "reverse"):
+                self.registry._create(self.config)
+            driver.close.assert_called_once()
+
+    def test_cleanup_failure_preserves_primary_error(self):
+        class Interrupted(BaseException):
+            pass
+
+        driver = Mock()
+        self.registry.register("panel", lambda config: driver)
+        driver.close.side_effect = OSError("cleanup failed")
+        for primary in (ValueError("original"), Interrupted("stop")):
+            type(driver).capabilities = PropertyMock(side_effect=primary)
+            with self.assertLogs("govee_h6870.engine.driver_registry", level="WARNING"):
+                with self.assertRaises(type(primary)) as raised:
+                    self.registry._create(self.config)
+            self.assertIs(raised.exception, primary)
+            self.assertIn("cleanup failed", primary.__notes__[0])
+        self.assertEqual(driver.close.call_count, 2)
+
+    def test_classes_and_missing_or_invalid_required_properties(self):
+        factory = Mock(return_value=VirtualDriver)
+        self.registry.register("panel", factory)
+        with self.assertRaisesRegex(TypeError, "driver"):
+            self.registry._create(self.config)
+        for fields in ({}, {"capabilities": DeviceCapabilities(1)}, {"capabilities": None, "pixel_count": 1},
+                       {"capabilities": {}, "pixel_count": 1}):
+            factory.return_value = SimpleNamespace(close=Mock(), **fields)
+            with self.assertRaises(TypeError):
+                self.registry._create(self.config)
+            factory.return_value.close.assert_called_once()
+        for count in (True, 1.0, 0, -1, None):
+            driver = Mock(capabilities=DeviceCapabilities(1))
+            getter = PropertyMock(return_value=count)
+            type(driver).pixel_count = getter
+            factory.return_value = driver
+            with self.assertRaisesRegex(ValueError, "frame size"):
+                self.registry._create(self.config)
+            getter.assert_called_once()
+            driver.close.assert_called_once()
+
+    def test_minimal_driver_and_capability_specific_methods(self):
+        required = ("set_power", "set_brightness", "set_rgb", "ensure_stream", "write_frame", "stop_stream")
+        driver = SimpleNamespace(reverse=False, capabilities=DeviceCapabilities(1), pixel_count=1,
+                                 close=Mock(), **{name: Mock() for name in required})
+        self.registry.register("panel", lambda cfg: driver)
+        self.assertIs(self.registry._create(self.config), driver)
+        for name in required:
+            setattr(driver, name, None)
+            with self.assertRaisesRegex(TypeError, name):
+                self.registry._create(self.config)
+            setattr(driver, name, Mock())
+        for method, caps in (("set_white", {"kelvin_range": (2000, 3000)}),
+                             ("play_scene", {"onboard_scenes": True}),
+                             ("read_status", {"status_readback": True}),
+                             ("prepare_calibration", {"calibration_pixel_count": 1}),
+                             ("write_calibration", {"calibration_pixel_count": 1})):
+            driver.capabilities = DeviceCapabilities(1, **caps)
+            with self.assertRaisesRegex(TypeError, method):
+                self.registry._create(self.config)
+            setattr(driver, method, Mock())
+        self.assertEqual(driver.close.call_count, len(required) + 5)
+
+    def test_bad_factory_results_are_rejected_and_closed(self):
+        factory = Mock(return_value=None)
+        self.registry.register("panel", factory)
+        with self.assertRaisesRegex(TypeError, "driver"):
+            self.registry._create(self.config)
+        driver = Mock(spec=DeviceDriver)
+        factory.return_value = driver
+        driver.reverse = False
+        driver.capabilities = DeviceCapabilities(10, status_readback=True)
+        driver.pixel_count = 9
+        with self.assertRaisesRegex(ValueError, "frame size"):
+            self.registry._create(self.config)
+        driver.close.assert_called_once()
+        driver.reset_mock()
+        driver.pixel_count = 10
+        driver.read_status = None
+        with self.assertRaisesRegex(TypeError, "read_status"):
+            self.registry._create(self.config)
+        driver.close.assert_called_once()

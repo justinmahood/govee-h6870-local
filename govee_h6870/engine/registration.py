@@ -7,7 +7,17 @@ from copy import deepcopy
 from dataclasses import dataclass, field
 import ipaddress
 import re
-from typing import Any
+from typing import Any, TypeVar
+
+_T = TypeVar("_T")
+
+
+def copy_config(value: _T) -> _T:
+    """Detach driver settings before passing them across an ownership boundary."""
+    try:
+        return deepcopy(value)
+    except (RecursionError, TypeError) as exc:
+        raise ValueError("Expected a copyable device configuration with limited nesting") from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -27,7 +37,7 @@ class DriverConfig:
     options: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        object.__setattr__(self, "options", deepcopy(self.options))
+        object.__setattr__(self, "options", copy_config(self.options))
 
 
 def slugify_id(raw: str) -> str:
