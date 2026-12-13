@@ -106,6 +106,8 @@ asyncio.run(main())
 
 Discovery is enabled by default. A reused data directory can also contain physical devices. See the [headless Python API](docs/ARCHITECTURE.md#headless-python-api) for effects, saved groups, [state subscriptions](docs/ARCHITECTURE.md#subscribe-to-state-updates) and shutdown behavior.
 
+To build a camera mapper outside the Web UI, use [fixed-angle captures](docs/ARCHITECTURE.md#calibrate-from-fixed-camera-angles) or [live video](docs/ARCHITECTURE.md#calibrate-from-live-video). Your application supplies detected pixel positions. The engine controls the lights, reconstructs the layout and saves the map.
+
 ### Connect another RGB output
 
 The [external driver example](examples/rgb_output.py) registers a five-pixel RGB strip through the public [driver registry](docs/ARCHITECTURE.md#register-an-application-driver). Run it from a checkout with `python -m examples.rgb_output` or copy the script into a project with the base wheel installed. It writes to an in-memory binary stream and checks the exact pixel bytes after dimming.
