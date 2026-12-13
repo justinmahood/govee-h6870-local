@@ -10,7 +10,7 @@ from aiohttp.test_utils import AioHTTPTestCase
 
 from govee_h6870.bridges import BridgeServices
 from govee_h6870.engine import DesignerSession, EngineConfig
-from govee_h6870.engine.server import KEY_RUNTIME, create_app
+from govee_h6870.server import KEY_RUNTIME, create_app
 from govee_h6870.rendering.audio_features import AudioState
 
 

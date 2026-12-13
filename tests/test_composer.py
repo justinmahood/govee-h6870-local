@@ -28,7 +28,7 @@ from govee_h6870.effects.composer import (
 )
 from govee_h6870.effects.spatial import LED_COUNT, generate_cone_spiral
 from govee_h6870.engine.presets import PresetStore
-from govee_h6870.engine.server import create_app
+from govee_h6870.server import create_app
 
 
 class TestComposerUnit(unittest.TestCase):

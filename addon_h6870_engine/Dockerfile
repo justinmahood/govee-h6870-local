@@ -24,4 +24,4 @@ ENV H6870_DATA_DIR=/data \
 
 EXPOSE 80 8099 4048/udp 6454/udp 11988/udp
 
-CMD ["python3", "-m", "govee_h6870.engine.server"]
+CMD ["python3", "-m", "govee_h6870.server"]

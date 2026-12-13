@@ -27,6 +27,8 @@ govee-h6870-server --host 127.0.0.1 --data-dir ./state \
 
 Open [localhost:8099](http://localhost:8099). If discovery fails, add the strand by IP in the Web UI or start the engine with `--ip 192.168.1.50` using your strand's address. Run `govee-h6870-server --help` for bind addresses and bridge options. Install `[server,sendspin]` and omit `--no-sendspin` to use Music Assistant's Sendspin connection.
 
+The same options work with `python -m govee_h6870.server`. To host the [aiohttp application](docs/ARCHITECTURE.md#server-application) yourself, import `create_app` from `govee_h6870.server`. The previous `govee_h6870.engine.server` module still works for existing launch scripts and imports.
+
 Virtual WLED keeps its MAC in `wled_identity.json` across strand changes. If you already paired a client, [save the previous MAC before upgrading](docs/ARCHITECTURE.md#virtual-wled) to avoid rediscovery.
 
 Keep engine and bridge ports on a trusted network. The engine's direct HTTP and WebSocket listeners have no built-in authentication, including when the Home Assistant sidebar uses Ingress.

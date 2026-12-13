@@ -4,7 +4,7 @@ The engine runs independently of Home Assistant. The browser and Home Assistant 
 
 ```mermaid
 flowchart LR
-    UI["Web UI and Home Assistant"] --> API["HTTP and WebSocket"]
+    UI["Web UI and Home Assistant"] --> API["Server · HTTP and WebSocket"]
     API --> Runtime["EngineRuntime"]
     API --> Speech["Optional Home Assistant speech adapter"]
     Speech --> HA["Supervisor API"]
@@ -47,6 +47,31 @@ The [control library](../govee_h6870/protocol/README.md) owns discovery, LAN and
 Build either standalone library directly from its directory. Each has an independent version and needs only the standard library for its core features. The engine wheel bundles those same sources under `govee_h6870.protocol` and `govee_h6870.rendering`. Existing CLI scripts, installations and add-on builds remain self-contained.
 
 All three wheels can be installed together. Pick one import path per component because Python loads separate classes for each path. Exchange RGB tuples or preset JSON between installations. The former `govee_h6870.scenes.catalog` path re-exports the bundled catalog.
+
+## Server application
+
+The bundled [server package](../govee_h6870/server/) owns the REST API, WebSocket sessions, browser assets and application lifecycle. Install the `server` extra and run `govee-h6870-server` or `python -m govee_h6870.server`. The add-on uses the same module. Existing callers can continue to use `python -m govee_h6870.engine.server` and the original Python imports. Both paths share one application factory and the same aiohttp application keys.
+
+To serve just the browser files, import `attach_ui` from `govee_h6870.server.ui` and call `attach_ui(app)` on an aiohttp application. This registers `/` and `/static/{filename}` without loading the engine or bridges. The host must supply the REST and WebSocket endpoints for interactive controls.
+
+To run the server with a virtual strand on loopback, choose an empty data directory and pass an explicit configuration.
+
+```python
+from pathlib import Path
+
+from aiohttp import web
+from govee_h6870.engine import EngineConfig
+from govee_h6870.server import create_app
+
+config = EngineConfig(
+    data_dir=Path("./demo-state"), auto_discover=False,
+    devices=[{"driver": "virtual", "device_id": "desk", "pixel_count": 12}],
+    ddp_port=0, artnet_port=0, sendspin_enabled=False, wled_enabled=False,
+)
+web.run_app(create_app(config), host="127.0.0.1", port=8099)
+```
+
+`create_app()` returns an aiohttp application. Startup initializes the engine and then opens the configured bridges. Shutdown closes browser connections and drains the bridges before closing the engine. The CLI sets up logging when launched. Python hosts retain their own logging configuration. For applications that only need the engine, [embed the runtime directly](../README.md#embed-the-engine-in-python).
 
 ## Rendering and outputs
 

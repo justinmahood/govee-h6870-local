@@ -10,7 +10,7 @@ from aiohttp import WSCloseCode, WSMsgType, web
 from aiohttp.test_utils import AioHTTPTestCase
 
 from govee_h6870.engine import EngineConfig, RuntimeTarget
-from govee_h6870.engine.server import KEY_RUNTIME, create_app, runtime_errors
+from govee_h6870.server import KEY_RUNTIME, create_app, runtime_errors
 
 if __package__:
     from .lock_helpers import pause_before_first_lock

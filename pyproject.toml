@@ -25,7 +25,7 @@ all = [
 ]
 
 [project.scripts]
-govee-h6870-server = "govee_h6870.engine.server:main"
+govee-h6870-server = "govee_h6870.server:main"
 
 [tool.setuptools]
 include-package-data = false

@@ -38,7 +38,7 @@ assert find_spec("govee_h6870") is None
 assert find_spec("govee_h6870_rendering") is None
 assert find_spec("govee_h6870_control.ble") is not None
 assert files(control).joinpath("py.typed").is_file()
-for name in ("engine", "effects", "bridges", "rendering", "outputs"):
+for name in ("engine", "effects", "bridges", "server", "rendering", "outputs"):
     assert find_spec(f"govee_h6870_control.{name}") is None
 for name in control.__all__:
     getattr(control, name)
@@ -53,7 +53,7 @@ import govee_h6870_rendering as rendering
 assert find_spec("govee_h6870") is None
 assert find_spec("govee_h6870_control") is None
 assert files(rendering).joinpath("py.typed").is_file()
-for name in ("engine", "effects", "bridges", "protocol", "outputs", "devices", "calibration"):
+for name in ("engine", "effects", "bridges", "server", "protocol", "outputs", "devices", "calibration"):
     assert find_spec(f"govee_h6870_rendering.{name}") is None
 for name in rendering.__all__:
     getattr(rendering, name)
@@ -61,6 +61,7 @@ PY
 rendering-env/bin/python -I -m unittest discover -s tests -p test_rendering.py
 
 bundle-env/bin/python -I - <<'PY'
+from importlib.metadata import distribution
 from importlib.resources import files
 from importlib.util import find_spec
 import sys
@@ -73,7 +74,7 @@ output = VirtualOutput(37)
 render = STREAM_EFFECTS["3D: Double Helix"](generate_cone_spiral(output.pixel_count), lambda: 50, lambda: [])
 output.write_frame(render(0.5))
 assert len(output.last_frame) == 37
-for module in ("protocol", "effects", "devices", "outputs", "engine", "bridges"):
+for module in ("protocol", "effects", "devices", "outputs", "engine", "bridges", "server"):
     assert f"govee_h6870.{module}" not in sys.modules
 
 from govee_h6870 import EngineConfig, SceneCatalog
@@ -88,6 +89,7 @@ assert "LiveCalibrationSession" in engine.__all__
 assert {"AudioInput", "AudioSource"} <= set(engine.__all__)
 assert {"PixelInput", "PixelTarget"} <= set(engine.__all__)
 assert {"ControlSnapshot", "DeviceControl"} <= set(engine.__all__)
+assert {"CalibrationConflictError", "validate_device_entry"} <= set(engine.__all__)
 assert {"DesignerFrame", "DesignerSession", "SpeechActivation"} <= set(engine.__all__)
 assert {"DriverConfig", "DriverDiscovery", "DriverFactory", "DriverRegistry", "DriverValidator"} <= set(engine.__all__)
 for name in engine.__all__:
@@ -102,11 +104,18 @@ assert len(SceneCatalog().scenes) == 161
 assert files("govee_h6870").joinpath("py.typed").is_file()
 assert files("govee_h6870.protocol").joinpath("py.typed").is_file()
 assert files("govee_h6870.rendering").joinpath("py.typed").is_file()
-assert find_spec("govee_h6870.server.ui") is not None
+assert find_spec("govee_h6870.server") is not None
+for module in ("__main__", "app", "ui", "websockets", "catalog"):
+    assert find_spec(f"govee_h6870.server.{module}") is not None, module
+assert "govee_h6870.server.app" not in sys.modules
+assert "aiohttp" not in sys.modules
 assets = files("govee_h6870").joinpath("server", "static")
 for name in ("index.html", "styles.css", "light_commands.js", "app.js", "mapper_live.js"):
     assert assets.joinpath(name).is_file(), name
 assert not files(engine).joinpath("static").is_dir()
+assert find_spec("govee_h6870.engine.server") is not None
+scripts = distribution("govee-h6870").entry_points.select(group="console_scripts")
+assert scripts["govee-h6870-server"].value == "govee_h6870.server:main"
 PY
 bundle-env/bin/python -I -m unittest discover -s tests
 # This application must work outside the checkout using only the installed base wheel.

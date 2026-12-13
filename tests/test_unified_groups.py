@@ -28,7 +28,7 @@ from govee_h6870.effects.spatial import (
     rotate_points_z,
     triangulate_captures,
 )
-from govee_h6870.engine.server import KEY_MANAGER, create_app
+from govee_h6870.server import KEY_MANAGER, create_app
 
 
 class TestUnifiedSpatialAndAudio(unittest.TestCase):

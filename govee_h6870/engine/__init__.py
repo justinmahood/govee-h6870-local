@@ -1,6 +1,7 @@
-"""Multi-strand state engine, typed config, priority arbiter, HTTP/WS API, and Web UI."""
+"""Headless lighting runtime, driver registration, configuration and arbitration."""
 
 from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource, SourceLease
+from .camera_map import CalibrationConflictError
 from .config import EngineConfig, atomic_write_json, atomic_write_text, parse_cli_args
 from .designer import DesignerFrame, DesignerSession
 from .device_manager import DeviceManager, H6870Device
@@ -9,7 +10,7 @@ from .groups import GroupCommandError
 from .inputs import AudioInput, AudioSource, PixelInput, PixelTarget
 from .live_calibration import LiveCalibrationSession
 from .presets import PresetCatalog, PresetChange, PresetStore
-from .registration import DriverConfig
+from .registration import DriverConfig, validate_device_entry
 from .runtime import (
     ControlSnapshot, DeviceControl, EngineNotRunningError, EngineRuntime, EngineSnapshot,
     RuntimeTarget, SceneCatalogSnapshot,
@@ -19,6 +20,7 @@ from .speech import SpeechActivation
 __all__ = [
     "AudioInput",
     "AudioSource",
+    "CalibrationConflictError",
     "ControlSnapshot",
     "DesignerFrame",
     "DesignerSession",
@@ -51,4 +53,5 @@ __all__ = [
     "atomic_write_json",
     "atomic_write_text",
     "parse_cli_args",
+    "validate_device_entry",
 ]

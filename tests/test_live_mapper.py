@@ -34,7 +34,7 @@ from govee_h6870.effects.spatial import (
     generate_cone_spiral,
     razer_index_to_physical_250,
 )
-from govee_h6870.engine.server import KEY_MANAGER, KEY_RUNTIME, create_app
+from govee_h6870.server import KEY_MANAGER, KEY_RUNTIME, create_app
 
 
 def _dot(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
