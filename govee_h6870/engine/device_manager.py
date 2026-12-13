@@ -1704,7 +1704,7 @@ class DeviceManager:
             _, address = validate_device_entry({
                 "ip": ip, "device_id": device_id, "hardware_id": hardware_id, "sku": sku,
                 "name": name, "reverse": reverse, "turns": turns, "top_down": top_down,
-            })
+            }, drivers=self._drivers)
             cfg = physical_config(
                 address, device_id, name, sku, self.devices,
                 reverse=reverse, turns=turns, top_down=top_down, hardware_id=hardware_id,

@@ -30,6 +30,21 @@ class TestDriverRegistry(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unknown device driver"):
                 registry._validate(self.config)
 
+    def test_builtin_selection_is_copied_and_disabled_names_stay_reserved(self):
+        names = ["virtual"]
+        registry = DriverRegistry(builtins=names)
+        names.append("h6870")
+        for candidate in (registry, registry._copy()):
+            self.assertIn("virtual", candidate)
+            self.assertNotIn("h6870", candidate)
+            with self.assertRaises(ValueError):
+                candidate.register("h6870", Mock())
+        self.assertIn("h6870", self.registry)
+        with self.assertRaises(TypeError):
+            DriverRegistry(builtins="virtual")
+        with self.assertRaises(ValueError):
+            DriverRegistry(builtins=("mistyped",))
+
     def test_validation_and_creation_get_separate_options(self):
         def validate(config):
             config.options["sizes"].append(10)

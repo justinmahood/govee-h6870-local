@@ -11,6 +11,7 @@ import re
 from typing import Any, TypeVar
 
 _T = TypeVar("_T")
+BUILTIN_DRIVERS = frozenset({"h6870", "virtual"})
 
 
 def copy_config(value: _T) -> _T:
@@ -57,20 +58,20 @@ def validate_device_metadata(row: dict[str, Any]) -> None:
 
 
 def validate_device_entry(
-    row: dict[str, Any], *, drivers: Container[str] = (),
+    row: dict[str, Any], *, drivers: Container[str] = BUILTIN_DRIVERS,
 ) -> tuple[str, str]:
-    """Validate a registration and return its driver and stable inventory key."""
+    """Validate against the available driver names and return the driver and stable inventory key."""
     if not isinstance(row, dict):
         raise ValueError("Expected a device object")
     validate_device_metadata(row)
 
     driver = row.get("driver", "h6870")
+    if not isinstance(driver, str) or driver not in drivers:
+        raise ValueError(f"Unknown device driver: {driver!r}")
     device_id = row.get("device_id")
-    if driver in ("h6870", "virtual") and "options" in row:
+    if driver in BUILTIN_DRIVERS and "options" in row:
         raise ValueError("Only application drivers accept options")
     if driver != "h6870":
-        if not isinstance(driver, str) or (driver != "virtual" and driver not in drivers):
-            raise ValueError(f"Unknown device driver: {driver!r}")
         if not isinstance(device_id, str) or not re.fullmatch(r"[a-z0-9](?:[a-z0-9_]{0,78}[a-z0-9])?", device_id):
             raise ValueError("Expected device_id with 1–80 lowercase ASCII letters, numbers or internal underscores")
         if device_id.startswith("group_"):
@@ -138,7 +139,7 @@ def _validate_options(value: Any) -> None:
 
 def plan_inventory(
     seeds: Iterable[dict[str, Any]], saved: Iterable[dict[str, Any]], registered: Iterable[str],
-    *, drivers: Container[str] = (),
+    *, drivers: Container[str] = BUILTIN_DRIVERS,
 ) -> list[DriverConfig]:
     """Merge by stable key, keep saved order and preflight IDs before any I/O."""
     configured: dict[tuple[str, str], dict[str, Any]] = {}
