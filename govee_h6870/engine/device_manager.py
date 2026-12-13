@@ -64,7 +64,14 @@ class _CommandCheck:
     previous: dict[str, Any]
     hardware_id: str | None
     deadline: float
+    solid_target: dict[str, Any] | None = None
     misses: int = 0
+
+    def confirm_previous(self, prior: _CommandCheck, reported: dict[str, Any]) -> None:
+        """Only a complete confirmation of the preceding solid can replace the baseline."""
+        if (self.field == "solid" and self.hardware_id == prior.hardware_id
+                and reported == prior.solid_target and time.monotonic() <= prior.deadline):
+            self.previous = reported
 
     def observe(self, reported: dict[str, Any], brightness: int, *, command: bool, final: bool) -> bool:
         """Keep waiting only while the previous color is explicitly reported."""
@@ -378,6 +385,7 @@ class H6870Device:
                     if address_changed:
                         self._notify()
                     return
+                pending = self._command_check if after_command else None
             try:
                 reported = _validated_status(self._output.read_status())
             except (OSError, ValueError, TypeError, KeyError, OverflowError):
@@ -387,7 +395,12 @@ class H6870Device:
                 if self._closed:
                     return
                 if generation != self._readback_generation:
-                    # A newer write has its own settling window and readback.
+                    # The shared reply lock means the new command hasn't polled
+                    # yet. Never publish a superseded reply or count it as a miss.
+                    current = self._command_check
+                    if (generation + 1 == self._readback_generation and current is not None
+                            and pending is not None and reported is not None):
+                        current.confirm_previous(pending, reported)
                     if address_changed:
                         self._notify()
                     return
@@ -791,9 +804,16 @@ class H6870Device:
         if (self.mode == "ddp" and self._owner == "ddp" and cmd.keys() == {"brightness"}
                 and previous["brightness"] != self.brightness):
             return _CommandCheck("brightness", previous, self.hardware_id, deadline)
-        if (was_solid and self.mode in ("color", "white") and ("rgb" in cmd or "kelvin" in cmd)
-                and not self._matches_command(previous)):
-            return _CommandCheck("solid", previous, self.hardware_id, deadline)
+        if was_solid and self.mode in ("color", "white") and ("rgb" in cmd or "kelvin" in cmd):
+            # Even a return to the last reported color may supersede a
+            # different, still unconfirmed color on the controller.
+            white = self.mode == "white"
+            target = {
+                "on": True, "brightness": self.brightness,
+                "kelvin": self.kelvin if white else 0,
+                "rgb": [0, 0, 0] if white else list(self.rgb),
+            }
+            return _CommandCheck("solid", previous, self.hardware_id, deadline, solid_target=target)
         return None
 
     def _apply_solid_color(self) -> None:
