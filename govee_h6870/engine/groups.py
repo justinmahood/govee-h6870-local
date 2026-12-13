@@ -917,8 +917,8 @@ class StrandGroup:
         if mode == "release":
             self._dispatch_parallel(devs, lambda _i, d: d.mapper_show_pattern("release", source=source))
             return
-        if arm:
-            self._stop_stream()
+        # Member arbitration pauses the lower-priority group stream. Keep
+        # its worker alive so a release or a failed arm resumes delivery.
         try:
             if mode in ("off", "clear"):
                 self._dispatch_parallel(
@@ -973,8 +973,6 @@ class StrandGroup:
     ) -> None:
         """Display an arbitrary N*243-LED Razer frame across the original scan members."""
         devs = list(self.calibration_members(expected_members))
-        if arm:
-            self._stop_stream()
 
         def _send(idx: int, d: H6870Device) -> None:
             chunk = leds_total[idx * RAZER_COUNT : (idx + 1) * RAZER_COUNT]
