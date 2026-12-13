@@ -6,12 +6,12 @@ from collections.abc import Callable
 import logging
 import re
 import threading
-from typing import TypeAlias
+from typing import Any, TypeAlias
 
 from ..devices import DeviceCapabilities, DeviceDriver
 from ..outputs import H6870Driver, VirtualDriver
 from ..protocol import GoveeLanClient
-from .registration import DriverConfig, copy_config
+from .registration import DriverConfig, copy_config, validate_device_entry
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -26,6 +26,24 @@ def close_after_failure(close: Callable[[], None], error: BaseException) -> None
     except Exception as secondary:
         error.add_note(f"Cleanup also failed: {secondary!r}")
         _LOGGER.warning("Cleanup after driver registration failure raised %r", secondary)
+
+
+def _validate_builtin(config: DriverConfig) -> None:
+    row: dict[str, Any] = {
+        "driver": config.driver, "device_id": config.device_id, "name": config.name, "sku": config.sku,
+        "reverse": config.reverse, "turns": config.turns, "top_down": config.top_down,
+    }
+    if config.driver == "virtual":
+        if config.ip or config.hardware_id is not None or set(config.options) != {"pixel_count"}:
+            raise ValueError("Expected a virtual driver with only a pixel_count option")
+        row["pixel_count"] = config.options["pixel_count"]
+    else:
+        if config.options:
+            raise ValueError("H6870 drivers do not accept options")
+        row.update(ip=config.ip, hardware_id=config.hardware_id)
+    _, key = validate_device_entry(row)
+    if config.driver == "h6870" and key != config.ip:
+        raise ValueError("Expected a normalized IPv4 address")
 
 
 class DriverRegistry:
@@ -65,7 +83,7 @@ class DriverRegistry:
             return VirtualDriver(config.options["pixel_count"], reverse=config.reverse)
 
         result = self._copy()
-        result._factories.update(h6870=(h6870, None), virtual=(virtual, None))
+        result._factories.update(h6870=(h6870, _validate_builtin), virtual=(virtual, _validate_builtin))
         return result
 
     def _lookup(self, name: str) -> tuple[DriverFactory, DriverValidator | None]:
@@ -79,7 +97,9 @@ class DriverRegistry:
         if validate is not None:
             validate(copy_config(config))
 
-    def _create(self, config: DriverConfig) -> DeviceDriver:
+    def _create(self, config: DriverConfig, *, validated: bool = False) -> DeviceDriver:
+        if not validated:
+            self._validate(config)
         factory, _ = self._lookup(config.driver)
         driver = factory(copy_config(config))
         # In particular, never let a missing driver select the legacy LAN default.
