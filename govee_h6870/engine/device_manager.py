@@ -138,6 +138,7 @@ class H6870Device:
             raise ValueError("Driver frame size does not match device capabilities")
         self.reverse = reverse
         self._request_readback = request_readback if self.capabilities.status_readback else None
+        self._readback_generation = 0
         self._state_lock = threading.RLock()
         self._io_lock = threading.Lock()
         self._stream_pacer = FramePacer(max(5, min(self.max_fps, int(default_fps))))
@@ -265,13 +266,37 @@ class H6870Device:
         self._map_meta = {}
         return generate_cone_spiral(self._output.pixel_count, turns=self.turns, top_down=self.top_down)
 
-    def poll_status_once(self, *, initial: bool = False, after_command: bool = False, address_changed: bool = False) -> None:
+    def _queue_readback(self) -> None:
+        if self._request_readback:
+            self._readback_generation += 1
+            self._request_readback(self)
+
+    def _matches_command(self, reported: dict[str, Any]) -> bool:
+        # Only power is mandatory. White replies can carry placeholder RGB,
+        # and a scene or live source has no single expected solid color.
+        if reported["on"] != self.on:
+            return False
+        if not self.on:
+            return True
+        if "brightness" in reported and reported["brightness"] != self.brightness:
+            return False
+        if self.mode == "white":
+            return reported.get("kelvin", self.kelvin) == self.kelvin
+        if self.mode == "color":
+            return reported.get("kelvin", 0) == 0 and reported.get("rgb", self.rgb) == self.rgb
+        return True
+
+    def poll_status_once(
+        self, *, initial: bool = False, after_command: bool = False, address_changed: bool = False,
+    ) -> bool | None:
+        """Publish actual observations. Return False for a command that needs another read."""
         if self._closed or not self.capabilities.status_readback or (not initial and self.mode == "mapper"):
             return
         # Waiting for a UDP reply must not stall frame delivery.
         with _reply_lock:
-            if self._closed:
+            if self._closed or (not initial and self.mode == "mapper"):
                 return
+            generation = self._readback_generation
             try:
                 reported = _validated_status(self._output.read_status())
             except (OSError, ValueError, TypeError, KeyError, OverflowError):
@@ -280,9 +305,14 @@ class H6870Device:
             with self._state_lock:
                 if self._closed:
                     return
+                if generation != self._readback_generation:
+                    # A newer write has its own settling window and readback.
+                    if address_changed:
+                        self._notify()
+                    return
                 if reported is None:
                     if after_command:
-                        return
+                        return False
                     self._missed_polls += 1
                     if self._missed_polls >= 3 and self.reachable:
                         self.reachable = False
@@ -308,6 +338,8 @@ class H6870Device:
                     self.mode = self._last_solid_mode if self.on else "off"
                 elif changed or address_changed:
                     self._notify()
+                if after_command:
+                    return self._matches_command(reported)
 
     def _set_address(self, ip: str) -> None:
         with _reply_lock, self._state_lock, self._io_lock:
@@ -511,8 +543,7 @@ class H6870Device:
             ):
                 self.mode = self._last_solid_mode if self.on else "off"
                 self.effect = ""
-            if self._request_readback:
-                self._request_readback(self)
+            self._queue_readback()
             self._notify()
             raise
 
@@ -562,8 +593,7 @@ class H6870Device:
             self.mode = "off"
             self.effect = ""
             self.ddp_fps = 0.0
-            if self._request_readback:
-                self._request_readback(self)
+            self._queue_readback()
             self._notify()
             return self.to_dict()
 
@@ -637,8 +667,8 @@ class H6870Device:
             self._restore_dimmed_brightness()
             self._clear_owner()
             self._manual_off = False
-        if self._request_readback and cmd.keys() & {"on", "brightness", "rgb", "kelvin", "effect", "scene", "stop_effect"}:
-            self._request_readback(self)
+        if cmd.keys() & {"on", "brightness", "rgb", "kelvin", "effect", "scene", "stop_effect"}:
+            self._queue_readback()
         self._notify()
         return self.to_dict()
 

@@ -131,6 +131,28 @@ class TestStrandHealth(unittest.TestCase):
         dev.apply_command({"on": True})
         self.client.razer_arm.assert_called_once_with(True)
 
+    def test_command_confirmation_compares_only_observable_fields_for_the_mode(self):
+        dev = self.manager._add_device("192.0.2.7")
+
+        def confirm(**data):
+            self.client.get_status.return_value = data
+            return dev.poll_status_once(after_command=True)
+
+        with patch("govee_h6870.outputs.time.sleep"):
+            dev.apply_command({"kelvin": 3200, "brightness": 16})
+            self.assertIs(confirm(onOff=0, brightness=16), False)
+            self.assertIs(confirm(onOff=1, brightness=16, colorTemInKelvin=0), False)
+            self.assertIs(confirm(onOff=1, brightness=18, colorTemInKelvin=3200), False)
+            self.assertIs(confirm(onOff=1, colorTemInKelvin=3200, color=dict(r=0, g=0, b=0)), True)
+            self.assertIs(confirm(onOff=1), True)
+            dev.apply_command({"scene": "Classic Christmas"})
+            self.assertIs(confirm(onOff=1, colorTemInKelvin=4000), True)
+            dev.apply_command({"on": False})
+            self.assertIs(confirm(onOff=1), False)
+            self.assertIs(confirm(onOff=0, brightness=99), True)
+            self.assertIs(confirm(onOff=0, brightness="invalid"), False)
+            self.assertEqual(dev.reported_state, {"on": False, "brightness": 99})
+
     def test_corrupt_inventory_error_names_file(self):
         path = self.directory / "devices.json"
         for invalid in ("{", "{}"):

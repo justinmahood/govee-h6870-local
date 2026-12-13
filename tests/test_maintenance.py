@@ -15,10 +15,111 @@ class TestMaintenance(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         transport = self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
-        transport.return_value.get_status.return_value = {"onOff": 1}
+        self.client = transport.return_value
+        self.client.get_status.return_value = {"onOff": 1}
         self.manager = DeviceManager({}, Path(tmp))
         self.addCleanup(self.manager.close_all)
         self.first = self.manager._add_device("192.0.2.1")
+        self.client.reset_mock()
+
+    async def test_group_color_settles_after_two_partial_replies_without_rewriting(self):
+        group = self.manager.create_group(name="Pair", member_ids=[self.first.id])
+        rgb = {"r": 55, "g": 90, "b": 105}
+        self.client.get_status.side_effect = [
+            {"onOff": 1, "brightness": 20, "colorTemInKelvin": 3200, "color": rgb},
+            {"onOff": 1, "brightness": 20, "colorTemInKelvin": 0, "color": dict(r=0, g=0, b=0)},
+            {"onOff": 1, "brightness": 20, "colorTemInKelvin": 0, "color": rgb},
+        ]
+        reports = []
+        with patch.object(self.first, "_on_change", lambda dev: reports.append(dev.reported_state)):
+            async with maintain_devices(self.manager):
+                await asyncio.to_thread(
+                    self.manager.groups[group["id"]].apply_command, {"brightness": 20, "rgb": [55, 90, 105]},
+                )
+                async with asyncio.timeout(4):
+                    while len([r for r in reports if "kelvin" in r]) < 3:
+                        await asyncio.sleep(0.01)
+        self.assertEqual([r["kelvin"] for r in reports if "kelvin" in r], [3200, 0, 0])
+        self.assertEqual(self.first.reported_state["rgb"], [55, 90, 105])
+        self.assertEqual(self.client.get_status.call_count, 3)
+        self.client.set_brightness.assert_called_once_with(20)
+        self.client.set_color.assert_called_once_with(55, 90, 105, kelvin=0)
+
+    async def test_power_confirmation_stops_at_first_matching_read(self):
+        self.client.get_status.side_effect = [{"onOff": 1}, {"onOff": 0}, {"onOff": 1}]
+        with patch("govee_h6870.engine.maintenance._READBACK_RETRY_DELAYS", (0, 0)):
+            async with maintain_devices(self.manager, readback_delay=0):
+                await asyncio.to_thread(self.first.apply_command, {"on": False})
+                async with asyncio.timeout(2):
+                    while self.client.get_status.call_count < 2:
+                        await asyncio.sleep(0.01)
+                await asyncio.sleep(0.05)
+        self.assertEqual(self.client.get_status.call_count, 2)
+        self.assertEqual(self.first.reported_state, {"on": False})
+        self.client.set_power.assert_called_once_with(False)
+
+    async def test_missed_reads_are_bounded_and_do_not_count_as_idle_misses(self):
+        self.client.get_status.return_value = None
+        with patch("govee_h6870.engine.maintenance._READBACK_RETRY_DELAYS", (0, 0)):
+            async with maintain_devices(self.manager, readback_delay=0):
+                await asyncio.to_thread(self.first.apply_command, {"on": False})
+                async with asyncio.timeout(2):
+                    while self.client.get_status.call_count < 3:
+                        await asyncio.sleep(0.01)
+                await asyncio.sleep(0.05)
+        self.assertEqual(self.client.get_status.call_count, 3)
+        self.assertTrue(self.first.reachable)
+        self.assertEqual(self.first.reported_state, {"on": True})
+        self.client.set_power.assert_called_once_with(False)
+
+    async def test_new_command_during_read_discards_old_reply_and_gets_fresh_budget(self):
+        entered, release = threading.Event(), threading.Event()
+        replies = iter([None, {"onOff": 1, "brightness": 42}, {"onOff": 1, "brightness": 90}])
+
+        def read(**kwargs):
+            if not entered.is_set():
+                entered.set()
+                release.wait(3)
+                return {"onOff": 1, "brightness": 1}
+            return next(replies)
+
+        self.client.get_status.side_effect = read
+        reports = []
+        with patch.object(self.first, "_on_change", lambda dev: reports.append(dev.reported_state)), \
+                patch("govee_h6870.engine.maintenance._READBACK_RETRY_DELAYS", (0, 0)):
+            async with maintain_devices(self.manager, readback_delay=0):
+                await asyncio.to_thread(self.first.apply_command, {"brightness": 42})
+                try:
+                    self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                    await asyncio.to_thread(self.first.apply_command, {"brightness": 90})
+                finally:
+                    release.set()
+                async with asyncio.timeout(2):
+                    while self.first.reported_state.get("brightness") != 90:
+                        await asyncio.sleep(0.01)
+        self.assertNotIn(1, [r.get("brightness") for r in reports])
+        self.assertEqual(self.client.get_status.call_count, 4)
+
+    async def test_pending_retry_does_not_delay_fresh_commands_or_shutdown(self):
+        other = self.manager._add_device("192.0.2.2")
+        ready = threading.Event()
+        self.first.poll_status_once = Mock(return_value=False)
+        other.poll_status_once = Mock(side_effect=lambda **kwargs: ready.set())
+        with patch("govee_h6870.engine.maintenance._READBACK_RETRY_DELAYS", (60,)):
+            async with asyncio.timeout(3), maintain_devices(self.manager, readback_delay=0):
+                self.manager.request_readback(self.first)
+                while not self.first.poll_status_once.called:
+                    await asyncio.sleep(0.01)
+                self.manager.request_readback(other)
+                self.assertTrue(await asyncio.to_thread(ready.wait, 2))
+                self.first.poll_status_once.return_value = True
+                self.manager.request_readback(self.first)
+                while self.first.poll_status_once.call_count < 2:
+                    await asyncio.sleep(0.01)
+                other.poll_status_once = Mock(return_value=False)
+                self.manager.request_readback(other)
+                while not other.poll_status_once.called:
+                    await asyncio.sleep(0.01)
 
     async def test_worker_requests_coalesce_per_device_and_detach_on_exit(self):
         ready = threading.Event()
