@@ -18,6 +18,7 @@ from .runtime import (
     ControlSnapshot, DeviceControl, EngineNotRunningError, EngineRuntime, EngineSnapshot,
     RuntimeTarget, SceneCatalogSnapshot,
 )
+from .runtime_config import RuntimeConfig
 from .speech import SpeechActivation
 
 __all__ = [
@@ -54,6 +55,7 @@ __all__ = [
     "PresetChange",
     "PresetStore",
     "RGB",
+    "RuntimeConfig",
     "RuntimeTarget",
     "SPECTRUM_BINS",
     "SceneCatalogSnapshot",

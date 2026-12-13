@@ -25,11 +25,28 @@ else:
 
 class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.config = engine.EngineConfig(
+        self.config = engine.RuntimeConfig(
             data_dir=Path(self.enterContext(TemporaryDirectory())),
             auto_discover=False,
             devices=[{"driver": "virtual", "device_id": "desk", "pixel_count": 12}],
         )
+
+    async def test_runtime_options_are_isolated_from_host_and_driver_settings(self):
+        devices = [{"driver": "panel", "device_id": "panel", "options": {"pins": [4]}}]
+        host = engine.EngineConfig(data_dir=self.config.data_dir, devices=devices, auto_discover=False,
+                                   default_fps=21, max_fps=32, api_port=8822, sendspin_url="ws://host")
+        settings = host.runtime_config()
+        self.assertIsInstance(settings, engine.RuntimeConfig)
+        self.assertEqual(engine.EngineConfig().runtime_config(), engine.RuntimeConfig())
+        runtimes = [engine.EngineRuntime(config) for config in (host, settings)]
+        devices[0]["options"]["pins"].append(5)
+        self.assertEqual(settings.devices[0]["options"]["pins"], [4])
+        settings.devices[0]["options"]["pins"].clear()
+        for runtime in runtimes:
+            self.assertEqual(runtime.manager.options, {
+                "devices": [{"driver": "panel", "device_id": "panel", "options": {"pins": [4]}}],
+                "data_dir": str(self.config.data_dir), "auto_discover": False, "default_fps": 21, "max_fps": 32,
+            })
 
     async def test_inventory_subscription_and_restart(self):
         async with engine.EngineRuntime(self.config) as runtime:

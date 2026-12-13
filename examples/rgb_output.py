@@ -11,12 +11,12 @@ from typing import Any, BinaryIO
 
 if find_spec("govee_h6870") is None:
     from govee_h6870_engine import (
-        DeviceCapabilities, DeviceDriver, DriverConfig, DriverRegistry, EngineConfig, EngineRuntime,
+        DeviceCapabilities, DeviceDriver, DriverConfig, DriverRegistry, EngineRuntime, RuntimeConfig,
         Frame, RGB, check_frame_size,
     )
 else:
     from govee_h6870.engine import (
-        DeviceCapabilities, DeviceDriver, DriverConfig, DriverRegistry, EngineConfig, EngineRuntime,
+        DeviceCapabilities, DeviceDriver, DriverConfig, DriverRegistry, EngineRuntime, RuntimeConfig,
         Frame, RGB, check_frame_size,
     )
 
@@ -150,7 +150,7 @@ async def main() -> None:
     registry = DriverRegistry()
     registry.register("rgb_stream", create_strip, validate=validate_strip)
     with TemporaryDirectory() as directory:
-        config = EngineConfig(data_dir=Path(directory), auto_discover=False)
+        config = RuntimeConfig(data_dir=Path(directory), auto_discover=False)
         async with EngineRuntime(config, drivers=registry) as engine:
             strip = await engine.add_device({
                 "driver": "rgb_stream", "device_id": "desk", "options": {"pixels": 5},

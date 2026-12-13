@@ -23,12 +23,12 @@ import asyncio
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from govee_h6870_engine import EngineConfig, EngineRuntime
+from govee_h6870_engine import EngineRuntime, RuntimeConfig
 
 
 async def main():
     with TemporaryDirectory() as directory:
-        config = EngineConfig(
+        config = RuntimeConfig(
             data_dir=Path(directory),
             auto_discover=False,
             devices=[{"driver": "virtual", "device_id": "desk", "pixel_count": 5}],

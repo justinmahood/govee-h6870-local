@@ -26,6 +26,7 @@ from .live_calibration import LiveCalibrationSession
 from .maintenance import maintain_devices
 from .presets import PresetCatalog, PresetChange, PresetService
 from .registration import copy_config, validate_device_metadata
+from .runtime_config import RuntimeConfig
 from .speech import SpeechActivation
 
 _T = TypeVar("_T")
@@ -380,8 +381,9 @@ class RuntimeTarget:
 class EngineRuntime:
     """Own one inventory and its background work for a single async lifetime."""
 
-    def __init__(self, config: EngineConfig, *, drivers: DriverRegistry | None = None) -> None:
-        self.manager = DeviceManager(copy_config(config.to_dict()), config.data_dir, drivers=drivers)
+    def __init__(self, config: RuntimeConfig | EngineConfig, *, drivers: DriverRegistry | None = None) -> None:
+        settings = config.runtime_config() if isinstance(config, EngineConfig) else config
+        self.manager = DeviceManager(settings.to_dict(), settings.data_dir, drivers=drivers)
         self._presets = PresetService(self.manager)
         self._lifecycle = asyncio.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None

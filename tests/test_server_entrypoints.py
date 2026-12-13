@@ -70,6 +70,9 @@ class TestServerImports(unittest.TestCase):
                     run.assert_called_once()
                     app, = run.call_args.args
                     assert app[server.KEY_CONFIG].api_port == 8765
+                    assert app[server.KEY_OPTIONS] == app[server.KEY_CONFIG].to_dict()
+                    assert app[server.KEY_MANAGER].options == app[server.KEY_CONFIG].runtime_config().to_dict()
+                    assert "api_port" not in app[server.KEY_MANAGER].options
                     assert run.call_args.kwargs == {"host": "127.0.0.1", "port": 8765, "print": None}
 
                     handler = logging.NullHandler()
