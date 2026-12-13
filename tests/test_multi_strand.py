@@ -19,8 +19,9 @@ from govee_h6870 import __version__ as VERSION
 from govee_h6870.bridges.ddp import DDP_FLAG_PUSH, DDP_FLAG_QUERY, DDP_FLAG_VER1, DdpArtnetReceiver
 from govee_h6870.bridges.wled import WledBridge
 from govee_h6870.devices import DeviceCapabilities
+from govee_h6870.engine import RuntimeTarget
 from govee_h6870.engine.presets import PresetStore
-from govee_h6870.engine.server import create_app
+from govee_h6870.engine.server import KEY_RUNTIME, create_app
 from govee_h6870.outputs import H6870_CAPABILITIES
 from govee_h6870.scenes.catalog import SceneCatalog
 
@@ -359,6 +360,71 @@ class TestMultiStrandServer(AioHTTPTestCase):
         await super().tearDownAsync()
         self._patcher.stop()
         self._tmp.cleanup()
+
+    async def test_replacement_during_command_body_returns_not_found(self):
+        from aiohttp import web
+
+        engine = self.app[KEY_RUNTIME]
+        manager = engine.manager
+        config = {"driver": "virtual", "device_id": "desk", "pixel_count": 2}
+        await asyncio.to_thread(manager.add_virtual_device, config)
+        read_body = web.Request.json
+        for kind in ("device", "group"):
+            with self.subTest(kind=kind):
+                started, resume = asyncio.Event(), asyncio.Event()
+
+                async def slow_read(request):
+                    started.set()
+                    await resume.wait()
+                    return await read_body(request)
+
+                if kind == "device":
+                    target_id = "desk"
+                else:
+                    target_id = (await engine.create_group(name="Room", member_ids=["desk"])).id
+                path = f"/api/{kind}s/{target_id}/command"
+                with patch.object(web.Request, "json", slow_read):
+                    command = asyncio.create_task(self.client.post(path, json={"on": True}))
+                    try:
+                        await asyncio.wait_for(started.wait(), 2)
+                        if kind == "device":
+                            await asyncio.to_thread(manager.remove_device, target_id)
+                            await asyncio.to_thread(manager.add_virtual_device, config)
+                        else:
+                            await asyncio.to_thread(manager.remove_group, target_id)
+                            replacement = await engine.create_group(name="Room", member_ids=["desk"])
+                            self.assertEqual(replacement.id, target_id)
+                    finally:
+                        resume.set()
+                    response = await command
+                self.assertEqual(response.status, 404)
+                self.assertEqual(await response.json(), {"error": f"Unknown {kind} {target_id}"})
+                self.assertFalse((await engine.devices["desk"].snapshot())["on"])
+
+    async def test_websocket_reports_expired_handle_and_keeps_listening(self):
+        engine = self.app[KEY_RUNTIME]
+        await asyncio.to_thread(engine.manager.add_virtual_device, {"device_id": "desk", "pixel_count": 2})
+        group = await engine.create_group(name="Room", member_ids=["desk"])
+        async with self.client.ws_connect("/ws") as ws:
+            await ws.receive_json()
+            with patch.object(RuntimeTarget, "command", side_effect=KeyError("removed")) as command:
+                for kind, key, target in (("command", "device_id", "desk"), ("group_command", "group_id", group.id)):
+                    await ws.send_json({"type": kind, key: target, "data": {"brightness": 35}})
+                    self.assertEqual(await ws.receive_json(timeout=2),
+                                     {"type": "error", "message": "Unknown command target"})
+                self.assertEqual(command.await_count, 2)
+            await ws.send_json({"type": "command", "device_id": "desk", "data": {"brightness": 42}})
+            update = await ws.receive_json(timeout=2)
+            self.assertEqual(update["device"]["brightness"], 42)
+
+    async def test_virtual_frame_of_expired_handle_returns_not_found(self):
+        engine = self.app[KEY_RUNTIME]
+        await asyncio.to_thread(engine.manager.add_virtual_device, {"device_id": "desk", "pixel_count": 2})
+        with patch.object(RuntimeTarget, "virtual_frame", side_effect=KeyError("removed")) as frame:
+            response = await self.client.get("/api/devices/desk/frame")
+            self.assertEqual(response.status, 404)
+            self.assertEqual(await response.json(), {"error": "Virtual device not found"})
+            frame.assert_awaited_once()
 
     async def test_wled_http_virtual_segment(self):
         registered = await self.client.post("/api/devices", json={"driver": "virtual", "pixel_count": 37})
