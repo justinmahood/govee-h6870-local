@@ -2,6 +2,7 @@
 
 import asyncio
 from pathlib import Path
+import struct
 import sys
 import tempfile
 import threading
@@ -296,6 +297,56 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
             zeroconf.async_close.assert_awaited_once()
             runner.cleanup.assert_awaited_once()
 
+    async def test_pixel_conflict_preserves_embedded_producer_for_either_port(self):
+        async with EngineRuntime(self.config) as runtime, runtime.pixel_input() as host:
+            await runtime.devices["desk"].command({"on": True})
+            desk, = host.targets()
+            await host.push(desk, [(11, 22, 33)] * desk.pixel_count)
+            for ddp, artnet in ((4048, 0), (0, 6454), (4048, 6454)):
+                with self.subTest(ddp=ddp, artnet=artnet):
+                    self.config.ddp_port, self.config.artnet_port = ddp, artnet
+                    services = BridgeServices(runtime, self.config)
+                    services.ddp.start = Mock()
+                    with self.assertRaisesRegex(RuntimeError, "producer"):
+                        async with services.running():
+                            self.fail("channel already owned")
+                    services.ddp.start.assert_not_called()
+                    self.assertEqual((await runtime.devices["desk"].snapshot())["mode"], "ddp")
+
+    async def test_standalone_receiver_stop_releases_lease_immediately(self):
+        async with EngineRuntime(self.config) as runtime:
+            desk = runtime.devices["desk"]
+            await desk.command({"rgb": [1, 2, 3]})
+            rx = DdpArtnetReceiver(runtime.manager)
+            packet = struct.pack("!BBBBIH", 0x41, 0, 1, 1, 0, 3) + bytes([40, 50, 60])
+            await asyncio.to_thread(rx._handle_ddp, packet, ("127.0.0.1", 4048), Mock())
+            self.assertEqual((await desk.virtual_frame())[0], (40, 50, 60))
+            await asyncio.to_thread(rx.stop)
+            self.assertEqual((await desk.virtual_frame())[0], (1, 2, 3))
+
+    async def test_pixel_bridge_reserves_one_input_for_both_protocols_and_drains(self):
+        self.config.ddp_port = 4048
+        self.config.artnet_port = 6454
+        async with EngineRuntime(self.config) as runtime:
+            desk = runtime.devices["desk"]
+            await desk.command({"rgb": [1, 2, 3]})
+            services = BridgeServices(runtime, self.config)
+            rx = services.ddp
+            rx.start = Mock()
+            async with services.running():
+                with self.assertRaisesRegex(RuntimeError, "producer"):
+                    async with runtime.pixel_input():
+                        self.fail("reserved pixel input")
+                packet = struct.pack("!BBBBIH", 0x40, 0, 1, 1, 0, 3) + bytes([40, 50, 60])
+                await asyncio.to_thread(rx._handle_ddp, packet, ("127.0.0.1", 4048), Mock())
+                self.assertEqual((await desk.virtual_frame())[0], (1, 2, 3))
+                await asyncio.to_thread(rx._handle_artnet, b"Art-Net\0\0R\0\x0e\0\0")
+                self.assertEqual((await desk.virtual_frame())[0], (40, 50, 60))
+            self.assertEqual((await desk.virtual_frame())[0], (1, 2, 3))
+            async with runtime.pixel_input():
+                with self.assertRaisesRegex(RuntimeError, "closed"):
+                    rx.pixel_input.targets()
+
     async def test_audio_bridges_reserve_channels_and_restore_after_real_render_loops(self):
         self.config.sendspin_enabled = True
         self.config.wled_audiosync_port = 11988
@@ -360,7 +411,7 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
     async def test_disabled_bridges_leave_channels_available_to_host(self):
         async with EngineRuntime(self.config) as runtime:
             async with BridgeServices(runtime, self.config).running():
-                async with runtime.audio_input(), runtime.audio_input("wled_audiosync"):
+                async with runtime.audio_input(), runtime.audio_input("wled_audiosync"), runtime.pixel_input():
                     pass
 
     async def test_designer_prefers_sendspin_then_wled_then_idle(self):

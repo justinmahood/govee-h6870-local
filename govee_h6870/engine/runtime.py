@@ -18,7 +18,7 @@ from .designer import DesignerSession, LiveAudio
 from .device_manager import DeviceManager, H6870Device
 from .driver_registry import DriverRegistry
 from .groups import VALID_ARRANGEMENTS, StrandGroup
-from .inputs import AudioInput, AudioSource
+from .inputs import AudioInput, AudioSource, PixelInput
 from .live_calibration import LiveCalibrationSession
 from .maintenance import maintain_devices
 from .presets import PresetCatalog, PresetChange, PresetService
@@ -319,6 +319,7 @@ class EngineRuntime:
         self._closed = False
         self._pending: set[asyncio.Task[Any]] = set()
         self._audio_inputs: dict[AudioSource, AudioInput] = {}
+        self._pixels: PixelInput | None = None
         self._scans: set[LiveCalibrationSession] = set()
         self._previews: set[DesignerSession] = set()
         self._resources = AsyncExitStack()
@@ -413,6 +414,22 @@ class EngineRuntime:
                 await drain(channel._close())
             finally:
                 self._audio_inputs.pop(source, None)
+
+    @asynccontextmanager
+    async def pixel_input(self) -> AsyncIterator[PixelInput]:
+        """Reserve the direct RGB channel for one producer, including DDP and Art-Net."""
+        self._require_running()
+        if self._pixels is not None:
+            raise RuntimeError("Pixel input already has a producer")
+        pixels = self._pixels = PixelInput(self.manager, self._require_running)
+        try:
+            yield pixels
+        finally:
+            pixels._begin_close()
+            try:
+                await drain(pixels._close())
+            finally:
+                self._pixels = None
 
     @asynccontextmanager
     async def designer(self, *, live_audio: LiveAudio | None = None) -> AsyncIterator[DesignerSession]:
@@ -541,6 +558,13 @@ class EngineRuntime:
                 closing.push_async_callback(channel._close)
             self._audio_inputs.clear()
 
+    async def _stop_pixels(self) -> None:
+        if self._pixels is not None:
+            try:
+                await self._pixels._close()
+            finally:
+                self._pixels = None
+
     async def _stop_sessions(self) -> None:
         await asyncio.gather(
             *(scan.cancel() for scan in self._scans),
@@ -567,6 +591,7 @@ class EngineRuntime:
                 self._resources.push_async_callback(self._wait_for_calls)
                 self._resources.push_async_callback(self._stop_sessions)
                 self._resources.push_async_callback(self._stop_audio)
+                self._resources.push_async_callback(self._stop_pixels)
             except BaseException:
                 self._closed = True
                 await drain(self._resources.aclose())
@@ -583,6 +608,8 @@ class EngineRuntime:
             self._closed = True
             self._loop = None
             self.manager._close_streams()
+            if self._pixels is not None:
+                self._pixels._begin_close()
             # Close admission and stop queued beacon steps on the same loop
             # turn. _stop_sessions still drains all releases before driver close.
             for scan in self._scans:

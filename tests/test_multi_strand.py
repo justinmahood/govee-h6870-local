@@ -8,6 +8,7 @@ from pathlib import Path
 import struct
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -39,6 +40,8 @@ class _FakeSock:
 class _FakeStrand:
     def __init__(self, dev_id: str, *, on: bool = True, brightness: int = 100, ddp_enabled: bool = True):
         self.id = dev_id
+        self._state_lock = threading.RLock()
+        self._closed = False
         self.capabilities = H6870_CAPABILITIES
         self.name = f"Strand {dev_id}"
         self.on = on
