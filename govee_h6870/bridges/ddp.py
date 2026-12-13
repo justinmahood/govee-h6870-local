@@ -13,12 +13,12 @@ import threading
 from typing import TYPE_CHECKING
 
 from .. import __version__ as VERSION
+from ..engine.inputs import PixelInput, PixelTarget
 from ..protocol import LED_COUNT
-from ..rendering import RGB
 from ..rendering.geometry import pixel_spans
 
 if TYPE_CHECKING:
-    from ..engine.device_manager import DeviceManager, H6870Device
+    from ..engine.device_manager import DeviceManager
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -48,29 +48,29 @@ def _make_udp_socket(port: int) -> socket.socket:
 
 
 class DdpArtnetReceiver:
-    """Runs DDP & Art-Net reception on a background thread and forwards frames to DeviceManager."""
+    """Assemble DDP and Art-Net frames on one worker for the engine pixel input."""
 
     def __init__(self, manager: DeviceManager, ddp_port: int = 4048, artnet_port: int = 6454) -> None:
-        self.manager = manager
+        self.pixel_input = PixelInput(manager)
         self.ddp_port = ddp_port
         self.artnet_port = artnet_port
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._fb = bytearray(LED_COUNT * 3)
         self._dirty_strands: set[int] = set()
-        self._devices: tuple[H6870Device, ...] = ()
+        self._devices: tuple[PixelTarget, ...] = ()
         self._spans: tuple[slice, ...] = ()
 
     def _ensure_fb_size(self) -> int:
-        devices = tuple(self.manager.ordered_devices())
+        devices = self.pixel_input.targets()
         if devices != self._devices:
             # Keep partial updates tied to the same device across reorders.
-            spans = pixel_spans(tuple(d.capabilities.pixel_count * 3 for d in devices))
+            spans = pixel_spans(tuple(d.pixel_count * 3 for d in devices))
             fb = bytearray(spans[-1].stop if spans else LED_COUNT * 3)
-            previous = {id(d): i for i, d in enumerate(self._devices)}
+            previous = {d: i for i, d in enumerate(self._devices)}
             dirty = set()
             for i, dev in enumerate(devices):
-                old = previous.get(id(dev))
+                old = previous.get(dev)
                 if old is not None:
                     fb[spans[i]] = self._fb[self._spans[old]]
                     if old in self._dirty_strands:
@@ -91,11 +91,11 @@ class DdpArtnetReceiver:
         self._dirty_strands.clear()
         for idx in dirty:
             chunk = self._fb[self._spans[idx]]
-            leds: list[RGB] = [(chunk[i], chunk[i + 1], chunk[i + 2]) for i in range(0, len(chunk), 3)]
+            leds = list(zip(chunk[::3], chunk[1::3], chunk[2::3]))
             dev = self._devices[idx]
             try:
-                dev.push_external_ddp_frame(leds)
-            except OSError as exc:
+                self.pixel_input.push_from_thread(dev, leds)
+            except (KeyError, OSError) as exc:
                 _LOGGER.debug("External frame delivery failed for %s: %s", dev.id, exc)
 
     def _handle_ddp(self, data: bytes, addr: tuple[str, int], sock: socket.socket) -> None:

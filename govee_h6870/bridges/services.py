@@ -58,6 +58,8 @@ class BridgeServices:
         cleanup = AsyncExitStack()
         try:
             # A start can fail after acquiring resources. Register each stop first.
+            if self._runtime and (self.ddp.ddp_port > 0 or self.ddp.artnet_port > 0):
+                self.ddp.pixel_input = await cleanup.enter_async_context(self._runtime.pixel_input())
             cleanup.push_async_callback(asyncio.to_thread, self.ddp.stop)
             self.ddp.start()
             if self._runtime and self.sendspin.enabled and self.sendspin.url:

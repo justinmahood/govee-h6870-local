@@ -1,19 +1,20 @@
-"""Live audio producers. Network protocols and sample timing belong to the caller."""
+"""Live audio and RGB inputs. Protocols and sample timing belong to the caller."""
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
-from dataclasses import replace
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, field, replace
+import threading
 import time
 from typing import TYPE_CHECKING, Literal
 
 from .._async import drain
-from ..rendering import RGB
+from ..rendering import Frame, RGB
 from ..rendering.audio_features import AudioState, SPECTRUM_BINS
 
 if TYPE_CHECKING:
-    from .device_manager import DeviceManager
+    from .device_manager import DeviceManager, H6870Device
 
 AudioSource = Literal["sendspin", "wled_audiosync"]
 
@@ -88,3 +89,100 @@ class AudioInput:
         self._closed = True
         async with self._lock:
             await self._release()
+
+
+@dataclass(frozen=True, slots=True)
+class PixelTarget:
+    """Stable registration within one pixel input, independent of its index."""
+
+    _input: PixelInput = field(repr=False)
+    _device: H6870Device = field(repr=False)
+
+    @property
+    def id(self) -> str:
+        return self._device.id
+
+    @property
+    def pixel_count(self) -> int:
+        return self._device.capabilities.pixel_count
+
+
+class PixelInput:
+    """A single producer using the DDP priority and lease. Open with EngineRuntime.pixel_input()."""
+
+    def __init__(self, manager: DeviceManager, check: Callable[[], None] | None = None) -> None:
+        self._manager = manager
+        self._check = check
+        self._closed = False
+        self._active = False
+        # An async producer and the UDP receiver can use the same API. Only
+        # workers acquire the thread lock, including when draining on exit.
+        self._lock = threading.Lock()
+        self._operations = asyncio.Lock()
+
+    def _require_open(self) -> None:
+        if self._closed:
+            raise RuntimeError("Pixel input has closed")
+
+    def targets(self) -> tuple[PixelTarget, ...]:
+        """Read the current inventory in order, on the engine loop or a receiver thread."""
+        self._require_open()
+        return tuple(PixelTarget(self, d) for d in self._manager.ordered_devices())
+
+    def _copy(self, target: PixelTarget, frame: Frame) -> list[RGB]:
+        self._require_open()
+        if not isinstance(target, PixelTarget) or target._input is not self:
+            raise ValueError("Expected a target from this pixel input")
+        if not isinstance(frame, Sequence) or len(frame) != target.pixel_count:
+            raise ValueError(f"Expected {target.pixel_count} logical pixels")
+        return [_rgb(color) for color in frame]
+
+    def _write(self, target: PixelTarget, frame: Frame) -> None:
+        with self._lock:
+            self._require_open()
+            if self._manager.devices.get(target.id) is not target._device:
+                raise KeyError(target.id)
+            # Delivery rechecks closure under the strand lock. Never resolve
+            # an old handle to a new device that happens to reuse the ID.
+            self._active = True
+            target._device.push_external_ddp_frame(frame)
+
+    async def push(self, target: PixelTarget, frame: Frame) -> None:
+        """Submit one complete logical RGB frame without blocking the engine loop."""
+        if self._check:
+            self._check()
+        pixels = self._copy(target, frame)
+        async with self._operations:
+            await drain(asyncio.to_thread(self._write, target, pixels))
+
+    def push_from_thread(self, target: PixelTarget, frame: Frame) -> None:
+        """Synchronous delivery for receiver threads. Use push() on the event loop."""
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            pass
+        else:
+            raise RuntimeError("Use await push() on the event loop")
+        self._write(target, self._copy(target, frame))
+
+    async def release(self) -> None:
+        """Release DDP leases while keeping the channel reserved."""
+        if self._check:
+            self._check()
+        async with self._operations:
+            self._require_open()
+            await drain(asyncio.to_thread(self._release))
+
+    def _release(self) -> None:
+        with self._lock:
+            if self._active:
+                self._active = False
+                self._manager.release_source("ddp")
+
+    def _begin_close(self) -> None:
+        self._closed = True
+
+    async def _close(self) -> None:
+        self._begin_close()
+        async with self._operations:
+            await asyncio.to_thread(self._release)

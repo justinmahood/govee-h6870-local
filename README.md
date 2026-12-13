@@ -106,6 +106,8 @@ asyncio.run(main())
 
 Discovery is enabled by default. A reused data directory can also contain physical devices. See the [headless Python API](docs/ARCHITECTURE.md#headless-python-api) for effects, saved groups, [state subscriptions](docs/ARCHITECTURE.md#subscribe-to-state-updates) and shutdown behavior.
 
+Applications can [supply live audio features](docs/ARCHITECTURE.md#supply-live-audio) or [send logical RGB frames](docs/ARCHITECTURE.md#supply-rgb-frames) through the runtime. The engine applies the same priorities and output limits used by its network bridges.
+
 To build a camera mapper outside the Web UI, use [fixed-angle captures](docs/ARCHITECTURE.md#calibrate-from-fixed-camera-angles) or [live video](docs/ARCHITECTURE.md#calibrate-from-live-video). Your application supplies detected pixel positions. The engine controls the lights, reconstructs the layout and saves the map.
 
 ### Connect another RGB output

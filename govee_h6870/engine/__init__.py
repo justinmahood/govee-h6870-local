@@ -6,7 +6,7 @@ from .designer import DesignerFrame, DesignerSession
 from .device_manager import DeviceManager, H6870Device
 from .driver_registry import DriverDiscovery, DriverFactory, DriverRegistry, DriverValidator
 from .groups import GroupCommandError
-from .inputs import AudioInput, AudioSource
+from .inputs import AudioInput, AudioSource, PixelInput, PixelTarget
 from .live_calibration import LiveCalibrationSession
 from .presets import PresetCatalog, PresetChange, PresetStore
 from .registration import DriverConfig
@@ -30,6 +30,8 @@ __all__ = [
     "FrameArbiter",
     "FrameSource",
     "GroupCommandError",
+    "PixelInput",
+    "PixelTarget",
     "H6870Device",
     "LiveCalibrationSession",
     "PresetCatalog",

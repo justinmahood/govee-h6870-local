@@ -10,7 +10,8 @@ flowchart LR
     Speech --> HA["Supervisor API"]
     Runtime --> Engine["DeviceManager and H6870Device"]
     Music["Sendspin and WLED AudioSync"] -->|Audio inputs| Runtime
-    Bridges["WLED controls, DDP and Art-Net"] --> Engine
+    Pixels["DDP and Art-Net"] -->|Pixel input| Runtime
+    WLED["WLED controls"] --> Engine
     Library["Other Python applications"] --> Runtime
     Library --> Effects
     Engine --> Effects
@@ -226,6 +227,24 @@ async with engine.audio_input() as music:
 Supply levels in the range 0–1, 16 spectrum bins and optional RGB album colors. Each push copies mutable data and waits for routing on a worker thread. The producer supplies the cadence. The engine applies per-strand rate limits and arbitration, so completion does not guarantee a physical write. A driver I/O error on one output can skip that frame while other outputs continue.
 
 Use `await music.release()` when playback ends. This releases the channel's device and group leases and clears Sendspin speech when that stream ends. You can push again within the same context. An idle release does nothing. Context exit and engine shutdown drain in-flight writes and release active streams. Use all audio methods on the engine's event loop.
+
+### Supply RGB frames
+
+Use a pixel input to supply your own animation. It shares DDP and Art-Net's priority, manual power rules and three-second lease. The channel has one producer per runtime. Each target is one registered device, regardless of group membership.
+
+```python
+async with engine.pixel_input() as pixels:
+    desk = next(t for t in pixels.targets() if t.id == "desk")
+    for level in range(0, 150, 5):
+        await pixels.push(desk, [(level, 20, 10)] * desk.pixel_count)
+        await asyncio.sleep(0.05)
+```
+
+`pixels.targets()` returns a tuple of `PixelTarget` handles in current inventory order. A handle follows its registration across reordering. A removed device raises `KeyError` on the next push, even when a new device has the same ID. Read the targets again after an inventory change. Handles belong to the input that produced them.
+
+Each frame has one RGB triple per logical pixel, with integer channels from 0 through 255. The input copies and validates the frame before delivery. The driver applies reversal and physical mapping. A push can be skipped by priority or rate limits. Driver I/O errors propagate to the caller. A synchronous receiver thread can call `pixels.push_from_thread(target, frame)` directly. Use `await pixels.push(target, frame)` on the engine loop.
+
+Call `await pixels.release()` to restore the preceding state while keeping the channel reserved. Context exit and engine shutdown wait for in-flight writes and release the channel. The DDP and Art-Net receiver shares one input and keeps packet assembly, universe handling and partial updates in the bridge. Set both receiver ports to zero to supply your own frames while hosting the other bridges.
 
 ### Arm the speech visualizer
 
