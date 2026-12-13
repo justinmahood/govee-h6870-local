@@ -272,7 +272,7 @@ Choose a template in Designer to see how its layers and modulators are configure
 
 ### Live Preview WebSocket (`WS /ws/designer`)
 
-The Designer connects to `/ws/designer` and receives 750-byte RGB frames at a target of 25 FPS. Every third frame is followed by a JSON meter update.
+The Designer connects to `/ws/designer` and receives packed RGB frames at a target of 25 FPS. Each frame has three bytes per pixel in physical member order, or 750 bytes for one H6870. Every third frame is followed by a JSON meter update. Python applications can use the [same preview session](ARCHITECTURE.md#preview-a-preset-in-python) directly.
 
 ```json
 {
@@ -303,4 +303,6 @@ The value of `live_source` is `synth`, `sendspin`, `wled`, or `idle`. Send a `co
 
 Include a `preset` object to replace the preview's preset. Audio modes are `beat_120`, `bass_drop`, `treble_sparkle`, `calm`, `manual`, and `live`. In manual mode, a `manual` object supplies the `bass`, `mids`, `highs`, and `loudness` levels. Live mode reads Sendspin or WLED AudioSync. The messages `{"type": "tap_beat"}` and `{"type": "tap_downbeat"}` inject an audio peak or downbeat for testing.
 
-With `send_to_tree: true`, Designer sends frames to the selected strand and takes priority over automatic sync sources. Turning it off or closing the socket releases the preview. See [source arbitration](ARCHITECTURE.md#device-state-and-frame-sources) for how live inputs interact.
+On connection the first available strand supplies the layout. Select a strand with `device_id` or a group with `group_id`. The older `"device_id": "group:room"` form also works. Invalid settings return an `error` message and leave the previous configuration intact.
+
+With `send_to_tree: true`, Designer sends frames to the selected strand or group and takes priority over automatic sync sources. Switching targets, pausing, disabling output or closing the socket releases the previous output. If a selected target is off, missing or removed, the server sends `tree_output` with `enabled: false`. The preview continues. Select an available target and enable output again to send frames. See [source arbitration](ARCHITECTURE.md#device-state-and-frame-sources) for how live inputs interact.

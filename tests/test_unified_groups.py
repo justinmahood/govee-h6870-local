@@ -381,7 +381,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         def render(points, *args, **kwargs):
             return [(i % 256, i // 256, 0) for i in range(len(points))]
 
-        with patch("govee_h6870.engine.server.ComposedEffectRenderer.render", side_effect=render):
+        with patch("govee_h6870.rendering.composer.ComposedEffectRenderer.render", side_effect=render):
             async with self.client.ws_connect("/ws/designer") as ws:
                 await ws.send_json({"type": "config", "group_id": group_id, "paused": False})
                 for _ in range(10):

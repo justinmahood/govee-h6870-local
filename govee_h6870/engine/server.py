@@ -10,7 +10,6 @@ import logging
 import math
 import os
 from pathlib import Path
-import time
 from uuid import uuid4
 from typing import Any, Mapping, Sequence
 
@@ -20,20 +19,14 @@ from aiohttp import WSMsgType, web
 from .. import __version__ as VERSION
 from .._async import drain
 from ..bridges import BridgeServices, DdpArtnetReceiver, SendspinVisualizerBridge, WledBridge
-from ..protocol import LED_COUNT, PALETTES
-from ..rendering import generate_cone_spiral
+from ..protocol import PALETTES
 from ..rendering.audio import SPEECH_MOODS
-from ..rendering.composer import (
-    STARTER_TEMPLATES,
-    ComposedEffectRenderer,
-    EffectPreset,
-    SyntheticAudioGenerator,
-    designer_schema_dict,
-)
+from ..rendering.composer import STARTER_TEMPLATES, designer_schema_dict
 from .camera_map import CalibrationConflictError
 from .config import EngineConfig, atomic_write_json, parse_cli_args
+from .designer import DesignerFrame
 from .device_manager import DeviceManager
-from .groups import GroupCommandError, StrandGroup
+from .groups import GroupCommandError
 from .live_calibration import LiveCalibrationSession
 from .registration import validate_device_entry
 from .runtime import EngineNotRunningError, EngineRuntime, RuntimeTarget
@@ -107,6 +100,27 @@ async def _command_body(request: web.Request) -> Any:
         raise ValueError("Invalid request encoding") from exc
     except RecursionError as exc:
         raise ValueError("Light command is nested too deeply") from exc
+
+
+def _designer_changes(runtime: EngineRuntime, payload: dict[str, Any]) -> dict[str, Any]:
+    changes = {key: payload[key] for key in ("preset", "audio_mode", "bpm", "manual", "paused", "speed")
+               if key in payload}
+    if "send_to_tree" in payload:
+        changes["live_output"] = payload["send_to_tree"]
+    if "device_id" in payload or "group_id" in payload:
+        device_id, group_id = payload.get("device_id", ""), payload.get("group_id", "")
+        if not isinstance(device_id, str) or not isinstance(group_id, str):
+            raise ValueError("Expected string device and group IDs")
+        if not group_id and device_id.startswith("group:"):
+            group_id = device_id[6:]
+        # An explicit missing ID must never route live frames to another device.
+        if group_id:
+            changes["target"] = runtime.groups.get(group_id)
+        elif device_id:
+            changes["target"] = runtime.devices.get(device_id)
+        else:
+            changes["target"] = next(iter(runtime.devices.values()), None)
+    return changes
 
 
 def create_app(
@@ -468,174 +482,75 @@ def create_app(
 
     @websocket
     async def handle_ws_designer(ws: web.WebSocketResponse) -> None:
-        """Live 25 FPS backend-rendered preview stream (750-byte RGB frames) for the Designer UI."""
+        """Translate browser controls and relay packed RGB frames and audio meters."""
+        send_lock = asyncio.Lock()
 
-        default_preset = EffectPreset.from_dict(STARTER_TEMPLATES[0])
-        renderer = ComposedEffectRenderer(default_preset)
-        synth = SyntheticAudioGenerator()
-        fallback_pts = generate_cone_spiral(LED_COUNT)
+        async def send_frame(frame: DesignerFrame, index: int) -> None:
+            async with send_lock:
+                if frame.output_disabled:
+                    message = ("Turn on the strand or group to send live frames."
+                               if frame.output_disabled == "off" else "Select an available strand or group.")
+                    await ws.send_json({"type": "tree_output", "enabled": False, "message": message})
+                await ws.send_bytes(bytes(channel for rgb in frame.pixels for channel in rgb))
+                if index % 3 == 0:
+                    audio = frame.audio
+                    await ws.send_json({
+                        "type": "meter",
+                        "loudness": round(audio.loudness, 3),
+                        "bass": round(audio.bass, 3),
+                        "mids": round(audio.mids, 3),
+                        "highs": round(audio.highs, 3),
+                        "peak": round(audio.peak_flash, 3),
+                        "downbeat": round(audio.downbeat_flash, 3),
+                        "live_source": frame.audio_source,
+                    })
 
-        state: dict[str, Any] = {
-            "device_id": "",
-            "group_id": "",
-            "audio_mode": "beat_120",
-            "bpm": 120.0,
-            "manual": {"bass": 0.5, "mids": 0.4, "highs": 0.35, "loudness": 0.45},
-            "send_to_tree": False,
-            "paused": False,
-            "speed": 50.0,
-        }
-        session_source = f"designer:{uuid4()}"
-        target = None
-        stopping = False
+        async with runtime.designer(live_audio=bridges.live_audio) as preview:
+            await preview.configure({"target": next(iter(runtime.devices.values()), None)})
 
-        async def release_target() -> None:
-            nonlocal target
-            if target is not None:
-                prev = target
-                target = None
+            async def relay() -> None:
+                index = 0
                 try:
-                    await asyncio.to_thread(prev.release_realtime_source, session_source)
-                except (OSError, RuntimeError) as exc:
-                    _LOGGER.debug("Designer release skipped for closed target: %s", exc)
+                    async for frame in preview.frames():
+                        if ws.closed:
+                            return
+                        index += 1
+                        await send_frame(frame, index)
+                except (ConnectionError, EngineNotRunningError):
+                    pass
+                except Exception:
+                    _LOGGER.exception("Designer preview failed")
+                    await ws.close(code=aiohttp.WSCloseCode.INTERNAL_ERROR)
+                    return
+                # Wake a reader waiting for commands when the runtime stops.
+                await ws.close(code=aiohttp.WSCloseCode.GOING_AWAY)
 
-        async def render_loop() -> None:
-            nonlocal target
-            frame_idx = 0
-            period = 1.0 / 25.0
+            sender = asyncio.create_task(relay(), name="designer-preview")
             try:
-                while not stopping and not ws.closed:
-                    t0 = time.monotonic()
-                    if not state["paused"]:
-                        gid = str(state.get("group_id") or "")
-                        did = str(state.get("device_id") or "")
-                        if not gid and did.startswith("group:"):
-                            gid = did[6:]
-                        active_target: Any = manager.groups.get(gid) if gid else None
-                        if active_target is None:
-                            active_target = manager.devices.get(did) or (
-                                manager.ordered_devices()[0] if manager.ordered_devices() else None
-                            )
-                        layout = active_target.layout_snapshot() if isinstance(active_target, StrandGroup) else None
-                        if layout is not None:
-                            pts = layout.render_points(active_target.front_yaw_deg) or fallback_pts
-                        elif active_target is not None:
-                            pts = active_target.render_points() or fallback_pts
-                        else:
-                            pts = fallback_pts
-                        pal = active_target.active_palette_rgb() if active_target is not None else []
-                        amode = str(state["audio_mode"])
-                        live_src = "synth"
-                        if amode == "live":
-                            live_src, aud = bridges.live_audio()
-                        else:
-                            aud = synth.sample(
-                                amode,
-                                t0,
-                                bpm=float(state["bpm"]),
-                                manual=state["manual"],
-                            )
-
-                        leds = renderer.render(
-                            pts,
-                            t0,
-                            palette=pal,
-                            audio=aud,
-                            speed_pct=float(state["speed"]),
-                        )
-                        if layout is not None:
-                            if layout.devices:
-                                leds = layout.to_physical_frame(leds)
-                            target_is_on = any(m.on for m in layout.devices)
-                        else:
-                            target_is_on = active_target is not None and active_target.on
-
-                        if state["send_to_tree"] and active_target is not None and not target_is_on:
-                            state["send_to_tree"] = False
-                            await ws.send_json({
-                                "type": "tree_output",
-                                "enabled": False,
-                                "message": "Turn on the strand or group to send live frames.",
-                            })
-                        if state["send_to_tree"] and active_target is not None:
-                            if target is not active_target:
-                                await release_target()
-                                target = active_target
-                            await asyncio.to_thread(
-                                active_target.push_designer_frame, leds, f"Designer: {renderer.preset.name}", session_source,
-                                **({"layout": layout} if layout is not None else {}),
-                            )
-                        else:
-                            await release_target()
-
-                        n_leds = len(pts)
-                        buf = bytearray(n_leds * 3)
-                        for i, (r, g, b) in enumerate(leds[:n_leds]):
-                            base = i * 3
-                            buf[base] = r
-                            buf[base + 1] = g
-                            buf[base + 2] = b
-                        await ws.send_bytes(bytes(buf))
-
-                        frame_idx += 1
-                        if frame_idx % 3 == 0:
-                            await ws.send_json(
-                                {
-                                    "type": "meter",
-                                    "loudness": round(aud.loudness, 3),
-                                    "bass": round(aud.bass, 3),
-                                    "mids": round(aud.mids, 3),
-                                    "highs": round(aud.highs, 3),
-                                    "peak": round(aud.peak_flash, 3),
-                                    "downbeat": round(aud.downbeat_flash, 3),
-                                    "live_source": live_src,
-                                }
-                            )
-                    else:
-                        await release_target()
-
-                    sleep_s = period - (time.monotonic() - t0)
-                    await asyncio.sleep(max(0.008, sleep_s))
-            except (asyncio.CancelledError, ConnectionResetError):
-                return
-            except Exception as exc:
-                _LOGGER.debug("Designer preview loop stopped: %s", exc)
-
-        loop_task = asyncio.create_task(render_loop(), name="designer-preview")
-        try:
-            async for msg in ws:
-                if msg.type == WSMsgType.TEXT:
+                async for msg in ws:
+                    if msg.type == WSMsgType.ERROR:
+                        break
+                    if msg.type != WSMsgType.TEXT:
+                        continue
                     try:
                         payload = json.loads(msg.data)
-                    except json.JSONDecodeError:
-                        continue
-                    mtype = payload.get("type", "config")
-                    if mtype == "tap_beat":
-                        synth.tap_beat()
-                    elif mtype == "tap_downbeat":
-                        synth.tap_downbeat()
-                    elif mtype == "config":
-                        if isinstance(payload.get("preset"), dict):
-                            try:
-                                p = EffectPreset.from_dict(payload["preset"])
-                                renderer.update_preset(p)
-                            except ValueError as exc:
-                                await ws.send_json({"type": "error", "message": str(exc)})
-                        for k in ("device_id", "group_id", "audio_mode", "bpm", "manual", "send_to_tree", "paused", "speed"):
-                            if k in payload:
-                                state[k] = payload[k]
-                elif msg.type == WSMsgType.ERROR:
-                    break
-        finally:
-            stopping = True
-            try:
-                await asyncio.shield(loop_task)
-            except asyncio.CancelledError:
-                # Let the current executor write finish before releasing its lease.
-                await loop_task
-                raise
+                        if not isinstance(payload, dict):
+                            raise ValueError("Expected a Designer command object")
+                        operation = payload.get("type", "config")
+                        if operation == "tap_beat":
+                            preview.tap_beat()
+                        elif operation == "tap_downbeat":
+                            preview.tap_downbeat()
+                        elif operation == "config":
+                            await preview.configure(_designer_changes(runtime, payload))
+                    except (ValueError, RecursionError) as exc:
+                        async with send_lock:
+                            await ws.send_json({"type": "error", "message": str(exc)})
+            except ConnectionError:
+                return
             finally:
-                await release_target()
+                sender.cancel()
+                await drain(asyncio.gather(sender, return_exceptions=True))
 
     @websocket
     async def handle_ws_mapper(ws: web.WebSocketResponse) -> None:
