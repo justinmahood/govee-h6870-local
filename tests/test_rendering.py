@@ -99,6 +99,13 @@ class TestRendering(unittest.TestCase):
         cells = model.attrib["CustomModel"].replace("|", ",").replace(";", ",").split(",")
         self.assertEqual(sorted(int(c) for c in cells if c), list(range(1, 38)))
 
+    def test_xlights_name_replaces_characters_forbidden_by_xml_10(self):
+        from xml.etree.ElementTree import fromstring
+
+        invalid = "\x00\x08\x0b\x0c\x0e\x1f\ud800\ufffe\uffff"
+        xml = export_xlights_xml([(0, 0, 0)], name=f'Left & "{invalid}" 🌲')
+        self.assertEqual(fromstring(xml).get("name"), 'Left & "' + "\ufffd" * len(invalid) + '" 🌲')
+
     def test_builtin_palettes_are_read_only_and_custom_colors_are_independent(self):
         colors = PALETTES["Aurora"]
         with self.assertRaises(TypeError):

@@ -173,6 +173,8 @@ The [camera map decoder](../govee_h6870/engine/camera_map.py) checks LED counts,
 
 Changing membership clears pending fixed-angle captures. If a saved joint map has different or missing member IDs, the engine keeps the file and falls back to stacked geometry when joint mapping was selected. Restore the original strands and select **Joint Camera Map** to reuse their scan, or calibrate the new group.
 
+A fixed-angle solve works from a snapshot of the captures. Replacing a capture, resetting the scan or changing the saved map during the solve invalidates its result. Start a new solve with the current captures.
+
 ## Headless Python API
 
 The [offline example](../README.md#embed-the-engine-in-python) uses `EngineConfig` and `EngineRuntime` from `govee_h6870.engine` in the base `govee-h6870` wheel. Use `async with EngineRuntime(config) as engine` or pair `await engine.start()` with `await engine.stop()` in a `finally` block. Use one event loop and a new runtime for each lifetime.
@@ -210,7 +212,7 @@ print(layout["source"], layout["led_count"])
 xml = await room.export_xmodel()
 ```
 
-Save `xml` as a UTF-8 `.xmodel` file to import the layout into xLights. The exporter uses the original coordinates. Each call reads the target independently, so an edit between calls can change the exported layout.
+Save `xml` as a UTF-8 `.xmodel` file to import the layout into xLights. The exporter snapshots the original coordinates and name before building the XML, replacing characters that XML 1.0 disallows with the Unicode replacement character. Each call reads the target independently, so an edit between calls can change the exported layout.
 
 ### Manage custom presets
 

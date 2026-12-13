@@ -408,7 +408,7 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
     async def test_waiting_device_operations_recheck_identity_after_removal(self):
         async with self.engine as engine:
             manager = engine.manager
-            for operation in ("command", "virtual_frame", "snapshot"):
+            for operation in ("command", "virtual_frame", "snapshot", "map_info", "export_xmodel"):
                 with self.subTest(operation=operation):
                     handle = engine.devices["desk"]
                     device = manager.devices["desk"]
@@ -422,18 +422,20 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
                         await task
                     self.assertFalse((await engine.devices["desk"].snapshot())["on"])
 
-    async def test_group_snapshot_waiting_for_lock_rejects_replacement(self):
+    async def test_group_reads_waiting_for_lock_reject_replacement(self):
         async with self.engine as engine:
-            stale = await engine.create_group(name="Room", member_ids=["desk"])
-            group = engine.manager.groups[stale.id]
-            with pause_before_first_lock(group) as waiting:
-                snapshot = asyncio.create_task(stale.snapshot())
-                self.assertTrue(await asyncio.to_thread(waiting.wait, 2))
-                await asyncio.to_thread(engine.manager.remove_group, stale.id)
-                replacement = await engine.create_group(name="Room", member_ids=["desk"])
-            self.assertEqual(replacement.id, stale.id)
-            with self.assertRaises(KeyError):
-                await snapshot
+            replacement = await engine.create_group(name="Room", member_ids=["desk"])
+            for operation in ("snapshot", "map_info", "export_xmodel"):
+                stale = replacement
+                group = engine.manager.groups[stale.id]
+                with pause_before_first_lock(group) as waiting:
+                    read = asyncio.create_task(getattr(stale, operation)())
+                    self.assertTrue(await asyncio.to_thread(waiting.wait, 2))
+                    await asyncio.to_thread(engine.manager.remove_group, stale.id)
+                    replacement = await engine.create_group(name="Room", member_ids=["desk"])
+                self.assertEqual(replacement.id, stale.id)
+                with self.assertRaises(KeyError):
+                    await read
             with self.assertRaises(KeyError):
                 await stale.command({"on": True})
             with self.assertRaises(KeyError):

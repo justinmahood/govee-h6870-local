@@ -5,6 +5,7 @@ from __future__ import annotations
 import colorsys
 import math
 import random
+import re
 from typing import Callable, Sequence, TypedDict
 from xml.sax.saxutils import escape as xml_escape
 
@@ -72,7 +73,9 @@ def export_xlights_xml(points: list[Point3D], name: str = "Tree 3D", grid_xy: in
         layers[gy][gz][gx] = str(idx)
 
     custom_model = "|".join(";".join(",".join(row) for row in layer) for layer in layers)
-    safe_name = xml_escape(str(name), {'"': "&quot;", "'": "&apos;"})
+    # Escaping markup alone leaves characters forbidden by XML 1.0.
+    clean_name = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]", "\ufffd", str(name))
+    safe_name = xml_escape(clean_name, {'"': "&quot;", "'": "&apos;"})
     return (
         '<?xml version="1.0" encoding="UTF-8"?>\n'
         f'<custommodel name="{safe_name}" parm1="{grid_xy}" parm2="{grid_z}" '
