@@ -53,6 +53,16 @@ class TestServerShutdown(AioHTTPTestCase):
         for path in ("/api/info", "/api/devices", "/api/groups", "/api/devices/desk/frame", "/ws"):
             await self.assert_unavailable(await self.client.get(path))
 
+    async def test_discover_uses_runtime_and_keeps_the_full_inventory(self):
+        engine = self.app[KEY_RUNTIME]
+        with patch("govee_h6870.engine.device_manager.discover", return_value=[]) as scan:
+            response = await self.client.post("/api/discover")
+            self.assertEqual(await response.json(), {"devices": await engine.list_devices()})
+            scan.assert_called_once_with(timeout=2.5)
+            await engine.stop()
+            await self.assert_unavailable(await self.client.post("/api/discover"))
+            scan.assert_called_once()
+
     async def test_inventory_writes_after_stop(self):
         await self.app[KEY_RUNTIME].stop()
         for path, row in (

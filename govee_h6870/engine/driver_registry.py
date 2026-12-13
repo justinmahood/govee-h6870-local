@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Generator, Iterable, Mapping
 import logging
 import re
 import threading
@@ -17,6 +17,19 @@ _LOGGER = logging.getLogger(__name__)
 
 DriverFactory: TypeAlias = Callable[[DriverConfig], DeviceDriver]
 DriverValidator: TypeAlias = Callable[[DriverConfig], None]
+DriverDiscovery: TypeAlias = Callable[[float], Iterable[Mapping[str, Any]]]
+
+
+def discovery_replies(name: str, scan: DriverDiscovery, timeout: float) -> Generator[Mapping[str, Any], None, None]:
+    # Limit recovery to provider I/O, including iteration of a lazy scan.
+    # Storage and driver opening errors in the consumer must still propagate.
+    try:
+        replies = scan(timeout)
+        if isinstance(replies, (Mapping, str, bytes, bytearray)):
+            raise TypeError(f"{name} discovery must return an iterable of registrations")
+        yield from replies
+    except OSError as exc:
+        _LOGGER.warning("%s discovery failed: %s", name, exc)
 
 
 def close_after_failure(close: Callable[[], None], error: BaseException) -> None:
@@ -52,21 +65,41 @@ class DriverRegistry:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._factories: dict[str, tuple[DriverFactory, DriverValidator | None]] = {}
+        self._discoverers: dict[str, DriverDiscovery] = {}
 
-    def register(self, name: str, factory: DriverFactory, *, validate: DriverValidator | None = None) -> None:
+    def register(
+        self, name: str, factory: DriverFactory, *, validate: DriverValidator | None = None,
+        discover: DriverDiscovery | None = None,
+    ) -> None:
         """Bind a new driver name. Validation must be side-effect free.
 
         The factory returns a fresh driver per device. It owns resources until
         it returns successfully, at which point the engine takes ownership.
+        Optional discovery takes a timeout in seconds and yields registrations
+        for this driver. Callbacks run synchronously on worker threads.
         """
         if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name):
             raise ValueError("Expected a lowercase driver name starting with a letter")
         if not callable(factory) or (validate is not None and not callable(validate)):
             raise TypeError("Driver factories and validators must be callable")
+        if discover is not None and not callable(discover):
+            raise TypeError("Driver discovery must be callable")
         with self._lock:
             if name in ("h6870", "virtual") or name in self._factories:
                 raise ValueError(f"Driver already registered: {name}")
             self._factories[name] = (factory, validate)
+            if discover is not None:
+                self._discoverers[name] = discover
+
+    def _discovery_services(self, driver: str | None, timeout: float) -> dict[str, DriverDiscovery]:
+        if type(timeout) not in (int, float) or not 0 < timeout <= threading.TIMEOUT_MAX:
+            raise ValueError("Expected a positive finite discovery timeout")
+        with self._lock:
+            if driver is None:
+                return self._discoverers.copy()
+            if not isinstance(driver, str) or driver not in self._discoverers:
+                raise ValueError(f"No discovery service for driver {driver!r}")
+            return {driver: self._discoverers[driver]}
 
     def __contains__(self, name: object) -> bool:
         """Report available names, including the two reserved engine defaults."""
@@ -77,9 +110,10 @@ class DriverRegistry:
         result = DriverRegistry()
         with self._lock:
             result._factories = self._factories.copy()
+            result._discoverers = self._discoverers.copy()
         return result
 
-    def _with_builtins(self, client: Callable[[str], GoveeLanClient]) -> DriverRegistry:
+    def _with_builtins(self, client: Callable[[str], GoveeLanClient], discover: DriverDiscovery) -> DriverRegistry:
         """Bind the host's LAN transport without modifying application registrations."""
         def h6870(config: DriverConfig) -> DeviceDriver:
             return H6870Driver(client(config.ip), reverse=config.reverse)
@@ -88,6 +122,7 @@ class DriverRegistry:
             return VirtualDriver(config.options["pixel_count"], reverse=config.reverse)
 
         result = self._copy()
+        result._discoverers = {"h6870": discover, **result._discoverers}
         result._factories.update(h6870=(h6870, _validate_builtin), virtual=(virtual, _validate_builtin))
         return result
 

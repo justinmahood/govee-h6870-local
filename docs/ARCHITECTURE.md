@@ -85,7 +85,7 @@ A caller can pass a driver to `H6870Device(..., driver=driver)` without opening 
 
 [VirtualDriver](../govee_h6870/outputs.py) is a managed RGB strand. It starts off, has no network address and retains only the latest logical frame. Its `last_frame` property shows the displayed colors after reversal and brightness scaling. Power-off displays black. Reading the frame does not open a socket or poll the device.
 
-For a virtual device, supply a stable `device_id` (1–80 lowercase ASCII letters, digits or internal underscores, excluding the `group_` prefix) and 1–4096 pixels. The server limits each virtual strand to bound frame and renderer allocations. Legacy IP entries select the H6870 driver. Discovery only updates physical devices. For example, this options file runs a virtual strand without LAN discovery.
+For a virtual device, supply a stable `device_id` (1–80 lowercase ASCII letters, digits or internal underscores, excluding the `group_` prefix) and 1–4096 pixels. The server limits each virtual strand to bound frame and renderer allocations. Legacy IP entries select the H6870 driver. Virtual strands are registered explicitly. Discovery can register LAN devices and devices from application providers. For example, this options file runs a virtual strand without LAN discovery.
 
 ~~~json
 {"auto_discover": false, "devices": [
@@ -110,6 +110,22 @@ Use `EngineConfig.devices` for startup or `await engine.add_device(entry)` for a
 The [RGB stream example](../examples/rgb_output.py) implements a write-only driver outside the engine package. Each frame contains one red, green and blue byte per pixel in display order, with no header. The driver validates each channel and keeps the unscaled pixels from the last successful write and flush. A partial write can leave the receiving controller between frames. A real transport needs a way to restore frame alignment before resuming. Its factory uses `BytesIO` for an offline demonstration. To use a controller, open a suitable transport in the factory and adapt the frame encoding to that controller. The example runs against the installed base wheel during package checks.
 
 For LAN devices, an explicit `device_id` in `engine.add_device()` requests a new registration. The ID, address and hardware identity must be available. Without an explicit ID the engine reuses a matching LAN registration and keeps its name and geometry. Discovery skips an address that conflicts with a known hardware identity. Startup rejects duplicate physical addresses or hardware IDs before opening any drivers.
+
+### Discover devices
+
+An application can pass an optional synchronous discovery function to its driver registration. The engine supplies the driver name when registering a result.
+
+```python
+def scan_panels(timeout):
+    for panel in controller.scan(timeout=timeout):
+        yield {"device_id": panel.stable_id, "options": {"size": panel.size}}
+
+registry.register("panel", create, validate=validate, discover=scan_panels)
+```
+
+Use `await engine.discover(driver="panel", timeout=2.5)` to run only that provider. Disable `auto_discover` to skip the startup scan. Automatic discovery, `await engine.discover()` and `POST /api/discover` run all available providers, beginning with LAN. The virtual driver has no discovery service. Each scan returns the full device inventory. A repeated custom ID keeps the existing device and its saved settings.
+
+Return an iterable of registration objects, even for a single result. The engine closes generator scans if registration fails. Providers run in worker threads and must enforce the requested timeout in seconds. Concurrent calls can overlap. The engine logs provider I/O failures and skips invalid replies. It persists valid registrations as they arrive. Cancelling a call or stopping the engine waits for accepted discovery work.
 
 ## Device state and frame sources
 
@@ -241,7 +257,7 @@ The HTTP server listens on TCP `8099` by default. Keep it reachable only from cl
 | `GET /api/info`, `GET /api/scenes` | Engine metadata, bridge status, and scene catalog |
 | `GET /api/devices`, `POST /api/devices` | List strands or register a physical or virtual device |
 | `GET /api/devices/{id}/frame` | Inspect the latest displayed RGB pixels of a virtual device |
-| `POST /api/discover` | Scan the LAN for strands |
+| `POST /api/discover` | Run all registered discovery providers and return the full device inventory |
 | `POST /api/devices/{id}/command` | Set power, brightness, RGB, white temperature, scene, effect, palette, speed, or sync settings |
 | `POST /api/groups/{id}/command` | Apply the same command to a unified canvas |
 | `GET /api/devices/{id}/map`, `GET /api/devices/{id}/xmodel` | Read the geometry or download an xLights model |
