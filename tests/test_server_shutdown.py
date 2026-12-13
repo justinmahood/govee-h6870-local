@@ -86,6 +86,7 @@ class TestServerShutdown(AioHTTPTestCase):
             self.assertEqual(response.status, 400)
             self.assertIn("error", await response.json())
         self.assertEqual((await self.client.delete(path + "/missing")).status, 404)
+        self.assertEqual((await self.client.delete(path + "/%20")).status, 400)
         draft = {"name": "Wave", "layers": [{"generator": "wave"}]}
         engine = self.app[KEY_RUNTIME]
         saved = await engine.save_preset(draft)
@@ -98,25 +99,63 @@ class TestServerShutdown(AioHTTPTestCase):
         await self.assert_unavailable(await self.client.post(path, json=draft))
         await self.assert_unavailable(await self.client.delete(path + "/wave"))
 
+    async def test_http_preset_edits_update_runtime_and_live_selections(self):
+        engine = self.app[KEY_RUNTIME]
+        room = await engine.create_group(name="Room", member_ids=["desk"])
+
+        async def save(values):
+            response = await self.client.post("/api/presets", json=values)
+            self.assertEqual(response.status, 200)
+            change = await response.json()
+            self.assertEqual(change["presets"], (await engine.preset_catalog())["presets"])
+            return change["preset"]
+
+        draft = {"name": "Glow", "layers": [{"generator": "wave"}]}
+        preset = await save(draft)
+        await engine.devices["desk"].command({"music_visualizer": "Glow"})
+        await room.command({"effect": "Glow"})
+        await save({**preset, "category": "music"})
+        self.assertNotEqual((await room.snapshot())["mode"], "stream")
+        self.assertEqual((await engine.devices["desk"].snapshot())["music_visualizer"], "Glow")
+        await save({**preset, "name": "New Glow"})
+        self.assertNotEqual((await engine.devices["desk"].snapshot())["music_visualizer"], "Glow")
+        self.assertNotEqual((await save(draft))["id"], preset["id"])
+
     async def test_stop_during_websocket_catalog_read(self):
+        await self._stop_during_catalog_read(recovery=False)
+
+    async def test_stop_during_recovery_catalog_read(self):
+        await self._stop_during_catalog_read(recovery=True)
+
+    async def _stop_during_catalog_read(self, *, recovery):
         engine = self.app[KEY_RUNTIME]
         entered, release = asyncio.Event(), asyncio.Event()
         catalog = engine.preset_catalog
+        block = not recovery
 
         async def blocked():
             result = await catalog()
+            if not block:
+                return result
             entered.set()
             await release.wait()
             return result
 
         with self.assertNoLogs("aiohttp.server", level="ERROR"), patch.object(engine, "preset_catalog", blocked):
             async with self.client.ws_connect("/ws") as ws, asyncio.timeout(3):
+                if recovery:
+                    self.assertEqual((await ws.receive_json())["type"], "snapshot")
+                    block = True
+                    # Overflow the subscriber in one event loop turn.
+                    for i in range(100):
+                        engine.manager.broadcast("counter", {"value": i})
                 try:
                     await entered.wait()
                     await engine.stop()
                 finally:
                     release.set()
-                self.assertIn((await ws.receive()).type, (WSMsgType.CLOSE, WSMsgType.CLOSED))
+                message = await ws.receive()
+                self.assertEqual((message.type, message.data), (WSMsgType.CLOSE, WSCloseCode.GOING_AWAY))
         self.assertFalse(engine.manager._streams)
 
     async def test_inventory_and_command_body_errors(self):

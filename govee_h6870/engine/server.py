@@ -1030,14 +1030,14 @@ def create_app(
                     raise EngineNotRunningError("The engine is not running")
             await send_json(event)
 
-        async with runtime.events() as events, asyncio.TaskGroup() as tasks:
+        async with runtime.events() as events:
             # Never let a command reply overtake the first snapshot.
             initial = await anext(events, None)
             if initial is None:
-                return
+                raise EngineNotRunningError("The engine is not running")
             try:
                 await send_update(initial)
-            except (ConnectionError, EngineNotRunningError):
+            except ConnectionError:
                 return
 
             async def sender() -> None:
@@ -1047,53 +1047,55 @@ def create_app(
                 except (ConnectionError, EngineNotRunningError):
                     pass
                 # Wake the receiver if the engine ends or the writer disconnects.
-                await ws.close()
+                code = aiohttp.WSCloseCode.OK if runtime.running else aiohttp.WSCloseCode.GOING_AWAY
+                await ws.close(code=code)
 
-            send_task = tasks.create_task(sender(), name="strand-ws-updates")
-            try:
-                async for msg in ws:
-                    if msg.type == WSMsgType.TEXT:
-                        try:
-                            payload = json.loads(msg.data)
-                        except (json.JSONDecodeError, RecursionError):
-                            await send_json({"type": "error", "message": "Invalid JSON"})
-                            continue
-                        if not isinstance(payload, dict):
-                            await send_json({"type": "error", "message": "Expected a JSON object"})
-                            continue
-                        if payload.get("type") in ("command", "group_command"):
-                            group = payload["type"] == "group_command"
-                            target_id = payload.get("group_id" if group else "device_id")
+            async with asyncio.TaskGroup() as tasks:
+                send_task = tasks.create_task(sender(), name="strand-ws-updates")
+                try:
+                    async for msg in ws:
+                        if msg.type == WSMsgType.TEXT:
                             try:
-                                targets = runtime.groups if group else runtime.devices
-                                target = targets.get(target_id) if isinstance(target_id, str) else None
-                                if target is None:
-                                    raise KeyError(target_id)
-                                data = payload.get("data")
-                                if not isinstance(data, dict):
-                                    raise ValueError("A light command must be a JSON object")
-                                await target.command(data)
-                            except EngineNotRunningError as exc:
-                                await send_json({"type": "error", "message": str(exc)})
-                                break
-                            except KeyError:
-                                await send_json({"type": "error", "message": "Unknown command target"})
-                            except GroupCommandError as exc:
-                                await send_json({
-                                    "type": "error", "message": str(exc),
-                                    "group_id": target_id, "members": exc.members,
-                                })
-                            except Exception as exc:
-                                await send_json({"type": "error", "message": str(exc)})
-                        elif payload.get("type") == "ping":
-                            await send_json({"type": "pong"})
-                    elif msg.type == WSMsgType.ERROR:
-                        break
-            except ConnectionError:
-                # A peer or the sender may close while a command is in flight.
-                pass
-            finally:
-                send_task.cancel()
+                                payload = json.loads(msg.data)
+                            except (json.JSONDecodeError, RecursionError):
+                                await send_json({"type": "error", "message": "Invalid JSON"})
+                                continue
+                            if not isinstance(payload, dict):
+                                await send_json({"type": "error", "message": "Expected a JSON object"})
+                                continue
+                            if payload.get("type") in ("command", "group_command"):
+                                group = payload["type"] == "group_command"
+                                target_id = payload.get("group_id" if group else "device_id")
+                                try:
+                                    targets = runtime.groups if group else runtime.devices
+                                    target = targets.get(target_id) if isinstance(target_id, str) else None
+                                    if target is None:
+                                        raise KeyError(target_id)
+                                    data = payload.get("data")
+                                    if not isinstance(data, dict):
+                                        raise ValueError("A light command must be a JSON object")
+                                    await target.command(data)
+                                except EngineNotRunningError as exc:
+                                    await send_json({"type": "error", "message": str(exc)})
+                                    break
+                                except KeyError:
+                                    await send_json({"type": "error", "message": "Unknown command target"})
+                                except GroupCommandError as exc:
+                                    await send_json({
+                                        "type": "error", "message": str(exc),
+                                        "group_id": target_id, "members": exc.members,
+                                    })
+                                except Exception as exc:
+                                    await send_json({"type": "error", "message": str(exc)})
+                            elif payload.get("type") == "ping":
+                                await send_json({"type": "pong"})
+                        elif msg.type == WSMsgType.ERROR:
+                            break
+                except ConnectionError:
+                    # A peer or the sender may close while a command is in flight.
+                    pass
+                finally:
+                    send_task.cancel()
 
     # ---------- Speech / Talking Tree TTS Orchestration ----------
 
