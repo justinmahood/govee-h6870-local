@@ -13,7 +13,7 @@ python -m unittest discover -s tests -v
 
 The HTTP and WebSocket tests open local sockets and mock the physical lights. To run only the standard-library tests, use `python -m unittest discover -s tests -p 'test_architecture.py' -v`. Install `.[server,sendspin]` for work on the Music Assistant bridge, or `.[all]` to include BLE support.
 
-Run `node --check govee_h6870/engine/static/app.js` after editing the browser code. Run `node --test tests/test_*.js` for the client tests. The registration and preview test uses an isolated headless Chrome profile with simulated HTTP and WebSocket messages. Set `CHROME_BIN` to the browser executable if Chrome or Chromium is outside the default paths. The browser test skips when no executable is found.
+Run `node --check govee_h6870/server/static/app.js` after editing the browser code. Run `node --test tests/test_*.js` for the client tests. The registration and preview test uses an isolated headless Chrome profile with simulated HTTP and WebSocket messages. Set `CHROME_BIN` to the browser executable if Chrome or Chromium is outside the default paths. The browser test skips when no executable is found.
 
 If you change English entity or config-flow strings, update both `custom_components/govee_h6870/strings.json` and `custom_components/govee_h6870/translations/en.json`.
 

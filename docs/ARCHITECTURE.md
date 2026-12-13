@@ -440,7 +440,7 @@ If the host stops the runtime early, active audio loops exit on their next input
 
 The server uses aiohttp. Local animation loops and the DDP/Art-Net receiver run on worker threads. Sendspin and WLED AudioSync schedule audio snapshots on the event loop and hand rendering and delivery to the engine on worker threads. The Home Assistant add-on launches the server, and the HACS integration is a client of its REST and WebSocket APIs.
 
-The package has no mandatory dependencies. Install `[server]` for HTTP, WebSocket, and Virtual WLED discovery, `[sendspin]` for Music Assistant's Sendspin protocol, or `[ble]` for direct Bluetooth control. The browser assets are served from `govee_h6870/engine/static/`.
+The package has no mandatory dependencies. Install `[server]` for HTTP, WebSocket, and Virtual WLED discovery, `[sendspin]` for Music Assistant's Sendspin protocol, or `[ble]` for direct Bluetooth control. The browser assets are served from `govee_h6870/server/static/`.
 
 | File under the data directory | Contents |
 | --- | --- |

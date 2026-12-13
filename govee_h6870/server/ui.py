@@ -1,0 +1,52 @@
+"""Serve the browser UI at the root or behind Home Assistant Ingress."""
+
+import asyncio
+from pathlib import Path
+
+from aiohttp import web
+
+STATIC_DIR = Path(__file__).with_name("static")
+_STATIC_MIME = {
+    ".css": "text/css",
+    ".js": "application/javascript",
+    ".svg": "image/svg+xml",
+}
+
+
+def _read_asset(filename: str) -> str | None:
+    """Resolve and read one bundled file on a worker thread."""
+    try:
+        root = STATIC_DIR.resolve(strict=True)
+        target = root / filename
+        if target.parent != root or target.is_symlink() or not target.is_file():
+            return None
+        return target.read_text(encoding="utf-8")
+    except (OSError, ValueError):
+        # Path length limits and files disappearing during a read are both misses.
+        return None
+
+
+async def _serve_asset(filename: str, content_type: str) -> web.Response:
+    text = await asyncio.to_thread(_read_asset, filename)
+    if text is None:
+        return web.Response(status=404, text="Not found")
+    return web.Response(text=text, content_type=content_type, headers={"Cache-Control": "no-cache"})
+
+
+async def handle_index(_req: web.Request) -> web.Response:
+    return await _serve_asset("index.html", "text/html")
+
+
+async def handle_static(req: web.Request) -> web.Response:
+    filename = req.match_info["filename"]
+    if "/" in filename or "\\" in filename or ".." in filename or "\x00" in filename:
+        return web.Response(status=404, text="Not found")
+    ctype = _STATIC_MIME.get(Path(filename).suffix.lower())
+    if not ctype:
+        return web.Response(status=404, text="Not found")
+    return await _serve_asset(filename, ctype)
+
+
+def attach_ui(app: web.Application) -> None:
+    """Register the browser assets without opening listeners or starting an engine."""
+    app.add_routes([web.get("/", handle_index), web.get("/static/{filename}", handle_static)])

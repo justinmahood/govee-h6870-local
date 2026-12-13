@@ -95,14 +95,18 @@ for name in engine.__all__:
 assert issubclass(GroupCommandError, OSError)
 assert find_spec("govee_h6870_control") is None
 assert find_spec("govee_h6870_rendering") is None
-for module in ("govee_h6870.engine.server", "govee_h6870.bridges", "aiohttp", "homeassistant", "aiosendspin", "zeroconf"):
+for module in ("govee_h6870.engine.server", "govee_h6870.server", "govee_h6870.bridges", "aiohttp", "homeassistant", "aiosendspin", "zeroconf"):
     assert module not in sys.modules, module
 assert SceneCatalog is LegacyCatalog
 assert len(SceneCatalog().scenes) == 161
 assert files("govee_h6870").joinpath("py.typed").is_file()
 assert files("govee_h6870.protocol").joinpath("py.typed").is_file()
 assert files("govee_h6870.rendering").joinpath("py.typed").is_file()
-assert files("govee_h6870.engine").joinpath("static/index.html").is_file()
+assert find_spec("govee_h6870.server.ui") is not None
+assets = files("govee_h6870").joinpath("server", "static")
+for name in ("index.html", "styles.css", "light_commands.js", "app.js", "mapper_live.js"):
+    assert assets.joinpath(name).is_file(), name
+assert not files(engine).joinpath("static").is_dir()
 PY
 bundle-env/bin/python -I -m unittest discover -s tests
 # This application must work outside the checkout using only the installed base wheel.
