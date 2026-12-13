@@ -9,7 +9,9 @@ import unittest
 from unittest.mock import Mock, patch
 
 from govee_h6870.engine import DriverRegistry, EngineConfig, EngineRuntime
+from govee_h6870.engine.device_manager import _reply_lock
 from govee_h6870.outputs import VirtualDriver
+from govee_h6870.protocol.lan import GoveeDevice
 
 
 class TestDriverDiscovery(unittest.IsolatedAsyncioTestCase):
@@ -99,6 +101,90 @@ class TestDriverDiscovery(unittest.IsolatedAsyncioTestCase):
                   self.assertRaisesRegex(OSError, "full")):
                 await engine.discover(driver="panel")
             self.assertFalse(engine.devices)
+
+    async def test_lan_then_custom_provider_and_address_change(self):
+        order = []
+
+        def scan_lan(timeout):
+            self.assertTrue(_reply_lock.locked())
+            order.append("lan")
+            return [GoveeDevice(ip=f"192.0.2.{len(order)}", sku="H6870", device_id="AA:01")]
+
+        def scan_panel(timeout):
+            order.append("panel")
+            return [self.entry]
+
+        self.lan.side_effect = scan_lan
+        with patch("govee_h6870.engine.device_manager.GoveeLanClient") as client:
+            client.return_value.get_status.return_value = {"onOff": 1, "brightness": 55}
+            async with self.runtime(scan_panel) as engine:
+                first, = await engine.discover(driver="h6870")
+                self.assertEqual(first["ip"], "192.0.2.1")
+                moved, panel = await engine.discover()
+                self.assertEqual(order, ["lan", "lan", "panel"])
+                self.assertEqual((moved["id"], moved["ip"]), (first["id"], "192.0.2.2"))
+                self.assertEqual(panel["id"], "wall")
+                self.assertEqual(client.return_value.get_status.call_count, 2)
+
+    async def test_overlapping_scans_and_no_side_effects_on_repeat(self):
+        barrier = threading.Barrier(2, timeout=3)
+
+        def scan(timeout):
+            barrier.wait()
+            return [self.entry]
+
+        async with self.runtime(scan) as engine:
+            async def both():
+                return await asyncio.gather(engine.discover(driver="panel"), engine.discover(driver="panel"))
+
+            first, second = await both()
+            self.assertEqual(first, second)
+            with (patch.object(engine.manager, "broadcast") as publish,
+                  patch.object(engine.manager, "_save_inventory") as write):
+                await both()
+                write.assert_not_called()
+                publish.assert_not_called()
+            self.create.assert_called_once()
+
+    async def test_provider_shape_and_deterministic_generator_close(self):
+        scan = Mock()
+        async with self.runtime(scan) as engine:
+            for invalid in (self.entry, "wall", b"wall", bytearray(b"wall"), None):
+                scan.return_value = invalid
+                with self.subTest(invalid=invalid), self.assertRaises(TypeError):
+                    await engine.discover(driver="panel")
+
+            closed = threading.Event()
+
+            def lazy():
+                try:
+                    yield self.entry
+                finally:
+                    closed.set()
+
+            scan.return_value = lazy()  # Keep a reference to exclude garbage collection.
+            with (patch.object(engine.manager, "_save_inventory", side_effect=OSError("full")),
+                  self.assertRaises(OSError)):
+                await engine.discover(driver="panel")
+            self.assertTrue(closed.is_set())
+
+    async def test_lifecycle_and_missing_service_reject_before_dispatch(self):
+        self.registry.register("fixed", self.create)
+        scan = Mock(return_value=[])
+        engine = self.runtime(scan)
+        with self.assertRaises(RuntimeError):
+            await engine.discover()
+        async with engine:
+            with self.assertRaisesRegex(RuntimeError, "loop"):
+                await asyncio.to_thread(asyncio.run, engine.discover())
+            with patch.object(engine, "_call", side_effect=AssertionError("worker scheduled")):
+                with self.assertRaises(ValueError):
+                    await engine.discover(driver="fixed")
+                with self.assertRaises(ValueError):
+                    await engine.discover(timeout=0)
+            self.assertEqual(await engine.discover(), [])
+            scan.assert_called_once()
+            self.create.assert_not_called()
 
     async def test_scan_allows_inventory_reads_and_drains_before_close(self):
         entered, resume = threading.Event(), threading.Event()

@@ -730,6 +730,9 @@ class TestMultiStrandServer(AioHTTPTestCase):
         obj = await created.json()
         self.assertEqual(obj["group"]["id"], "my_room")
         self.assertEqual(obj["groups"], [obj["group"]])
+        for gid, status in (("my_room", 400), ("unknown", 404)):
+            patch_response = await self.client.patch("/api/groups/" + gid, json={"member_ids": ["gone"]})
+            self.assertEqual(patch_response.status, status)
         for url in ("/api/devices/desk", "/api/groups/my_room"):
             for raw in ("[", "[]", '{"name":42}'):
                 self.assertEqual((await self.client.patch(url, data=raw)).status, 400)
@@ -739,6 +742,43 @@ class TestMultiStrandServer(AioHTTPTestCase):
         await desk.remove()
         with self.assertRaises(KeyError):
             await desk.inventory()
+
+    async def test_lan_address_and_http_registration_reuse_the_same_device(self):
+        engine = self.app[KEY_RUNTIME]
+        address = "192.0.2.1"
+        first = await engine.add_lan_address(address, suggested_id="desk", name="Desk")
+        again = await engine.add_lan_address(address, suggested_id="other")
+        self.assertEqual(first.id, again.id)
+        for _ in range(2):
+            resp = await self.client.post("/api/devices", json={"ip": address, "device_id": "second"})
+            self.assertEqual(resp.status, 200)
+            payload = await resp.json()
+            self.assertEqual(payload["device"]["id"], first.id)
+            self.assertEqual(payload["devices"], [await first.snapshot()])
+
+    async def test_removal_between_commit_and_response(self):
+        engine = self.app[KEY_RUNTIME]
+        await engine.add_device({"driver": "virtual", "device_id": "desk", "pixel_count": 2})
+        inventory = RuntimeTarget.inventory
+
+        async def removed(target):
+            await target.remove()
+            return await inventory(target)
+
+        for kind, body in (
+            ("group", {"name": "Room", "member_ids": ["desk"]}),
+            ("device", {"driver": "virtual", "device_id": "other", "pixel_count": 2}),
+        ):
+            path = f"/api/{kind}s"
+            with patch.object(RuntimeTarget, "inventory", removed):
+                response = await self.client.post(path, json=body)
+                self.assertEqual(response.status, 404)
+                self.assertIn("removed during registration", (await response.json())["error"])
+            created = await (await self.client.post(path, json=body)).json()
+            with patch.object(RuntimeTarget, "inventory", removed):
+                response = await self.client.patch(path + "/" + created[kind]["id"], json={"name": "Updated"})
+                self.assertEqual(response.status, 404)
+                self.assertIn("removed after update", (await response.json())["error"])
 
     async def test_physical_id_collision_stays_addressable(self):
         for i, raw_id in enumerate(("a_b", "a/b", "a\x00b"), 1):

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator, Mapping
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
 from functools import wraps
 import json
@@ -33,14 +33,14 @@ from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
 from .camera_map import decode_camera_map
 from .commands import normalize_command
 from .config import atomic_write_json
-from .driver_registry import DriverRegistry, close_after_failure, discovery_replies
+from .driver_registry import DriverDiscovery, DriverRegistry, close_after_failure, discovery_replies
 from .events import EventBuffer
-from .groups import StrandGroup
+from .groups import GroupEdit, StrandGroup
 from .pacing import FramePacer
 from .presets import PresetStore
 from .registration import (
     DriverConfig, copy_config, physical_config, plan_inventory, slugify_id as slugify_id,
-    validate_device_entry as validate_device_entry, virtual_config,
+    validate_device_entry as validate_device_entry, validate_device_metadata, virtual_config,
 )
 from .streaming import StreamEvent, StreamRunner, StreamStatus
 
@@ -1090,7 +1090,7 @@ class H6870Device:
         atomic_write_json(self.map_file, result)
         self.points_3d, self._map_meta = points, meta
         self.has_camera_map = True
-        if self.mode == "stream" and self.effect:
+        if self._owner is None and self.mode == "stream" and self.effect:
             self._start_stream(self.effect)
         self._notify()
         return result
@@ -1185,7 +1185,7 @@ class H6870Device:
                 geometry_changed = True
         if geometry_changed and not self.has_camera_map:
             self.points_3d = generate_cone_spiral(self._output.pixel_count, turns=self.turns, top_down=self.top_down)
-            if self.mode == "stream" and self.effect:
+            if self._owner is None and self.mode == "stream" and self.effect:
                 self._start_stream(self.effect)
         return self.to_dict()
 
@@ -1421,11 +1421,13 @@ class DeviceManager:
     def add_device(self, row: dict[str, Any]) -> H6870Device:
         """Register one configuration using the same preflight as startup."""
         with self._registration_lock:
-            cfg, = plan_inventory([row], [], (d.id for d in self._inventory), drivers=self._drivers)
+            with self._state_lock:
+                inventory = self._inventory
+            cfg, = plan_inventory([row], [], (d.id for d in inventory), drivers=self._drivers)
             if cfg.driver == "h6870" and row.get("device_id") is not None:
                 # An explicit ID requests a new registration. Never substitute
                 # another handle or update its address behind the caller's back.
-                for device in self._inventory:
+                for device in inventory:
                     if device.driver_type == "h6870" and (
                         device.ip == cfg.ip or (cfg.hardware_id and device.hardware_id == cfg.hardware_id)
                     ):
@@ -1543,15 +1545,22 @@ class DeviceManager:
             raise ValueError("Driver options are fixed at registration")
         if "driver" in changes or "pixel_count" in changes:
             raise ValueError("Driver and pixel count are fixed at registration")
-        dev.update_config(
-            name=changes.get("name") if "name" in changes else None,
-            reverse=changes.get("reverse") if "reverse" in changes else None,
-            turns=changes.get("turns") if "turns" in changes else None,
-            top_down=changes.get("top_down") if "top_down" in changes else None,
-        )
-        self._save_inventory(self._inventory)
-        self._broadcast_device(dev)
-        return dev.to_dict()
+        validate_device_metadata(changes)
+        normalized: dict[str, Any] = {k: changes[k] for k in ("reverse", "top_down") if k in changes}
+        if changes.get("name") is not None:
+            normalized["name"] = changes["name"].strip()[:80]
+        if "turns" in changes:
+            normalized["turns"] = float(changes["turns"])
+        with dev._state_lock:
+            previous = dev.name
+            self._save_inventory(self._inventory, updated=dev, **normalized)
+            state = dev.update_config(**normalized)
+            self._broadcast_device(dev)
+        if dev.name != previous:
+            for group in self._group_order:
+                if device_id in group.member_ids:
+                    self._publish_group(group)
+        return state
 
     @serialized
     def reorder_devices(self, device_ids: list[str]) -> list[dict[str, Any]]:
@@ -1579,13 +1588,23 @@ class DeviceManager:
 
     def _save_groups(
         self, groups: tuple[StrandGroup, ...] | None = None, *, added: StrandGroup | None = None,
+        edits: dict[StrandGroup, GroupEdit] | None = None,
     ) -> None:
         # Read and publish the order under the same lock as the file. A delayed
         # preference save must never resurrect a removed group.
         with self._groups_io_lock:
             if groups is None:
                 groups = self._group_order
-            atomic_write_json(self._groups_file(), [g.to_storage_dict() for g in groups])
+            changes = edits or {}
+            rows = [g.to_storage_dict() for g in groups]
+            for group, row in zip(groups, rows):
+                if group in changes:
+                    row.update(changes[group].fields())
+            atomic_write_json(self._groups_file(), rows)
+            # No delayed preference save can write the previous layout back
+            # between the file replacement and the in-memory swap.
+            for group, edit in changes.items():
+                group.commit_edit(edit)
             # Lock-free inventory readers must be able to resolve any new handle
             # as soon as its group appears in the published order.
             if added is not None:
@@ -1651,11 +1670,18 @@ class DeviceManager:
         cleaned_members = list(dict.fromkeys(str(m) for m in (member_ids or []) if str(m) in self.devices))
         if len(cleaned_members) < 1:
             raise ValueError("Select at least one registered strand")
-        stem = slugify_id(group_id or f"grp_{cleaned_name}") or "grp_canvas"
+        if group_id is not None and (
+            not isinstance(group_id, str) or not group_id.isascii() or not group_id.isprintable()
+            or len(group_id) > 80 or not slugify_id(group_id)
+        ):
+            raise ValueError("Expected a printable ASCII group ID of at most 80 characters")
+        raw = group_id or "grp_" + "".join(c if c.isascii() else "_" for c in cleaned_name)
+        stem = slugify_id(raw)[:80].rstrip("_") or "grp_canvas"
         gid = stem
         idx = 2
         while gid in self.groups:
-            gid = f"{stem}_{idx}"
+            suffix = f"_{idx}"
+            gid = stem[:80 - len(suffix)].rstrip("_") + suffix
             idx += 1
         grp = StrandGroup(
             gid,
@@ -1718,26 +1744,42 @@ class DeviceManager:
         if dev is None:
             raise KeyError(device_id)
         new_inv = tuple(d for d in self._inventory if d.id != device_id)
-        self._save_inventory(new_inv)
-        del self.devices[device_id]
-        self._inventory = new_inv
-        try:
-            dev.close()
-        except TimeoutError as exc:
-            _LOGGER.warning("Timed out stopping stream while removing %s: %s", dev.id, exc)
-        groups_changed = False
-        dropped = []
-        for grp in self.ordered_groups():
-            if grp.remove_member(device_id):
-                groups_changed = True
-                if not grp.member_ids:
-                    dropped.append(grp)
-        if groups_changed:
-            self._save_groups(tuple(g for g in self._group_order if g not in dropped))
-            for grp in dropped:
-                del self.groups[grp.id]
-                grp.close()
-            self.broadcast("groups_update", {"groups": self.list_groups()})
+        with ExitStack() as locks:
+            edits: dict[StrandGroup, GroupEdit] = {}
+            dropped = []
+            for group in self._group_order:
+                if device_id not in group.member_ids:
+                    continue
+                locks.enter_context(group._state_lock)
+                remaining = [mid for mid in group.member_ids if mid != device_id]
+                if remaining:
+                    edits[group] = group.plan_edit(remaining)
+                else:
+                    dropped.append(group)
+
+            self._save_inventory(new_inv)
+            if edits or dropped:
+                try:
+                    self._save_groups(tuple(g for g in self._group_order if g not in dropped), edits=edits)
+                except OSError:
+                    # The inventory spans two files. Restore the first write
+                    # before surfacing the failure, with all targets still live.
+                    self._save_inventory(self._inventory)
+                    raise
+            del self.devices[device_id]
+            self._inventory = new_inv
+            for group in dropped:
+                del self.groups[group.id]
+            try:
+                dev.close()
+            except OSError as exc:
+                _LOGGER.warning("Could not close removed strand %s: %s", dev.id, exc)
+            for group in dropped:
+                group.close()
+            for group, edit in edits.items():
+                group.finish_edit(edit)
+            if edits or dropped:
+                self.broadcast("groups_update", {"groups": self.list_groups()})
         payload = self.list_devices()
         self.broadcast("devices_update", {"devices": payload})
         _LOGGER.info("Removed strand %s (%s)", dev.name, dev.id)
@@ -1794,20 +1836,23 @@ class DeviceManager:
         row["driver"] = driver
         _, key = validate_device_entry(row, drivers=self._drivers)
         with self._registration_lock:
-            existing = self.devices.get(key)
-            if existing is not None and existing.driver_type == driver:
-                return  # Retain the user's settings across repeated scans.
+            with self._state_lock:
+                existing = self.devices.get(key)
+                if existing is not None and existing.driver_type == driver:
+                    return  # Retain the user's settings across repeated scans.
             self.add_device(row)
 
     def run_discovery(self, timeout: float = 2.5, *, driver: str | None = None) -> list[dict[str, Any]]:
-        if type(timeout) not in (int, float) or not 0 < timeout <= threading.TIMEOUT_MAX:
-            raise ValueError("Expected a positive finite discovery timeout")
-        for name, scan in self._drivers._discovery_services(driver).items():
-            for reply in discovery_replies(name, scan, float(timeout)):
-                try:
-                    self._accept_discovery(name, reply)
-                except ValueError as exc:
-                    _LOGGER.warning("Skipping invalid %s discovery reply: %s", name, exc)
+        return self._scan_devices(self._drivers._discovery_services(driver, timeout), timeout)
+
+    def _scan_devices(self, services: dict[str, DriverDiscovery], timeout: float) -> list[dict[str, Any]]:
+        for name, scan in services.items():
+            with closing(discovery_replies(name, scan, float(timeout))) as replies:
+                for reply in replies:
+                    try:
+                        self._accept_discovery(name, reply)
+                    except ValueError as exc:
+                        _LOGGER.warning("Skipping invalid %s discovery reply: %s", name, exc)
         return self.list_devices()
 
     def ordered_devices(self) -> list[H6870Device]:
