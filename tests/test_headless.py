@@ -77,15 +77,18 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await engine.scene_catalog()
         async with engine:
+            with self.assertRaisesRegex(RuntimeError, "loop"):
+                await asyncio.to_thread(asyncio.run, engine.scene_catalog())
             catalog: SceneCatalogSnapshot = await engine.scene_catalog()
             labels = [row["label"] for row in catalog["scenes"]]
             favorites = catalog["favorite_scenes"].copy()
             self.assertTrue(favorites)
             self.assertTrue(set(favorites).issubset(labels))
-            self.assertEqual(set(catalog["scenes"][0]), {
-                "name", "label", "category", "code", "type", "customizable",
-            })
+            keys = {"name", "label", "category", "code", "type", "customizable"}
+            for row in catalog["scenes"]:
+                self.assertEqual(set(row), keys)
             catalog["scenes"][0]["label"] = "Edited"
+            catalog["scenes"].clear()
             catalog["favorite_scenes"].clear()
             fresh = await engine.scene_catalog()
             self.assertEqual([row["label"] for row in fresh["scenes"]], labels)
