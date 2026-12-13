@@ -213,7 +213,7 @@ await engine.devices["desk"].command({"effect": preset["name"]})
 await engine.delete_preset(preset["id"])
 ```
 
-Use the saved ID to edit a preset. Without an ID the engine derives one from the name. Deleting a missing ID raises `KeyError`. Deleting, renaming or changing the category clears any selections that are no longer available. Failed file writes leave the previous definitions in place.
+Use the saved ID to edit a preset. An omitted or empty string ID creates a new preset. The engine rejects duplicate display names and appends a numeric suffix if the derived ID is already in use. Explicit IDs must be strings containing an ASCII letter or digit. A null ID is invalid. Deleting a missing ID raises `KeyError`. Deleting, renaming or changing the category clears any selections that are no longer available, including suspended streams and saved power-on effects. Edits that keep the same display name and stream category update running renderers. Failed file writes leave the previous definitions in place.
 
 ### Subscribe to state updates
 

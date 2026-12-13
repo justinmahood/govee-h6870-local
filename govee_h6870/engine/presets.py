@@ -98,10 +98,11 @@ class PresetStore:
         if not key:
             return None
         with self._lock:
+            # A name can be reused after a rename while the old ID survives.
             for p in self._presets.values():
-                if p.name.lower() == key or p.id.lower() == key:
+                if p.name.lower() == key:
                     return p
-        return None
+            return self._presets.get(key)
 
     def stream_names(self) -> list[str]:
         with self._lock:
@@ -117,6 +118,9 @@ class PresetStore:
     def _replace(self, raw: Mapping[str, Any]) -> tuple[EffectPreset, EffectPreset | None]:
         if not isinstance(raw.get("name"), str) or not isinstance(raw.get("id", ""), str):
             raise ValueError("Expected a preset name and optional string ID")
+        explicit_id = raw.get("id", "")
+        if explicit_id and not any(c.isascii() and c.isalnum() for c in explicit_id):
+            raise ValueError("Preset ID must contain an ASCII letter or digit")
         try:
             json.dumps(dict(raw), allow_nan=False)
             preset = EffectPreset.from_dict(raw)
@@ -127,10 +131,18 @@ class PresetStore:
         if preset.name.lower() in _RESERVED_NAMES:
             raise ValueError(f"Preset name {preset.name!r} conflicts with a built-in effect")
         with self._lock:
-            # Ensure no duplicate display name on a different preset ID
             for existing_id, existing in self._presets.items():
-                if existing_id != preset.id and existing.name.lower() == preset.name.lower():
+                if explicit_id and existing_id == preset.id:
+                    continue
+                if existing.name.casefold() == preset.name.casefold():
                     raise ValueError(f"A custom preset named {preset.name!r} already exists")
+            if not explicit_id:
+                stem = preset.id
+                index = 2
+                while preset.id in self._presets:
+                    suffix = f"_{index}"
+                    preset.id = stem[:48 - len(suffix)].rstrip("_") + suffix
+                    index += 1
             previous = self._presets.get(preset.id)
             self._commit_locked({**self._presets, preset.id: preset})
         return preset, previous

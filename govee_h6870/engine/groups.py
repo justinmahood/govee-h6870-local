@@ -435,6 +435,10 @@ class StrandGroup:
             composed = ComposedEffectRenderer(preset)
 
             def renderer(t: float) -> list[RGB]:
+                latest = self.preset_store.get(preset.id)
+                if (latest is not None and latest is not composed.preset and latest.name == effect_name
+                        and latest.category in ("stream", "both")):
+                    composed.update_preset(latest)
                 return composed.render(pts, t, palette=self.active_palette_rgb(), speed_pct=float(self.speed))
 
         pacer = self._stream_pacer = FramePacer(self.stream_fps)
@@ -859,12 +863,23 @@ class StrandGroup:
         if self.mode == "stream" and not (self._stream_thread and self._stream_thread.is_alive()):
             self._rebuild_stream()
 
+    def forget_stream_preset(self, name: str) -> None:
+        """Retire a suspended renderer without releasing the current music session."""
+        baseline = self._music_baseline
+        if baseline is not None and baseline[1:] == ("stream", name):
+            self._music_baseline = (baseline[0], self._last_solid_mode, "")
+            self._stop_stream()
+            self.release_realtime_source(self._source_id())
+
     def _restore_music_baseline(self) -> None:
         if self._music_baseline is None:
             return
+        _, mode, effect = self._music_baseline
+        if mode == "stream" and effect not in self.stream_effect_names():
+            self.forget_stream_preset(effect)
         on, mode, effect = self._music_baseline
         self._music_baseline = None
-        if mode == "music" or (mode == "stream" and effect not in self.stream_effect_names()):
+        if mode == "music":
             mode, effect = self._last_solid_mode, ""
         self._restore_mode((on, mode, effect))
 
