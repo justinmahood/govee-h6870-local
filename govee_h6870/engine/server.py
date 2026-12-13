@@ -153,9 +153,11 @@ async def _arm_announcement(target: RuntimeTarget, mood: str, ttl_s: float) -> s
         raise
 
 
-async def _delayed_disarm(target: RuntimeTarget, token: str) -> None:
+async def _delayed_disarm(target: RuntimeTarget, token: str, stopping: asyncio.Event) -> None:
     try:
-        await asyncio.sleep(_ANNOUNCEMENT_TAIL)
+        await asyncio.wait_for(stopping.wait(), _ANNOUNCEMENT_TAIL)
+    except TimeoutError:
+        pass
     finally:
         await _release_announcement(target, token)
 
@@ -191,14 +193,15 @@ def create_app(
     app[KEY_OPTIONS] = opts
 
     speech_tasks: set[asyncio.Task[None]] = set()
+    speech_stopping = asyncio.Event()
 
     async def lifecycle(_app):
         async with runtime, bridges.running():
             try:
                 yield
             finally:
-                for task in speech_tasks:
-                    task.cancel()
+                # A task cancelled before its first step never enters its finally block.
+                speech_stopping.set()
                 await drain(asyncio.gather(*speech_tasks, return_exceptions=True))
 
     app.cleanup_ctx.append(lifecycle)
@@ -892,14 +895,18 @@ def create_app(
                         ttl = float(ttl)
                     except ValueError:
                         raise ValueError("Invalid ttl_s") from None
-                activation = await target.arm_speech(body.get("mood", "cheerful"), 25.0 if ttl is None else ttl)
+                mood = body.get("mood")
+                activation = await target.arm_speech(
+                    "cheerful" if mood is None else mood, 25.0 if ttl is None else ttl,
+                )
                 state, token = activation["state"], activation["token"]
             return web.json_response({kind: state, "moods": list(SPEECH_MOODS), "token": token})
         except KeyError:
             return web.json_response({"error": f"{kind.title()} not found"}, status=404)
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
-        except OSError:
+        except OSError as exc:
+            _LOGGER.warning("Speech command failed for %s %s: %s", kind, request.match_info["id"], exc)
             return web.json_response({"error": "Speech command failed"}, status=502)
 
     async def handle_speech_options(_request: web.Request) -> web.Response:
@@ -999,7 +1006,9 @@ def create_app(
         if not tts_entity.startswith("tts."):
             return web.json_response({"error": "tts_entity_id must start with tts."}, status=400)
 
-        target_id = body.get("target_id", "")
+        target_id = body.get("target_id")
+        if target_id is None:
+            target_id = ""
         if not isinstance(target_id, str):
             return web.json_response({"error": "Expected a target ID"}, status=400)
         ttl_s = max(18.0, min(90.0, len(message) * 0.14 + 14.0))
@@ -1076,7 +1085,7 @@ def create_app(
         # The blocking Music Assistant service has returned. Plain tts.speak
         # only starts playback, so its override runs to expiry.
         if played and target is not None and token is not None:
-            task = asyncio.create_task(_delayed_disarm(target, token), name="speech-disarm")
+            task = asyncio.create_task(_delayed_disarm(target, token, speech_stopping), name="speech-disarm")
             speech_tasks.add(task)
             task.add_done_callback(speech_tasks.discard)
 

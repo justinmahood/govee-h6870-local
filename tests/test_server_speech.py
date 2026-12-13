@@ -6,24 +6,26 @@ import tempfile
 from unittest.mock import patch
 
 from aiohttp import web
-from aiohttp.test_utils import AioHTTPTestCase, TestServer
+from aiohttp.test_utils import AioHTTPTestCase, TestServer, make_mocked_request
 
 from govee_h6870.engine import EngineConfig, RuntimeTarget
-from govee_h6870.engine.server import KEY_RUNTIME, _arm_announcement, create_app
+from govee_h6870.engine.server import KEY_RUNTIME, _arm_announcement, _delayed_disarm, create_app
 
 
 class TestSpeechHTTP(AioHTTPTestCase):
     async def get_application(self):
         self.calls = []
+        self.pause_path = "/api/tts_get_url"
         self.started, self.resume = asyncio.Event(), asyncio.Event()
         self.resume.set()
         self.ma_status = self.tts_status = 200
 
         async def service(request):
             self.calls.append(request.path)
-            if request.path == "/api/tts_get_url":
+            if request.path == self.pause_path:
                 self.started.set()
                 await self.resume.wait()
+            if request.path == "/api/tts_get_url":
                 return web.json_response({"url": "/test.mp3"})
             if request.path == "/api/services/music_assistant/play_announcement":
                 return web.json_response({}, status=self.ma_status)
@@ -69,8 +71,14 @@ class TestSpeechHTTP(AioHTTPTestCase):
 
     async def test_bad_input_missing_target_and_shutdown(self):
         url = "/api/devices/desk/speech/arm"
-        for body in ({"ttl_s": 10**400}, {"ttl_s": "nan"}, {"ttl_s": True}, {"disarm": "false"}, []):
+        for body in (
+            {"ttl_s": 10**400}, {"ttl_s": "nan"}, {"ttl_s": "soon"}, {"ttl_s": True}, {"disarm": "false"},
+            {"disarm": True, "token": 42}, {"mood": False}, [],
+        ):
             self.assertEqual((await self.client.post(url, json=body)).status, 400)
+        for invalid in (False, 0, []):
+            response = await self.client.post("/api/speech/say", json=dict(self.payload, target_id=invalid))
+            self.assertEqual(response.status, 400)
         self.assertEqual((await self.client.post("/api/groups/missing/speech/arm")).status, 404)
         for missing in ("missing", "group:missing"):
             response = await self.client.post("/api/speech/say", json=dict(self.payload, target_id=missing))
@@ -80,6 +88,33 @@ class TestSpeechHTTP(AioHTTPTestCase):
         self.assertEqual((await self.client.post(url)).status, 503)
         self.assertEqual((await self.client.post("/api/speech/say", json=self.payload)).status, 503)
         self.assertFalse(self.calls)
+
+    async def test_null_options_and_unconditional_disarm(self):
+        url = "/api/devices/desk/speech/arm"
+        response = await self.client.post(url, json={"mood": None, "ttl_s": None})
+        self.assertEqual((await response.json())["device"]["speech_mood"], "cheerful")
+        response = await self.client.post(url, json={"disarm": True})
+        self.assertFalse((await response.json())["device"]["speech_active"])
+        self.ma_status = 404
+        response = await self.client.post("/api/speech/say", json=dict(self.payload, target_id=None, mood="sleepy"))
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await self.app[KEY_RUNTIME].devices["desk"].snapshot())["speech_mood"], "sleepy")
+
+    async def test_arm_io_error_logs_target_and_returns_generic_error(self):
+        with (
+            patch.object(RuntimeTarget, "arm_speech", side_effect=OSError("offline")),
+            self.assertLogs("h6870.server", "WARNING") as logged,
+        ):
+            result = await self.client.post("/api/devices/desk/speech/arm")
+        self.assertEqual(result.status, 502)
+        self.assertEqual(await result.json(), {"error": "Speech command failed"})
+        self.assertIn("device desk", logged.output[0])
+
+    async def test_empty_inventory_still_supports_audio_only_playback(self):
+        await self.app[KEY_RUNTIME].devices["desk"].remove()
+        response = await self.client.post("/api/speech/say", json=self.payload)
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await response.json())["method"], "music_assistant.play_announcement")
 
     async def test_replacement_while_parsing_body_never_receives_old_arm(self):
         runtime = self.app[KEY_RUNTIME]
@@ -135,6 +170,53 @@ class TestSpeechHTTP(AioHTTPTestCase):
         response = await self.client.post("/api/speech/say", json=dict(self.payload, target_id="desk"))
         self.assertEqual(response.status, 502)
         self.assertFalse((await runtime.devices["desk"].snapshot())["speech_active"])
+
+    async def test_cancelling_http_handler_mid_playback_releases_speech_before_propagating(self):
+        target = self.app[KEY_RUNTIME].devices["desk"]
+        for path in ("/api/tts_get_url", "/api/services/music_assistant/play_announcement"):
+            self.pause_path = path
+            self.started.clear()
+            self.resume.clear()
+            # Own the request task so we can assert cancellation propagates.
+            # The handler still makes real HTTP requests to the blocked service.
+            request = make_mocked_request("POST", "/api/speech/say", app=self.app)
+            route = await self.app.router.resolve(request)
+            with patch("govee_h6870.engine.server._json_object", return_value=self.payload):
+                caller = asyncio.create_task(route.handler(request))
+                try:
+                    await asyncio.wait_for(self.started.wait(), 2)
+                    self.assertTrue((await target.snapshot())["speech_active"])
+                    caller.cancel()
+                    with self.assertRaises(asyncio.CancelledError):
+                        await asyncio.wait_for(caller, 2)
+                    self.assertFalse((await target.snapshot())["speech_active"])
+                finally:
+                    self.resume.set()
+
+    async def test_removal_during_playback_does_not_disarm_replacement(self):
+        runtime = self.app[KEY_RUNTIME]
+        self.resume.clear()
+        self.ma_status, self.tts_status = 404, 500
+        request = asyncio.create_task(self.client.post("/api/speech/say", json=self.payload))
+        try:
+            await asyncio.wait_for(self.started.wait(), 2)
+            await runtime.devices["desk"].remove()
+            replacement = await runtime.add_device(self.device)
+            await replacement.arm_speech("sleepy")
+        finally:
+            self.resume.set()
+        self.assertEqual((await request).status, 502)
+        self.assertEqual((await replacement.snapshot())["speech_mood"], "sleepy")
+
+    async def test_shutdown_before_first_tail_step_still_releases_its_token(self):
+        target = self.app[KEY_RUNTIME].devices["desk"]
+        token = (await target.arm_speech())["token"]
+        stopping = asyncio.Event()
+        with patch("govee_h6870.engine.server._ANNOUNCEMENT_TAIL", 60):
+            tail = asyncio.create_task(_delayed_disarm(target, token, stopping))
+            stopping.set()
+            await asyncio.wait_for(tail, 2)
+        self.assertFalse((await target.snapshot())["speech_active"])
 
     async def test_server_cleanup_drains_the_tail_before_closing_the_runtime(self):
         target = self.app[KEY_RUNTIME].devices["desk"]
