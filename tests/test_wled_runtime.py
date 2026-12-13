@@ -13,7 +13,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from govee_h6870.bridges import BridgeServices, WledBridge
 from govee_h6870.devices import DeviceCapabilities
-from govee_h6870.engine import DriverRegistry, EngineConfig, EngineRuntime
+from govee_h6870.engine import DriverRegistry, EngineConfig, EngineRuntime, RuntimeTarget
 from govee_h6870.outputs import VirtualDriver
 
 
@@ -132,6 +132,13 @@ class TestWledRuntime(unittest.IsolatedAsyncioTestCase):
             async with client.get("/json") as response:
                 self.assertEqual(response.status, 200)
                 self.assertEqual((await response.json())["info"]["leds"]["count"], 12)
+            async with client.post("/json/state", json={"seg": {"id": 1, "col": [[10, 20, 30]]}}) as reply:
+                self.assertEqual(reply.status, 200)
+                self.assertEqual(self.panel.last_frame, ((10, 20, 30),) * 5)
+            await self.desk.remove()
+            await self.bar.remove()
+            async with client.post("/json/state", json={"v": True}) as reply:
+                self.assertFalse((await reply.json())["on"])
 
     async def test_runtime_mdns_reads_one_snapshot(self):
         azc, service = AsyncMock(), Mock()
@@ -236,3 +243,193 @@ class TestWledRuntime(unittest.IsolatedAsyncioTestCase):
                     resume.set()
                 await change
                 self.assertEqual((await poll)["seg"][1]["bri"], 128)
+
+    async def post(self, body, status=200, path="/json/state"):
+        async with self.client.post(path, json=body) as response:
+            self.assertEqual(response.status, status, await response.text())
+            return await response.json()
+
+    async def test_commands_use_bound_handles_and_refresh_verbose_response(self):
+        with patch.object(self.wled, "apply_wled_state", side_effect=AssertionError("raw command")):
+            with patch.object(self.engine, "control_snapshot", wraps=self.engine.control_snapshot) as read:
+                state = await self.post({"on": True, "bri": 255, "v": True, "seg": [
+                    {"id": 1, "bri": 128, "col": [[60, 40, 20]], "sx": 204, "pal": 1},
+                    {"id": 18, "on": False},
+                ]}, path="/json")
+                self.assertEqual(read.await_count, 2)
+            self.assertEqual([s["bri"] for s in state["seg"]], [255, 128])
+            self.assertEqual((state["seg"][1]["sx"], state["seg"][1]["pal"]), (204, 1))
+            self.assertEqual(self.panel.last_frame, ((30, 20, 10),) * 5)
+            self.assertTrue((await self.desk.snapshot())["on"])
+            self.assertEqual(await self.post({"seg": {"id": 0, "fx": 1}}), {"success": True})
+            self.assertEqual((await self.desk.snapshot())["effect"], (await self.get("/json/eff"))[1])
+            await self.post({"seg": {"id": 0, "fx": 0, "col": [[1, 2, 3]]}})
+            self.assertEqual(await self.desk.virtual_frame(), ((1, 2, 3),) * 7)
+            # The legacy DDP toggle only disables the dedicated WLED policy.
+            await self.post({"lor": 2})
+            self.assertEqual((await self.desk.snapshot())["sync_source"], "sendspin")
+            await self.post({"lor": 0})
+            self.assertEqual((await self.desk.snapshot())["sync_source"], "wled_ddp")
+            await self.post({"lor": 2})
+            self.assertEqual((await self.get("/json/state"))["lor"], 2)
+
+    async def test_reorder_after_snapshot_does_not_redirect_command(self):
+        snapshot = self.engine.control_snapshot
+
+        async def reorder():
+            captured = await snapshot()
+            await self.engine.reorder_devices(["bar", "desk"])
+            return captured
+
+        with patch.object(self.engine, "control_snapshot", side_effect=reorder) as read:
+            await self.post({"seg": {"id": 0, "col": [[44, 33, 22]]}})
+            read.assert_awaited_once_with()
+        self.assertEqual(await self.desk.virtual_frame(), ((44, 33, 22),) * 7)
+        self.assertFalse((await self.bar.snapshot())["on"])
+
+    async def test_same_id_replacement_and_stopped_runtime_reject_commands(self):
+        snapshot = self.engine.control_snapshot
+
+        async def replace():
+            captured = await snapshot()
+            await self.desk.remove()
+            await self.engine.add_device(self.desk_entry)
+            return captured
+
+        with patch.object(self.engine, "control_snapshot", side_effect=replace):
+            self.assertIn("error", await self.post({"on": True}, 404))
+        self.assertFalse((await self.engine.devices["desk"].snapshot())["on"])
+        self.assertFalse((await self.bar.snapshot())["on"])
+        await self.engine.stop()
+        self.assertIn("error", await self.post({"on": True}, 503))
+
+    async def test_bad_later_segment_never_applies_an_earlier_write(self):
+        for body in ([], {"bri": None}, {"seg": [{"on": True}, {"id": 1, "cct": 80}]},
+                     {"seg": [{"on": True}, {"id": 1, "sx": "bad"}]}):
+            self.assertIn("error", await self.post(body, 400))
+        async with self.client.post("/json", data="{") as response:
+            self.assertEqual(response.status, 400)
+        self.assertFalse((await self.desk.snapshot())["on"])
+        self.assertFalse((await self.bar.snapshot())["on"])
+
+    async def test_driver_failure_reports_error_without_replaying_completed_targets(self):
+        with patch.object(self.panel, "set_brightness", side_effect=OSError("failed write")) as send:
+            with self.assertLogs("govee_h6870.bridges.wled", level="WARNING") as log:
+                self.assertIn("error", await self.post({"bri": 128}, 502))
+            self.assertIn("failed write", log.output[0])
+            send.assert_called_once_with(50)
+        self.assertEqual((await self.desk.snapshot())["brightness"], 50)
+
+    async def test_brightness_during_ddp_keeps_owner_and_updates_restore_level(self):
+        await self.desk.command({"rgb": [10, 20, 30]})
+        async with self.engine.pixel_input() as pixels:
+            desk, _ = pixels.targets()
+            await pixels.push(desk, [(40, 50, 60)] * 7)
+            with patch.object(self.engine, "control_snapshot", wraps=self.engine.control_snapshot) as read:
+                await self.post({"seg": {"id": 0, "bri": 128}})
+                self.assertEqual((await self.desk.snapshot())["mode"], "ddp")
+                self.assertEqual(await self.desk.virtual_frame(), ((20, 25, 30),) * 7)
+                await asyncio.sleep(.04)
+                await asyncio.to_thread(pixels.push_from_thread, desk, [(80, 90, 100)] * 7)
+                self.assertEqual(await self.desk.virtual_frame(), ((40, 45, 50),) * 7)
+                read.assert_awaited_once_with()
+        self.assertEqual(await self.desk.virtual_frame(), ((5, 10, 15),) * 7)
+
+    async def test_invalid_encoding_depth_numbers_and_stopped_precedence(self):
+        for raw, charset in ((b"{}", "bogus"), (b"[" * 5000 + b"]" * 5000, "utf-8"),
+                             (b'{"bri":1e309}', "utf-8"), (b'{"bri":NaN}', "utf-8")):
+            async with self.client.post("/json", data=raw, headers={
+                "Content-Type": "application/json; charset=" + charset
+            }) as response:
+                self.assertEqual(response.status, 400)
+                self.assertIn("error", await response.json())
+        await self.post({"bri": 10**400}, 400)
+        await self.engine.stop()
+        async with self.client.post("/json/state", data=b"{") as response:
+            self.assertEqual(response.status, 503)
+            self.assertIn("error", await response.json())
+
+    async def test_booleans_are_not_numeric_fields(self):
+        for key in ("bri", "lor"):
+            await self.post({key: False}, 400)
+        for key in ("id", "bri", "sx", "pal", "fx", "cct", "col"):
+            with self.subTest(key=key):
+                value = [[100, True, 40]] if key == "col" else True
+                await self.post({"seg": [{"on": True}, {key: value}]}, 400)
+        self.assertFalse((await self.desk.snapshot())["on"])
+        self.assertFalse((await self.bar.snapshot())["on"])
+
+    async def test_implicit_indices_and_duplicate_overrides(self):
+        state = await self.post({"on": True, "bri": 255, "v": True, "seg": [
+            {"bri": 51}, {"bri": 102}, {"id": 0, "col": [[100, 50, 10]]}, {"id": 1, "sx": 204},
+        ]})
+        self.assertEqual([s["bri"] for s in state["seg"]], [51, 102])
+        self.assertEqual(state["seg"][1]["sx"], 204)
+        self.assertEqual(await self.desk.virtual_frame(), ((20, 10, 2),) * 7)
+
+    async def test_empty_inventory_validates_and_returns_verbose_placeholder(self):
+        await self.desk.remove()
+        await self.bar.remove()
+        await self.post({"bri": "bad"}, 400)
+        await self.post({"seg": {"bri": True}}, 400)
+        self.assertEqual(await self.post({"v": True}), await self.get("/json/state"))
+
+    async def test_kelvin_scene_and_custom_preset_dispatch(self):
+        await self.desk.remove()
+        await self.bar.remove()
+        self.lamp.read_status.return_value = {"on": True, "kelvin": 6500}
+        lamp = await self.engine.add_device(dict(driver="lamp", device_id="lamp"))
+        await self.post({"seg": {"col": ["ignored"], "cct": 255}})
+        self.lamp.set_white.assert_called_once_with(6500)
+        await self.engine.save_preset({"name": "Desk glow", "category": "stream", "layers": [{"generator": "gradient"}]})
+        choices = await self.get("/json/eff")
+        scene = (await self.engine.scene_catalog())["favorite_scenes"][0]
+        await self.post({"seg": {"fx": choices.index(scene)}})
+        self.assertEqual(self.lamp.play_scene.call_args.args[0]["label"], scene)
+        await self.post({"seg": {"fx": choices.index("Desk glow")}})
+        self.assertEqual((await lamp.snapshot())["effect"], "Desk glow")
+
+    async def test_removal_after_first_command_stops_batch(self):
+        command = RuntimeTarget.command
+
+        async def remove_after_write(target, payload):
+            result = await command(target, payload)
+            await self.bar.remove()
+            return result
+
+        with patch.object(RuntimeTarget, "command", remove_after_write):
+            await self.post({"on": True}, 404)
+        self.assertTrue((await self.desk.snapshot())["on"])
+
+    async def test_shutdown_before_verbose_refresh_reports_unavailable(self):
+        command = RuntimeTarget.command
+
+        async def stop_after_write(target, payload):
+            result = await command(target, payload)
+            await self.engine.stop()
+            return result
+
+        with patch.object(RuntimeTarget, "command", stop_after_write):
+            await self.post({"v": True, "seg": {"id": 1, "on": True}}, 503)
+
+    async def test_post_and_subsequent_get_do_not_reuse_a_pending_older_poll(self):
+        started, resume = asyncio.Event(), asyncio.Event()
+        snapshot = self.engine.control_snapshot
+
+        async def delay_first_read():
+            captured = await snapshot()
+            if not started.is_set():
+                started.set()
+                await resume.wait()
+            return captured
+
+        with patch.object(self.engine, "control_snapshot", side_effect=delay_first_read):
+            first = asyncio.create_task(self.get("/json/state"))
+            try:
+                async with asyncio.timeout(2):
+                    await started.wait()
+                    self.assertTrue((await self.post({"on": True, "v": True}))["on"])
+                    self.assertTrue((await self.get("/json/state"))["on"])
+            finally:
+                resume.set()
+            self.assertFalse((await first)["on"])
