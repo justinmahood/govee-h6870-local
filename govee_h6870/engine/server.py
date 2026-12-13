@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Awaitable, Callable
 import json
 import logging
 import math
@@ -32,7 +33,7 @@ from ..rendering.spatial import STREAM_EFFECTS
 from .config import EngineConfig, atomic_write_json, parse_cli_args
 from .device_manager import DeviceManager, H6870Device, validate_device_entry
 from .groups import GroupCommandError, StrandGroup
-from .runtime import EngineRuntime
+from .runtime import EngineNotRunningError, EngineRuntime
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 _LOGGER = logging.getLogger("h6870.server")
@@ -51,6 +52,24 @@ KEY_OPTIONS = web.AppKey("options", dict)
 def load_options() -> dict[str, Any]:
     """Return engine options as a plain dict (thin wrapper around ``EngineConfig.from_sources``)."""
     return EngineConfig.from_sources().to_dict()
+
+
+@web.middleware
+async def runtime_errors(
+    request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
+) -> web.StreamResponse:
+    """Only translate the runtime's lifecycle error. Driver and loop errors are distinct."""
+    try:
+        return await handler(request)
+    except EngineNotRunningError as exc:
+        return web.json_response({"error": str(exc)}, status=503)
+
+
+async def _command_body(request: web.Request) -> Any:
+    try:
+        return await request.json()
+    except RecursionError as exc:
+        raise ValueError("Light command is nested too deeply") from exc
 
 
 def create_app(
@@ -74,7 +93,7 @@ def create_app(
     bridges = BridgeServices(manager, cfg)
     sendspin, wled = bridges.sendspin, bridges.wled
 
-    app = web.Application()
+    app = web.Application(middlewares=[runtime_errors])
     app[KEY_RUNTIME] = runtime
     app[KEY_MANAGER] = manager
     app[KEY_DDP_RX] = bridges.ddp
@@ -153,7 +172,7 @@ def create_app(
         return web.json_response({"scenes": manager.catalog.summary_list()})
 
     async def handle_devices(_req: web.Request) -> web.Response:
-        return web.json_response({"devices": await asyncio.to_thread(manager.list_devices)})
+        return web.json_response({"devices": await runtime.list_devices()})
 
     async def handle_discover(_req: web.Request) -> web.Response:
         devs = await asyncio.to_thread(manager.run_discovery)
@@ -191,6 +210,8 @@ def create_app(
     async def handle_virtual_frame(req: web.Request) -> web.Response:
         try:
             dev = runtime.devices[req.match_info["id"]]
+            if not dev.is_virtual:
+                return web.json_response({"error": "Virtual device not found"}, status=404)
             pixels = await dev.virtual_frame()
         except (KeyError, ValueError):
             return web.json_response({"error": "Virtual device not found"}, status=404)
@@ -234,7 +255,7 @@ def create_app(
     # ---------- Unified Multi-Strand Groups ----------
 
     async def handle_groups(_req: web.Request) -> web.Response:
-        return web.json_response({"groups": await asyncio.to_thread(manager.list_groups)})
+        return web.json_response({"groups": await runtime.list_groups()})
 
     async def handle_create_group(req: web.Request) -> web.Response:
         try:
@@ -284,7 +305,7 @@ def create_app(
         gid = req.match_info["id"]
         try:
             target = runtime.groups[gid]
-            state = await target.command(await req.json())
+            state = await target.command(await _command_body(req))
             return web.json_response({"group": state})
         except KeyError:
             return web.json_response({"error": f"Unknown group {gid}"}, status=404)
@@ -362,7 +383,7 @@ def create_app(
             # Bind before reading the body. A replacement must never receive a
             # command intended for the previous registration of the same ID.
             target = runtime.devices[dev_id]
-            state = await target.command(await req.json())
+            state = await target.command(await _command_body(req))
             return web.json_response({"device": state})
         except KeyError:
             return web.json_response({"error": f"Unknown device {dev_id}"}, status=404)
@@ -982,16 +1003,24 @@ def create_app(
         return ws
 
     async def handle_ws(req: web.Request) -> web.WebSocketResponse:
+        if not runtime.running:
+            raise EngineNotRunningError("The engine is not running")
         ws = web.WebSocketResponse(heartbeat=30.0)
         await ws.prepare(req)
+        if not runtime.running:
+            await ws.close()
+            return ws
         q = manager.subscribe()
         try:
-            # Push full snapshot immediately upon connect
+            initial = await runtime.snapshot()
+            if not runtime.running:
+                await ws.close()
+                return ws
             await ws.send_json(
                 {
                     "type": "snapshot",
                     "version": VERSION,
-                    **await runtime.snapshot(),
+                    **initial,
                     "palettes": list(PALETTES.keys()),
                     "stream_effects": _all_stream_names(),
                     "music_visualizers": _all_music_names(),
@@ -1013,7 +1042,7 @@ def create_app(
                     if msg.type == WSMsgType.TEXT:
                         try:
                             payload = json.loads(msg.data)
-                        except json.JSONDecodeError:
+                        except (json.JSONDecodeError, RecursionError):
                             await ws.send_json({"type": "error", "message": "Invalid JSON"})
                             continue
                         if not isinstance(payload, dict):
@@ -1022,12 +1051,15 @@ def create_app(
                         if payload.get("type") in ("command", "group_command"):
                             group = payload["type"] == "group_command"
                             target_id = payload.get("group_id" if group else "device_id")
-                            targets = runtime.groups if group else runtime.devices
-                            target = targets.get(target_id) if isinstance(target_id, str) else None
                             try:
+                                targets = runtime.groups if group else runtime.devices
+                                target = targets.get(target_id) if isinstance(target_id, str) else None
                                 if target is None:
                                     raise KeyError(target_id)
                                 await target.command(payload.get("data"))
+                            except EngineNotRunningError as exc:
+                                await ws.send_json({"type": "error", "message": str(exc)})
+                                break
                             except KeyError:
                                 await ws.send_json({"type": "error", "message": "Unknown command target"})
                             except GroupCommandError as exc:
