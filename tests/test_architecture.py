@@ -78,11 +78,13 @@ class TestPublicLibrarySurface(unittest.TestCase):
         effects = set((PACKAGE / "effects").rglob("*.py"))
         allowed = {_module_name(p) for p in shared}
         bundled = {_module_name(p) for p in effects}
-        allowed.update({
+        libraries = {
             "govee_h6870.protocol", "govee_h6870.rendering", "govee_h6870.rendering.audio",
             "govee_h6870.rendering.audio_features", "govee_h6870.rendering.composer",
             "govee_h6870.rendering.geometry", "govee_h6870.rendering.spatial",
-        })
+        }
+        allowed.update(libraries)
+        required = {module: set() for module in libraries}
         for source in sorted(shared | effects):
             dependencies = allowed if source in shared else allowed | bundled
             package = ".".join(source.parent.relative_to(ROOT).parts)
@@ -97,13 +99,42 @@ class TestPublicLibrarySurface(unittest.TestCase):
                     with self.subTest(source=path, line=node.lineno, name=alias.name):
                         self.assertNotEqual(alias.name, "*")
                         if isinstance(node, ast.ImportFrom) and node.level:
-                            module, _ = _relative_import(package, node, alias.name)
+                            module, symbol = _relative_import(package, node, alias.name)
                             self.assertIn(module, dependencies)
+                            if source in shared and module in libraries and symbol is not None:
+                                required[module].add(symbol)
                         else:
                             module = node.module if isinstance(node, ast.ImportFrom) else alias.name
                             self.assertNotEqual(module, "importlib")
                             self.assertNotEqual((module, alias.name), ("builtins", "__import__"))
                             self.assertIn(module.split(".")[0], sys.stdlib_module_names)
+
+        # Keep deferred and type-only imports in sync with the standalone adapters too.
+        for module, symbols in required.items():
+            with self.subTest(adapter=module):
+                self._check_standalone_adapter(module, symbols)
+
+    def _check_standalone_adapter(self, module: str, symbols: set[str]) -> None:
+        relative = module.removeprefix("govee_h6870.")
+        provider = "govee_h6870_control" if relative == "protocol" else f"govee_h6870_{relative}"
+        path = (PACKAGE / "standalone/govee_h6870_engine").joinpath(*relative.split("."))
+        path = path / "__init__.py" if path.is_dir() else path.with_suffix(".py")
+
+        imports = set()
+        exports = []
+        for stmt in ast.parse(path.read_text(encoding="utf-8"), filename=str(path)).body:
+            if isinstance(stmt, ast.ImportFrom) and stmt.module == provider and not stmt.level:
+                imports.update(alias.asname or alias.name for alias in stmt.names)
+            if isinstance(stmt, ast.Assign) and any(
+                isinstance(target, ast.Name) and target.id == "__all__" for target in stmt.targets
+            ):
+                exports.append(ast.literal_eval(stmt.value))
+        self.assertEqual(imports, symbols)
+        self.assertEqual(len(exports), 1)
+        self.assertCountEqual(exports[0], symbols)
+
+    def test_standalone_engine_license_matches_repository(self) -> None:
+        self.assertEqual((PACKAGE / "standalone/LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
 
     def test_boundary_resolves_child_modules_even_when_aliased(self) -> None:
         self.assertIn("govee_h6870.engine", {_module_name(p) for p in _engine_sources()})
