@@ -415,9 +415,11 @@ Post `{"mood": "santa", "ttl_s": 25}` to a device or group speech endpoint. An e
 
 The HTTP host starts the [Home Assistant speech adapter](../govee_h6870/bridges/ha_speech.py) with one shared HTTP session. It reads Supervisor credentials and local preferences off the event loop. The headless engine has no dependency on the adapter. `GET /api/speech/options` returns `available`, `media_players`, `tts_entities`, `moods` and `prefs`. A failed entity lookup includes an `error` and reports `available: false`. A host without credentials returns empty choices and reports speech playback as unavailable.
 
-`POST /api/speech/say` accepts a message of up to 800 characters. Supply `media_player_entity_id` and `tts_entity_id` on first use. The optional `announcement_volume` (0–100) applies only to a Music Assistant announcement. The adapter saves the speaker, voice, mood and `use_pre_announce` setting. Messages, volume and credentials stay out of the preferences file.
+`POST /api/speech/say` accepts a message of up to 800 characters. Supply `media_player_entity_id` and `tts_entity_id` on first use. The optional `announcement_volume` (0–100) applies only to a Music Assistant announcement. The adapter saves the speaker, voice, mood and `use_pre_announce` setting. Use a boolean for the chime setting. A missing or null value keeps the saved choice. Messages, volume and credentials stay out of the preferences file.
 
 For `/api/speech/say`, use a device ID or `group:<id>` as `target_id`. A bare group ID takes precedence over a device ID for compatibility. An unknown explicit target returns HTTP 404 before playback. An empty selection uses the first group, then the first device, or plays audio alone if the inventory is empty. After Music Assistant finishes, the server allows 1.2 seconds of trailing audio before releasing the matching override. The `tts.speak` fallback leaves it active until expiry.
+
+The speech adapter uses `tts.speak` when the TTS service supplies no audio URL or the URL or Music Assistant request returns HTTP 400 or 404. A timeout, lost connection, redirect, permission failure or server error returns HTTP 502 to the caller. Check whether the speaker already played the announcement before trying again.
 
 ### Command delivery
 

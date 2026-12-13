@@ -30,7 +30,7 @@ A physical strand starts unavailable until it replies. After three consecutive m
 | `govee_h6870.speak` | Play a TTS announcement on a speaker and arm the selected lights for Sendspin speech animation. |
 | `govee_h6870.discover` | Start discovery on all configured engines. |
 
-For Talking Tree, choose a speaker or Music Assistant sync group whose audio reaches the engine through Sendspin. The Home Assistant action can play speech even when the engine runs outside the add-on. The add-on’s **Talk** controls use the [Supervisor adapter](ARCHITECTURE.md#speech-controls) to list speakers and voices. Refresh preserves selections that still exist.
+For Talking Tree, choose a speaker or Music Assistant sync group whose audio reaches the engine through Sendspin. The Home Assistant action can play speech even when the engine runs outside the add-on. The add-on’s **Talk** controls use the [Supervisor adapter](ARCHITECTURE.md#speech-controls) to list speakers and voices. Refresh keeps valid speaker and voice selections and preserves unsaved mood and chime changes.
 
 ```yaml
 action: govee_h6870.speak

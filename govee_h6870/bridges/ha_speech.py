@@ -19,6 +19,7 @@ from ..engine.config import atomic_write_json
 from ..rendering.audio import SPEECH_MOODS
 
 _LOGGER = logging.getLogger(__name__)
+_S6_ENV = Path("/run/s6/container_environment")
 _PREFERENCES = ("media_player_entity_id", "tts_entity_id", "mood", "use_pre_announce")
 
 
@@ -41,18 +42,18 @@ class _Supervisor:
 
 
 def _supervisor() -> _Supervisor | None:
-    token = (os.environ.get("SUPERVISOR_TOKEN") or os.environ.get("HASSIO_TOKEN") or "").strip()
+    token = os.environ.get("SUPERVISOR_TOKEN", "").strip() or os.environ.get("HASSIO_TOKEN", "").strip()
     if not token:
         for name in ("SUPERVISOR_TOKEN", "HASSIO_TOKEN"):
             try:
-                token = (Path("/run/s6/container_environment") / name).read_text(encoding="utf-8").strip()
+                token = (_S6_ENV / name).read_text(encoding="utf-8").strip()
             except (OSError, UnicodeError):
                 continue
             if token:
                 break
     if not token:
         return None
-    base = os.environ.get("H6870_HA_API_URL", "http://supervisor/core/api").rstrip("/")
+    base = os.environ.get("H6870_HA_API_URL", "").strip().rstrip("/") or "http://supervisor/core/api"
     return _Supervisor(base, token)
 
 
@@ -120,7 +121,10 @@ class HomeAssistantSpeech:
         try:
             raw = json.loads(self._prefs.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
-                prefs = {key: raw[key] for key in _PREFERENCES if key in raw}
+                for key in _PREFERENCES:
+                    expected = bool if key == "use_pre_announce" else str
+                    if isinstance(raw.get(key), expected):
+                        prefs[key] = raw[key]
         except (OSError, ValueError):
             pass
         return _supervisor(), prefs
@@ -196,10 +200,17 @@ class HomeAssistantSpeech:
             raise ValueError("Select a Home Assistant TTS voice first")
         if not voice.startswith("tts."):
             raise ValueError("tts_entity_id must start with tts.")
+        chime = body.get("use_pre_announce")
+        if chime is None:
+            chime = prefs.get("use_pre_announce", False)
+        if isinstance(chime, str):
+            chime = {"true": True, "false": False}.get(chime.strip().lower())
+        if type(chime) is not bool:
+            raise ValueError("use_pre_announce must be a boolean")
         return Announcement(
             message=message, mood=mood if mood in SPEECH_MOODS else "cheerful",
             media_player_entity_id=player, tts_entity_id=voice,
-            use_pre_announce=bool(body.get("use_pre_announce", prefs.get("use_pre_announce", False))),
+            use_pre_announce=chime,
             volume=_volume(body.get("announcement_volume")), _api=api,
         )
 
@@ -228,6 +239,8 @@ class HomeAssistantSpeech:
                 data = await response.json()
                 if isinstance(data, dict) and isinstance(data.get("url"), str):
                     url = data["url"].strip()
+            elif response.status not in (400, 404):
+                raise PlaybackError(f"Home Assistant TTS URL request failed (HTTP {response.status})")
 
         if url:
             payload: dict[str, Any] = {
@@ -242,6 +255,10 @@ class HomeAssistantSpeech:
             ) as response:
                 if 200 <= response.status < 300:
                     return Playback("music_assistant.play_announcement", finished=True)
+                # A proxy error can arrive after the speaker has played the
+                # message. Only fall back for a rejected or missing service.
+                if response.status not in (400, 404):
+                    raise PlaybackError(f"Music Assistant announcement failed (HTTP {response.status})")
 
         async with self._session.post(
             f"{api.base}/services/tts/speak", headers=api.headers, timeout=timeout, allow_redirects=False,

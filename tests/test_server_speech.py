@@ -24,7 +24,8 @@ class TestSpeechHTTP(AioHTTPTestCase):
         self.pause_path = "/api/tts_get_url"
         self.started, self.resume = asyncio.Event(), asyncio.Event()
         self.resume.set()
-        self.ma_status = self.tts_status = 200
+        self.url_status = self.ma_status = self.tts_status = 200
+        self.drop_playback = False
 
         async def service(request):
             self.calls.append(request.path)
@@ -36,9 +37,14 @@ class TestSpeechHTTP(AioHTTPTestCase):
                 self.started.set()
                 await self.resume.wait()
             if request.path == "/api/tts_get_url":
-                return web.json_response({"url": "/test.mp3"})
+                return web.json_response({"url": "/test.mp3"}, status=self.url_status)
             if request.path == "/api/services/music_assistant/play_announcement":
-                return web.json_response({}, status=self.ma_status)
+                if self.drop_playback:
+                    # The service received the POST, then the connection was lost.
+                    request.transport.close()
+                if self.ma_status == 302:
+                    raise web.HTTPFound("/api/states")
+                return web.json_response({"debug": "private upstream details"}, status=self.ma_status)
             if request.path == "/api/services/tts/speak":
                 return web.json_response({"debug": "private upstream details"}, status=self.tts_status)
             raise web.HTTPNotFound()
@@ -60,6 +66,45 @@ class TestSpeechHTTP(AioHTTPTestCase):
             auto_discover=False, ddp_port=0, artnet_port=0,
             sendspin_enabled=False, wled_enabled=False, devices=[self.device],
         ))
+
+    async def test_url_lookup_errors_only_fall_back_when_service_is_missing_or_rejected(self):
+        for status in (400, 404, 403, 503):
+            self.calls.clear()
+            self.url_status = status
+            response = await self.client.post("/api/speech/say", json=self.payload)
+            if status in (400, 404):
+                self.assertEqual(response.status, 200)
+                self.assertEqual(self.calls, ["/api/tts_get_url", "/api/services/tts/speak"])
+            else:
+                self.assertEqual(response.status, 502)
+                self.assertEqual(self.calls, ["/api/tts_get_url"])
+
+    async def test_rejected_music_service_falls_back_once(self):
+        self.ma_status = 400
+        response = await self.client.post("/api/speech/say", json=self.payload)
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await response.json())["method"], "tts.speak")
+        self.assertEqual(self.calls, [
+            "/api/tts_get_url", "/api/services/music_assistant/play_announcement", "/api/services/tts/speak",
+        ])
+
+    async def test_failed_playback_never_follows_redirect_or_replays_an_uncertain_post(self):
+        for status in (302, 401, 403, 500, 502, 503, 504):
+            with self.subTest(status=status):
+                self.calls.clear()
+                self.ma_status = status
+                response = await self.client.post("/api/speech/say", json=self.payload)
+                self.assertEqual(response.status, 502)
+                self.assertNotIn("private upstream details", await response.text())
+                self.assertEqual(self.calls, ["/api/tts_get_url", "/api/services/music_assistant/play_announcement"])
+                self.assertFalse((await self.app[KEY_RUNTIME].devices["desk"].snapshot())["speech_active"])
+
+    async def test_connection_dropped_after_post_does_not_trigger_fallback(self):
+        self.drop_playback = True
+        response = await self.client.post("/api/speech/say", json=self.payload)
+        self.assertEqual(response.status, 502)
+        self.assertEqual(self.calls, ["/api/tts_get_url", "/api/services/music_assistant/play_announcement"])
+        self.assertFalse((await self.app[KEY_RUNTIME].devices["desk"].snapshot())["speech_active"])
 
     async def test_options_rank_groups_filter_players_and_report_supervisor_failures(self):
         self.states = [
