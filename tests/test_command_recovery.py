@@ -7,7 +7,7 @@ import threading
 import unittest
 from unittest.mock import call, patch
 
-from govee_h6870.engine import DeviceManager
+from govee_h6870.engine import DeviceManager, EngineConfig, EngineRuntime
 from govee_h6870.engine.maintenance import maintain_devices
 
 
@@ -38,6 +38,110 @@ class TestCommandRecovery(unittest.IsolatedAsyncioTestCase):
         async with asyncio.timeout(2):
             while self.client.get_status.call_count < count:
                 await asyncio.sleep(0.005)
+
+    async def test_delayed_enqueue_cannot_start_a_newer_commands_readback(self):
+        marker, peer = self.add("192.0.2.2", WHITE)
+        visited = threading.Event()
+        peer.get_status.side_effect = lambda **kw: visited.set() or WHITE
+        self.client.get_status.side_effect = [None, None, OLD_COLOR]
+        callbacks = []
+        async with maintain_devices(self.manager, readback_delay=0):
+            with patch("govee_h6870.engine.maintenance.post_to_loop",
+                       side_effect=lambda loop, callback: callbacks.append(callback)):
+                await asyncio.to_thread(self.dev.apply_command, {"brightness": 17})
+                await asyncio.to_thread(self.dev.apply_command, COMMAND)
+            stale, current = callbacks
+            stale()
+            # This strand is queued behind the stale callback. Wait for it
+            # before allowing the new command's own callback to run.
+            marker.apply_command({"brightness": 16})
+            self.assertTrue(await asyncio.to_thread(visited.wait, 2))
+            self.client.get_status.assert_not_called()
+            current()
+            await self.wait_reads(3)
+        self.assertEqual(self.client.get_status.call_count, 3)
+        self.client.set_color.assert_called_once()
+
+    async def test_failed_resend_consumes_budget_and_maintenance_continues(self):
+        self.client.get_status.return_value = OLD_COLOR
+        self.client.set_color.side_effect = [None, OSError("write failed")]
+        with self.assertLogs("govee_h6870.engine.maintenance", "ERROR"):
+            async with maintain_devices(self.manager, readback_delay=0):
+                self.dev.apply_command(COMMAND)
+                generation = self.dev._readback_generation
+                async with asyncio.timeout(2):
+                    while self.client.set_color.call_count < 2:
+                        await asyncio.sleep(0.005)
+                self.dev._recover_command(generation, lambda: True)
+                self.assertEqual(self.dev._readback_generation, generation)
+                self.client.get_status.return_value = dict(OLD_COLOR, brightness=30)
+                self.dev.apply_command({"brightness": 30})
+                await self.wait_reads(4)
+        self.assertEqual(self.client.get_status.call_count, 4)
+        self.assertEqual(self.client.set_color.call_count, 2)
+        self.assertEqual(self.dev.reported_state["brightness"], 30)
+
+    async def test_runtime_stop_blocks_recovery_while_draining_before_maintenance_exits(self):
+        engine = EngineRuntime(EngineConfig(data_dir=self.manager.data_dir, auto_discover=False))
+        await engine.start()
+        self.addAsyncCleanup(engine.stop)
+        with patch("govee_h6870.engine.device_manager.GoveeLanClient") as make:
+            client = make.return_value
+            client.get_status.return_value = WHITE
+            dev = engine.manager._add_device("192.0.2.3")
+        client.reset_mock()
+        client.get_status.return_value = OLD_COLOR
+        attempted = threading.Event()
+        recover = dev._recover_command
+
+        def check(*args):
+            recover(*args)
+            attempted.set()
+
+        async def drain():
+            self.assertFalse(engine.running)
+            self.assertTrue(await asyncio.to_thread(attempted.wait, 2))
+
+        engine._resources.push_async_callback(drain)
+        with patch.object(dev, "_recover_command", side_effect=check):
+            dev.apply_command(COMMAND)
+            await engine.stop()
+        self.assertEqual(client.get_status.call_count, 3)
+        client.set_color.assert_called_once()
+
+    def test_idle_observation_cannot_supply_the_second_miss(self):
+        self.dev.apply_command(COMMAND)
+        self.client.get_status.side_effect = [None, OLD_COLOR, None, OLD_COLOR]
+        for command in (True, False, True):
+            self.dev.poll_status_once(after_command=command)
+        self.dev.poll_status_once(after_command=True, final_attempt=True)
+        self.dev._recover_command(self.dev._readback_generation, lambda: True)
+        self.client.set_color.assert_called_once()
+
+    def test_ineligible_edits_never_repeat_color(self):
+        for index, changes in enumerate((
+            {"on": False, "mode": "off"}, {"mode": "scene"}, {"mode": "stream"},
+            {"sku": "H6000"}, {"_driver_name": "custom"}, {"_driver_name": "virtual"},
+            {"missing": "rgb"}, {"missing": "kelvin"},
+        ), start=2):
+            with self.subTest(changes=changes):
+                self.dev, self.client = self.add(f"192.0.2.{index}", WHITE)
+                for key, value in changes.items():
+                    if key == "missing":
+                        self.dev.reported_state.pop(value)
+                    else:
+                        setattr(self.dev, key, value)
+                generation = self.failed_edit()
+                self.dev._recover_command(generation, lambda: True)
+                self.client.set_color.assert_called_once()
+
+    def test_unchanged_white_with_missed_brightness_never_repeats_color(self):
+        self.dev.apply_command({"kelvin": 3200, "brightness": 20})
+        for index in range(3):
+            self.assertFalse(self.dev.poll_status_once(after_command=True, final_attempt=index == 2))
+        self.dev._recover_command(self.dev._readback_generation, lambda: True)
+        self.client.set_color.assert_called_once()
+        self.client.set_brightness.assert_called_once_with(20)
 
     async def test_group_only_resends_color_on_the_member_still_reporting_white(self):
         other, peer = self.add("192.0.2.2", WHITE)

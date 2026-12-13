@@ -334,7 +334,8 @@ class H6870Device:
                 if self._owner is not None or self.mode not in ("color", "white"):
                     return
                 kelvin = self.kelvin if self.mode == "white" else 0
-                rgb = (0, 0, 0) if kelvin else tuple(self.rgb)
+                r, g, b = self.rgb
+                rgb = (0, 0, 0) if kelvin else (r, g, b)
                 if not self._output.resend_color(rgb, kelvin=kelvin):
                     return
         # Verify the extra packet without arming another recovery.
