@@ -244,6 +244,10 @@ class EngineRuntime:
             self._require_running()
             yield changes({"type": "snapshot", **initial})
 
+    async def discover(self, *, driver: str | None = None, timeout: float = 2.5) -> list[dict[str, Any]]:
+        """Run one or all providers, persist new devices and return the full inventory."""
+        return await self._call(lambda: deepcopy(self.manager.run_discovery(timeout, driver=driver)))
+
     async def add_device(self, entry: Mapping[str, Any]) -> RuntimeTarget:
         """Persist a device and return a handle bound to this exact registration."""
         self._require_running()

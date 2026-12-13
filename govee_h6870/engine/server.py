@@ -227,8 +227,7 @@ def create_app(
         return web.json_response({"devices": await runtime.list_devices()})
 
     async def handle_discover(_req: web.Request) -> web.Response:
-        devs = await asyncio.to_thread(manager.run_discovery)
-        return web.json_response({"devices": devs})
+        return web.json_response({"devices": await runtime.discover()})
 
     async def handle_add_device(req: web.Request) -> web.Response:
         try:

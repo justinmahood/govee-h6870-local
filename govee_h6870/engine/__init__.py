@@ -3,7 +3,7 @@
 from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource, SourceLease
 from .config import EngineConfig, atomic_write_json, atomic_write_text, parse_cli_args
 from .device_manager import DeviceManager, H6870Device
-from .driver_registry import DriverFactory, DriverRegistry, DriverValidator
+from .driver_registry import DriverDiscovery, DriverFactory, DriverRegistry, DriverValidator
 from .groups import GroupCommandError
 from .presets import PresetStore
 from .registration import DriverConfig
@@ -12,6 +12,7 @@ from .runtime import EngineRuntime, EngineSnapshot, RuntimeTarget
 __all__ = [
     "DeviceManager",
     "DriverConfig",
+    "DriverDiscovery",
     "DriverFactory",
     "DriverRegistry",
     "DriverValidator",

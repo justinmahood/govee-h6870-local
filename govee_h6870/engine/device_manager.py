@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from functools import wraps
@@ -33,13 +33,13 @@ from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
 from .camera_map import decode_camera_map
 from .commands import normalize_command
 from .config import atomic_write_json
-from .driver_registry import DriverRegistry, close_after_failure
+from .driver_registry import DriverRegistry, close_after_failure, discovery_replies
 from .events import EventBuffer
 from .groups import StrandGroup
 from .pacing import FramePacer
 from .presets import PresetStore
 from .registration import (
-    DriverConfig, physical_config, plan_inventory, slugify_id as slugify_id,
+    DriverConfig, copy_config, physical_config, plan_inventory, slugify_id as slugify_id,
     validate_device_entry as validate_device_entry, virtual_config,
 )
 from .streaming import StreamEvent, StreamRunner, StreamStatus
@@ -1202,6 +1202,14 @@ class H6870Device:
                 self._output.close()
 
 
+def _discover_lan(timeout: float) -> list[dict[str, Any]]:
+    # Discovery and status readback use the same UDP reply port. Release
+    # it before registration, which may itself need to probe the device.
+    with _reply_lock:
+        found = discover(timeout=timeout)
+    return [{"ip": d.ip, "device_id": d.device_id or None, "sku": d.sku or "H6870"} for d in found]
+
+
 class DeviceManager:
     """Manages one or more H6870 strands and broadcasts state changes to async listeners."""
 
@@ -1212,7 +1220,7 @@ class DeviceManager:
         if drivers is not None and not isinstance(drivers, DriverRegistry):
             raise TypeError("drivers must be a DriverRegistry")
         registry = drivers if drivers is not None else DriverRegistry()
-        self._drivers = registry._with_builtins(lambda ip: GoveeLanClient(ip))
+        self._drivers = registry._with_builtins(lambda ip: GoveeLanClient(ip), _discover_lan)
         # Serialize creators independently from snapshots and unrelated edits.
         self._registration_lock = threading.RLock()
         self.data_dir = data_dir
@@ -1765,21 +1773,35 @@ class DeviceManager:
         self._load_groups()
         return self.list_devices()
 
-    def run_discovery(self, timeout: float = 2.5) -> list[dict[str, Any]]:
-        try:
-            with _reply_lock:
-                found = discover(timeout=timeout)
-        except OSError as exc:
-            _LOGGER.warning("LAN discovery failed: %s", exc)
-            return self.list_devices()
-        for d in found:
-            if d.sku and (not isinstance(d.sku, str) or (not d.sku.upper().startswith("H687") and self.devices)):
-                continue
-            identity = d.device_id or None
-            try:
-                self._add_device(ip=d.ip, device_id=identity, hardware_id=identity, sku=d.sku or "H6870")
-            except ValueError as exc:
-                _LOGGER.warning("Skipping invalid discovery reply: %s", exc)
+    def _accept_discovery(self, driver: str, reply: Mapping[str, Any]) -> None:
+        if not isinstance(reply, Mapping) or reply.get("driver", driver) != driver:
+            raise ValueError(f"Expected a {driver} registration")
+        row = copy_config(dict(reply))
+        if driver == "h6870":
+            sku = row["sku"]
+            if not isinstance(sku, str) or (not sku.upper().startswith("H687") and self.devices):
+                return
+            identity = row["device_id"]
+            self._add_device(ip=row["ip"], device_id=identity, hardware_id=identity, sku=sku)
+            return
+
+        row["driver"] = driver
+        _, key = validate_device_entry(row, drivers=self._drivers)
+        with self._registration_lock:
+            existing = self.devices.get(key)
+            if existing is not None and existing.driver_type == driver:
+                return  # Retain the user's settings across repeated scans.
+            self.add_device(row)
+
+    def run_discovery(self, timeout: float = 2.5, *, driver: str | None = None) -> list[dict[str, Any]]:
+        if type(timeout) not in (int, float) or not 0 < timeout <= threading.TIMEOUT_MAX:
+            raise ValueError("Expected a positive finite discovery timeout")
+        for name, scan in self._drivers._discovery_services(driver).items():
+            for reply in discovery_replies(name, scan, float(timeout)):
+                try:
+                    self._accept_discovery(name, reply)
+                except ValueError as exc:
+                    _LOGGER.warning("Skipping invalid %s discovery reply: %s", name, exc)
         return self.list_devices()
 
     def ordered_devices(self) -> list[H6870Device]:

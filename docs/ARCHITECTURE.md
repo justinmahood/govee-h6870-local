@@ -111,6 +111,22 @@ The [RGB stream example](../examples/rgb_output.py) implements a write-only driv
 
 For LAN devices, an explicit `device_id` in `engine.add_device()` requests a new registration. The ID, address and hardware identity must be available. Without an explicit ID the engine reuses a matching LAN registration and keeps its name and geometry. Discovery skips an address that conflicts with a known hardware identity. Startup rejects duplicate physical addresses or hardware IDs before opening any drivers.
 
+### Discover devices
+
+An application can pass an optional synchronous discovery function to its driver registration. The engine supplies the driver name when registering a result.
+
+```python
+def scan_panels(timeout):
+    for panel in controller.scan(timeout=timeout):
+        yield {"device_id": panel.stable_id, "options": {"size": panel.size}}
+
+registry.register("panel", create, validate=validate, discover=scan_panels)
+```
+
+Use `await engine.discover(driver="panel", timeout=2.5)` to run only that provider. Disable `auto_discover` to skip the startup scan. Automatic discovery, `await engine.discover()` and `POST /api/discover` run all available providers, beginning with LAN. The virtual driver has no discovery service. Each scan returns the full device inventory. A repeated custom ID keeps the existing device and its saved settings.
+
+Providers run in worker threads and must enforce the requested timeout in seconds. Concurrent calls can overlap. The engine logs provider I/O failures and skips invalid replies. It persists valid registrations as they arrive. Cancelling a call or stopping the engine waits for accepted discovery work.
+
 ## Device state and frame sources
 
 `DeviceManager` holds the strand registry and publishes updates to WebSocket subscribers. Each `H6870Device` holds the engine's view of the strand and shares one driver and I/O lock across local streams, live sources and manual commands. On registration it tries to read device status when supported. A strand without readback is available immediately. It starts in the off state until activated, tracks subsequent power changes locally and leaves `last_seen` unset and `reported_state` empty. Later state changes generally reflect what the engine has sent to the controller.
