@@ -36,6 +36,9 @@ class DriverRegistry:
             raise TypeError("Driver factories and validators must be callable")
         self._factories[name] = (factory, validate)
 
+    def __contains__(self, name: object) -> bool:
+        return name in self._factories
+
     def _copy(self) -> DriverRegistry:
         result = DriverRegistry()
         result._factories = self._factories.copy()

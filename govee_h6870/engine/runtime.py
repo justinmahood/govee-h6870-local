@@ -13,6 +13,7 @@ from .._async import drain
 from ..rendering import RGB
 from .config import EngineConfig
 from .device_manager import DeviceManager, H6870Device
+from .driver_registry import DriverRegistry
 from .groups import VALID_ARRANGEMENTS, StrandGroup
 from .maintenance import maintain_devices
 
@@ -88,8 +89,8 @@ class RuntimeTarget:
 class EngineRuntime:
     """Own one inventory and its background work for a single async lifetime."""
 
-    def __init__(self, config: EngineConfig) -> None:
-        self.manager = DeviceManager(config.to_dict(), config.data_dir)
+    def __init__(self, config: EngineConfig, *, drivers: DriverRegistry | None = None) -> None:
+        self.manager = DeviceManager(deepcopy(config.to_dict()), config.data_dir, drivers=drivers)
         self._lifecycle = asyncio.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._closed = False
@@ -167,6 +168,22 @@ class EngineRuntime:
             initial = await self.snapshot()
             self._require_running()
             yield changes({"type": "snapshot", **initial})
+
+    async def add_device(self, entry: Mapping[str, Any]) -> RuntimeTarget:
+        """Persist a device and return a handle bound to this exact registration."""
+        self._require_running()
+        if not isinstance(entry, Mapping):
+            raise ValueError("Expected a device object")
+        try:
+            row = deepcopy(dict(entry))
+        except RecursionError as exc:
+            raise ValueError("Device configuration is nested too deeply") from exc
+
+        def add() -> RuntimeTarget:
+            with self.manager._state_lock:
+                return RuntimeTarget(self, self.manager.add_device(row))
+
+        return await self._call(add)
 
     async def create_group(
         self, *, name: str, member_ids: list[str], arrangement: str = "stacked",

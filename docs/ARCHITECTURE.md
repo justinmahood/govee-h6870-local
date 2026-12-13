@@ -89,9 +89,19 @@ For a virtual device, supply a stable `device_id` (1–80 lowercase ASCII letter
 ]}
 ~~~
 
-Send the same device object to `POST /api/devices` for runtime registration. Only this endpoint can generate an ID when omitted. Device order, driver, size and geometry survive restart. Displayed frames and power state are transient. Driver and size are fixed when registering a strand.
+Send the same device object to `POST /api/devices` for runtime registration. Only this endpoint generates a virtual ID when omitted. Device order, driver, size and geometry survive restart. Displayed frames and power state are transient. Driver and size are fixed when registering a strand.
 
 The Web UI samples the selected virtual strand's displayed frame at most four times per second while **Control** is visible. Changing targets or leaving the tab cancels the request. Frames stay out of the normal WebSocket snapshots. The Web UI and Home Assistant use the target's capabilities for white and scene controls. Write-only lights report engine state in Home Assistant.
+
+### Register an application driver
+
+An embedded application can supply a `DriverRegistry` to `EngineRuntime`. Import both from `govee_h6870.engine`. Call `registry.register("panel", create, validate=validate)` before constructing the runtime. Names start with a lowercase ASCII letter and contain up to 64 lowercase ASCII letters, digits or underscores. The engine always provides `h6870` and `virtual`. Duplicate registrations fail. Each runtime takes a copy of the registry. Configuration files select an existing factory by name and cannot import Python code.
+
+Both callbacks are synchronous and receive separate copies of a resolved `DriverConfig`. Keep `validate(config)` free of I/O and raise `ValueError` for invalid options. Validation is optional. At startup the engine validates the entire inventory before opening any drivers. The factory `create(config)` returns a new [DeviceDriver](../govee_h6870/devices.py) per strand. If creation fails, the factory must release any resources it opened. After a successful return the engine owns the output, including cleanup if registration fails. Use the device's capabilities to declare its size and optional features.
+
+Custom entries use the same stable ID rules as virtual strands. Supply `driver` and `device_id`, plus optional `name`, `reverse`, `turns`, `top_down` and a JSON `options` object. Keep credentials in the application. Options are stored in plain text in `devices.json` and excluded from state snapshots. Supply the registry again when reopening that directory. An unknown driver stops startup without rewriting the saved inventory.
+
+Use `EngineConfig.devices` for startup or `await engine.add_device(entry)` for a running engine. The latter persists the device and returns a `RuntimeTarget`. Like a command, a cancelled registration can still complete. The standalone HTTP server uses the built-in registry.
 
 ## Device state and frame sources
 

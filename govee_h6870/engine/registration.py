@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Container, Iterable
 from dataclasses import dataclass, field
 import ipaddress
+import json
 import re
 from typing import Any
 
@@ -29,7 +30,9 @@ def slugify_id(raw: str) -> str:
     return "".join(ch.lower() if ch.isalnum() else "_" for ch in raw).strip("_")
 
 
-def validate_device_entry(row: dict[str, Any]) -> tuple[str, str]:
+def validate_device_entry(
+    row: dict[str, Any], *, drivers: Container[str] = (),
+) -> tuple[str, str]:
     """Validate a registration and return its driver and stable inventory key."""
     if not isinstance(row, dict):
         raise ValueError("Expected a device object")
@@ -44,19 +47,24 @@ def validate_device_entry(row: dict[str, Any]) -> tuple[str, str]:
 
     driver = row.get("driver", "h6870")
     device_id = row.get("device_id")
-    if driver == "virtual":
+    if driver != "h6870":
+        if not isinstance(driver, str) or (driver != "virtual" and driver not in drivers):
+            raise ValueError(f"Unknown device driver: {driver!r}")
         if not isinstance(device_id, str) or not re.fullmatch(r"[a-z0-9](?:[a-z0-9_]{0,78}[a-z0-9])?", device_id):
-            raise ValueError("Virtual device_id must be 1–80 lowercase ASCII letters, numbers or internal underscores")
+            raise ValueError("Expected device_id with 1–80 lowercase ASCII letters, numbers or internal underscores")
         if device_id.startswith("group_"):
             raise ValueError("The group_ prefix is reserved for groups")
+        if driver != "virtual":
+            common = {"driver", "device_id", "name", "reverse", "turns", "top_down", "options"}
+            if row.keys() - common:
+                raise ValueError("Put driver-specific settings inside options")
+            return driver, device_id
         if row.get("ip") is not None or row.get("hardware_id") is not None:
             raise ValueError("Virtual devices have no IP or hardware ID")
         count = row.get("pixel_count")
         if type(count) is not int or not 1 <= count <= 4096:
             raise ValueError("Virtual pixel_count must be an integer from 1 to 4096")
         return driver, device_id
-    if driver != "h6870":
-        raise ValueError(f"Unknown device driver: {driver!r}")
     if "pixel_count" in row:
         raise ValueError("Only virtual devices accept pixel_count")
     for key in ("device_id", "hardware_id", "sku"):
@@ -91,19 +99,31 @@ def _physical_identity(ip: str, device_id: str | None, used: Container[str]) -> 
     return candidate, suffix
 
 
+def _custom_options(value: Any) -> dict[str, Any]:
+    """Accept only objects that round-trip through the saved inventory unchanged."""
+    if isinstance(value, dict):
+        try:
+            result = json.loads(json.dumps(value, allow_nan=False))
+            if isinstance(result, dict) and result == value:
+                return result
+        except (TypeError, ValueError, RecursionError):
+            pass
+    raise ValueError("Driver options must be a JSON object with string keys and finite values")
+
+
 def plan_inventory(
-    seeds: list[dict[str, Any]], saved: list[dict[str, Any]], registered: Iterable[str],
+    seeds: list[dict[str, Any]], saved: list[dict[str, Any]], registered: Iterable[str], *, drivers: Container[str],
 ) -> list[DriverConfig]:
     """Merge by stable key, keep saved order and preflight IDs before any I/O."""
     configured = {}
     for seed in seeds:
-        seed_key = validate_device_entry(seed)
-        if seed_key[0] == "virtual" and seed_key in configured:
-            raise ValueError(f"Duplicate virtual device ID: {seed_key[1]}")
+        seed_key = validate_device_entry(seed, drivers=drivers)
+        if seed_key[0] != "h6870" and seed_key in configured:
+            raise ValueError(f"Duplicate {seed_key[0]} device ID: {seed_key[1]}")
         configured[seed_key] = seed
     entries = []
     for row in saved:
-        saved_key = validate_device_entry(row)
+        saved_key = validate_device_entry(row, drivers=drivers)
         entry = {**row, **configured.pop(saved_key, {})}
         if row.get("device_id"):
             entry["device_id"] = row["device_id"]
@@ -115,15 +135,15 @@ def plan_inventory(
     used = set(registered)
     plan: list[DriverConfig] = []
     for row in entries:
-        driver, address = validate_device_entry(row)
-        if driver == "virtual":
-            plan.append(virtual_config(row))
+        driver, key = validate_device_entry(row, drivers=drivers)
+        if driver != "h6870":
+            plan.append(_fixed_config(driver, key, row))
             continue
         device_id = row.get("device_id")
         if device_id and slugify_id(device_id) in used:
             raise ValueError(f"Duplicate device ID: {device_id}")
         cfg = physical_config(
-            address, device_id, row.get("name"), row.get("sku", "H6870"), used,
+            key, device_id, row.get("name"), row.get("sku", "H6870"), used,
             reverse=row.get("reverse", False), turns=float(row.get("turns", 11.0)),
             top_down=row.get("top_down", False), hardware_id=row.get("hardware_id"),
         )
@@ -141,11 +161,19 @@ def virtual_config(row: dict[str, Any]) -> DriverConfig:
     if row.get("driver", "virtual") != "virtual":
         raise ValueError("Expected a virtual device")
     _, device_id = validate_device_entry({"driver": "virtual", **row})
+    return _fixed_config("virtual", device_id, row)
+
+
+def _fixed_config(driver: str, device_id: str, row: dict[str, Any]) -> DriverConfig:
     name = device_id if row.get("name") is None else row["name"]
+    if driver == "virtual":
+        sku, options = "Virtual RGB", {"pixel_count": row["pixel_count"]}
+    else:
+        sku, options = driver, _custom_options(row.get("options", {}))
     return DriverConfig(
-        "virtual", device_id, name.strip()[:80], "Virtual RGB",
+        driver, device_id, name.strip()[:80], sku,
         reverse=row.get("reverse", False), turns=row.get("turns", 11.0), top_down=row.get("top_down", False),
-        options={"pixel_count": row["pixel_count"]},
+        options=options,
     )
 
 
