@@ -16,7 +16,7 @@ from .device_manager import DeviceManager, H6870Device
 from .driver_registry import DriverRegistry
 from .groups import VALID_ARRANGEMENTS, StrandGroup
 from .maintenance import maintain_devices
-from .registration import copy_config, slugify_id, validate_device_metadata
+from .registration import copy_config, validate_device_metadata
 
 _T = TypeVar("_T")
 
@@ -262,8 +262,6 @@ class EngineRuntime:
     ) -> RuntimeTarget:
         """Persist a group and return its command handle."""
         self._require_running()
-        if group_id is not None and (not isinstance(group_id, str) or not slugify_id(group_id)):
-            raise ValueError("Expected a group ID")
         _validate_group_fields({
             "name": name, "member_ids": member_ids, "arrangement": arrangement,
             "offsets": {} if offsets is None else offsets,
