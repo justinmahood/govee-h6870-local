@@ -18,6 +18,7 @@ from .designer import DesignerSession, LiveAudio
 from .device_manager import DeviceManager, H6870Device
 from .driver_registry import DriverRegistry
 from .groups import VALID_ARRANGEMENTS, StrandGroup
+from .inputs import AudioInput, AudioSource
 from .live_calibration import LiveCalibrationSession
 from .maintenance import maintain_devices
 from .presets import PresetCatalog, PresetChange, PresetService
@@ -317,6 +318,7 @@ class EngineRuntime:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._closed = False
         self._pending: set[asyncio.Task[Any]] = set()
+        self._audio_inputs: dict[AudioSource, AudioInput] = {}
         self._scans: set[LiveCalibrationSession] = set()
         self._previews: set[DesignerSession] = set()
         self._resources = AsyncExitStack()
@@ -392,6 +394,25 @@ class EngineRuntime:
             initial = await self.snapshot()
             self._require_running()
             yield changes({"type": "snapshot", **initial})
+
+    @asynccontextmanager
+    async def audio_input(self, source: AudioSource = "sendspin") -> AsyncIterator[AudioInput]:
+        """Reserve one music channel until exit, including pauses between streams."""
+        self._require_running()
+        if not isinstance(source, str) or source not in ("sendspin", "wled_audiosync"):
+            raise ValueError("Expected sendspin or wled_audiosync")
+        if source in self._audio_inputs:
+            raise RuntimeError(f"Audio input {source} already has a producer")
+        channel = AudioInput(self.manager, source, self._require_running)
+        self._audio_inputs[source] = channel
+        try:
+            yield channel
+        finally:
+            channel._begin_close()
+            try:
+                await drain(channel._close())
+            finally:
+                self._audio_inputs.pop(source, None)
 
     @asynccontextmanager
     async def designer(self, *, live_audio: LiveAudio | None = None) -> AsyncIterator[DesignerSession]:
@@ -514,6 +535,12 @@ class EngineRuntime:
         finally:
             self._pending.discard(task)
 
+    async def _stop_audio(self) -> None:
+        async with AsyncExitStack() as closing:
+            for channel in self._audio_inputs.values():
+                closing.push_async_callback(channel._close)
+            self._audio_inputs.clear()
+
     async def _stop_sessions(self) -> None:
         await asyncio.gather(
             *(scan.cancel() for scan in self._scans),
@@ -539,6 +566,7 @@ class EngineRuntime:
                 await self._resources.enter_async_context(maintain_devices(self.manager))
                 self._resources.push_async_callback(self._wait_for_calls)
                 self._resources.push_async_callback(self._stop_sessions)
+                self._resources.push_async_callback(self._stop_audio)
             except BaseException:
                 self._closed = True
                 await drain(self._resources.aclose())

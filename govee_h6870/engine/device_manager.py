@@ -1446,10 +1446,13 @@ class DeviceManager:
 
     def release_source(self, source_id: str) -> None:
         """Release ``source_id``'s real-time lease across all managed groups and devices."""
-        for grp in self.ordered_groups():
-            grp.release_music_source(source_id)
-        for dev in self.ordered_devices():
-            dev.release_realtime_source(source_id)
+        # A failed restore must not strand the other leases. Release unified
+        # sessions before direct inputs, in their original inventory order.
+        with ExitStack() as releasing:
+            for dev in reversed(self.ordered_devices()):
+                releasing.callback(dev.release_realtime_source, source_id)
+            for grp in reversed(self.ordered_groups()):
+                releasing.callback(grp.release_music_source, source_id)
 
     def broadcast_all_devices(self) -> None:
         for dev in self.ordered_devices():

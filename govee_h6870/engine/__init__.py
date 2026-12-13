@@ -6,6 +6,7 @@ from .designer import DesignerFrame, DesignerSession
 from .device_manager import DeviceManager, H6870Device
 from .driver_registry import DriverDiscovery, DriverFactory, DriverRegistry, DriverValidator
 from .groups import GroupCommandError
+from .inputs import AudioInput, AudioSource
 from .live_calibration import LiveCalibrationSession
 from .presets import PresetCatalog, PresetChange, PresetStore
 from .registration import DriverConfig
@@ -13,6 +14,8 @@ from .runtime import EngineRuntime, EngineSnapshot, RuntimeTarget, SceneCatalogS
 from .speech import SpeechActivation
 
 __all__ = [
+    "AudioInput",
+    "AudioSource",
     "DesignerFrame",
     "DesignerSession",
     "DeviceManager",

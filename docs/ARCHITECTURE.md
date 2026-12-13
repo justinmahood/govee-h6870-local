@@ -163,7 +163,7 @@ Each strand's [FrameArbiter](../govee_h6870/engine/arbiter.py) gives live inputs
 
 Sendspin and WLED AudioSync renew 2.5-second leases and DDP/Art-Net renews a 3-second lease. DDP/Art-Net always targets strands directly. A group can render music only where both the group and the strand allow that input. Group `off` disables unified music for that group alone. Strand `off` blocks all automatic inputs, including music from every group.
 
-`DeviceManager.push_music_audio` routes one audio snapshot. Groups with speech go first, then other groups in registry order. Each group renders the full canvas so skipped members keep their positions. Only members that accept a slice are claimed. Remaining strands can render individually. A grouped input gets one extra priority point to take over from the same direct input. An existing equal-priority lease wins a tie.
+Each [audio input](#supply-live-audio) routes one sample at a time. Groups with speech go first, then other groups in registry order. Each group renders the full canvas so skipped members keep their positions. Only members that accept a slice are claimed. Remaining strands can render individually. A grouped input gets one extra priority point to take over from the same direct input. An existing equal-priority lease wins a tie.
 
 Explicit commands can bypass Live Sync. A manual group effect runs at priority 5. Designer acquires a 2-second lease at priority 30 when **Send Live to Tree** is on. Group speech (31) takes precedence over Designer, and speech addressed to a specific strand (32) uses its own renderer even during group speech. Camera calibration (40) retains control through both.
 
@@ -207,6 +207,26 @@ Use `await device.update_config({"name": "Shelf", "reverse": True})` to edit a s
 `await engine.reorder_devices(["shelf", "desk"])` moves those devices first, ignoring repeated and unknown IDs. `await target.remove()` deletes a device or group and returns the remaining entries of that kind. The engine writes configuration edits before applying them to live devices or groups. A failed file write raises `OSError`. Removing a device also removes it from groups and drops any groups left empty. Entries supplied in startup configuration are seeded again on restart.
 
 Stopping rejects new calls and waits for accepted work. Cancelling a command waits for its worker to finish, so the command can still take effect. Removed targets raise `KeyError` even if a new device reuses the same ID. Using a target after shutdown raises `RuntimeError`. Calling the underlying `engine.manager` directly bypasses these lifetime checks.
+
+### Supply live audio
+
+An embedded application can send normalized audio features directly to the engine. Choose the `"sendspin"` channel (default) for music and speech, or `"wled_audiosync"` for lower-priority music. Both follow the existing Live Sync policies. Each channel has one producer per runtime. Opening a second producer for that channel raises `RuntimeError`.
+
+```python
+from govee_h6870.rendering.audio_features import AudioState
+
+await engine.devices["desk"].command({"rgb": [20, 40, 60]})
+async with engine.audio_input() as music:
+    for level in (0.2, 0.6, 0.9, 0.4):
+        await music.push(AudioState(playing=True, loudness=level, bass=level))
+        await asyncio.sleep(0.05)
+```
+
+Supply levels in the range 0–1, 16 spectrum bins and optional RGB album colors. Each push copies mutable data and waits for routing on a worker thread. The producer supplies the cadence. The engine applies per-strand rate limits and arbitration, so completion does not guarantee a physical write. A driver I/O error on one output can skip that frame while other outputs continue.
+
+Use `await music.release()` when playback ends. This releases the channel's device and group leases and clears Sendspin speech when that stream ends. You can push again within the same context. An idle release does nothing. Use all audio methods on the engine's event loop.
+
+Once context exit or engine shutdown begins, queued calls are rejected. Cleanup waits for in-flight writes, including slow group members, before releasing active streams. A device or group restore failure can raise `OSError` from `release()`, context exit or `engine.stop()`. The engine still attempts the remaining restores. Drivers should bound their own I/O waits.
 
 ### Arm the speech visualizer
 
