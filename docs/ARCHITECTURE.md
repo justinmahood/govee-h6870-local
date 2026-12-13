@@ -164,7 +164,7 @@ Stopping rejects new calls and waits for accepted work. Cancelling a command wai
 
 ### Subscribe to state updates
 
-Use one `async with engine.events()` block per consumer on the runtime's event loop. Registration happens before the initial read, so a change during that read can also appear as an update. Each subscription yields its own copies of the data. Exiting the context or stopping the runtime wakes a waiting reader and ends iteration.
+Use one `async with engine.events()` block per consumer on the runtime's event loop. The engine queues changes during both initial and recovery snapshots. When several changes overlap a read, an older queued update can briefly replace a newer snapshot value until the remaining updates arrive. Each subscription yields its own copies of the data. Exiting the context or stopping the runtime wakes a waiting reader and ends iteration.
 
 With the virtual `desk` strand from the [offline example](../README.md#embed-the-engine-in-python), run this inside the runtime context.
 

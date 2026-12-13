@@ -236,6 +236,7 @@ class EngineRuntime:
                 raise RuntimeError("Stop the engine on the loop that started it")
             self._closed = True
             self._loop = None
+            self.manager._close_streams()
             await drain(self._resources.aclose())
 
     async def __aenter__(self) -> Self:
