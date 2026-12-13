@@ -36,6 +36,7 @@ from ..protocol import LED_COUNT, PALETTES, primary_lan_ip
 from ..rendering.audio_features import AudioState
 from ..rendering.geometry import pixel_spans
 from ..rendering.spatial import STREAM_EFFECTS
+from ._host import status_publisher
 
 if TYPE_CHECKING:
     from aiohttp import web
@@ -156,6 +157,7 @@ class WledBridge:
         ddp_port: int = 4048,
     ) -> None:
         self._runtime = manager if isinstance(manager, EngineRuntime) else None
+        self._publish = status_publisher(manager, "wled")
         self._pending_poll: asyncio.Task[_View] | None = None
         if isinstance(manager, EngineRuntime):
             manager = manager.manager
@@ -672,7 +674,7 @@ class WledBridge:
         self._audio.downbeat_flash = max(1.0 if pkt["sample_peak"] >= 2 else 0.0, self._audio.downbeat_flash * 0.80)
         self._audio.playing = True
         if not was_active:
-            self.manager.broadcast("wled_status", {"wled": self.status_dict()})
+            self._publish(self.status_dict())
 
     async def _audiosync_render_loop(self) -> None:
         period = 1.0 / 35.0
@@ -682,7 +684,7 @@ class WledBridge:
                 if (t0 - self._audiosync_last_rx) > 2.5:
                     self._audiosync_active = False
                     self._audio.playing = False
-                    self.manager.broadcast("wled_status", {"wled": self.status_dict()})
+                    self._publish(self.status_dict())
                     try:
                         await self.audio_input.release()
                     except EngineNotRunningError:

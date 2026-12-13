@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from .._async import drain
 from ..engine import EngineRuntime
@@ -31,7 +31,7 @@ class BridgeServices:
             manager, ddp_port=config.ddp_port, artnet_port=config.artnet_port,
         )
         self.sendspin = SendspinVisualizerBridge(
-            manager=manager,
+            manager=self._runtime or manager,
             url=config.sendspin_url,
             client_name=config.sendspin_name,
             data_dir=config.data_dir,
@@ -76,6 +76,10 @@ class BridgeServices:
         finally:
             # The engine must outlive every input worker, even on cancellation.
             await drain(cleanup.aclose())
+
+    def status(self) -> dict[str, dict[str, Any]]:
+        """Read current public status for HTTP and WebSocket snapshots."""
+        return {"sendspin": self.sendspin.status_dict(), "wled": self.wled.status_dict()}
 
     def live_audio(self) -> tuple[str, AudioState]:
         """Select the Designer's live input in priority order."""

@@ -410,6 +410,8 @@ An embedded bridge can publish a public status change from an event callback or 
 
 The bridge owns the current status. Hosts that include it in a UI should read it directly when preparing initial and recovery snapshots. Publish on changes such as connecting or disconnecting. Audio samples and pixels use the dedicated input APIs.
 
+`BridgeServices.status()` returns the current public `sendspin` and `wled` objects. The HTTP host uses these for `/api/info` and every WebSocket snapshot. Between snapshots the bridges publish `sendspin_status` and `wled_status` changes. Pairing tokens are available only through the dedicated `GET /api/sendspin` response.
+
 ## Runtime and storage
 
 [`EngineRuntime`](../govee_h6870/engine/runtime.py) owns one device manager for a single async lifetime. Startup attaches the event loop, initializes devices and groups in a worker, then starts [maintenance](../govee_h6870/engine/maintenance.py). Independent tasks check leases every 250 ms, poll status every 15 seconds and read back each strand 200 ms after its latest command. Shutdown drains pending I/O, closes groups before their devices and detaches the loop. A cancelled startup waits for the initialization worker and closes any partially registered inventory.

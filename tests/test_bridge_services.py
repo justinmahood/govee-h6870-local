@@ -110,6 +110,42 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(order, ["ddp start", "sendspin start", "wled start",
                                  "wled stop", "sendspin stop", "ddp stop"])
 
+    async def test_status_notifications_for_runtime_and_standalone_hosts(self):
+        async with EngineRuntime(self.config) as engine, asyncio.timeout(4):
+            for host in (engine, engine.manager):
+                with self.subTest(host=type(host).__name__):
+                    services = BridgeServices(host, self.config)
+                    primary, wled = services.sendspin, services.wled
+                    primary.pairing_token = "private"
+                    async with engine.events() as events:
+                        await anext(events)
+                        await asyncio.to_thread(primary._on_metadata, SimpleNamespace(
+                            metadata=SimpleNamespace(title="Music", artist="Band"),
+                        ))
+                        event = await anext(events)
+                        self.assertEqual(event, {"type": "sendspin_status", "sendspin": primary.status_dict()})
+                        self.assertNotIn("pairing_token", event["sendspin"])
+                        self.assertEqual(event["sendspin"]["title"], "Music")
+                        wled._on_audiosync_packet({"fft": [.5] * 16, "sample_smth": 80, "sample_peak": 0})
+                        self.assertEqual(await anext(events), {"type": "wled_status", "wled": wled.status_dict()})
+                        status = services.status()
+                        status["sendspin"]["visualizers"].clear()
+                        self.assertTrue(services.status()["sendspin"]["visualizers"])
+                        self.assertNotIn("pairing_token", services.status()["sendspin"])
+
+    async def test_sendspin_publishes_stream_transitions_once_per_stream(self):
+        async with EngineRuntime(self.config) as engine, engine.events() as events, asyncio.timeout(3):
+            await anext(events)
+            primary = BridgeServices(engine, self.config).sendspin
+            primary._client = SimpleNamespace(is_time_synchronized=lambda: False, now_us=lambda: 15)
+            primary._on_visualizer_frames([])
+            self.assertFalse(primary.streaming)
+            for _ in range(10):
+                primary._on_visualizer_frames([object()])
+            primary._on_stream_end(None)
+            self.assertTrue((await anext(events))["sendspin"]["streaming"])
+            self.assertFalse((await anext(events))["sendspin"]["streaming"])
+
     async def test_partial_startup_unwinds_started_services_and_devices(self):
         app = create_app(self.config)
         receiver, sendspin, wled = app[KEY_DDP_RX], app[KEY_SENDSPIN], app[KEY_WLED]
