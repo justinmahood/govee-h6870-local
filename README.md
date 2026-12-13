@@ -125,7 +125,7 @@ To build a camera mapper outside the Web UI, use [fixed-angle captures](docs/ARC
 
 ### Connect another RGB output
 
-The [external driver example](examples/rgb_output.py) registers a five-pixel RGB strip through the public [driver registry](docs/ARCHITECTURE.md#register-an-application-driver). Run `python -I examples/rgb_output.py` with either wheel installed. It uses the bundled engine if both are installed. It writes to an in-memory binary stream and checks the exact pixel bytes after dimming.
+The [external driver example](examples/rgb_output.py) registers a five-pixel RGB strip through the public [driver registry](docs/ARCHITECTURE.md#register-an-application-driver). Run `python -E -P examples/rgb_output.py` with either wheel installed. It uses the bundled engine if both are installed. It writes to an in-memory binary stream and checks the exact pixel bytes after dimming.
 
 ## Render without a controller
 

@@ -85,16 +85,28 @@ for optional in ("aiohttp", "homeassistant", "aiosendspin", "zeroconf", "bleak")
     assert find_spec(optional) is None, optional
 for module in ("bridges", "server", "engine.server"):
     assert find_spec(f"govee_h6870_engine.{module}") is None
-assert not distribution("govee-h6870-engine").entry_points
+dist = distribution("govee-h6870-engine")
+assert not dist.entry_points
 assert files(engine).joinpath("py.typed").is_file()
 # Check the actual files, including assets that would be invisible to find_spec.
+forbidden = {"bridges", "server", "server.py", "static", "scenes", "scenes_h6870_raw.json", "standalone", "ble.py"}
 with tarfile.open(next(Path("engine-dist").glob("*.tar.gz"))) as archive:
     for member in archive.getmembers():
+        if member.isdir():
+            continue
         parts = Path(member.name).parts[1:]
-        assert not {"bridges", "server", "server.py", "static", "scenes_h6870_raw.json"}.intersection(parts), parts
-for path in distribution("govee-h6870-engine").files:
-    if path.parts[0] == "govee_h6870_engine":
-        assert path.suffix in (".py", ".pyc") or path.name == "py.typed", path
+        # Hatchling strips this one source prefix when installing the adapters.
+        if parts in (("standalone", "README.md"), ("standalone", "LICENSE")):
+            continue
+        if parts[:2] == ("standalone", "govee_h6870_engine"):
+            parts = parts[1:]
+        assert forbidden.isdisjoint(parts), member.name
+for path in dist.files:
+    if path.parts[0] == f"govee_h6870_engine-{dist.version}.dist-info":
+        continue
+    assert path.parts[0] == "govee_h6870_engine" and ".." not in path.parts, path
+    assert forbidden.isdisjoint(path.parts), path
+    assert path.suffix in (".py", ".pyc") or path.name == "py.typed", path
 assert engine.AudioState is AudioState
 assert engine.FrameOutput is FrameOutput
 assert protocol.GoveeLanClient is control.GoveeLanClient
@@ -176,9 +188,14 @@ bundle-env/bin/python -I rgb_output.py
 bundle-env/bin/python -I -m pip install --no-index --find-links control-dist --find-links rendering-dist engine-dist/*.whl
 bundle-env/bin/python -I -m pip check
 bundle-env/bin/python -I - <<'PY'
+import asyncio
 from importlib.metadata import files as distribution_files
 from importlib.resources import files
 from itertools import combinations
+from pathlib import Path
+from runpy import run_path
+from tempfile import TemporaryDirectory
+import govee_h6870
 import govee_h6870.protocol as bundled
 import govee_h6870_control as standalone
 from govee_h6870 import engine as bundled_engine
@@ -193,7 +210,7 @@ from govee_h6870_rendering.spatial import STREAM_EFFECTS
 distributions = ("govee-h6870", "govee-h6870-control", "govee-h6870-rendering", "govee-h6870-engine")
 for a, b in combinations(distributions, 2):
     assert set(distribution_files(a)).isdisjoint(distribution_files(b)), (a, b)
-for package in (bundled, standalone, bundled_rendering, standalone_rendering, bundled_engine, standalone_engine):
+for package in (govee_h6870, bundled, standalone, bundled_rendering, standalone_rendering, bundled_engine, standalone_engine):
     for name in ("pyproject.toml", "README.md", "LICENSE"):
         assert not files(package).joinpath(name).is_file(), (package.__name__, name)
 assert standalone_rendering.PALETTES == bundled_rendering.PALETTES == standalone.PALETTES == bundled.PALETTES
@@ -207,12 +224,39 @@ assert standalone_engine.AudioState is StandaloneAudio
 assert BundledAudio is not StandaloneAudio
 assert engine_control.SceneCatalog is standalone.SceneCatalog
 assert engine_control.SceneCatalog is not bundled.SceneCatalog
+assert run_path("rgb_output.py")["EngineRuntime"] is bundled_engine.EngineRuntime
 
 # Both wheels must ship the same implementation, apart from the server shim.
-for module in files(bundled_engine).iterdir():
-    if module.name.endswith(".py") and module.name != "server.py":
-        installed = files(standalone_engine).joinpath("engine", module.name)
-        assert installed.read_bytes() == module.read_bytes(), module.name
+def runtime_sources(dist):
+    return {
+        path.relative_to(path.parts[0]) for path in distribution_files(dist)
+        if path.parts[1:2] == ("engine",) and path.suffix == ".py"
+    }
+
+shared = runtime_sources("govee-h6870") - {Path("engine/server.py")}
+standalone_sources = runtime_sources("govee-h6870-engine")
+assert shared == standalone_sources, shared ^ standalone_sources
+shared.update(Path(name) for name in (
+    "_async.py", "devices.py", "outputs.py", "effects/calibration.py", "effects/mapper_sfm.py",
+))
+for path in shared:
+    app_source = files(govee_h6870).joinpath(*path.parts)
+    engine_source = files(standalone_engine).joinpath(*path.parts)
+    assert app_source.read_bytes() == engine_source.read_bytes(), path
+
+async def check_audio_type(api, foreign_audio):
+    with TemporaryDirectory() as directory:
+        config = api.EngineConfig(data_dir=Path(directory), auto_discover=False)
+        async with api.EngineRuntime(config) as runtime, runtime.audio_input() as audio:
+            try:
+                await audio.push(foreign_audio(playing=True))
+            except ValueError as exc:
+                assert "AudioState" in str(exc), exc
+            else:
+                raise AssertionError(f"{api.__name__} accepted the other engine's audio type")
+
+asyncio.run(check_audio_type(bundled_engine, StandaloneAudio))
+asyncio.run(check_audio_type(standalone_engine, BundledAudio))
 
 # Pass ordinary RGB tuples from the standalone renderer to both control encoders.
 points = standalone_rendering.generate_cone_spiral(standalone.LED_COUNT)
@@ -222,5 +266,6 @@ mapped = standalone.map_250_to_243(frame)
 assert len(mapped) == standalone.RAZER_COUNT
 assert standalone.build_razer_frame(mapped) == bundled.build_razer_frame(bundled.map_250_to_243(frame))
 PY
+bundle-env/bin/python -I rgb_output.py
 bundle-env/bin/python -I standalone_engine.py
 echo "Verified control, rendering, headless engine and application bundle separately and together."

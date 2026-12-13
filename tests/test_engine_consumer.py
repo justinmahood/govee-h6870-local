@@ -5,15 +5,18 @@ from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from xml.etree import ElementTree
 
 if find_spec("govee_h6870") is None:
     import govee_h6870_engine as engine
     from govee_h6870_control import SceneCatalog
+    from govee_h6870_engine.outputs import VirtualDriver
     from govee_h6870_rendering.audio_features import AudioState
     from govee_h6870_rendering.geometry import generate_cone_spiral
     from govee_h6870_rendering.spatial import STREAM_EFFECTS
 else:
     from govee_h6870 import engine
+    from govee_h6870.outputs import VirtualDriver
     from govee_h6870.protocol import SceneCatalog
     from govee_h6870.rendering.audio_features import AudioState
     from govee_h6870.rendering.geometry import generate_cone_spiral
@@ -58,6 +61,37 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                 frame = await anext(preview.frames())
                 self.assertEqual(len(frame.pixels), 17)
                 self.assertIsInstance(frame.audio, AudioState)
+
+    async def test_discovered_driver_and_control_snapshot(self):
+        registry = engine.DriverRegistry()
+
+        def discover(timeout):
+            self.assertEqual(timeout, 0.25)
+            return [{"device_id": "wall", "options": {"pixels": 7}}]
+
+        registry.register("panel", lambda cfg: VirtualDriver(cfg.options["pixels"]), discover=discover)
+        async with engine.EngineRuntime(self.config, drivers=registry) as runtime:
+            rows = await runtime.discover(driver="panel", timeout=0.25)
+            self.assertEqual([row["id"] for row in rows], ["desk", "wall"])
+            controls = await runtime.control_snapshot()
+            self.assertIsInstance(controls, engine.ControlSnapshot)
+            desk, wall = controls.devices
+            self.assertEqual((desk.capabilities.pixel_count, wall.capabilities.pixel_count), (12, 7))
+            self.assertEqual(wall.target, runtime.devices["wall"])
+            await wall.target.command({"rgb": [4, 20, 30], "brightness": 75})
+            self.assertEqual((await runtime.control_snapshot()).devices[1].brightness, 75)
+
+    async def test_model_export_and_speech_activation(self):
+        async with engine.EngineRuntime(self.config) as runtime:
+            desk = runtime.devices["desk"]
+            await desk.update_config({"name": "Demo & Desk"})
+            model = ElementTree.fromstring(await desk.export_xmodel())
+            self.assertEqual(model.get("name"), "Demo & Desk 3D")
+            activation = await desk.arm_speech("sleepy")
+            self.assertTrue(activation["state"]["speech_active"])
+            self.assertEqual(activation["state"]["speech_mood"], "sleepy")
+            state = await desk.disarm_speech(token=activation["token"])
+            self.assertFalse(state["speech_active"])
 
     async def test_rendered_pixels_and_audio_restore_manual_color(self):
         async with engine.EngineRuntime(self.config) as runtime:

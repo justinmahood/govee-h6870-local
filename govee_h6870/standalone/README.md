@@ -12,7 +12,7 @@ python -m pip install ./govee_h6870/protocol ./govee_h6870/rendering ./govee_h68
 ```
 
 Run `python examples/standalone_engine.py` from the checkout to render and
-stream a double helix. Run `python -I examples/rgb_output.py` to register a
+stream a double helix. Run `python -E -P examples/rgb_output.py` to register a
 custom driver and check the bytes it writes. Both examples use virtual or
 in-memory outputs.
 
