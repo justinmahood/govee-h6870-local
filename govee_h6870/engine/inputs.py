@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 import threading
 import time
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from .._async import drain
 from ..rendering import Frame, RGB
@@ -19,7 +19,7 @@ if TYPE_CHECKING:
 AudioSource = Literal["sendspin", "wled_audiosync"]
 
 
-def _rgb(color: RGB) -> RGB:
+def _rgb(color: Any) -> RGB:
     if not isinstance(color, (list, tuple)) or len(color) != 3 or any(
         type(c) is not int or not 0 <= c <= 255 for c in color
     ):
@@ -36,7 +36,12 @@ def _sample(audio: AudioState) -> AudioState:
         raise ValueError("Expected a sequence of album colors")
     if not isinstance(audio.playing, bool) or not isinstance(audio.title, str) or not isinstance(audio.artist, str):
         raise ValueError("Expected boolean playing and text title and artist")
-    sample = replace(audio, spectrum=list(audio.spectrum), album_colors=[_rgb(c) for c in audio.album_colors])
+    sample = AudioState(
+        loudness=audio.loudness, bass=audio.bass, mids=audio.mids, highs=audio.highs,
+        peak_flash=audio.peak_flash, downbeat_flash=audio.downbeat_flash,
+        spectrum=list(audio.spectrum), album_colors=[_rgb(c) for c in audio.album_colors],
+        playing=audio.playing, title=audio.title, artist=audio.artist,
+    )
     levels = (sample.loudness, sample.bass, sample.mids, sample.highs,
               sample.peak_flash, sample.downbeat_flash, *sample.spectrum)
     if any(type(v) not in (int, float) or not 0 <= v <= 1 for v in levels):
@@ -84,9 +89,12 @@ class AudioInput:
             self._active = False
             await drain(asyncio.to_thread(self._manager.release_source, self._source))
 
-    async def _close(self) -> None:
-        # Closing admission before waiting prevents queued frames after shutdown.
+    def _begin_close(self) -> None:
+        # Reject ready tasks before drain() schedules the cleanup coroutine.
         self._closed = True
+
+    async def _close(self) -> None:
+        self._begin_close()
         async with self._lock:
             await self._release()
 

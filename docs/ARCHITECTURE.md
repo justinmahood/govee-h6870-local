@@ -226,7 +226,9 @@ async with engine.audio_input() as music:
 
 Supply levels in the range 0–1, 16 spectrum bins and optional RGB album colors. Each push copies mutable data and waits for routing on a worker thread. The producer supplies the cadence. The engine applies per-strand rate limits and arbitration, so completion does not guarantee a physical write. A driver I/O error on one output can skip that frame while other outputs continue.
 
-Use `await music.release()` when playback ends. This releases the channel's device and group leases and clears Sendspin speech when that stream ends. You can push again within the same context. An idle release does nothing. Context exit and engine shutdown drain in-flight writes and release active streams. Use all audio methods on the engine's event loop.
+Use `await music.release()` when playback ends. This releases the channel's device and group leases and clears Sendspin speech when that stream ends. You can push again within the same context. An idle release does nothing. Use all audio methods on the engine's event loop.
+
+Once context exit or engine shutdown begins, queued calls are rejected. Cleanup waits for in-flight writes, including slow group members, before releasing active streams. A device or group restore failure can raise `OSError` from `release()`, context exit or `engine.stop()`. The engine still attempts the remaining restores. Drivers should bound their own I/O waits.
 
 ### Supply RGB frames
 
@@ -397,6 +399,8 @@ REST inventory edits, light commands, virtual frame reads, map reads, fixed-angl
 [`BridgeServices`](../govee_h6870/bridges/services.py) creates the configured DDP/Art-Net receiver, Sendspin client and WLED bridge. The server starts them after the inventory is initialized. Each bridge registers cleanup before starting so partial startup and shutdown errors still unwind the other bridges in reverse order. Shutdown waits for in-flight rendering and the UDP receiver thread before closing devices, even when cancelled. Python hosts can use the DDP and Art-Net receiver without installing the HTTP dependencies. The Designer uses Sendspin when streaming, then WLED AudioSync, then idle audio.
 
 To host the bridges yourself, use `async with BridgeServices(engine, config).running()` inside the runtime context. An enabled Sendspin client with a URL reserves the Sendspin input. An enabled WLED bridge with a positive AudioSync port reserves the AudioSync input. The bridges keep their reservations between streams and release them on shutdown. Disable an input in the bridge configuration to supply your own samples on that channel. The older constructor accepting a standalone `DeviceManager` remains available for hosts that manage their own producer lifetimes.
+
+Bridge startup checks the runtime and event loop before opening listeners. If the host stops the runtime early, active audio loops exit on their next input operation. Leave the bridge context to close the listeners. During normal playback, a failed restore at stream end or idle timeout logs a warning and the bridge can receive the next stream. A restore error during explicit shutdown still propagates after cleanup.
 
 The server uses aiohttp. Local animation loops and the DDP/Art-Net receiver run on worker threads. Sendspin and WLED AudioSync schedule audio snapshots on the event loop and hand rendering and delivery to the engine on worker threads. The Home Assistant add-on launches the server, and the HACS integration is a client of its REST and WebSocket APIs.
 

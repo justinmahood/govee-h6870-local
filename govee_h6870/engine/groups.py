@@ -694,7 +694,9 @@ class StrandGroup:
         music = FrameSource.music("sendspin", self.id)
         if self.sync_source == "sendspin":
             label = f"Music ({self.name}): {self.music_visualizer}"
-            retained = self._dispatch_parallel(self.members(), lambda _i, d: d.finish_speech(music, label, now))
+            retained = self._dispatch_parallel(
+                self.members(), lambda _i, d: d.finish_speech(music, label, now), timeout=None,
+            )
             if any(retained):
                 self._music_sessions["sendspin"] = (music, label)
                 self._show_music_session()
@@ -798,7 +800,8 @@ class StrandGroup:
                 return d.push_group_frame(frame[positions[d.id]], source=request, mode="music", label=label)
 
             targets = [d for d in devs if d.id in positions]
-            results = self._dispatch_parallel(targets, _push)
+            # A timed-out future could acquire the lease after the source was released.
+            results = self._dispatch_parallel(targets, _push, timeout=None)
             accepted = {d.id for d, ok in zip(targets, results) if ok}
             if not accepted:
                 self._retire_unused_music(request, devs)
@@ -839,15 +842,20 @@ class StrandGroup:
             kind = "sendspin" if source == "speech" else FrameSource.music(source).kind
             current = self._music_sessions.get(kind)
             if current and (source != "speech" or current[0].override == "speech"):
-                self._release_music_session(kind)
-                self._update_music_state()
-                changed = True
-            if changed:
+                try:
+                    self._release_music_session(kind, raise_errors=True)
+                finally:
+                    self._update_music_state()
+                    self._on_runtime_change(self)
+            elif changed:
                 self._on_runtime_change(self)
 
-    def _release_music_session(self, kind: str) -> None:
+    def _release_music_session(self, kind: str, *, raise_errors: bool = False) -> None:
         request, _ = self._music_sessions.pop(kind)
-        self._dispatch_parallel(self.members(), lambda _i, d: d.release_realtime_source(request.session_id))
+        self._dispatch_parallel(
+            self.members(), lambda _i, d: d.release_realtime_source(request.session_id),
+            timeout=None, raise_errors=raise_errors,
+        )
 
     def _update_music_state(self) -> None:
         if self._music_sessions:

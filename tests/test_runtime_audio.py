@@ -73,6 +73,64 @@ class TestAudioInput(unittest.IsolatedAsyncioTestCase):
             await source.release()
         self.assertTrue((await self.desk.snapshot())["speech_active"])
 
+    async def test_exit_rejects_ready_and_just_awakened_calls_without_clearing_speech(self):
+        await self.desk.arm_speech("santa")
+        with patch.object(self.engine.manager, "push_music_audio") as route:
+            for queued in (False, True):
+                async with self.engine.audio_input() as producer:
+                    if queued:
+                        await producer._lock.acquire()
+                    late = asyncio.create_task(producer.push(self.audio))
+                    release = asyncio.create_task(producer.release())
+                    if queued:
+                        # Wake the first waiter in the same turn as context exit.
+                        await asyncio.sleep(0)
+                        producer._lock.release()
+                results = await asyncio.gather(late, release, return_exceptions=True)
+                for result in results:
+                    self.assertIsInstance(result, RuntimeError)
+            route.assert_not_called()
+        self.assertTrue((await self.desk.snapshot())["speech_active"])
+
+    async def test_cancelled_context_exit_waits_for_active_write_before_release(self):
+        entered, resume = threading.Event(), threading.Event()
+        leaving = asyncio.Event()
+        dev = self.engine.manager.devices["desk"]
+        write = dev._output.write_frame
+
+        def blocked(frame):
+            entered.set()
+            self.assertTrue(resume.wait(3))
+            write(frame)
+
+        push = None
+
+        async def owner():
+            nonlocal push
+            async with self.engine.audio_input() as producer:
+                push = asyncio.create_task(producer.push(self.audio))
+                self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                leaving.set()
+
+        with patch.object(dev._output, "write_frame", side_effect=blocked):
+            task = asyncio.create_task(owner())
+            try:
+                await asyncio.wait_for(leaving.wait(), 2)
+                task.cancel()
+                await asyncio.sleep(0)
+                self.assertFalse(task.done())
+                with self.assertRaisesRegex(RuntimeError, "producer"):
+                    async with self.engine.audio_input():
+                        self.fail("channel reused while draining")
+            finally:
+                resume.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            await push
+        self.assertEqual(await self.desk.virtual_frame(), self.original)
+        async with self.engine.audio_input():
+            pass
+
     async def test_bad_inputs_are_rejected_before_routing(self):
         for source in ("ddp", "mapper", "wled", None, []):
             with self.assertRaises(ValueError):
@@ -86,12 +144,27 @@ class TestAudioInput(unittest.IsolatedAsyncioTestCase):
                            AudioState(album_colors=[(1, 2, 256)]), AudioState(title=1)):
                 with self.assertRaises(ValueError):
                     await producer.push(sample)
+            for color in ([True, 1, 2], [-1, 2, 3], [1.0, 2, 3], [1, 2], [1, 2, 3, 4], None):
+                with self.assertRaises(ValueError):
+                    await producer.push(AudioState(album_colors=[color]))
             route.assert_not_called()
+
+    async def test_sample_subclass_is_detached_as_plain_audio_state(self):
+        class CustomSample(AudioState):
+            def __init__(self, metadata):
+                super().__init__(title="track")
+                self.metadata = metadata
+
+        async with self.engine.audio_input() as producer:
+            with patch.object(self.engine.manager, "push_music_audio") as route:
+                await producer.push(CustomSample([]))
+            self.assertEqual(route.call_args.args[0], AudioState(title="track"))
 
     async def test_copies_input_before_worker_and_drains_repeated_cancellation(self):
         entered, resume = threading.Event(), threading.Event()
         done = []
         original = replace(self.audio, album_colors=list(self.audio.album_colors), spectrum=list(self.audio.spectrum))
+        self.audio.album_colors = [list(self.audio.album_colors[0])]
 
         def route(audio, source, now):
             entered.set()
@@ -103,6 +176,7 @@ class TestAudioInput(unittest.IsolatedAsyncioTestCase):
                 task = asyncio.create_task(producer.push(self.audio))
                 try:
                     self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                    self.audio.album_colors[0].clear()
                     self.audio.album_colors.clear()
                     self.audio.spectrum.clear()
                     self.audio.title = "changed"
@@ -121,9 +195,14 @@ class TestAudioInput(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(done, [(original, "sendspin")])
 
     async def test_foreign_loop_and_stopped_runtime(self):
+        async def open_input():
+            async with self.engine.audio_input("wled_audiosync"):
+                self.fail("foreign loop")
+
         async with self.engine.audio_input() as source:
-            with self.assertRaisesRegex(RuntimeError, "loop"):
-                await asyncio.to_thread(asyncio.run, source.push(self.audio))
+            for operation in (open_input(), source.push(self.audio), source.release()):
+                with self.assertRaisesRegex(RuntimeError, "loop"):
+                    await asyncio.to_thread(asyncio.run, operation)
             await self.engine.stop()
             with self.assertRaises(EngineNotRunningError):
                 await source.push(self.audio)
@@ -177,3 +256,38 @@ class TestAudioInput(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await second.virtual_frame())[0], (10, 20, 30))
         async with self.engine.audio_input() as producer:
             await producer.push(self.audio)
+
+    async def test_group_release_drains_members_and_reports_failed_restore(self):
+        other = await self.engine.add_device(dict(driver="virtual", device_id="other", pixel_count=12))
+        group = await self.engine.create_group(name="Pair", member_ids=["desk", "other"])
+        await group.command({"rgb": [10, 20, 30]})
+        dev = self.engine.manager.devices["desk"]
+        raw = self.engine.manager.groups[group.id]
+        with patch.object(raw, "_dispatch_parallel", wraps=raw._dispatch_parallel) as dispatch:
+            async with self.engine.audio_input() as producer:
+                await producer.push(self.audio)
+                with patch.object(dev, "_restore_saved_state", side_effect=OSError("restore failed")):
+                    with self.assertRaisesRegex(OSError, "restore failed"):
+                        await producer.release()
+            self.assertEqual([c.kwargs["timeout"] for c in dispatch.call_args_list], [None, None])
+        self.assertEqual((await group.snapshot())["mode"], "color")
+        self.assertEqual((await other.virtual_frame())[0], (10, 20, 30))
+        self.assertIsNone(dev._owner)
+
+    async def test_failed_restore_during_stop_still_releases_both_channels_and_closes_driver(self):
+        manager = self.engine.manager
+        released = []
+
+        def release(source):
+            released.append(source)
+            if source == "sendspin":
+                raise OSError("unavailable")
+
+        async with self.engine.audio_input("wled_audiosync") as wled, self.engine.audio_input() as primary:
+            await wled.push(self.audio)
+            await primary.push(self.audio)
+            with patch.object(manager, "release_source", side_effect=release):
+                with self.assertRaisesRegex(OSError, "unavailable"):
+                    await self.engine.stop()
+        self.assertEqual(released, ["sendspin", "wled_audiosync"])
+        self.assertTrue(manager.devices["desk"]._closed)

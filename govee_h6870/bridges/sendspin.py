@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 from .._async import drain
 from ..engine.config import atomic_write_text
 from ..engine.inputs import AudioInput
+from ..engine.runtime import EngineNotRunningError
 from ..rendering import RGB
 from ..rendering.audio import MUSIC_VISUALIZERS
 from ..rendering.audio_features import AudioState, SPECTRUM_BINS
@@ -235,7 +236,9 @@ class SendspinVisualizerBridge:
                     with suppress(Exception):
                         await client.disconnect()
             finally:
-                await self.audio_input.release()
+                # An embedded host may already have drained the runtime.
+                with suppress(EngineNotRunningError):
+                    await self.audio_input.release()
 
     def _on_visualizer_frames(self, frames: list[Any]) -> None:
         if not self._client:
@@ -458,7 +461,12 @@ class SendspinVisualizerBridge:
             t0 = time.monotonic()
             if self._release_pending:
                 self._release_pending = False
-                await self.audio_input.release()
+                try:
+                    await self.audio_input.release()
+                except EngineNotRunningError:
+                    return
+                except OSError as exc:
+                    _LOGGER.warning("Could not restore lights after Sendspin playback: %s", exc)
             if self.connected and not self.paired and (t0 - self._last_pair_check_t) > 2.0:
                 self._last_pair_check_t = t0
                 await self._refresh_paired_state()
@@ -468,6 +476,9 @@ class SendspinVisualizerBridge:
                 else:
                     self._consume_due_frames()
                     self.audio.playing = True
-                    await self.audio_input.push(self.audio)
+                    try:
+                        await self.audio_input.push(self.audio)
+                    except EngineNotRunningError:
+                        return
             sleep_s = period - (time.monotonic() - t0)
             await asyncio.sleep(max(0.005, sleep_s))
