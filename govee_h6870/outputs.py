@@ -54,11 +54,21 @@ class H6870Output:
 class H6870Driver(H6870Output):
     """Own a LAN client and the controller's stream mode for one strand."""
 
+    # A strand waking from off can accept power and brightness but ignore
+    # colorwc during startup. Leave normal, already-on edits on the fast path.
+    _RGB_WAKE_DELAY = 0.45
+
     def __init__(self, client: GoveeLanClient, *, reverse: bool = False) -> None:
         super().__init__(client, reverse=reverse)
         self._armed = False
+        self._power_lock = threading.Lock()
+        self._power_seq = 0
+        self._powered: bool | None = None
+        self._rgb_ready_at = float("-inf")
 
     def read_status(self) -> dict[str, Any]:
+        with self._power_lock:
+            seq = self._power_seq
         raw = self.client.get_status(timeout=1.0)
         if not isinstance(raw, dict) or raw.get("onOff") not in (0, 1):
             raise ValueError("missing power status")
@@ -69,29 +79,44 @@ class H6870Driver(H6870Output):
             reported["kelvin"] = int(raw["colorTemInKelvin"])
         if raw.get("color"):
             reported["rgb"] = [int(raw["color"][c]) for c in ("r", "g", "b")]
+        # Reads can overlap power writes. Ignore superseded observations
+        # here too, before the engine checks the reply against its command.
+        with self._power_lock:
+            if seq == self._power_seq and (self._powered is None or not reported["on"]):
+                self._powered = reported["on"]
         return reported
 
     def update_address(self, address: str) -> None:
-        self.client.ip = address
+        with self._power_lock:
+            self.client.ip = address
+            self._power_seq += 1
+            self._powered = None
+            self._rgb_ready_at = float("-inf")
 
     def set_power(self, on: bool) -> None:
         self.client.set_power(on)
         if not on:
             self._armed = False
+        with self._power_lock:
+            self._power_seq += 1
+            if on and not self._powered:
+                self._rgb_ready_at = time.monotonic() + self._RGB_WAKE_DELAY
+            self._powered = bool(on)
 
     def set_brightness(self, brightness: int) -> None:
         self.client.set_brightness(brightness)
 
-    def _prepare_solid(self, brightness: int | None) -> None:
+    def _prepare_solid(self, brightness: int | None, *, rgb: bool = False) -> None:
         self.stop_stream()
-        self.client.set_power(True)
-        time.sleep(0.03)
+        self.set_power(True)
+        delay = max(0.03, self._rgb_ready_at - time.monotonic()) if rgb else 0.03
+        time.sleep(delay)
         if brightness is not None:
             self.client.set_brightness(brightness)
             time.sleep(0.02)
 
     def set_rgb(self, rgb: RGB, *, brightness: int | None = None) -> None:
-        self._prepare_solid(brightness)
+        self._prepare_solid(brightness, rgb=True)
         self.client.set_color(*rgb, kelvin=0)
 
     def set_white(self, kelvin: int, *, brightness: int | None = None) -> None:
@@ -104,7 +129,7 @@ class H6870Driver(H6870Output):
             scene, speed=speed if customizable else None, colors=colors if customizable and colors else None,
         )
         self.stop_stream()
-        self.client.set_power(True)
+        self.set_power(True)
         time.sleep(0.03)
         self.client.send_pt_real(frames)
 
@@ -112,7 +137,7 @@ class H6870Driver(H6870Output):
         if self._armed and not force:
             return
         self._armed = False
-        self.client.set_power(True)
+        self.set_power(True)
         time.sleep(0.03)
         self.client.set_brightness(brightness)
         time.sleep(0.03)
@@ -127,7 +152,7 @@ class H6870Driver(H6870Output):
             time.sleep(0.05)
 
     def prepare_calibration(self, brightness: int) -> None:
-        self.client.set_power(True)
+        self.set_power(True)
         time.sleep(0.05)
         self.client.set_brightness(brightness)
 
