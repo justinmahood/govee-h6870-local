@@ -367,14 +367,19 @@ class TestMultiStrandServer(AioHTTPTestCase):
         await asyncio.to_thread(engine.manager.add_virtual_device, {"device_id": "desk", "pixel_count": 2})
         room = await engine.create_group(name="Room", member_ids=["desk"])
         await room.command({"rgb": [10, 20, 30]})
+        self.app[KEY_SENDSPIN].pairing_token = "private-token"
         expected = await engine.snapshot()
+        for name in ("devices", "groups"):
+            response = await self.client.get(f"/api/{name}")
+            self.assertEqual(await response.json(), {name: expected[name]})
         info = await (await self.client.get("/api/info")).json()
         async with self.client.ws_connect("/ws") as ws:
             snapshot = await ws.receive_json(timeout=2)
         for response in (info, snapshot):
             self.assertEqual(response["devices"], expected["devices"])
             self.assertEqual(response["groups"], expected["groups"])
-            self.assertIn("sendspin", response)
+            self.assertTrue(response["sendspin"]["pairing_available"])
+            self.assertNotIn("pairing_token", response["sendspin"])
             self.assertIn("wled", response)
         self.assertEqual(snapshot["type"], "snapshot")
         self.assertNotIn("type", info)
@@ -500,6 +505,8 @@ class TestMultiStrandServer(AioHTTPTestCase):
                 self.assertEqual(response.status, 404)
                 self.assertEqual(await response.json(), {"error": f"Unknown {kind} {target_id}"})
                 self.assertFalse((await engine.devices["desk"].snapshot())["on"])
+                if kind == "group":
+                    self.assertFalse((await engine.groups[target_id].snapshot())["on"])
 
     async def test_websocket_reports_expired_handle_and_keeps_listening(self):
         engine = self.app[KEY_RUNTIME]
@@ -516,6 +523,9 @@ class TestMultiStrandServer(AioHTTPTestCase):
             await ws.send_json({"type": "command", "device_id": "desk", "data": {"brightness": 42}})
             update = await ws.receive_json(timeout=2)
             self.assertEqual(update["device"]["brightness"], 42)
+            await ws.send_json({"type": "group_command", "group_id": group.id, "data": {"brightness": 64}})
+            self.assertEqual((await ws.receive_json(timeout=2))["device"]["brightness"], 64)
+            self.assertEqual((await ws.receive_json(timeout=2))["group"]["brightness"], 64)
 
     async def test_virtual_frame_of_expired_handle_returns_not_found(self):
         engine = self.app[KEY_RUNTIME]
@@ -590,7 +600,9 @@ class TestMultiStrandServer(AioHTTPTestCase):
         self.assertEqual((await frame.json())["pixels"], [[4, 5, 6], [1, 2, 3]])
         physical = await self.client.post(base, json={"ip": "192.0.2.1"})
         real_id = (await physical.json())["device"]["id"]
-        self.assertEqual((await self.client.get(f"{base}/{real_id}/frame")).status, 404)
+        with patch.object(RuntimeTarget, "virtual_frame") as frame_read:
+            self.assertEqual((await self.client.get(f"{base}/{real_id}/frame")).status, 404)
+            frame_read.assert_not_awaited()
 
     async def test_add_validates_ip_patch_reorder_and_delete(self) -> None:
         # Reject invalid / multicast / unspecified IPs

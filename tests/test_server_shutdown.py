@@ -1,0 +1,130 @@
+"""Runtime-backed HTTP and WebSocket endpoints during shutdown."""
+
+import asyncio
+from pathlib import Path
+import tempfile
+import threading
+from unittest.mock import patch
+
+from aiohttp import WSMsgType, web
+from aiohttp.test_utils import AioHTTPTestCase
+
+from govee_h6870.engine import EngineConfig
+from govee_h6870.engine.server import KEY_RUNTIME, create_app, runtime_errors
+
+
+class TestServerShutdown(AioHTTPTestCase):
+    async def get_application(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        return create_app(EngineConfig(
+            data_dir=Path(tmp), auto_discover=False, ddp_port=0, artnet_port=0,
+            sendspin_enabled=False, wled_enabled=False,
+            devices=[{"driver": "virtual", "device_id": "desk", "pixel_count": 2}],
+        ))
+
+    async def assert_unavailable(self, response):
+        self.assertEqual(response.status, 503)
+        self.assertEqual(await response.json(), {"error": "The engine is not running"})
+
+    async def test_commands_in_body_read_and_requests_after_stop(self):
+        engine = self.app[KEY_RUNTIME]
+        room = await engine.create_group(name="Room", member_ids=["desk"])
+        paths = ["/api/devices/desk/command", f"/api/groups/{room.id}/command"]
+        reading, resume = asyncio.Queue(), asyncio.Event()
+        read = web.Request.json
+
+        async def blocked(request):
+            reading.put_nowait(request.path)
+            await resume.wait()
+            return await read(request)
+
+        with patch.object(web.Request, "json", blocked):
+            requests = [asyncio.create_task(self.client.post(path, json={"on": True})) for path in paths]
+            try:
+                async with asyncio.timeout(3):
+                    self.assertCountEqual([await reading.get(), await reading.get()], paths)
+                    await engine.stop()
+            finally:
+                resume.set()
+            for response in await asyncio.gather(*requests):
+                await self.assert_unavailable(response)
+        for path in paths:
+            await self.assert_unavailable(await self.client.post(path, json={"on": True}))
+        for path in ("/api/info", "/api/devices", "/api/groups", "/api/devices/desk/frame", "/ws"):
+            await self.assert_unavailable(await self.client.get(path))
+
+    async def test_stop_during_upgrade_closes_without_sending_a_snapshot(self):
+        engine = self.app[KEY_RUNTIME]
+        resume = asyncio.Event()
+        prepare = web.WebSocketResponse.prepare
+
+        async def blocked(ws, request):
+            result = await prepare(ws, request)
+            await resume.wait()
+            return result
+
+        with patch.object(web.WebSocketResponse, "prepare", blocked):
+            async with self.client.ws_connect("/ws") as ws:
+                try:
+                    await engine.stop()
+                finally:
+                    resume.set()
+                self.assertIn((await ws.receive(timeout=2)).type, (WSMsgType.CLOSE, WSMsgType.CLOSED))
+        self.assertFalse(engine.manager._subscribers)
+
+    async def test_command_during_drain_reports_error_then_closes(self):
+        engine = self.app[KEY_RUNTIME]
+        room = await engine.create_group(name="Room", member_ids=["desk"])
+        device = engine.manager.devices["desk"]
+        entered, release = threading.Event(), threading.Event()
+        close_device = device.close
+        close_socket = web.WebSocketResponse.close
+        allow_close = asyncio.Event()
+
+        def blocked_close():
+            entered.set()
+            release.wait(5)
+            close_device()
+
+        async def delayed_close(ws, **kwargs):
+            # Model commands already on the wire before the server close arrives.
+            await allow_close.wait()
+            return await close_socket(ws, **kwargs)
+
+        async with self.client.ws_connect("/ws") as first, self.client.ws_connect("/ws") as second:
+            await first.receive_json(timeout=2)
+            await second.receive_json(timeout=2)
+            with patch.object(device, "close", blocked_close), patch.object(web.WebSocketResponse, "close", delayed_close):
+                stopping = asyncio.create_task(engine.stop())
+                try:
+                    self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                    await self.assert_unavailable(await self.client.get("/api/devices/desk/frame"))
+                    await first.send_json({"type": "command", "device_id": "desk", "data": {"on": True}})
+                    await second.send_json({"type": "group_command", "group_id": room.id, "data": {"on": True}})
+                    for ws in (first, second):
+                        self.assertEqual(await ws.receive_json(timeout=2),
+                                         {"type": "error", "message": "The engine is not running"})
+                    self.assertFalse(stopping.done())
+                finally:
+                    allow_close.set()
+                    release.set()
+                    await stopping
+                for ws in (first, second):
+                    self.assertIn((await ws.receive(timeout=2)).type, (WSMsgType.CLOSE, WSMsgType.CLOSED))
+
+    async def test_nested_input_is_a_client_error_and_other_runtime_errors_propagate(self):
+        engine = self.app[KEY_RUNTIME]
+        room = await engine.create_group(name="Room", member_ids=["desk"])
+        for depth in (600, 1500):
+            body = '{"rgb":' + "[" * depth + "0" + "]" * depth + "}"
+            for path in ("/api/devices/desk/command", f"/api/groups/{room.id}/command"):
+                response = await self.client.post(path, data=body, headers={"Content-Type": "application/json"})
+                self.assertEqual(response.status, 400)
+                self.assertIn("error", await response.json())
+        self.assertFalse((await engine.devices["desk"].snapshot())["on"])
+
+        async def broken_handler(request):
+            raise RuntimeError("unrelated failure")
+
+        with self.assertRaisesRegex(RuntimeError, "unrelated failure"):
+            await runtime_errors(None, broken_handler)

@@ -1281,9 +1281,13 @@ class DeviceManager:
     def detach_loop(self) -> None:
         self._loop = None
         self._subscribers.clear()
-        for stream in self._streams:
+        self._close_streams()
+
+    def _close_streams(self) -> None:
+        """Stop publishing and wake readers on the owner loop before driver cleanup."""
+        streams, self._streams = self._streams, ()
+        for stream in streams:
             stream.close()
-        self._streams = ()
 
     def _schedule_readback(self, device: H6870Device) -> None:
         # Devices may be registered before maintenance starts or outlive it.
@@ -1315,10 +1319,11 @@ class DeviceManager:
     def broadcast(self, event_type: str, payload: dict[str, Any]) -> None:
         """Publish changes to runtime streams and legacy queue subscribers."""
         loop = self._loop
-        if loop is None:
+        streams = self._streams
+        if loop is None or (not streams and not self._subscribers):
             return
         event = {"type": event_type, **payload}
-        for stream in self._streams:
+        for stream in streams:
             stream.post(event)
         if not self._subscribers:
             return

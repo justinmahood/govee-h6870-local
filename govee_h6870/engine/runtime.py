@@ -26,6 +26,10 @@ class EngineSnapshot(TypedDict):
     groups: list[dict[str, Any]]
 
 
+class EngineNotRunningError(RuntimeError):
+    """The runtime has not started or has stopped accepting calls."""
+
+
 class RuntimeTarget:
     """A handle to one device or group for the lifetime of its registration."""
 
@@ -36,6 +40,11 @@ class RuntimeTarget:
     @property
     def id(self) -> str:
         return self._target.id
+
+    @property
+    def is_virtual(self) -> bool:
+        """Driver kind is fixed at registration, even when a write is pending."""
+        return isinstance(self._target, H6870Device) and self._target.driver_type == "virtual"
 
     async def _run(self, action: Callable[[H6870Device | StrandGroup], _T]) -> _T:
         def run_locked() -> _T:
@@ -56,7 +65,10 @@ class RuntimeTarget:
         self._engine._require_running()
         if not isinstance(values, Mapping):
             raise ValueError("A light command must be a JSON object")
-        payload = deepcopy(dict(values))
+        try:
+            payload = deepcopy(dict(values))
+        except RecursionError as exc:
+            raise ValueError("Light command is nested too deeply") from exc
         return await self._run(lambda target: deepcopy(target.apply_command(payload)))
 
     async def snapshot(self) -> dict[str, Any]:
@@ -92,7 +104,7 @@ class EngineRuntime:
 
     def _require_running(self) -> None:
         if not self.running:
-            raise RuntimeError("The engine is not running")
+            raise EngineNotRunningError("The engine is not running")
         if self._loop is not asyncio.get_running_loop():
             raise RuntimeError("Use the engine on the loop that started it")
 
@@ -108,22 +120,30 @@ class EngineRuntime:
         self._require_running()
         return MappingProxyType({group.id: RuntimeTarget(self, group) for group in self.manager.ordered_groups()})
 
-    async def snapshot(self) -> EngineSnapshot:
-        """Read both inventories without polling hardware or blocking the loop."""
+    def _snapshot(self, *, devices: bool = True, groups: bool = True) -> EngineSnapshot:
         def state(target: H6870Device | StrandGroup) -> dict[str, Any]:
             with target._state_lock:
                 return deepcopy(target.to_dict())
 
-        def collect() -> EngineSnapshot:
-            # Keep membership stable across both lists. Take just one target
-            # lock at a time so a group can dispatch commands to its members.
-            with self.manager._state_lock:
-                return {
-                    "devices": [state(device) for device in self.manager.ordered_devices()],
-                    "groups": [state(group) for group in self.manager.ordered_groups()],
-                }
+        # Keep membership stable across both lists. Take just one target
+        # lock at a time so a group can dispatch commands to its members.
+        with self.manager._state_lock:
+            return {
+                "devices": [state(d) for d in self.manager.ordered_devices()] if devices else [],
+                "groups": [state(g) for g in self.manager.ordered_groups()] if groups else [],
+            }
 
-        return await self._call(collect)
+    async def snapshot(self) -> EngineSnapshot:
+        """Read both inventories without polling hardware or blocking the loop."""
+        return await self._call(self._snapshot)
+
+    async def list_devices(self) -> list[dict[str, Any]]:
+        """Read detached device state without waiting on group commands."""
+        return (await self._call(lambda: self._snapshot(groups=False)))["devices"]
+
+    async def list_groups(self) -> list[dict[str, Any]]:
+        """Read detached group state without copying individual devices."""
+        return (await self._call(lambda: self._snapshot(devices=False)))["groups"]
 
     @asynccontextmanager
     async def events(self) -> AsyncIterator[AsyncIterator[dict[str, Any]]]:
@@ -216,6 +236,7 @@ class EngineRuntime:
                 raise RuntimeError("Stop the engine on the loop that started it")
             self._closed = True
             self._loop = None
+            self.manager._close_streams()
             await drain(self._resources.aclose())
 
     async def __aenter__(self) -> Self:
