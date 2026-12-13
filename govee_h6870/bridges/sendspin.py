@@ -9,6 +9,7 @@ frames into `DeviceManager`.
 from __future__ import annotations
 
 import asyncio
+from contextlib import suppress
 from dataclasses import replace
 import heapq
 import logging
@@ -16,12 +17,15 @@ from pathlib import Path
 import time
 from typing import TYPE_CHECKING, Any
 
+from .._async import drain
 from ..engine.config import atomic_write_text
 from ..rendering import RGB
 from ..rendering.audio import MUSIC_VISUALIZERS
 from ..rendering.audio_features import AudioState, SPECTRUM_BINS
 
 if TYPE_CHECKING:
+    from aiosendspin.noise import Identity
+
     from ..engine.device_manager import DeviceManager
 
 _LOGGER = logging.getLogger(__name__)
@@ -63,7 +67,7 @@ def decode_sendspin_dbu16(value: int, gain_db: float) -> float:
     norm = max(0.0, min(1.0, float(value) / 65535.0))
     db = norm * 60.0 - 60.0
     amp = 10.0 ** (db / 20.0)
-    boosted = amp * (10.0 ** (gain_db / 20.0))
+    boosted: float = amp * (10.0 ** (gain_db / 20.0))
     return max(0.0, min(1.0, boosted))
 
 
@@ -72,7 +76,8 @@ def decode_sendspin_loudness(loudness: int, gain_db: float = SENDSPIN_BASE_GAIN_
     amp = decode_sendspin_dbu16(loudness, gain_db + SENDSPIN_LOUDNESS_OFFSET_DB)
     if amp < SENDSPIN_NOISE_GATE:
         return 0.0
-    return min(1.0, amp**0.5)
+    energy: float = amp**0.5
+    return min(1.0, energy)
 
 
 def decode_sendspin_spectrum(bins: list[int], gain_db: float = SENDSPIN_BASE_GAIN_DB) -> list[float]:
@@ -182,7 +187,7 @@ class SendspinVisualizerBridge:
             pass
         return self.paired
 
-    def _load_or_create_identity(self):
+    def _load_or_create_identity(self) -> Identity:
         from aiosendspin.noise import Identity, b64url_decode
 
         self.data_dir.mkdir(parents=True, exist_ok=True)
@@ -204,24 +209,31 @@ class SendspinVisualizerBridge:
         self._render_task = asyncio.create_task(self._render_loop(), name="sendspin-render")
 
     async def stop(self) -> None:
+        if self._stop and self._task is None and self._render_task is None and self._client is None:
+            return
         self._stop = True
-        for t in (self._task, self._render_task):
-            if t:
-                if t is self._task:
-                    t.cancel()
-                try:
-                    await t
-                except asyncio.CancelledError:
-                    pass
-        if self._client:
+        await drain(self._shutdown())
+
+    async def _shutdown(self) -> None:
+        # Interrupt the connection wait, but let in-flight render I/O finish.
+        tasks = [t for t in (self._task, self._render_task) if t is not None]
+        if self._task is not None:
+            self._task.cancel()
+        try:
+            await asyncio.gather(*tasks, return_exceptions=True)
+            for task in tasks:
+                if not task.cancelled():
+                    task.result()
+        finally:
+            self._task = self._render_task = None
+            client, self._client = self._client, None
+            self.connected = self.streaming = False
             try:
-                await self._client.disconnect()
-            except Exception:
-                pass
-            self._client = None
-        await asyncio.to_thread(self.manager.release_source, "sendspin")
-        self.connected = False
-        self.streaming = False
+                if client is not None:
+                    with suppress(Exception):
+                        await client.disconnect()
+            finally:
+                await asyncio.to_thread(self.manager.release_source, "sendspin")
 
     def _on_visualizer_frames(self, frames: list[Any]) -> None:
         if not self._client:

@@ -11,6 +11,8 @@ WLED AudioReactive V2 UDP packets (UDP 11988) to drive our 12 3D tree visualizer
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import replace
 from functools import reduce
 import hashlib
@@ -21,8 +23,7 @@ import struct
 import time
 from typing import TYPE_CHECKING, Any
 
-from aiohttp import web
-
+from .._async import drain
 from ..devices import DeviceCapabilities
 from ..protocol import LED_COUNT, PALETTES, primary_lan_ip
 from ..rendering.audio_features import AudioState
@@ -30,6 +31,8 @@ from ..rendering.geometry import pixel_spans
 from ..rendering.spatial import STREAM_EFFECTS
 
 if TYPE_CHECKING:
+    from aiohttp import web
+
     from ..engine.device_manager import DeviceManager, H6870Device
 
 _LOGGER = logging.getLogger(__name__)
@@ -70,7 +73,7 @@ def _device_mac_hex(dev_id: str) -> str:
 
 
 class _AudioSyncProtocol(asyncio.DatagramProtocol):
-    def __init__(self, on_packet) -> None:
+    def __init__(self, on_packet: Callable[[dict[str, Any]], None]) -> None:
         self._on_packet = on_packet
 
     def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
@@ -118,6 +121,10 @@ class WledBridge:
     @property
     def active_port(self) -> int:
         return self._bound_port or self.fallback_port
+
+    @property
+    def live_audio(self) -> AudioState | None:
+        return self._audio if self._audiosync_active else None
 
     def status_dict(self) -> dict[str, Any]:
         return {
@@ -449,6 +456,8 @@ class WledBridge:
     # ---------- HTTP Route Registration ----------
 
     def attach_routes(self, app: web.Application, include_root: bool = False) -> None:
+        from aiohttp import web
+
         async def handle_json(_req: web.Request) -> web.Response:
             return web.json_response(self.build_full())
 
@@ -549,16 +558,22 @@ class WledBridge:
         # 1. Optional dedicated HTTP port (default 80) for strict WLED clients
         if self.http_port > 0 and self.http_port != self.fallback_port:
             try:
+                from aiohttp import web
+
                 wled_app = web.Application()
                 self.attach_routes(wled_app, include_root=True)
-                runner = web.AppRunner(wled_app)
+                self._runner = runner = web.AppRunner(wled_app)
                 await runner.setup()
                 site = web.TCPSite(runner, "0.0.0.0", self.http_port)
                 await site.start()
-                self._runner = runner
                 self._bound_port = self.http_port
                 _LOGGER.info("WLED virtual controller HTTP API listening on http://0.0.0.0:%d/json", self.http_port)
+            except ImportError:
+                _LOGGER.warning("Install the server extra for dedicated WLED HTTP support")
             except OSError as exc:
+                if self._runner is not None:
+                    await self._runner.cleanup()
+                    self._runner = None
                 _LOGGER.warning(
                     "Could not bind dedicated WLED port %d (%s); WLED /json API still served on port %d",
                     self.http_port,
@@ -568,6 +583,7 @@ class WledBridge:
 
         # 2. Optional WLED AudioSync V2 UDP listener (multicast 239.0.0.1:11988 + unicast)
         if self.audiosync_port > 0:
+            sock = None
             try:
                 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM, socket.IPPROTO_UDP)
                 sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
@@ -587,10 +603,14 @@ class WledBridge:
                     sock=sock,
                 )
                 self._udp_transport = transport
+                sock = None  # The transport now owns the socket.
                 self._render_task = asyncio.create_task(self._audiosync_render_loop(), name="wled-audiosync-render")
                 _LOGGER.info("WLED AudioSync V2 listening on udp://0.0.0.0:%d (multicast %s)", self.audiosync_port, WLED_AUDIOSYNC_MCAST)
             except OSError as exc:
                 _LOGGER.warning("Could not bind WLED AudioSync UDP port %d: %s", self.audiosync_port, exc)
+            finally:
+                if sock is not None:
+                    sock.close()
 
         # 3. Optional mDNS `_wled._tcp.local.` advertisement
         if self.mdns_enabled:
@@ -611,7 +631,7 @@ class WledBridge:
             mac = _device_mac_hex(primary.id if primary else "h6870")
             name = primary.name if primary else "Govee H6870 Tree"
             svc_name = f"wled-{mac[-6:]}._wled._tcp.local."
-            self._svc_info = ServiceInfo(
+            info = ServiceInfo(
                 type_="_wled._tcp.local.",
                 name=svc_name,
                 addresses=[socket.inet_aton(local_ip)],
@@ -619,8 +639,14 @@ class WledBridge:
                 properties={"mac": mac, "name": name},
                 server=f"govee-h6870-{mac[-6:]}.local.",
             )
-            self._azc = AsyncZeroconf()
-            await self._azc.async_register_service(self._svc_info)
+            azc = AsyncZeroconf()
+            try:
+                await azc.async_register_service(info)
+            except BaseException:
+                with suppress(Exception):
+                    await drain(azc.async_close())
+                raise
+            self._azc, self._svc_info = azc, info
             self._mdns_active = True
             _LOGGER.info("Advertised WLED mDNS service %s at %s:%d", svc_name, local_ip, self.active_port)
         except Exception as exc:
@@ -628,29 +654,32 @@ class WledBridge:
 
     async def stop(self) -> None:
         self._stop = True
-        if self._render_task:
-            try:
-                await self._render_task
-            except asyncio.CancelledError:
-                pass
-            self._render_task = None
-            await asyncio.to_thread(self.manager.release_source, "wled_audiosync")
+        await drain(self._shutdown())
+
+    async def _shutdown(self) -> None:
         if self._udp_transport:
             self._udp_transport.close()
             self._udp_transport = None
-        if self._azc and self._svc_info:
-            try:
-                await self._azc.async_unregister_service(self._svc_info)
-                await self._azc.async_close()
-            except Exception:
-                pass
-        self._azc = None
-        self._svc_info = None
-        self._mdns_active = False
-        if self._runner:
-            try:
-                await self._runner.cleanup()
-            except Exception:
-                pass
-            self._runner = None
-        self._bound_port = 0
+        self._audiosync_active = False
+        try:
+            if self._render_task:
+                try:
+                    await self._render_task
+                finally:
+                    self._render_task = None
+                    await asyncio.to_thread(self.manager.release_source, "wled_audiosync")
+        finally:
+            if self._azc:
+                if self._svc_info:
+                    with suppress(Exception):
+                        await self._azc.async_unregister_service(self._svc_info)
+                with suppress(Exception):
+                    await self._azc.async_close()
+            self._azc = None
+            self._svc_info = None
+            self._mdns_active = False
+            if self._runner:
+                with suppress(Exception):
+                    await self._runner.cleanup()
+                self._runner = None
+            self._bound_port = 0

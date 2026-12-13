@@ -16,13 +16,11 @@ import aiohttp
 from aiohttp import WSMsgType, web
 
 from .. import __version__ as VERSION
-from ..bridges.ddp import DdpArtnetReceiver
-from ..bridges.sendspin import SendspinVisualizerBridge
-from ..bridges.wled import WledBridge
+from ..bridges import BridgeServices, DdpArtnetReceiver, SendspinVisualizerBridge, WledBridge
 from ..effects.mapper_sfm import RedBlueCodebook, TernaryCodebook, solve_sfm_keyframes
 from ..protocol import LED_COUNT, PALETTES, RAZER_COUNT
 from ..rendering import generate_cone_spiral
-from ..rendering.audio import AudioState, MUSIC_VISUALIZERS, SPEECH_MOODS
+from ..rendering.audio import MUSIC_VISUALIZERS, SPEECH_MOODS
 from ..rendering.composer import (
     STARTER_TEMPLATES,
     ComposedEffectRenderer,
@@ -73,50 +71,21 @@ def create_app(
     runtime = EngineRuntime(cfg)
     manager = runtime.manager
     opts = manager.options
-    ddir = cfg.data_dir
-    ddp_rx = DdpArtnetReceiver(
-        manager,
-        ddp_port=cfg.ddp_port,
-        artnet_port=cfg.artnet_port,
-    )
-    sendspin = SendspinVisualizerBridge(
-        manager=manager,
-        url=cfg.sendspin_url,
-        client_name=cfg.sendspin_name,
-        data_dir=ddir,
-        enabled=cfg.sendspin_enabled,
-        latency_ms=cfg.sendspin_latency_ms,
-    )
-    wled = WledBridge(
-        manager=manager,
-        enabled=cfg.wled_enabled,
-        http_port=cfg.wled_port,
-        fallback_port=cfg.api_port,
-        mdns_enabled=cfg.wled_mdns,
-        audiosync_port=cfg.wled_audiosync_port,
-        ddp_port=cfg.ddp_port,
-    )
+    bridges = BridgeServices(manager, cfg)
+    sendspin, wled = bridges.sendspin, bridges.wled
 
     app = web.Application()
     app[KEY_RUNTIME] = runtime
     app[KEY_MANAGER] = manager
-    app[KEY_DDP_RX] = ddp_rx
+    app[KEY_DDP_RX] = bridges.ddp
     app[KEY_SENDSPIN] = sendspin
     app[KEY_WLED] = wled
     app[KEY_CONFIG] = cfg
     app[KEY_OPTIONS] = opts
 
     async def lifecycle(_app):
-        async with runtime:
-            try:
-                ddp_rx.start()
-                sendspin.start()
-                await wled.start()
-                yield
-            finally:
-                await wled.stop()
-                await sendspin.stop()
-                await asyncio.to_thread(ddp_rx.stop)
+        async with runtime, bridges.running():
+            yield
 
     app.cleanup_ctx.append(lifecycle)
 
@@ -586,15 +555,7 @@ def create_app(
                         amode = str(state["audio_mode"])
                         live_src = "synth"
                         if amode == "live":
-                            if sendspin.streaming:
-                                aud = sendspin.audio
-                                live_src = "sendspin"
-                            elif wled._audiosync_active:
-                                aud = wled._audio
-                                live_src = "wled"
-                            else:
-                                aud = AudioState()
-                                live_src = "idle"
+                            live_src, aud = bridges.live_audio()
                         else:
                             aud = synth.sample(
                                 amode,

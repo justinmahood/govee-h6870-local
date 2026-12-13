@@ -1,0 +1,300 @@
+"""Exercise bridge ordering and partial startup without opening listeners."""
+
+import asyncio
+from pathlib import Path
+import sys
+import tempfile
+import threading
+import unittest
+from unittest.mock import AsyncMock, Mock, patch
+
+from govee_h6870.bridges import BridgeServices, DdpArtnetReceiver
+from govee_h6870.engine import EngineConfig, EngineRuntime
+from govee_h6870.engine.server import KEY_DDP_RX, KEY_MANAGER, KEY_RUNTIME, KEY_SENDSPIN, KEY_WLED, create_app
+
+
+class TestReceiver(unittest.TestCase):
+    def test_bind_and_partial_startup_failures_close_sockets(self):
+        receiver = DdpArtnetReceiver(Mock())
+        first, second = Mock(), Mock()
+        second.bind.side_effect = OverflowError("port out of range")
+        with patch("govee_h6870.bridges.ddp.socket.socket", side_effect=[first, second]):
+            with self.assertRaises(OverflowError):
+                receiver.start()
+        first.close.assert_called_once()
+        second.close.assert_called_once()
+
+        sock = Mock()
+        receiver.artnet_port = 0
+        with patch("govee_h6870.bridges.ddp.socket.socket", return_value=sock):
+            sock.bind.side_effect = OSError("busy")
+            with self.assertLogs("govee_h6870.bridges.ddp", level="WARNING"):
+                receiver.start()
+            sock.close.assert_called_once()
+            sock.reset_mock()
+            sock.bind.side_effect = None
+            with patch.object(threading.Thread, "start", side_effect=RuntimeError("cannot start")):
+                with self.assertRaisesRegex(RuntimeError, "cannot start"):
+                    receiver.start()
+            sock.close.assert_called_once()
+
+    def test_continuously_readable_socket_observes_stop(self):
+        receiver = DdpArtnetReceiver(Mock(), artnet_port=0)
+        sock = Mock()
+        entered = threading.Event()
+        packet = (b"packet", ("192.0.2.1", 4048))
+        # Bound the simulated flood so a missing stop check fails without hanging.
+        sock.recvfrom.side_effect = [packet] * 10 + [BlockingIOError()]
+
+        def process(*args):
+            entered.set()
+            receiver._stop.wait(2)
+
+        receiver._handle_ddp = process
+        with patch("govee_h6870.bridges.ddp._make_udp_socket", return_value=sock), \
+                patch("govee_h6870.bridges.ddp.select.select", return_value=([sock], [], [])):
+            receiver.start()
+            try:
+                self.assertTrue(entered.wait(2))
+            finally:
+                receiver.stop()
+        self.assertFalse(receiver._thread.is_alive())
+        sock.recvfrom.assert_called_once()
+        sock.close.assert_called_once()
+
+
+class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        tmp = self.enterContext(tempfile.TemporaryDirectory())
+        self.config = EngineConfig(
+            data_dir=Path(tmp), auto_discover=False, ddp_port=0, artnet_port=0,
+            wled_port=0, wled_audiosync_port=0, wled_mdns=False, sendspin_enabled=False,
+            devices=[{"driver": "virtual", "device_id": "desk", "pixel_count": 37}],
+        )
+
+    async def test_http_host_owns_runtime_outside_the_bridge_lifetime(self):
+        app = create_app(self.config)
+        runtime = app[KEY_RUNTIME]
+        manager = app[KEY_MANAGER]
+        self.assertIs(manager, runtime.manager)
+        receiver, sendspin, wled = app[KEY_DDP_RX], app[KEY_SENDSPIN], app[KEY_WLED]
+        order = []
+        loop_thread = threading.get_ident()
+
+        def record(step):
+            self.assertTrue(runtime.running)
+            self.assertIn("desk", manager.devices)
+            self.assertFalse(manager.devices["desk"]._closed)
+            order.append(step)
+
+        def stop_receiver():
+            self.assertNotEqual(threading.get_ident(), loop_thread)
+            record("ddp stop")
+
+        receiver.start = lambda: record("ddp start")
+        receiver.stop = stop_receiver
+        sendspin.start = lambda: record("sendspin start")
+        sendspin.stop = AsyncMock(side_effect=lambda: record("sendspin stop"))
+        wled.start = AsyncMock(side_effect=lambda: record("wled start"))
+        wled.stop = AsyncMock(side_effect=lambda: record("wled stop"))
+        app.freeze()
+        await app.startup()
+        await app.cleanup()
+        self.assertFalse(runtime.running)
+        self.assertTrue(manager.devices["desk"]._closed)
+        self.assertEqual(order, ["ddp start", "sendspin start", "wled start",
+                                 "wled stop", "sendspin stop", "ddp stop"])
+
+    async def test_partial_startup_unwinds_started_services_and_devices(self):
+        app = create_app(self.config)
+        receiver, sendspin, wled = app[KEY_DDP_RX], app[KEY_SENDSPIN], app[KEY_WLED]
+        receiver.stop = Mock()
+        sendspin.start = Mock(side_effect=OSError("sendspin failed"))
+        sendspin.stop = AsyncMock()
+        wled.start = AsyncMock()
+        wled.stop = AsyncMock()
+        app.freeze()
+        with self.assertRaisesRegex(OSError, "sendspin failed"):
+            await app.startup()
+        await app.cleanup()
+        receiver.stop.assert_called_once_with()
+        sendspin.stop.assert_awaited_once_with()
+        wled.start.assert_not_awaited()
+        wled.stop.assert_not_awaited()
+        self.assertTrue(app[KEY_MANAGER].devices["desk"]._closed)
+        self.assertFalse(app[KEY_RUNTIME].running)
+
+    async def test_shutdown_error_does_not_skip_other_bridges(self):
+        runtime = EngineRuntime(self.config)
+        bridges = BridgeServices(runtime.manager, self.config)
+        bridges.ddp.stop = Mock()
+        bridges.sendspin.stop = AsyncMock()
+        bridges.wled.stop = AsyncMock(side_effect=OSError("stop failed"))
+        with self.assertRaisesRegex(OSError, "stop failed"):
+            async with runtime, bridges.running():
+                pass
+        bridges.ddp.stop.assert_called_once_with()
+        bridges.sendspin.stop.assert_awaited_once_with()
+        self.assertTrue(runtime.manager.devices["desk"]._closed)
+        with self.assertRaises(RuntimeError):
+            async with bridges.running():
+                self.fail("Bridge services started twice")
+
+    async def test_cancelled_wled_start_unwinds_all_services(self):
+        runtime = EngineRuntime(self.config)
+        bridges = BridgeServices(runtime.manager, self.config)
+        entered = asyncio.Event()
+
+        async def start():
+            entered.set()
+            await asyncio.Future()
+
+        bridges.wled.start = start
+        bridges.wled.stop = AsyncMock()
+        bridges.sendspin.stop = AsyncMock()
+        bridges.ddp.stop = Mock()
+
+        async def run():
+            async with runtime, bridges.running():
+                self.fail("Cancelled start reached the body")
+
+        owner = asyncio.create_task(run())
+        await asyncio.wait_for(entered.wait(), 2)
+        owner.cancel()
+        with self.assertRaises(asyncio.CancelledError):
+            await owner
+        bridges.wled.stop.assert_awaited_once()
+        bridges.sendspin.stop.assert_awaited_once()
+        bridges.ddp.stop.assert_called_once()
+        self.assertTrue(runtime.manager.devices["desk"]._closed)
+
+    async def test_cancelled_teardown_waits_for_ddp_before_closing_devices(self):
+        runtime = EngineRuntime(self.config)
+        bridges = BridgeServices(runtime.manager, self.config)
+        entered, release = threading.Event(), threading.Event()
+
+        def blocked_stop():
+            entered.set()
+            release.wait(3)
+
+        bridges.ddp.stop = blocked_stop
+
+        async def run():
+            async with runtime, bridges.running():
+                pass
+
+        owner = asyncio.create_task(run())
+        try:
+            self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+            for _ in range(2):
+                owner.cancel()
+                await asyncio.sleep(0)
+                self.assertTrue(runtime.running)
+                self.assertFalse(owner.done())
+        finally:
+            release.set()
+        with self.assertRaises(asyncio.CancelledError):
+            await owner
+        self.assertTrue(runtime.manager.devices["desk"]._closed)
+
+    async def test_wled_cancelled_stop_waits_for_render_before_release(self):
+        async with EngineRuntime(self.config) as runtime:
+            wled = BridgeServices(runtime.manager, self.config).wled
+            entered, release = threading.Event(), threading.Event()
+            events = []
+
+            def render():
+                entered.set()
+                release.wait(3)
+                events.append("render")
+
+            wled._render_task = asyncio.create_task(asyncio.to_thread(render))
+            with patch.object(runtime.manager, "release_source", side_effect=events.append):
+                self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                stop = asyncio.create_task(wled.stop())
+                try:
+                    await asyncio.sleep(0)
+                    stop.cancel()
+                    await asyncio.sleep(0)
+                    self.assertFalse(stop.done())
+                finally:
+                    release.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await stop
+            self.assertEqual(events, ["render", "wled_audiosync"])
+            self.assertIsNone(wled._render_task)
+
+    async def test_failed_wled_registration_closes_mdns_and_unbound_runner(self):
+        self.config.wled_port = 80
+        self.config.wled_mdns = True
+        async with EngineRuntime(self.config) as runtime:
+            wled = BridgeServices(runtime.manager, self.config).wled
+            runner, site, azc = AsyncMock(), AsyncMock(), AsyncMock()
+            site.start.side_effect = OSError("busy")
+            azc.async_register_service.side_effect = OSError("name in use")
+            modules = {"zeroconf": Mock(), "zeroconf.asyncio": Mock(AsyncZeroconf=Mock(return_value=azc))}
+            with (
+                patch.dict(sys.modules, modules),
+                patch("govee_h6870.bridges.wled.primary_lan_ip", return_value="192.0.2.1"),
+                patch("aiohttp.web.AppRunner", return_value=runner),
+                patch("aiohttp.web.TCPSite", return_value=site),
+                self.assertLogs("govee_h6870.bridges.wled", level="WARNING"),
+            ):
+                await wled.start()
+            runner.cleanup.assert_awaited_once()
+            azc.async_close.assert_awaited_once()
+            self.assertIsNone(wled._runner)
+            self.assertIsNone(wled._azc)
+            self.assertIsNone(wled._svc_info)
+            self.assertFalse(wled._mdns_active)
+            await wled.stop()
+            azc.async_unregister_service.assert_not_awaited()
+            azc.async_close.assert_awaited_once()
+
+    async def test_sendspin_render_failure_still_disconnects_and_releases_once(self):
+        async with EngineRuntime(self.config) as runtime:
+            bridge = BridgeServices(runtime.manager, self.config).sendspin
+            client = bridge._client = AsyncMock()
+            bridge.streaming = bridge.connected = True
+            bridge._task = asyncio.create_task(asyncio.sleep(10))
+            bridge._render_task = asyncio.create_task(AsyncMock(side_effect=OSError("render failed"))())
+            with patch.object(runtime.manager, "release_source") as release:
+                with self.assertRaisesRegex(OSError, "render failed"):
+                    await bridge.stop()
+                await bridge.stop()
+            client.disconnect.assert_awaited_once()
+            release.assert_called_once_with("sendspin")
+            self.assertFalse(bridge.streaming or bridge.connected)
+            self.assertIsNone(bridge._client)
+            self.assertIsNone(bridge._task)
+            self.assertIsNone(bridge._render_task)
+
+    async def test_wled_releases_resources_on_partial_bind_and_release_failure(self):
+        self.config.wled_audiosync_port = 11988
+        async with EngineRuntime(self.config) as runtime:
+            wled = BridgeServices(runtime.manager, self.config).wled
+            with patch("govee_h6870.bridges.wled.socket.socket") as sock:
+                sock.return_value.bind.side_effect = OSError("busy")
+                with self.assertLogs("govee_h6870.bridges.wled", level="WARNING"):
+                    await wled.start()
+                sock.return_value.close.assert_called_once_with()
+            runner = wled._runner = AsyncMock()
+            zeroconf = wled._azc = AsyncMock()
+            wled._svc_info = Mock()
+            zeroconf.async_unregister_service.side_effect = OSError("offline")
+            wled._render_task = asyncio.create_task(asyncio.sleep(0))
+            with patch.object(runtime.manager, "release_source", side_effect=OSError("release failed")):
+                with self.assertRaisesRegex(OSError, "release failed"):
+                    await wled.stop()
+            zeroconf.async_close.assert_awaited_once()
+            runner.cleanup.assert_awaited_once()
+
+    async def test_designer_prefers_sendspin_then_wled_then_idle(self):
+        async with EngineRuntime(self.config) as runtime:
+            bridges = BridgeServices(runtime.manager, self.config)
+            self.assertEqual(bridges.live_audio()[0], "idle")
+            bridges.wled._on_audiosync_packet({"fft": [0.5] * 16, "sample_smth": 100, "sample_peak": 0})
+            source, sample = bridges.live_audio()
+            self.assertEqual((source, sample.bass), ("wled", 0.5))
+            bridges.sendspin.streaming = True
+            self.assertEqual(bridges.live_audio(), ("sendspin", bridges.sendspin.audio))

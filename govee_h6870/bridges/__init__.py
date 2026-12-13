@@ -2,9 +2,11 @@
 
 from .ddp import DdpArtnetReceiver
 from .sendspin import RENDER_FPS, SendspinVisualizerBridge
+from .services import BridgeServices
 from .wled import WledBridge, parse_wled_audiosync_v2
 
 __all__ = [
+    "BridgeServices",
     "DdpArtnetReceiver",
     "RENDER_FPS",
     "SendspinVisualizerBridge",
