@@ -210,6 +210,8 @@ class ModulatorSpec:
             curve = "linear"
         lo = _finite(float(raw.get("min", raw.get("min_val", 0.0))))
         hi = _finite(float(raw.get("max", raw.get("max_val", 1.0))))
+        if not math.isfinite(hi - lo):
+            raise ValueError("Modulator range must be finite")
         hz = max(0.05, min(5.0, _finite(float(raw.get("lfo_hz", 0.4)))))
         return cls(source=source, target=target, min_val=lo, max_val=hi, curve=curve, lfo_hz=hz)
 
@@ -331,11 +333,10 @@ class EffectPreset:
 
     @classmethod
     def from_dict(cls, raw: Mapping[str, Any]) -> EffectPreset:
-        name = str(raw.get("name", "")).strip()
-        if not name:
+        name = raw.get("name")
+        if not isinstance(name, str) or not name.strip():
             raise ValueError("Preset name is required")
-        if len(name) > 64:
-            name = name[:64]
+        name = name.strip()[:64]
         pid = slugify_preset_id(raw.get("id") or name)
         category = str(raw.get("category", "both")).strip().lower()
         if category not in CATEGORIES:

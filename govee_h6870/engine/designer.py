@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import AsyncIterator, Callable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field, replace
+import inspect
 import logging
 import time
 from typing import TYPE_CHECKING, Any, Literal
@@ -103,6 +104,8 @@ class DesignerSession:
     """One preview with its own renderer, audio generator and optional output lease."""
 
     def __init__(self, engine: EngineRuntime, live_audio: LiveAudio | None) -> None:
+        if live_audio is not None and (not callable(live_audio) or inspect.iscoroutinefunction(live_audio)):
+            raise ValueError("Expected a synchronous live_audio callback")
         self._engine = engine
         self._live_audio = live_audio
         self._synth = SyntheticAudioGenerator()
@@ -128,6 +131,8 @@ class DesignerSession:
         async with self._lock:
             self._check_open()
             previous = self._settings.target
+            if "manual" in changes:
+                changes["manual"] = {**self._settings.manual, **changes["manual"]}
             settings = replace(self._settings, **changes)
             switched = previous is not None and (
                 settings.target is None or previous._target is not settings.target._target
@@ -199,7 +204,11 @@ class DesignerSession:
                 if isinstance(target, StrandGroup):
                     target.push_designer_frame(pixels, label, self._source, layout=layout)
                 else:
-                    target.push_designer_frame(pixels, label, self._source)
+                    try:
+                        target.push_designer_frame(pixels, label, self._source)
+                    except OSError as exc:
+                        # As for group members, skip a failed write and try the next frame.
+                        _LOGGER.debug("Designer frame skipped for %s: %s", target.id, exc)
             return True
 
         disabled: Literal["off", "unavailable"] | None = None
@@ -217,6 +226,17 @@ class DesignerSession:
                 self._settings = replace(settings, live_output=False)
         return DesignerFrame(tuple(pixels), audio, source, disabled)
 
+    def _sample_live(self) -> tuple[str, AudioState]:
+        if self._live_audio is None:
+            return "idle", AudioState()
+        sample = self._live_audio()
+        if inspect.iscoroutine(sample):
+            sample.close()
+        if (not isinstance(sample, tuple) or len(sample) != 2
+                or not isinstance(sample[0], str) or not isinstance(sample[1], AudioState)):
+            raise ValueError("live_audio must return a source name and AudioState")
+        return sample[0], deepcopy(sample[1])
+
     async def frames(self) -> AsyncIterator[DesignerFrame]:
         """Pull frames at up to 25 FPS. A paused session waits without rendering."""
         while self._engine.running and not self._closed:
@@ -230,8 +250,7 @@ class DesignerSession:
                     continue
                 now = time.monotonic()
                 if settings.audio_mode == "live":
-                    source, audio = self._live_audio() if self._live_audio else ("idle", AudioState())
-                    audio = deepcopy(audio)
+                    source, audio = self._sample_live()
                 else:
                     source = "synth"
                     audio = self._synth.sample(settings.audio_mode, now, bpm=settings.bpm, manual=settings.manual)
@@ -239,7 +258,11 @@ class DesignerSession:
             if self._closed or not self._engine.running:
                 return
             yield frame
-            await asyncio.sleep(max(0.008, 0.04 - (time.monotonic() - now)))
+            if self._closed or not self._engine.running:
+                return
+            remaining = 0.04 - (time.monotonic() - now)
+            if remaining > 0:
+                await asyncio.sleep(remaining)
 
     async def _close(self) -> None:
         self._closed = True
