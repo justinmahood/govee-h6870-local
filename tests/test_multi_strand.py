@@ -563,6 +563,12 @@ class TestMultiStrandServer(AioHTTPTestCase):
         self.assertFalse(manager._subscribers)
 
     async def test_replacement_during_command_body_returns_not_found(self):
+        await self._replace_during_read(patch_config=False)
+
+    async def test_replacement_during_patch_body_returns_not_found(self):
+        await self._replace_during_read(patch_config=True)
+
+    async def _replace_during_read(self, patch_config):
         engine = self.app[KEY_RUNTIME]
         manager = engine.manager
         config = {"driver": "virtual", "device_id": "desk", "pixel_count": 2}
@@ -581,9 +587,11 @@ class TestMultiStrandServer(AioHTTPTestCase):
                     target_id = "desk"
                 else:
                     target_id = (await engine.create_group(name="Room", member_ids=["desk"])).id
-                path = f"/api/{kind}s/{target_id}/command"
+                path = f"/api/{kind}s/{target_id}"
                 with patch.object(web.Request, "json", slow_read):
-                    command = asyncio.create_task(self.client.post(path, json={"on": True}))
+                    request = (self.client.patch(path, json={"name": "Wrong"}) if patch_config
+                               else self.client.post(path + "/command", json={"on": True}))
+                    command = asyncio.create_task(request)
                     try:
                         await asyncio.wait_for(started.wait(), 2)
                         if kind == "device":
@@ -598,6 +606,8 @@ class TestMultiStrandServer(AioHTTPTestCase):
                     response = await command
                 self.assertEqual(response.status, 404)
                 self.assertEqual(await response.json(), {"error": f"Unknown {kind} {target_id}"})
+                replacement = (engine.devices if kind == "device" else engine.groups)[target_id]
+                self.assertNotEqual((await replacement.snapshot())["name"], "Wrong")
                 self.assertFalse((await engine.devices["desk"].snapshot())["on"])
                 if kind == "group":
                     self.assertFalse((await engine.groups[target_id].snapshot())["on"])
@@ -706,6 +716,69 @@ class TestMultiStrandServer(AioHTTPTestCase):
             self.assertEqual(response.status, 400)
             self.assertIn("error", await response.json())
         self.assertFalse(self.app[KEY_RUNTIME].devices)
+
+    async def test_inventory_payloads_require_complete_valid_membership(self):
+        engine = self.app[KEY_RUNTIME]
+        desk = await engine.add_device({"driver": "virtual", "device_id": "desk", "pixel_count": 2})
+        values = {"name": "Pair", "member_ids": ["desk"], "id": "My Room"}
+        for change in ({"member_ids": ["desk", "gone"]}, {"member_ids": "desk"}, {"arrangement": "bad"},
+                       {"offsets": {"desk": [1, 2]}}, {"id": 42}):
+            response = await self.client.post("/api/groups", json={**values, **change})
+            self.assertEqual(response.status, 400)
+        self.assertFalse(engine.groups)
+        created = await self.client.post("/api/groups", json=values)
+        obj = await created.json()
+        self.assertEqual(obj["group"]["id"], "my_room")
+        self.assertEqual(obj["groups"], [obj["group"]])
+        for gid, status in (("my_room", 400), ("unknown", 404)):
+            patch_response = await self.client.patch("/api/groups/" + gid, json={"member_ids": ["gone"]})
+            self.assertEqual(patch_response.status, status)
+        for url in ("/api/devices/desk", "/api/groups/my_room"):
+            for raw in ("[", "[]", '{"name":42}'):
+                self.assertEqual((await self.client.patch(url, data=raw)).status, 400)
+        for path in ("/api/devices", "/api/groups", "/api/devices/reorder"):
+            self.assertEqual((await self.client.post(path, data="[")).status, 400)
+        self.assertEqual((await self.client.post("/api/devices/reorder", json={"device_ids": [1]})).status, 400)
+        await desk.remove()
+        with self.assertRaises(KeyError):
+            await desk.inventory()
+
+    async def test_lan_address_and_http_registration_reuse_the_same_device(self):
+        engine = self.app[KEY_RUNTIME]
+        address = "192.0.2.1"
+        first = await engine.add_lan_address(address, suggested_id="desk", name="Desk")
+        again = await engine.add_lan_address(address, suggested_id="other")
+        self.assertEqual(first.id, again.id)
+        for _ in range(2):
+            resp = await self.client.post("/api/devices", json={"ip": address, "device_id": "second"})
+            self.assertEqual(resp.status, 200)
+            payload = await resp.json()
+            self.assertEqual(payload["device"]["id"], first.id)
+            self.assertEqual(payload["devices"], [await first.snapshot()])
+
+    async def test_removal_between_commit_and_response(self):
+        engine = self.app[KEY_RUNTIME]
+        await engine.add_device({"driver": "virtual", "device_id": "desk", "pixel_count": 2})
+        inventory = RuntimeTarget.inventory
+
+        async def removed(target):
+            await target.remove()
+            return await inventory(target)
+
+        for kind, body in (
+            ("group", {"name": "Room", "member_ids": ["desk"]}),
+            ("device", {"driver": "virtual", "device_id": "other", "pixel_count": 2}),
+        ):
+            path = f"/api/{kind}s"
+            with patch.object(RuntimeTarget, "inventory", removed):
+                response = await self.client.post(path, json=body)
+                self.assertEqual(response.status, 404)
+                self.assertIn("removed during registration", (await response.json())["error"])
+            created = await (await self.client.post(path, json=body)).json()
+            with patch.object(RuntimeTarget, "inventory", removed):
+                response = await self.client.patch(path + "/" + created[kind]["id"], json={"name": "Updated"})
+                self.assertEqual(response.status, 404)
+                self.assertIn("removed after update", (await response.json())["error"])
 
     async def test_physical_id_collision_stays_addressable(self):
         for i, raw_id in enumerate(("a_b", "a/b", "a\x00b"), 1):

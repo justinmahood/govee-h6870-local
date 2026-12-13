@@ -118,6 +118,15 @@ class RuntimeTarget:
 
         return await self._with_inventory(update)
 
+    async def inventory(self) -> list[dict[str, Any]]:
+        """List targets of the same kind while this registration is still current."""
+        def read(_manager: DeviceManager) -> list[dict[str, Any]]:
+            if isinstance(self._target, StrandGroup):
+                return self._engine._snapshot(devices=False)["groups"]
+            return self._engine._snapshot(groups=False)["devices"]
+
+        return await self._with_inventory(read)
+
     async def remove(self) -> list[dict[str, Any]]:
         """Delete this registration and return the remaining targets of its kind."""
         def remove(manager: DeviceManager) -> list[dict[str, Any]]:
@@ -247,6 +256,14 @@ class EngineRuntime:
             return RuntimeTarget(self, self.manager.add_device(row))
 
         return await self._call(add)
+
+    async def add_lan_address(
+        self, ip: str, *, suggested_id: str | None = None,
+        name: str | None = None, sku: str = "H6870",
+    ) -> RuntimeTarget:
+        """Find a LAN device by IP or add one, allocating a unique ID if necessary."""
+        device = await self._call(lambda: self.manager._add_device(ip, suggested_id, name, sku))
+        return RuntimeTarget(self, device)
 
     async def reorder_devices(self, device_ids: list[str]) -> list[dict[str, Any]]:
         """Move known IDs to the front, retaining the relative order of the rest."""
