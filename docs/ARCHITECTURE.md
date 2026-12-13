@@ -381,6 +381,8 @@ REST inventory edits, light commands, virtual frame reads, map reads, fixed-angl
 
 To host the bridges yourself, use `async with BridgeServices(engine, config).running()` inside the runtime context. An enabled Sendspin client with a URL reserves the Sendspin input. An enabled WLED bridge with a positive AudioSync port reserves the AudioSync input. The bridges keep their reservations between streams and release them on shutdown. Disable an input in the bridge configuration to supply your own samples on that channel. The older constructor accepting a standalone `DeviceManager` remains available for hosts that manage their own producer lifetimes.
 
+Bridge startup checks the runtime and event loop before opening listeners. If the host stops the runtime early, active audio loops exit on their next input operation. Leave the bridge context to close the listeners. During normal playback, a failed restore at stream end or idle timeout logs a warning and the bridge can receive the next stream. A restore error during explicit shutdown still propagates after cleanup.
+
 The server uses aiohttp. Local animation loops and the DDP/Art-Net receiver run on worker threads. Sendspin and WLED AudioSync schedule audio snapshots on the event loop and hand rendering and delivery to the engine on worker threads. The Home Assistant add-on launches the server, and the HACS integration is a client of its REST and WebSocket APIs.
 
 The package has no mandatory dependencies. Install `[server]` for HTTP, WebSocket, and Virtual WLED discovery, `[sendspin]` for Music Assistant's Sendspin protocol, or `[ble]` for direct Bluetooth control. The browser assets are served from `govee_h6870/engine/static/`.

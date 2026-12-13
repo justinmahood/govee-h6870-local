@@ -25,6 +25,7 @@ from typing import TYPE_CHECKING, Any
 from .._async import drain
 from ..devices import DeviceCapabilities
 from ..engine.inputs import AudioInput
+from ..engine.runtime import EngineNotRunningError
 from ..protocol import LED_COUNT, PALETTES, primary_lan_ip
 from ..rendering.audio_features import AudioState
 from ..rendering.geometry import pixel_spans
@@ -543,9 +544,17 @@ class WledBridge:
                     self._audiosync_active = False
                     self._audio.playing = False
                     self.manager.broadcast("wled_status", {"wled": self.status_dict()})
-                    await self.audio_input.release()
+                    try:
+                        await self.audio_input.release()
+                    except EngineNotRunningError:
+                        return
+                    except OSError as exc:
+                        _LOGGER.warning("Could not restore lights after WLED AudioSync: %s", exc)
                 else:
-                    await self.audio_input.push(self._audio)
+                    try:
+                        await self.audio_input.push(self._audio)
+                    except EngineNotRunningError:
+                        return
             sleep_s = period - (time.monotonic() - t0)
             await asyncio.sleep(max(0.005, sleep_s))
 
@@ -668,7 +677,8 @@ class WledBridge:
                     await self._render_task
                 finally:
                     self._render_task = None
-                    await self.audio_input.release()
+                    with suppress(EngineNotRunningError):
+                        await self.audio_input.release()
         finally:
             if self._azc:
                 if self._svc_info:

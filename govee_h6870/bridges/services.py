@@ -54,6 +54,8 @@ class BridgeServices:
         """Start after device initialization and unwind before the runtime closes."""
         if self._used:
             raise RuntimeError("Bridge services can only be started once")
+        if self._runtime is not None:
+            self._runtime._require_running()
         self._used = True
         cleanup = AsyncExitStack()
         try:
