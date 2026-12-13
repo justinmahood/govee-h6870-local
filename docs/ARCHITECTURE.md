@@ -42,11 +42,12 @@ The [control library](../govee_h6870/protocol/README.md) owns discovery, LAN and
 | --- | --- | --- | --- |
 | `govee_h6870/protocol/` | `govee-h6870-control` | `govee_h6870_control` | Standalone device control |
 | `govee_h6870/rendering/` | `govee-h6870-rendering` | `govee_h6870_rendering` | Logical frames, effects, music, presets and xLights export |
+| `govee_h6870/` | `govee-h6870-engine` | `govee_h6870_engine` | Headless runtime, device drivers, groups, presets, calibration and live inputs |
 | Repository root | `govee-h6870` | `govee_h6870` | Control, rendering, engine, bridges and Web UI |
 
-Build either standalone library directly from its directory. Each has an independent version and needs only the standard library for its core features. The engine wheel bundles those same sources under `govee_h6870.protocol` and `govee_h6870.rendering`. Existing CLI scripts, installations and add-on builds remain self-contained.
+Each standalone library builds from its own directory and has an independent version. Control and rendering use only the standard library for their core features. The [standalone engine](../govee_h6870/standalone/README.md) depends on those two distributions. The application wheel bundles the same sources under `govee_h6870.protocol`, `govee_h6870.rendering` and `govee_h6870.engine`. Existing CLI scripts, installations and add-on builds remain self-contained.
 
-All three wheels can be installed together. Pick one import path per component because Python loads separate classes for each path. Exchange RGB tuples or preset JSON between installations. The former `govee_h6870.scenes.catalog` path re-exports the bundled catalog.
+Pick one import path per component because Python loads separate classes for each path. Exchange RGB tuples or preset JSON between installations. The former `govee_h6870.scenes.catalog` path re-exports the bundled catalog.
 
 ## Server application
 

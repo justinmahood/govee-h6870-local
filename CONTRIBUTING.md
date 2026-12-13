@@ -23,14 +23,18 @@ For WLED performance changes, run `PYTHONPATH=. python scripts/benchmark_wled.py
 
 Run `python -m unittest discover -s tests -p 'test_control.py' -v` for offline packet and catalog tests. Use `-p 'test_rendering.py'` for portable effects and layouts, or `-p 'test_outputs.py'` for bundled device capabilities and hardware mapping. Run `python -B -S -m unittest discover -s tests -p 'test_headless.py'` to exercise the embedded engine without site packages. Use `-p 'test_events.py'` for subscription delivery, slow readers and shutdown.
 
-For packaging changes, build all three wheels from their source distributions and test them in fresh environments.
+For packaging changes, build all four wheels from their source distributions and test them in fresh environments.
 
 ```bash
-python -m pip install build "setuptools>=77" wheel
+python -m pip install build "setuptools>=77" wheel "hatchling>=1.27"
 ./scripts/check_packages.sh
 ```
 
-The script uses the current Python build tools and installs the artifacts locally without downloading runtime dependencies. It tests control and rendering separately and in the bundle, runs the headless tests against the base wheel, then installs all three together. It checks for file collisions and feeds a rendered frame through both control encoders.
+The script uses the current Python build tools and resolves dependencies from local wheels. It tests control and rendering separately, checks that the standalone engine uses both wheels, and runs the headless suite against the base application wheel.
+
+The standalone engine build starts at `govee_h6870/pyproject.toml`. Hatchling maps the shared sources into `govee_h6870_engine`. Keep the imports under `govee_h6870/standalone/` aligned with the engine's control and rendering dependencies. They re-export the installed types and functions. Keep all implementations in the shared sources.
+
+Hatchling's path remapping prevents editable installs of `./govee_h6870`. Use `python -m pip install ./govee_h6870/protocol ./govee_h6870/rendering ./govee_h6870` to test the standalone engine. The root application still supports `pip install -e ".[server]"`.
 
 ## Where changes belong
 
