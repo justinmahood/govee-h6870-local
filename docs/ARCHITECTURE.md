@@ -225,7 +225,9 @@ async with engine.audio_input() as music:
 
 Supply levels in the range 0–1, 16 spectrum bins and optional RGB album colors. Each push copies mutable data and waits for routing on a worker thread. The producer supplies the cadence. The engine applies per-strand rate limits and arbitration, so completion does not guarantee a physical write. A driver I/O error on one output can skip that frame while other outputs continue.
 
-Use `await music.release()` when playback ends. This releases the channel's device and group leases and clears Sendspin speech when that stream ends. You can push again within the same context. An idle release does nothing. Context exit and engine shutdown drain in-flight writes and release active streams. Use all audio methods on the engine's event loop.
+Use `await music.release()` when playback ends. This releases the channel's device and group leases and clears Sendspin speech when that stream ends. You can push again within the same context. An idle release does nothing. Use all audio methods on the engine's event loop.
+
+Once context exit or engine shutdown begins, queued calls are rejected. Cleanup waits for in-flight writes, including slow group members, before releasing active streams. A device or group restore failure can raise `OSError` from `release()`, context exit or `engine.stop()`. The engine still attempts the remaining restores. Drivers should bound their own I/O waits.
 
 ### Arm the speech visualizer
 
