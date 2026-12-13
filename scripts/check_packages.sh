@@ -15,6 +15,7 @@ COPYFILE_DISABLE=1 tar --exclude='build' --exclude='dist' --exclude='*.egg-info'
   -cf - govee_h6870 | tar -xf - -C "$tmp/bundle"
 cp -R "$tmp/bundle/govee_h6870/protocol" "$tmp/control"
 cp -R "$tmp/bundle/govee_h6870/rendering" "$tmp/rendering"
+cp -R "$tmp/bundle/govee_h6870" "$tmp/engine"
 cp tests/test_control.py tests/test_rendering.py tests/test_outputs.py tests/test_headless.py \
   tests/test_events.py tests/test_inventory.py tests/test_driver_registry.py tests/test_runtime_drivers.py \
   tests/test_driver_discovery.py tests/test_runtime_presets.py tests/test_runtime_calibration.py \
@@ -22,10 +23,12 @@ cp tests/test_control.py tests/test_rendering.py tests/test_outputs.py tests/tes
   tests/test_runtime_audio.py tests/test_runtime_pixels.py tests/test_runtime_controls.py "$tmp/tests/"
 cd "$tmp"
 
-for name in control rendering bundle; do
+for name in control rendering engine bundle; do
   python -m build --no-isolation --outdir "$name-dist" "$name"
   python -m venv "$name-env"
-  "$name-env/bin/python" -I -m pip install --no-index --no-deps "$name-dist"/*.whl
+  # Let pip resolve the declared dependencies using only the wheels built here.
+  "$name-env/bin/python" -I -m pip install --no-index --find-links control-dist \
+    --find-links rendering-dist "$name-dist"/*.whl
   "$name-env/bin/python" -I -m pip check
 done
 
@@ -36,6 +39,7 @@ import govee_h6870_control as control
 
 assert find_spec("govee_h6870") is None
 assert find_spec("govee_h6870_rendering") is None
+assert find_spec("govee_h6870_engine") is None
 assert find_spec("govee_h6870_control.ble") is not None
 assert files(control).joinpath("py.typed").is_file()
 for name in ("engine", "effects", "bridges", "server", "rendering", "outputs"):
@@ -52,6 +56,7 @@ import govee_h6870_rendering as rendering
 
 assert find_spec("govee_h6870") is None
 assert find_spec("govee_h6870_control") is None
+assert find_spec("govee_h6870_engine") is None
 assert files(rendering).joinpath("py.typed").is_file()
 for name in ("engine", "effects", "bridges", "server", "protocol", "outputs", "devices", "calibration"):
     assert find_spec(f"govee_h6870_rendering.{name}") is None
@@ -59,6 +64,29 @@ for name in rendering.__all__:
     getattr(rendering, name)
 PY
 rendering-env/bin/python -I -m unittest discover -s tests -p test_rendering.py
+
+engine-env/bin/python -I - <<'PY'
+from importlib.metadata import distribution
+from importlib.resources import files
+from importlib.util import find_spec
+import govee_h6870_control as control
+import govee_h6870_engine as engine
+from govee_h6870_engine import protocol
+from govee_h6870_rendering import FrameOutput
+from govee_h6870_rendering.audio_features import AudioState
+
+assert find_spec("govee_h6870") is None
+for module in ("bridges", "server", "engine.server"):
+    assert find_spec(f"govee_h6870_engine.{module}") is None
+assert not distribution("govee-h6870-engine").entry_points
+assert files(engine).joinpath("py.typed").is_file()
+assert engine.AudioState is AudioState
+assert engine.FrameOutput is FrameOutput
+assert protocol.GoveeLanClient is control.GoveeLanClient
+assert protocol.SceneCatalog is control.SceneCatalog
+for name in engine.__all__:
+    getattr(engine, name)
+PY
 
 bundle-env/bin/python -I - <<'PY'
 from importlib.metadata import distribution
@@ -99,6 +127,8 @@ for name in engine.__all__:
 assert issubclass(GroupCommandError, OSError)
 assert find_spec("govee_h6870_control") is None
 assert find_spec("govee_h6870_rendering") is None
+assert find_spec("govee_h6870_engine") is None
+assert find_spec("govee_h6870.standalone") is None
 for module in ("govee_h6870.engine.server", "govee_h6870.server", "govee_h6870.bridges", "aiohttp", "homeassistant", "aiosendspin", "zeroconf"):
     assert module not in sys.modules, module
 assert SceneCatalog is LegacyCatalog
@@ -153,4 +183,4 @@ mapped = standalone.map_250_to_243(frame)
 assert len(mapped) == standalone.RAZER_COUNT
 assert standalone.build_razer_frame(mapped) == bundled.build_razer_frame(bundled.map_250_to_243(frame))
 PY
-echo "Verified standalone control, standalone rendering, the engine bundle and all three together."
+echo "Verified standalone control, rendering and engine, and the application bundle."
