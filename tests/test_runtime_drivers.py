@@ -8,6 +8,8 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
+from govee_h6870.devices import DeviceCapabilities, DeviceDriver
+from govee_h6870.engine.registration import validate_device_entry
 from govee_h6870.engine import DriverConfig, DriverRegistry, EngineConfig, EngineRuntime
 from govee_h6870.outputs import VirtualDriver
 
@@ -117,6 +119,109 @@ class TestRuntimeDrivers(unittest.IsolatedAsyncioTestCase):
             await EngineRuntime(self.config).start()
         self.assertEqual(self.file.read_bytes(), saved)
 
+    def test_registry_names_and_option_validation(self):
+        for name in ("panel", "virtual", "h6870"):
+            self.assertIn(name, self.registry)
+        for name in ([], {}, None, "other"):
+            self.assertNotIn(name, self.registry)
+        with self.assertRaisesRegex(TypeError, "DriverRegistry"):
+            EngineRuntime(self.config, drivers={})
+        for row in ({"ip": "192.0.2.1", "options": {}},
+                    {"driver": "virtual", "device_id": "desk", "pixel_count": 3, "options": {}},
+                    {**self.entry, "options": None}, {**self.entry, "options": {"x": float("inf")}}):
+            with self.subTest(row=row), self.assertRaisesRegex(ValueError, "options"):
+                validate_device_entry(row, drivers=self.registry)
+
+    async def test_bad_entries_have_consistent_errors(self):
+        nested = []
+        for _ in range(1500):
+            nested = [nested]
+        async with EngineRuntime(self.config, drivers=self.registry) as engine:
+            with self.assertRaises(ValueError):
+                await engine.add_device(None)
+            for value in (None, float("inf"), nested, threading.Lock()):
+                entry = {**self.entry, "options": {"sizes": [value]} if value is not None else None}
+                with self.assertRaises(ValueError):
+                    await engine.add_device(entry)
+                self.config.devices = [entry]
+                with self.assertRaises(ValueError):
+                    await EngineRuntime(self.config, drivers=self.registry).start()
+        self.assertFalse(self.file.exists())
+        self.assertFalse(self.outputs)
+
+    async def test_saved_options_checked_before_seed_override_and_preserved_on_edit(self):
+        self.config.devices = [{**self.entry, "options": {"sizes": [4, 6]}}]
+        self.file.write_text(json.dumps([{**self.entry, "options": None}]))
+        before = self.file.read_bytes()
+        with self.assertRaisesRegex(ValueError, "options"):
+            await EngineRuntime(self.config, drivers=self.registry).start()
+        self.assertEqual(self.file.read_bytes(), before)
+        self.file.write_text(json.dumps([self.entry]))
+        async with EngineRuntime(self.config, drivers=self.registry) as engine:
+            state = await engine.devices["wall"].snapshot()
+            self.assertEqual(state["capabilities"]["pixel_count"], 10)
+            with self.assertRaisesRegex(ValueError, "options"):
+                await asyncio.to_thread(engine.manager.update_device, "wall", {"options": {}})
+            changes = {"name": "Updated", "reverse": True, "turns": 3.0, "top_down": True}
+            await asyncio.to_thread(engine.manager.update_device, "wall", changes)
+        row, = json.loads(self.file.read_text())
+        self.assertEqual(row["options"], {"sizes": [4, 6]})
+        self.assertEqual({key: row[key] for key in changes}, changes)
+        self.config.devices = [{"device_id": "wall", "driver": "virtual", "pixel_count": 10}]
+        with self.assertRaisesRegex(ValueError, "Duplicate device ID"):
+            await EngineRuntime(self.config, drivers=self.registry).start()
+
+    async def test_failed_registration_never_publishes_or_leaks(self):
+        broken = Mock(spec=DeviceDriver)
+        broken.capabilities, broken.pixel_count = DeviceCapabilities(3), 4
+        self.registry.register("broken", lambda cfg: broken)
+        async with EngineRuntime(self.config, drivers=self.registry) as engine:
+            with patch.object(engine.manager, "broadcast") as broadcast:
+                with self.assertRaisesRegex(ValueError, "frame size"):
+                    await engine.add_device({**self.entry, "driver": "broken"})
+                broken.close.assert_called_once()
+                for failure in (patch("govee_h6870.engine.device_manager.H6870Device", side_effect=OSError("init")),
+                                patch.object(engine.manager, "_save_inventory", side_effect=OSError("storage"))):
+                    with failure, self.assertRaises(OSError):
+                        await engine.add_device(self.entry)
+                    with self.assertRaisesRegex(OSError, "closed"):
+                        self.outputs[-1].set_power(True)
+                broadcast.assert_not_called()
+                self.assertFalse(engine.devices)
+                self.assertFalse(self.file.exists())
+
+    async def test_explicit_lan_identity_cannot_rebind_or_move_an_existing_strand(self):
+        entry = {"ip": "192.0.2.1", "hardware_id": "aa", "device_id": "tree"}
+        with patch("govee_h6870.engine.device_manager.GoveeLanClient") as lan:
+            lan.return_value.get_status.return_value = {"onOff": 1}
+            async with EngineRuntime(self.config) as engine:
+                await engine.add_device(entry)
+                saved = self.file.read_bytes()
+                for fields in ({}, {"device_id": "other"}, {"device_id": "other", "ip": "192.0.2.2"}):
+                    with self.assertRaises(ValueError):
+                        await engine.add_device({**entry, **fields})
+                self.assertEqual((await engine.add_device({"ip": entry["ip"]})).id, "tree")
+                self.assertEqual(self.file.read_bytes(), saved)
+                lan.assert_called_once_with(entry["ip"])
+
+    async def test_optional_capabilities_and_expired_handle(self):
+        driver = Mock(spec=DeviceDriver)
+        driver.reverse, driver.pixel_count = False, 2
+        driver.capabilities = DeviceCapabilities(2, status_readback=True, kelvin_range=(2500, 5000))
+        driver.read_status.return_value = {"on": True, "brightness": 41}
+        self.registry.register("white", lambda config: driver)
+        async with EngineRuntime(self.config, drivers=self.registry) as engine:
+            old = await engine.add_device({"driver": "white", "device_id": "wall"})
+            self.assertEqual((await old.snapshot())["brightness"], 41)
+            await old.command({"kelvin": 3000})
+            driver.set_white.assert_called_once()
+            await asyncio.to_thread(engine.manager.remove_device, "wall")
+            driver.close.assert_called_once()
+            new = await engine.add_device(self.entry)
+            with self.assertRaises(KeyError):
+                await old.command({"on": True})
+            self.assertFalse((await new.snapshot())["on"])
+
     async def test_failure_during_startup_closes_prior_outputs(self):
         def fail(config):
             raise OSError("adapter offline")
@@ -143,6 +248,8 @@ class TestRuntimeDrivers(unittest.IsolatedAsyncioTestCase):
             adding = asyncio.create_task(engine.add_device({"driver": "slow", "device_id": "strip"}))
             try:
                 self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                # Driver construction must not hold the lock used by inventory readers.
+                self.assertEqual(await asyncio.wait_for(engine.snapshot(), 2), {"devices": [], "groups": []})
                 adding.cancel()
                 stopping = asyncio.create_task(engine.stop())
                 await asyncio.sleep(0)

@@ -3,11 +3,22 @@
 from __future__ import annotations
 
 from collections.abc import Container, Iterable
+from copy import deepcopy
 from dataclasses import dataclass, field
 import ipaddress
 import json
 import re
-from typing import Any
+from typing import Any, TypeVar
+
+_T = TypeVar("_T")
+
+
+def copy_config(value: _T) -> _T:
+    """Detach driver settings before passing them across an ownership boundary."""
+    try:
+        return deepcopy(value)
+    except (RecursionError, TypeError) as exc:
+        raise ValueError("Expected a copyable device configuration with limited nesting") from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -23,7 +34,11 @@ class DriverConfig:
     top_down: bool = False
     ip: str = ""
     hardware_id: str | None = None
+    # Each registration owns a mutable working copy of the driver's settings.
     options: dict[str, Any] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "options", copy_config(self.options))
 
 
 def slugify_id(raw: str) -> str:
@@ -47,6 +62,8 @@ def validate_device_entry(
 
     driver = row.get("driver", "h6870")
     device_id = row.get("device_id")
+    if driver in ("h6870", "virtual") and "options" in row:
+        raise ValueError("Only application drivers accept options")
     if driver != "h6870":
         if not isinstance(driver, str) or (driver != "virtual" and driver not in drivers):
             raise ValueError(f"Unknown device driver: {driver!r}")
@@ -58,13 +75,14 @@ def validate_device_entry(
             common = {"driver", "device_id", "name", "reverse", "turns", "top_down", "options"}
             if row.keys() - common:
                 raise ValueError("Put driver-specific settings inside options")
+            _validate_options(row.get("options", {}))
             return driver, device_id
         if row.get("ip") is not None or row.get("hardware_id") is not None:
             raise ValueError("Virtual devices have no IP or hardware ID")
         count = row.get("pixel_count")
         if type(count) is not int or not 1 <= count <= 4096:
             raise ValueError("Virtual pixel_count must be an integer from 1 to 4096")
-        return driver, device_id
+        return "virtual", device_id
     if "pixel_count" in row:
         raise ValueError("Only virtual devices accept pixel_count")
     for key in ("device_id", "hardware_id", "sku"):
@@ -73,8 +91,10 @@ def validate_device_entry(
             continue
         if not isinstance(value, str) or not value.strip():
             raise ValueError(f"Expected a nonempty {key}")
-    if device_id is not None and (not device_id.isascii() or not slugify_id(device_id)
-                                  or slugify_id(device_id).startswith("group_")):
+    if device_id is not None and (
+        not device_id.isascii() or not device_id.isprintable()
+        or not slugify_id(device_id) or slugify_id(device_id).startswith("group_")
+    ):
         raise ValueError("Invalid or reserved device_id")
     ip = row.get("ip")
     if not isinstance(ip, str) or not ip.strip():
@@ -82,12 +102,13 @@ def validate_device_entry(
     addr = ipaddress.IPv4Address(ip.strip())
     if addr.is_multicast or addr.is_unspecified or addr.is_reserved:
         raise ValueError(f"Invalid IPv4 address: {ip!r}")
-    return driver, str(addr)
+    return "h6870", str(addr)
 
 
 def _physical_identity(ip: str, device_id: str | None, used: Container[str]) -> tuple[str, str]:
     """Use the same ID allocation during inventory validation and registration."""
-    suffix = (device_id or ip).replace(":", "").replace(".", "")[-4:].lower()
+    raw = (device_id or ip).replace(":", "").replace(".", "")
+    suffix = slugify_id(raw)[-4:].strip("_") or slugify_id(ip.replace(".", ""))[-4:]
     stem = slugify_id(device_id or f"h6870_{suffix}")
     candidate = stem
     if candidate in used:
@@ -99,39 +120,57 @@ def _physical_identity(ip: str, device_id: str | None, used: Container[str]) -> 
     return candidate, suffix
 
 
-def _custom_options(value: Any) -> dict[str, Any]:
+def _validate_options(value: Any) -> None:
     """Accept only objects that round-trip through the saved inventory unchanged."""
     if isinstance(value, dict):
         try:
             result = json.loads(json.dumps(value, allow_nan=False))
             if isinstance(result, dict) and result == value:
-                return result
+                return
         except (TypeError, ValueError, RecursionError):
             pass
     raise ValueError("Driver options must be a JSON object with string keys and finite values")
 
 
 def plan_inventory(
-    seeds: list[dict[str, Any]], saved: list[dict[str, Any]], registered: Iterable[str], *, drivers: Container[str],
+    seeds: Iterable[dict[str, Any]], saved: Iterable[dict[str, Any]], registered: Iterable[str],
+    *, drivers: Container[str] = (),
 ) -> list[DriverConfig]:
     """Merge by stable key, keep saved order and preflight IDs before any I/O."""
-    configured = {}
+    configured: dict[tuple[str, str], dict[str, Any]] = {}
     for seed in seeds:
         seed_key = validate_device_entry(seed, drivers=drivers)
-        if seed_key[0] != "h6870" and seed_key in configured:
+        if seed_key in configured:
+            if seed_key[0] == "h6870":
+                raise ValueError(f"Duplicate physical IP: {seed_key[1]}")
             raise ValueError(f"Duplicate {seed_key[0]} device ID: {seed_key[1]}")
-        configured[seed_key] = seed
+        configured[seed_key] = dict(seed)
     entries = []
     for row in saved:
         saved_key = validate_device_entry(row, drivers=drivers)
-        entry = {**row, **configured.pop(saved_key, {})}
+        overrides = configured.pop(saved_key, {})
+        entry = {**row, **{k: v for k, v in overrides.items() if v is not None}}
         if row.get("device_id"):
             entry["device_id"] = row["device_id"]
         entries.append(entry)
     entries.extend(configured.values())
 
-    # Allocate LAN identities before checking fixed IDs so a collision fails
-    # regardless of whether the fixed ID occurs first or last in the file.
+    addresses: set[str] = set()
+    hardware_ids: set[str] = set()
+    for entry in entries:
+        if entry.get("driver", "h6870") == "h6870":
+            address = entry["ip"].strip()
+            if address in addresses:
+                raise ValueError(f"Duplicate physical IP: {address}")
+            addresses.add(address)
+            hardware_id = entry.get("hardware_id")
+            if hardware_id is not None:
+                if hardware_id in hardware_ids:
+                    raise ValueError(f"Duplicate hardware ID: {hardware_id}")
+                hardware_ids.add(hardware_id)
+
+    # Check the entire merged inventory before constructing any LAN client.
+    # Resolve physical IDs first so virtual collisions fail in either order.
     used = set(registered)
     plan: list[DriverConfig] = []
     for row in entries:
@@ -158,6 +197,8 @@ def plan_inventory(
 
 
 def virtual_config(row: dict[str, Any]) -> DriverConfig:
+    if not isinstance(row, dict):
+        raise ValueError("Expected a device object")
     if row.get("driver", "virtual") != "virtual":
         raise ValueError("Expected a virtual device")
     _, device_id = validate_device_entry({"driver": "virtual", **row})
@@ -169,7 +210,7 @@ def _fixed_config(driver: str, device_id: str, row: dict[str, Any]) -> DriverCon
     if driver == "virtual":
         sku, options = "Virtual RGB", {"pixel_count": row["pixel_count"]}
     else:
-        sku, options = driver, _custom_options(row.get("options", {}))
+        sku, options = driver, row.get("options", {})
     return DriverConfig(
         driver, device_id, name.strip()[:80], sku,
         reverse=row.get("reverse", False), turns=row.get("turns", 11.0), top_down=row.get("top_down", False),
@@ -183,6 +224,6 @@ def physical_config(
 ) -> DriverConfig:
     resolved, suffix = _physical_identity(ip, device_id, used)
     return DriverConfig(
-        "h6870", resolved, name or f"Govee {sku} ({suffix.upper()})", sku,
+        "h6870", resolved, (name or f"Govee {sku} ({suffix.upper()})").strip()[:80], sku,
         reverse=reverse, turns=turns, top_down=top_down, ip=ip, hardware_id=hardware_id,
     )

@@ -698,6 +698,28 @@ class TestMultiStrandServer(AioHTTPTestCase):
             self.assertEqual((await self.client.get(f"{base}/{real_id}/frame")).status, 404)
             frame_read.assert_not_awaited()
 
+    async def test_default_server_rejects_custom_drivers_and_custom_options(self):
+        for entry in ({"driver": "panel", "device_id": "wall", "options": {"size": 7}},
+                      {"driver": "virtual", "device_id": "desk", "pixel_count": 5, "options": {}},
+                      {"ip": "192.0.2.1", "options": {}}):
+            response = await self.client.post("/api/devices", json=entry)
+            self.assertEqual(response.status, 400)
+            self.assertIn("error", await response.json())
+        self.assertFalse(self.app[KEY_RUNTIME].devices)
+
+    async def test_physical_id_collision_stays_addressable(self):
+        for i, raw_id in enumerate(("a_b", "a/b", "a\x00b"), 1):
+            response = await self.client.post("/api/devices", json={"ip": f"192.0.2.{i}", "device_id": raw_id})
+            if i == 3:
+                self.assertEqual(response.status, 400)
+                continue
+            self.assertEqual(response.status, 200)
+            device_id = (await response.json())["device"]["id"]
+            self.assertRegex(device_id, r"^[a-z0-9_]+$")
+            result = await self.client.patch(f"/api/devices/{device_id}", json={"name": f"Tree {i}"})
+            self.assertEqual(result.status, 200)
+        self.assertEqual(len(self.app[KEY_RUNTIME].devices), 2)
+
     async def test_add_validates_ip_patch_reorder_and_delete(self) -> None:
         # Reject invalid / multicast / unspecified IPs
         for bad_ip in ("", "not-an-ip", "239.255.0.1", "0.0.0.0", "255.255.255.255"):

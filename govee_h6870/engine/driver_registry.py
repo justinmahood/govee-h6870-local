@@ -3,23 +3,54 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from copy import deepcopy
+import logging
 import re
-from typing import TypeAlias
+import threading
+from typing import Any, TypeAlias
 
 from ..devices import DeviceCapabilities, DeviceDriver
 from ..outputs import H6870Driver, VirtualDriver
 from ..protocol import GoveeLanClient
-from .registration import DriverConfig
+from .registration import DriverConfig, copy_config, validate_device_entry
+
+_LOGGER = logging.getLogger(__name__)
 
 DriverFactory: TypeAlias = Callable[[DriverConfig], DeviceDriver]
 DriverValidator: TypeAlias = Callable[[DriverConfig], None]
+
+
+def close_after_failure(close: Callable[[], None], error: BaseException) -> None:
+    """Keep the original construction or validation failure visible to callers."""
+    try:
+        close()
+    except Exception as secondary:
+        error.add_note(f"Cleanup also failed: {secondary!r}")
+        _LOGGER.warning("Cleanup after driver registration failure raised %r", secondary)
+
+
+def _validate_builtin(config: DriverConfig) -> None:
+    row: dict[str, Any] = {
+        "driver": config.driver, "device_id": config.device_id, "name": config.name, "sku": config.sku,
+        "reverse": config.reverse, "turns": config.turns, "top_down": config.top_down,
+    }
+    if config.driver == "virtual":
+        if config.ip or config.hardware_id is not None or set(config.options) != {"pixel_count"}:
+            raise ValueError("Expected a virtual driver with only a pixel_count option")
+        row["pixel_count"] = config.options["pixel_count"]
+    else:
+        if config.options:
+            raise ValueError("H6870 drivers do not accept options")
+        row.update(ip=config.ip, hardware_id=config.hardware_id)
+    _, key = validate_device_entry(row)
+    if config.driver == "h6870" and key != config.ip:
+        raise ValueError("Expected a normalized IPv4 address")
 
 
 class DriverRegistry:
     """A set of trusted factory functions. Each engine takes its own copy."""
 
     def __init__(self) -> None:
+        self._lock = threading.Lock()
         self._factories: dict[str, tuple[DriverFactory, DriverValidator | None]] = {}
 
     def register(self, name: str, factory: DriverFactory, *, validate: DriverValidator | None = None) -> None:
@@ -30,18 +61,22 @@ class DriverRegistry:
         """
         if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name):
             raise ValueError("Expected a lowercase driver name starting with a letter")
-        if name in ("h6870", "virtual") or name in self._factories:
-            raise ValueError(f"Driver already registered: {name}")
         if not callable(factory) or (validate is not None and not callable(validate)):
             raise TypeError("Driver factories and validators must be callable")
-        self._factories[name] = (factory, validate)
+        with self._lock:
+            if name in ("h6870", "virtual") or name in self._factories:
+                raise ValueError(f"Driver already registered: {name}")
+            self._factories[name] = (factory, validate)
 
     def __contains__(self, name: object) -> bool:
-        return name in self._factories
+        """Report available names, including the two reserved engine defaults."""
+        with self._lock:
+            return isinstance(name, str) and (name in ("h6870", "virtual") or name in self._factories)
 
     def _copy(self) -> DriverRegistry:
         result = DriverRegistry()
-        result._factories = self._factories.copy()
+        with self._lock:
+            result._factories = self._factories.copy()
         return result
 
     def _with_builtins(self, client: Callable[[str], GoveeLanClient]) -> DriverRegistry:
@@ -53,31 +88,45 @@ class DriverRegistry:
             return VirtualDriver(config.options["pixel_count"], reverse=config.reverse)
 
         result = self._copy()
-        result._factories.update(h6870=(h6870, None), virtual=(virtual, None))
+        result._factories.update(h6870=(h6870, _validate_builtin), virtual=(virtual, _validate_builtin))
         return result
 
     def _lookup(self, name: str) -> tuple[DriverFactory, DriverValidator | None]:
-        if name not in self._factories:
-            raise ValueError(f"Unknown device driver: {name!r}")
-        return self._factories[name]
+        with self._lock:
+            if not isinstance(name, str) or name not in self._factories:
+                raise ValueError(f"Unknown device driver: {name!r}")
+            return self._factories[name]
 
     def _validate(self, config: DriverConfig) -> None:
         _, validate = self._lookup(config.driver)
         if validate is not None:
-            validate(deepcopy(config))
+            validate(copy_config(config))
 
-    def _create(self, config: DriverConfig) -> DeviceDriver:
+    def _create(self, config: DriverConfig, *, validated: bool = False) -> DeviceDriver:
+        if not validated:
+            self._validate(config)
         factory, _ = self._lookup(config.driver)
-        driver = factory(deepcopy(config))
+        driver = factory(copy_config(config))
         # In particular, never let a missing driver select the legacy LAN default.
-        if not callable(getattr(driver, "close", None)):
+        if isinstance(driver, type) or not callable(getattr(driver, "close", None)):
             raise TypeError(f"Factory for {config.driver!r} must return a closeable device driver")
         try:
-            capabilities = driver.capabilities
+            try:
+                capabilities = driver.capabilities
+                count = driver.pixel_count
+            except AttributeError as exc:
+                raise TypeError("Driver must expose capabilities and pixel_count") from exc
             if not isinstance(capabilities, DeviceCapabilities):
                 raise TypeError("Driver must declare DeviceCapabilities")
-            if type(driver.pixel_count) is not int or driver.pixel_count != capabilities.pixel_count:
+            if type(count) is not int or count != capabilities.pixel_count:
                 raise ValueError("Driver frame size does not match device capabilities")
+            try:
+                reverse = driver.reverse
+                if type(reverse) is not bool:
+                    raise TypeError("Driver reverse must be a boolean")
+                driver.reverse = reverse
+            except AttributeError as exc:
+                raise TypeError("Driver must expose a writable boolean reverse attribute") from exc
             required = ["set_power", "set_brightness", "set_rgb", "ensure_stream", "write_frame", "stop_stream"]
             if capabilities.status_readback:
                 required.append("read_status")
@@ -90,7 +139,7 @@ class DriverRegistry:
             for method in required:
                 if not callable(getattr(driver, method, None)):
                     raise TypeError(f"Driver {config.driver!r} must implement {method}()")
-        except BaseException:
-            driver.close()
+        except BaseException as exc:
+            close_after_failure(driver.close, exc)
             raise
         return driver
