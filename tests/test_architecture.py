@@ -158,6 +158,16 @@ class TestPublicLibrarySurface(unittest.TestCase):
         self.assertEqual(govee_h6870.export_xlights_xml(points),
                          spatial.export_xlights_xml(points, "Govee H6870 Tree 3D"))
 
+    def test_engine_requires_no_server_or_bridge_imports(self) -> None:
+        check = dedent("""
+            import sys
+            from govee_h6870.engine import EngineConfig, EngineRuntime
+            for name in ("govee_h6870.engine.server", "govee_h6870.bridges", "govee_h6870.protocol.ble",
+                         "aiohttp", "zeroconf", "aiosendspin", "homeassistant"):
+                assert name not in sys.modules, name
+        """)
+        subprocess.run([sys.executable, "-B", "-S", "-c", check], cwd=ROOT, check=True)
+
     def test_direct_control_does_not_import_application(self) -> None:
         # Start fresh without site-packages, even if the test runner already loaded the server.
         check = dedent("""

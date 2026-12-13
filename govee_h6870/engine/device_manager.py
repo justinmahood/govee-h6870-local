@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from functools import wraps
 import ipaddress
@@ -14,6 +15,7 @@ import threading
 import time
 from typing import Any, Callable, Container
 
+from .._async import post_to_loop
 from ..devices import DeviceCapabilities, DeviceDriver
 from ..effects.calibration import triangulate_captures
 from ..outputs import H6870Driver, VirtualDriver, supports_h6870_calibration
@@ -1265,6 +1267,10 @@ class DeviceManager:
     def attach_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
 
+    def detach_loop(self) -> None:
+        self._loop = None
+        self._subscribers.clear()
+
     def _schedule_readback(self, device: H6870Device) -> None:
         # Devices may be registered before maintenance starts or outlive it.
         callback = self.request_readback
@@ -1281,7 +1287,8 @@ class DeviceManager:
 
     def broadcast(self, event_type: str, payload: dict[str, Any]) -> None:
         """Thread-safe generic event fan-out to all WebSocket subscribers."""
-        if self._loop is None or not self._subscribers:
+        loop = self._loop
+        if loop is None or not self._subscribers:
             return
         event = {"type": event_type, **payload}
 
@@ -1292,7 +1299,7 @@ class DeviceManager:
                 except asyncio.QueueFull:
                     pass
 
-        self._loop.call_soon_threadsafe(_put)
+        post_to_loop(loop, _put)
 
     def _broadcast_device(self, dev: H6870Device) -> None:
         if self.devices.get(dev.id) is not dev:
@@ -1550,7 +1557,6 @@ class DeviceManager:
             return
         if not isinstance(raw, list):
             return
-        loaded: list[StrandGroup] = []
         for row in raw:
             if not isinstance(row, dict):
                 continue
@@ -1579,8 +1585,8 @@ class DeviceManager:
                 state=row.get("state") if isinstance(row.get("state"), dict) else None,
             )
             self.groups[gid] = grp
-            loaded.append(grp)
-        self._group_order = tuple(loaded)
+            # Failed startup must still close every group constructed so far.
+            self._group_order = (*self._group_order, grp)
 
     @serialized
     def create_group(
@@ -1765,7 +1771,10 @@ class DeviceManager:
         return [d.to_dict() for d in self.ordered_devices()]
 
     def close_all(self) -> None:
-        for g in self.ordered_groups():
-            g.close()
-        for d in self.ordered_devices():
-            d.close()
+        # Groups release leases on their members. Close them first, and
+        # still attempt every remaining close if one driver fails.
+        with ExitStack() as closing:
+            for device in reversed(self.ordered_devices()):
+                closing.callback(device.close)
+            for group in reversed(self.ordered_groups()):
+                closing.callback(group.close)

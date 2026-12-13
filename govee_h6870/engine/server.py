@@ -34,13 +34,14 @@ from ..rendering.spatial import STREAM_EFFECTS
 from .config import EngineConfig, atomic_write_json, parse_cli_args
 from .device_manager import DeviceManager, H6870Device, validate_device_entry
 from .groups import GroupCommandError, StrandGroup
-from .maintenance import maintain_devices
+from .runtime import EngineRuntime
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
 _LOGGER = logging.getLogger("h6870.server")
 
 STATIC_DIR = Path(__file__).with_name("static")
 
+KEY_RUNTIME = web.AppKey("runtime", EngineRuntime)
 KEY_MANAGER = web.AppKey("manager", DeviceManager)
 KEY_DDP_RX = web.AppKey("ddp_rx", DdpArtnetReceiver)
 KEY_SENDSPIN = web.AppKey("sendspin", SendspinVisualizerBridge)
@@ -69,10 +70,10 @@ def create_app(
         if data_dir is not None:
             cfg = EngineConfig.from_mapping(cfg.to_dict(), data_dir=data_dir)
 
-    opts = cfg.to_dict()
+    runtime = EngineRuntime(cfg)
+    manager = runtime.manager
+    opts = manager.options
     ddir = cfg.data_dir
-
-    manager = DeviceManager(opts, ddir)
     ddp_rx = DdpArtnetReceiver(
         manager,
         ddp_port=cfg.ddp_port,
@@ -97,6 +98,7 @@ def create_app(
     )
 
     app = web.Application()
+    app[KEY_RUNTIME] = runtime
     app[KEY_MANAGER] = manager
     app[KEY_DDP_RX] = ddp_rx
     app[KEY_SENDSPIN] = sendspin
@@ -104,27 +106,19 @@ def create_app(
     app[KEY_CONFIG] = cfg
     app[KEY_OPTIONS] = opts
 
-    async def maintenance(_app):
-        async with maintain_devices(manager):
-            yield
+    async def lifecycle(_app):
+        async with runtime:
+            try:
+                ddp_rx.start()
+                sendspin.start()
+                await wled.start()
+                yield
+            finally:
+                await wled.stop()
+                await sendspin.stop()
+                await asyncio.to_thread(ddp_rx.stop)
 
-    app.cleanup_ctx.append(maintenance)
-
-    async def on_startup(_app: web.Application) -> None:
-        manager.attach_loop(asyncio.get_running_loop())
-        await asyncio.to_thread(manager.initialize_devices)
-        ddp_rx.start()
-        sendspin.start()
-        await wled.start()
-
-    async def on_cleanup(_app: web.Application) -> None:
-        await wled.stop()
-        await sendspin.stop()
-        ddp_rx.stop()
-        await asyncio.to_thread(manager.close_all)
-
-    app.on_startup.append(on_startup)
-    app.on_cleanup.append(on_cleanup)
+    app.cleanup_ctx.append(lifecycle)
 
     # ---------- Routes ----------
 
