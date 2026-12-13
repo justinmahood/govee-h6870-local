@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import ast
 import asyncio
+from importlib.util import resolve_name
 import json
 from pathlib import Path
 import subprocess
@@ -29,6 +31,49 @@ from govee_h6870.engine import (
 
 
 class TestPublicLibrarySurface(unittest.TestCase):
+    def test_engine_exports_the_driver_and_frame_contracts_used_by_embedders(self) -> None:
+        from govee_h6870 import devices, engine, rendering
+        from govee_h6870.rendering import audio_features
+
+        for owner, names in (
+            (devices, ("DeviceCapabilities", "DeviceDriver")),
+            (rendering, ("Frame", "FrameOutput", "RGB", "check_frame_size")),
+            (audio_features, ("AudioState", "SPECTRUM_BINS")),
+        ):
+            for name in names:
+                with self.subTest(name=name):
+                    self.assertIn(name, engine.__all__)
+                    self.assertIs(getattr(engine, name), getattr(owner, name))
+
+    def test_engine_sources_use_only_headless_dependencies(self) -> None:
+        # Include local and type-only imports which an import-time smoke test can miss.
+        root = ROOT / "govee_h6870"
+        sources = [root / name for name in (
+            "_async.py", "devices.py", "outputs.py", "effects/calibration.py", "effects/mapper_sfm.py",
+        )]
+        sources.extend(p for p in (root / "engine").glob("*.py") if p.name != "server.py")
+        allowed = {".".join(p.relative_to(ROOT).with_suffix("").parts) for p in sources}
+        allowed.update({
+            "govee_h6870.protocol", "govee_h6870.rendering", "govee_h6870.rendering.audio",
+            "govee_h6870.rendering.audio_features", "govee_h6870.rendering.composer",
+            "govee_h6870.rendering.geometry", "govee_h6870.rendering.spatial",
+        })
+        for source in sources:
+            package = ".".join(source.parent.relative_to(ROOT).parts)
+            tree = ast.parse(source.read_text(encoding="utf-8"), filename=str(source))
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                    continue
+                names = [alias.name for alias in node.names]
+                if isinstance(node, ast.ImportFrom) and node.module:
+                    names = [node.module]
+                for name in names:
+                    with self.subTest(source=source.name, line=node.lineno, module=name):
+                        if isinstance(node, ast.ImportFrom) and node.level:
+                            self.assertIn(resolve_name("." * node.level + name, package), allowed)
+                        else:
+                            self.assertIn(name.split(".")[0], sys.stdlib_module_names)
+
     def test_cli_ddp_reverses_custom_frames_without_mutating_the_source(self) -> None:
         from cli.ddp_bridge import StrandOutput
 

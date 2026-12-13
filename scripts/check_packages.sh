@@ -92,6 +92,8 @@ assert {"ControlSnapshot", "DeviceControl"} <= set(engine.__all__)
 assert {"CalibrationConflictError", "validate_device_entry"} <= set(engine.__all__)
 assert {"DesignerFrame", "DesignerSession", "SpeechActivation"} <= set(engine.__all__)
 assert {"DriverConfig", "DriverDiscovery", "DriverFactory", "DriverRegistry", "DriverValidator"} <= set(engine.__all__)
+assert {"DeviceCapabilities", "DeviceDriver", "Frame", "FrameOutput", "RGB", "check_frame_size"} <= set(engine.__all__)
+assert {"AudioState", "SPECTRUM_BINS"} <= set(engine.__all__)
 for name in engine.__all__:
     getattr(engine, name)
 assert issubclass(GroupCommandError, OSError)
