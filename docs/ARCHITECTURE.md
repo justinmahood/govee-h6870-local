@@ -537,6 +537,8 @@ During direct DDP or Art-Net playback, a brightness-only edit has a separate, on
 
 `/ws` consumes the [same state subscription](#subscribe-to-state-updates) as Python clients. The server sends a full `snapshot` on connect and again if the client falls behind. Each snapshot includes the current scene and preset lists and bridge status. Clients should replace their previous view when they receive a snapshot. The server serializes pushes and command replies on each connection. During shutdown it closes all three WebSocket endpoints before waiting for handlers to exit. Incremental events include `device_update`, `presets_update`, `sendspin_status`, and `wled_status`. Clients can send a `command` message with `device_id` and `data`, or a `group_command` with `group_id` and `data`. See [websockets.py](../govee_h6870/server/websockets.py) for payloads.
 
+Standalone hosts can call `attach_websockets()` without installing the server middleware. All three routes return HTTP 503 with a JSON error if the engine has stopped or that host is shutting down. If shutdown overlaps the upgrade, the host closes the connection with code 1001 (Going Away). Each host closes only its own connections, so other hosts can continue using the shared engine.
+
 ### Virtual WLED
 
 With Virtual WLED enabled, its `/json` routes are available on the engine port and, when configured, a separate HTTP port. Use `GET /json/info` for device information and `GET /json/state` or `POST /json/state` to read or change state. See [wled.py](../govee_h6870/bridges/wled.py) for the compatibility routes.

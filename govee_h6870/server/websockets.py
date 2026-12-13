@@ -49,16 +49,27 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
     async def close_sockets(_app: web.Application) -> None:
         nonlocal shutting_down
         shutting_down = True
-        await asyncio.gather(*(ws.close(code=aiohttp.WSCloseCode.GOING_AWAY) for ws in sockets))
+        # Handlers remove themselves from the set as their connections close.
+        pending = list(sockets)
+        results = await asyncio.gather(
+            *(ws.close(code=aiohttp.WSCloseCode.GOING_AWAY) for ws in pending),
+            return_exceptions=True,
+        )
+        for result in results:
+            if isinstance(result, Exception):
+                _LOGGER.warning("WebSocket close failed during shutdown", exc_info=result)
 
     app.on_shutdown.append(close_sockets)
 
     def websocket(
         session: Callable[[web.WebSocketResponse], Awaitable[None]],
-    ) -> Callable[[web.Request], Awaitable[web.WebSocketResponse]]:
-        async def handle(req: web.Request) -> web.WebSocketResponse:
-            if shutting_down or not runtime.running:
-                raise EngineNotRunningError("The engine is not running")
+    ) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
+        async def handle(req: web.Request) -> web.StreamResponse:
+            # Standalone hosts may not install the full application's middleware.
+            if not runtime.running:
+                return web.json_response({"error": "The engine is not running"}, status=503)
+            if shutting_down:
+                return web.json_response({"error": "The server is shutting down"}, status=503)
             ws = web.WebSocketResponse(heartbeat=30.0)
             await ws.prepare(req)
             sockets.add(ws)
