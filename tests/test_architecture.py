@@ -21,6 +21,7 @@ from govee_h6870.engine import (
     DeviceManager,
     EngineConfig,
     FrameArbiter,
+    FrameSource,
     atomic_write_json,
     atomic_write_text,
     parse_cli_args,
@@ -319,6 +320,35 @@ class TestEngineConfigAndAtomicPersistence(unittest.TestCase):
 
 
 class TestFrameArbiterAndDeviceArbitration(unittest.TestCase):
+    def test_lease_identity_survives_renewal_but_not_expiry_release_or_clear(self):
+        arb = FrameArbiter()
+        self.assertTrue(arb.try_acquire("ddp", now=0, ttl_s=3))
+        first = arb.active_lease_id("ddp", now=0)
+        self.assertIsNotNone(first)
+        self.assertTrue(arb.try_acquire("ddp", now=2, ttl_s=3))
+        self.assertEqual(arb.active_lease_id("ddp", now=4), first)
+        self.assertIsNone(arb.active_lease_id("ddp", now=5))
+        for now in (5, 6, 7):
+            self.assertTrue(arb.try_acquire("ddp", now=now))
+            new = arb.active_lease_id("ddp", now=now)
+            self.assertGreater(new, first)
+            first = new
+            if now == 5:
+                arb.release("ddp", now=now)
+            else:
+                arb.clear()
+
+    def test_only_winner_has_active_id_and_speech_downgrade_preserves_it(self):
+        arb = FrameArbiter()
+        arb.try_acquire("ddp", now=1)
+        arb.try_acquire(FrameSource.music("sendspin", speech=True), now=1)
+        self.assertIsNone(arb.active_lease_id("ddp", now=1))
+        speech = arb.active_lease_id("sendspin", now=1)
+        self.assertIsNotNone(speech)
+        self.assertTrue(arb.downgrade_speech(FrameSource.music("sendspin"), now=2))
+        self.assertEqual(arb.active_lease_id("sendspin", now=2), speech)
+        self.assertIsNone(arb.active_lease_id("sendspin", now=3.5))
+
     def test_arbiter_priority_preemption_ttl_and_release(self) -> None:
         arb = FrameArbiter(SYNC_POLICIES["sendspin"])
         t = 100.0

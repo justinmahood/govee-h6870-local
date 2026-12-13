@@ -13,7 +13,7 @@ import logging
 from pathlib import Path
 import threading
 import time
-from typing import Any, Callable, Concatenate, ParamSpec, TypeVar
+from typing import Any, Callable, Concatenate, Literal, ParamSpec, TypeVar
 
 from .._async import post_to_loop
 from ..devices import DeviceCapabilities, DeviceDriver
@@ -57,20 +57,26 @@ _RECOVERY_WINDOW = 5.0
 
 
 @dataclass
-class _ColorCheck:
+class _CommandCheck:
     """Evidence for one explicit edit to an already-on H6870."""
 
+    field: Literal["solid", "brightness"]
     previous: dict[str, Any]
     hardware_id: str | None
     deadline: float
+    lease_id: int | None = None
     misses: int = 0
 
     def observe(self, reported: dict[str, Any], brightness: int, *, command: bool, final: bool) -> bool:
-        """Keep waiting only while the previous color is explicitly reported."""
+        """Count explicit misses of the requested color or DDP brightness."""
         if (not reported["on"] or reported.get("kelvin") != self.previous["kelvin"]
                 or reported.get("rgb") != self.previous["rgb"]):
             return False
-        if reported.get("brightness") != brightness:
+        if self.field == "brightness":
+            # Only a repeated report of the same pre-edit brightness qualifies.
+            if reported.get("brightness") != self.previous["brightness"]:
+                return False
+        elif reported.get("brightness") != brightness:
             # The first reply can still have the old brightness as well.
             return not final and reported.get("brightness") == self.previous.get("brightness")
         if command:
@@ -167,7 +173,7 @@ class H6870Device:
         self._request_readback = request_readback if self.capabilities.status_readback else None
         self._readback_generation = 0
         self._readback_fields: set[str] = set()
-        self._color_check: _ColorCheck | None = None
+        self._command_check: _CommandCheck | None = None
         self._state_lock = threading.RLock()
         self._io_lock = threading.Lock()
         self._stream_pacer = FramePacer(max(5, min(self.max_fps, int(default_fps))))
@@ -301,7 +307,7 @@ class H6870Device:
             return
         # Even a standalone device with no scheduler must supersede old reads.
         self._readback_generation += 1
-        self._color_check = None
+        self._command_check = None
         # Coalesce a burst of edits without retrying unrelated external changes.
         if not self.on and "on" in fields:
             self._readback_fields.clear()
@@ -310,25 +316,32 @@ class H6870Device:
             self._request_readback(self)
 
     @serialized
-    def _recover_color(self, generation: int, active: Callable[[], bool]) -> None:
+    def _recover_command(self, generation: int, active: Callable[[], bool]) -> None:
         """Only maintenance can authorize a write, after releasing the shared reply port."""
         if generation != self._readback_generation:
             return
-        check, self._color_check = self._color_check, None
+        check, self._command_check = self._command_check, None
         if (check is None or check.misses < 2 or self._closed or not self.on or self._manual_off
-                or self._owner is not None or self.mode not in ("color", "white")
                 or self.hardware_id != check.hardware_id or not isinstance(self._output, H6870Driver)):
             return
-        kelvin = self.kelvin if self.mode == "white" else 0
-        r, g, b = self.rgb
-        rgb = (0, 0, 0) if kelvin else (r, g, b)
         with self._io_lock:
             if time.monotonic() > check.deadline or not active():
                 return
-            if not self._output.resend_color(rgb, kelvin=kelvin):
-                return
+            if check.field == "brightness":
+                if (self.mode != "ddp" or self._owner != "ddp" or check.lease_id is None
+                        or self._arbiter.active_lease_id("ddp") != check.lease_id):
+                    return
+                self._output.set_brightness(self.brightness)
+            else:
+                if self._owner is not None or self.mode not in ("color", "white"):
+                    return
+                kelvin = self.kelvin if self.mode == "white" else 0
+                r, g, b = self.rgb
+                rgb = (0, 0, 0) if kelvin else (r, g, b)
+                if not self._output.resend_color(rgb, kelvin=kelvin):
+                    return
         # Verify the extra packet without arming another recovery.
-        self._queue_readback("solid")
+        self._queue_readback(check.field)
 
     def _matches_command(self, reported: dict[str, Any]) -> bool:
         # Only power is mandatory. White replies can carry placeholder RGB,
@@ -384,7 +397,7 @@ class H6870Device:
                 if reported is None:
                     if after_command:
                         if final_attempt:
-                            self._color_check = None
+                            self._command_check = None
                             self._readback_fields.clear()
                         return False
                     self._missed_polls += 1
@@ -399,10 +412,10 @@ class H6870Device:
                 self.reachable = True
                 self.last_seen = datetime.now(timezone.utc).isoformat(timespec="seconds")
                 self.reported_state = reported
-                if self._color_check is not None and not self._color_check.observe(
+                if self._command_check is not None and not self._command_check.observe(
                     reported, self.brightness, command=after_command, final=final_attempt,
                 ):
-                    self._color_check = None
+                    self._command_check = None
                 if initial:
                     self.on = reported["on"]
                     self.brightness = reported.get("brightness", self.brightness)
@@ -419,7 +432,7 @@ class H6870Device:
                 if after_command:
                     settled = self._matches_command(reported)
                     if settled:
-                        self._color_check = None
+                        self._command_check = None
                     if settled or final_attempt:
                         self._readback_fields.clear()
                     return settled
@@ -429,7 +442,7 @@ class H6870Device:
             if self._closed:
                 return
             self._output.update_address(ip)
-            self._color_check = None
+            self._command_check = None
             self.ip = ip
             self._missed_polls = 0
 
@@ -634,7 +647,7 @@ class H6870Device:
             raise
 
     def _apply_validated_command(self, cmd: dict[str, Any]) -> dict[str, Any]:
-        self._color_check = None
+        self._command_check = None
         was_solid = self.on and self._owner is None and self.mode in ("color", "white")
         if "sync_source" in cmd:
             self._set_sync_source(cmd["sync_source"])
@@ -768,15 +781,27 @@ class H6870Device:
                     fields.add("brightness")  # Restoring a solid writes both.
         if fields:
             self._queue_readback(*fields)
-            if (was_solid and "solid" in fields and ("rgb" in cmd or "kelvin" in cmd)
-                    and self.driver_type == "h6870" and self.sku.upper() == "H6870"
-                    and self.reported_state.get("on") and "kelvin" in self.reported_state
-                    and "rgb" in self.reported_state and not self._matches_command(self.reported_state)):
-                self._color_check = _ColorCheck(
-                    self.reported_state, self.hardware_id, time.monotonic() + _RECOVERY_WINDOW,
-                )
+            self._command_check = self._plan_recovery(cmd, was_solid)
         self._notify()
         return self.to_dict()
+
+    def _plan_recovery(self, cmd: dict[str, Any], was_solid: bool) -> _CommandCheck | None:
+        previous = self.reported_state
+        if (self.driver_type != "h6870" or self.sku.upper() != "H6870" or not previous.get("on")
+                or "kelvin" not in previous or "rgb" not in previous):
+            return None
+        deadline = time.monotonic() + _RECOVERY_WINDOW
+        # With power already confirmed on, HA/WLED's on=True writes only brightness.
+        if (self.mode == "ddp" and self._owner == "ddp" and "brightness" in cmd
+                and cmd.keys() <= {"on", "brightness"} and cmd.get("on", True) is True
+                and "brightness" in previous and previous["brightness"] != self.brightness):
+            lease_id = self._arbiter.active_lease_id("ddp")
+            if lease_id is not None:
+                return _CommandCheck("brightness", previous, self.hardware_id, deadline, lease_id=lease_id)
+        if (was_solid and self.mode in ("color", "white") and ("rgb" in cmd or "kelvin" in cmd)
+                and not self._matches_command(previous)):
+            return _CommandCheck("solid", previous, self.hardware_id, deadline)
+        return None
 
     def _apply_solid_color(self) -> None:
         """Exit any scene or stream and push the saved solid RGB or Kelvin white to hardware."""
@@ -917,7 +942,7 @@ class H6870Device:
                 "manual_off": self._manual_off,
             }
         if self._owner != source:
-            self._color_check = None
+            self._command_check = None
             self.ddp_fps = 0.0
             self._ddp_frame_times.clear()
         self._owner = source
@@ -932,6 +957,7 @@ class H6870Device:
         if source == "sendspin":
             self._speech_override = None
         if source == self._owner:
+            self._command_check = None
             successor = self._arbiter.active_source()
             if successor is not None:
                 self._restore_dimmed_brightness()
@@ -1007,6 +1033,9 @@ class H6870Device:
         source = request.session_id
         if now < self.next_frame_time(source):
             return True
+        # A new stream can reuse the same owner before the expiry timer runs.
+        if self._command_check is not None and not self._arbiter.has_lease(request, now=now):
+            self._command_check = None
         # Serialized from eligibility through acquisition. Failed writes must
         # not refresh the previous lease or strand a new owner without a lease.
         self._take_owner(source)
