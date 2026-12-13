@@ -102,6 +102,7 @@ assert len(SceneCatalog().scenes) == 161
 assert files("govee_h6870").joinpath("py.typed").is_file()
 assert files("govee_h6870.protocol").joinpath("py.typed").is_file()
 assert files("govee_h6870.rendering").joinpath("py.typed").is_file()
+assert find_spec("govee_h6870.server.ui") is not None
 assets = files("govee_h6870").joinpath("server", "static")
 for name in ("index.html", "styles.css", "light_commands.js", "app.js", "mapper_live.js"):
     assert assets.joinpath(name).is_file(), name

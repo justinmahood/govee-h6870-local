@@ -1,5 +1,9 @@
 """The browser UI can be hosted without starting an engine or any bridges."""
 
+from pathlib import Path
+import tempfile
+from unittest.mock import patch
+
 from aiohttp import web
 from aiohttp.test_utils import AioHTTPTestCase
 
@@ -13,7 +17,11 @@ class TestServerUI(AioHTTPTestCase):
         return app
 
     async def test_packaged_files_and_ingress_relative_urls(self):
+        from govee_h6870.engine import server as legacy
+
+        self.assertIs(legacy.STATIC_DIR, STATIC_DIR)
         index = await self.client.get("/")
+        self.assertEqual(index.status, 200)
         self.assertEqual(index.content_type, "text/html")
         self.assertEqual(index.headers["Cache-Control"], "no-cache")
         html = await index.text()
@@ -29,6 +37,26 @@ class TestServerUI(AioHTTPTestCase):
                 self.assertEqual(await response.read(), (STATIC_DIR / name).read_bytes())
 
     async def test_ui_does_not_install_engine_routes(self):
-        for path in ("/api/info", "/ws", "/json", "/static/missing.js", "/static/..%2Fui.py"):
+        for path in ("/api/info", "/ws", "/json", "/static/missing.js", "/static/index.html"):
             with self.subTest(path=path):
                 self.assertEqual((await self.client.get(path)).status, 404)
+
+    async def test_invalid_filenames_return_not_found(self):
+        for filename in ("app.js%00", "app%00.js", "a" * 300 + ".js"):
+            with self.subTest(filename=filename):
+                response = await self.client.get(f"/static/{filename}")
+                self.assertEqual(response.status, 404)
+
+    async def test_only_regular_files_in_the_asset_directory_are_served(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        assets = root / "static"
+        (assets / "nested").mkdir(parents=True)
+        (assets / "nested" / "child.js").write_text("nested")
+        (root / "outside.js").write_text("outside")
+        (assets / "link.js").symlink_to(root / "outside.js")
+        (assets / "ok.js").write_text("local")
+        with patch("govee_h6870.server.ui.STATIC_DIR", assets):
+            self.assertEqual(await (await self.client.get("/static/ok.js")).text(), "local")
+            for filename in ("..%2Foutside.js", "..%5Coutside.js", "link.js", "nested%2Fchild.js"):
+                with self.subTest(filename=filename):
+                    self.assertEqual((await self.client.get(f"/static/{filename}")).status, 404)
