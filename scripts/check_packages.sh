@@ -86,6 +86,7 @@ assert {"PresetCatalog", "PresetChange", "SceneCatalogSnapshot"} <= set(engine._
 assert "LiveCalibrationSession" in engine.__all__
 assert {"AudioInput", "AudioSource"} <= set(engine.__all__)
 assert {"PixelInput", "PixelTarget"} <= set(engine.__all__)
+assert {"ControlSnapshot", "DeviceControl"} <= set(engine.__all__)
 assert {"DesignerFrame", "DesignerSession", "SpeechActivation"} <= set(engine.__all__)
 assert {"DriverConfig", "DriverDiscovery", "DriverFactory", "DriverRegistry", "DriverValidator"} <= set(engine.__all__)
 for name in engine.__all__:

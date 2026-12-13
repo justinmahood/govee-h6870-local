@@ -222,7 +222,9 @@ for device in controls.devices:
         await device.target.command({"brightness": 50})
 ```
 
-The engine reads one strand at a time in a worker without polling hardware. Membership stays fixed during the read, but different strands can reflect different instants. Virtual WLED uses one such snapshot per dynamic JSON response so segment bounds, light capabilities and effect indices use the same order.
+The engine reads one strand at a time in a worker without polling hardware. Membership stays fixed during the read, but different strands can reflect different instants. Handles for the same registration compare equal across reads and reorders. Removing a device and adding another with the same ID produces a different handle.
+
+Virtual WLED builds each dynamic JSON response from one snapshot so segment bounds, light capabilities and effect indices use the same order. Overlapping GET requests share a pending read. The next poll after completion starts a fresh one.
 
 ### Supply live audio
 
@@ -515,6 +517,8 @@ Virtual WLED assigns a locally administered unicast MAC on the first enabled sta
 
 **Upgrading from a strand-derived MAC** — Existing clients may need to rediscover the controller once. To retain a pairing, copy the `mac` field from the old server's `GET /json/info` before upgrading. With the engine stopped, create `wled_identity.json` in the data directory with that value, for example `{"mac":"a80102030405"}`. Use the original 12 hexadecimal digits without separators. The first startup will reuse that address.
 
-Both `POST /json` and `POST /json/state` translate segment numbers and effects against one control snapshot before sending the first command. Each command uses the captured target. Global fields also apply to untouched strands. Out-of-range segments are ignored. A verbose request (`"v": true`) reads fresh state after dispatch. DDP and Art-Net frames continue directly through the pixel input.
+Both `POST /json` and `POST /json/state` translate segment numbers and effects against one control snapshot before sending the first command. Each command uses the captured target. DDP and Art-Net frames continue directly through the pixel input.
+
+An entry in the `seg` array defaults to its zero-based position when it omits `id`. Repeated IDs combine into one command per strand. Later settings override earlier ones, and segment settings override global fields. Global fields also apply to untouched strands. Out-of-range segments are ignored. Numeric fields reject booleans. A verbose request (`"v": true`) reads fresh state after dispatch, including the placeholder segment when the inventory is empty.
 
 Invalid commands return HTTP 400. A removed target returns 404, a driver I/O failure returns 502 and an inactive runtime returns 503. Dispatch stops at the first failure. Earlier writes can have completed, so refresh state before retrying.

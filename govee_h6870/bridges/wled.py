@@ -94,6 +94,12 @@ def _load_mac(path: Path) -> str:
     return mac
 
 
+def _integer(value: Any) -> int:
+    if isinstance(value, bool):
+        raise ValueError("Expected a numeric WLED field")
+    return int(value)
+
+
 class _AudioSyncProtocol(asyncio.DatagramProtocol):
     def __init__(self, on_packet: Callable[[dict[str, Any]], None]) -> None:
         self._on_packet = on_packet
@@ -131,6 +137,7 @@ class WledBridge:
         ddp_port: int = 4048,
     ) -> None:
         self._runtime = manager if isinstance(manager, EngineRuntime) else None
+        self._pending_poll: asyncio.Task[_View] | None = None
         if isinstance(manager, EngineRuntime):
             manager = manager.manager
         self.manager = manager
@@ -207,6 +214,21 @@ class WledBridge:
         if self._runtime is None:
             return await asyncio.to_thread(self._legacy_view)
         return _View.from_snapshot(await self._runtime.control_snapshot())
+
+    async def _poll_view(self) -> _View:
+        """Share only an unfinished GET read. Never cache a completed response."""
+        if self._runtime is None:
+            return await self._view()
+        self._runtime._require_running()
+        task = self._pending_poll
+        if task is None or task.done():
+            task = self._pending_poll = asyncio.create_task(self._view())
+        try:
+            # Cancelling one HTTP request must not cancel other readers.
+            return await drain(task)
+        finally:
+            if self._pending_poll is task:
+                self._pending_poll = None
 
     def build_effects(self, devices: list[H6870Device] | None = None) -> list[str]:
         devs = self.manager.ordered_devices() if devices is None else devices
@@ -445,8 +467,6 @@ class WledBridge:
         if not isinstance(body, dict):
             raise ValueError("Expected a WLED state object")
         devs, effects = view.devices, view.effects
-        if not devs:
-            return []
         palettes = self.build_palettes()
 
         # Global fields applied across all managed strands
@@ -454,59 +474,70 @@ class WledBridge:
         if "on" in body:
             global_cmd["on"] = bool(body["on"])
         if "bri" in body:
-            global_cmd["brightness"] = max(1, min(100, round(int(body["bri"]) * 100 / 255)))
+            global_cmd["brightness"] = max(1, min(100, round(_integer(body["bri"]) * 100 / 255)))
         if "lor" in body:
             # The legacy flag toggles the WLED policy without disabling Sendspin.
-            global_cmd["ddp_enabled"] = int(body["lor"]) == 0
+            global_cmd["ddp_enabled"] = _integer(body["lor"]) == 0
 
         segs = body.get("seg")
         if isinstance(segs, dict):
             segs = [segs]
 
-        touched: set[int] = set()
-        pending: list[tuple[int, dict[str, Any]]] = []
+        # Each index receives the global fields once. Multiple entries for
+        # the same strand update its command in payload order.
+        pending: dict[int, dict[str, Any]] = {}
         if isinstance(segs, list):
-            for s in segs:
+            for position, s in enumerate(segs):
                 if not isinstance(s, dict):
                     continue
-                seg_id = int(s.get("id", 0))
-                if not (0 <= seg_id < len(devs)):
+                seg_id = _integer(s.get("id", position))
+                # Validate segment zero even when only the placeholder exists.
+                if not 0 <= seg_id < max(1, len(devs)):
                     continue
-                target = devs[seg_id]
-                touched.add(seg_id)
-                cmd = dict(global_cmd)
+                cmd = pending.setdefault(seg_id, dict(global_cmd))
                 if "on" in s:
                     cmd["on"] = bool(s["on"])
                 if "bri" in s:
-                    cmd["brightness"] = max(1, min(100, round(int(s["bri"]) * 100 / 255)))
+                    cmd["brightness"] = max(1, min(100, round(_integer(s["bri"]) * 100 / 255)))
                 if "sx" in s:
-                    cmd["speed"] = max(0, min(100, round(int(s["sx"]) * 100 / 255)))
+                    cmd["speed"] = max(0, min(100, round(_integer(s["sx"]) * 100 / 255)))
                 if "pal" in s:
-                    pi = int(s["pal"])
+                    pi = _integer(s["pal"])
                     if 0 <= pi < len(palettes):
                         cmd["palette"] = palettes[pi]
                 if "fx" in s:
-                    fi = int(s["fx"])
+                    fi = _integer(s["fx"])
                     if fi == 0:
+                        cmd.pop("effect", None)
                         cmd["stop_effect"] = True
                     elif 0 < fi < len(effects):
+                        for key in ("stop_effect", "rgb", "kelvin"):
+                            cmd.pop(key, None)
                         cmd["effect"] = effects[fi]
-                if "col" in s and isinstance(s["col"], list) and s["col"]:
-                    c0 = s["col"][0]
-                    if isinstance(c0, list) and len(c0) >= 3 and "effect" not in cmd:
-                        cmd["rgb"] = [int(c0[0]) & 0xFF, int(c0[1]) & 0xFF, int(c0[2]) & 0xFF]
-                elif "cct" in s and "effect" not in cmd and "rgb" not in cmd:
-                    bounds = target.capabilities.kelvin_range
+
+                colors = s.get("col")
+                first = colors[0] if isinstance(colors, list) and colors else None
+                rgb = ([_integer(c) & 0xFF for c in first[:3]]
+                       if isinstance(first, list) and len(first) >= 3 else None)
+                cct = max(0, min(255, _integer(s["cct"]))) if "cct" in s else None
+                if "effect" in cmd:
+                    continue
+                if rgb is not None:
+                    cmd.pop("kelvin", None)
+                    cmd["rgb"] = rgb
+                elif cct is not None and devs:
+                    bounds = devs[seg_id].capabilities.kelvin_range
                     if bounds is None:
                         raise ValueError(f"Segment {seg_id} does not support white temperature")
                     lo, hi = bounds
-                    cct = max(0, min(255, int(s["cct"])))
+                    cmd.pop("rgb", None)
                     cmd["kelvin"] = lo + round(cct * (hi - lo) / 255)
-                if cmd:
-                    pending.append((seg_id, cmd))
+        if not devs:
+            return []
         if global_cmd:
-            pending.extend((i, dict(global_cmd)) for i in range(len(devs)) if i not in touched)
-        return pending
+            for i in range(len(devs)):
+                pending.setdefault(i, dict(global_cmd))
+        return [(index, cmd) for index, cmd in pending.items() if cmd]
 
     def apply_wled_state(self, body: dict[str, Any]) -> dict[str, Any]:
         """Synchronous compatibility entry point for standalone manager hosts."""
@@ -514,7 +545,7 @@ class WledBridge:
         view = _View(devices, self.build_effects(devices))
         for index, command in self._commands(body, view):
             devices[index].apply_command(command)
-        if devices and body.get("v"):
+        if body.get("v"):
             return self.build_state()
         return {"success": True}
 
@@ -524,10 +555,15 @@ class WledBridge:
 
         snapshot = await self._runtime.control_snapshot()
         pending = self._commands(body, _View.from_snapshot(snapshot))
-        for index, command in pending:
-            # Never resolve the index or device ID against a newer inventory.
-            await snapshot.devices[index].target.command(command)
-        if snapshot.devices and body.get("v"):
+        try:
+            for index, command in pending:
+                # Never resolve the index or device ID against a newer inventory.
+                await snapshot.devices[index].target.command(command)
+        finally:
+            # Subsequent polls must not join a read started before this write.
+            if pending:
+                self._pending_poll = None
+        if body.get("v"):
             return self._state(await self._view())
         return {"success": True}
 
@@ -539,7 +575,7 @@ class WledBridge:
         def read(build: Callable[[_View], Any], *, lookup_ip: bool = False):
             async def handle(_req: web.Request) -> web.Response:
                 try:
-                    view = await self._view()
+                    view = await self._poll_view()
                 except EngineNotRunningError as exc:
                     return web.json_response({"error": str(exc)}, status=503)
                 # Only info responses perform a blocking LAN address lookup.
@@ -549,14 +585,22 @@ class WledBridge:
             return handle
 
         async def handle_json_post(req: web.Request) -> web.Response:
+            if self._runtime is not None and not self._runtime.running:
+                return web.json_response({"error": "The engine is not running"}, status=503)
             try:
-                res = await self._apply(await req.json())
+                body = await req.json()
+            except (ValueError, LookupError, RecursionError):
+                return web.json_response({"error": "Invalid JSON body"}, status=400)
+
+            try:
+                res = await self._apply(body)
             except EngineNotRunningError as exc:
                 return web.json_response({"error": str(exc)}, status=503)
             except KeyError:
                 return web.json_response({"error": "WLED segment is no longer registered"}, status=404)
             except OSError as exc:
-                return web.json_response({"error": str(exc)}, status=502)
+                _LOGGER.warning("WLED command failed: %s", exc)
+                return web.json_response({"error": "WLED command failed"}, status=502)
             except (ValueError, TypeError, OverflowError) as exc:
                 return web.json_response({"error": str(exc)}, status=400)
             return web.json_response(res)
