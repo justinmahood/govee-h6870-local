@@ -30,7 +30,7 @@ from ..rendering.composer import ComposedEffectRenderer, EffectPreset
 from ..rendering.geometry import normalize_yaw_deg
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
-from .camera_map import decode_camera_map
+from .camera_map import camera_metadata, decode_camera_map
 from .commands import normalize_command
 from .config import atomic_write_json
 from .driver_registry import DriverDiscovery, DriverRegistry, close_after_failure, discovery_replies
@@ -187,6 +187,7 @@ class H6870Device:
 
         # 3D coordinates (camera map if present, else parametric cone spiral)
         self._captures: list[dict[str, Any]] = []
+        self._calibration_revision = 0
         self._map_meta: dict[str, Any] = {}
         self.has_camera_map: bool = False
         self.front_yaw_deg: int = 0
@@ -1149,13 +1150,17 @@ class H6870Device:
         if arm:
             self._notify()
 
+    @serialized
     def mapper_add_capture(self, angle_deg: float, points: list[dict[str, Any]]) -> int:
-        self._captures = [c for c in self._captures if c["angle_deg"] != angle_deg]
-        self._captures.append({"angle_deg": angle_deg, "points": points})
+        capture = {"angle_deg": angle_deg, "points": points}
+        self._captures = [c for c in self._captures if c["angle_deg"] != angle_deg] + [capture]
+        self._calibration_revision += 1
         return len(self._captures)
 
+    @serialized
     def mapper_reset(self) -> None:
         self._captures = []
+        self._calibration_revision += 1
 
     @serialized
     def mapper_save_result(self, result: dict[str, Any]) -> dict[str, Any]:
@@ -1165,6 +1170,7 @@ class H6870Device:
         result = {**result, "saved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         points, meta = decode_camera_map(result, self._output.pixel_count)
         atomic_write_json(self.map_file, result)
+        self._calibration_revision += 1
         self.points_3d, self._map_meta = points, meta
         self.has_camera_map = True
         if self._owner is None and self.mode == "stream" and self.effect:
@@ -1182,19 +1188,30 @@ class H6870Device:
         return (self,)
 
     def mapper_solve(self) -> dict[str, Any]:
-        self.calibration_members()
-        result = triangulate_captures(self._captures, self._output.pixel_count)
-        return self.mapper_save_result(result)
+        with self._state_lock:
+            self.calibration_members()
+            revision = self._calibration_revision
+            captures = list(self._captures)
+            count = self._output.pixel_count
+        result = triangulate_captures(captures, count)
+        with self._state_lock:
+            if revision != self._calibration_revision:
+                raise ValueError("Device calibration changed during solve. Start a new scan.")
+            return self.mapper_save_result(result)
 
     @serialized
     def mapper_clear_saved(self) -> None:
+        if self._closed:
+            return
         if self.map_file.is_file():
             self.map_file.unlink()
+        self._calibration_revision += 1
         self.points_3d = generate_cone_spiral(self._output.pixel_count, turns=self.turns, top_down=self.top_down)
         self._map_meta = {}
         self.has_camera_map = False
         self._notify()
 
+    @serialized
     def get_map_info(self) -> dict[str, Any]:
         obs = self._map_meta.get("observed_views") or []
         leds = [
@@ -1213,11 +1230,7 @@ class H6870Device:
             "source": "camera" if self.has_camera_map else "cone",
             "has_camera_map": self.has_camera_map,
             "led_count": len(leds),
-            "saved_at": self._map_meta.get("saved_at"),
-            "captures_used": self._map_meta.get("captures_used"),
-            "stats": self._map_meta.get("stats"),
-            "method": self._map_meta.get("method"),
-            "cameras": self._map_meta.get("cameras"),
+            **camera_metadata(self._map_meta),
             "turns": self.turns,
             "top_down": self.top_down,
             "pending_captures": [
@@ -1227,8 +1240,12 @@ class H6870Device:
             "leds": leds,
         }
 
+    @serialized
+    def _xmodel_data(self) -> tuple[list[Point3D], str]:
+        return list(self.points_3d), f"{self.name} 3D"
+
     def export_xmodel(self) -> str:
-        return export_xlights_xml(self.points_3d, name=f"{self.name} 3D")
+        return export_xlights_xml(*self._xmodel_data())
 
     @serialized
     def update_config(

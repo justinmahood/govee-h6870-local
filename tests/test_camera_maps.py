@@ -124,6 +124,36 @@ class TestCameraMaps(unittest.TestCase):
                 target.mapper_save_result(result)
             self.assertEqual(target.map_file.read_bytes(), before)
 
+    def test_capture_replacement_or_reset_during_device_solve_discards_stale_result(self):
+        device = self.manager.devices[self.left]
+        entered, proceed = threading.Event(), threading.Event()
+
+        def solve(captures, count):
+            entered.set()
+            self.assertTrue(proceed.wait(3))
+            self.assertEqual(captures, [{"angle_deg": 15, "points": [{"index": 1}]}])
+            return solved_map(1)
+
+        with patch("govee_h6870.engine.device_manager.triangulate_captures", solve), ThreadPoolExecutor(1) as pool:
+            for reset in (False, True):
+                entered.clear()
+                proceed.clear()
+                device.mapper_add_capture(15, [{"index": 1}])
+                result = pool.submit(device.mapper_solve)
+                try:
+                    self.assertTrue(entered.wait(2))
+                    if reset:
+                        device.mapper_reset()
+                    else:
+                        self.assertEqual(device.mapper_add_capture(15, [{}, {}]), 1)
+                    self.assertEqual(device.get_map_info()["pending_captures"],
+                                     [] if reset else [{"angle_deg": 15, "points": 2}])
+                finally:
+                    proceed.set()
+                with self.assertRaisesRegex(ValueError, "changed during solve"):
+                    result.result(timeout=2)
+                self.assertFalse(device.map_file.exists())
+
     def test_failed_atomic_replace_keeps_previous_file_and_active_coordinates(self):
         before = self.group.get_map_info()
         changed = solved_map()

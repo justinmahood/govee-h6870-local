@@ -1,12 +1,17 @@
 """Public API contracts for a base installation with no server extras."""
 
 import asyncio
+import json
 from pathlib import Path
+import re
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from xml.etree import ElementTree
 
-from govee_h6870.engine import EngineConfig, EngineRuntime, GroupCommandError
+from govee_h6870.engine import DriverRegistry, EngineConfig, EngineRuntime, GroupCommandError
+from govee_h6870.outputs import H6870Driver
+from govee_h6870.rendering.spatial import export_xlights_xml
 
 
 class TestHeadless(unittest.IsolatedAsyncioTestCase):
@@ -66,6 +71,101 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
                 await asyncio.to_thread(asyncio.run, engine.snapshot())
         with self.assertRaises(RuntimeError):
             await engine.snapshot()
+
+    async def test_map_metadata_is_detached_and_export_uses_original_coordinates(self):
+        # Just below a voxel boundary. Rounding the map to four decimal
+        # places before exporting would move these LEDs one cell.
+        points = [(-0.00001, 0.0, i / 11) for i in range(12)]
+        saved = {
+            "leds": [dict(x=x, y=y, z=z, observed_views=3) for x, y, z in points],
+            "cameras": [{"position": [1, 2, 3]}], "stats": {"views": [3]},
+        }
+        (self.config.data_dir / "map_shelf.json").write_text(json.dumps(saved), encoding="utf-8")
+        async with EngineRuntime(self.config) as engine:
+            shelf = engine.devices["shelf"]
+            await shelf.update_config({"name": 'Shelf & "plants"'})
+            info = await shelf.map_info()
+            self.assertEqual((info["source"], info["led_count"]), ("camera", 12))
+            self.assertEqual((info["leds"][0]["x"], info["leds"][0]["observed_views"]), (0.0, 3))
+            info["cameras"][0]["position"].clear()
+            info["stats"]["views"].append(5)
+            latest = await shelf.map_info()
+            for key in ("cameras", "stats"):
+                self.assertEqual(latest[key], saved[key])
+            name = 'Shelf & "plants" 3D'
+            xml = await shelf.export_xmodel()
+            self.assertEqual(xml, export_xlights_xml(points, name=name))
+            self.assertEqual(ElementTree.fromstring(xml).get("name"), name)
+
+    async def test_group_map_and_xmodel_follow_current_member_order_and_sizes(self):
+        async with EngineRuntime(self.config) as engine:
+            group = await engine.create_group(
+                name="Room", member_ids=["desk", "shelf"], arrangement="interleaved",
+                offsets={"desk": [0.5, 0, 0]},
+            )
+            info = await group.map_info()
+            self.assertEqual([led["strand_index"] for led in info["leds"]], [0] * 37 + [1] * 12)
+            info["offsets"]["desk"][0] = 99
+            info["member_ids"].clear()
+            latest = await group.map_info()
+            self.assertEqual(latest["member_ids"], ["desk", "shelf"])
+            self.assertEqual(latest["offsets"]["desk"][0], 0.5)
+            await group.update_config({"member_ids": ["shelf", "desk"]})
+            reordered = await group.map_info()
+            self.assertEqual([led["strand_index"] for led in reordered["leds"]], [0] * 12 + [1] * 37)
+            root = ElementTree.fromstring(await group.export_xmodel())
+            self.assertEqual(root.get("name"), "Room Unified 3D")
+            indices = re.findall(r"\d+", root.attrib["CustomModel"])
+            self.assertEqual(sorted(map(int, indices)), list(range(1, 50)))
+
+    async def test_saved_joint_map_metadata_and_export_follow_member_order(self):
+        def create_driver(config):
+            client = Mock()
+            client.get_status.return_value = {"onOff": 0}
+            return H6870Driver(client)
+
+        registry = DriverRegistry()
+        registry.register("memory", create_driver)
+        ids = ["left", "right"]
+        self.config.devices = [{"driver": "memory", "device_id": key} for key in ids]
+        points = [(x, (i % 10) / 10, (i // 10) / 25) for x in (-0.00001, 0.5) for i in range(250)]
+        saved = {
+            "member_ids": ids, "stats": {"views": [3, 4]}, "cameras": [{"position": [1, 2, 3]}],
+            "leds": [dict(x=x, y=y, z=z, observed_views=3 + i // 250) for i, (x, y, z) in enumerate(points)],
+        }
+        (self.config.data_dir / "map_group_pair.json").write_text(json.dumps(saved), encoding="utf-8")
+        async with EngineRuntime(self.config, drivers=registry) as engine:
+            pair = await engine.create_group(
+                name="Pair", group_id="pair", member_ids=ids, arrangement="joint_camera_map",
+            )
+            info = await pair.map_info()
+            self.assertEqual((info["source"], info["led_count"]), ("joint_camera", 500))
+            info["stats"]["views"].clear()
+            info["cameras"][0]["position"].clear()
+            fresh = await pair.map_info()
+            for key in ("stats", "cameras"):
+                self.assertEqual(fresh[key], saved[key])
+            self.assertEqual(await pair.export_xmodel(), export_xlights_xml(points, "Pair Unified 3D"))
+            await pair.update_config({"member_ids": ids[::-1]})
+            reordered = await pair.map_info()
+            self.assertEqual([p["observed_views"] for p in reordered["leds"]], [4] * 250 + [3] * 250)
+            expected = export_xlights_xml(points[250:] + points[:250], "Pair Unified 3D")
+            self.assertEqual(await pair.export_xmodel(), expected)
+
+    async def test_layout_handles_do_not_follow_reused_ids(self):
+        async with EngineRuntime(self.config) as engine:
+            desk = engine.devices["desk"]
+            group = await engine.create_group(name="Room", group_id="room", member_ids=["desk"])
+            await group.remove()
+            await desk.remove()
+            await engine.add_device({"driver": "virtual", "device_id": "desk", "pixel_count": 3})
+            replacement = await engine.create_group(name="Room", group_id="room", member_ids=["desk"])
+            self.assertEqual(replacement.id, group.id)
+            self.assertEqual((await replacement.map_info())["led_count"], 3)
+            for old in (desk, group):
+                for read in (old.map_info, old.export_xmodel):
+                    with self.assertRaises(KeyError):
+                        await read()
 
     async def test_variable_length_group_and_persistence_across_lifetimes(self):
         async with EngineRuntime(self.config) as engine:
@@ -158,13 +258,18 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
             await engine.create_group(name="Room", member_ids=[], arrangement="typo")
         async with engine:
             device = engine.devices["desk"]
+            room = await engine.create_group(name="Room", member_ids=["desk"])
+            layout_reads = (device.map_info, device.export_xmodel, room.map_info, room.export_xmodel)
+            for read in layout_reads:
+                with self.assertRaisesRegex(RuntimeError, "loop"):
+                    await asyncio.to_thread(asyncio.run, read())
             with self.assertRaisesRegex(RuntimeError, "loop"):
                 await asyncio.to_thread(asyncio.run, device.snapshot())
             with self.assertRaisesRegex(RuntimeError, "loop"):
                 await asyncio.to_thread(asyncio.run, device.command("bad"))
             with self.assertRaisesRegex(RuntimeError, "loop"):
                 await asyncio.to_thread(asyncio.run, engine.create_group(name="Room", member_ids="bad"))
-        for method in (device.snapshot, device.virtual_frame):
+        for method in (device.snapshot, device.virtual_frame, *layout_reads):
             with self.assertRaises(RuntimeError):
                 await method()
         with self.assertRaises(RuntimeError):
