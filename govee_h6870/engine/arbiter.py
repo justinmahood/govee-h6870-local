@@ -61,6 +61,7 @@ class SourceLease:
     expires_at: float
     allow_when_off: bool = False
     request: FrameSource | None = None
+    lease_id: int = 0
 
 
 class FrameArbiter:
@@ -69,6 +70,7 @@ class FrameArbiter:
     def __init__(self, policy: Mapping[str, int] | None = None) -> None:
         self._policy: dict[str, int] = dict(policy) if policy is not None else dict(SYNC_POLICIES["sendspin"])
         self._leases: dict[str, SourceLease] = {}
+        self._last_lease_id = 0
 
     @property
     def policy(self) -> dict[str, int]:
@@ -79,17 +81,21 @@ class FrameArbiter:
         for sid in expired:
             del self._leases[sid]
 
-    def _winner_locked(self) -> SourceLease | None:
+    def _winner(self, now: float | None) -> SourceLease | None:
+        self._prune(time.monotonic() if now is None else now)
         if not self._leases:
             return None
         return max(self._leases.values(), key=lambda l: l.priority)
 
     def active_source(self, now: float | None = None) -> str | None:
         """Return the currently winning non-expired source_id, or None."""
-        t = time.monotonic() if now is None else now
-        self._prune(t)
-        winner = self._winner_locked()
+        winner = self._winner(now)
         return winner.source_id if winner else None
+
+    def active_lease_id(self, source_id: str, now: float | None = None) -> int | None:
+        """Identify a continuous winning lease even if a later stream reuses its name."""
+        winner = self._winner(now)
+        return winner.lease_id if winner and winner.source_id == source_id else None
 
     def set_policy(self, policy: Mapping[str, int], now: float | None = None) -> bool:
         """Replace the allowed-source priority table.
@@ -160,6 +166,12 @@ class FrameArbiter:
         if lease is None:
             return False
         lease.expires_at = t + max(0.1, float(ttl_s))
+        existing = self._leases.get(lease.source_id)
+        if existing is None:
+            self._last_lease_id += 1
+            lease.lease_id = self._last_lease_id
+        else:
+            lease.lease_id = existing.lease_id
         self._leases[lease.source_id] = lease
         return True
 
@@ -180,7 +192,9 @@ class FrameArbiter:
         candidate = self._candidate(music, t, None, False)
         if candidate is None:
             return False
-        candidate.expires_at = self._leases[music.session_id].expires_at
+        existing = self._leases[music.session_id]
+        candidate.expires_at = existing.expires_at
+        candidate.lease_id = existing.lease_id
         self._leases[music.session_id] = candidate
         return True
 

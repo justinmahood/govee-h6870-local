@@ -64,10 +64,11 @@ class _CommandCheck:
     previous: dict[str, Any]
     hardware_id: str | None
     deadline: float
+    lease_id: int | None = None
     misses: int = 0
 
     def observe(self, reported: dict[str, Any], brightness: int, *, command: bool, final: bool) -> bool:
-        """Keep waiting only while the previous color is explicitly reported."""
+        """Count explicit misses of the requested color or DDP brightness."""
         if (not reported["on"] or reported.get("kelvin") != self.previous["kelvin"]
                 or reported.get("rgb") != self.previous["rgb"]):
             return False
@@ -327,7 +328,8 @@ class H6870Device:
             if time.monotonic() > check.deadline or not active():
                 return
             if check.field == "brightness":
-                if self.mode != "ddp" or self._owner != "ddp" or self._arbiter.active_source() != "ddp":
+                if (self.mode != "ddp" or self._owner != "ddp" or check.lease_id is None
+                        or self._arbiter.active_lease_id("ddp") != check.lease_id):
                     return
                 self._output.set_brightness(self.brightness)
             else:
@@ -786,12 +788,16 @@ class H6870Device:
     def _plan_recovery(self, cmd: dict[str, Any], was_solid: bool) -> _CommandCheck | None:
         previous = self.reported_state
         if (self.driver_type != "h6870" or self.sku.upper() != "H6870" or not previous.get("on")
-                or "kelvin" not in previous or "rgb" not in previous or "brightness" not in previous):
+                or "kelvin" not in previous or "rgb" not in previous):
             return None
         deadline = time.monotonic() + _RECOVERY_WINDOW
-        if (self.mode == "ddp" and self._owner == "ddp" and cmd.keys() == {"brightness"}
-                and previous["brightness"] != self.brightness):
-            return _CommandCheck("brightness", previous, self.hardware_id, deadline)
+        # With power already confirmed on, HA/WLED's on=True writes only brightness.
+        if (self.mode == "ddp" and self._owner == "ddp" and "brightness" in cmd
+                and cmd.keys() <= {"on", "brightness"} and cmd.get("on", True) is True
+                and "brightness" in previous and previous["brightness"] != self.brightness):
+            lease_id = self._arbiter.active_lease_id("ddp")
+            if lease_id is not None:
+                return _CommandCheck("brightness", previous, self.hardware_id, deadline, lease_id=lease_id)
         if (was_solid and self.mode in ("color", "white") and ("rgb" in cmd or "kelvin" in cmd)
                 and not self._matches_command(previous)):
             return _CommandCheck("solid", previous, self.hardware_id, deadline)
@@ -1027,6 +1033,9 @@ class H6870Device:
         source = request.session_id
         if now < self.next_frame_time(source):
             return True
+        # A new stream can reuse the same owner before the expiry timer runs.
+        if self._command_check is not None and not self._arbiter.has_lease(request, now=now):
+            self._command_check = None
         # Serialized from eligibility through acquisition. Failed writes must
         # not refresh the previous lease or strand a new owner without a lease.
         self._take_owner(source)
