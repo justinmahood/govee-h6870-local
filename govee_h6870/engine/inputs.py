@@ -50,7 +50,9 @@ def _sample(audio: AudioState) -> AudioState:
 class AudioInput:
     """One producer on a music channel. Open with EngineRuntime.audio_input()."""
 
-    def __init__(self, manager: DeviceManager, source: AudioSource, check: Callable[[], None]) -> None:
+    def __init__(self, manager: DeviceManager, source: AudioSource, check: Callable[[], None] | None = None) -> None:
+        if source not in ("sendspin", "wled_audiosync"):
+            raise ValueError("Expected sendspin or wled_audiosync")
         self._manager = manager
         self._source = source
         self._check = check
@@ -59,7 +61,8 @@ class AudioInput:
         self._active = False
 
     def _require_open(self) -> None:
-        self._check()
+        if self._check is not None:
+            self._check()
         if self._closed:
             raise RuntimeError("Audio input has closed")
 

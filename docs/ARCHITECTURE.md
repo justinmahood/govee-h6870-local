@@ -9,7 +9,8 @@ flowchart LR
     API --> Speech["Optional Home Assistant speech adapter"]
     Speech --> HA["Supervisor API"]
     Runtime --> Engine["DeviceManager and H6870Device"]
-    Bridges["Sendspin, WLED, DDP and Art-Net"] --> Engine
+    Music["Sendspin and WLED AudioSync"] -->|Audio inputs| Runtime
+    Bridges["WLED controls, DDP and Art-Net"] --> Engine
     Library["Other Python applications"] --> Runtime
     Library --> Effects
     Engine --> Effects
@@ -377,6 +378,10 @@ The HTTP server hosts the same runtime. It uses the runtime for preset changes a
 REST inventory edits, light commands, virtual frame reads, map reads, fixed-angle calibration and xLights exports use runtime handles. WebSocket light commands use the same handles. HTTP registration of a LAN strand uses `engine.add_lan_address(ip, suggested_id=...)`. An existing address returns the same strand and an ID collision gets a unique suffix. Use `engine.add_device(entry)` when an explicit ID must be available. Group creation rejects unknown members and malformed settings with HTTP 400. A command that loses its target during a request returns HTTP 404 or a WebSocket error, even if another target has taken the ID. Once shutdown starts, new REST inventory requests, light commands, frame reads, map reads, fixed-angle calibration and xLights downloads receive a JSON HTTP 503 response. If a write succeeds but the target disappears or shutdown starts before the response inventory is read, the error explains that the write completed. Refresh the inventory before retrying. A WebSocket command that reaches a stopped runtime gets an error before the connection closes. An embedding application can supply an `EngineConfig` and enter the runtime directly without starting the server or any bridge. Discovery and configured LAN devices still use the network. For offline use, disable discovery and select a separate data directory with only virtual devices.
 
 [`BridgeServices`](../govee_h6870/bridges/services.py) creates the configured DDP/Art-Net receiver, Sendspin client and WLED bridge. The server starts them after the inventory is initialized. Each bridge registers cleanup before starting so partial startup and shutdown errors still unwind the other bridges in reverse order. Shutdown waits for in-flight rendering and the UDP receiver thread before closing devices, even when cancelled. Python hosts can use the DDP and Art-Net receiver without installing the HTTP dependencies. The Designer uses Sendspin when streaming, then WLED AudioSync, then idle audio.
+
+To host the bridges yourself, use `async with BridgeServices(engine, config).running()` inside the runtime context. An enabled Sendspin client with a URL reserves the Sendspin input. An enabled WLED bridge with a positive AudioSync port reserves the AudioSync input. The bridges keep their reservations between streams and release them on shutdown. Disable an input in the bridge configuration to supply your own samples on that channel. The older constructor accepting a standalone `DeviceManager` remains available for hosts that manage their own producer lifetimes.
+
+Bridge startup checks the runtime and event loop before opening listeners. If the host stops the runtime early, active audio loops exit on their next input operation. Leave the bridge context to close the listeners. During normal playback, a failed restore at stream end or idle timeout logs a warning and the bridge can receive the next stream. A restore error during explicit shutdown still propagates after cleanup.
 
 The server uses aiohttp. Local animation loops and the DDP/Art-Net receiver run on worker threads. Sendspin and WLED AudioSync schedule audio snapshots on the event loop and hand rendering and delivery to the engine on worker threads. The Home Assistant add-on launches the server, and the HACS integration is a client of its REST and WebSocket APIs.
 

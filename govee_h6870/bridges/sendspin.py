@@ -2,8 +2,8 @@
 
 Connects directly to Music Assistant's built-in Sendspin server (`ws://localhost:8927/sendspin`)
 as a spec-compliant `Player (type visualizer)` client, receives clock-synchronized FFT spectrum
-bins, loudness, beat/onset events, and live album-art color palettes, and feeds rendered 35 FPS
-frames into `DeviceManager`.
+bins, loudness, beat/onset events, and live album-art color palettes, and feeds normalized
+features to the engine's Sendspin audio input.
 """
 
 from __future__ import annotations
@@ -19,6 +19,8 @@ from typing import TYPE_CHECKING, Any
 
 from .._async import drain
 from ..engine.config import atomic_write_text
+from ..engine.inputs import AudioInput
+from ..engine.runtime import EngineNotRunningError
 from ..rendering import RGB
 from ..rendering.audio import MUSIC_VISUALIZERS
 from ..rendering.audio_features import AudioState, SPECTRUM_BINS
@@ -111,7 +113,8 @@ class SendspinVisualizerBridge:
         enabled: bool = True,
         latency_ms: int = 0,
     ) -> None:
-        self.manager = manager
+        self._broadcast = manager.broadcast
+        self.audio_input = AudioInput(manager, "sendspin")
         self.url = url
         self.client_name = client_name
         self.data_dir = data_dir
@@ -182,7 +185,7 @@ class SendspinVisualizerBridge:
                 self.paired = now_paired
                 if now_paired:
                     _LOGGER.info("Sendspin client %r is now paired with Music Assistant", self.client_name)
-                self.manager.broadcast("sendspin_status", {"sendspin": self.status_dict()})
+                self._broadcast("sendspin_status", {"sendspin": self.status_dict()})
         except Exception:
             pass
         return self.paired
@@ -233,7 +236,9 @@ class SendspinVisualizerBridge:
                     with suppress(Exception):
                         await client.disconnect()
             finally:
-                await asyncio.to_thread(self.manager.release_source, "sendspin")
+                # An embedded host may already have drained the runtime.
+                with suppress(EngineNotRunningError):
+                    await self.audio_input.release()
 
     def _on_visualizer_frames(self, frames: list[Any]) -> None:
         if not self._client:
@@ -264,7 +269,7 @@ class SendspinVisualizerBridge:
             self.audio.artist = artist
             changed = True
         if changed:
-            self.manager.broadcast("sendspin_status", {"sendspin": self.status_dict()})
+            self._broadcast("sendspin_status", {"sendspin": self.status_dict()})
 
     def _on_color(self, payload: Any) -> None:
         col = getattr(payload, "color", None)
@@ -273,11 +278,13 @@ class SendspinVisualizerBridge:
         extracted: list[RGB] = []
         for attr in ("primary", "accent", "on_dark", "background_light"):
             val = getattr(col, attr, None)
-            if isinstance(val, (tuple, list)) and len(val) == 3:
-                extracted.append((int(val[0]), int(val[1]), int(val[2])))
+            if isinstance(val, (tuple, list)) and len(val) == 3 and all(
+                type(c) is int and 0 <= c <= 255 for c in val
+            ):
+                extracted.append((val[0], val[1], val[2]))
         if extracted:
             self.audio.album_colors = extracted
-            self.manager.broadcast("sendspin_status", {"sendspin": self.status_dict()})
+            self._broadcast("sendspin_status", {"sendspin": self.status_dict()})
 
     def _reset_audio_buffers(self) -> None:
         self._frame_heap.clear()
@@ -294,7 +301,7 @@ class SendspinVisualizerBridge:
         self.streaming = False
         self.audio.playing = False
         self._release_pending = True
-        self.manager.broadcast("sendspin_status", {"sendspin": self.status_dict()})
+        self._broadcast("sendspin_status", {"sendspin": self.status_dict()})
 
     def _on_group_update(self, payload: Any) -> None:
         pb = getattr(payload, "playback_state", None)
@@ -392,7 +399,7 @@ class SendspinVisualizerBridge:
                     self.client_name,
                     self.paired,
                 )
-                self.manager.broadcast("sendspin_status", {"sendspin": self.status_dict()})
+                self._broadcast("sendspin_status", {"sendspin": self.status_dict()})
 
                 await disconnected.wait()
             except asyncio.CancelledError:
@@ -409,7 +416,7 @@ class SendspinVisualizerBridge:
                     except Exception:
                         pass
                 self._client = None
-                self.manager.broadcast("sendspin_status", {"sendspin": self.status_dict()})
+                self._broadcast("sendspin_status", {"sendspin": self.status_dict()})
 
             if self._stop:
                 return
@@ -454,7 +461,12 @@ class SendspinVisualizerBridge:
             t0 = time.monotonic()
             if self._release_pending:
                 self._release_pending = False
-                await asyncio.to_thread(self.manager.release_source, "sendspin")
+                try:
+                    await self.audio_input.release()
+                except EngineNotRunningError:
+                    return
+                except OSError as exc:
+                    _LOGGER.warning("Could not restore lights after Sendspin playback: %s", exc)
             if self.connected and not self.paired and (t0 - self._last_pair_check_t) > 2.0:
                 self._last_pair_check_t = t0
                 await self._refresh_paired_state()
@@ -464,6 +476,9 @@ class SendspinVisualizerBridge:
                 else:
                     self._consume_due_frames()
                     self.audio.playing = True
-                    await asyncio.to_thread(self.manager.push_music_audio, replace(self.audio), "sendspin", t0)
+                    try:
+                        await self.audio_input.push(self.audio)
+                    except EngineNotRunningError:
+                        return
             sleep_s = period - (time.monotonic() - t0)
             await asyncio.sleep(max(0.005, sleep_s))
