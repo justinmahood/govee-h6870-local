@@ -14,7 +14,7 @@ COPYFILE_DISABLE=1 tar --exclude='build' --exclude='dist' --exclude='*.egg-info'
   -cf - govee_h6870 | tar -xf - -C "$tmp/bundle"
 cp -R "$tmp/bundle/govee_h6870/protocol" "$tmp/control"
 cp -R "$tmp/bundle/govee_h6870/rendering" "$tmp/rendering"
-cp tests/test_control.py tests/test_rendering.py tests/test_outputs.py "$tmp/tests/"
+cp tests/test_control.py tests/test_rendering.py tests/test_outputs.py tests/test_headless.py "$tmp/tests/"
 cd "$tmp"
 
 for name in control rendering bundle; do
@@ -72,10 +72,18 @@ for module in ("protocol", "effects", "devices", "outputs", "engine", "bridges")
     assert f"govee_h6870.{module}" not in sys.modules
 
 from govee_h6870 import EngineConfig, SceneCatalog
+from govee_h6870 import engine
+from govee_h6870.engine import EngineRuntime, GroupCommandError, RuntimeTarget
 from govee_h6870.scenes.catalog import SceneCatalog as LegacyCatalog
 
+assert {"EngineConfig", "EngineRuntime", "RuntimeTarget", "GroupCommandError"} <= set(engine.__all__)
+for name in engine.__all__:
+    getattr(engine, name)
+assert issubclass(GroupCommandError, OSError)
 assert find_spec("govee_h6870_control") is None
 assert find_spec("govee_h6870_rendering") is None
+for module in ("govee_h6870.engine.server", "govee_h6870.bridges", "aiohttp", "homeassistant", "aiosendspin", "zeroconf"):
+    assert module not in sys.modules, module
 assert SceneCatalog is LegacyCatalog
 assert len(SceneCatalog().scenes) == 161
 assert files("govee_h6870").joinpath("py.typed").is_file()

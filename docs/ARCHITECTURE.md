@@ -5,9 +5,11 @@ The engine runs independently of Home Assistant. The browser and Home Assistant 
 ```mermaid
 flowchart LR
     UI["Web UI and Home Assistant"] --> API["HTTP and WebSocket"]
-    API --> Engine["DeviceManager and H6870Device"]
+    API --> Runtime["EngineRuntime"]
+    Runtime --> Engine["DeviceManager and H6870Device"]
     Bridges["Sendspin, WLED, DDP and Art-Net"] --> Engine
-    Library["Other Python applications"] --> Effects
+    Library["Other Python applications"] --> Runtime
+    Library --> Effects
     Engine --> Effects
     subgraph Rendering["Rendering library"]
         Effects["Geometry, effects and presets"] --> Frames["Logical RGB frames"]
@@ -137,6 +139,27 @@ The [camera map decoder](../govee_h6870/engine/camera_map.py) checks LED counts,
 
 Changing membership clears pending fixed-angle captures. If a saved joint map has different or missing member IDs, the engine keeps the file and falls back to stacked geometry when joint mapping was selected. Restore the original strands and select **Joint Camera Map** to reuse their scan, or calibrate the new group.
 
+## Headless Python API
+
+The [offline example](../README.md#embed-the-engine-in-python) uses `EngineConfig` and `EngineRuntime` from `govee_h6870.engine` in the base `govee-h6870` wheel. Use `async with EngineRuntime(config) as engine` or pair `await engine.start()` with `await engine.stop()` in a `finally` block. Use one event loop and a new runtime for each lifetime.
+
+`engine.devices` and `engine.groups` return read-only snapshots keyed by ID. Each `RuntimeTarget` supports `await target.command({...})` with the [same command fields as HTTP](#api) and `await target.snapshot()` for cached state. Both return independent dictionaries. Use `await device.virtual_frame()` on an individual virtual device for a tuple of RGB pixels in display order.
+
+For example, with two registered devices named `desk` and `shelf`, run this inside the context to animate them as a single canvas.
+
+```python
+room = await engine.create_group(
+    name="Room", member_ids=["desk", "shelf"], arrangement="interleaved",
+)
+await room.command({"effect": "3D: Double Helix", "brightness": 75})
+await asyncio.sleep(5)
+await room.command({"on": False})
+```
+
+Save `room.id` and look it up in `engine.groups` on subsequent runs with the same data directory. Each call to `create_group` creates a new group. Unknown device IDs raise `KeyError`. Invalid arrangements and malformed commands raise `ValueError`. A driver write can raise `OSError`. For incomplete manual group commands, catch `GroupCommandError` first and inspect its `members` dictionary for succeeded, failed and skipped IDs.
+
+Stopping rejects new calls and waits for accepted work. Cancelling a command waits for its worker to finish, so the command can still take effect. Removed targets raise `KeyError` even if a new device reuses the same ID. Using a target after shutdown raises `RuntimeError`. Calling the underlying `engine.manager` directly bypasses these lifetime checks.
+
 ## Runtime and storage
 
 [`EngineRuntime`](../govee_h6870/engine/runtime.py) owns one device manager for a single async lifetime. Startup attaches the event loop, initializes devices and groups in a worker, then starts [maintenance](../govee_h6870/engine/maintenance.py). Independent tasks check leases every 250 ms, poll status every 15 seconds and read back each strand 200 ms after its latest command. Shutdown drains pending I/O, closes groups before their devices and detaches the loop. A cancelled startup waits for the initialization worker and closes any partially registered inventory.
@@ -161,13 +184,13 @@ The package has no mandatory dependencies. Install `[server]` for HTTP, WebSocke
 
 The write helpers flush a temporary file and replace the destination. Discovery associates a hardware ID with the existing strand at its current address. Once recorded, that ID lets the engine follow a DHCP address change while retaining the entity ID and camera map. Inventories from older releases that contain only addresses and names use the same address-derived IDs as before.
 
-Groups save the last manual setting (off, color, white or onboard scene) and preferences such as speed and brightness. Local animations, speech, music and other live sessions only run in memory. Startup reads the saved settings without replaying commands. Older files that recorded temporary activity start idle. A brightness change leaves a running animation's clock intact. Removing a strand rebuilds a running group for the remaining members and drops the group when its last member is removed.
+Groups save the last manual setting (off, color, white or onboard scene) and preferences such as speed and brightness. Local animations, speech, music and other live sessions only run in memory. Startup reads the saved settings without replaying commands. An explicit group power-on restores its saved solid color or white temperature across the members. Older files that recorded temporary activity start idle. A brightness change leaves a running animation's clock intact. Removing a strand rebuilds a running group for the remaining members and drops the group when its last member is removed.
 
 Configuration is applied in order from built-in defaults to options file, environment variables, and command-line flags. Select the JSON options file with `--config` or `H6870_OPTIONS_FILE`. The default path is `/data/options.json`. Supply `--ip`, `H6870_IP`, or `GOVEE_H6870_IP` to seed device addresses.
 
 ## API
 
-The engine listens on TCP `8099` by default. Keep it reachable only from clients you trust. The direct listener accepts commands without authentication.
+The HTTP server listens on TCP `8099` by default. Keep it reachable only from clients you trust. The direct listener accepts commands without authentication.
 
 | Method and path | Purpose |
 | --- | --- |

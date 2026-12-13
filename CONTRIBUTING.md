@@ -17,16 +17,18 @@ Run `node --check govee_h6870/engine/static/app.js` after editing the browser co
 
 If you change English entity or config-flow strings, update both `custom_components/govee_h6870/strings.json` and `custom_components/govee_h6870/translations/en.json`.
 
-## Control and rendering checks
+## Control, rendering and headless engine checks
 
-Run `python -m unittest discover -s tests -p 'test_control.py' -v` for offline packet and catalog tests. Use `-p 'test_rendering.py'` for portable effects and layouts, or `-p 'test_outputs.py'` for bundled device capabilities and hardware mapping. For packaging changes, build all three wheels from their source distributions and test them in fresh environments.
+Run `python -m unittest discover -s tests -p 'test_control.py' -v` for offline packet and catalog tests. Use `-p 'test_rendering.py'` for portable effects and layouts, or `-p 'test_outputs.py'` for bundled device capabilities and hardware mapping. Run `python -B -S -m unittest discover -s tests -p 'test_headless.py'` to exercise the embedded engine without site packages.
+
+For packaging changes, build all three wheels from their source distributions and test them in fresh environments.
 
 ```bash
 python -m pip install build "setuptools>=77" wheel
 ./scripts/check_packages.sh
 ```
 
-The script uses the current Python build tools and installs the artifacts locally without downloading runtime dependencies. It tests control and rendering separately and in the bundle, then installs all three together. It checks for file collisions and feeds a rendered frame through both control encoders.
+The script uses the current Python build tools and installs the artifacts locally without downloading runtime dependencies. It tests control and rendering separately and in the bundle, runs the headless tests against the base wheel, then installs all three together. It checks for file collisions and feeds a rendered frame through both control encoders.
 
 ## Where changes belong
 

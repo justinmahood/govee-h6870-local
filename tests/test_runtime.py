@@ -1,6 +1,7 @@
 """The engine owns resources even when startup, a caller or a driver fails."""
 
 import asyncio
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import tempfile
@@ -10,6 +11,28 @@ from unittest.mock import patch
 
 from govee_h6870.engine import EngineConfig, EngineRuntime
 from govee_h6870.engine.groups import StrandGroup
+
+
+@contextmanager
+def pause_before_first_lock(owner):
+    """Pause one worker immediately before taking the real registration or target lock."""
+    lock = owner._state_lock
+    waiting, resume = threading.Event(), threading.Event()
+
+    def acquire():
+        if not waiting.is_set():
+            waiting.set()
+            if not resume.wait(3):
+                raise TimeoutError("test did not release worker")
+        return lock.__enter__()
+
+    with patch.object(owner, "_state_lock") as gate:
+        gate.__enter__.side_effect = acquire
+        gate.__exit__.side_effect = lock.__exit__
+        try:
+            yield waiting
+        finally:
+            resume.set()
 
 
 class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
@@ -215,6 +238,179 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
                 await start
         self.assertFalse(self.engine.running)
         self.assertTrue(manager.devices["desk"]._closed)
+
+    async def test_member_removed_while_waiting_for_registration_cannot_create_partial_group(self):
+        async with self.engine as engine:
+            manager = engine.manager
+            manager.add_virtual_device({"device_id": "shelf", "pixel_count": 12})
+            with pause_before_first_lock(manager) as waiting:
+                create = asyncio.create_task(engine.create_group(name="Room", member_ids=["desk", "shelf"]))
+                self.assertTrue(await asyncio.to_thread(waiting.wait, 2))
+                await asyncio.to_thread(manager.remove_device, "shelf")
+            with self.assertRaisesRegex(KeyError, "shelf"):
+                await create
+            self.assertFalse(engine.groups)
+            self.assertFalse((self.config.data_dir / "groups.json").exists())
+
+    async def test_group_is_resolvable_at_publication_and_locked_until_handle_binding(self):
+        async with self.engine as engine:
+            manager = engine.manager
+            save, create = manager._save_groups, manager.create_group
+            published, saved, binding, resume = (threading.Event() for _ in range(4))
+
+            def after_save(*args, **kwargs):
+                save(*args, **kwargs)
+                published.set()
+                saved.wait(3)
+
+            def after_create(**kwargs):
+                row = create(**kwargs)
+                binding.set()
+                resume.wait(3)
+                return row
+
+            with patch.object(manager, "_save_groups", after_save), patch.object(manager, "create_group", after_create):
+                task = asyncio.create_task(engine.create_group(name="Room", member_ids=["desk"]))
+                try:
+                    self.assertTrue(await asyncio.to_thread(published.wait, 2))
+                    handle = engine.groups["grp_room"]
+                    self.assertEqual((await handle.snapshot())["member_ids"], ["desk"])
+                    saved.set()
+                    self.assertTrue(await asyncio.to_thread(binding.wait, 2))
+                    if manager._state_lock.acquire(blocking=False):
+                        manager._state_lock.release()
+                        self.fail("Registration lock released before handle binding")
+                finally:
+                    saved.set()
+                    resume.set()
+                created = await task
+            self.assertEqual(created.id, handle.id)
+
+    async def test_unpublished_group_is_closed_on_storage_failure(self):
+        async with self.engine as engine:
+            closed = []
+            close = StrandGroup.close
+
+            def record(group):
+                close(group)
+                closed.append(group.id)
+
+            with (
+                patch.object(StrandGroup, "close", record),
+                patch("govee_h6870.engine.device_manager.atomic_write_json", side_effect=OSError("full")),
+                self.assertRaisesRegex(OSError, "full"),
+            ):
+                await engine.create_group(name="Room", member_ids=["desk"])
+            self.assertEqual(closed, ["grp_room"])
+            self.assertFalse(engine.groups)
+            self.assertFalse(engine.manager.groups)
+
+    async def test_waiting_device_operations_recheck_identity_after_removal(self):
+        async with self.engine as engine:
+            manager = engine.manager
+            for operation in ("command", "virtual_frame", "snapshot"):
+                with self.subTest(operation=operation):
+                    handle = engine.devices["desk"]
+                    device = manager.devices["desk"]
+                    with pause_before_first_lock(device) as waiting:
+                        call = handle.command({"on": True}) if operation == "command" else getattr(handle, operation)()
+                        task = asyncio.create_task(call)
+                        self.assertTrue(await asyncio.to_thread(waiting.wait, 2))
+                        await asyncio.to_thread(manager.remove_device, "desk")
+                        await asyncio.to_thread(manager.add_virtual_device, self.config.devices[0])
+                    with self.assertRaisesRegex(KeyError, "desk"):
+                        await task
+                    self.assertFalse((await engine.devices["desk"].snapshot())["on"])
+
+    async def test_group_snapshot_waiting_for_lock_rejects_replacement(self):
+        async with self.engine as engine:
+            stale = await engine.create_group(name="Room", member_ids=["desk"])
+            group = engine.manager.groups[stale.id]
+            with pause_before_first_lock(group) as waiting:
+                snapshot = asyncio.create_task(stale.snapshot())
+                self.assertTrue(await asyncio.to_thread(waiting.wait, 2))
+                await asyncio.to_thread(engine.manager.remove_group, stale.id)
+                replacement = await engine.create_group(name="Room", member_ids=["desk"])
+            self.assertEqual(replacement.id, stale.id)
+            with self.assertRaises(KeyError):
+                await snapshot
+            with self.assertRaises(KeyError):
+                await stale.command({"on": True})
+            with self.assertRaises(KeyError):
+                await stale.virtual_frame()
+            self.assertFalse((await replacement.snapshot())["on"])
+
+    async def test_old_handle_cannot_command_a_replacement_with_the_same_id(self):
+        async with self.engine:
+            stale = self.engine.devices["desk"]
+            manager = self.engine.manager
+            await asyncio.to_thread(manager.remove_device, "desk")
+            await asyncio.to_thread(manager.add_virtual_device, self.config.devices[0])
+            with self.assertRaises(KeyError):
+                await stale.command({"on": True})
+            self.assertFalse((await self.engine.devices["desk"].snapshot())["on"])
+
+    async def test_inflight_error_reaches_command_caller_while_stop_drains(self):
+        await self.engine.start()
+        device = self.engine.manager.devices["desk"]
+        entered, release = threading.Event(), threading.Event()
+
+        def fail(command):
+            entered.set()
+            release.wait(3)
+            raise OSError("offline")
+
+        with patch.object(device, "apply_command", fail):
+            command = asyncio.create_task(self.engine.devices["desk"].command({"on": True}))
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                stop = asyncio.create_task(self.engine.stop())
+                async with asyncio.timeout(2):
+                    while self.engine.running:
+                        await asyncio.sleep(0)
+                self.assertFalse(stop.done())
+            finally:
+                release.set()
+            with self.assertRaisesRegex(OSError, "offline"):
+                await command
+            await stop
+        self.assertTrue(device._closed)
+
+    async def test_stop_waits_for_inflight_commands_even_after_cancellation(self):
+        await self.engine.start()
+        handle = self.engine.devices["desk"]
+        device = self.engine.manager.devices["desk"]
+        entered, release = threading.Event(), threading.Event()
+        apply = device.apply_command
+
+        def blocked(command):
+            entered.set()
+            release.wait(3)
+            self.assertFalse(device._closed)
+            return apply(command)
+
+        with patch.object(device, "apply_command", blocked):
+            command = asyncio.create_task(handle.command({"on": True}))
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                command.cancel()
+                stop = asyncio.create_task(self.engine.stop())
+                async with asyncio.timeout(2):
+                    while self.engine.running:
+                        await asyncio.sleep(0)
+                stop.cancel()
+                await asyncio.sleep(0)
+                self.assertFalse(stop.done())
+                with self.assertRaises(RuntimeError):
+                    await handle.command({"on": False})
+            finally:
+                release.set()
+            with self.assertRaises(asyncio.CancelledError):
+                await command
+            with self.assertRaises(asyncio.CancelledError):
+                await stop
+        self.assertTrue(device._closed)
+        self.assertFalse(self.engine._pending)
 
     async def test_close_failure_still_releases_other_devices_and_loop(self):
         await self.engine.start()

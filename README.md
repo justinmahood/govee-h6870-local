@@ -76,6 +76,36 @@ python3 cli/tree_3d.py export-xlights --out ./tree.xmodel
 
 See the [CLI scripts](cli) for animation, DDP, and BLE commands. The direct-control scripts send commands to the strand themselves. Stop any engine stream to that strand before using them.
 
+## Embed the engine in Python
+
+Use `python -m pip install .` from a checkout with Python 3.11 or later. The base package can manage devices, run effects and control groups without Home Assistant or a web server. This example runs offline with a fresh inventory and a virtual strand.
+
+```python
+import asyncio
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from govee_h6870.engine import EngineConfig, EngineRuntime
+
+
+async def main() -> None:
+    with TemporaryDirectory() as directory:
+        config = EngineConfig(
+            data_dir=Path(directory),
+            auto_discover=False,
+            devices=[{"driver": "virtual", "device_id": "desk", "pixel_count": 37}],
+        )
+        async with EngineRuntime(config) as engine:
+            desk = engine.devices["desk"]
+            await desk.command({"rgb": [20, 40, 60], "brightness": 50})
+            print((await desk.virtual_frame())[0])  # (10, 20, 30)
+
+
+asyncio.run(main())
+```
+
+Discovery is enabled by default. A reused data directory can also contain physical devices. See the [headless Python API](docs/ARCHITECTURE.md#headless-python-api) for effects, saved groups and shutdown behavior.
+
 ## Render without a controller
 
 Install the [standalone renderer](govee_h6870/rendering/README.md) from a checkout to use spatial effects, audio visualizers, Designer presets and xLights export in your own Python program. It runs on the standard library and accepts layouts of any positive size.

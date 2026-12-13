@@ -13,7 +13,7 @@ from pathlib import Path
 import re
 import threading
 import time
-from typing import Any, Callable, Container
+from typing import Any, Callable, Concatenate, Container, ParamSpec, TypeVar
 
 from .._async import post_to_loop
 from ..devices import DeviceCapabilities, DeviceDriver
@@ -137,10 +137,17 @@ def _physical_identity(ip: str, device_id: str | None, used: Container[str]) -> 
     return candidate, suffix
 
 
-def serialized(method):
+_Owner = TypeVar("_Owner", bound="H6870Device | DeviceManager")
+_Params = ParamSpec("_Params")
+_Result = TypeVar("_Result")
+
+
+def serialized(
+    method: Callable[Concatenate[_Owner, _Params], _Result],
+) -> Callable[Concatenate[_Owner, _Params], _Result]:
     """Keep lease decisions, hardware transitions and state publication together."""
     @wraps(method)
-    def locked(self, *args, **kwargs):
+    def locked(self: _Owner, /, *args: _Params.args, **kwargs: _Params.kwargs) -> _Result:
         with self._state_lock:
             return method(self, *args, **kwargs)
     return locked
@@ -1365,7 +1372,8 @@ class DeviceManager:
 
     def on_preset_deleted(self, preset_name: str) -> None:
         """Reset any device or group referencing a deleted custom preset."""
-        for target in (*self.ordered_devices(), *self.ordered_groups()):
+        targets: list[H6870Device | StrandGroup] = [*self.ordered_devices(), *self.ordered_groups()]
+        for target in targets:
             # Wait for a command that already resolved the deleted preset.
             # Never hold the store lock while waiting for a controller.
             with target._state_lock:
@@ -1536,13 +1544,19 @@ class DeviceManager:
     def _groups_file(self) -> Path:
         return self.data_dir / "groups.json"
 
-    def _save_groups(self, groups: tuple[StrandGroup, ...] | None = None) -> None:
+    def _save_groups(
+        self, groups: tuple[StrandGroup, ...] | None = None, *, added: StrandGroup | None = None,
+    ) -> None:
         # Read and publish the order under the same lock as the file. A delayed
         # preference save must never resurrect a removed group.
         with self._groups_io_lock:
             if groups is None:
                 groups = self._group_order
             atomic_write_json(self._groups_file(), [g.to_storage_dict() for g in groups])
+            # Lock-free inventory readers must be able to resolve any new handle
+            # as soon as its group appears in the published order.
+            if added is not None:
+                self.groups[added.id] = added
             self._group_order = groups
 
     @serialized
@@ -1624,8 +1638,11 @@ class DeviceManager:
             offsets=offsets,
         )
         new_order = (*self._group_order, grp)
-        self._save_groups(new_order)
-        self.groups[gid] = grp
+        try:
+            self._save_groups(new_order, added=grp)
+        except BaseException:
+            grp.close()
+            raise
         self.broadcast("groups_update", {"groups": self.list_groups()})
         _LOGGER.info("Created unified group %s (%s) with members=%s", grp.name, grp.id, grp.member_ids)
         return grp.to_dict()
@@ -1696,10 +1713,10 @@ class DeviceManager:
     def initialize_devices(self) -> list[dict[str, Any]]:
         configured = {}
         for seed in self.options.get("devices") or []:
-            key = validate_device_entry(seed)
-            if key[0] == "virtual" and key in configured:
-                raise ValueError(f"Duplicate virtual device ID: {key[1]}")
-            configured[key] = seed
+            seed_key = validate_device_entry(seed)
+            if seed_key[0] == "virtual" and seed_key in configured:
+                raise ValueError(f"Duplicate virtual device ID: {seed_key[1]}")
+            configured[seed_key] = seed
         saved = []
         if self._devices_file().is_file():
             try:
