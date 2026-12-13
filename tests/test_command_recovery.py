@@ -159,6 +159,177 @@ class TestCommandRecovery(unittest.IsolatedAsyncioTestCase):
             client.set_power.assert_called_once_with(True)
             client.set_brightness.assert_called_once_with(20)
 
+    async def test_group_returns_to_rgb_before_white_confirmation_arrives(self):
+        dev, client = self.add("192.0.2.2", RGB)
+        group = self.manager.create_group(name="Single", member_ids=[dev.id])
+        apply = self.manager.groups[group["id"]].apply_command
+        white = dict(WHITE, brightness=15, colorTemInKelvin=3500)
+        missed = dict(white, brightness=20)
+        entered, release = threading.Event(), threading.Event()
+        # First the controller changes only brightness. Its white confirmation
+        # arrives after the next command, whose color packet is lost.
+        replies = iter([dict(RGB, brightness=15), white, white, missed, missed, RGB])
+
+        def reply(**kwargs):
+            status = next(replies)
+            if client.get_status.call_count == 2:
+                entered.set()
+                release.wait(3)
+            return status
+
+        client.get_status.side_effect = reply
+        async with maintain_devices(self.manager, readback_delay=0):
+            await asyncio.to_thread(apply, {"brightness": 15, "kelvin": 3500})
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                await asyncio.to_thread(apply, COMMAND)
+                self.assertEqual(dev.reported_state["kelvin"], 0)
+            finally:
+                release.set()
+            async with asyncio.timeout(2):
+                while client.get_status.call_count < 6:
+                    await asyncio.sleep(0.005)
+        self.assertEqual(client.set_color.call_args_list, [
+            call(0, 0, 0, kelvin=3500), call(55, 90, 105, kelvin=0), call(55, 90, 105, kelvin=0),
+        ])
+        self.assertEqual(client.set_power.call_count, 2)
+        self.assertEqual(client.set_brightness.call_args_list, [call(15), call(20)])
+        self.assertEqual(dev.reported_state["rgb"], COMMAND["rgb"])
+        self.assertEqual(dev.reported_state["kelvin"], 0)
+
+    def overlap(self, late, fresh, *, before_read=None, intervening=None, after_command=True, target=None):
+        """Start in white and issue a second command inside the RGB read."""
+        self.dev.apply_command(COMMAND)
+        if before_read:
+            before_read()
+        previous = self.dev.reported_state
+        seen = self.dev.last_seen
+
+        def reply(**kwargs):
+            if intervening:
+                intervening()
+            self.dev.apply_command(target or {"kelvin": 3200, "brightness": 16})
+            return late
+
+        with patch.object(self.client, "get_status", side_effect=reply):
+            self.assertIsNone(self.dev.poll_status_once(after_command=after_command))
+        self.assertIs(self.dev.reported_state, previous)
+        self.assertEqual(self.dev.last_seen, seen)
+        self.client.reset_mock()
+        generation = self.dev._readback_generation
+        for index, status in enumerate(fresh):
+            self.client.get_status.return_value = status
+            if self.dev.poll_status_once(after_command=True, final_attempt=index == 2) is not False:
+                return
+        self.dev._recover_command(generation, lambda: True)
+
+    def test_overlapping_edit_back_to_last_reported_white_retries_only_white(self):
+        stale_rgb = dict(RGB, brightness=16)
+        self.overlap(RGB, [RGB, stale_rgb, stale_rgb])
+        self.client.set_color.assert_called_once_with(0, 0, 0, kelvin=3200)
+        self.client.set_brightness.assert_not_called()
+        self.client.set_power.assert_not_called()
+
+    def test_confirmation_survives_partial_transition_or_preference_change(self):
+        def partial():
+            self.client.get_status.return_value = dict(RGB, colorTemInKelvin=3200)
+            self.assertFalse(self.dev.poll_status_once(after_command=True))
+
+        for index, prepare in enumerate((partial, lambda: self.dev.apply_command({"speed": 80})), start=2):
+            with self.subTest(case=index):
+                self.dev, self.client = self.add(f"192.0.2.{index}", WHITE)
+                self.overlap(RGB, [dict(RGB, brightness=16)] * 3, before_read=prepare)
+                self.client.set_color.assert_called_once_with(0, 0, 0, kelvin=3200)
+
+    def test_verification_confirms_the_prior_color_without_restoring_its_retry(self):
+        def recover():
+            self.client.get_status.return_value = OLD_COLOR
+            for index in range(3):
+                self.assertFalse(self.dev.poll_status_once(after_command=True, final_attempt=index == 2))
+            self.dev._recover_command(self.dev._readback_generation, lambda: True)
+            self.assertEqual(self.client.set_color.call_count, 2)
+            self.assertIsNone(self.dev._command_check)
+
+        self.overlap(RGB, [dict(RGB, brightness=16)] * 3, before_read=recover)
+        self.client.set_color.assert_called_once_with(0, 0, 0, kelvin=3200)
+
+    def test_first_solid_after_scene_or_stream_can_confirm_the_next_edits_baseline(self):
+        for index, mode in enumerate(("scene", "stream"), start=2):
+            with self.subTest(mode=mode):
+                self.dev, self.client = self.add(f"192.0.2.{index}", WHITE)
+                self.dev.mode = mode
+                self.overlap(RGB, [dict(RGB, brightness=16)] * 3)
+                self.client.set_color.assert_called_once_with(0, 0, 0, kelvin=3200)
+
+    def test_third_color_recovers_against_the_last_confirmed_color(self):
+        for index, actual in enumerate((RGB, OLD_COLOR), start=2):
+            with self.subTest(actual=actual):
+                self.dev, self.client = self.add(f"192.0.2.{index}", WHITE)
+                self.overlap(actual, [actual] * 3, target={"rgb": [1, 2, 3], "brightness": 20})
+                self.client.set_color.assert_called_once_with(1, 2, 3, kelvin=0)
+
+    def test_older_color_cannot_cross_intervening_writes_or_takeover(self):
+        frame = [(1, 2, 3)] * 250
+
+        def cycle_power():
+            self.dev.apply_command({"on": False})
+            self.dev.apply_command({"on": True})
+
+        for index, action in enumerate((
+            lambda: self.dev.apply_command({"rgb": [1, 2, 3]}),
+            cycle_power,
+            lambda: self.dev.apply_command({"scene": "Classic Christmas"}),
+            lambda: self.dev.apply_command({"effect": "3D: Rings"}),
+            lambda: self.dev.push_external_ddp_frame(frame),
+            lambda: self.dev.push_music_frame(frame),
+            lambda: self.dev.mapper_show_pattern("all", arm=True),
+        ), start=2):
+            with self.subTest(case=index):
+                self.dev, self.client = self.add(f"192.0.2.{index}", WHITE)
+                with patch.object(self.dev, "_start_stream"):
+                    self.overlap(RGB, [dict(RGB, brightness=16)] * 3, intervening=action)
+                self.client.set_color.assert_not_called()
+
+    def test_no_op_solid_edit_does_not_resend(self):
+        self.dev.apply_command({"kelvin": 3200})
+        self.assertTrue(self.dev.poll_status_once(after_command=True))
+        self.dev._recover_command(self.dev._readback_generation, lambda: True)
+        self.client.set_color.assert_called_once_with(0, 0, 0, kelvin=3200)
+
+    def test_late_confirmation_never_counts_as_a_fresh_miss(self):
+        stale_rgb = dict(RGB, brightness=16)
+        self.overlap(RGB, [RGB, None, stale_rgb])
+        self.client.set_color.assert_not_called()
+
+    def test_unrelated_or_incomplete_late_replies_cannot_establish_a_baseline(self):
+        for index, (late, options) in enumerate((
+            (None, {}),
+            (dict(RGB, onOff=0), {}),
+            (dict(RGB, brightness=18), {}),
+            # A reply can mix the first color with the second brightness.
+            (dict(RGB, brightness=16), {}),
+            (dict(RGB, colorTemInKelvin=2700), {}),
+            (dict(RGB, color=dict(r=1, g=2, b=3)), {}),
+            (dict(onOff=1, brightness=20, color=RGB["color"]), {}),
+            (RGB, {"intervening": lambda: self.dev.apply_command({"brightness": 15})}),
+            (RGB, {"intervening": lambda: setattr(self.dev, "hardware_id", "replacement")}),
+            (RGB, {"intervening": lambda: setattr(self.dev._pending_solid, "deadline", 0)}),
+            (RGB, {"after_command": False}),
+        ), start=2):
+            with self.subTest(late=late, options=options):
+                self.dev, self.client = self.add(f"192.0.2.{index}", WHITE)
+                # Keep reporting even an unrelated third color to ensure a
+                # late reply can't authorize a correction against it.
+                fresh = {**RGB, **(late or {}), "brightness": 16, "onOff": 1}
+                self.overlap(late, [fresh] * 3, **options)
+                self.client.set_color.assert_not_called()
+
+    def test_external_color_after_overlap_cancels_retry(self):
+        stale_rgb = dict(RGB, brightness=16)
+        external = dict(stale_rgb, color=dict(r=99, g=45, b=23))
+        self.overlap(RGB, [stale_rgb, external, stale_rgb])
+        self.client.set_color.assert_not_called()
+
     async def test_white_recovery_has_one_packet_budget_even_if_lost(self):
         self.dev, self.client = self.add("192.0.2.2", RGB)
         self.client.get_status.return_value = dict(RGB, brightness=15)
