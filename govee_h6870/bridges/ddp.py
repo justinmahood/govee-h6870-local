@@ -13,12 +13,12 @@ import threading
 from typing import TYPE_CHECKING
 
 from .. import __version__ as VERSION
-from ..engine.inputs import PixelInput, PixelTarget
+from ..engine import EngineRuntime, PixelInput, PixelTarget
 from ..protocol import LED_COUNT
 from ..rendering.geometry import pixel_spans
 
 if TYPE_CHECKING:
-    from ..engine.device_manager import DeviceManager
+    from ..engine import DeviceManager
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -50,8 +50,8 @@ def _make_udp_socket(port: int) -> socket.socket:
 class DdpArtnetReceiver:
     """Assemble DDP and Art-Net frames on one worker for the engine pixel input."""
 
-    def __init__(self, manager: DeviceManager, ddp_port: int = 4048, artnet_port: int = 6454) -> None:
-        self.pixel_input = PixelInput(manager)
+    def __init__(self, manager: DeviceManager | EngineRuntime, ddp_port: int = 4048, artnet_port: int = 6454) -> None:
+        self.pixel_input = None if isinstance(manager, EngineRuntime) else PixelInput(manager)
         self.ddp_port = ddp_port
         self.artnet_port = artnet_port
         self._stop = threading.Event()
@@ -62,6 +62,7 @@ class DdpArtnetReceiver:
         self._spans: tuple[slice, ...] = ()
 
     def _ensure_fb_size(self) -> int:
+        assert self.pixel_input is not None
         devices = self.pixel_input.targets()
         if devices != self._devices:
             # Keep partial updates tied to the same device across reorders.
@@ -87,6 +88,7 @@ class DdpArtnetReceiver:
 
     def _flush_to_devices(self) -> None:
         # Use the same inventory snapshot that interpreted this packet.
+        assert self.pixel_input is not None
         dirty = sorted(self._dirty_strands)
         self._dirty_strands.clear()
         for idx in dirty:
@@ -151,6 +153,8 @@ class DdpArtnetReceiver:
             self._flush_to_devices()
 
     def start(self) -> None:
+        if self.pixel_input is None and (self.ddp_port > 0 or self.artnet_port > 0):
+            raise RuntimeError("Reserve a pixel input before starting the receiver")
         sockets: dict[socket.socket, str] = {}
         with ExitStack() as startup:
             for port, kind in ((self.ddp_port, "ddp"), (self.artnet_port, "artnet")):
@@ -200,4 +204,5 @@ class DdpArtnetReceiver:
         self._stop.set()
         if self._thread and self._thread.is_alive():
             self._thread.join()
-        self.pixel_input.release_from_thread()
+        if self.pixel_input is not None:
+            self.pixel_input.release_from_thread()

@@ -15,7 +15,7 @@ from typing import Any
 import aiohttp
 
 from .._async import drain
-from ..engine.config import atomic_write_json
+from ..engine import atomic_write_json
 from ..rendering.audio import SPEECH_MOODS
 
 _LOGGER = logging.getLogger(__name__)

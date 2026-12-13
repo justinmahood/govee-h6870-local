@@ -120,7 +120,7 @@ class DesignerSession:
         self._closed = False
 
     def _check_open(self) -> None:
-        self._engine._require_running()
+        self._engine.require_running()
         if self._closed:
             raise RuntimeError("Designer session is closed")
 

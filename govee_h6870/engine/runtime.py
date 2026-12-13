@@ -9,6 +9,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 import json
 import math
+from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Self, TypedDict, TypeVar
 
@@ -164,7 +165,7 @@ class RuntimeTarget:
 
     async def update_config(self, changes: Mapping[str, Any]) -> dict[str, Any]:
         """Edit strand geometry or group membership and return detached state."""
-        self._engine._require_running()
+        self._engine.require_running()
         if not isinstance(changes, Mapping):
             raise ValueError("Expected a configuration object")
         values = copy_config(dict(changes))
@@ -204,7 +205,7 @@ class RuntimeTarget:
 
     async def command(self, values: Mapping[str, Any]) -> dict[str, Any]:
         """Apply the same validated command as the HTTP API and return a detached snapshot."""
-        self._engine._require_running()
+        self._engine.require_running()
         if not isinstance(values, Mapping):
             raise ValueError("A light command must be a JSON object")
         try:
@@ -215,7 +216,7 @@ class RuntimeTarget:
 
     async def arm_speech(self, mood: str = "cheerful", ttl_s: float = 25.0) -> SpeechActivation:
         """Override the Sendspin visualizer and return this announcement's state and token."""
-        self._engine._require_running()
+        self._engine.require_running()
         if not isinstance(mood, str):
             raise ValueError("Expected a speech mood string")
         ttl = _finite_number(ttl_s, "ttl_s")
@@ -232,7 +233,7 @@ class RuntimeTarget:
 
     async def disarm_speech(self, *, token: str | None = None) -> dict[str, Any]:
         """End the matching announcement, or any active one when no token is given."""
-        self._engine._require_running()
+        self._engine.require_running()
         if token is not None and not isinstance(token, str):
             raise ValueError("Expected a speech token string")
         return await self._run(lambda target: deepcopy(target.disarm_speech(token=token)))
@@ -249,7 +250,7 @@ class RuntimeTarget:
         self, mode: str, *, k: int = 0, arm: bool = False, session: str = "default",
     ) -> None:
         """Arm, renew or release a fixed-angle scan using raw controller addresses."""
-        self._engine._require_running()
+        self._engine.require_running()
         if mode not in ("all", "single", "off", "clear", "release"):
             raise ValueError("Unknown calibration pattern")
         if type(arm) is not bool or type(k) is not int or not isinstance(session, str) or not session.strip():
@@ -270,7 +271,7 @@ class RuntimeTarget:
 
     async def add_calibration_capture(self, angle_deg: float, points: list[dict[str, Any]]) -> int:
         """Replace the view at this angle and return the number of pending views."""
-        self._engine._require_running()
+        self._engine.require_running()
         angle = _finite_number(angle_deg, "angle_deg")
         if not isinstance(points, list):
             raise ValueError("Expected a list of calibration points")
@@ -292,7 +293,7 @@ class RuntimeTarget:
 
     async def reset_calibration(self, *, clear_saved: bool = False) -> None:
         """Discard pending captures and optionally delete the active camera map."""
-        self._engine._require_running()
+        self._engine.require_running()
         if type(clear_saved) is not bool:
             raise ValueError("Expected a boolean clear_saved")
 
@@ -372,10 +373,16 @@ class EngineRuntime:
         self._resources.push_async_callback(asyncio.to_thread, self.manager.close_all)
 
     @property
+    def data_dir(self) -> Path:
+        """The storage directory shared by this engine and its host."""
+        return self.manager.data_dir
+
+    @property
     def running(self) -> bool:
         return self._loop is not None and not self._closed
 
-    def _require_running(self) -> None:
+    def require_running(self) -> None:
+        """Require an active engine on its owning event loop before starting a service."""
         if not self.running:
             raise EngineNotRunningError("The engine is not running")
         if self._loop is not asyncio.get_running_loop():
@@ -384,13 +391,13 @@ class EngineRuntime:
     @property
     def devices(self) -> Mapping[str, RuntimeTarget]:
         """A read-only snapshot of registered devices in inventory order."""
-        self._require_running()
+        self.require_running()
         return MappingProxyType({dev.id: RuntimeTarget(self, dev) for dev in self.manager.ordered_devices()})
 
     @property
     def groups(self) -> Mapping[str, RuntimeTarget]:
         """A read-only snapshot of saved and newly created groups."""
-        self._require_running()
+        self.require_running()
         return MappingProxyType({group.id: RuntimeTarget(self, group) for group in self.manager.ordered_groups()})
 
     def _snapshot(self, *, devices: bool = True, groups: bool = True) -> EngineSnapshot:
@@ -469,12 +476,12 @@ class EngineRuntime:
         Each reader has a private bounded buffer. If it falls behind, its next
         update is a fresh snapshot. Leaving the context releases the reader.
         """
-        self._require_running()
+        self.require_running()
         # Subscribe before collecting so changes during startup are queued.
         with self.manager._event_buffer() as buffer:
             async def changes(event: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
                 while self.running and not buffer.closed:
-                    self._require_running()
+                    self.require_running()
                     yield event
                     update = await buffer.receive()
                     if not self.running or buffer.closed:
@@ -482,18 +489,18 @@ class EngineRuntime:
                     event = update if update is not None else {"type": "snapshot", **await self.snapshot()}
 
             initial = await self.snapshot()
-            self._require_running()
+            self.require_running()
             yield changes({"type": "snapshot", **initial})
 
     @asynccontextmanager
     async def audio_input(self, source: AudioSource = "sendspin") -> AsyncIterator[AudioInput]:
         """Reserve one music channel until exit, including pauses between streams."""
-        self._require_running()
+        self.require_running()
         if not isinstance(source, str) or source not in ("sendspin", "wled_audiosync"):
             raise ValueError("Expected sendspin or wled_audiosync")
         if source in self._audio_inputs:
             raise RuntimeError(f"Audio input {source} already has a producer")
-        channel = AudioInput(self.manager, source, self._require_running)
+        channel = AudioInput(self.manager, source, self.require_running)
         self._audio_inputs[source] = channel
         try:
             yield channel
@@ -507,10 +514,10 @@ class EngineRuntime:
     @asynccontextmanager
     async def pixel_input(self) -> AsyncIterator[PixelInput]:
         """Reserve the direct RGB channel for one producer, including DDP and Art-Net."""
-        self._require_running()
+        self.require_running()
         if self._pixels is not None:
             raise RuntimeError("Pixel input already has a producer")
-        pixels = self._pixels = PixelInput(self.manager, self._require_running)
+        pixels = self._pixels = PixelInput(self.manager, self.require_running)
         try:
             yield pixels
         finally:
@@ -523,7 +530,7 @@ class EngineRuntime:
     @asynccontextmanager
     async def designer(self, *, live_audio: LiveAudio | None = None) -> AsyncIterator[DesignerSession]:
         """Open an independent preview. Optional live audio is sampled on the runtime loop."""
-        self._require_running()
+        self.require_running()
         preview = DesignerSession(self, live_audio)
         self._previews.add(preview)
         try:
@@ -552,7 +559,7 @@ class EngineRuntime:
 
     async def save_preset(self, values: Mapping[str, Any]) -> PresetChange:
         """Create or replace a custom preset and publish updated effect choices."""
-        self._require_running()
+        self.require_running()
         if not isinstance(values, Mapping):
             raise ValueError("Expected a preset object")
         try:
@@ -563,20 +570,20 @@ class EngineRuntime:
 
     async def delete_preset(self, preset_id: str) -> PresetChange:
         """Delete by ID, resetting active selections. Raise KeyError for a missing ID."""
-        self._require_running()
+        self.require_running()
         if not isinstance(preset_id, str) or not preset_id.strip():
             raise ValueError("Expected a preset ID")
         return await self._call(lambda: self._presets.delete(preset_id))
 
     async def discover(self, *, driver: str | None = None, timeout: float = 2.5) -> list[dict[str, Any]]:
         """Run one or all providers, persist new devices and return the full inventory."""
-        self._require_running()
+        self.require_running()
         services = self.manager._drivers._discovery_services(driver, timeout)
         return await self._call(lambda: deepcopy(self.manager._scan_devices(services, timeout)))
 
     async def add_device(self, entry: Mapping[str, Any]) -> RuntimeTarget:
         """Persist a device and return a handle bound to this exact registration."""
-        self._require_running()
+        self.require_running()
         if not isinstance(entry, Mapping):
             raise ValueError("Expected a device object")
         row = copy_config(dict(entry))
@@ -597,7 +604,7 @@ class EngineRuntime:
 
     async def reorder_devices(self, device_ids: list[str]) -> list[dict[str, Any]]:
         """Move known IDs to the front, retaining the relative order of the rest."""
-        self._require_running()
+        self.require_running()
         if not isinstance(device_ids, list) or not all(isinstance(i, str) for i in device_ids):
             raise ValueError("Expected a list of device IDs")
         order = list(device_ids)
@@ -608,7 +615,7 @@ class EngineRuntime:
         offsets: dict[str, list[float]] | None = None, group_id: str | None = None,
     ) -> RuntimeTarget:
         """Persist a group and return its command handle."""
-        self._require_running()
+        self.require_running()
         _validate_group_fields({
             "name": name, "member_ids": member_ids, "arrangement": arrangement,
             "offsets": {} if offsets is None else offsets,
@@ -632,7 +639,7 @@ class EngineRuntime:
         return await self._call(create)
 
     async def _call(self, operation: Callable[[], _T]) -> _T:
-        self._require_running()
+        self.require_running()
         # Track actual I/O, not the caller, which may be cancelled or outlive us.
         task = asyncio.create_task(asyncio.to_thread(operation))
         self._pending.add(task)

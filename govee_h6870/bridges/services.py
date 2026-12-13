@@ -25,13 +25,11 @@ class BridgeServices:
         # Existing low-level hosts pass a standalone manager. Runtime hosts
         # also reserve their input channels alongside embedded producers.
         self._runtime = manager if isinstance(manager, EngineRuntime) else None
-        if isinstance(manager, EngineRuntime):
-            manager = manager.manager
         self.ddp = DdpArtnetReceiver(
             manager, ddp_port=config.ddp_port, artnet_port=config.artnet_port,
         )
         self.sendspin = SendspinVisualizerBridge(
-            manager=self._runtime or manager,
+            manager=manager,
             url=config.sendspin_url,
             client_name=config.sendspin_name,
             data_dir=config.data_dir,
@@ -39,7 +37,7 @@ class BridgeServices:
             latency_ms=config.sendspin_latency_ms,
         )
         self.wled = WledBridge(
-            manager=self._runtime or manager,
+            manager=manager,
             enabled=config.wled_enabled,
             http_port=config.wled_port,
             fallback_port=config.api_port,
@@ -55,7 +53,7 @@ class BridgeServices:
         if self._used:
             raise RuntimeError("Bridge services can only be started once")
         if self._runtime is not None:
-            self._runtime._require_running()
+            self._runtime.require_running()
         self._used = True
         cleanup = AsyncExitStack()
         try:

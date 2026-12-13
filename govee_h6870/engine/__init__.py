@@ -10,7 +10,10 @@ from .inputs import AudioInput, AudioSource, PixelInput, PixelTarget
 from .live_calibration import LiveCalibrationSession
 from .presets import PresetCatalog, PresetChange, PresetStore
 from .registration import DriverConfig
-from .runtime import ControlSnapshot, DeviceControl, EngineRuntime, EngineSnapshot, RuntimeTarget, SceneCatalogSnapshot
+from .runtime import (
+    ControlSnapshot, DeviceControl, EngineNotRunningError, EngineRuntime, EngineSnapshot,
+    RuntimeTarget, SceneCatalogSnapshot,
+)
 from .speech import SpeechActivation
 
 __all__ = [
@@ -27,6 +30,7 @@ __all__ = [
     "DriverRegistry",
     "DriverValidator",
     "EngineConfig",
+    "EngineNotRunningError",
     "EngineRuntime",
     "EngineSnapshot",
     "FrameArbiter",

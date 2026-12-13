@@ -422,7 +422,17 @@ REST inventory edits, light commands, virtual frame reads, map reads, fixed-angl
 
 [`BridgeServices`](../govee_h6870/bridges/services.py) creates the configured DDP/Art-Net receiver, Sendspin client and WLED bridge. The server starts them after the inventory is initialized. Each bridge registers cleanup before starting so partial startup and shutdown errors still unwind the other bridges in reverse order. Shutdown waits for in-flight rendering and the UDP receiver thread before closing devices, even when cancelled. Python hosts can use the DDP and Art-Net receiver without installing the HTTP dependencies. The Designer uses Sendspin when streaming, then WLED AudioSync, then idle audio.
 
-To host the bridges yourself, use `async with BridgeServices(engine, config).running()` inside the runtime context. An enabled Sendspin client with a URL reserves the Sendspin input. An enabled WLED bridge with a positive AudioSync port reserves the AudioSync input. The bridges keep their reservations between streams and release them on shutdown. Disable an input in the bridge configuration to supply your own samples on that channel. The older constructor accepting a standalone `DeviceManager` remains available for hosts that manage their own producer lifetimes.
+To host the bridges yourself, use `async with BridgeServices(engine, config).running()` inside the runtime context. Construction leaves all inputs unallocated. The service checks `engine.require_running()` on the owning event loop before opening listeners. Calls before startup or after shutdown raise `EngineNotRunningError`. A different loop raises `RuntimeError`.
+
+| Enabled listener | Reserved input |
+|---|---|
+| DDP or Art-Net with a positive port | One shared pixel input |
+| Sendspin with a URL | Sendspin audio |
+| WLED with a positive AudioSync port | WLED AudioSync |
+
+The bridges keep their reservations between streams and release them after their workers stop. Disable an input to supply your own frames or samples on that channel. A directly started `WledBridge(engine)` also reserves AudioSync until `await bridge.stop()`. WLED stores its identity under `engine.data_dir`.
+
+The standalone `DeviceManager` constructors and synchronous WLED helpers remain available to hosts that manage their own producer lifetimes. The live runtime paths use the public engine interface for inputs, status events, control snapshots and commands.
 
 Bridge startup checks the runtime and event loop before opening listeners. If the host stops the runtime early, active audio loops exit on their next input operation. Leave the bridge context to close the listeners. During normal playback, a failed restore at stream end or idle timeout logs a warning and the bridge can receive the next stream. A restore error during explicit shutdown still propagates after cleanup.
 

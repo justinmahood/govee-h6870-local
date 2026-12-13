@@ -11,9 +11,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-from govee_h6870.bridges import BridgeServices, DdpArtnetReceiver
-from govee_h6870.engine import AudioInput, EngineConfig, EngineRuntime
-from govee_h6870.engine.runtime import EngineNotRunningError
+from govee_h6870.bridges import BridgeServices, DdpArtnetReceiver, WledBridge
+from govee_h6870.engine import AudioInput, EngineConfig, EngineNotRunningError, EngineRuntime
 from govee_h6870.engine.server import KEY_DDP_RX, KEY_MANAGER, KEY_RUNTIME, KEY_SENDSPIN, KEY_WLED, create_app
 from govee_h6870.rendering.audio_features import AudioState
 
@@ -446,9 +445,87 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
 
     async def test_disabled_bridges_leave_channels_available_to_host(self):
         async with EngineRuntime(self.config) as runtime:
-            async with BridgeServices(runtime, self.config).running():
-                async with runtime.audio_input(), runtime.audio_input("wled_audiosync"), runtime.pixel_input():
-                    pass
+            services = BridgeServices(runtime, self.config)
+            async with runtime.audio_input(), runtime.audio_input("wled_audiosync"), runtime.pixel_input():
+                async with services.running():
+                    self.assertIsNone(services.ddp.pixel_input)
+                    self.assertIsNone(services.sendspin.audio_input)
+                    self.assertIsNone(services.wled.audio_input)
+
+    async def test_runtime_bridges_use_public_host_without_a_manager_attribute(self):
+        self.config.ddp_port = 4048
+        self.config.sendspin_enabled = True
+        self.config.wled_audiosync_port = 11988
+        async with EngineRuntime(self.config) as engine:
+            # Expose only the public operations the live bridges need.
+            host = Mock(spec_set=EngineRuntime)
+            host.data_dir = engine.data_dir
+            host.require_running = engine.require_running
+            host.control_snapshot = engine.control_snapshot
+            host.audio_input = engine.audio_input
+            host.pixel_input = engine.pixel_input
+            host.publish_bridge_status = engine.publish_bridge_status
+            services = BridgeServices(host, self.config)
+            self.assertIsNone(services.ddp.pixel_input)
+            self.assertIsNone(services.sendspin.audio_input)
+            self.assertIsNone(services.wled.audio_input)
+            services.ddp.start = Mock()
+            services.sendspin.start = Mock()
+            services.wled._start_listeners = AsyncMock()
+            async with services.running():
+                self.assertEqual(len(services.ddp.pixel_input.targets()), 1)
+                services.sendspin.publish_status()
+                await services.wled._apply({"on": True, "bri": 255})
+                view = await services.wled._poll_view()
+                self.assertTrue(view.devices[0].on)
+                self.assertEqual(view.devices[0].brightness, 100)
+
+    async def test_direct_wled_reserves_before_binding_and_releases_on_stop(self):
+        async with EngineRuntime(self.config) as engine:
+            bridge = WledBridge(engine, http_port=0, mdns_enabled=False)
+            transport = Mock()
+            loop = asyncio.get_running_loop()
+            with patch("govee_h6870.bridges.wled.socket.socket") as sock, patch.object(
+                loop, "create_datagram_endpoint", return_value=(transport, Mock()),
+            ):
+                async with engine.audio_input("wled_audiosync"):
+                    with self.assertRaisesRegex(RuntimeError, "producer"):
+                        await bridge.start()
+                    sock.assert_not_called()
+                await bridge.start()
+            try:
+                self.assertIsNotNone(bridge._render_task)
+                with self.assertRaisesRegex(RuntimeError, "producer"):
+                    async with engine.audio_input("wled_audiosync"):
+                        self.fail("expected AudioSync reservation")
+            finally:
+                await bridge.stop()
+            transport.close.assert_called_once_with()
+            async with engine.audio_input("wled_audiosync"):
+                self.assertIsNone(bridge.audio_input)
+
+    async def test_direct_wled_start_failure_releases_reservation(self):
+        async with EngineRuntime(self.config) as engine:
+            bridge = WledBridge(engine)
+            for error in (ValueError, asyncio.CancelledError):
+                with self.subTest(error=error):
+                    bridge._start_listeners = AsyncMock(side_effect=error)
+                    with self.assertRaises(error):
+                        await bridge.start()
+                    async with engine.audio_input("wled_audiosync"):
+                        self.assertIsNone(bridge.audio_input)
+
+    async def test_enabled_receivers_reject_missing_runtime_inputs_before_start(self):
+        self.config.artnet_port = 6454
+        self.config.sendspin_enabled = True
+        async with EngineRuntime(self.config) as engine:
+            services = BridgeServices(engine, self.config)
+            with patch("govee_h6870.bridges.ddp._make_udp_socket") as bind:
+                with self.assertRaisesRegex(RuntimeError, "pixel input"):
+                    services.ddp.start()
+                bind.assert_not_called()
+            with self.assertRaisesRegex(RuntimeError, "audio input"):
+                services.sendspin.start()
 
     async def test_designer_prefers_sendspin_then_wled_then_idle(self):
         async with EngineRuntime(self.config) as runtime:
@@ -479,6 +556,21 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
             while not (primary.audio_input._active and wled.audio_input._active):
                 await asyncio.sleep(.01)
         return primary._render_task, wled._render_task
+
+    async def test_wrong_loop_rejected_before_any_listeners_start(self):
+        async with EngineRuntime(self.config) as engine:
+            services = BridgeServices(engine, self.config)
+            services.ddp.start = Mock()
+
+            async def start():
+                async with services.running():
+                    self.fail("used a different loop")
+
+            with self.assertRaisesRegex(RuntimeError, "loop that started it"):
+                await asyncio.to_thread(asyncio.run, start())
+            services.ddp.start.assert_not_called()
+            async with services.running():
+                services.ddp.start.assert_called_once_with()
 
     async def test_invalid_runtime_rejected_before_any_listeners_start(self):
         runtime = EngineRuntime(self.config)
