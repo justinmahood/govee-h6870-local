@@ -239,6 +239,27 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.engine.running)
         self.assertTrue(manager.devices["desk"]._closed)
 
+    async def test_snapshot_serializes_membership_and_drains_before_close(self):
+        await self.engine.start()
+        manager = self.engine.manager
+        await self.engine.create_group(name="Room", member_ids=["desk"])
+        device = manager.devices["desk"]
+        with pause_before_first_lock(device) as waiting:
+            read = asyncio.create_task(self.engine.snapshot())
+            self.assertTrue(await asyncio.to_thread(waiting.wait, 2))
+            if manager._state_lock.acquire(blocking=False):
+                manager._state_lock.release()
+                self.fail("Membership was unlocked during the snapshot")
+            stop = asyncio.create_task(self.engine.stop())
+            await asyncio.sleep(0)
+            self.assertFalse(self.engine.running)
+            self.assertFalse(stop.done())
+            self.assertFalse(device._closed)
+        state = await read
+        await stop
+        self.assertEqual(state["groups"][0]["member_ids"], [state["devices"][0]["id"]])
+        self.assertTrue(device._closed)
+
     async def test_member_removed_while_waiting_for_registration_cannot_create_partial_group(self):
         async with self.engine as engine:
             manager = engine.manager

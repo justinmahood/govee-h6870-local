@@ -5,12 +5,13 @@ from .config import EngineConfig, atomic_write_json, atomic_write_text, parse_cl
 from .device_manager import DeviceManager, H6870Device
 from .groups import GroupCommandError
 from .presets import PresetStore
-from .runtime import EngineRuntime, RuntimeTarget
+from .runtime import EngineRuntime, EngineSnapshot, RuntimeTarget
 
 __all__ = [
     "DeviceManager",
     "EngineConfig",
     "EngineRuntime",
+    "EngineSnapshot",
     "FrameArbiter",
     "FrameSource",
     "GroupCommandError",

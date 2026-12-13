@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack
 from copy import deepcopy
 from types import MappingProxyType
-from typing import Any, Self, TypeVar
+from typing import Any, Self, TypedDict, TypeVar
 
 from .._async import drain
 from ..rendering import RGB
@@ -17,6 +17,13 @@ from .groups import VALID_ARRANGEMENTS, StrandGroup
 from .maintenance import maintain_devices
 
 _T = TypeVar("_T")
+
+
+class EngineSnapshot(TypedDict):
+    """Detached target state in the current inventory order."""
+
+    devices: list[dict[str, Any]]
+    groups: list[dict[str, Any]]
 
 
 class RuntimeTarget:
@@ -100,6 +107,23 @@ class EngineRuntime:
         """A read-only snapshot of saved and newly created groups."""
         self._require_running()
         return MappingProxyType({group.id: RuntimeTarget(self, group) for group in self.manager.ordered_groups()})
+
+    async def snapshot(self) -> EngineSnapshot:
+        """Read both inventories without polling hardware or blocking the loop."""
+        def state(target: H6870Device | StrandGroup) -> dict[str, Any]:
+            with target._state_lock:
+                return deepcopy(target.to_dict())
+
+        def collect() -> EngineSnapshot:
+            # Keep membership stable across both lists. Take just one target
+            # lock at a time so a group can dispatch commands to its members.
+            with self.manager._state_lock:
+                return {
+                    "devices": [state(device) for device in self.manager.ordered_devices()],
+                    "groups": [state(group) for group in self.manager.ordered_groups()],
+                }
+
+        return await self._call(collect)
 
     async def create_group(
         self, *, name: str, member_ids: list[str], arrangement: str = "stacked",

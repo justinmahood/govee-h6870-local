@@ -361,6 +361,23 @@ class TestMultiStrandServer(AioHTTPTestCase):
         self._patcher.stop()
         self._tmp.cleanup()
 
+    async def test_inventory_snapshot_matches_info_and_websocket(self):
+        engine = self.app[KEY_RUNTIME]
+        await asyncio.to_thread(engine.manager.add_virtual_device, {"device_id": "desk", "pixel_count": 2})
+        room = await engine.create_group(name="Room", member_ids=["desk"])
+        await room.command({"rgb": [10, 20, 30]})
+        expected = await engine.snapshot()
+        info = await (await self.client.get("/api/info")).json()
+        async with self.client.ws_connect("/ws") as ws:
+            snapshot = await ws.receive_json(timeout=2)
+        for response in (info, snapshot):
+            self.assertEqual(response["devices"], expected["devices"])
+            self.assertEqual(response["groups"], expected["groups"])
+            self.assertIn("sendspin", response)
+            self.assertIn("wled", response)
+        self.assertEqual(snapshot["type"], "snapshot")
+        self.assertNotIn("type", info)
+
     async def test_replacement_during_command_body_returns_not_found(self):
         from aiohttp import web
 

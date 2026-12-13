@@ -43,6 +43,30 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
                     engine.devices["unknown"]
             socket.assert_not_called()
 
+    async def test_snapshot_copies_both_inventories_in_order(self):
+        engine = EngineRuntime(self.config)
+        with self.assertRaises(RuntimeError):
+            await engine.snapshot()
+        async with engine:
+            room = await engine.create_group(
+                name="Room", member_ids=["shelf", "desk"], offsets={"desk": [1.0, 0.0, 0.0]},
+            )
+            await room.command({"rgb": [20, 40, 60]})
+            state = await engine.snapshot()
+            self.assertEqual([device["id"] for device in state["devices"]], ["desk", "shelf"])
+            self.assertEqual(state["groups"], [await room.snapshot()])
+            self.assertEqual(state["devices"][0], await engine.devices["desk"].snapshot())
+            state["devices"][0]["rgb"][0] = 200
+            state["groups"][0]["offsets"]["desk"][0] = 10.0
+            state["groups"].clear()
+            fresh = await engine.snapshot()
+            self.assertEqual(fresh["devices"][0]["rgb"], [20, 40, 60])
+            self.assertEqual(fresh["groups"][0]["offsets"]["desk"][0], 1.0)
+            with self.assertRaisesRegex(RuntimeError, "loop"):
+                await asyncio.to_thread(asyncio.run, engine.snapshot())
+        with self.assertRaises(RuntimeError):
+            await engine.snapshot()
+
     async def test_variable_length_group_and_persistence_across_lifetimes(self):
         async with EngineRuntime(self.config) as engine:
             group = await engine.create_group(

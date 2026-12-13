@@ -145,8 +145,7 @@ def create_app(
                 "scene_count": len(manager.catalog.scenes),
                 "sendspin": sendspin.status_dict(),
                 "wled": wled.status_dict(),
-                "devices": await asyncio.to_thread(manager.list_devices),
-                "groups": await asyncio.to_thread(manager.list_groups),
+                **await runtime.snapshot(),
             }
         )
 
@@ -992,8 +991,7 @@ def create_app(
                 {
                     "type": "snapshot",
                     "version": VERSION,
-                    "devices": await asyncio.to_thread(manager.list_devices),
-                    "groups": await asyncio.to_thread(manager.list_groups),
+                    **await runtime.snapshot(),
                     "palettes": list(PALETTES.keys()),
                     "stream_effects": _all_stream_names(),
                     "music_visualizers": _all_music_names(),
