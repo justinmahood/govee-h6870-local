@@ -19,6 +19,7 @@ class TestH6870Driver(unittest.TestCase):
         self.client = Mock(spec=GoveeLanClient)
         self.driver = H6870Driver(self.client, reverse=True)
         self.clock = self.enterContext(patch("govee_h6870.outputs.time"))
+        self.clock.monotonic.return_value = 0.0
         self.trace = Mock()
         self.trace.attach_mock(self.client, "lan")
         self.trace.attach_mock(self.clock.sleep, "sleep")
@@ -29,9 +30,51 @@ class TestH6870Driver(unittest.TestCase):
         driver.reverse = 0
         self.assertIs(driver.reverse, False)
 
+    def test_rgb_waits_once_when_starting_off_then_uses_normal_spacing(self):
+        self.client.get_status.return_value = {"onOff": 0}
+        self.driver.read_status()
+        self.trace.reset_mock()
+        self.driver.set_rgb((1, 2, 3))
+        self.clock.monotonic.return_value = 0.5
+        self.driver.set_rgb((4, 5, 6))
+        self.assertEqual(self.trace.mock_calls, [
+            call.lan.set_power(True), call.sleep(0.45),
+            call.lan.set_color(1, 2, 3, kelvin=0),
+            call.lan.set_power(True), call.sleep(0.03),
+            call.lan.set_color(4, 5, 6, kelvin=0),
+        ])
+
+    def test_rgb_restore_after_power_off_ignores_stale_on_reply(self):
+        self.driver.set_power(False)
+        self.client.get_status.return_value = {"onOff": 1}
+        self.driver.read_status()
+        self.trace.reset_mock()
+        self.driver.set_rgb((4, 5, 6), brightness=65)
+        self.assertEqual(self.trace.mock_calls, [
+            call.lan.set_power(True), call.sleep(0.45),
+            call.lan.set_brightness(65), call.sleep(0.02),
+            call.lan.set_color(4, 5, 6, kelvin=0),
+        ])
+
+    def test_rgb_waits_only_for_remaining_wake_time_after_white(self):
+        self.driver.set_white(3500)
+        self.clock.monotonic.return_value = 0.2
+        self.driver.set_rgb((1, 2, 3))
+        self.assertEqual(self.clock.sleep.call_args_list, [call(0.03), call(0.25)])
+
+    def test_rgb_uses_normal_spacing_until_an_external_power_off(self):
+        self.client.get_status.return_value = {"onOff": 1}
+        self.driver.read_status()
+        self.driver.set_rgb((1, 2, 3))
+        self.client.get_status.return_value = {"onOff": 0}
+        self.driver.read_status()
+        self.driver.set_rgb((4, 5, 6))
+        self.assertEqual(self.clock.sleep.call_args_list, [call(0.03), call(0.45)])
+
     def test_reuse_stream_then_restore_brightness_and_color_in_order(self):
         self.driver.ensure_stream(42)
         self.driver.ensure_stream(42)
+        self.clock.monotonic.return_value = 1.0
         self.driver.set_rgb((1, 2, 3), brightness=65)
         self.driver.stop_stream()
         self.assertEqual(self.trace.mock_calls, [
