@@ -104,7 +104,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-Discovery is enabled by default. A reused data directory can also contain physical devices. See the [headless Python API](docs/ARCHITECTURE.md#headless-python-api) for effects, saved groups and shutdown behavior.
+Discovery is enabled by default. A reused data directory can also contain physical devices. See the [headless Python API](docs/ARCHITECTURE.md#headless-python-api) for effects, saved groups, [state subscriptions](docs/ARCHITECTURE.md#subscribe-to-state-updates) and shutdown behavior.
 
 ## Render without a controller
 

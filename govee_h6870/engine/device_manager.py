@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 import asyncio
-from contextlib import ExitStack
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
 from datetime import datetime, timezone
 from functools import wraps
 import ipaddress
@@ -34,6 +35,7 @@ from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
 from .camera_map import decode_camera_map
 from .commands import normalize_command
 from .config import atomic_write_json
+from .events import EventBuffer
 from .groups import StrandGroup
 from .pacing import FramePacer
 from .presets import PresetStore
@@ -1270,6 +1272,8 @@ class DeviceManager:
         self._group_order: tuple[StrandGroup, ...] = ()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
+        # Only the owner loop changes membership. Workers iterate a stable tuple.
+        self._streams: tuple[EventBuffer, ...] = ()
 
     def attach_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
@@ -1277,6 +1281,9 @@ class DeviceManager:
     def detach_loop(self) -> None:
         self._loop = None
         self._subscribers.clear()
+        for stream in self._streams:
+            stream.close()
+        self._streams = ()
 
     def _schedule_readback(self, device: H6870Device) -> None:
         # Devices may be registered before maintenance starts or outlive it.
@@ -1284,7 +1291,20 @@ class DeviceManager:
         if callback is not None:
             callback(device)
 
+    @contextmanager
+    def _event_buffer(self) -> Iterator[EventBuffer]:
+        if self._loop is not asyncio.get_running_loop():
+            raise RuntimeError("Subscribe on the engine loop")
+        stream = EventBuffer()
+        self._streams = (*self._streams, stream)
+        try:
+            yield stream
+        finally:
+            self._streams = tuple(other for other in self._streams if other is not stream)
+            stream.close()
+
     def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
+        """Low-level queue for existing integrations. Prefer EngineRuntime.events()."""
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=64)
         self._subscribers.add(q)
         return q
@@ -1293,11 +1313,15 @@ class DeviceManager:
         self._subscribers.discard(q)
 
     def broadcast(self, event_type: str, payload: dict[str, Any]) -> None:
-        """Thread-safe generic event fan-out to all WebSocket subscribers."""
+        """Publish changes to runtime streams and legacy queue subscribers."""
         loop = self._loop
-        if loop is None or not self._subscribers:
+        if loop is None:
             return
         event = {"type": event_type, **payload}
+        for stream in self._streams:
+            stream.post(event)
+        if not self._subscribers:
+            return
 
         def _put() -> None:
             for q in list(self._subscribers):

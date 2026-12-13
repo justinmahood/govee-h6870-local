@@ -162,6 +162,25 @@ Save `room.id` and look it up in `engine.groups` on subsequent runs with the sam
 
 Stopping rejects new calls and waits for accepted work. Cancelling a command waits for its worker to finish, so the command can still take effect. Removed targets raise `KeyError` even if a new device reuses the same ID. Using a target after shutdown raises `RuntimeError`. Calling the underlying `engine.manager` directly bypasses these lifetime checks.
 
+### Subscribe to state updates
+
+Use one `async with engine.events()` block per consumer on the runtime's event loop. Registration happens before the initial read, so a change during that read can also appear as an update. Each subscription yields its own copies of the data. Exiting the context or stopping the runtime wakes a waiting reader and ends iteration.
+
+With the virtual `desk` strand from the [offline example](../README.md#embed-the-engine-in-python), run this inside the runtime context.
+
+```python
+async with engine.events() as events:
+    initial = await anext(events)
+    print(initial["devices"][0]["id"])  # desk
+    await engine.devices["desk"].command({"brightness": 47})
+    change = await anext(events)
+    print(change["device"]["brightness"])  # 47
+```
+
+For a long-running consumer, use `async for event in events`. Replace both lists on every `snapshot`. Apply `device_update` and `group_update` by ID, and replace the corresponding list on `devices_update` or `groups_update`. Hosts can also publish events such as `presets_update` or `sendspin_status`.
+
+Each reader can have up to 64 queued changes. If a reader falls behind, the engine discards its backlog and supplies a fresh inventory snapshot on its next read. Other readers continue independently. Intermediate changes and host notifications can be lost. Use command results to verify delivery.
+
 ## Runtime and storage
 
 [`EngineRuntime`](../govee_h6870/engine/runtime.py) owns one device manager for a single async lifetime. Startup attaches the event loop, initializes devices and groups in a worker, then starts [maintenance](../govee_h6870/engine/maintenance.py). Independent tasks check leases every 250 ms, poll status every 15 seconds and read back each strand 200 ms after its latest command. Shutdown drains pending I/O, closes groups before their devices and detaches the loop. A cancelled startup waits for the initialization worker and closes any partially registered inventory.
