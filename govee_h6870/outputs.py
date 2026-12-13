@@ -56,7 +56,7 @@ class H6870Driver(H6870Output):
 
     # A strand waking from off can accept power and brightness but ignore
     # colorwc during startup. Leave normal, already-on edits on the fast path.
-    _RGB_WAKE_DELAY = 0.45
+    _SOLID_WAKE_DELAY = 0.45
 
     def __init__(self, client: GoveeLanClient, *, reverse: bool = False) -> None:
         super().__init__(client, reverse=reverse)
@@ -65,7 +65,7 @@ class H6870Driver(H6870Output):
         self._power_seq = 0
         self._commanded_on: bool | None = None
         self._observed_on: bool | None = None
-        self._rgb_ready_at = float("-inf")
+        self._solid_ready_at = float("-inf")
 
     def read_status(self) -> dict[str, Any]:
         with self._power_lock:
@@ -82,7 +82,7 @@ class H6870Driver(H6870Output):
             reported["rgb"] = [int(raw["color"][c]) for c in ("r", "g", "b")]
         with self._power_lock:
             # A poll can still report on just after a power-off. Wait for
-            # confirmation before trusting on again for RGB wake timing.
+            # confirmation before trusting on again for solid color timing.
             pending_off = self._commanded_on is False and self._observed_on is None
             if seq == self._power_seq and not (pending_off and reported["on"]):
                 self._observed_on = reported["on"]
@@ -94,7 +94,7 @@ class H6870Driver(H6870Output):
             self._power_seq += 1
             self._commanded_on = None
             self._observed_on = None
-            self._rgb_ready_at = float("-inf")
+            self._solid_ready_at = float("-inf")
 
     def set_power(self, on: bool) -> None:
         self.client.set_power(on)
@@ -105,29 +105,27 @@ class H6870Driver(H6870Output):
             was_on = self._observed_on if self._observed_on is not None else self._commanded_on
             if not on:
                 self._armed = False
-                self._rgb_ready_at = float("-inf")
+                self._solid_ready_at = float("-inf")
             elif not was_on:
-                self._rgb_ready_at = time.monotonic() + self._RGB_WAKE_DELAY
+                self._solid_ready_at = time.monotonic() + self._SOLID_WAKE_DELAY
             self._commanded_on = bool(on)
             self._observed_on = None
 
     def set_brightness(self, brightness: int) -> None:
         self.client.set_brightness(brightness)
 
-    def _prepare_solid(self, brightness: int | None, *, rgb: bool = False) -> None:
+    def _prepare_solid(self, brightness: int | None) -> None:
         self.stop_stream()
         self.set_power(True)
-        delay = 0.03
-        if rgb:
-            with self._power_lock:
-                delay = max(delay, self._rgb_ready_at - time.monotonic())
+        with self._power_lock:
+            delay = max(0.03, self._solid_ready_at - time.monotonic())
         time.sleep(delay)
         if brightness is not None:
             self.client.set_brightness(brightness)
             time.sleep(0.02)
 
     def set_rgb(self, rgb: RGB, *, brightness: int | None = None) -> None:
-        self._prepare_solid(brightness, rgb=True)
+        self._prepare_solid(brightness)
         self.client.set_color(*rgb, kelvin=0)
 
     def set_white(self, kelvin: int, *, brightness: int | None = None) -> None:

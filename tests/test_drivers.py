@@ -134,20 +134,35 @@ class TestH6870Driver(unittest.TestCase):
         self.driver.set_rgb((4, 5, 6))
         self.assertEqual(self.clock.sleep.call_args_list, [call(0.05), call(0.03)])
 
-    def test_rgb_waits_only_for_remaining_wake_time_after_white(self):
+    def test_white_waits_once_when_starting_off_then_uses_normal_spacing(self):
+        self.client.get_status.return_value = {"onOff": 0}
+        self.driver.read_status()
+        self.trace.reset_mock()
+        self.driver.set_white(3200)
+        self.clock.monotonic.return_value = 0.5
         self.driver.set_white(3500)
+        self.assertEqual(self.trace.mock_calls, [
+            call.lan.set_power(True), call.sleep(0.45),
+            call.lan.set_color(0, 0, 0, kelvin=3200),
+            call.lan.set_power(True), call.sleep(0.03),
+            call.lan.set_color(0, 0, 0, kelvin=3500),
+        ])
+
+    def test_white_waits_only_for_remaining_wake_time_after_power_on(self):
+        self.driver.set_power(True)
         self.clock.monotonic.return_value = 0.2
-        self.driver.set_rgb((1, 2, 3))
-        self.assertEqual(self.clock.sleep.call_args_list, [call(0.03), call(0.25)])
+        self.driver.set_white(3500)
+        self.clock.sleep.assert_called_once_with(0.25)
+        self.client.set_color.assert_called_once_with(0, 0, 0, kelvin=3500)
 
     def test_confirmed_on_does_not_shorten_or_restart_the_original_wake_interval(self):
-        self.driver.set_white(3200)
+        self.driver.set_power(True)
         for power in (0, 1):
             self.client.get_status.return_value = {"onOff": power}
             self.driver.read_status()
         self.clock.monotonic.return_value = 0.2
         self.driver.set_rgb((1, 2, 3))
-        self.assertEqual(self.clock.sleep.call_args_list, [call(0.03), call(0.25)])
+        self.clock.sleep.assert_called_once_with(0.25)
 
     def test_off_reply_without_confirmation_of_wake_requires_full_rgb_delay(self):
         self.driver.set_white(3200)
@@ -160,7 +175,7 @@ class TestH6870Driver(unittest.TestCase):
         self.assertAlmostEqual(self.clock.sleep.call_args.args[0], 0.45)
 
     def test_power_off_then_external_on_discards_previous_wake_deadline(self):
-        self.driver.set_white(3200)
+        self.driver.set_power(True)
         self.clock.monotonic.return_value = 0.1
         self.driver.set_power(False)
         for power in (0, 1):
@@ -168,7 +183,7 @@ class TestH6870Driver(unittest.TestCase):
             self.driver.read_status()
         self.clock.monotonic.return_value = 0.2
         self.driver.set_rgb((4, 5, 6))
-        self.assertEqual(self.clock.sleep.call_args_list, [call(0.03), call(0.03)])
+        self.clock.sleep.assert_called_once_with(0.03)
 
     def test_rgb_uses_normal_spacing_until_an_external_power_off(self):
         self.client.get_status.return_value = {"onOff": 1}

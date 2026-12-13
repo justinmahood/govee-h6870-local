@@ -187,11 +187,13 @@ class TestStrandHealth(unittest.TestCase):
         with patch("govee_h6870.outputs.time") as clock:
             clock.monotonic.return_value = 0.0
             dev.apply_command({"kelvin": 3200, "brightness": 16})
-            clock.monotonic.return_value = 0.26
+            clock.sleep.assert_called_once_with(0.45)
+            self.client.set_color.assert_called_once_with(0, 0, 0, kelvin=3200)
+            clock.monotonic.return_value = 0.66
             self.client.get_status.return_value = {"onOff": 0, "brightness": 16}
             self.assertIs(dev.poll_status_once(after_command=True), False)
             self.assertFalse(dev.reported_state["on"])
-            clock.monotonic.return_value = 0.66
+            clock.monotonic.return_value = 1.04
             self.client.get_status.return_value = {"onOff": 1, "brightness": 16, "colorTemInKelvin": 3200}
             self.assertIs(dev.poll_status_once(after_command=True), True)
             self.assertTrue(dev.reported_state["on"])
