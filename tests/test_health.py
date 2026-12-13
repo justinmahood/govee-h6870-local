@@ -131,6 +131,79 @@ class TestStrandHealth(unittest.TestCase):
         dev.apply_command({"on": True})
         self.client.razer_arm.assert_called_once_with(True)
 
+    def test_superseded_poll_skips_io_after_waiting_for_the_reply_port(self):
+        dev = self.manager._add_device("192.0.2.7")
+        self.client.reset_mock()
+        for after_command, address_changed in ((False, False), (True, False), (False, True)):
+            with (
+                self.subTest(after_command=after_command, address_changed=address_changed),
+                patch("govee_h6870.engine.device_manager._reply_lock") as port,
+                patch.object(dev, "_on_change") as changed,
+            ):
+                # A write completes while this reader waits for another strand.
+                port.__enter__.side_effect = lambda: dev.apply_command({"brightness": 40})
+                dev.poll_status_once(after_command=after_command, address_changed=address_changed)
+                self.client.get_status.assert_not_called()
+                self.assertEqual(changed.call_count, 1 + int(address_changed))
+                self.assertEqual(dev._missed_polls, 0)
+
+    def test_scheduled_reply_superseded_by_partial_write_does_not_change_health(self):
+        dev = self.manager._add_device("192.0.2.7")
+        previous = dev.reported_state
+        self.client.set_color.side_effect = OSError("color failed")
+
+        def overlapping_write(**kwargs):
+            with self.assertRaises(OSError):
+                dev.apply_command({"brightness": 21, "rgb": [1, 2, 3]})
+            return reply
+
+        self.client.get_status.side_effect = overlapping_write
+        with patch("govee_h6870.outputs.time.sleep"), patch.object(dev, "_on_change") as changed:
+            for reply in (None, {"onOff": 0}):
+                changed.reset_mock()
+                dev.poll_status_once(address_changed=True)
+                self.assertEqual(changed.call_count, 2)
+                self.assertEqual(dev.brightness, 21)
+                self.assertEqual(dev._missed_polls, 0)
+                self.assertIs(dev.reported_state, previous)
+
+    def test_readbacks_follow_fields_in_the_burst_and_forget_completed_edits(self):
+        dev = self.manager._add_device("192.0.2.7")
+        with patch("govee_h6870.outputs.time.sleep"):
+            dev.apply_command({"rgb": [20, 40, 60]})
+            dev.apply_command({"brightness": 51})
+        self.client.get_status.return_value = {"onOff": 1, "brightness": 51, "colorTemInKelvin": 3500}
+        self.assertIs(dev.poll_status_once(after_command=True), False)
+        self.assertIs(dev.poll_status_once(after_command=True, final_attempt=True), False)
+        # The external white setting is unrelated to the new brightness edit.
+        dev.apply_command({"brightness": 51})
+        self.assertIs(dev.poll_status_once(after_command=True), True)
+        self.assertEqual(dev.reported_state["kelvin"], 3500)
+
+    def test_stream_checks_power_and_brightness_and_mapper_skips_reads(self):
+        dev = self.manager._add_device("192.0.2.7")
+        with patch.object(dev, "_start_stream"):
+            dev.apply_command({"effect": "3D: Rings"})
+        for power, brightness, match in ((0, 67, False), (1, 70, False), (1, 67, True)):
+            self.client.get_status.return_value = {"onOff": power, "brightness": brightness, "colorTemInKelvin": 3000}
+            self.assertIs(dev.poll_status_once(after_command=True), match)
+        dev.mode = "mapper"
+        self.client.reset_mock()
+        self.assertIsNone(dev.poll_status_once(after_command=True))
+        self.client.get_status.assert_not_called()
+
+    def test_scene_replay_and_missing_preset_restore_request_readbacks(self):
+        dev = self.manager._add_device("192.0.2.7")
+        scene = next(item for item in self.manager.catalog.scenes if item["customizable"])
+        with patch.object(self.manager, "request_readback") as read, patch("govee_h6870.outputs.time.sleep"):
+            dev.apply_command({"scene": scene["label"]})
+            read.reset_mock()
+            dev.apply_command({"speed": 70})
+            read.assert_called_once_with(dev)
+            read.reset_mock()
+            dev._restore_saved_state({"mode": "stream", "on": True, "effect": "Removed"})
+            read.assert_called_once_with(dev)
+
     def test_command_confirmation_compares_only_observable_fields_for_the_mode(self):
         dev = self.manager._add_device("192.0.2.7")
 

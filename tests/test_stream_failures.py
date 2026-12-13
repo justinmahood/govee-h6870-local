@@ -52,10 +52,11 @@ class TestStreamFailures(unittest.TestCase):
     def test_persistent_write_failure_stops_and_publishes_clear_state(self):
         self.left.apply_command({"kelvin": 3100})
         self.clients[0].razer_colors.side_effect = OSError("no route")
-        with patch.object(self.manager, "broadcast") as publish:
+        with patch.object(self.manager, "broadcast") as publish, patch.object(self.manager, "request_readback") as read:
             self.left.apply_command({"effect": EFFECT})
             self.left._stream_thread.join(2)
             state = publish.call_args.args[1]["device"]
+        self.assertEqual(read.call_count, 2)  # Stream start and solid restore.
         self.assertFalse(self.left._stream_thread.is_alive())
         self.assertEqual((state["mode"], state["effect"]), ("white", ""))
         self.assertEqual(state["stream_error_count"], 3)

@@ -89,9 +89,10 @@ async def maintain_devices(
                     pass
                 continue
             del pending[device]
-            settled = await visit(device, lambda dev: dev.poll_status_once(after_command=True))
+            last = attempt == len(_READBACK_RETRY_DELAYS)
+            settled = await visit(device, lambda dev: dev.poll_status_once(after_command=True, final_attempt=last))
             # A write during I/O owns a fresh deadline and retry budget.
-            if settled is False and device not in pending and attempt < len(_READBACK_RETRY_DELAYS):
+            if settled is False and device not in pending and not last:
                 pending[device] = (loop.time() + _READBACK_RETRY_DELAYS[attempt], attempt + 1)
 
     manager.request_readback = request_readback

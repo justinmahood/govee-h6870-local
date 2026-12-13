@@ -150,9 +150,9 @@ class TestInjectedDriver(unittest.TestCase):
         self.readback = Mock()
         self.changed = Mock()
 
-    def create_device(self):
+    def create_device(self, *, schedule=True):
         dev = H6870Device("preview", "", "Preview", SceneCatalog(), self.folder, self.changed,
-                          sku="preview", request_readback=self.readback, driver=self.driver)
+                          sku="preview", request_readback=self.readback if schedule else None, driver=self.driver)
         self.addCleanup(dev.close)
         return dev
 
@@ -213,6 +213,23 @@ class TestInjectedDriver(unittest.TestCase):
         dev.render_and_push_music(AudioState(playing=True, bass=0.8), "sendspin", 1.0)
         self.assertEqual(dev.mode, "music")
         self.assertEqual(len(self.preview.last_frame), 37)
+
+    def test_standalone_rgb_driver_supersedes_late_status_and_ignores_kelvin(self):
+        self.driver.capabilities = DeviceCapabilities(37, status_readback=True)
+        self.driver.read_status.return_value = {"on": False}
+        dev = self.create_device(schedule=False)
+
+        def write_during_read():
+            dev.apply_command({"rgb": [1, 2, 3]})
+            return {"on": False, "brightness": 57}
+
+        self.driver.read_status.side_effect = write_during_read
+        dev.poll_status_once()
+        self.assertEqual(dev.reported_state, {"on": False})
+        self.driver.read_status.side_effect = None
+        self.driver.read_status.return_value = {"on": True, "kelvin": 4000, "rgb": [1, 2, 3]}
+        self.assertIs(dev.poll_status_once(after_command=True), True)
+        self.readback.assert_not_called()
 
     def test_invalid_status_never_partially_updates_the_device(self):
         self.driver.capabilities = DeviceCapabilities(37, status_readback=True)
