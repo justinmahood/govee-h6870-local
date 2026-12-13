@@ -19,7 +19,7 @@ cp tests/test_control.py tests/test_rendering.py tests/test_outputs.py tests/tes
   tests/test_events.py tests/test_inventory.py tests/test_driver_registry.py tests/test_runtime_drivers.py \
   tests/test_driver_discovery.py tests/test_runtime_presets.py tests/test_runtime_calibration.py \
   tests/test_live_calibration.py tests/test_runtime_designer.py tests/test_runtime_speech.py \
-  tests/test_runtime_audio.py tests/test_runtime_pixels.py "$tmp/tests/"
+  tests/test_runtime_audio.py tests/test_runtime_pixels.py tests/test_runtime_controls.py "$tmp/tests/"
 cd "$tmp"
 
 for name in control rendering bundle; do
@@ -86,6 +86,7 @@ assert {"PresetCatalog", "PresetChange", "SceneCatalogSnapshot"} <= set(engine._
 assert "LiveCalibrationSession" in engine.__all__
 assert {"AudioInput", "AudioSource"} <= set(engine.__all__)
 assert {"PixelInput", "PixelTarget"} <= set(engine.__all__)
+assert {"ControlSnapshot", "DeviceControl"} <= set(engine.__all__)
 assert {"DesignerFrame", "DesignerSession", "SpeechActivation"} <= set(engine.__all__)
 assert {"DriverConfig", "DriverDiscovery", "DriverFactory", "DriverRegistry", "DriverValidator"} <= set(engine.__all__)
 for name in engine.__all__:

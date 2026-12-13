@@ -6,13 +6,15 @@ import asyncio
 from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from copy import deepcopy
+from dataclasses import dataclass
 import math
 from types import MappingProxyType
 from typing import Any, Self, TypedDict, TypeVar
 
 from .._async import drain
+from ..devices import DeviceCapabilities
 from ..rendering import RGB
-from ..rendering.spatial import export_xlights_xml
+from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 from .config import EngineConfig
 from .designer import DesignerSession, LiveAudio
 from .device_manager import DeviceManager, H6870Device
@@ -71,6 +73,40 @@ class SceneCatalogSnapshot(TypedDict):
     favorite_scenes: list[str]
 
 
+@dataclass(frozen=True, slots=True)
+class DeviceControl:
+    """Captured control values and the handle for this exact registration."""
+
+    target: RuntimeTarget
+    name: str
+    capabilities: DeviceCapabilities
+    on: bool
+    brightness: int
+    mode: str
+    rgb: RGB
+    kelvin: int
+    effect: str
+    speed: int
+    palette: str
+    reverse: bool
+    stream_fps: int
+    ddp_enabled: bool
+    ddp_fps: float
+
+    @property
+    def id(self) -> str:
+        return self.target.id
+
+
+@dataclass(frozen=True, slots=True)
+class ControlSnapshot:
+    """Ordered devices and selectable effects for an external control surface."""
+
+    devices: tuple[DeviceControl, ...]
+    stream_effects: tuple[str, ...]
+    favorite_scenes: tuple[str, ...]
+
+
 class EngineNotRunningError(RuntimeError):
     """The runtime has not started or has stopped accepting calls."""
 
@@ -81,6 +117,14 @@ class RuntimeTarget:
     def __init__(self, engine: EngineRuntime, target: H6870Device | StrandGroup) -> None:
         self._engine = engine
         self._target = target
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, RuntimeTarget):
+            return NotImplemented
+        return self._engine is other._engine and self._target is other._target
+
+    def __hash__(self) -> int:
+        return hash((self._engine, self._target))
 
     @property
     def id(self) -> str:
@@ -364,6 +408,30 @@ class EngineRuntime:
     async def snapshot(self) -> EngineSnapshot:
         """Read both inventories without polling hardware or blocking the loop."""
         return await self._call(self._snapshot)
+
+    async def control_snapshot(self) -> ControlSnapshot:
+        """Capture one inventory order and bind controls without polling drivers."""
+        def capture(device: H6870Device) -> DeviceControl:
+            with device._state_lock:
+                r, g, b = device.rgb
+                return DeviceControl(
+                    target=RuntimeTarget(self, device), name=device.name, capabilities=device.capabilities,
+                    on=device.on, brightness=device.brightness, mode=device.mode, rgb=(r, g, b),
+                    kelvin=device.kelvin, effect=device.effect, speed=device.speed, palette=device.palette,
+                    reverse=device.reverse, stream_fps=device.stream_fps,
+                    ddp_enabled=device.ddp_enabled, ddp_fps=device.ddp_fps,
+                )
+
+        def read() -> ControlSnapshot:
+            # As in snapshot(), hold only one strand lock at a time.
+            with self.manager._state_lock:
+                return ControlSnapshot(
+                    devices=tuple(capture(d) for d in self.manager.ordered_devices()),
+                    stream_effects=(*STREAM_EFFECTS, *self.manager.preset_store.stream_names()),
+                    favorite_scenes=tuple(self.manager.catalog.favorite_labels()),
+                )
+
+        return await self._call(read)
 
     async def list_devices(self) -> list[dict[str, Any]]:
         """Read detached device state without waiting on group commands."""
