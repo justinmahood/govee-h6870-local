@@ -19,6 +19,10 @@ from .maintenance import maintain_devices
 _T = TypeVar("_T")
 
 
+class EngineNotRunningError(RuntimeError):
+    """The runtime has not started or has stopped accepting calls."""
+
+
 class RuntimeTarget:
     """A handle to one device or group for the lifetime of its registration."""
 
@@ -29,6 +33,11 @@ class RuntimeTarget:
     @property
     def id(self) -> str:
         return self._target.id
+
+    @property
+    def is_virtual(self) -> bool:
+        """Driver kind is fixed at registration, even when a write is pending."""
+        return isinstance(self._target, H6870Device) and self._target.driver_type == "virtual"
 
     async def _run(self, action: Callable[[H6870Device | StrandGroup], _T]) -> _T:
         def run_locked() -> _T:
@@ -49,7 +58,10 @@ class RuntimeTarget:
         self._engine._require_running()
         if not isinstance(values, Mapping):
             raise ValueError("A light command must be a JSON object")
-        payload = deepcopy(dict(values))
+        try:
+            payload = deepcopy(dict(values))
+        except RecursionError as exc:
+            raise ValueError("Light command is nested too deeply") from exc
         return await self._run(lambda target: deepcopy(target.apply_command(payload)))
 
     async def snapshot(self) -> dict[str, Any]:
@@ -85,7 +97,7 @@ class EngineRuntime:
 
     def _require_running(self) -> None:
         if not self.running:
-            raise RuntimeError("The engine is not running")
+            raise EngineNotRunningError("The engine is not running")
         if self._loop is not asyncio.get_running_loop():
             raise RuntimeError("Use the engine on the loop that started it")
 
