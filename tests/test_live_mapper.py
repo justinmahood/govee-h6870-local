@@ -15,7 +15,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-from aiohttp import WSCloseCode, WSMsgType
+from aiohttp import WSCloseCode, WSMsgType, web
 from aiohttp.test_utils import AioHTTPTestCase
 from govee_h6870.devices import DeviceCapabilities
 from govee_h6870.effects.mapper_sfm import (
@@ -356,6 +356,114 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
         for burst in range(2):
             await ws.send_json({"type": "keyframe", "burst": burst, "points": points})
 
+    async def test_disconnect_during_error_reply_is_not_retried(self):
+        virtual = await self.app[KEY_RUNTIME].add_device({
+            "driver": "virtual", "device_id": "desk", "pixel_count": 5,
+        })
+        for request in ({"type": "start", "device_id": "missing"}, {"type": "start", "device_id": virtual.id},
+                        {"type": "finish"}):
+            with (
+                self.assertNoLogs("aiohttp.server", level="ERROR"),
+                patch.object(web.WebSocketResponse, "send_json", side_effect=ConnectionResetError) as send,
+            ):
+                async with self.client.ws_connect("/ws/mapper") as ws:
+                    await ws.send_json(request)
+                    self.assertIn((await ws.receive(timeout=2)).type, (WSMsgType.CLOSE, WSMsgType.CLOSED))
+                send.assert_awaited_once()
+                self.assertEqual(send.await_args.args[0]["type"], "error")
+
+    async def test_compressed_preview_drains_before_cancel_restart_or_save(self):
+        first, second = self.app[KEY_MANAGER].ordered_devices()
+        send_json = web.WebSocketResponse.send_json
+
+        def solve(*args, count, **kwargs):
+            return {"leds": [{"x": i, "y": 0, "z": 0} for i in range(count)]}
+
+        for operation, response in (("cancel", "cancelled"), ("start", "started"), ("finish", "saved")):
+            entered, resume, completed = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+            async def paused(socket, message):
+                if message["type"] == "preview_3d":
+                    entered.set()
+                    await resume.wait()
+                    await send_json(socket, message)
+                    completed.set()
+                else:
+                    await send_json(socket, message)
+
+            with (
+                self.subTest(operation=operation),
+                patch("govee_h6870.engine.live_calibration.solve_sfm_keyframes", solve),
+                patch.object(web.WebSocketResponse, "send_json", paused),
+            ):
+                async with self.client.ws_connect("/ws/mapper", compress=15) as ws, asyncio.timeout(5):
+                    await ws.send_json({"type": "start", "device_id": first.id})
+                    self.assertEqual((await ws.receive_json())["type"], "started")
+                    await self._send_views(ws)
+                    await entered.wait()
+                    relay = next(t for t in asyncio.all_tasks() if t.get_name() == "live-mapper-events")
+                    try:
+                        await ws.send_json({"type": operation, "device_id": second.id})
+                        while not relay.cancelling():
+                            await asyncio.sleep(0)
+                        self.assertFalse(completed.is_set())
+                    finally:
+                        resume.set()
+                    self.assertEqual((await self._next_result(ws))["type"], "preview_3d")
+                    self.assertEqual((await self._next_result(ws))["type"], response)
+                    self.assertTrue(completed.is_set())
+                    if operation == "start":
+                        await ws.send_json({"type": "cancel"})
+                        self.assertEqual((await self._next_result(ws))["type"], "cancelled")
+
+    async def test_removal_and_disconnect_during_final_solve(self):
+        engine = self.app[KEY_RUNTIME]
+        send_json = web.WebSocketResponse.send_json
+        for device, remove in zip(engine.manager.ordered_devices(), (True, False)):
+            entered, resume = threading.Event(), threading.Event()
+            active_on_reply = []
+
+            def solve(*args, count, **kwargs):
+                entered.set()
+                resume.wait(5)
+                return {"leds": [{"x": 1, "y": 2, "z": 3}] * count}
+
+            async def record(socket, message):
+                if message["type"] in ("saved", "error"):
+                    active_on_reply.append(len(engine._scans))
+                await send_json(socket, message)
+
+            with (
+                self.assertNoLogs("aiohttp.server", level="ERROR"),
+                patch("govee_h6870.engine.live_calibration.solve_sfm_keyframes", solve),
+                patch.object(web.WebSocketResponse, "send_json", record),
+            ):
+                async with self.client.ws_connect("/ws/mapper") as ws, asyncio.timeout(5):
+                    await ws.send_json({"type": "start", "device_id": device.id})
+                    self.assertEqual((await ws.receive_json())["type"], "started")
+                    await ws.send_json({"type": "finish"})
+                    try:
+                        self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                        if remove:
+                            await engine.devices[device.id].remove()
+                        else:
+                            # aiohttp's test server cancels handlers on disconnect.
+                            # Keep the CPU worker blocked until the scan is gone.
+                            ws._response.close()
+                            while engine._scans:
+                                await asyncio.sleep(0)
+                    finally:
+                        resume.set()
+                    if remove:
+                        error = await self._next_result(ws)
+                        self.assertEqual(error["type"], "error")
+                        self.assertIn("removed", error["message"])
+                        self.assertEqual(active_on_reply, [0])
+                    else:
+                        self.assertEqual(active_on_reply, [])
+                    self.assertFalse(device.map_file.exists())
+                    self.assertIsNone(device._owner)
+
     async def test_group_alias_speed_restart_and_failed_start_on_one_connection(self):
         engine = self.app[KEY_RUNTIME]
         room = await engine.create_group(name="Pair", member_ids=list(engine.devices))
@@ -565,13 +673,13 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
                     await asyncio.to_thread(manager.remove_group, gid)
                 else:
                     await asyncio.to_thread(manager.remove_device, first.id)
-                self.assertEqual((await self._next_result(ws))["type"], "error")
+                error = await self._next_result(ws)
+                self.assertEqual(error["type"], "error")
+                self.assertIn("removed" if remove_group else "member", error["message"].lower())
                 self.assertIsNone(second._owner)
                 self.assertFalse(second._hw_brightness_dimmed)
 
     async def test_handler_cancellation_drains_blocked_beacon(self):
-        from aiohttp import web
-
         dev = self.app[KEY_MANAGER].ordered_devices()[0]
         original, prepare = dev.mapper_show_colors, web.WebSocketResponse.prepare
         entered, proceed = threading.Event(), threading.Event()

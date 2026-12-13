@@ -18,6 +18,7 @@ import aiohttp
 from aiohttp import WSMsgType, web
 
 from .. import __version__ as VERSION
+from .._async import drain
 from ..bridges import BridgeServices, DdpArtnetReceiver, SendspinVisualizerBridge, WledBridge
 from ..protocol import LED_COUNT, PALETTES
 from ..rendering import generate_cone_spiral
@@ -643,7 +644,9 @@ def create_app(
 
         async def send(message: dict[str, Any]) -> None:
             async with send_lock:
-                await ws.send_json(message)
+                # A cancelled relay must finish a frame already using the
+                # socket's compression state before the next reply starts.
+                await drain(ws.send_json(message))
 
         async def relay(session: LiveCalibrationSession) -> None:
             try:
@@ -660,73 +663,83 @@ def create_app(
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
 
-        scan: LiveCalibrationSession | None = None
-        async with AsyncExitStack() as current:
-            async for msg in ws:
-                if msg.type == WSMsgType.ERROR:
-                    break
-                if msg.type != WSMsgType.TEXT:
-                    continue
-                try:
-                    payload = json.loads(msg.data)
-                except (ValueError, RecursionError):
-                    continue
-                if not isinstance(payload, dict):
-                    continue
-                operation = payload.get("type")
-                try:
-                    if operation == "start":
-                        await current.aclose()
-                        scan = None
-                        gid = str(payload.get("group_id") or "")
-                        did = str(payload.get("device_id") or "")
-                        if not gid and did.startswith("group:"):
-                            gid = did[6:]
-                        target = runtime.groups[gid] if gid else runtime.devices[did]
-                        scan = await current.enter_async_context(
-                            target.live_calibration(slot_ms=payload.get("slot_ms", 185))
-                        )
-                        await send({"type": "started", **scan.info})
-                        sender = asyncio.create_task(relay(scan), name="live-mapper-events")
-                        current.push_async_callback(stop_relay, sender)
-                    elif operation == "cancel":
-                        await current.aclose()
-                        scan = None
-                        await send({"type": "cancelled"})
-                    elif operation == "finish":
-                        if scan is None:
-                            raise ValueError("No active scan session.")
-                        try:
-                            saved = await scan.finish()
-                        except EngineNotRunningError:
-                            raise
-                        except asyncio.CancelledError:
-                            # Shutdown can cancel the session's solve while this
-                            # request is still waiting for its result.
-                            if not runtime.running and not ws.closed:
-                                await ws.close(code=aiohttp.WSCloseCode.GOING_AWAY)
-                            raise
-                        except Exception as exc:
-                            await send({"type": "error", "message": str(exc)})
-                            continue
-                        finally:
+        async def finish(session: LiveCalibrationSession) -> dict[str, Any]:
+            try:
+                return {"type": "saved", "map": await session.finish()}
+            except EngineNotRunningError:
+                raise
+            except asyncio.CancelledError as exc:
+                # Shutdown may cancel the solver without cancelling this
+                # handler. Let the WebSocket wrapper close after cleanup.
+                task = asyncio.current_task()
+                if not runtime.running and task is not None and not task.cancelling():
+                    raise EngineNotRunningError("The engine is not running") from exc
+                raise
+            except KeyError:
+                return {"type": "error", "message": "Calibration target has been removed."}
+            except Exception as exc:
+                return {"type": "error", "message": str(exc)}
+
+        try:
+            scan: LiveCalibrationSession | None = None
+            async with AsyncExitStack() as current:
+                async for msg in ws:
+                    if msg.type == WSMsgType.ERROR:
+                        break
+                    if msg.type != WSMsgType.TEXT:
+                        continue
+                    try:
+                        payload = json.loads(msg.data)
+                    except (ValueError, RecursionError):
+                        continue
+                    if not isinstance(payload, dict):
+                        continue
+                    operation = payload.get("type")
+                    try:
+                        if operation == "start":
                             await current.aclose()
                             scan = None
-                        await send({"type": "saved", "map": saved})
-                    elif operation == "set_speed" and scan is not None:
-                        scan.set_speed(payload.get("slot_ms"))
-                    elif operation == "keyframe" and scan is not None:
-                        progress = scan.submit_keyframe(
-                            payload.get("points"), aspect=payload.get("aspect", 4 / 3), burst=payload.get("burst"),
-                        )
-                        if progress is not None:
-                            await send({"type": "keyframe_ack", **progress})
-                except KeyError:
-                    await send({"type": "error", "message": "Select a strand or unified group first."})
-                except ConnectionError:
-                    break
-                except (ValueError, OSError) as exc:
-                    await send({"type": "error", "message": str(exc)})
+                            gid = str(payload.get("group_id") or "")
+                            did = str(payload.get("device_id") or "")
+                            if not gid and did.startswith("group:"):
+                                gid = did[6:]
+                            target = runtime.groups[gid] if gid else runtime.devices[did]
+                            scan = await current.enter_async_context(
+                                target.live_calibration(slot_ms=payload.get("slot_ms", 185))
+                            )
+                            await send({"type": "started", **scan.info})
+                            sender = asyncio.create_task(relay(scan), name="live-mapper-events")
+                            current.push_async_callback(stop_relay, sender)
+                        elif operation == "cancel":
+                            await current.aclose()
+                            scan = None
+                            await send({"type": "cancelled"})
+                        elif operation == "finish":
+                            if scan is None:
+                                raise ValueError("No active scan session.")
+                            try:
+                                reply = await finish(scan)
+                            finally:
+                                await current.aclose()
+                                scan = None
+                            await send(reply)
+                        elif operation == "set_speed" and scan is not None:
+                            scan.set_speed(payload.get("slot_ms"))
+                        elif operation == "keyframe" and scan is not None:
+                            progress = scan.submit_keyframe(
+                                payload.get("points"), aspect=payload.get("aspect", 4 / 3), burst=payload.get("burst"),
+                            )
+                            if progress is not None:
+                                await send({"type": "keyframe_ack", **progress})
+                    except KeyError:
+                        await send({"type": "error", "message": "Select a strand or unified group first."})
+                    except ConnectionError:
+                        raise
+                    except (ValueError, OSError) as exc:
+                        await send({"type": "error", "message": str(exc)})
+        except ConnectionError:
+            # The peer can disappear during any reply, including an error.
+            return
 
     @websocket
     async def handle_ws(ws: web.WebSocketResponse) -> None:
