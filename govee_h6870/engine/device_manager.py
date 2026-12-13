@@ -1265,6 +1265,12 @@ class DeviceManager:
     def attach_loop(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
 
+    def _schedule_readback(self, device: H6870Device) -> None:
+        # Devices may be registered before maintenance starts or outlive it.
+        callback = self.request_readback
+        if callback is not None:
+            callback(device)
+
     def subscribe(self) -> asyncio.Queue[dict[str, Any]]:
         q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=64)
         self._subscribers.add(q)
@@ -1459,7 +1465,7 @@ class DeviceManager:
             catalog=self.catalog,
             data_dir=self.data_dir,
             on_change=self._broadcast_device,
-            request_readback=self.request_readback,
+            request_readback=self._schedule_readback,
             sku=sku,
             reverse=reverse,
             turns=turns,
