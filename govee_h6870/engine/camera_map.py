@@ -13,6 +13,10 @@ from ..rendering import Point3D
 _METADATA_KEYS = ("saved_at", "captures_used", "stats", "cameras", "method")
 
 
+class CalibrationConflictError(ValueError):
+    """The target layout or current control lease prevents calibration."""
+
+
 def camera_metadata(data: dict[str, Any]) -> dict[str, Any]:
     """Detach the public metadata without duplicating the per-LED observations."""
     return {key: deepcopy(data.get(key)) for key in _METADATA_KEYS}

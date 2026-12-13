@@ -29,6 +29,7 @@ from ..rendering.composer import (
     SyntheticAudioGenerator,
     designer_schema_dict,
 )
+from .camera_map import CalibrationConflictError
 from .config import EngineConfig, atomic_write_json, parse_cli_args
 from .device_manager import DeviceManager, H6870Device
 from .groups import GroupCommandError, StrandGroup
@@ -65,12 +66,13 @@ async def runtime_errors(
         return web.json_response({"error": str(exc)}, status=503)
 
 
-async def _json_object(request: web.Request) -> dict[str, Any]:
+async def _json_object(request: web.Request, *, allow_empty: bool = False) -> dict[str, Any]:
     runtime = request.app[KEY_RUNTIME]
     if not runtime.running:
         raise EngineNotRunningError("The engine is not running")
     try:
-        body = await request.json()
+        # read() caches the bytes for json(), including chunked requests.
+        body = {} if allow_empty and not await request.read() else await request.json()
     except (ValueError, LookupError, RecursionError) as exc:
         raise ValueError("Invalid JSON body") from exc
     if not runtime.running:
@@ -397,7 +399,7 @@ def create_app(
             if operation == "solve":
                 return web.json_response(await target.solve_calibration())
             if operation == "reset":
-                body = await _json_object(req) if req.can_read_body else {}
+                body = await _json_object(req, allow_empty=True)
                 await target.reset_calibration(clear_saved=body.get("clear_saved", False))
                 return web.json_response({"ok": True})
 
@@ -412,7 +414,7 @@ def create_app(
                     body.get("mode", "off"), k=body.get("k", 0),
                     arm=body.get("arm", False), session=body.get("session", "default"),
                 )
-            except ValueError as exc:
+            except CalibrationConflictError as exc:
                 return web.json_response({"error": str(exc)}, status=409)
             return web.json_response({"ok": True})
         except KeyError:

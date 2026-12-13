@@ -186,18 +186,13 @@ class RuntimeTarget:
 
         def show(target: H6870Device | StrandGroup) -> None:
             if mode == "single":
-                devices = target.calibration_members() if isinstance(target, StrandGroup) else (target,)
-                count = sum(d.capabilities.calibration_pixel_count for d in devices)
+                if isinstance(target, StrandGroup):
+                    count = sum(d.capabilities.calibration_pixel_count for d in target.calibration_members())
+                else:
+                    count = target._calibration_count()
                 if not 0 <= k < count:
                     raise ValueError(f"Calibration index {k} out of range for {count} addresses")
-            try:
-                target.mapper_show_pattern(mode, k, arm, source)
-            except OSError:
-                # A failed first write can leave a strand holding the lease.
-                # Groups already unwind partial starts across their members.
-                if arm and isinstance(target, H6870Device):
-                    target.release_realtime_source(source)
-                raise
+            target.mapper_show_pattern(mode, k, arm, source)
 
         await self._run(show)
 
@@ -211,6 +206,8 @@ class RuntimeTarget:
         for point in points:
             if not isinstance(point, dict) or type(point.get("index")) is not int or point["index"] < 0:
                 raise ValueError("Expected a nonnegative calibration index")
+            if point.keys() - {"index", "u", "v"}:
+                raise ValueError("Expected calibration point fields index, u and v")
             if "u" not in point and "v" not in point:
                 # An index alone records no detection for this address.
                 continue
@@ -242,11 +239,11 @@ class RuntimeTarget:
             target = self._locked(lambda current: current)
             try:
                 return deepcopy(target.mapper_solve())
-            except OverflowError as exc:
-                raise ValueError("Calibration coordinates out of range") from exc
-            except ValueError:
+            except (ValueError, OverflowError) as exc:
                 # Removal during triangulation expires the handle too.
                 self._locked(lambda _: None)
+                if isinstance(exc, OverflowError):
+                    raise ValueError("Calibration coordinates out of range") from exc
                 raise
 
         return await self._engine._call(solve)

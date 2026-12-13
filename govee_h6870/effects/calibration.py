@@ -102,6 +102,9 @@ def triangulate_captures(
     zspan = max(1e-4, zmax - zmin)
     radii = sorted(math.hypot(p[0] - cx, p[1] - cy) for p in pts)
     scale_r = max(1e-4, radii[int(len(radii) * 0.97)])
+    # Clamping a NaN would turn overflow into a plausible, but corrupt, map.
+    if not all(math.isfinite(n) for n in (cx, cy, zmin, zmax, zspan, scale_r, max(radii))):
+        raise ValueError("Calibration coordinates out of range")
 
     norm = [
         (max(-1.1, min(1.1, (x - cx) / scale_r)), max(-1.1, min(1.1, (y - cy) / scale_r)), (z - zmin) / zspan)
