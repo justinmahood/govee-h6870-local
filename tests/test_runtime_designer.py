@@ -5,7 +5,7 @@ from pathlib import Path
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from govee_h6870.engine import DesignerFrame, DesignerSession, EngineConfig, EngineRuntime
 from govee_h6870.rendering.audio_features import AudioState
@@ -43,8 +43,12 @@ class TestRuntimeDesigner(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(frame.pixels), 2)
             self.assertEqual(frame.audio_source, "synth")
             self.assertEqual(frame.audio.bass, 0.8)
+            self.assertEqual((frame.audio.mids, frame.audio.highs, frame.audio.loudness), (0.4, 0.35, 0.45))
             self.assertGreater(frame.audio.downbeat_flash, 0)
             self.assertIsNone(frame.output_disabled)
+            await preview.configure({"manual": {"mids": 0.25}})
+            updated = (await anext(frames)).audio
+            self.assertEqual((updated.bass, updated.mids, updated.highs, updated.loudness), (0.8, 0.25, 0.35, 0.45))
             self.assertFalse((await self.desk.snapshot())["on"])
             self.assertEqual(await self.engine.list_presets(), [])
         self.assertIsNone(await anext(frames, None))
@@ -71,6 +75,54 @@ class TestRuntimeDesigner(unittest.IsolatedAsyncioTestCase):
         async with self.engine.designer() as preview:
             await preview.configure({"audio_mode": "live"})
             self.assertEqual((await anext(preview.frames())).audio_source, "idle")
+
+    async def test_invalid_live_audio_providers_and_samples(self):
+        for provider in (False, AsyncMock()):
+            with self.assertRaisesRegex(ValueError, "synchronous"):
+                async with self.engine.designer(live_audio=provider):
+                    self.fail("Opened an invalid session")
+        for sample in (None, ("player",), (1, AudioState()), ("player", None)):
+            async with self.engine.designer(live_audio=lambda: sample) as preview:
+                await preview.configure({"audio_mode": "live"})
+                with self.assertRaisesRegex(ValueError, "AudioState"):
+                    await anext(preview.frames())
+
+    async def test_slow_reader_and_closed_preview_skip_pacing_sleep(self):
+        async with self.engine.designer() as preview:
+            frames = preview.frames()
+            with patch("govee_h6870.engine.designer.time") as clock:
+                clock.monotonic.side_effect = [1.0, 1.5, 1.5]
+                await anext(frames)
+                with patch("govee_h6870.engine.designer.asyncio", sleep=AsyncMock()) as scheduling:
+                    await anext(frames)
+                    scheduling.sleep.assert_not_awaited()
+        with patch("govee_h6870.engine.designer.asyncio", sleep=AsyncMock()) as scheduling:
+            self.assertIsNone(await anext(frames, None))
+            scheduling.sleep.assert_not_awaited()
+
+    async def test_transient_write_failure_skips_one_frame_and_recovers(self):
+        await self.desk.command(SOLID)
+        output = self.device._output
+        write = output.write_frame
+        attempts = []
+
+        def flaky(pixels):
+            attempts.append(tuple(pixels))
+            if len(attempts) == 1:
+                raise ConnectionError("temporary driver failure")
+            write(pixels)
+
+        async with self.engine.designer() as preview:
+            await preview.configure({"target": self.desk, "live_output": True})
+            frames = preview.frames()
+            with patch.object(output, "write_frame", flaky):
+                with self.assertLogs("govee_h6870.engine.designer", "DEBUG"):
+                    first = await anext(frames)
+                self.assertEqual((await self.desk.snapshot())["mode"], "color")
+                second = await anext(frames)
+                self.assertEqual(attempts, [first.pixels, second.pixels])
+                self.assertEqual((await self.desk.snapshot())["mode"], "designer")
+                self.assertEqual(await self.desk.virtual_frame(), second.pixels)
 
     async def test_invalid_updates_leave_active_preview_intact(self):
         await self.desk.command(SOLID)
@@ -101,8 +153,10 @@ class TestRuntimeDesigner(unittest.IsolatedAsyncioTestCase):
 
     async def test_live_output_requires_on_and_explicit_reenable(self):
         async with self.engine.designer() as preview:
-            await preview.configure({"target": self.desk, "live_output": True})
             frames = preview.frames()
+            await preview.configure({"target": None, "live_output": True})
+            self.assertEqual((await anext(frames)).output_disabled, "unavailable")
+            await preview.configure({"target": self.desk, "live_output": True})
             self.assertEqual((await anext(frames)).output_disabled, "off")
             await self.desk.command(SOLID)
             self.assertIsNone((await anext(frames)).output_disabled)
@@ -198,6 +252,79 @@ class TestRuntimeDesigner(unittest.IsolatedAsyncioTestCase):
             await anext(preview.frames())
             self.assertEqual((await replacement.snapshot())["mode"], "color")
 
+    async def test_group_edit_while_rendering_skips_stale_write_then_tracks_member_removal(self):
+        group = await self.engine.create_group(name="Pair", member_ids=["desk", "wall"])
+        await group.command(SOLID)
+        entered, resume = threading.Event(), threading.Event()
+
+        def render(points, *args, **kwargs):
+            entered.set()
+            resume.wait(4)
+            return [(1, 2, 3)] * len(points)
+
+        async with self.engine.designer() as preview:
+            await preview.configure({"target": group, "live_output": True})
+            frames = preview.frames()
+            with patch(RENDER, side_effect=render):
+                rendering = asyncio.create_task(anext(frames))
+                try:
+                    self.assertTrue(await asyncio.to_thread(entered.wait, 1))
+                    await asyncio.wait_for(group.update_config({"member_ids": ["wall", "desk"]}), 1)
+                finally:
+                    resume.set()
+                self.assertIsNone((await rendering).output_disabled)
+            for target in (self.desk, self.wall):
+                self.assertEqual((await target.snapshot())["mode"], "color")
+            await anext(frames)
+            self.assertEqual((await self.desk.snapshot())["mode"], "designer")
+            await self.desk.remove()
+            self.assertEqual(len((await anext(frames)).pixels), 3)
+            self.assertEqual((await self.wall.snapshot())["mode"], "designer")
+        self.assertEqual((await self.wall.snapshot())["mode"], "color")
+
+    async def test_cancelling_pause_drains_inflight_release(self):
+        entered, resume = threading.Event(), threading.Event()
+        release = self.device.release_realtime_source
+
+        def slow_release(source):
+            entered.set()
+            resume.wait(4)
+            release(source)
+
+        await self.desk.command(SOLID)
+        async with self.engine.designer() as preview:
+            await preview.configure({"target": self.desk, "live_output": True})
+            await anext(preview.frames())
+            with patch.object(self.device, "release_realtime_source", slow_release):
+                pause = asyncio.create_task(preview.configure({"paused": True}))
+                try:
+                    self.assertTrue(await asyncio.to_thread(entered.wait, 1))
+                    pause.cancel()
+                    await asyncio.sleep(0)
+                    self.assertFalse(pause.done())
+                finally:
+                    resume.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await pause
+                self.assertEqual((await self.desk.snapshot())["mode"], "color")
+
+    async def test_designer_yields_to_live_camera_scan_then_resumes(self):
+        with patch("govee_h6870.engine.device_manager.GoveeLanClient") as client:
+            client.return_value.get_status.return_value = {"onOff": 1}
+            strand = await self.engine.add_lan_address("192.0.2.1")
+            async with self.engine.designer() as preview:
+                await preview.configure({"target": strand, "live_output": True})
+                frames = preview.frames()
+                await anext(frames)
+                self.assertEqual((await strand.snapshot())["mode"], "designer")
+                async with strand.live_calibration() as scan:
+                    event = await asyncio.wait_for(anext(scan.events()), 2)
+                    self.assertEqual(event["type"], "slot")
+                    await anext(frames)
+                    self.assertEqual((await strand.snapshot())["mode"], "mapper")
+                await anext(frames)
+                self.assertEqual((await strand.snapshot())["mode"], "designer")
+
     async def test_shutdown_wakes_a_paused_reader(self):
         async with self.engine.designer() as preview:
             await preview.configure({"paused": True})
@@ -207,6 +334,37 @@ class TestRuntimeDesigner(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(await asyncio.wait_for(waiting, 1))
 
     async def test_shutdown_drains_cancelled_write_before_release_and_driver_close(self):
+        await self.desk.command(SOLID)
+        await self._check_shutdown_order(self.desk)
+
+    async def test_group_shutdown_drains_all_members_and_only_preview_waits_without_timeout(self):
+        group = await self.engine.create_group(name="Pair", member_ids=["desk", "wall"])
+        executor = self.engine.manager.groups[group.id]._executor
+        submit = executor.submit
+        timeouts = []
+
+        def track_submit(*args, **kwargs):
+            future = submit(*args, **kwargs)
+            result = future.result
+
+            def wait(timeout=None):
+                timeouts.append(timeout)
+                return result(timeout=timeout)
+
+            future.result = wait
+            return future
+
+        with patch.object(executor, "submit", track_submit):
+            await group.command(SOLID)
+            self.assertEqual(set(timeouts), {3.0})
+            timeouts.clear()
+            await self._check_shutdown_order(group)
+            # Only the two preview writes wait indefinitely. Group cleanup
+            # also dispatches to the executor and keeps its usual timeout.
+            self.assertEqual(timeouts[:2], [None, None])
+            self.assertTrue(all(value == 3.0 for value in timeouts[2:]))
+
+    async def _check_shutdown_order(self, target):
         entered, resume = threading.Event(), threading.Event()
         order = []
         push = self.device.push_designer_frame
@@ -221,18 +379,18 @@ class TestRuntimeDesigner(unittest.IsolatedAsyncioTestCase):
 
         def restore(source):
             release(source)
-            order.append("release")
+            if source.startswith("designer:"):
+                order.append("release")
 
         def shutdown():
             order.append("close")
             close()
 
-        await self.desk.command(SOLID)
         self.enterContext(patch.object(self.device, "push_designer_frame", slow_write))
         self.enterContext(patch.object(self.device, "release_realtime_source", restore))
         self.enterContext(patch.object(self.device, "close", shutdown))
         async with self.engine.designer() as preview:
-            await preview.configure({"target": self.desk, "live_output": True})
+            await preview.configure({"target": target, "live_output": True})
             writing = asyncio.create_task(anext(preview.frames()))
             try:
                 self.assertTrue(await asyncio.to_thread(entered.wait, 1))
