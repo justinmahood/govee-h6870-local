@@ -30,7 +30,7 @@ python -m pip install build "setuptools>=77" wheel "hatchling>=1.27"
 ./scripts/check_packages.sh
 ```
 
-The script uses the current Python build tools and resolves dependencies from local wheels. It tests control and rendering separately, checks that the standalone engine uses both wheels, and runs the headless suite against the base application wheel.
+The script uses the current Python build tools and resolves dependencies from local wheels. It tests control and rendering separately and runs `test_engine_consumer.py` and the external RGB driver example against both engines. It checks for file collisions when all four distributions are installed together and runs the [standalone streaming example](examples/standalone_engine.py) in that environment too.
 
 The standalone engine build starts at `govee_h6870/pyproject.toml`. Hatchling maps the shared sources into `govee_h6870_engine`. Keep the imports under `govee_h6870/standalone/` aligned with the engine's control and rendering dependencies. They re-export the installed types and functions. Keep all implementations in the shared sources.
 

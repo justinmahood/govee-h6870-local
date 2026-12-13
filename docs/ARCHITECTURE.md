@@ -47,7 +47,7 @@ The [control library](../govee_h6870/protocol/README.md) owns discovery, LAN and
 
 Each standalone library builds from its own directory and has an independent version. Control and rendering use only the standard library for their core features. The [standalone engine](../govee_h6870/standalone/README.md) depends on those two distributions. The application wheel bundles the same sources under `govee_h6870.protocol`, `govee_h6870.rendering` and `govee_h6870.engine`. Existing CLI scripts, installations and add-on builds remain self-contained.
 
-Pick one import path per component because Python loads separate classes for each path. Exchange RGB tuples or preset JSON between installations. The former `govee_h6870.scenes.catalog` path re-exports the bundled catalog.
+All four wheels can coexist. For each runtime, import `EngineRuntime`, `DeviceCapabilities`, `AudioState` and the driver contracts together from either `govee_h6870_engine` or `govee_h6870.engine`. Python loads separate classes for the two paths. For example, the standalone engine accepts `govee_h6870_rendering.audio_features.AudioState` and the bundled engine accepts `govee_h6870.rendering.audio_features.AudioState`. Exchange RGB tuples or preset JSON between installations. The former `govee_h6870.scenes.catalog` path re-exports the bundled catalog.
 
 ## Server application
 
@@ -143,7 +143,7 @@ Custom entries use the same stable ID rules as virtual strands. Supply `driver` 
 
 Use `EngineConfig.devices` for startup or `await engine.add_device(entry)` for a running engine. The latter persists the device and returns a `RuntimeTarget`. Like a command, a cancelled registration can still complete. The standalone HTTP server uses the built-in registry.
 
-The [RGB stream example](../examples/rgb_output.py) implements a write-only driver outside the engine package. Each frame contains one red, green and blue byte per pixel in display order, with no header. The driver validates each channel and keeps the unscaled pixels from the last successful write and flush. A partial write can leave the receiving controller between frames. A real transport needs a way to restore frame alignment before resuming. Its factory uses `BytesIO` for an offline demonstration. To use a controller, open a suitable transport in the factory and adapt the frame encoding to that controller. The example runs against the installed base wheel during package checks.
+The [RGB stream example](../examples/rgb_output.py) implements a write-only driver outside the engine package. Each frame contains one red, green and blue byte per pixel in display order, with no header. The driver validates each channel and keeps the unscaled pixels from the last successful write and flush. A partial write can leave the receiving controller between frames. A real transport needs a way to restore frame alignment before resuming. Its factory uses `BytesIO` for an offline demonstration. To use a controller, open a suitable transport in the factory and adapt the frame encoding to that controller. Package checks run the example with the standalone engine, with the base application wheel and with both installed. When both are present, the example selects the bundled engine.
 
 For LAN devices, an explicit `device_id` in `engine.add_device()` requests a new registration. The ID, address and hardware identity must be available. Without an explicit ID the engine reuses a matching LAN registration and keeps its name and geometry. Discovery skips an address that conflicts with a known hardware identity. Startup rejects duplicate physical addresses or hardware IDs before opening any drivers.
 
@@ -213,7 +213,7 @@ A fixed-angle solve works from a snapshot of the captures. Replacing a capture, 
 
 ## Headless Python API
 
-The [offline example](../README.md#embed-the-engine-in-python) uses `EngineConfig` and `EngineRuntime` from `govee_h6870.engine` in the base `govee-h6870` wheel. Use `async with EngineRuntime(config) as engine` or pair `await engine.start()` with `await engine.stop()` in a `finally` block. Use one event loop and a new runtime for each lifetime.
+The [offline example](../README.md#embed-the-engine-in-python) uses `EngineConfig` and `EngineRuntime` from `govee_h6870_engine`. The bundled application exports the same API from `govee_h6870.engine`. Use `async with EngineRuntime(config) as engine` or pair `await engine.start()` with `await engine.stop()` in a `finally` block. Use one event loop and a new runtime for each lifetime.
 
 `engine.devices` and `engine.groups` return read-only snapshots keyed by ID. Each `RuntimeTarget` supports `await target.command({...})` with the [same command fields as HTTP](#api) and `await target.snapshot()` for cached state. Both return independent dictionaries. Use `await device.virtual_frame()` on an individual virtual device for a tuple of RGB pixels in display order.
 
@@ -259,7 +259,7 @@ Virtual WLED builds each dynamic JSON response from one snapshot so segment boun
 An embedded application can send normalized audio features directly to the engine. Choose the `"sendspin"` channel (default) for music and speech, or `"wled_audiosync"` for lower-priority music. Both follow the existing Live Sync policies. Each channel has one producer per runtime. Opening a second producer for that channel raises `RuntimeError`.
 
 ```python
-from govee_h6870.rendering.audio_features import AudioState
+from govee_h6870.engine import AudioState  # Standalone applications use govee_h6870_engine.
 
 await engine.devices["desk"].command({"rgb": [20, 40, 60]})
 async with engine.audio_input() as music:

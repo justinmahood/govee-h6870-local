@@ -82,14 +82,21 @@ See the [CLI scripts](cli) for animation, DDP, and BLE commands. The direct-cont
 
 ## Embed the engine in Python
 
-Use `python -m pip install .` from a checkout with Python 3.11 or later. The base package can manage devices, run effects and control groups without Home Assistant or a web server. This example runs offline with a fresh inventory and a virtual strand.
+With Python 3.11 or later, you can install the [standalone engine](govee_h6870/standalone/README.md) and its two libraries from a checkout. This gives an application device management, effects, groups, calibration and live inputs without the web server, browser assets or network bridges.
+
+```bash
+python -m pip install ./govee_h6870/protocol ./govee_h6870/rendering ./govee_h6870
+python examples/standalone_engine.py
+```
+
+The [standalone example](examples/standalone_engine.py) feeds a double helix into a virtual strand, then releases the input and checks that the manual color returns. For a minimal offline setup, use a fresh directory and disable discovery.
 
 ```python
 import asyncio
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from govee_h6870.engine import EngineConfig, EngineRuntime
+from govee_h6870_engine import EngineConfig, EngineRuntime
 
 
 async def main() -> None:
@@ -108,6 +115,8 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
+The full application (`python -m pip install .`) provides the same API through `from govee_h6870.engine import EngineConfig, EngineRuntime`. Existing applications can keep that import. See [component boundaries](docs/ARCHITECTURE.md#component-boundaries) when using both distributions in one environment.
+
 Discovery is enabled by default. A reused data directory can also contain physical devices. See the [headless Python API](docs/ARCHITECTURE.md#headless-python-api) for effects, saved groups, [state subscriptions](docs/ARCHITECTURE.md#subscribe-to-state-updates) and shutdown behavior.
 
 Applications can [supply live audio features](docs/ARCHITECTURE.md#supply-live-audio) or [send logical RGB frames](docs/ARCHITECTURE.md#supply-rgb-frames) through the runtime. The engine applies the same priorities and output limits used by its network bridges.
@@ -116,7 +125,7 @@ To build a camera mapper outside the Web UI, use [fixed-angle captures](docs/ARC
 
 ### Connect another RGB output
 
-The [external driver example](examples/rgb_output.py) registers a five-pixel RGB strip through the public [driver registry](docs/ARCHITECTURE.md#register-an-application-driver). Run it from a checkout with `python -m examples.rgb_output` or copy the script into a project with the base wheel installed. It writes to an in-memory binary stream and checks the exact pixel bytes after dimming.
+The [external driver example](examples/rgb_output.py) registers a five-pixel RGB strip through the public [driver registry](docs/ARCHITECTURE.md#register-an-application-driver). Run `python -E -P examples/rgb_output.py` with either wheel installed. It uses the bundled engine if both are installed. It writes to an in-memory binary stream and checks the exact pixel bytes after dimming.
 
 ## Render without a controller
 

@@ -1,17 +1,24 @@
-"""Run with python -m examples.rgb_output from a checkout, or with the base wheel."""
+"""A custom RGB driver for the standalone engine or the full application."""
 
 from __future__ import annotations
 
 import asyncio
+from importlib.util import find_spec
 from io import BytesIO
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, BinaryIO
 
-from govee_h6870.engine import (
-    DeviceCapabilities, DeviceDriver, DriverConfig, DriverRegistry, EngineConfig, EngineRuntime,
-    Frame, RGB, check_frame_size,
-)
+if find_spec("govee_h6870") is None:
+    from govee_h6870_engine import (
+        DeviceCapabilities, DeviceDriver, DriverConfig, DriverRegistry, EngineConfig, EngineRuntime,
+        Frame, RGB, check_frame_size,
+    )
+else:
+    from govee_h6870.engine import (
+        DeviceCapabilities, DeviceDriver, DriverConfig, DriverRegistry, EngineConfig, EngineRuntime,
+        Frame, RGB, check_frame_size,
+    )
 
 
 def _pixel(rgb: RGB) -> RGB:

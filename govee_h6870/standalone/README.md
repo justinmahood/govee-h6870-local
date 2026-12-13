@@ -11,7 +11,12 @@ From the repository root, install all three local projects together.
 python -m pip install ./govee_h6870/protocol ./govee_h6870/rendering ./govee_h6870
 ```
 
-This example runs entirely in memory with a temporary directory for settings.
+Run `python examples/standalone_engine.py` from the checkout to render and
+stream a double helix. Run `python -E -P examples/rgb_output.py` to register a
+custom driver and check the bytes it writes. Both examples use virtual or
+in-memory outputs.
+
+This minimal example uses a temporary directory for settings.
 
 ```python
 import asyncio
