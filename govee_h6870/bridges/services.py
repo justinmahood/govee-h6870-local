@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import AsyncExitStack, asynccontextmanager
+from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .._async import drain
@@ -15,13 +17,48 @@ from .sendspin import SendspinVisualizerBridge
 from .wled import WledBridge
 
 if TYPE_CHECKING:
+    from aiohttp import web
+
     from ..engine import DeviceManager, EngineConfig
+
+
+@dataclass(frozen=True, kw_only=True)
+class BridgeConfig:
+    """Opt-in network inputs for an embedded host. All listeners start disabled."""
+
+    ddp_port: int = 0
+    artnet_port: int = 0
+    sendspin_enabled: bool = False
+    sendspin_url: str = "ws://localhost:8927/sendspin"
+    sendspin_name: str = "Christmas Tree Lights"
+    sendspin_latency_ms: int = 0
+    sendspin_data_dir: Path | None = None
+    wled_enabled: bool = False
+    wled_port: int = 0
+    wled_fallback_port: int = 0
+    wled_mdns: bool = False
+    wled_audiosync_port: int = 0
+
+    @classmethod
+    def from_engine_config(cls, config: EngineConfig) -> BridgeConfig:
+        """Preserve the flat CLI and add-on options, including the host's HTTP port."""
+        return cls(
+            ddp_port=config.ddp_port, artnet_port=config.artnet_port,
+            sendspin_enabled=config.sendspin_enabled, sendspin_url=config.sendspin_url,
+            sendspin_name=config.sendspin_name, sendspin_latency_ms=config.sendspin_latency_ms,
+            sendspin_data_dir=config.data_dir,
+            wled_enabled=config.wled_enabled, wled_port=config.wled_port,
+            wled_fallback_port=config.api_port, wled_mdns=config.wled_mdns,
+            wled_audiosync_port=config.wled_audiosync_port,
+        )
 
 
 class BridgeServices:
     """Construct the configured bridges once, without starting any listeners."""
 
-    def __init__(self, manager: EngineRuntime | DeviceManager, config: EngineConfig) -> None:
+    def __init__(self, manager: EngineRuntime | DeviceManager, config: BridgeConfig | EngineConfig) -> None:
+        if not isinstance(config, BridgeConfig):
+            config = BridgeConfig.from_engine_config(config)
         # Existing low-level hosts pass a standalone manager. Runtime hosts
         # also reserve their input channels alongside embedded producers.
         self._runtime = manager if isinstance(manager, EngineRuntime) else None
@@ -32,7 +69,7 @@ class BridgeServices:
             manager=manager,
             url=config.sendspin_url,
             client_name=config.sendspin_name,
-            data_dir=config.data_dir,
+            data_dir=config.sendspin_data_dir if config.sendspin_data_dir is not None else manager.data_dir,
             enabled=config.sendspin_enabled,
             latency_ms=config.sendspin_latency_ms,
         )
@@ -40,12 +77,17 @@ class BridgeServices:
             manager=manager,
             enabled=config.wled_enabled,
             http_port=config.wled_port,
-            fallback_port=config.api_port,
+            fallback_port=config.wled_fallback_port,
             mdns_enabled=config.wled_mdns,
             audiosync_port=config.wled_audiosync_port,
             ddp_port=config.ddp_port,
         )
         self._used = False
+
+    def attach_routes(self, app: web.Application) -> None:
+        """Mount enabled WLED controls on a host that owns its own root page."""
+        if self.wled.enabled:
+            self.wled.attach_routes(app, include_root=False)
 
     @asynccontextmanager
     async def running(self) -> AsyncIterator[None]:

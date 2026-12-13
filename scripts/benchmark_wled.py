@@ -14,8 +14,8 @@ from unittest.mock import patch
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from govee_h6870.bridges import BridgeServices
-from govee_h6870.engine import DriverRegistry, EngineConfig, EngineRuntime
+from govee_h6870.bridges import BridgeConfig, BridgeServices
+from govee_h6870.engine import DriverRegistry, EngineRuntime, RuntimeConfig
 from govee_h6870.outputs import VirtualDriver
 
 
@@ -63,17 +63,16 @@ async def measure(fps, seconds, loaded):
         receiver.bind(("127.0.0.1", 0))
         receiver.setblocking(False)
         address = receiver.getsockname()
-        cfg = EngineConfig(data_dir=Path(tmp), auto_discover=False, ddp_port=address[1], artnet_port=0,
-                           wled_port=0, wled_audiosync_port=0, wled_mdns=False, sendspin_enabled=False)
+        cfg = RuntimeConfig(data_dir=Path(tmp), auto_discover=False)
         driver = TimedDriver()
         registry = DriverRegistry()
         registry.register("timed", lambda config: driver)
         async with EngineRuntime(cfg, drivers=registry) as engine:
             target = await engine.add_device({"driver": "timed", "device_id": "bench"})
             await target.command({"rgb": [10, 20, 30]})
-            services = BridgeServices(engine, cfg)
+            services = BridgeServices(engine, BridgeConfig(ddp_port=address[1], wled_enabled=True))
             app = web.Application()
-            services.wled.attach_routes(app)
+            services.attach_routes(app)
             # Keep the real packet receiver and HTTP routes confined to loopback.
             with patch("govee_h6870.bridges.ddp._make_udp_socket", return_value=receiver):
                 async with services.running(), TestClient(TestServer(app)) as client:

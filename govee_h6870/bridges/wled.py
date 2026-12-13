@@ -756,12 +756,7 @@ class WledBridge:
                 if self._runner is not None:
                     await self._runner.cleanup()
                     self._runner = None
-                _LOGGER.warning(
-                    "Could not bind dedicated WLED port %d (%s); WLED /json API still served on port %d",
-                    self.http_port,
-                    exc,
-                    self.fallback_port,
-                )
+                _LOGGER.warning("Could not bind dedicated WLED port %d (%s)", self.http_port, exc)
 
         # 2. Optional WLED AudioSync V2 UDP listener (multicast 239.0.0.1:11988 + unicast)
         if self.audiosync_port > 0:
@@ -795,7 +790,7 @@ class WledBridge:
                     sock.close()
 
         # 3. Optional mDNS `_wled._tcp.local.` advertisement
-        if self.mdns_enabled:
+        if self.mdns_enabled and self.active_port > 0:
             await self._start_mdns()
         self._publish_if_changed(previous)
 

@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock, Mock, patch
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from govee_h6870.bridges import BridgeServices, DdpArtnetReceiver, WledBridge
+from govee_h6870.bridges import BridgeConfig, BridgeServices, DdpArtnetReceiver, WledBridge
 from govee_h6870.engine import AudioInput, EngineConfig, EngineNotRunningError, EngineRuntime
 from govee_h6870.server import KEY_DDP_RX, KEY_MANAGER, KEY_RUNTIME, KEY_SENDSPIN, KEY_WLED, create_app
 from govee_h6870.rendering.audio_features import AudioState
@@ -80,6 +80,56 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
             wled_port=0, wled_audiosync_port=0, wled_mdns=False, sendspin_enabled=False,
             devices=[{"driver": "virtual", "device_id": "desk", "pixel_count": 37}],
         )
+
+    def test_flat_host_options_are_preserved_when_constructing_bridges(self):
+        cfg = EngineConfig(
+            data_dir=self.config.data_dir, api_port=8899, ddp_port=4011, artnet_port=6012,
+            sendspin_enabled=False, sendspin_url="ws://localhost:9900", sendspin_name="Test",
+            sendspin_latency_ms=-100, wled_enabled=True, wled_port=8001, wled_mdns=False,
+            wled_audiosync_port=12000,
+        )
+        expected = BridgeConfig(
+            ddp_port=4011, artnet_port=6012, sendspin_url="ws://localhost:9900",
+            sendspin_name="Test", sendspin_latency_ms=-100, sendspin_data_dir=cfg.data_dir,
+            wled_enabled=True, wled_port=8001, wled_fallback_port=8899, wled_audiosync_port=12000,
+        )
+        self.assertEqual(BridgeConfig.from_engine_config(cfg), expected)
+        app = create_app(cfg)
+        cfg.api_port = 9000
+        self.assertEqual(app[KEY_DDP_RX].artnet_port, 6012)
+        self.assertEqual(app[KEY_WLED].ddp_port, 4011)
+        self.assertEqual(app[KEY_WLED].active_port, 8899)
+        self.assertEqual(app[KEY_SENDSPIN].latency_ms, -100)
+        self.assertEqual(app[KEY_SENDSPIN].data_dir, cfg.data_dir)
+
+    async def test_embedded_defaults_reserve_no_inputs_or_listeners(self):
+        async with EngineRuntime(self.config.runtime_config()) as runtime:
+            services = BridgeServices(runtime, BridgeConfig())
+            self.assertEqual(services.sendspin.data_dir, runtime.data_dir)
+            app = web.Application()
+            services.attach_routes(app)
+            self.assertEqual(len(app.router.routes()), 0)
+            with patch("socket.socket", side_effect=AssertionError("unexpected listener")):
+                async with services.running(), runtime.audio_input(), runtime.audio_input("wled_audiosync"):
+                    async with runtime.pixel_input() as pixels:
+                        self.assertEqual(pixels.targets()[0].pixel_count, 37)
+            self.assertFalse((runtime.data_dir / "wled_identity.json").exists())
+
+    async def test_embedded_wled_routes_keep_host_root_and_skip_mdns_without_a_port(self):
+        async def root(_request):
+            return web.Response(text="custom host")
+
+        async with EngineRuntime(self.config.runtime_config()) as runtime:
+            app = web.Application()
+            app.router.add_get("/", root)
+            services = BridgeServices(runtime, BridgeConfig(wled_enabled=True, wled_mdns=True))
+            services.attach_routes(app)
+            services.wled._start_mdns = AsyncMock()
+            async with services.running(), TestClient(TestServer(app)) as client:
+                services.wled._start_mdns.assert_not_awaited()
+                self.assertEqual(await (await client.get("/")).text(), "custom host")
+                state = await (await client.get("/json/state")).json()
+                self.assertEqual(state["seg"][0]["len"], 37)
 
     async def test_http_host_owns_runtime_outside_the_bridge_lifetime(self):
         app = create_app(self.config)
