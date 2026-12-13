@@ -676,6 +676,8 @@ class StrandGroup:
 
     def disarm_speech(self, *, token: str | None = None) -> dict[str, Any]:
         with self._state_lock:
+            if self._closed:
+                return self.to_dict()
             ov = self._speech_override
             if ov is not None:
                 if token is not None and ov.get("token") != token:
@@ -699,6 +701,12 @@ class StrandGroup:
                 return
         self._release_music_session("sendspin")
         self._update_music_state()
+
+    def needs_speech_maintenance(self) -> bool:
+        # A lock-free scheduling hint only. An arm racing an idle check will
+        # be seen on the next tick. prepare_speech rechecks under the lock.
+        session = self._music_sessions.get("sendspin")
+        return self._speech_override is not None or (session is not None and session[0].override == "speech")
 
     def prepare_speech(self, now: float | None = None) -> str | None:
         """End expired overrides before resolving overlapping groups."""
@@ -732,8 +740,8 @@ class StrandGroup:
         with self._state_lock:
             if self._closed:
                 return set()
-            speech_mood = self.prepare_speech(now) if source == "sendspin" else None
-            is_speech = speech_mood is not None
+            mood = self.prepare_speech(now) if source == "sendspin" else None
+            is_speech = mood is not None
             request = FrameSource.music(source, self.id, speech=is_speech)
             if request.priority_for(SYNC_POLICIES[self.sync_source]) is None:
                 return set()
@@ -762,7 +770,7 @@ class StrandGroup:
 
             if is_speech:
                 viz_name = "3D Singing Tree"
-                label = f"Speaking ({self.name}): {speech_mood}"
+                label = f"Speaking ({self.name}): {mood}"
                 custom_preset = None
             else:
                 viz_name = self.music_visualizer
@@ -782,7 +790,7 @@ class StrandGroup:
                     speed=float(self.speed),
                     custom_preset=custom_preset,
                     speech_mode=is_speech,
-                    speech_mood=speech_mood or "cheerful",
+                    speech_mood=mood or "cheerful",
                 )
             )
 
@@ -1272,6 +1280,7 @@ class StrandGroup:
     def close(self) -> None:
         with self._state_lock:
             self._closed = True
+            self._speech_override = None
             self._stop_stream()
             self._release_group_leases()
         self._executor.shutdown(wait=False)

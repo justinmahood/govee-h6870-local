@@ -3,11 +3,13 @@
 import asyncio
 from pathlib import Path
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
 from govee_h6870.engine import EngineConfig, EngineRuntime, SpeechActivation
 from govee_h6870.engine.runtime import EngineNotRunningError
+from govee_h6870.rendering.audio import AudioState
 
 
 class TestRuntimeSpeech(unittest.IsolatedAsyncioTestCase):
@@ -52,7 +54,7 @@ class TestRuntimeSpeech(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_inputs_do_not_replace_active_speech(self):
         for target in (self.device, self.group):
             arm = await target.arm_speech("sleepy")
-            for ttl in (True, "5", float("nan"), float("inf"), 10**400):
+            for ttl in (True, False, None, "5", float("nan"), float("inf"), float("-inf"), 10**400):
                 with self.assertRaises(ValueError):
                     await target.arm_speech(ttl_s=ttl)
             with self.assertRaises(ValueError):
@@ -60,6 +62,80 @@ class TestRuntimeSpeech(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await target.disarm_speech(token=7)
             self.assertEqual(await target.snapshot(), arm["state"])
+
+    async def test_synchronous_speech_validates_lifetime_and_stops_on_close(self):
+        manager = self.engine.manager
+        device, group = manager.devices["desk"], manager.groups[self.group.id]
+        for target in (group, device):
+            target.arm_speech("sleepy")
+            for ttl in (float("nan"), float("-inf"), float("inf"), 10**400, False, None):
+                with self.assertRaises(ValueError):
+                    target.arm_speech("santa", ttl)
+            self.assertEqual(target.active_speech_mood(), "sleepy")
+        await self.engine.stop()
+        with patch.object(device, "_notify") as changed, patch.object(group, "_on_runtime_change") as updated:
+            for target in (group, device):
+                self.assertIsNone(target.active_speech_mood())
+                self.assertFalse(target.arm_speech()["speech_active"])
+                self.assertFalse(target.disarm_speech()["speech_active"])
+            device.expire_speech()
+            self.assertIsNone(group.prepare_speech())
+            changed.assert_not_called()
+            updated.assert_not_called()
+
+    async def test_foreign_loop_cannot_arm_or_disarm(self):
+        for target in (self.device, self.group):
+            first = await target.arm_speech("santa")
+            for call in (target.arm_speech, target.disarm_speech):
+                with self.assertRaisesRegex(RuntimeError, "loop"):
+                    await asyncio.to_thread(asyncio.run, call())
+            self.assertEqual(await target.snapshot(), first["state"])
+
+    async def test_upper_lifetime_and_token_checks_before_next_maintenance_tick(self):
+        for target in (self.device, self.group):
+            raw = self.engine.manager.devices["desk"] if target is self.device else self.engine.manager.groups[target.id]
+            # Pause just the automatic expiry for deterministic pre-tick reads.
+            with (
+                patch("govee_h6870.engine.speech.time") as clock,
+                patch("govee_h6870.engine.device_manager.H6870Device.expire_speech"),
+                patch("govee_h6870.engine.groups.StrandGroup.prepare_speech"),
+            ):
+                clock.monotonic.return_value = 10.0
+                stale = await target.arm_speech()
+                current = await target.arm_speech("sleepy", ttl_s=200)
+                clock.monotonic.return_value = 129.9
+                self.assertTrue((await target.disarm_speech(token=""))["speech_active"])
+                clock.monotonic.return_value = 130.1
+                self.assertFalse((await target.disarm_speech(token=stale["token"]))["speech_active"])
+                self.assertEqual(raw._speech_override["token"], current["token"])
+                self.assertFalse((await target.disarm_speech(token=current["token"]))["speech_active"])
+                self.assertIsNone(raw._speech_override)
+
+    async def test_calibration_preempts_speech_and_expiry_restores_custom_music(self):
+        lan = self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
+        lan.return_value.get_status.return_value = {"onOff": 1}
+        target = await self.engine.add_lan_address("192.0.2.1")
+        await self.engine.save_preset({"name": "Wave", "category": "music", "layers": [{"generator": "wave"}]})
+        await target.command({"music_visualizer": "Wave"})
+        audio = AudioState(playing=True, loudness=0.7, mids=0.8)
+        push = self.engine.manager.push_music_audio
+        with patch("govee_h6870.engine.speech.time") as clock:
+            clock.monotonic.return_value = time.monotonic()
+            await target.show_calibration_pattern("off", arm=True)
+            await target.arm_speech("santa")
+            await asyncio.to_thread(push, audio, "sendspin", time.monotonic())
+            self.assertEqual((await target.snapshot())["mode"], "mapper")
+            await target.show_calibration_pattern("release")
+            await asyncio.to_thread(push, audio, "sendspin", time.monotonic())
+            self.assertEqual((await target.snapshot())["effect"], "Speaking: santa")
+            async with self.engine.events() as events, asyncio.timeout(3):
+                await anext(events)
+                clock.monotonic.return_value += 26
+                async for event in events:
+                    state = event.get("device", {})
+                    if state.get("id") == target.id and not state["speech_active"]:
+                        self.assertEqual(state["effect"], "Music: Wave")
+                        break
 
     async def test_silent_expiry_publishes_even_after_a_snapshot(self):
         for kind, target in (("device", self.device), ("group", self.group)):
