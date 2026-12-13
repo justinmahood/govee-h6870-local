@@ -14,8 +14,10 @@ from typing import Any, Mapping, Sequence
 _LOGGER = logging.getLogger(__name__)
 
 
-def atomic_write_text(path: Path, content: str, *, encoding: str = "utf-8", mode: int | None = None) -> None:
-    """Atomically write text to ``path`` via a unique sibling temp file + fsync + os.replace."""
+def atomic_write_text(
+    path: Path, content: str, *, encoding: str = "utf-8", mode: int | None = None, overwrite: bool = True,
+) -> None:
+    """Publish complete text atomically. With overwrite=False an existing path raises FileExistsError."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path: Path | None = None
     try:
@@ -36,7 +38,13 @@ def atomic_write_text(path: Path, content: str, *, encoding: str = "utf-8", mode
                 tmp_path.chmod(mode)
             except OSError:
                 pass
-        os.replace(tmp_path, path)
+        if overwrite:
+            os.replace(tmp_path, path)
+        else:
+            # A hard link publishes the fully flushed file only if the destination
+            # is absent. Opening the final path with "x" would expose partial data.
+            os.link(tmp_path, path)
+            tmp_path.unlink()
     except BaseException:
         if tmp_path is not None:
             try:
@@ -47,9 +55,9 @@ def atomic_write_text(path: Path, content: str, *, encoding: str = "utf-8", mode
         raise
 
 
-def atomic_write_json(path: Path, data: Any, *, indent: int = 2) -> None:
+def atomic_write_json(path: Path, data: Any, *, indent: int = 2, overwrite: bool = True) -> None:
     """Atomically serialize JSON to ``path``."""
-    atomic_write_text(path, json.dumps(data, indent=indent), encoding="utf-8")
+    atomic_write_text(path, json.dumps(data, indent=indent), encoding="utf-8", overwrite=overwrite)
 
 
 def _device_entries(raw: Any) -> list[dict[str, Any]]:

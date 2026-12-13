@@ -515,7 +515,9 @@ With Virtual WLED enabled, its `/json` routes are available on the engine port a
 
 Virtual WLED assigns a locally administered unicast MAC on the first enabled startup. Keep `wled_identity.json` with the engine's data when moving installations. When cloning an engine, omit that file so the clone gets a distinct MAC. The controller keeps its address across restarts, reordering, and removal of all strands. Segment numbers still follow the current inventory order. Malformed identity files are replaced with a warning. If the file cannot be read or saved, the bridge logs a warning and keeps a temporary address for that session.
 
-**Upgrading from a strand-derived MAC** — Existing clients may need to rediscover the controller once. To retain a pairing, copy the `mac` field from the old server's `GET /json/info` before upgrading. With the engine stopped, create `wled_identity.json` in the data directory with that value, for example `{"mac":"a80102030405"}`. Use the original 12 hexadecimal digits without separators. The first startup will reuse that address.
+**Upgrading from a strand-derived MAC** — Existing clients may need to rediscover the controller once. To retain a pairing, copy the `mac` field from the old server's `GET /json/info` before upgrading. With the engine stopped, create `wled_identity.json` in the data directory with that value, for example `{"mac":"a80102030405"}`. The bridge accepts 12 hexadecimal digits or six pairs separated by colons or hyphens, in either case. It ignores surrounding whitespace and leaves valid files unchanged.
+
+The bridge uses a hard link when creating the identity file. If two processes start at once, both use the first complete file published. If the filesystem lacks hard links, you can supply the identity file in advance.
 
 Both `POST /json` and `POST /json/state` translate segment numbers and effects against one control snapshot before sending the first command. Each command uses the captured target. DDP and Art-Net frames continue directly through the pixel input.
 

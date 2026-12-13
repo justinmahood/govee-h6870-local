@@ -89,4 +89,6 @@ If Music Assistant is on another host, set `sendspin_url` to `ws://<MA_HOST>:892
 
 ### WLED AudioSync, DDP, and Art-Net
 
+If you already use the Home Assistant WLED integration, [save the existing MAC in `wled_identity.json` before upgrading](https://github.com/justinmahood/govee-h6870-local/blob/main/docs/ARCHITECTURE.md#virtual-wled) to keep your pairing.
+
 Select **WLED Sync / DDP** and point your sender at the engine host and the appropriate port above. Compatible WLED clients can use mDNS discovery if `wled_mdns` is enabled. For DDP and Art-Net, use the RGB pixel ranges shown under **Registered Strands & Segment Order**. Each H6870 takes 250 pixels and the engine converts them to 243 controller addresses. Each virtual strand takes its configured pixel count. A 37-pixel virtual strand followed by an H6870 uses pixels 0–36 and 37–286 respectively.

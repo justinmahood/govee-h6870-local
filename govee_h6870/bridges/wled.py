@@ -75,23 +75,42 @@ def parse_wled_audiosync_v2(data: bytes) -> dict[str, Any] | None:
 _IDENTITY_LOCK = threading.Lock()
 
 
-def _load_mac(path: Path) -> str:
-    """Load or create one virtual address for this engine data directory."""
-    try:
-        saved = json.loads(path.read_text(encoding="utf-8"))
-        mac = saved.get("mac") if isinstance(saved, dict) else None
-        if (isinstance(mac, str) and re.fullmatch(r"[0-9a-fA-F]{12}", mac)
-                and mac != "000000000000" and int(mac[:2], 16) % 2 == 0):
-            return mac.lower()
-        raise ValueError("Expected a nonzero 12-digit unicast MAC")
-    except FileNotFoundError:
-        pass
-    except ValueError as exc:
-        _LOGGER.warning("Replacing invalid WLED identity in %s: %s", path, exc)
+def _read_mac(path: Path) -> str:
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    mac = saved.get("mac") if isinstance(saved, dict) else None
+    if isinstance(mac, str):
+        mac = mac.strip().lower()
+        for separator in (":", "-"):
+            octets = mac.split(separator)
+            if len(octets) == 6 and all(len(octet) == 2 for octet in octets):
+                mac = "".join(octets)
+                break
+        if re.fullmatch(r"[0-9a-f]{12}", mac) and mac != "000000000000" and int(mac[:2], 16) % 2 == 0:
+            return mac
+    raise ValueError("Expected a nonzero 12-digit unicast MAC")
 
-    mac = "02" + secrets.token_hex(5)  # Locally administered, unicast
-    atomic_write_json(path, {"mac": mac})
+
+def _create_mac(path: Path) -> str:
+    """Only the first process to publish a new identity chooses the address."""
+    mac = "02" + secrets.token_hex(5)
+    try:
+        atomic_write_json(path, {"mac": mac}, overwrite=False)
+    except FileExistsError:
+        return _read_mac(path)
     return mac
+
+
+def _load_mac(path: Path) -> str:
+    try:
+        try:
+            return _read_mac(path)
+        except FileNotFoundError:
+            return _create_mac(path)
+    except (ValueError, RecursionError) as exc:
+        _LOGGER.warning("Replacing invalid WLED identity in %s: %s", path, exc)
+        mac = "02" + secrets.token_hex(5)
+        atomic_write_json(path, {"mac": mac})
+        return mac
 
 
 def _integer(value: Any) -> int:
@@ -200,7 +219,7 @@ class WledBridge:
                 try:
                     self._mac = _load_mac(self._identity_path)
                 except OSError as exc:
-                    _LOGGER.warning("Could not persist WLED identity, using a temporary MAC: %s", exc)
+                    _LOGGER.warning("Could not load or persist WLED identity, using a temporary MAC: %s", exc)
             if self._mac is None:
                 self._mac = "02" + secrets.token_hex(5)
             return self._mac
