@@ -106,6 +106,10 @@ asyncio.run(main())
 
 Discovery is enabled by default. A reused data directory can also contain physical devices. See the [headless Python API](docs/ARCHITECTURE.md#headless-python-api) for effects, saved groups, [state subscriptions](docs/ARCHITECTURE.md#subscribe-to-state-updates) and shutdown behavior.
 
+### Connect another RGB output
+
+The [external driver example](examples/rgb_output.py) registers a five-pixel RGB strip through the public [driver registry](docs/ARCHITECTURE.md#register-an-application-driver). Run it from a checkout with `python -m examples.rgb_output` or copy the script into a project with the base wheel installed. It writes to an in-memory binary stream and checks the exact pixel bytes after dimming.
+
 ## Render without a controller
 
 Install the [standalone renderer](govee_h6870/rendering/README.md) from a checkout to use spatial effects, audio visualizers, Designer presets and xLights export in your own Python program. It runs on the standard library and accepts layouts of any positive size.

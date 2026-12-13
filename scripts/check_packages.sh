@@ -8,6 +8,7 @@ trap 'rm -rf "$tmp"' EXIT
 
 mkdir "$tmp/bundle" "$tmp/tests"
 cp pyproject.toml README.md LICENSE "$tmp/bundle/"
+cp examples/rgb_output.py "$tmp/"
 # Stage the sources once so previous in-tree builds cannot affect any wheel.
 COPYFILE_DISABLE=1 tar --exclude='build' --exclude='dist' --exclude='*.egg-info' \
   --exclude='__pycache__' --exclude='*.pyc' --exclude='.DS_Store' \
@@ -94,6 +95,8 @@ assert files("govee_h6870.rendering").joinpath("py.typed").is_file()
 assert files("govee_h6870.engine").joinpath("static/index.html").is_file()
 PY
 bundle-env/bin/python -I -m unittest discover -s tests
+# This application must work outside the checkout using only the installed base wheel.
+bundle-env/bin/python -I rgb_output.py
 
 bundle-env/bin/python -I -m pip install --no-index --no-deps control-dist/*.whl rendering-dist/*.whl
 bundle-env/bin/python -I -m pip check
