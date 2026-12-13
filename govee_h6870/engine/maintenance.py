@@ -25,6 +25,7 @@ async def maintain_devices(
     lease_interval: float = 0.25,
     status_interval: float = 15.0,
     readback_delay: float = 0.2,
+    running: Callable[[], bool] = lambda: True,
 ) -> AsyncIterator[None]:
     """Run independent timers and coalesce readbacks requested from worker threads."""
     for value in (lease_interval, status_interval, readback_delay):
@@ -37,16 +38,19 @@ async def maintain_devices(
     loop = asyncio.get_running_loop()
     stopped = asyncio.Event()
     wake = asyncio.Event()
-    pending: dict[H6870Device, tuple[float, int]] = {}
+    pending: dict[H6870Device, tuple[float, int, int]] = {}
 
-    def enqueue(device: H6870Device) -> None:
-        if not stopped.is_set():
-            pending[device] = (loop.time() + readback_delay, 0)
+    def enqueue(device: H6870Device, generation: int) -> None:
+        if not stopped.is_set() and generation == device._readback_generation:
+            pending[device] = (loop.time() + readback_delay, 0, generation)
             wake.set()
 
     def request_readback(device: H6870Device) -> None:
         if not stopped.is_set():
-            post_to_loop(loop, lambda: enqueue(device))
+            # The writer still holds the strand lock here. The loop may
+            # receive this callback after another command has superseded it.
+            generation = device._readback_generation
+            post_to_loop(loop, lambda: enqueue(device, generation))
 
     async def delay(seconds: float) -> bool:
         """Return true when the interval elapsed, false when shutdown interrupted it."""
@@ -86,6 +90,14 @@ async def maintain_devices(
                 except Exception:
                     _LOGGER.exception("Speech expiry failed for group %s", group.id)
 
+    def check_command(device: H6870Device, generation: int, last: bool) -> bool | None:
+        settled = device.poll_status_once(after_command=True, final_attempt=last, expected_generation=generation)
+        if last and settled is False:
+            device._recover_color(
+                generation, lambda: not stopped.is_set() and running() and manager.devices.get(device.id) is device,
+            )
+        return settled
+
     async def read_after_commands() -> None:
         while not stopped.is_set():
             wake.clear()
@@ -93,7 +105,7 @@ async def maintain_devices(
                 await wake.wait()
                 continue
             device = min(pending, key=pending.__getitem__)
-            deadline, attempt = pending[device]
+            deadline, attempt, generation = pending[device]
             remaining = deadline - loop.time()
             if remaining > 0:
                 # A fresh command can be due before an existing retry.
@@ -104,10 +116,10 @@ async def maintain_devices(
                 continue
             del pending[device]
             last = attempt == len(_READBACK_RETRY_DELAYS)
-            settled = await visit(device, lambda dev: dev.poll_status_once(after_command=True, final_attempt=last))
+            settled = await visit(device, lambda dev: check_command(dev, generation, last))
             # A write during I/O owns a fresh deadline and retry budget.
             if settled is False and device not in pending and not last:
-                pending[device] = (loop.time() + _READBACK_RETRY_DELAYS[attempt], attempt + 1)
+                pending[device] = (loop.time() + _READBACK_RETRY_DELAYS[attempt], attempt + 1, generation)
 
     manager.request_readback = request_readback
     tasks = (

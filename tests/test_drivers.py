@@ -273,12 +273,12 @@ class TestH6870Driver(unittest.TestCase):
         self.driver.update_address("192.0.2.2")
         self.assertEqual(self.client.ip, "192.0.2.2")
         self.client.get_status.return_value = {
-            "onOff": 1, "brightness": 120, "colorTemInKelvin": 3200, "color": {"r": 4, "g": 5, "b": 6},
+            "onOff": 1, "brightness": 100, "colorTemInKelvin": 3200, "color": {"r": 4, "g": 5, "b": 6},
         }
         self.assertEqual(self.driver.read_status(),
                          {"on": True, "brightness": 100, "kelvin": 3200, "rgb": [4, 5, 6]})
         self.client.get_status.assert_called_once_with(timeout=1.0)
-        self.client.get_status.return_value = {"onOff": 0, "brightness": 0}
+        self.client.get_status.return_value = {"onOff": 0, "brightness": 1, "color": None}
         self.assertEqual(self.driver.read_status(), {"on": False, "brightness": 1})
         for raw in (None, {}, {"onOff": 2}, {"onOff": 1, "brightness": "invalid"}):
             self.client.get_status.return_value = raw
@@ -286,6 +286,36 @@ class TestH6870Driver(unittest.TestCase):
                 self.driver.read_status()
         self.driver.close()
         self.client.close.assert_called_once()
+
+    def test_invalid_status_cannot_mark_a_strand_awake(self):
+        for fields in (
+            {"brightness": 0}, {"brightness": 255}, {"colorTemInKelvin": -1},
+            {"color": dict(r=-1, g=2, b=3)}, {"color": dict(r=1, g=256, b=3)},
+            {"color": 0}, {"color": False}, {"color": ""}, {"color": []}, {"color": {}},
+        ):
+            with self.subTest(fields=fields):
+                self.client.get_status.return_value = {"onOff": 1, **fields}
+                with self.assertRaises(ValueError):
+                    self.driver.read_status()
+                self.assertFalse(self.driver.resend_color((1, 2, 3), kelvin=0))
+        self.driver.set_white(3500)
+        self.clock.sleep.assert_called_once_with(0.45)
+
+    def test_resend_color_requires_an_awake_unarmed_strand_and_sends_only_color(self):
+        self.assertFalse(self.driver.resend_color((1, 2, 3), kelvin=0))
+        self.client.get_status.return_value = {"onOff": 1}
+        self.driver.read_status()
+        self.trace.reset_mock()
+        self.assertTrue(self.driver.resend_color((1, 2, 3), kelvin=0))
+        self.assertTrue(self.driver.resend_color((0, 0, 0), kelvin=3200))
+        self.assertEqual(self.trace.mock_calls, [
+            call.lan.set_color(1, 2, 3, kelvin=0), call.lan.set_color(0, 0, 0, kelvin=3200),
+        ])
+        self.driver.ensure_stream(80)
+        self.driver.read_status()
+        self.trace.reset_mock()
+        self.assertFalse(self.driver.resend_color((1, 2, 3), kelvin=0))
+        self.assertEqual(self.trace.mock_calls, [])
 
     def test_failed_forced_start_retries_before_next_frame(self):
         self.driver.ensure_stream(90)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, closing, contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from functools import wraps
 import json
@@ -50,6 +51,31 @@ _LOGGER = logging.getLogger(__name__)
 
 # Discovery and status replies arrive on the same fixed UDP port.
 _reply_lock = threading.Lock()
+
+# A busy shared reply port must not turn an old edit into a delayed write.
+_RECOVERY_WINDOW = 5.0
+
+
+@dataclass
+class _ColorCheck:
+    """Evidence for one explicit edit to an already-on H6870."""
+
+    previous: dict[str, Any]
+    hardware_id: str | None
+    deadline: float
+    misses: int = 0
+
+    def observe(self, reported: dict[str, Any], brightness: int, *, command: bool, final: bool) -> bool:
+        """Keep waiting only while the previous color is explicitly reported."""
+        if (not reported["on"] or reported.get("kelvin") != self.previous["kelvin"]
+                or reported.get("rgb") != self.previous["rgb"]):
+            return False
+        if reported.get("brightness") != brightness:
+            # The first reply can still have the old brightness as well.
+            return not final and reported.get("brightness") == self.previous.get("brightness")
+        if command:
+            self.misses += 1
+        return True
 
 
 def _validated_status(raw: dict[str, Any]) -> dict[str, Any]:
@@ -141,6 +167,7 @@ class H6870Device:
         self._request_readback = request_readback if self.capabilities.status_readback else None
         self._readback_generation = 0
         self._readback_fields: set[str] = set()
+        self._color_check: _ColorCheck | None = None
         self._state_lock = threading.RLock()
         self._io_lock = threading.Lock()
         self._stream_pacer = FramePacer(max(5, min(self.max_fps, int(default_fps))))
@@ -274,12 +301,34 @@ class H6870Device:
             return
         # Even a standalone device with no scheduler must supersede old reads.
         self._readback_generation += 1
+        self._color_check = None
         # Coalesce a burst of edits without retrying unrelated external changes.
         if not self.on and "on" in fields:
             self._readback_fields.clear()
         self._readback_fields.update(fields)
         if self._request_readback:
             self._request_readback(self)
+
+    @serialized
+    def _recover_color(self, generation: int, active: Callable[[], bool]) -> None:
+        """Only maintenance can authorize a write, after releasing the shared reply port."""
+        if generation != self._readback_generation:
+            return
+        check, self._color_check = self._color_check, None
+        if (check is None or check.misses < 2 or self._closed or not self.on or self._manual_off
+                or self._owner is not None or self.mode not in ("color", "white")
+                or self.hardware_id != check.hardware_id or not isinstance(self._output, H6870Driver)):
+            return
+        kelvin = self.kelvin if self.mode == "white" else 0
+        r, g, b = self.rgb
+        rgb = (0, 0, 0) if kelvin else (r, g, b)
+        with self._io_lock:
+            if time.monotonic() > check.deadline or not active():
+                return
+            if not self._output.resend_color(rgb, kelvin=kelvin):
+                return
+        # Verify the extra packet without arming another recovery.
+        self._queue_readback("solid")
 
     def _matches_command(self, reported: dict[str, Any]) -> bool:
         # Only power is mandatory. White replies can carry placeholder RGB,
@@ -300,12 +349,14 @@ class H6870Device:
 
     def poll_status_once(
         self, *, initial: bool = False, after_command: bool = False, address_changed: bool = False,
-        final_attempt: bool = False,
+        final_attempt: bool = False, expected_generation: int | None = None,
     ) -> bool | None:
         """Publish actual observations. Return False for a command that needs another read."""
         if self._closed or not self.capabilities.status_readback or (not initial and self.mode == "mapper"):
             return
         generation = self._readback_generation
+        if expected_generation is not None and generation != expected_generation:
+            return
         # Waiting for a UDP reply must not stall frame delivery.
         with _reply_lock:
             with self._state_lock:
@@ -333,6 +384,7 @@ class H6870Device:
                 if reported is None:
                     if after_command:
                         if final_attempt:
+                            self._color_check = None
                             self._readback_fields.clear()
                         return False
                     self._missed_polls += 1
@@ -347,6 +399,10 @@ class H6870Device:
                 self.reachable = True
                 self.last_seen = datetime.now(timezone.utc).isoformat(timespec="seconds")
                 self.reported_state = reported
+                if self._color_check is not None and not self._color_check.observe(
+                    reported, self.brightness, command=after_command, final=final_attempt,
+                ):
+                    self._color_check = None
                 if initial:
                     self.on = reported["on"]
                     self.brightness = reported.get("brightness", self.brightness)
@@ -362,6 +418,8 @@ class H6870Device:
                     self._notify()
                 if after_command:
                     settled = self._matches_command(reported)
+                    if settled:
+                        self._color_check = None
                     if settled or final_attempt:
                         self._readback_fields.clear()
                     return settled
@@ -371,6 +429,7 @@ class H6870Device:
             if self._closed:
                 return
             self._output.update_address(ip)
+            self._color_check = None
             self.ip = ip
             self._missed_polls = 0
 
@@ -575,6 +634,8 @@ class H6870Device:
             raise
 
     def _apply_validated_command(self, cmd: dict[str, Any]) -> dict[str, Any]:
+        self._color_check = None
+        was_solid = self.on and self._owner is None and self.mode in ("color", "white")
         if "sync_source" in cmd:
             self._set_sync_source(cmd["sync_source"])
         if "music_visualizer" in cmd:
@@ -707,6 +768,13 @@ class H6870Device:
                     fields.add("brightness")  # Restoring a solid writes both.
         if fields:
             self._queue_readback(*fields)
+            if (was_solid and "solid" in fields and ("rgb" in cmd or "kelvin" in cmd)
+                    and self.driver_type == "h6870" and self.sku.upper() == "H6870"
+                    and self.reported_state.get("on") and "kelvin" in self.reported_state
+                    and "rgb" in self.reported_state and not self._matches_command(self.reported_state)):
+                self._color_check = _ColorCheck(
+                    self.reported_state, self.hardware_id, time.monotonic() + _RECOVERY_WINDOW,
+                )
         self._notify()
         return self.to_dict()
 
@@ -849,6 +917,7 @@ class H6870Device:
                 "manual_off": self._manual_off,
             }
         if self._owner != source:
+            self._color_check = None
             self.ddp_fps = 0.0
             self._ddp_frame_times.clear()
         self._owner = source
