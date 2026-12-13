@@ -83,6 +83,15 @@ class TestRendering(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "at least one layer"):
             EffectPreset.from_dict({"name": "Test", "layers": None})
 
+    def test_invalid_names_and_overflowing_modulator_ranges_are_rejected(self):
+        for name in (None, 42, "  "):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, "Preset name"):
+                EffectPreset.from_dict({"name": name, "layers": [{}]})
+        for lo, hi in ((-1e308, 1e308), (1e308, -1e308)):
+            layer = {"modulators": [{"target": "color_shift", "min": lo, "max": hi}]}
+            with self.subTest(low=lo), self.assertRaisesRegex(ValueError, "range must be finite"):
+                EffectPreset.from_dict({"name": "Test", "layers": [layer]})
+
     def test_storm_renders_through_a_lightning_strike(self):
         output = VirtualOutput(37)
         render = STREAM_EFFECTS["3D: Storm"](generate_cone_spiral(output.pixel_count), lambda: 50, lambda: [])

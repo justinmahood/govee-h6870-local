@@ -14,6 +14,7 @@ from .._async import drain
 from ..rendering import RGB
 from ..rendering.spatial import export_xlights_xml
 from .config import EngineConfig
+from .designer import DesignerSession, LiveAudio
 from .device_manager import DeviceManager, H6870Device
 from .driver_registry import DriverRegistry
 from .groups import VALID_ARRANGEMENTS, StrandGroup
@@ -292,6 +293,7 @@ class EngineRuntime:
         self._closed = False
         self._pending: set[asyncio.Task[Any]] = set()
         self._scans: set[LiveCalibrationSession] = set()
+        self._previews: set[DesignerSession] = set()
         self._resources = AsyncExitStack()
         self._resources.callback(self.manager.detach_loop)
         self._resources.push_async_callback(asyncio.to_thread, self.manager.close_all)
@@ -365,6 +367,20 @@ class EngineRuntime:
             initial = await self.snapshot()
             self._require_running()
             yield changes({"type": "snapshot", **initial})
+
+    @asynccontextmanager
+    async def designer(self, *, live_audio: LiveAudio | None = None) -> AsyncIterator[DesignerSession]:
+        """Open an independent preview. Optional live audio is sampled on the runtime loop."""
+        self._require_running()
+        preview = DesignerSession(self, live_audio)
+        self._previews.add(preview)
+        try:
+            yield preview
+        finally:
+            try:
+                await drain(preview._close())
+            finally:
+                self._previews.discard(preview)
 
     async def scene_catalog(self) -> SceneCatalogSnapshot:
         """Read detached scene choices without exposing the controller payloads."""
@@ -473,9 +489,13 @@ class EngineRuntime:
         finally:
             self._pending.discard(task)
 
-    async def _stop_scans(self) -> None:
-        await asyncio.gather(*(scan.cancel() for scan in self._scans))
+    async def _stop_sessions(self) -> None:
+        await asyncio.gather(
+            *(scan.cancel() for scan in self._scans),
+            *(preview._close() for preview in self._previews),
+        )
         self._scans.clear()
+        self._previews.clear()
 
     async def _wait_for_calls(self) -> None:
         # Each caller receives its own error. Shutdown waits for all of them.
@@ -493,7 +513,7 @@ class EngineRuntime:
                 await drain(asyncio.to_thread(self.manager.initialize_devices))
                 await self._resources.enter_async_context(maintain_devices(self.manager))
                 self._resources.push_async_callback(self._wait_for_calls)
-                self._resources.push_async_callback(self._stop_scans)
+                self._resources.push_async_callback(self._stop_sessions)
             except BaseException:
                 self._closed = True
                 await drain(self._resources.aclose())
@@ -511,7 +531,7 @@ class EngineRuntime:
             self._loop = None
             self.manager._close_streams()
             # Close admission and stop queued beacon steps on the same loop
-            # turn. _stop_scans still drains all releases before driver close.
+            # turn. _stop_sessions still drains all releases before driver close.
             for scan in self._scans:
                 scan._begin_cancel()
             await drain(self._resources.aclose())

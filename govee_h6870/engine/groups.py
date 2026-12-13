@@ -358,6 +358,7 @@ class StrandGroup:
         raise_errors: bool = False,
         recoverable: type[Exception] = Exception,
         log_level: int = logging.DEBUG,
+        timeout: float | None = 3.0,
     ) -> list[Any]:
         if not devs:
             return []
@@ -374,7 +375,7 @@ class StrandGroup:
         first_err: Exception | None = None
         for i, dev in enumerate(devs):
             try:
-                result = futures[i].result(timeout=3.0) if i < len(futures) else fn(i, dev)
+                result = futures[i].result(timeout=timeout) if i < len(futures) else fn(i, dev)
                 results.append(result)
             except Exception as exc:
                 if (raise_errors or not isinstance(exc, recoverable)) and first_err is None:
@@ -902,7 +903,8 @@ class StrandGroup:
                 chunk = [*chunk, *((0, 0, 0),) * (sizes[idx] - len(chunk))]
             d.push_designer_frame(chunk, label=label, source=source)
 
-        self._dispatch_parallel(devs, _push)
+        # A queued frame must finish before a preview can release its lease.
+        self._dispatch_parallel(devs, _push, timeout=None)
 
     def release_realtime_source(self, source: str) -> None:
         devs = self.members()
