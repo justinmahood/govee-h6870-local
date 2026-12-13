@@ -121,7 +121,7 @@ class TestH6870Driver(unittest.TestCase):
         self.driver.set_rgb((1, 2, 3))
         self.clock.sleep.assert_called_once_with(0.45)
 
-    def test_scene_and_calibration_start_the_same_rgb_wake_interval(self):
+    def test_scene_and_calibration_start_the_same_solid_wake_interval(self):
         with patch("govee_h6870.outputs.build_scene_frames", return_value=[]):
             self.driver.play_scene({}, speed=50, colors=[])
         self.clock.monotonic.return_value = 0.2
@@ -164,7 +164,7 @@ class TestH6870Driver(unittest.TestCase):
         self.driver.set_rgb((1, 2, 3))
         self.clock.sleep.assert_called_once_with(0.25)
 
-    def test_off_reply_without_confirmation_of_wake_requires_full_rgb_delay(self):
+    def test_off_reply_without_confirmation_of_wake_requires_full_solid_delay(self):
         self.driver.set_white(3200)
         self.client.get_status.return_value = {"onOff": 0}
         self.driver.read_status()
@@ -219,15 +219,41 @@ class TestH6870Driver(unittest.TestCase):
             call.set_power(True), call.set_brightness(75), call.razer_arm(True),
         ])
 
+    def test_white_from_unknown_power_waits_before_restoring_brightness(self):
+        self.driver.set_white(3500, brightness=42)
+        self.assertEqual(self.trace.mock_calls, [
+            call.lan.set_power(True), call.sleep(0.45),
+            call.lan.set_brightness(42), call.sleep(0.02),
+            call.lan.set_color(0, 0, 0, kelvin=3500),
+        ])
+
+    def test_white_uses_normal_spacing_until_an_external_power_off(self):
+        for power in (1, 0):
+            self.client.get_status.return_value = {"onOff": power}
+            self.driver.read_status()
+            self.driver.set_white(3500)
+        self.assertEqual(self.clock.sleep.call_args_list, [call(0.03), call(0.45)])
+
+    def test_white_uses_remaining_wake_time_after_scene(self):
+        with patch("govee_h6870.outputs.build_scene_frames", return_value=[]):
+            self.driver.play_scene({}, speed=50, colors=[])
+        self.clock.monotonic.return_value = 0.2
+        self.driver.set_white(3500)
+        self.assertEqual(self.clock.sleep.call_args_list, [call(0.03), call(0.25)])
+
     def test_white_exits_frame_mode_and_optionally_restores_brightness(self):
         for brightness in (None, 42):
             self.driver.ensure_stream(80)
-            self.client.reset_mock()
+            self.clock.monotonic.return_value = 0.2
+            self.trace.reset_mock()
             self.driver.set_white(3500, brightness=brightness)
-            expected = [call.razer_arm(False), call.set_power(True)]
+            expected = [
+                call.lan.razer_arm(False), call.sleep(0.05),
+                call.lan.set_power(True), call.sleep(0.25),
+            ]
             if brightness is not None:
-                expected.append(call.set_brightness(brightness))
-            self.assertEqual(self.client.mock_calls, [*expected, call.set_color(0, 0, 0, kelvin=3500)])
+                expected.extend([call.lan.set_brightness(brightness), call.sleep(0.02)])
+            self.assertEqual(self.trace.mock_calls, [*expected, call.lan.set_color(0, 0, 0, kelvin=3500)])
 
     def test_scene_upload_exits_frame_mode_and_respects_customization(self):
         palette = [(1, 2, 3)]
