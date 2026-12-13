@@ -17,7 +17,7 @@ from .driver_registry import DriverRegistry
 from .groups import VALID_ARRANGEMENTS, StrandGroup
 from .maintenance import maintain_devices
 from .presets import PresetCatalog, PresetChange, PresetService
-from .registration import copy_config, slugify_id, validate_device_metadata
+from .registration import copy_config, validate_device_metadata
 
 _T = TypeVar("_T")
 
@@ -274,7 +274,9 @@ class EngineRuntime:
 
     async def discover(self, *, driver: str | None = None, timeout: float = 2.5) -> list[dict[str, Any]]:
         """Run one or all providers, persist new devices and return the full inventory."""
-        return await self._call(lambda: deepcopy(self.manager.run_discovery(timeout, driver=driver)))
+        self._require_running()
+        services = self.manager._drivers._discovery_services(driver, timeout)
+        return await self._call(lambda: deepcopy(self.manager._scan_devices(services, timeout)))
 
     async def add_device(self, entry: Mapping[str, Any]) -> RuntimeTarget:
         """Persist a device and return a handle bound to this exact registration."""
@@ -311,8 +313,6 @@ class EngineRuntime:
     ) -> RuntimeTarget:
         """Persist a group and return its command handle."""
         self._require_running()
-        if group_id is not None and (not isinstance(group_id, str) or not slugify_id(group_id)):
-            raise ValueError("Expected a group ID")
         _validate_group_fields({
             "name": name, "member_ids": member_ids, "arrangement": arrangement,
             "offsets": {} if offsets is None else offsets,

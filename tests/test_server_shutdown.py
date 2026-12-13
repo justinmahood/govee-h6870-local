@@ -9,7 +9,7 @@ from unittest.mock import patch
 from aiohttp import WSCloseCode, WSMsgType, web
 from aiohttp.test_utils import AioHTTPTestCase
 
-from govee_h6870.engine import EngineConfig
+from govee_h6870.engine import EngineConfig, RuntimeTarget
 from govee_h6870.engine.server import KEY_RUNTIME, create_app, runtime_errors
 
 
@@ -66,6 +66,9 @@ class TestServerShutdown(AioHTTPTestCase):
     async def test_inventory_writes_after_stop(self):
         await self.app[KEY_RUNTIME].stop()
         for path, row in (
+            ("/api/devices", {"ip": "bad"}),
+            ("/api/devices/reorder", {}),
+            ("/api/groups", {}),
             ("/api/devices", {"driver": "virtual", "pixel_count": 2}),
             ("/api/devices", {"ip": "192.0.2.1"}),
             ("/api/devices/reorder", {"device_ids": ["desk"]}),
@@ -115,6 +118,53 @@ class TestServerShutdown(AioHTTPTestCase):
                     release.set()
                 self.assertIn((await ws.receive()).type, (WSMsgType.CLOSE, WSMsgType.CLOSED))
         self.assertFalse(engine.manager._streams)
+
+    async def test_inventory_and_command_body_errors(self):
+        for path in ("/api/devices", "/api/devices/reorder", "/api/devices/desk/command", "/api/groups"):
+            response = await self.client.post(path, data=b"{}", headers={"Content-Type": "application/json; charset=invalid"})
+            self.assertEqual(response.status, 400)
+            self.assertIn("error", await response.json())
+        for body in ("{}", '{"device_ids":' + "[" * 1500 + "]" * 1500 + "}"):
+            response = await self.client.post("/api/devices/reorder", data=body)
+            self.assertEqual(response.status, 400)
+
+    async def test_shutdown_during_inventory_request_body(self):
+        entered, release = asyncio.Queue(), asyncio.Event()
+        read = web.Request.json
+
+        async def blocked(request):
+            entered.put_nowait(request.path)
+            await release.wait()
+            return await read(request)
+
+        with patch.object(web.Request, "json", blocked):
+            requests = [
+                asyncio.create_task(self.client.patch("/api/devices/desk", json={"name": "Changed"})),
+                asyncio.create_task(self.client.post("/api/devices", json={"ip": "bad"})),
+            ]
+            try:
+                async with asyncio.timeout(3):
+                    for _ in requests:
+                        await entered.get()
+                    await self.app[KEY_RUNTIME].stop()
+            finally:
+                release.set()
+            for response in await asyncio.gather(*requests):
+                await self.assert_unavailable(response)
+
+    async def test_shutdown_after_committed_inventory_write(self):
+        engine = self.app[KEY_RUNTIME]
+        inventory = RuntimeTarget.inventory
+
+        async def stopped(target):
+            await engine.stop()
+            return await inventory(target)
+
+        with patch.object(RuntimeTarget, "inventory", stopped):
+            response = await self.client.patch("/api/devices/desk", json={"name": "Changed"})
+            self.assertEqual(response.status, 503)
+            self.assertIn("saved before shutdown", (await response.json())["error"])
+        self.assertEqual(engine.manager.devices["desk"].name, "Changed")
 
     async def test_stop_during_upgrade_closes_without_sending_a_snapshot(self):
         engine = self.app[KEY_RUNTIME]

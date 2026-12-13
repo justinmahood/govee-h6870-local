@@ -66,17 +66,32 @@ async def runtime_errors(
 
 
 async def _json_object(request: web.Request) -> dict[str, Any]:
+    runtime = request.app[KEY_RUNTIME]
+    if not runtime.running:
+        raise EngineNotRunningError("The engine is not running")
     try:
         body = await request.json()
-    except (ValueError, RecursionError) as exc:
+    except (ValueError, LookupError, RecursionError) as exc:
         raise ValueError("Invalid JSON body") from exc
+    if not runtime.running:
+        raise EngineNotRunningError("The engine is not running")
     if not isinstance(body, dict):
         raise ValueError("JSON object expected")
     return body
 
 
-async def _inventory_response(target: RuntimeTarget, kind: str) -> web.Response:
-    rows = await target.inventory()
+async def _inventory_response(target: RuntimeTarget, kind: str, *, created: bool = False) -> web.Response:
+    # The write already succeeded. Distinguish a lost follow-up read from
+    # rejecting the original request, so clients know to refresh before retrying.
+    try:
+        rows = await target.inventory()
+    except KeyError:
+        when = "during registration" if created else "after update"
+        return web.json_response({"error": f"{kind.title()} removed {when}"}, status=404)
+    except EngineNotRunningError:
+        return web.json_response(
+            {"error": f"{kind.title()} saved before shutdown. Refresh the inventory after restart."}, status=503,
+        )
     current = next(row for row in rows if row["id"] == target.id)
     return web.json_response({kind: current, kind + "s": rows})
 
@@ -84,6 +99,8 @@ async def _inventory_response(target: RuntimeTarget, kind: str) -> web.Response:
 async def _command_body(request: web.Request) -> Any:
     try:
         return await request.json()
+    except LookupError as exc:
+        raise ValueError("Invalid request encoding") from exc
     except RecursionError as exc:
         raise ValueError("Light command is nested too deeply") from exc
 
@@ -242,11 +259,9 @@ def create_app(
                     address, suggested_id=body.get("device_id"), name=body.get("name"),
                     sku=body.get("sku", "H6870"),
                 )
-            return await _inventory_response(target, "device")
-        except KeyError:
-            return web.json_response({"error": "Device removed during registration"}, status=404)
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
+        return await _inventory_response(target, "device", created=True)
 
     async def handle_virtual_frame(req: web.Request) -> web.Response:
         try:
@@ -266,11 +281,11 @@ def create_app(
             if req.method == "DELETE":
                 return web.json_response({"deleted": target_id, kind + "s": await target.remove()})
             await target.update_config(await _json_object(req))
-            return await _inventory_response(target, kind)
         except KeyError:
             return web.json_response({"error": f"Unknown {kind} {target_id}"}, status=404)
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
+        return await _inventory_response(target, kind)
 
     async def handle_edit_device(req: web.Request) -> web.Response:
         return await _edit_target(req, "device")
@@ -278,9 +293,10 @@ def create_app(
     async def handle_reorder_devices(req: web.Request) -> web.Response:
         try:
             body = await _json_object(req)
-            if "device_ids" not in body:
+            ids = body.get("device_ids")
+            if not isinstance(ids, list):
                 raise ValueError("device_ids list is required")
-            return web.json_response({"devices": await runtime.reorder_devices(body["device_ids"])})
+            return web.json_response({"devices": await runtime.reorder_devices(ids)})
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
 
@@ -301,10 +317,7 @@ def create_app(
             return web.json_response({"error": f"Unknown device {exc.args[0]}"}, status=400)
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
-        try:
-            return await _inventory_response(target, "group")
-        except KeyError:
-            return web.json_response({"error": "Group removed during registration"}, status=404)
+        return await _inventory_response(target, "group", created=True)
 
     async def handle_edit_group(req: web.Request) -> web.Response:
         return await _edit_target(req, "group")

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Generator, Iterable, Mapping
 import logging
 import re
 import threading
@@ -20,11 +20,14 @@ DriverValidator: TypeAlias = Callable[[DriverConfig], None]
 DriverDiscovery: TypeAlias = Callable[[float], Iterable[Mapping[str, Any]]]
 
 
-def discovery_replies(name: str, scan: DriverDiscovery, timeout: float) -> Iterator[Mapping[str, Any]]:
+def discovery_replies(name: str, scan: DriverDiscovery, timeout: float) -> Generator[Mapping[str, Any], None, None]:
     # Limit recovery to provider I/O, including iteration of a lazy scan.
     # Storage and driver opening errors in the consumer must still propagate.
     try:
-        yield from scan(timeout)
+        replies = scan(timeout)
+        if isinstance(replies, (Mapping, str, bytes, bytearray)):
+            raise TypeError(f"{name} discovery must return an iterable of registrations")
+        yield from replies
     except OSError as exc:
         _LOGGER.warning("%s discovery failed: %s", name, exc)
 
@@ -88,7 +91,9 @@ class DriverRegistry:
             if discover is not None:
                 self._discoverers[name] = discover
 
-    def _discovery_services(self, driver: str | None) -> dict[str, DriverDiscovery]:
+    def _discovery_services(self, driver: str | None, timeout: float) -> dict[str, DriverDiscovery]:
+        if type(timeout) not in (int, float) or not 0 < timeout <= threading.TIMEOUT_MAX:
+            raise ValueError("Expected a positive finite discovery timeout")
         with self._lock:
             if driver is None:
                 return self._discoverers.copy()
