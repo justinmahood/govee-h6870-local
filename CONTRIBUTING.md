@@ -34,6 +34,8 @@ The script uses the current Python build tools and resolves dependencies from lo
 
 The standalone engine build starts at `govee_h6870/pyproject.toml`. Hatchling maps the shared sources into `govee_h6870_engine`. Keep the imports under `govee_h6870/standalone/` aligned with the engine's control and rendering dependencies. They re-export the installed types and functions. Keep all implementations in the shared sources.
 
+Hatchling's path remapping prevents editable installs of `./govee_h6870`. Use `python -m pip install ./govee_h6870/protocol ./govee_h6870/rendering ./govee_h6870` to test the standalone engine. The root application still supports `pip install -e ".[server]"`.
+
 ## Where changes belong
 
 - Keep device protocols, onboard scenes and physical pixel mapping in `govee_h6870/protocol/`. This directory builds independently. Use relative imports within it and keep Bluetooth dependencies in `ble.py`.

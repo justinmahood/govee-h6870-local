@@ -26,9 +26,12 @@ cd "$tmp"
 for name in control rendering engine bundle; do
   python -m build --no-isolation --outdir "$name-dist" "$name"
   python -m venv "$name-env"
-  # Let pip resolve the declared dependencies using only the wheels built here.
-  "$name-env/bin/python" -I -m pip install --no-index --find-links control-dist \
-    --find-links rendering-dist "$name-dist"/*.whl
+  # Only the standalone engine depends on other distributions.
+  install_args=(--no-deps)
+  if [[ "$name" == engine ]]; then
+    install_args=(--find-links control-dist --find-links rendering-dist)
+  fi
+  "$name-env/bin/python" -I -m pip install --no-index "${install_args[@]}" "$name-dist"/*.whl
   "$name-env/bin/python" -I -m pip check
 done
 
@@ -144,11 +147,13 @@ assert find_spec("govee_h6870_control") is None
 assert find_spec("govee_h6870_rendering") is None
 assert find_spec("govee_h6870_engine") is None
 assert find_spec("govee_h6870.standalone") is None
-for module in ("govee_h6870.engine.server", "govee_h6870.server", "govee_h6870.bridges", "aiohttp", "homeassistant", "aiosendspin", "zeroconf"):
+for module in ("govee_h6870.engine.server", "govee_h6870.server", "govee_h6870.bridges",
+               "govee_h6870.protocol.ble", "aiohttp", "homeassistant", "aiosendspin", "zeroconf"):
     assert module not in sys.modules, module
 assert SceneCatalog is LegacyCatalog
 assert len(SceneCatalog().scenes) == 161
 assert files("govee_h6870").joinpath("py.typed").is_file()
+assert not files("govee_h6870").joinpath("pyproject.toml").is_file()
 assert files("govee_h6870.protocol").joinpath("py.typed").is_file()
 assert files("govee_h6870.rendering").joinpath("py.typed").is_file()
 assert find_spec("govee_h6870.server") is not None
