@@ -145,7 +145,7 @@ The [offline example](../README.md#embed-the-engine-in-python) uses `EngineConfi
 
 `engine.devices` and `engine.groups` return read-only snapshots keyed by ID. Each `RuntimeTarget` supports `await target.command({...})` with the [same command fields as HTTP](#api) and `await target.snapshot()` for cached state. Both return independent dictionaries. Use `await device.virtual_frame()` on an individual virtual device for a tuple of RGB pixels in display order.
 
-Use `await engine.snapshot()` to read both inventories as an `EngineSnapshot`. Its `devices` and `groups` lists contain independent state dictionaries in inventory order. Membership stays fixed while the engine copies each target in turn. Lights can continue changing during the read. The server uses this same snapshot for `/api/info` and `/ws` and adds its own bridge and application metadata.
+Use `snap = await engine.snapshot()` to read both inventories as an `EngineSnapshot` dictionary. The lists at `snap["devices"]` and `snap["groups"]` contain independent state dictionaries in inventory order. Membership stays fixed while the engine copies each target in turn. Lights can continue changing during the read. The server uses this same snapshot for `/api/info` and `/ws` and adds its own bridge and application metadata.
 
 For example, with two registered devices named `desk` and `shelf`, run this inside the context to animate them as a single canvas.
 

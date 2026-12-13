@@ -172,7 +172,7 @@ def create_app(
         return web.json_response({"scenes": manager.catalog.summary_list()})
 
     async def handle_devices(_req: web.Request) -> web.Response:
-        return web.json_response({"devices": await asyncio.to_thread(manager.list_devices)})
+        return web.json_response({"devices": await runtime.list_devices()})
 
     async def handle_discover(_req: web.Request) -> web.Response:
         devs = await asyncio.to_thread(manager.run_discovery)
@@ -255,7 +255,7 @@ def create_app(
     # ---------- Unified Multi-Strand Groups ----------
 
     async def handle_groups(_req: web.Request) -> web.Response:
-        return web.json_response({"groups": await asyncio.to_thread(manager.list_groups)})
+        return web.json_response({"groups": await runtime.list_groups()})
 
     async def handle_create_group(req: web.Request) -> web.Response:
         try:
@@ -1003,16 +1003,24 @@ def create_app(
         return ws
 
     async def handle_ws(req: web.Request) -> web.WebSocketResponse:
+        if not runtime.running:
+            raise EngineNotRunningError("The engine is not running")
         ws = web.WebSocketResponse(heartbeat=30.0)
         await ws.prepare(req)
+        if not runtime.running:
+            await ws.close()
+            return ws
         q = manager.subscribe()
         try:
-            # Push full snapshot immediately upon connect
+            initial = await runtime.snapshot()
+            if not runtime.running:
+                await ws.close()
+                return ws
             await ws.send_json(
                 {
                     "type": "snapshot",
                     "version": VERSION,
-                    **await runtime.snapshot(),
+                    **initial,
                     "palettes": list(PALETTES.keys()),
                     "stream_effects": _all_stream_names(),
                     "music_visualizers": _all_music_names(),

@@ -50,7 +50,27 @@ class TestServerShutdown(AioHTTPTestCase):
                 await self.assert_unavailable(response)
         for path in paths:
             await self.assert_unavailable(await self.client.post(path, json={"on": True}))
-        await self.assert_unavailable(await self.client.get("/api/devices/desk/frame"))
+        for path in ("/api/info", "/api/devices", "/api/groups", "/api/devices/desk/frame", "/ws"):
+            await self.assert_unavailable(await self.client.get(path))
+
+    async def test_stop_during_upgrade_closes_without_sending_a_snapshot(self):
+        engine = self.app[KEY_RUNTIME]
+        resume = asyncio.Event()
+        prepare = web.WebSocketResponse.prepare
+
+        async def blocked(ws, request):
+            result = await prepare(ws, request)
+            await resume.wait()
+            return result
+
+        with patch.object(web.WebSocketResponse, "prepare", blocked):
+            async with self.client.ws_connect("/ws") as ws:
+                try:
+                    await engine.stop()
+                finally:
+                    resume.set()
+                self.assertIn((await ws.receive(timeout=2)).type, (WSMsgType.CLOSE, WSMsgType.CLOSED))
+        self.assertFalse(engine.manager._subscribers)
 
     async def test_command_during_drain_reports_error_then_closes(self):
         engine = self.app[KEY_RUNTIME]

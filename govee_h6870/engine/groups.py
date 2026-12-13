@@ -230,6 +230,7 @@ class StrandGroup:
         self._speech_override: dict[str, Any] | None = None
 
         self._captures: list[dict[str, Any]] = []
+        self._calibration_revision = 0
         self._joint_points: list[Point3D] | None = None
         self._map_meta: dict[str, Any] = {}
         self.has_joint_camera_map: bool = False
@@ -253,6 +254,7 @@ class StrandGroup:
         return None, {}
 
     def _set_joint_map(self, points: list[Point3D] | None, meta: dict[str, Any]) -> None:
+        self._calibration_revision += 1
         self._joint_points, self._map_meta = points, meta
         self.has_joint_camera_map = points is not None
         if points is None and self.arrangement == "joint_camera_map":
@@ -957,11 +959,13 @@ class StrandGroup:
         with self._state_lock:
             self._captures = [c for c in self._captures if c["angle_deg"] != angle_deg]
             self._captures.append({"angle_deg": angle_deg, "points": points})
+            self._calibration_revision += 1
             return len(self._captures)
 
     def mapper_reset(self) -> None:
         with self._state_lock:
             self._captures = []
+            self._calibration_revision += 1
 
     @staticmethod
     def _calibration_size(devs: list[H6870Device], expected: int) -> int:
@@ -1013,9 +1017,14 @@ class StrandGroup:
     def mapper_solve(self) -> dict[str, Any]:
         with self._state_lock:
             devs = self.calibration_members()
-            count = len(devs) * LED_COUNT
-            result = triangulate_captures(self._captures, count=count, strand_count=len(devs))
-            return self.mapper_save_result(result)
+            revision = self._calibration_revision
+            # Captures are replaced by angle, never edited in place.
+            captures = list(self._captures)
+        result = triangulate_captures(captures, count=len(devs) * LED_COUNT, strand_count=len(devs))
+        with self._state_lock:
+            if revision != self._calibration_revision:
+                raise ValueError("Group calibration changed during solve. Start a new scan.")
+            return self.mapper_save_result(result, expected_members=devs)
 
     def mapper_clear_saved(self) -> None:
         with self._state_lock:

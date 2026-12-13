@@ -21,7 +21,7 @@ from govee_h6870.bridges.wled import WledBridge
 from govee_h6870.devices import DeviceCapabilities
 from govee_h6870.engine import RuntimeTarget
 from govee_h6870.engine.presets import PresetStore
-from govee_h6870.engine.server import KEY_RUNTIME, create_app
+from govee_h6870.engine.server import KEY_RUNTIME, KEY_SENDSPIN, create_app
 from govee_h6870.outputs import H6870_CAPABILITIES
 from govee_h6870.scenes.catalog import SceneCatalog
 
@@ -366,14 +366,19 @@ class TestMultiStrandServer(AioHTTPTestCase):
         await asyncio.to_thread(engine.manager.add_virtual_device, {"device_id": "desk", "pixel_count": 2})
         room = await engine.create_group(name="Room", member_ids=["desk"])
         await room.command({"rgb": [10, 20, 30]})
+        self.app[KEY_SENDSPIN].pairing_token = "private-token"
         expected = await engine.snapshot()
+        for name in ("devices", "groups"):
+            response = await self.client.get(f"/api/{name}")
+            self.assertEqual(await response.json(), {name: expected[name]})
         info = await (await self.client.get("/api/info")).json()
         async with self.client.ws_connect("/ws") as ws:
             snapshot = await ws.receive_json(timeout=2)
         for response in (info, snapshot):
             self.assertEqual(response["devices"], expected["devices"])
             self.assertEqual(response["groups"], expected["groups"])
-            self.assertIn("sendspin", response)
+            self.assertTrue(response["sendspin"]["pairing_available"])
+            self.assertNotIn("pairing_token", response["sendspin"])
             self.assertIn("wled", response)
         self.assertEqual(snapshot["type"], "snapshot")
         self.assertNotIn("type", info)

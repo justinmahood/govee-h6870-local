@@ -260,6 +260,64 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(state["groups"][0]["member_ids"], [state["devices"][0]["id"]])
         self.assertTrue(device._closed)
 
+    async def test_cancelled_snapshot_still_drains_before_close(self):
+        await self.engine.start()
+        device = self.engine.manager.devices["desk"]
+        with pause_before_first_lock(device) as waiting:
+            read = asyncio.create_task(self.engine.snapshot())
+            self.assertTrue(await asyncio.to_thread(waiting.wait, 2))
+            read.cancel()
+            stop = asyncio.create_task(self.engine.stop())
+            await asyncio.sleep(0)
+            self.assertFalse(self.engine.running)
+            stop.cancel()
+            await asyncio.sleep(0)
+            self.assertFalse(read.done())
+            self.assertFalse(stop.done())
+            self.assertFalse(device._closed)
+        for task in (read, stop):
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+        self.assertTrue(device._closed)
+        self.assertFalse(self.engine._pending)
+
+    async def test_snapshot_during_group_command_and_member_removal(self):
+        async with self.engine as engine:
+            manager = engine.manager
+            manager.add_virtual_device({"device_id": "shelf", "pixel_count": 12})
+            room = await engine.create_group(name="Room", member_ids=["desk", "shelf"])
+            desk = manager.devices["desk"]
+            entered, release, removing = threading.Event(), threading.Event(), threading.Event()
+            apply = desk.apply_member_command
+
+            def blocked(payload):
+                entered.set()
+                self.assertTrue(release.wait(3))
+                return apply(payload)
+
+            def remove():
+                removing.set()
+                manager.remove_device("shelf")
+
+            with patch.object(desk, "apply_member_command", blocked):
+                command = asyncio.create_task(room.command({"on": True}))
+                try:
+                    self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                    # Pause after the inventory lock is held, before copying any devices.
+                    with pause_before_first_lock(desk) as waiting:
+                        read = asyncio.create_task(engine.snapshot())
+                        self.assertTrue(await asyncio.to_thread(waiting.wait, 2))
+                        removal = asyncio.create_task(asyncio.to_thread(remove))
+                        self.assertTrue(await asyncio.to_thread(removing.wait, 2))
+                        self.assertFalse(removal.done())
+                finally:
+                    release.set()
+                async with asyncio.timeout(4):
+                    _, before, _ = await asyncio.gather(command, read, removal)
+            for state, ids in ((before, ["desk", "shelf"]), (await engine.snapshot(), ["desk"])):
+                self.assertEqual([d["id"] for d in state["devices"]], ids)
+                self.assertEqual(state["groups"][0]["member_ids"], ids)
+
     async def test_member_removed_while_waiting_for_registration_cannot_create_partial_group(self):
         async with self.engine as engine:
             manager = engine.manager
