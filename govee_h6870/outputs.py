@@ -61,10 +61,14 @@ class H6870Driver(H6870Output):
     def __init__(self, client: GoveeLanClient, *, reverse: bool = False) -> None:
         super().__init__(client, reverse=reverse)
         self._armed = False
+        self._power_lock = threading.Lock()
+        self._power_seq = 0
         self._powered: bool | None = None
-        self._rgb_ready_at = 0.0
+        self._rgb_ready_at = float("-inf")
 
     def read_status(self) -> dict[str, Any]:
+        with self._power_lock:
+            seq = self._power_seq
         raw = self.client.get_status(timeout=1.0)
         if not isinstance(raw, dict) or raw.get("onOff") not in (0, 1):
             raise ValueError("missing power status")
@@ -75,22 +79,29 @@ class H6870Driver(H6870Output):
             reported["kelvin"] = int(raw["colorTemInKelvin"])
         if raw.get("color"):
             reported["rgb"] = [int(raw["color"][c]) for c in ("r", "g", "b")]
-        # A late 'on' reply must not undo a more recent power-off. A late
-        # 'off' can at most add a delay to the next RGB command.
-        if self._powered is None or not reported["on"]:
-            self._powered = reported["on"]
+        # Reads can overlap power writes. Ignore superseded observations
+        # here too, before the engine checks the reply against its command.
+        with self._power_lock:
+            if seq == self._power_seq and (self._powered is None or not reported["on"]):
+                self._powered = reported["on"]
         return reported
 
     def update_address(self, address: str) -> None:
-        self.client.ip = address
+        with self._power_lock:
+            self.client.ip = address
+            self._power_seq += 1
+            self._powered = None
+            self._rgb_ready_at = float("-inf")
 
     def set_power(self, on: bool) -> None:
         self.client.set_power(on)
         if not on:
             self._armed = False
-        elif not self._powered:
-            self._rgb_ready_at = time.monotonic() + self._RGB_WAKE_DELAY
-        self._powered = on
+        with self._power_lock:
+            self._power_seq += 1
+            if on and not self._powered:
+                self._rgb_ready_at = time.monotonic() + self._RGB_WAKE_DELAY
+            self._powered = bool(on)
 
     def set_brightness(self, brightness: int) -> None:
         self.client.set_brightness(brightness)

@@ -1,5 +1,6 @@
 """Check both sides of the synchronous device driver boundary without sockets."""
 
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import tempfile
 import threading
@@ -55,6 +56,60 @@ class TestH6870Driver(unittest.TestCase):
             call.lan.set_brightness(65), call.sleep(0.02),
             call.lan.set_color(4, 5, 6, kelvin=0),
         ])
+
+    def test_rgb_from_unknown_power_waits_even_after_failed_power_write(self):
+        self.client.set_power.side_effect = [OSError("unreachable"), None]
+        with self.assertRaises(OSError):
+            self.driver.set_rgb((1, 2, 3))
+        self.driver.set_rgb((4, 5, 6))
+        self.clock.sleep.assert_called_once_with(0.45)
+        self.client.set_color.assert_called_once_with(4, 5, 6, kelvin=0)
+
+    def test_address_change_forgets_power_and_old_wake_deadline(self):
+        self.clock.monotonic.return_value = -1.0
+        self.driver.set_power(True)
+        self.driver.update_address("192.0.2.2")
+        self.client.get_status.return_value = {"onOff": 1}
+        self.driver.read_status()
+        self.driver.set_rgb((1, 2, 3))
+        self.driver.update_address("192.0.2.3")
+        self.clock.monotonic.return_value = 0.0
+        self.driver.set_rgb((4, 5, 6))
+        self.assertEqual(self.clock.sleep.call_args_list, [call(0.03), call(0.45)])
+
+    def test_poll_overlapping_power_on_cannot_restart_wake_delay(self):
+        entered, finish = threading.Event(), threading.Event()
+
+        def delayed_status(*, timeout):
+            entered.set()
+            self.assertTrue(finish.wait(2))
+            return {"onOff": 0}
+
+        self.client.get_status.side_effect = delayed_status
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            poll = worker.submit(self.driver.read_status)
+            try:
+                self.assertTrue(entered.wait(1))
+                self.driver.set_power(True)
+            finally:
+                finish.set()
+            self.assertEqual(poll.result(timeout=1), {"on": False})
+        self.clock.monotonic.return_value = 0.5
+        self.driver.set_rgb((1, 2, 3))
+        self.clock.sleep.assert_called_once_with(0.03)
+
+    def test_scene_and_calibration_start_the_same_rgb_wake_interval(self):
+        with patch("govee_h6870.outputs.build_scene_frames", return_value=[]):
+            self.driver.play_scene({}, speed=50, colors=[])
+        self.clock.monotonic.return_value = 0.2
+        self.driver.set_rgb((1, 2, 3))
+        self.assertEqual(self.clock.sleep.call_args_list, [call(0.03), call(0.25)])
+        self.clock.sleep.reset_mock()
+        self.driver.set_power(False)
+        self.driver.prepare_calibration(50)
+        self.clock.monotonic.return_value = 0.64
+        self.driver.set_rgb((4, 5, 6))
+        self.assertEqual(self.clock.sleep.call_args_list, [call(0.05), call(0.03)])
 
     def test_rgb_waits_only_for_remaining_wake_time_after_white(self):
         self.driver.set_white(3500)
