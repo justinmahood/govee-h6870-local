@@ -38,8 +38,8 @@ from .groups import StrandGroup
 from .pacing import FramePacer
 from .presets import PresetStore
 from .registration import (
-    DriverConfig, physical_config, plan_inventory, slugify_id, validate_device_entry as validate_device_entry,
-    virtual_config,
+    DriverConfig, physical_config, plan_inventory, slugify_id as slugify_id,
+    validate_device_entry as validate_device_entry, virtual_config,
 )
 from .streaming import StreamEvent, StreamRunner, StreamStatus
 
