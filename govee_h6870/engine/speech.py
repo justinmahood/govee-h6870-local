@@ -1,5 +1,6 @@
 """Temporary Sendspin speech overrides shared by devices and groups."""
 
+import math
 import time
 from typing import Any, TypedDict
 from uuid import uuid4
@@ -23,7 +24,13 @@ class SpeechOverride(TypedDict):
 
 def new_speech_override(mood: str, ttl_s: float) -> SpeechOverride:
     mood = str(mood or "").strip().lower()
-    deadline = time.monotonic() + max(5.0, min(120.0, float(ttl_s)))
+    try:
+        ttl = float(ttl_s)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError("Expected a finite number for ttl_s") from exc
+    if isinstance(ttl_s, bool) or not math.isfinite(ttl):
+        raise ValueError("Expected a finite number for ttl_s")
+    deadline = time.monotonic() + max(5.0, min(120.0, ttl))
     return {
         "mood": mood if mood in SPEECH_MOODS else "cheerful",
         # An HTTP client can retain a token across removal, ID reuse or restart.

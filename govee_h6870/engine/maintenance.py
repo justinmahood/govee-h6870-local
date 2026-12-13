@@ -81,7 +81,8 @@ async def maintain_devices(
                 if manager.groups.get(group.id) is not group:
                     continue
                 try:
-                    await asyncio.to_thread(group.prepare_speech)
+                    if group.needs_speech_maintenance():
+                        await asyncio.to_thread(group.prepare_speech)
                 except Exception:
                     _LOGGER.exception("Speech expiry failed for group %s", group.id)
 

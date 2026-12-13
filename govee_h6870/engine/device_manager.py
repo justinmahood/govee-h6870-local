@@ -769,6 +769,8 @@ class H6870Device:
 
     @serialized
     def disarm_speech(self, *, token: str | None = None) -> dict[str, Any]:
+        if self._closed:
+            return self.to_dict()
         ov = self._speech_override
         if ov is not None:
             if token is not None and ov.get("token") != token:
@@ -891,6 +893,8 @@ class H6870Device:
 
     @serialized
     def expire_speech(self, now: float | None = None) -> None:
+        if self._closed:
+            return
         had_override = self._speech_override is not None
         if self.active_speech_mood(now) is None:
             self._speech_override = None
@@ -1281,6 +1285,7 @@ class H6870Device:
         if self._closed:
             return
         self._closed = True
+        self._speech_override = None
         self._clear_owner()
         try:
             self._stop_stream()
