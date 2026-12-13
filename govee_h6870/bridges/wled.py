@@ -13,7 +13,6 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import replace
 from functools import reduce
 import hashlib
 import logging
@@ -25,6 +24,7 @@ from typing import TYPE_CHECKING, Any
 
 from .._async import drain
 from ..devices import DeviceCapabilities
+from ..engine.inputs import AudioInput
 from ..protocol import LED_COUNT, PALETTES, primary_lan_ip
 from ..rendering.audio_features import AudioState
 from ..rendering.geometry import pixel_spans
@@ -96,6 +96,7 @@ class WledBridge:
         ddp_port: int = 4048,
     ) -> None:
         self.manager = manager
+        self.audio_input = AudioInput(manager, "wled_audiosync")
         self.enabled = enabled
         self.http_port = int(http_port)
         self.fallback_port = int(fallback_port)
@@ -542,9 +543,9 @@ class WledBridge:
                     self._audiosync_active = False
                     self._audio.playing = False
                     self.manager.broadcast("wled_status", {"wled": self.status_dict()})
-                    await asyncio.to_thread(self.manager.release_source, "wled_audiosync")
+                    await self.audio_input.release()
                 else:
-                    await asyncio.to_thread(self.manager.push_music_audio, replace(self._audio), "wled_audiosync", t0)
+                    await self.audio_input.push(self._audio)
             sleep_s = period - (time.monotonic() - t0)
             await asyncio.sleep(max(0.005, sleep_s))
 
@@ -667,7 +668,7 @@ class WledBridge:
                     await self._render_task
                 finally:
                     self._render_task = None
-                    await asyncio.to_thread(self.manager.release_source, "wled_audiosync")
+                    await self.audio_input.release()
         finally:
             if self._azc:
                 if self._svc_info:

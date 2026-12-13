@@ -5,12 +5,15 @@ from pathlib import Path
 import sys
 import tempfile
 import threading
+import time
+from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
 from govee_h6870.bridges import BridgeServices, DdpArtnetReceiver
 from govee_h6870.engine import EngineConfig, EngineRuntime
 from govee_h6870.engine.server import KEY_DDP_RX, KEY_MANAGER, KEY_RUNTIME, KEY_SENDSPIN, KEY_WLED, create_app
+from govee_h6870.rendering.audio_features import AudioState
 
 
 class TestReceiver(unittest.TestCase):
@@ -200,6 +203,7 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
     async def test_wled_cancelled_stop_waits_for_render_before_release(self):
         async with EngineRuntime(self.config) as runtime:
             wled = BridgeServices(runtime.manager, self.config).wled
+            await wled.audio_input.push(AudioState(playing=True))
             entered, release = threading.Event(), threading.Event()
             events = []
 
@@ -254,6 +258,7 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
     async def test_sendspin_render_failure_still_disconnects_and_releases_once(self):
         async with EngineRuntime(self.config) as runtime:
             bridge = BridgeServices(runtime.manager, self.config).sendspin
+            await bridge.audio_input.push(AudioState(playing=True))
             client = bridge._client = AsyncMock()
             bridge.streaming = bridge.connected = True
             bridge._task = asyncio.create_task(asyncio.sleep(10))
@@ -282,12 +287,80 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
             zeroconf = wled._azc = AsyncMock()
             wled._svc_info = Mock()
             zeroconf.async_unregister_service.side_effect = OSError("offline")
+            await wled.audio_input.push(AudioState(playing=True))
             wled._render_task = asyncio.create_task(asyncio.sleep(0))
             with patch.object(runtime.manager, "release_source", side_effect=OSError("release failed")):
                 with self.assertRaisesRegex(OSError, "release failed"):
                     await wled.stop()
             zeroconf.async_close.assert_awaited_once()
             runner.cleanup.assert_awaited_once()
+
+    async def test_audio_bridges_reserve_channels_and_restore_after_real_render_loops(self):
+        self.config.sendspin_enabled = True
+        self.config.wled_audiosync_port = 11988
+        async with EngineRuntime(self.config) as runtime:
+            desk = runtime.devices["desk"]
+            await desk.command({"rgb": [9, 18, 27]})
+            bridges = BridgeServices(runtime, self.config)
+            primary, wled = bridges.sendspin, bridges.wled
+            primary.start = Mock()
+            wled.start = AsyncMock()
+
+            async def wait_for_effect(prefix):
+                async with asyncio.timeout(2):
+                    while not (await desk.snapshot())["effect"].startswith(prefix):
+                        await asyncio.sleep(.01)
+
+            async with bridges.running():
+                for source in ("sendspin", "wled_audiosync"):
+                    with self.assertRaisesRegex(RuntimeError, "producer"):
+                        async with runtime.audio_input(source):
+                            self.fail("bridge lost its channel")
+                wled._on_audiosync_packet({"fft": [0.5] * 16, "sample_smth": 100, "sample_peak": 1})
+                wled._render_task = asyncio.create_task(wled._audiosync_render_loop())
+                await wait_for_effect("WLED Sync:")
+                await desk.arm_speech("santa")
+                primary._on_color(SimpleNamespace(color=SimpleNamespace(primary=[1, 2, 3], accent=[-1, 0, 0])))
+                self.assertEqual(primary.audio.album_colors, [(1, 2, 3)])
+                primary._last_frame_rx_t = time.monotonic()
+                primary.streaming = True
+                primary._render_task = asyncio.create_task(primary._render_loop())
+                await wait_for_effect("Speaking: santa")
+                primary._on_stream_end(None)
+                await wait_for_effect("WLED Sync:")
+                self.assertFalse((await desk.snapshot())["speech_active"])
+                wled._audiosync_last_rx = time.monotonic() - 3
+                async with asyncio.timeout(2):
+                    while (await desk.snapshot())["mode"] != "color":
+                        await asyncio.sleep(.01)
+                self.assertEqual((await desk.virtual_frame())[0], (9, 18, 27))
+
+            async with runtime.audio_input(), runtime.audio_input("wled_audiosync"):
+                for bridge in (primary, wled):
+                    with self.assertRaisesRegex(RuntimeError, "closed"):
+                        await bridge.audio_input.push(AudioState())
+
+    async def test_audio_conflict_unwinds_without_releasing_existing_producer(self):
+        self.config.sendspin_enabled = True
+        self.config.wled_audiosync_port = 11988
+        async with EngineRuntime(self.config) as runtime, runtime.audio_input("wled_audiosync") as producer:
+            await runtime.devices["desk"].command({"on": True})
+            await producer.push(AudioState(playing=True))
+            bridges = BridgeServices(runtime, self.config)
+            bridges.sendspin.start = Mock()
+            bridges.wled.start = AsyncMock()
+            with self.assertRaisesRegex(RuntimeError, "producer"):
+                async with bridges.running():
+                    self.fail("input already owned")
+            bridges.wled.start.assert_not_awaited()
+            async with runtime.audio_input():
+                self.assertEqual((await runtime.devices["desk"].snapshot())["mode"], "music")
+
+    async def test_disabled_bridges_leave_channels_available_to_host(self):
+        async with EngineRuntime(self.config) as runtime:
+            async with BridgeServices(runtime, self.config).running():
+                async with runtime.audio_input(), runtime.audio_input("wled_audiosync"):
+                    pass
 
     async def test_designer_prefers_sendspin_then_wled_then_idle(self):
         async with EngineRuntime(self.config) as runtime:

@@ -8,6 +8,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from typing import TYPE_CHECKING
 
 from .._async import drain
+from ..engine import EngineRuntime
 from ..rendering.audio_features import AudioState
 from .ddp import DdpArtnetReceiver
 from .sendspin import SendspinVisualizerBridge
@@ -20,7 +21,12 @@ if TYPE_CHECKING:
 class BridgeServices:
     """Construct the configured bridges once, without starting any listeners."""
 
-    def __init__(self, manager: DeviceManager, config: EngineConfig) -> None:
+    def __init__(self, manager: EngineRuntime | DeviceManager, config: EngineConfig) -> None:
+        # Existing low-level hosts pass a standalone manager. Runtime hosts
+        # also reserve their input channels alongside embedded producers.
+        self._runtime = manager if isinstance(manager, EngineRuntime) else None
+        if isinstance(manager, EngineRuntime):
+            manager = manager.manager
         self.ddp = DdpArtnetReceiver(
             manager, ddp_port=config.ddp_port, artnet_port=config.artnet_port,
         )
@@ -54,8 +60,12 @@ class BridgeServices:
             # A start can fail after acquiring resources. Register each stop first.
             cleanup.push_async_callback(asyncio.to_thread, self.ddp.stop)
             self.ddp.start()
+            if self._runtime and self.sendspin.enabled and self.sendspin.url:
+                self.sendspin.audio_input = await cleanup.enter_async_context(self._runtime.audio_input("sendspin"))
             cleanup.push_async_callback(self.sendspin.stop)
             self.sendspin.start()
+            if self._runtime and self.wled.enabled and self.wled.audiosync_port > 0:
+                self.wled.audio_input = await cleanup.enter_async_context(self._runtime.audio_input("wled_audiosync"))
             cleanup.push_async_callback(self.wled.stop)
             await self.wled.start()
             yield

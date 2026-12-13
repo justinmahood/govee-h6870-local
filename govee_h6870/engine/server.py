@@ -180,7 +180,7 @@ def create_app(
     runtime = EngineRuntime(cfg)
     manager = runtime.manager
     opts = manager.options
-    bridges = BridgeServices(manager, cfg)
+    bridges = BridgeServices(runtime, cfg)
     sendspin, wled = bridges.sendspin, bridges.wled
 
     app = web.Application(middlewares=[runtime_errors])
