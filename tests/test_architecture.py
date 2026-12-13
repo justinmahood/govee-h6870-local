@@ -105,7 +105,7 @@ class TestPublicLibrarySurface(unittest.TestCase):
             output.write_frame(music.render(preset.name, sample, points, [], 0.5, custom_preset=preset))
             output.write_frame(music.render("Beat Scroll", sample, points, [], 0.6))
             output.write_frame(music.render("3D Singing Tree", sample, points, [], 0.7, speech_mode=True))
-            for name in ("protocol", "effects", "devices", "outputs", "engine", "bridges"):
+            for name in ("protocol", "effects", "devices", "outputs", "engine", "bridges", "server"):
                 assert f"govee_h6870.{name}" not in sys.modules, name
         """)
         subprocess.run([sys.executable, "-B", "-S", "-c", check], cwd=ROOT, check=True)
@@ -205,7 +205,7 @@ class TestPublicLibrarySurface(unittest.TestCase):
             assert app.SceneCatalog is SceneCatalog is protocol.SceneCatalog
             assert app.build_scene_frames is build_scene_frames is protocol.build_scene_frames
             assert len(SceneCatalog().scenes) == 161
-            for name in ("engine", "effects", "rendering", "bridges", "protocol.ble"):
+            for name in ("engine", "effects", "rendering", "bridges", "server", "protocol.ble"):
                 assert f"govee_h6870.{name}" not in sys.modules
             assert set(app.__all__) <= set(dir(app))
             for name in app.__all__:

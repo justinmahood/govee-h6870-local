@@ -555,8 +555,8 @@ def create_app(
 
 
 def main(argv: Sequence[str] | None = None) -> None:
-    cfg = parse_cli_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    cfg = parse_cli_args(argv)
     _LOGGER.info(
         "Starting Govee H6870 Local Engine on http://%s:%d (data_dir=%s)",
         cfg.api_host,

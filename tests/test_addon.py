@@ -344,7 +344,7 @@ class TestAddonServerAPI(AioHTTPTestCase):
 
         missing_resp = await self.client.get("/static/missing.js")
         self.assertEqual(missing_resp.status, 404)
-        trav_resp = await self.client.get("/static/..%2Fserver.py")
+        trav_resp = await self.client.get("/static/..%2Fapp.py")
         self.assertEqual(trav_resp.status, 404)
 
         # 2. Info & scenes

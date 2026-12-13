@@ -52,6 +52,8 @@ All three wheels can be installed together. Pick one import path per component b
 
 The bundled [server package](../govee_h6870/server/) owns the REST API, WebSocket sessions, browser assets and application lifecycle. Install the `server` extra and run `govee-h6870-server` or `python -m govee_h6870.server`. The add-on uses the same module. Existing callers can continue to use `python -m govee_h6870.engine.server` and the original Python imports. Both paths share one application factory and the same aiohttp application keys.
 
+To serve just the browser files, import `attach_ui` from `govee_h6870.server.ui` and call `attach_ui(app)` on an aiohttp application. This registers `/` and `/static/{filename}` without loading the engine or bridges. The host must supply the REST and WebSocket endpoints for interactive controls.
+
 To run the server with a virtual strand on loopback, choose an empty data directory and pass an explicit configuration.
 
 ```python
