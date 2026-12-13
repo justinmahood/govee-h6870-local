@@ -6,6 +6,8 @@ The engine runs independently of Home Assistant. The browser and Home Assistant 
 flowchart LR
     UI["Web UI and Home Assistant"] --> API["HTTP and WebSocket"]
     API --> Runtime["EngineRuntime"]
+    API --> Speech["Optional Home Assistant speech adapter"]
+    Speech --> HA["Supervisor API"]
     Runtime --> Engine["DeviceManager and H6870Device"]
     Bridges["Sendspin, WLED, DDP and Art-Net"] --> Engine
     Library["Other Python applications"] --> Runtime
@@ -368,6 +370,7 @@ The package has no mandatory dependencies. Install `[server]` for HTTP, WebSocke
 | `groups.json` | Group membership, arrangement, offsets and settings |
 | `map_group_<id>.json` | Joint camera reconstruction with ordered strand IDs |
 | `custom_effects.json` | User presets |
+| `speech_prefs.json` | Last speaker, voice, mood and pre-announcement choice |
 | `sendspin_pairing.json` | Pairing identity and credentials |
 
 The write helpers flush a temporary file and replace the destination. Discovery associates a hardware ID with the existing strand at its current address. Once recorded, that ID lets the engine follow a DHCP address change while retaining the entity ID and camera map. Inventories from older releases that contain only addresses and names use the same address-derived IDs as before.
@@ -409,6 +412,10 @@ Use `{"stop_effect": true}` to restore the last solid color or white temperature
 ### Speech controls
 
 Post `{"mood": "santa", "ttl_s": 25}` to a device or group speech endpoint. An empty body uses the defaults. The response contains `device` or `group`, the supported `moods` and the opaque `token` from the [runtime](#arm-the-speech-visualizer). Send `{"disarm": true, "token": "..."}` to release just that announcement. Disarming returns a null token. The speech controls work without Home Assistant.
+
+The HTTP host starts the [Home Assistant speech adapter](../govee_h6870/bridges/ha_speech.py) with one shared HTTP session. It reads Supervisor credentials and local preferences off the event loop. The headless engine has no dependency on the adapter. `GET /api/speech/options` returns `available`, `media_players`, `tts_entities`, `moods` and `prefs`. A failed entity lookup includes an `error` and reports `available: false`. A host without credentials returns empty choices and reports speech playback as unavailable.
+
+`POST /api/speech/say` accepts a message of up to 800 characters. Supply `media_player_entity_id` and `tts_entity_id` on first use. The optional `announcement_volume` (0–100) applies only to a Music Assistant announcement. The adapter saves the speaker, voice, mood and `use_pre_announce` setting. Messages, volume and credentials stay out of the preferences file.
 
 For `/api/speech/say`, use a device ID or `group:<id>` as `target_id`. A bare group ID takes precedence over a device ID for compatibility. An unknown explicit target returns HTTP 404 before playback. An empty selection uses the first group, then the first device, or plays audio alone if the inventory is empty. After Music Assistant finishes, the server allows 1.2 seconds of trailing audio before releasing the matching override. The `tts.speak` fallback leaves it active until expiry.
 

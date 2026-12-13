@@ -27,7 +27,21 @@ A physical strand starts unavailable until it replies. After three consecutive m
 | `govee_h6870.play_scene` | Run a scene by name or scene code. Accepts optional `brightness` (1–100). |
 | `govee_h6870.play_custom_scene` | Play a customizable scene with optional `speed` (0–100), colors, and `brightness` (1–100). Supply `color_1` through `color_3` or a `colors` list of hex strings or RGB triplets. The list takes precedence. |
 | `govee_h6870.stop_effect` | Return to the last solid RGB or white setting. |
+| `govee_h6870.speak` | Play a TTS announcement on a speaker and arm the selected lights for Sendspin speech animation. |
 | `govee_h6870.discover` | Start discovery on all configured engines. |
+
+For Talking Tree, choose a speaker or Music Assistant sync group whose audio reaches the engine through Sendspin. The Home Assistant action can play speech even when the engine runs outside the add-on. The add-on’s **Talk** controls use the [Supervisor adapter](ARCHITECTURE.md#speech-controls) to list speakers and voices. Refresh preserves selections that still exist.
+
+```yaml
+action: govee_h6870.speak
+target:
+  entity_id: light.christmas_tree
+data:
+  message: "Welcome home!"
+  media_player_entity_id: media_player.living_room
+  tts_entity_id: tts.example
+  mood: cheerful
+```
 
 The scene and stop actions support `entity_id`, `device_id`, `area_id`, and `label_id` targets. Omit the target to stop effects everywhere or play a scene on every compatible strand, including H6870 members of mixed groups. Area and label targets skip unsupported devices and groups while retaining compatible members in the selected area or label. Explicitly targeting an RGB-only strand or mixed group for a scene returns an error before sending commands.
 

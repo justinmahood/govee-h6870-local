@@ -1360,7 +1360,7 @@
     const sel = $('selTalkSpeaker');
     const hint = $('talkHint');
     if (!speechOptions.available) {
-      hint.textContent = 'Home Assistant API not available in standalone mode. Use the govee_h6870.speak service in Home Assistant.';
+      hint.textContent = speechOptions.error || 'Home Assistant API not available in standalone mode. Use the govee_h6870.speak service in Home Assistant.';
       return;
     }
     const chosen = (speechOptions.media_players || []).find(p => p.entity_id === sel.value);
@@ -1377,11 +1377,17 @@
     try {
       const data = await api('./api/speech/options');
       speechOptions = data;
+      if (data.error) {
+        updateTalkControls();
+        updateTalkSpeakerHint();
+        return;
+      }
       const prefs = data.prefs || {};
       if (prefs.mood && (data.moods || []).includes(prefs.mood)) talkMood = prefs.mood;
       renderTalkMoods();
 
       const selSpk = $('selTalkSpeaker');
+      const selectedSpeaker = selSpk.value;
       const players = data.media_players || [];
       if (!players.length) {
         selSpk.innerHTML = '<option value="">No speakers found</option>';
@@ -1390,18 +1396,23 @@
           const tag = p.is_ma && p.is_group ? ' (MA Sync Group)' : (p.is_ma ? ' (MA Player)' : '');
           return `<option value="${esc(p.entity_id)}">${esc(p.name + tag)}</option>`;
         }).join('');
-        if (prefs.media_player_entity_id && players.some(p => p.entity_id === prefs.media_player_entity_id)) {
+        if (players.some(p => p.entity_id === selectedSpeaker)) {
+          selSpk.value = selectedSpeaker;
+        } else if (prefs.media_player_entity_id && players.some(p => p.entity_id === prefs.media_player_entity_id)) {
           selSpk.value = prefs.media_player_entity_id;
         }
       }
 
       const selTts = $('selTalkTts');
+      const selectedVoice = selTts.value;
       const engines = data.tts_entities || [];
       if (!engines.length) {
         selTts.innerHTML = '<option value="">No HA TTS voices found</option>';
       } else {
         selTts.innerHTML = engines.map(t => `<option value="${esc(t.entity_id)}">${esc(t.name)}</option>`).join('');
-        if (prefs.tts_entity_id && engines.some(t => t.entity_id === prefs.tts_entity_id)) {
+        if (engines.some(t => t.entity_id === selectedVoice)) {
+          selTts.value = selectedVoice;
+        } else if (prefs.tts_entity_id && engines.some(t => t.entity_id === prefs.tts_entity_id)) {
           selTts.value = prefs.tts_entity_id;
         }
       }
@@ -1412,7 +1423,9 @@
       updateTalkControls();
       updateTalkSpeakerHint();
     } catch (e) {
-      $('talkHint').textContent = 'Could not load HA speakers/voices: ' + e.message;
+      speechOptions = { available: false, error: 'Could not load HA speakers or voices. ' + e.message };
+      updateTalkControls();
+      updateTalkSpeakerHint();
     }
   }
 

@@ -23,6 +23,14 @@ function installTransport() {
   window.mapRequests = [];
   window.fetch = async (url, options = {}) => {
     const reply = data => ({ ok: true, json: async () => data });
+    if (url.endsWith('/api/speech/options')) {
+      return reply(window.speechFailure || {
+        available: true,
+        media_players: [{ entity_id: 'media_player.a', name: 'A' }, { entity_id: 'media_player.b', name: 'B' }],
+        tts_entities: [{ entity_id: 'tts.a', name: 'A' }, { entity_id: 'tts.b', name: 'B' }],
+        prefs: { media_player_entity_id: 'media_player.a', tts_entity_id: 'tts.a' },
+      });
+    }
     if (url.endsWith('/api/devices') && options.method === 'POST') {
       const body = JSON.parse(options.body);
       const device = {
@@ -88,13 +96,27 @@ async function exerciseControls() {
     socket.emit({ type: 'snapshot', devices: [device] });
     check(strip.hidden && !tab('scenes').hidden && !byId('scannerCard').hidden &&
           !byId('whiteControls').hidden && byId('rngKelvin').max === '9000', 'Legacy H6870 controls');
+    const speaker = byId('selTalkSpeaker');
+    const voice = byId('selTalkTts');
+    const refresh = byId('btnTalkRefresh');
+    speaker.value = 'media_player.b';
+    voice.value = 'tts.b';
+    await refresh.onclick();
+    check(speaker.value === 'media_player.b' && voice.value === 'tts.b', 'Refresh lost speech selection');
+    window.speechFailure = { available: false, error: 'Lookup failed (HTTP 403)' };
+    await refresh.onclick();
+    check(byId('talkHint').textContent.includes('403') && byId('btnTalkSpeak').disabled, 'Missing lookup error');
+    window.speechFailure = null;
+    await refresh.onclick();
+    check(speaker.value === 'media_player.b' && voice.value === 'tts.b' && !byId('btnTalkSpeak').disabled,
+          'Speech selection did not recover');
     document.body.dataset.result = 'pass';
   } catch (error) {
     document.body.dataset.result = String(error);
   }
 }
 
-test('registration, deletion, reconnect and legacy controls in the Web UI', {
+test('registration, deletion, reconnect, legacy controls and speech refresh in the Web UI', {
   skip: !chrome && 'Set CHROME_BIN to run the headless browser check',
 }, t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h6870-ui-'));
