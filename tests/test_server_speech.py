@@ -11,7 +11,8 @@ from aiohttp import web
 from aiohttp.test_utils import AioHTTPTestCase, TestServer, make_mocked_request
 
 from govee_h6870.engine import EngineConfig, RuntimeTarget
-from govee_h6870.engine.server import KEY_HA_SPEECH, KEY_RUNTIME, _arm_announcement, _delayed_disarm, create_app
+from govee_h6870.server import KEY_HA_SPEECH, KEY_RUNTIME, create_app
+from govee_h6870.server.app import _arm_announcement, _delayed_disarm
 
 
 class TestSpeechHTTP(AioHTTPTestCase):
@@ -321,7 +322,7 @@ class TestSpeechHTTP(AioHTTPTestCase):
             return result
 
         with (
-            patch("govee_h6870.engine.server._ANNOUNCEMENT_TAIL", 0),
+            patch("govee_h6870.server.app._ANNOUNCEMENT_TAIL", 0),
             patch.object(RuntimeTarget, "disarm_speech", observe),
         ):
             request = asyncio.create_task(self.client.post("/api/speech/say", json=self.payload))
@@ -360,7 +361,7 @@ class TestSpeechHTTP(AioHTTPTestCase):
             # The handler still makes real HTTP requests to the blocked service.
             request = make_mocked_request("POST", "/api/speech/say", app=self.app)
             route = await self.app.router.resolve(request)
-            with patch("govee_h6870.engine.server._json_object", return_value=self.payload):
+            with patch("govee_h6870.server.app._json_object", return_value=self.payload):
                 caller = asyncio.create_task(route.handler(request))
                 try:
                     await asyncio.wait_for(self.started.wait(), 2)
@@ -391,7 +392,7 @@ class TestSpeechHTTP(AioHTTPTestCase):
         target = self.app[KEY_RUNTIME].devices["desk"]
         token = (await target.arm_speech())["token"]
         stopping = asyncio.Event()
-        with patch("govee_h6870.engine.server._ANNOUNCEMENT_TAIL", 60):
+        with patch("govee_h6870.server.app._ANNOUNCEMENT_TAIL", 60):
             tail = asyncio.create_task(_delayed_disarm(target, token, stopping))
             stopping.set()
             await asyncio.wait_for(tail, 2)
@@ -408,7 +409,7 @@ class TestSpeechHTTP(AioHTTPTestCase):
             return result
 
         with (
-            patch("govee_h6870.engine.server._ANNOUNCEMENT_TAIL", 60),
+            patch("govee_h6870.server.app._ANNOUNCEMENT_TAIL", 60),
             patch.object(RuntimeTarget, "disarm_speech", observe),
         ):
             response = await self.client.post("/api/speech/say", json=self.payload)

@@ -23,7 +23,7 @@ from govee_h6870.bridges.wled import WledBridge
 from govee_h6870.devices import DeviceCapabilities
 from govee_h6870.engine import RuntimeTarget
 from govee_h6870.engine.presets import PresetStore
-from govee_h6870.engine.server import KEY_RUNTIME, KEY_SENDSPIN, KEY_WLED, create_app
+from govee_h6870.server import KEY_RUNTIME, KEY_SENDSPIN, KEY_WLED, create_app
 from govee_h6870.outputs import H6870_CAPABILITIES
 from govee_h6870.scenes.catalog import SceneCatalog
 
@@ -736,7 +736,7 @@ class TestMultiStrandServer(AioHTTPTestCase):
         self.controller.get_status.assert_not_called()
 
     async def test_generated_id_and_frame_inspection(self):
-        from govee_h6870.engine.server import KEY_MANAGER
+        from govee_h6870.server import KEY_MANAGER
 
         base = "/api/devices"
         for row in ({"driver": "h6870", "ip": "192.0.2.1", "pixel_count": 37},
@@ -906,7 +906,7 @@ class TestMultiStrandServer(AioHTTPTestCase):
         self.assertTrue(persisted[1]["top_down"])
 
         # DELETE dev2 while holding a reference (simulating in-flight Sendspin/WLED/poll callers)
-        from govee_h6870.engine.server import KEY_MANAGER
+        from govee_h6870.server import KEY_MANAGER
         mgr = self.app[KEY_MANAGER]
         stale_dev2 = mgr.devices[dev2["id"]]
         self.controller.razer_colors.side_effect = OSError(9, "Bad file descriptor")

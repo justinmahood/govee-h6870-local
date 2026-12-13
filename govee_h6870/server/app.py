@@ -1,0 +1,566 @@
+"""Compose the runtime, input bridges, HTTP API and browser application."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Awaitable, Callable
+import logging
+from pathlib import Path
+from uuid import uuid4
+from typing import Any, Mapping, Sequence
+
+from aiohttp import web
+
+from .._async import drain
+from ..bridges import BridgeServices, DdpArtnetReceiver, SendspinVisualizerBridge, WledBridge
+from ..bridges.ha_speech import HomeAssistantSpeech, PlaybackError, SpeechUnavailable
+from ..engine import (
+    CalibrationConflictError, DeviceManager, EngineConfig, EngineNotRunningError, EngineRuntime,
+    GroupCommandError, RuntimeTarget, parse_cli_args, validate_device_entry,
+)
+from ..rendering.audio import SPEECH_MOODS
+from ..rendering.composer import STARTER_TEMPLATES, designer_schema_dict
+from .catalog import catalog_fields
+from .ui import attach_ui
+from .websockets import attach_websockets
+
+_LOGGER = logging.getLogger("h6870.server")
+
+_ANNOUNCEMENT_TAIL = 1.2
+
+KEY_RUNTIME = web.AppKey("runtime", EngineRuntime)
+KEY_MANAGER = web.AppKey("manager", DeviceManager)
+KEY_DDP_RX = web.AppKey("ddp_rx", DdpArtnetReceiver)
+KEY_SENDSPIN = web.AppKey("sendspin", SendspinVisualizerBridge)
+KEY_WLED = web.AppKey("wled", WledBridge)
+KEY_HA_SPEECH = web.AppKey("ha_speech", HomeAssistantSpeech)
+KEY_CONFIG = web.AppKey("config", EngineConfig)
+KEY_OPTIONS = web.AppKey("options", dict)
+
+
+def load_options() -> dict[str, Any]:
+    """Return engine options as a plain dict (thin wrapper around ``EngineConfig.from_sources``)."""
+    return EngineConfig.from_sources().to_dict()
+
+
+@web.middleware
+async def runtime_errors(
+    request: web.Request, handler: Callable[[web.Request], Awaitable[web.StreamResponse]],
+) -> web.StreamResponse:
+    """Only translate the runtime's lifecycle error. Driver and loop errors are distinct."""
+    try:
+        return await handler(request)
+    except EngineNotRunningError as exc:
+        return web.json_response({"error": str(exc)}, status=503)
+
+
+async def _json_object(request: web.Request, *, allow_empty: bool = False) -> dict[str, Any]:
+    runtime = request.app[KEY_RUNTIME]
+    if not runtime.running:
+        raise EngineNotRunningError("The engine is not running")
+    try:
+        # read() caches the bytes for json(), including chunked requests.
+        body = {} if allow_empty and not await request.read() else await request.json()
+    except (ValueError, LookupError, RecursionError) as exc:
+        raise ValueError("Invalid JSON body") from exc
+    if not runtime.running:
+        raise EngineNotRunningError("The engine is not running")
+    if not isinstance(body, dict):
+        raise ValueError("JSON object expected")
+    return body
+
+
+async def _inventory_response(target: RuntimeTarget, kind: str, *, created: bool = False) -> web.Response:
+    # The write already succeeded. Distinguish a lost follow-up read from
+    # rejecting the original request, so clients know to refresh before retrying.
+    try:
+        rows = await target.inventory()
+    except KeyError:
+        when = "during registration" if created else "after update"
+        return web.json_response({"error": f"{kind.title()} removed {when}"}, status=404)
+    except EngineNotRunningError:
+        return web.json_response(
+            {"error": f"{kind.title()} saved before shutdown. Refresh the inventory after restart."}, status=503,
+        )
+    current = next(row for row in rows if row["id"] == target.id)
+    return web.json_response({kind: current, kind + "s": rows})
+
+
+async def _command_body(request: web.Request) -> Any:
+    try:
+        return await request.json()
+    except LookupError as exc:
+        raise ValueError("Invalid request encoding") from exc
+    except RecursionError as exc:
+        raise ValueError("Light command is nested too deeply") from exc
+
+
+def _speech_target(runtime: EngineRuntime, target_id: str) -> RuntimeTarget | None:
+    groups = runtime.groups
+    if target_id.startswith("group:"):
+        return groups[target_id[6:]]
+    if target_id:
+        # Preserve bare group IDs. A stale selection must never fall through
+        # to the first unrelated strand or group.
+        return groups[target_id] if target_id in groups else runtime.devices[target_id]
+    return next(iter(groups.values()), None) or next(iter(runtime.devices.values()), None)
+
+
+async def _release_announcement(target: RuntimeTarget, token: str) -> None:
+    try:
+        await target.disarm_speech(token=token)
+    except (KeyError, EngineNotRunningError):
+        pass  # The original registration is gone.
+    except Exception:
+        _LOGGER.exception("Could not release speech on %s", target.id)
+
+
+async def _arm_announcement(target: RuntimeTarget, mood: str, ttl_s: float) -> str:
+    # A cancelled worker can still arm the lights. Keep its token for cleanup.
+    arm = asyncio.create_task(target.arm_speech(mood, ttl_s))
+    try:
+        return (await drain(arm))["token"]
+    except asyncio.CancelledError:
+        if not arm.cancelled():
+            await drain(_release_announcement(target, arm.result()["token"]))
+        raise
+
+
+async def _delayed_disarm(target: RuntimeTarget, token: str, stopping: asyncio.Event) -> None:
+    try:
+        await asyncio.wait_for(stopping.wait(), _ANNOUNCEMENT_TAIL)
+    except TimeoutError:
+        pass
+    finally:
+        await _release_announcement(target, token)
+
+
+def create_app(
+    options: EngineConfig | Mapping[str, Any] | None = None,
+    data_dir: Path | None = None,
+) -> web.Application:
+    """Build an aiohttp app. Its cleanup context owns the engine and configured bridges."""
+    if isinstance(options, EngineConfig):
+        cfg = options
+        if data_dir is not None:
+            cfg = EngineConfig.from_mapping(cfg.to_dict(), data_dir=data_dir)
+    elif options is not None:
+        cfg = EngineConfig.from_mapping(options, data_dir=data_dir)
+    else:
+        cfg = EngineConfig.from_sources()
+        if data_dir is not None:
+            cfg = EngineConfig.from_mapping(cfg.to_dict(), data_dir=data_dir)
+
+    runtime = EngineRuntime(cfg)
+    bridges = BridgeServices(runtime, cfg)
+    sendspin, wled = bridges.sendspin, bridges.wled
+
+    app = web.Application(middlewares=[runtime_errors])
+    app[KEY_RUNTIME] = runtime
+    # Keep the original app keys for hosts that inspect the underlying manager.
+    app[KEY_MANAGER] = runtime.manager
+    app[KEY_OPTIONS] = runtime.manager.options
+    app[KEY_DDP_RX] = bridges.ddp
+    app[KEY_SENDSPIN] = sendspin
+    app[KEY_WLED] = wled
+    app[KEY_CONFIG] = cfg
+
+    speech = HomeAssistantSpeech(cfg.data_dir)
+    app[KEY_HA_SPEECH] = speech
+    speech_tasks: set[asyncio.Task[None]] = set()
+    speech_stopping = asyncio.Event()
+
+    async def lifecycle(_app):
+        async with runtime, bridges.running(), speech.running():
+            try:
+                yield
+            finally:
+                # A task cancelled before its first step never enters its finally block.
+                speech_stopping.set()
+                await drain(asyncio.gather(*speech_tasks, return_exceptions=True))
+
+    app.cleanup_ctx.append(lifecycle)
+
+    # ---------- Routes ----------
+
+    attach_ui(app)
+    attach_websockets(app, runtime, bridges)
+
+    async def handle_info(_req: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "name": "Govee H6870 Local Engine",
+                "ddp_port": bridges.ddp.ddp_port,
+                "artnet_port": bridges.ddp.artnet_port,
+                **await catalog_fields(runtime, all_scenes=False),
+                "speech_moods": list(SPEECH_MOODS),
+                "ha_speech_available": await speech.available(),
+                **bridges.status(),
+                **await runtime.snapshot(),
+            }
+        )
+
+    async def handle_scenes(_req: web.Request) -> web.Response:
+        catalog = await runtime.scene_catalog()
+        return web.json_response({"scenes": catalog["scenes"]})
+
+    async def handle_devices(_req: web.Request) -> web.Response:
+        return web.json_response({"devices": await runtime.list_devices()})
+
+    async def handle_discover(_req: web.Request) -> web.Response:
+        return web.json_response({"devices": await runtime.discover()})
+
+    async def handle_add_device(req: web.Request) -> web.Response:
+        try:
+            body = await _json_object(req)
+            if body.get("driver") == "virtual":
+                body.setdefault("device_id", f"virtual_{uuid4().hex}")
+                target = await runtime.add_device(body)
+            else:
+                # The HTTP API identifies LAN devices by address. Its optional
+                # ID is a suggestion and cannot change a hardware identity.
+                _, address = validate_device_entry(body)
+                target = await runtime.add_lan_address(
+                    address, suggested_id=body.get("device_id"), name=body.get("name"),
+                    sku=body.get("sku", "H6870"),
+                )
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        return await _inventory_response(target, "device", created=True)
+
+    async def handle_virtual_frame(req: web.Request) -> web.Response:
+        try:
+            dev = runtime.devices[req.match_info["id"]]
+            if not dev.is_virtual:
+                return web.json_response({"error": "Virtual device not found"}, status=404)
+            pixels = await dev.virtual_frame()
+        except (KeyError, ValueError):
+            return web.json_response({"error": "Virtual device not found"}, status=404)
+        return web.json_response({"id": dev.id, "pixels": pixels}, headers={"Cache-Control": "no-store"})
+
+    async def _target_map(req: web.Request, kind: str) -> web.Response:
+        targets = runtime.groups if kind == "group" else runtime.devices
+        try:
+            layout = await targets[req.match_info["id"]].map_info()
+        except KeyError:
+            return web.json_response({"error": f"{kind.title()} not found"}, status=404)
+        return web.json_response(layout)
+
+    async def _target_xmodel(req: web.Request, kind: str) -> web.Response:
+        targets = runtime.groups if kind == "group" else runtime.devices
+        try:
+            target = targets[req.match_info["id"]]
+            xml = await target.export_xmodel()
+        except KeyError:
+            return web.Response(status=404, text=f"{kind.title()} not found")
+        suffix = "unified_3d" if kind == "group" else "3d"
+        return web.Response(
+            text=xml,
+            content_type="application/xml",
+            headers={"Content-Disposition": f'attachment; filename="{target.id}_{suffix}.xmodel"'},
+        )
+
+    async def _edit_target(req: web.Request, kind: str) -> web.Response:
+        target_id = req.match_info["id"]
+        try:
+            targets = runtime.devices if kind == "device" else runtime.groups
+            target = targets[target_id]
+            if req.method == "DELETE":
+                return web.json_response({"deleted": target_id, kind + "s": await target.remove()})
+            await target.update_config(await _json_object(req))
+        except KeyError:
+            return web.json_response({"error": f"Unknown {kind} {target_id}"}, status=404)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        return await _inventory_response(target, kind)
+
+    async def handle_edit_device(req: web.Request) -> web.Response:
+        return await _edit_target(req, "device")
+
+    async def handle_reorder_devices(req: web.Request) -> web.Response:
+        try:
+            body = await _json_object(req)
+            ids = body.get("device_ids")
+            if not isinstance(ids, list):
+                raise ValueError("device_ids list is required")
+            return web.json_response({"devices": await runtime.reorder_devices(ids)})
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
+    # ---------- Unified Multi-Strand Groups ----------
+
+    async def handle_groups(_req: web.Request) -> web.Response:
+        return web.json_response({"groups": await runtime.list_groups()})
+
+    async def handle_create_group(req: web.Request) -> web.Response:
+        try:
+            body = await _json_object(req)
+            target = await runtime.create_group(
+                name=body.get("name", ""), member_ids=body.get("member_ids", []),
+                arrangement=body.get("arrangement", "stacked"), offsets=body.get("offsets"),
+                group_id=body.get("id"),
+            )
+        except KeyError as exc:
+            return web.json_response({"error": f"Unknown device {exc.args[0]}"}, status=400)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        return await _inventory_response(target, "group", created=True)
+
+    async def handle_edit_group(req: web.Request) -> web.Response:
+        return await _edit_target(req, "group")
+
+    async def handle_group_command(req: web.Request) -> web.Response:
+        gid = req.match_info["id"]
+        try:
+            target = runtime.groups[gid]
+            state = await target.command(await _command_body(req))
+            return web.json_response({"group": state})
+        except KeyError:
+            return web.json_response({"error": f"Unknown group {gid}"}, status=404)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except GroupCommandError as exc:
+            _LOGGER.warning("Incomplete group command for %s: %s", gid, exc)
+            return web.json_response({"error": str(exc), "members": exc.members}, status=502)
+
+    async def handle_group_map(req: web.Request) -> web.Response:
+        return await _target_map(req, "group")
+
+    async def handle_group_xmodel(req: web.Request) -> web.Response:
+        return await _target_xmodel(req, "group")
+
+    async def handle_command(req: web.Request) -> web.Response:
+        dev_id = req.match_info["id"]
+        try:
+            # Bind before reading the body. A replacement must never receive a
+            # command intended for the previous registration of the same ID.
+            target = runtime.devices[dev_id]
+            state = await target.command(await _command_body(req))
+            return web.json_response({"device": state})
+        except KeyError:
+            return web.json_response({"error": f"Unknown device {dev_id}"}, status=404)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except OSError as exc:
+            _LOGGER.warning("Command failed for %s: %s", dev_id, exc)
+            return web.json_response({"error": f"Command failed for {dev_id}"}, status=502)
+
+    async def handle_xmodel(req: web.Request) -> web.Response:
+        return await _target_xmodel(req, "device")
+
+    async def handle_device_map(req: web.Request) -> web.Response:
+        return await _target_map(req, "device")
+
+    async def handle_mapper(req: web.Request) -> web.Response:
+        group = req.match_info["kind"] == "groups"
+        operation = req.match_info["operation"]
+        try:
+            # Bind before reading the body, just as for light commands.
+            target = (runtime.groups if group else runtime.devices)[req.match_info["id"]]
+            if operation == "solve":
+                return web.json_response(await target.solve_calibration())
+            if operation == "reset":
+                body = await _json_object(req, allow_empty=True)
+                await target.reset_calibration(clear_saved=body.get("clear_saved", False))
+                return web.json_response({"ok": True})
+
+            body = await _json_object(req)
+            if operation == "capture":
+                if "angle_deg" not in body:
+                    raise ValueError("Expected angle_deg")
+                count = await target.add_calibration_capture(body["angle_deg"], body.get("points", []))
+                return web.json_response({"ok": True, "captures": count})
+            try:
+                await target.show_calibration_pattern(
+                    body.get("mode", "off"), k=body.get("k", 0),
+                    arm=body.get("arm", False), session=body.get("session", "default"),
+                )
+            except CalibrationConflictError as exc:
+                return web.json_response({"error": str(exc)}, status=409)
+            return web.json_response({"ok": True})
+        except KeyError:
+            kind = "Group" if group else "Device"
+            return web.json_response({"error": f"{kind} not found"}, status=404)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except OSError as exc:
+            _LOGGER.warning("Calibration %s failed for %s: %s", operation, req.match_info["id"], exc)
+            return web.json_response({"error": f"Calibration {operation} failed"}, status=502)
+
+    async def handle_sendspin(req: web.Request) -> web.Response:
+        if req.method == "POST":
+            try:
+                body = await _json_object(req)
+                if "latency_ms" in body and type(body["latency_ms"]) is not int:
+                    raise ValueError("latency_ms must be an integer")
+                if "reconnect" in body and type(body["reconnect"]) is not bool:
+                    raise ValueError("reconnect must be a boolean")
+            except ValueError as exc:
+                return web.json_response({"error": str(exc)}, status=400)
+            if "latency_ms" in body:
+                sendspin.set_latency_ms(body["latency_ms"])
+            if body.get("reconnect"):
+                await sendspin.reconnect()
+            if not runtime.running:
+                raise EngineNotRunningError("The engine is not running")
+            return web.json_response({"sendspin": sendspin.publish_status()})
+        return web.json_response({"sendspin": sendspin.status_dict(include_pairing_token=True)})
+
+    async def handle_presets_list(_req: web.Request) -> web.Response:
+        return web.json_response(
+            {
+                "presets": await runtime.list_presets(),
+                "templates": STARTER_TEMPLATES,
+                "schema": designer_schema_dict(),
+            }
+        )
+
+    async def handle_presets_save(req: web.Request) -> web.Response:
+        try:
+            change = await runtime.save_preset(await _json_object(req))
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        return web.json_response(change)
+
+    async def handle_presets_delete(req: web.Request) -> web.Response:
+        pid = req.match_info["id"]
+        try:
+            change = await runtime.delete_preset(pid)
+        except KeyError:
+            return web.json_response({"error": f"Preset {pid!r} not found"}, status=404)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        return web.json_response({"deleted": change["preset"]["id"], "presets": change["presets"]})
+
+    # ---------- Speech / Talking Tree TTS Orchestration ----------
+
+    async def handle_speech_arm(request: web.Request) -> web.Response:
+        group = request.match_info["kind"] == "groups"
+        kind = "group" if group else "device"
+        try:
+            target = (runtime.groups if group else runtime.devices)[request.match_info["id"]]
+            body = await _json_object(request, allow_empty=True)
+            disarm = body.get("disarm", False)
+            if type(disarm) is not bool:
+                raise ValueError("Expected a boolean disarm flag")
+            token = None
+            if disarm:
+                state = await target.disarm_speech(token=body.get("token"))
+            else:
+                ttl = body.get("ttl_s")
+                if isinstance(ttl, str):
+                    # Earlier clients also sent numeric strings.
+                    try:
+                        ttl = float(ttl)
+                    except ValueError:
+                        raise ValueError("Invalid ttl_s") from None
+                mood = body.get("mood")
+                activation = await target.arm_speech(
+                    "cheerful" if mood is None else mood, 25.0 if ttl is None else ttl,
+                )
+                state, token = activation["state"], activation["token"]
+            return web.json_response({kind: state, "moods": list(SPEECH_MOODS), "token": token})
+        except KeyError:
+            return web.json_response({"error": f"{kind.title()} not found"}, status=404)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except OSError as exc:
+            _LOGGER.warning("Speech command failed for %s %s: %s", kind, request.match_info["id"], exc)
+            return web.json_response({"error": "Speech command failed"}, status=502)
+
+    async def handle_speech_options(_request: web.Request) -> web.Response:
+        return web.json_response(await speech.options())
+
+    async def handle_speech_say(request: web.Request) -> web.Response:
+        try:
+            body = await _json_object(request, allow_empty=True)
+            target_id = body.get("target_id")
+            if target_id is None:
+                target_id = ""
+            if not isinstance(target_id, str):
+                raise ValueError("Expected a target ID")
+            # Resolve before loading preferences so deletion and ID reuse
+            # during preparation cannot redirect the announcement.
+            target = _speech_target(runtime, target_id.strip())
+            announcement = await speech.prepare(body)
+            if not runtime.running:
+                raise EngineNotRunningError("The engine is not running")
+            ttl_s = max(18.0, min(90.0, len(announcement.message) * 0.14 + 14.0))
+            token = await _arm_announcement(target, announcement.mood, ttl_s) if target else None
+        except KeyError:
+            return web.json_response({"error": "Speech target not found"}, status=404)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except SpeechUnavailable as exc:
+            return web.json_response({"error": str(exc)}, status=503)
+
+        try:
+            playback = await speech.play(announcement)
+        except (Exception, asyncio.CancelledError) as exc:
+            if target is not None and token is not None:
+                await drain(_release_announcement(target, token))
+            if isinstance(exc, PlaybackError):
+                return web.json_response({"error": str(exc)}, status=502)
+            raise
+
+        # A service which only starts playback needs the override until expiry.
+        if playback.finished and target is not None and token is not None:
+            task = asyncio.create_task(_delayed_disarm(target, token, speech_stopping), name="speech-disarm")
+            speech_tasks.add(task)
+            task.add_done_callback(speech_tasks.discard)
+
+        return web.json_response({
+            "ok": True, "method": playback.method, "mood": announcement.mood,
+            "media_player_entity_id": announcement.media_player_entity_id,
+            "tts_entity_id": announcement.tts_entity_id,
+        })
+
+    app.add_routes(
+        [
+            web.get("/api/info", handle_info),
+            web.get("/api/scenes", handle_scenes),
+            web.get("/api/presets", handle_presets_list),
+            web.post("/api/presets", handle_presets_save),
+            web.delete("/api/presets/{id}", handle_presets_delete),
+            web.get("/api/devices", handle_devices),
+            web.post("/api/devices", handle_add_device),
+            web.post("/api/devices/reorder", handle_reorder_devices),
+            web.patch("/api/devices/{id}", handle_edit_device),
+            web.delete("/api/devices/{id}", handle_edit_device),
+            web.get("/api/groups", handle_groups),
+            web.post("/api/groups", handle_create_group),
+            web.patch("/api/groups/{id}", handle_edit_group),
+            web.delete("/api/groups/{id}", handle_edit_group),
+            web.post("/api/groups/{id}/command", handle_group_command),
+            web.post("/api/{kind:devices|groups}/{id}/speech/arm", handle_speech_arm),
+            web.get("/api/groups/{id}/map", handle_group_map),
+            web.get("/api/groups/{id}/xmodel", handle_group_xmodel),
+            web.post(
+                "/api/{kind:devices|groups}/{id}/mapper/{operation:pattern|capture|reset|solve}", handle_mapper,
+            ),
+            web.post("/api/discover", handle_discover),
+            web.get("/api/sendspin", handle_sendspin),
+            web.post("/api/sendspin", handle_sendspin),
+            web.get("/api/speech/options", handle_speech_options),
+            web.post("/api/speech/say", handle_speech_say),
+            web.get("/api/devices/{id}/frame", handle_virtual_frame),
+            web.post("/api/devices/{id}/command", handle_command),
+            web.get("/api/devices/{id}/map", handle_device_map),
+            web.get("/api/devices/{id}/xmodel", handle_xmodel),
+        ]
+    )
+    if wled.enabled:
+        wled.attach_routes(app, include_root=False)
+    return app
+
+
+def main(argv: Sequence[str] | None = None) -> None:
+    cfg = parse_cli_args(argv)
+    logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
+    _LOGGER.info(
+        "Starting Govee H6870 Local Engine on http://%s:%d (data_dir=%s)",
+        cfg.api_host,
+        cfg.api_port,
+        cfg.data_dir,
+    )
+    web.run_app(create_app(cfg), host=cfg.api_host, port=cfg.api_port, print=None)

@@ -18,7 +18,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from govee_h6870.bridges import BridgeServices, DdpArtnetReceiver, WledBridge
 from govee_h6870.engine import AudioInput, EngineConfig, EngineNotRunningError, EngineRuntime
-from govee_h6870.engine.server import KEY_DDP_RX, KEY_MANAGER, KEY_RUNTIME, KEY_SENDSPIN, KEY_WLED, create_app
+from govee_h6870.server import KEY_DDP_RX, KEY_MANAGER, KEY_RUNTIME, KEY_SENDSPIN, KEY_WLED, create_app
 from govee_h6870.rendering.audio_features import AudioState
 
 

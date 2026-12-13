@@ -176,6 +176,7 @@ class TestPublicLibrarySurface(unittest.TestCase):
                         async with BridgeServices(host, config).running():
                             assert "aiohttp" not in sys.modules
                             assert "govee_h6870.engine.server" not in sys.modules
+                            assert "govee_h6870.server" not in sys.modules
 
             with tempfile.TemporaryDirectory() as tmp:
                 asyncio.run(run(tmp))
@@ -186,7 +187,7 @@ class TestPublicLibrarySurface(unittest.TestCase):
         check = dedent("""
             import sys
             from govee_h6870.engine import EngineConfig, EngineRuntime
-            for name in ("govee_h6870.engine.server", "govee_h6870.bridges", "govee_h6870.protocol.ble",
+            for name in ("govee_h6870.engine.server", "govee_h6870.server", "govee_h6870.bridges", "govee_h6870.protocol.ble",
                          "aiohttp", "zeroconf", "aiosendspin", "homeassistant"):
                 assert name not in sys.modules, name
         """)

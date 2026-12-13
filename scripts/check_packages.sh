@@ -61,6 +61,7 @@ PY
 rendering-env/bin/python -I -m unittest discover -s tests -p test_rendering.py
 
 bundle-env/bin/python -I - <<'PY'
+from importlib.metadata import distribution
 from importlib.resources import files
 from importlib.util import find_spec
 import sys
@@ -88,6 +89,7 @@ assert "LiveCalibrationSession" in engine.__all__
 assert {"AudioInput", "AudioSource"} <= set(engine.__all__)
 assert {"PixelInput", "PixelTarget"} <= set(engine.__all__)
 assert {"ControlSnapshot", "DeviceControl"} <= set(engine.__all__)
+assert {"CalibrationConflictError", "validate_device_entry"} <= set(engine.__all__)
 assert {"DesignerFrame", "DesignerSession", "SpeechActivation"} <= set(engine.__all__)
 assert {"DriverConfig", "DriverDiscovery", "DriverFactory", "DriverRegistry", "DriverValidator"} <= set(engine.__all__)
 for name in engine.__all__:
@@ -106,6 +108,10 @@ assets = files("govee_h6870").joinpath("server", "static")
 for name in ("index.html", "styles.css", "light_commands.js", "app.js", "mapper_live.js"):
     assert assets.joinpath(name).is_file(), name
 assert not files(engine).joinpath("static").is_dir()
+assert find_spec("govee_h6870.server") is not None
+assert find_spec("govee_h6870.engine.server") is not None
+scripts = distribution("govee-h6870").entry_points.select(group="console_scripts")
+assert scripts["govee-h6870-server"].value == "govee_h6870.server:main"
 PY
 bundle-env/bin/python -I -m unittest discover -s tests
 # This application must work outside the checkout using only the installed base wheel.

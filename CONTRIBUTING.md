@@ -39,6 +39,7 @@ The script uses the current Python build tools and installs the artifacts locall
 - Keep camera mapping and compatibility imports in `govee_h6870/effects/`. Use the renderer directly for new effects. Audio acquisition belongs in bridges and preset persistence belongs in the engine.
 - Keep managed device contracts in `govee_h6870/devices.py` and device-specific output adapters in `govee_h6870/outputs.py`. Keep driver registration and validation in `govee_h6870/engine/registration.py` and factories in `driver_registry.py`. Run `test_drivers.py`, `test_driver_registry.py` and `test_runtime_drivers.py` when changing controller sequencing, registration or lifecycle handling.
 - Route server-mode frame sources through the device engine so bridges share the same arbitration policy.
+- Keep the aiohttp application, HTTP routes, WebSocket sessions and browser files in `govee_h6870/server/`. Use the public `govee_h6870.engine` exports. Keep `engine/server.py` as a compatibility entry point and keep server dependencies out of headless imports.
 - Keep Home Assistant imports in `custom_components/govee_h6870/`. The add-on runs the standalone engine.
 - Use the existing JSON write helpers for persisted settings. The Web UI is served as HTML, CSS, and JavaScript without a build step.
 

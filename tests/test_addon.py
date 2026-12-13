@@ -26,7 +26,7 @@ from govee_h6870.bridges.sendspin import (
 from govee_h6870.bridges.wled import WLED_AUDIOSYNC_V2_FMT, parse_wled_audiosync_v2
 from govee_h6870.effects.audio import MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
 from govee_h6870.effects.spatial import STREAM_EFFECTS, export_xlights_xml, generate_cone_spiral
-from govee_h6870.engine.server import create_app
+from govee_h6870.server import create_app
 from govee_h6870.protocol.lan import map_250_to_243
 
 
@@ -174,7 +174,7 @@ class TestServerMaintenance(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(path.read_bytes(), before)
 
     async def test_cleanup_drains_readbacks_before_closing_devices(self):
-        from govee_h6870.engine.server import KEY_MANAGER
+        from govee_h6870.server import KEY_MANAGER
 
         tmp = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
@@ -250,7 +250,7 @@ class TestAddonServerAPI(AioHTTPTestCase):
         self._tmpdir.cleanup()
 
     async def test_sendspin_pairing_token_scoped_to_unpaired_endpoint(self) -> None:
-        from govee_h6870.engine.server import KEY_SENDSPIN
+        from govee_h6870.server import KEY_SENDSPIN
 
         sendspin = self.app[KEY_SENDSPIN]
         sendspin.pairing_token = "SP:TESTTOKEN123"
