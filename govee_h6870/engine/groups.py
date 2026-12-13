@@ -100,6 +100,23 @@ def _sizes(devs: list[H6870Device]) -> tuple[int, ...]:
 
 
 @dataclass(frozen=True, slots=True)
+class GroupEdit:
+    """Resolved layout and calibration, ready to persist before changing a live group."""
+
+    name: str
+    member_ids: list[str]
+    arrangement: str
+    offsets: dict[str, list[float]]
+    joint_map: tuple[list[Point3D] | None, dict[str, Any]] | None
+    previous_members: list[H6870Device] | None
+    rebuild: bool
+
+    def fields(self) -> dict[str, Any]:
+        return {"name": self.name, "member_ids": self.member_ids,
+                "arrangement": self.arrangement, "offsets": self.offsets}
+
+
+@dataclass(frozen=True, slots=True)
 class GroupLayout:
     """One member order for gathering points, scattering colors and routing slices."""
 
@@ -177,7 +194,7 @@ class StrandGroup:
         self._on_change = on_change
         self._on_runtime_change = on_runtime_change or on_change
         self.arrangement = arrangement if arrangement in VALID_ARRANGEMENTS else "stacked"
-        self.offsets: dict[str, list[float]] = _sanitize_offsets(offsets or {})
+        self.offsets = {k: v for k, v in _sanitize_offsets(offsets).items() if k in self.member_ids}
         self.map_file = self.data_dir / f"map_group_{self.id}.json"
 
         self._state_lock = threading.RLock()
@@ -1039,29 +1056,40 @@ class StrandGroup:
 
     # ---------- Config, Maps, Export, Serialization ----------
 
-    def _update_geometry(
-        self, ids: list[str], arrangement: str | None = None, offsets: dict[str, list[float]] | None = None,
-    ) -> bool:
-        members_changed = ids != self.member_ids
-        if members_changed:
-            self._stop_stream()
-            self._release_group_leases()
-            points, meta = self._read_joint_map(ids)
-            self._captures.clear()
-        new_offsets = _sanitize_offsets(offsets) if offsets is not None else None
+    def plan_edit(
+        self, ids: list[str], *, name: str | None = None, arrangement: str | None = None,
+        offsets: dict[str, list[float]] | None = None,
+    ) -> GroupEdit:
+        """Resolve changes under the group lock without disturbing leases or captures."""
+        changed = ids != self.member_ids
+        joint = self._read_joint_map(ids) if changed else None
+        has_map = joint[0] is not None if joint else self.has_joint_camera_map
+        arr = self.arrangement if arrangement is None else arrangement
+        if arr == "joint_camera_map" and not has_map:
+            arr = "stacked"
+        positions = self.offsets if offsets is None else _sanitize_offsets(offsets)
+        positions = {mid: positions[mid] for mid in ids if mid in positions}
+        return GroupEdit(
+            self.name if name is None else name, ids, arr, positions, joint,
+            self.members() if changed else None, changed or arr != self.arrangement or offsets is not None,
+        )
+
+    def commit_edit(self, edit: GroupEdit) -> None:
+        """Swap the saved fields while preference writes are still excluded."""
         with self._geometry_lock:
-            before = self.arrangement
-            if members_changed:
-                self.member_ids = ids
-                self.offsets = {mid: self.offsets[mid] for mid in ids if mid in self.offsets}
-                self._set_joint_map(points, meta)
-            if arrangement is not None:
-                if arrangement == "joint_camera_map" and not self.has_joint_camera_map:
-                    arrangement = "stacked"
-                self.arrangement = arrangement
-            if new_offsets is not None:
-                self.offsets = new_offsets
-            return members_changed or self.arrangement != before or new_offsets is not None
+            self.name, self.member_ids = edit.name, edit.member_ids
+            self.arrangement, self.offsets = edit.arrangement, edit.offsets
+            if edit.joint_map is not None:
+                self._set_joint_map(*edit.joint_map)
+                self._captures.clear()
+
+    def finish_edit(self, edit: GroupEdit) -> None:
+        """Perform any controller work outside the file lock."""
+        if edit.previous_members is not None:
+            self._stop_stream()
+            self._release_group_leases([d for d in edit.previous_members if not d._closed])
+        if edit.rebuild:
+            self._rebuild_stream(sync_brightness=True)
 
     def _rebuild_stream(self, *, sync_brightness: bool = False) -> None:
         if self._closed or not self.member_ids or self.mode != "stream":
@@ -1079,15 +1107,6 @@ class StrandGroup:
         self._stop_stream()
         self._release_group_leases()
         self._restore_mode(self._manual_state)
-
-    def remove_member(self, device_id: str) -> bool:
-        """Also handle removal of the last strand from the device registry."""
-        with self._state_lock:
-            if self._closed or device_id not in self.member_ids:
-                return False
-            self._update_geometry([mid for mid in self.member_ids if mid != device_id])
-            self._rebuild_stream(sync_brightness=True)
-            return True
 
     def update_config(
         self,
@@ -1113,11 +1132,10 @@ class StrandGroup:
             arr = self.arrangement if arrangement is None else str(arrangement).strip().lower()
             if arr not in VALID_ARRANGEMENTS:
                 raise ValueError(f"Invalid arrangement {arr!r}. Expected one of {VALID_ARRANGEMENTS}")
-            geometry_changed = self._update_geometry(cleaned_ids, arr, offsets)
-            self.name = cleaned
-            if geometry_changed:
-                self._rebuild_stream(sync_brightness=True)
-            self._on_change(self)
+            edit = self.plan_edit(cleaned_ids, name=cleaned, arrangement=arr, offsets=offsets)
+            self._manager._save_groups(edits={self: edit})
+            self.finish_edit(edit)
+            self._on_runtime_change(self)
             return self.to_dict()
 
     def get_map_info(self) -> dict[str, Any]:

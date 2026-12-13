@@ -16,7 +16,7 @@ COPYFILE_DISABLE=1 tar --exclude='build' --exclude='dist' --exclude='*.egg-info'
 cp -R "$tmp/bundle/govee_h6870/protocol" "$tmp/control"
 cp -R "$tmp/bundle/govee_h6870/rendering" "$tmp/rendering"
 cp tests/test_control.py tests/test_rendering.py tests/test_outputs.py tests/test_headless.py \
-  tests/test_events.py tests/test_driver_registry.py tests/test_runtime_drivers.py "$tmp/tests/"
+  tests/test_events.py tests/test_inventory.py tests/test_driver_registry.py tests/test_runtime_drivers.py "$tmp/tests/"
 cd "$tmp"
 
 for name in control rendering bundle; do
