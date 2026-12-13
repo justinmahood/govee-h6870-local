@@ -16,6 +16,7 @@ from .device_manager import DeviceManager, H6870Device
 from .driver_registry import DriverRegistry
 from .groups import VALID_ARRANGEMENTS, StrandGroup
 from .maintenance import maintain_devices
+from .registration import copy_config
 
 _T = TypeVar("_T")
 
@@ -90,7 +91,7 @@ class EngineRuntime:
     """Own one inventory and its background work for a single async lifetime."""
 
     def __init__(self, config: EngineConfig, *, drivers: DriverRegistry | None = None) -> None:
-        self.manager = DeviceManager(deepcopy(config.to_dict()), config.data_dir, drivers=drivers)
+        self.manager = DeviceManager(copy_config(config.to_dict()), config.data_dir, drivers=drivers)
         self._lifecycle = asyncio.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._closed = False
@@ -174,12 +175,10 @@ class EngineRuntime:
         self._require_running()
         if not isinstance(entry, Mapping):
             raise ValueError("Expected a device object")
-        try:
-            row = deepcopy(dict(entry))
-        except RecursionError as exc:
-            raise ValueError("Device configuration is nested too deeply") from exc
+        row = copy_config(dict(entry))
 
         def add() -> RuntimeTarget:
+            # Bind to the actual object returned by the worker, never an ID lookup.
             return RuntimeTarget(self, self.manager.add_device(row))
 
         return await self._call(add)

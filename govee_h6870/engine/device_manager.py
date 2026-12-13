@@ -1209,6 +1209,8 @@ class DeviceManager:
         self, options: dict[str, Any], data_dir: Path, *, drivers: DriverRegistry | None = None,
     ) -> None:
         self.options = options
+        if drivers is not None and not isinstance(drivers, DriverRegistry):
+            raise TypeError("drivers must be a DriverRegistry")
         registry = drivers if drivers is not None else DriverRegistry()
         self._drivers = registry._with_builtins(lambda ip: GoveeLanClient(ip))
         # Serialize creators independently from snapshots and unrelated edits.
@@ -1405,7 +1407,15 @@ class DeviceManager:
     def add_device(self, row: dict[str, Any]) -> H6870Device:
         """Register one configuration using the same preflight as startup."""
         with self._registration_lock:
-            cfg, = plan_inventory([row], [], self.devices, drivers=self._drivers)
+            cfg, = plan_inventory([row], [], (d.id for d in self._inventory), drivers=self._drivers)
+            if cfg.driver == "h6870" and row.get("device_id") is not None:
+                # An explicit ID requests a new registration. Never substitute
+                # another handle or update its address behind the caller's back.
+                for device in self._inventory:
+                    if device.driver_type == "h6870" and (
+                        device.ip == cfg.ip or (cfg.hardware_id and device.hardware_id == cfg.hardware_id)
+                    ):
+                        raise ValueError(f"LAN device already registered as {device.id}")
             return self._register_device(cfg, persist=True)
 
     def add_virtual_device(self, row: dict[str, Any], *, persist: bool = True) -> H6870Device:

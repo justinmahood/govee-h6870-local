@@ -62,6 +62,8 @@ def validate_device_entry(
 
     driver = row.get("driver", "h6870")
     device_id = row.get("device_id")
+    if driver in ("h6870", "virtual") and "options" in row:
+        raise ValueError("Only application drivers accept options")
     if driver != "h6870":
         if not isinstance(driver, str) or (driver != "virtual" and driver not in drivers):
             raise ValueError(f"Unknown device driver: {driver!r}")
@@ -73,6 +75,7 @@ def validate_device_entry(
             common = {"driver", "device_id", "name", "reverse", "turns", "top_down", "options"}
             if row.keys() - common:
                 raise ValueError("Put driver-specific settings inside options")
+            _validate_options(row.get("options", {}))
             return driver, device_id
         if row.get("ip") is not None or row.get("hardware_id") is not None:
             raise ValueError("Virtual devices have no IP or hardware ID")
@@ -117,13 +120,13 @@ def _physical_identity(ip: str, device_id: str | None, used: Container[str]) -> 
     return candidate, suffix
 
 
-def _custom_options(value: Any) -> dict[str, Any]:
+def _validate_options(value: Any) -> None:
     """Accept only objects that round-trip through the saved inventory unchanged."""
     if isinstance(value, dict):
         try:
             result = json.loads(json.dumps(value, allow_nan=False))
             if isinstance(result, dict) and result == value:
-                return result
+                return
         except (TypeError, ValueError, RecursionError):
             pass
     raise ValueError("Driver options must be a JSON object with string keys and finite values")
@@ -207,7 +210,7 @@ def _fixed_config(driver: str, device_id: str, row: dict[str, Any]) -> DriverCon
     if driver == "virtual":
         sku, options = "Virtual RGB", {"pixel_count": row["pixel_count"]}
     else:
-        sku, options = driver, _custom_options(row.get("options", {}))
+        sku, options = driver, row.get("options", {})
     return DriverConfig(
         driver, device_id, name.strip()[:80], sku,
         reverse=row.get("reverse", False), turns=row.get("turns", 11.0), top_down=row.get("top_down", False),

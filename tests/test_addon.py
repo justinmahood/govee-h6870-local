@@ -160,6 +160,19 @@ class TestStaticAndCatalog(unittest.TestCase):
 
 
 class TestServerMaintenance(unittest.IsolatedAsyncioTestCase):
+    async def test_unknown_saved_driver_fails_before_opening_sockets(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        path = folder / "devices.json"
+        path.write_text(json.dumps([{"ip": "192.0.2.1"}, {"driver": "panel", "device_id": "wall"}]))
+        before = path.read_bytes()
+        app = create_app(data_dir=folder)
+        app.freeze()
+        with patch("socket.socket", side_effect=AssertionError("Unexpected socket")):
+            with self.assertRaisesRegex(ValueError, "Unknown device driver"):
+                await app.startup()
+            await app.cleanup()
+        self.assertEqual(path.read_bytes(), before)
+
     async def test_cleanup_drains_readbacks_before_closing_devices(self):
         from govee_h6870.engine.server import KEY_MANAGER
 

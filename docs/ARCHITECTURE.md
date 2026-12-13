@@ -95,13 +95,15 @@ The Web UI samples the selected virtual strand's displayed frame at most four ti
 
 ### Register an application driver
 
-An embedded application can supply a `DriverRegistry` to `EngineRuntime`. Import both from `govee_h6870.engine`. Call `registry.register("panel", create, validate=validate)` before constructing the runtime. Names start with a lowercase ASCII letter and contain up to 64 lowercase ASCII letters, digits or underscores. The engine always provides `h6870` and `virtual`. Duplicate registrations fail. Each runtime takes a copy of the registry. Configuration files select an existing factory by name and cannot import Python code.
+An embedded application can supply a `DriverRegistry` to `EngineRuntime`. Import both from `govee_h6870.engine`. Call `registry.register("panel", create, validate=validate)` before constructing the runtime. Names start with a lowercase ASCII letter and contain up to 64 lowercase ASCII letters, digits or underscores. The registry reserves `h6870` and `virtual` for the built-in drivers. Both names pass the `in` membership test. These drivers reject the custom `options` field. Duplicate registrations fail. Each runtime takes a copy of the registry. Configuration files select an existing factory by name and cannot import Python code.
 
 Both callbacks are synchronous and receive separate copies of a resolved `DriverConfig`. Keep `validate(config)` free of I/O and raise `ValueError` for invalid options. Validation is optional. At startup the engine validates the entire inventory before opening any drivers. The factory `create(config)` returns a new [DeviceDriver](../govee_h6870/devices.py) per strand. If creation fails, the factory must release any resources it opened. After a successful return the engine owns the output, including cleanup if registration fails. Use the device's capabilities to declare its size and optional features.
 
 Custom entries use the same stable ID rules as virtual strands. Supply `driver` and `device_id`, plus optional `name`, `reverse`, `turns`, `top_down` and a JSON `options` object. Keep credentials in the application. Options are stored in plain text in `devices.json` and excluded from state snapshots. Supply the registry again when reopening that directory. An unknown driver stops startup without rewriting the saved inventory.
 
 Use `EngineConfig.devices` for startup or `await engine.add_device(entry)` for a running engine. The latter persists the device and returns a `RuntimeTarget`. Like a command, a cancelled registration can still complete. The standalone HTTP server uses the built-in registry.
+
+For LAN devices, an explicit `device_id` in `engine.add_device()` requests a new registration. The ID, address and hardware identity must be available. Without an explicit ID the engine reuses a matching LAN registration and keeps its name and geometry. Discovery skips an address that conflicts with a known hardware identity. Startup rejects duplicate physical addresses or hardware IDs before opening any drivers.
 
 ## Device state and frame sources
 
@@ -205,7 +207,7 @@ The package has no mandatory dependencies. Install `[server]` for HTTP, WebSocke
 
 | File under the data directory | Contents |
 | --- | --- |
-| `devices.json` | Stable strand IDs, names and geometry, physical addresses, SKUs and discovered hardware IDs, virtual `driver` and `pixel_count` |
+| `devices.json` | Stable strand IDs, names and geometry, physical addresses, SKUs and discovered hardware IDs, virtual `driver` and `pixel_count`, custom `driver` and JSON `options` |
 | `settings_<id>.json` | Strand's live sync priority |
 | `map_<id>.json` | Saved camera reconstruction for a strand |
 | `groups.json` | Group membership, arrangement, offsets and settings |
