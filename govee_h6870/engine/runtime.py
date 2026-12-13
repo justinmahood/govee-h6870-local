@@ -30,6 +30,30 @@ from .speech import SpeechActivation
 _T = TypeVar("_T")
 
 
+def _copy_status(value: Any, depth: int = 0) -> Any:
+    """Detach JSON values with ample headroom for each subscriber's deepcopy."""
+    if value is None or type(value) in (bool, str):
+        return value
+    if type(value) is int:
+        # Honor Python's integer-to-decimal limit before a WebSocket encodes it.
+        str(value)
+        return value
+    if type(value) is float and math.isfinite(value):
+        return value
+    if depth >= 32:
+        raise ValueError("Bridge status exceeds 32 levels of nesting or contains a cycle")
+    if type(value) is dict:
+        result = {}
+        for key, item in value.items():
+            if type(key) is not str:
+                raise ValueError("Bridge status keys must be strings")
+            result[key] = _copy_status(item, depth + 1)
+        return result
+    if type(value) in (list, tuple):
+        return [_copy_status(item, depth + 1) for item in value]
+    raise ValueError("Bridge status values must be finite JSON values")
+
+
 def _finite_number(value: Any, field: str) -> float:
     try:
         if type(value) in (int, float) and math.isfinite(value):
@@ -440,6 +464,20 @@ class EngineRuntime:
     async def list_groups(self) -> list[dict[str, Any]]:
         """Read detached group state without copying individual devices."""
         return (await self._call(lambda: self._snapshot(devices=False)))["groups"]
+
+    def publish_bridge_status(self, name: str, status: dict[str, Any]) -> None:
+        """Post a public status change from the engine loop or a bridge worker.
+
+        Validate even outside the running lifetime, but only deliver while
+        running. Tuples become JSON arrays, including RGB color triples.
+        """
+        if type(name) is not str or not name.isascii() or not name.isidentifier() or name == "type":
+            raise ValueError("Expected an ASCII bridge identifier other than 'type'")
+        if type(status) is not dict:
+            raise ValueError("Bridge status must be a JSON object")
+        payload = _copy_status(status)
+        if self.running:
+            self.manager.broadcast(f"{name}_status", {name: payload})
 
     @asynccontextmanager
     async def events(self) -> AsyncIterator[AsyncIterator[dict[str, Any]]]:

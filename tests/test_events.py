@@ -4,10 +4,11 @@ import asyncio
 from pathlib import Path
 import tempfile
 import threading
+from types import MappingProxyType
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.engine import EngineConfig, EngineRuntime
+from govee_h6870.engine import DeviceManager, EngineConfig, EngineRuntime
 
 
 class TestRuntimeEvents(unittest.IsolatedAsyncioTestCase):
@@ -35,6 +36,107 @@ class TestRuntimeEvents(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await anext(events))["device"]["brightness"], 42)
             self.assertEqual(await anext(events), {"type": "group_update", "group": await room.snapshot()})
         self.assertFalse(self.engine.manager._streams)
+
+    async def test_bridge_status_from_worker_is_detached_for_each_reader(self):
+        legacy = self.engine.manager.subscribe()
+        self.addCleanup(self.engine.manager.unsubscribe, legacy)
+        async with self.engine.events() as first, self.engine.events() as second, asyncio.timeout(3):
+            await anext(first)
+            await anext(second)
+            status = {"colors": [[1, 2, 3]]}
+
+            def publish():
+                self.engine.publish_bridge_status("music", status)
+                status["colors"][0][0] = 99
+
+            await asyncio.to_thread(publish)
+            expected = {"type": "music_status", "music": {"colors": [[1, 2, 3]]}}
+            update = await anext(first)
+            self.assertEqual(update, expected)
+            update["music"]["colors"].clear()
+            self.assertEqual(await anext(second), expected)
+            self.assertEqual(await legacy.get(), expected)
+
+    async def test_bridge_cannot_overwrite_event_type_or_queue_invalid_json(self):
+        class Name(str):
+            pass
+
+        cyclic = {}
+        cyclic["status"] = cyclic
+        async with self.engine.events() as events, asyncio.timeout(3):
+            await anext(events)
+            for name in ("", "type", "not a name", None, "α", "müsic", Name("music")):
+                with self.subTest(name=name), self.assertRaises(ValueError):
+                    self.engine.publish_bridge_status(name, {})
+            for status in (
+                [], None, {1: 2}, {"invalid": object()}, {"level": float("nan")}, cyclic,
+                {"level": float("inf")}, {"level": float("-inf")}, {"nested": [{True: 1}]},
+                {"nested": {None: 2}}, MappingProxyType({}), {"nested": MappingProxyType({})},
+            ):
+                with self.subTest(status=status), self.assertRaises(ValueError):
+                    self.engine.publish_bridge_status("music", status)
+            self.engine.publish_bridge_status("music", {"connected": True})
+            self.assertEqual(await anext(events), {"type": "music_status", "music": {"connected": True}})
+
+    async def test_bridge_nesting_is_bounded_before_any_reader_is_notified(self):
+        async with self.engine.events() as events, asyncio.timeout(3):
+            await anext(events)
+            status = {"connected": True}
+            for depth in range(2, 501):
+                status = {"nested": status}
+                if depth == 32:
+                    self.engine.publish_bridge_status("music", status)
+                    self.assertEqual((await anext(events))["music"], status)
+                elif depth in (33, 500):
+                    with self.assertRaisesRegex(ValueError, "nesting"):
+                        self.engine.publish_bridge_status("music", status)
+            self.engine.publish_bridge_status("music", {})
+            self.assertEqual((await anext(events))["music"], {})
+
+    async def test_bridge_from_another_loop_normalizes_rgb_tuples(self):
+        async def send():
+            self.engine.publish_bridge_status("music", {"colors": [(255, 0, 0)]})
+
+        async with self.engine.events() as events, asyncio.timeout(3):
+            await anext(events)
+            await asyncio.to_thread(asyncio.run, send())
+            self.assertEqual((await anext(events))["music"], {"colors": [[255, 0, 0]]})
+
+    async def test_bridge_validates_but_does_not_deliver_outside_running_lifetime(self):
+        def late_callback():
+            engine.publish_bridge_status("music", {"connected": False})
+            with self.assertRaises(ValueError):
+                engine.publish_bridge_status("music", {"level": float("inf")})
+
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+            DeviceManager, "close_all", side_effect=late_callback,
+        ) as close:
+            engine = EngineRuntime(EngineConfig(data_dir=Path(tmp), auto_discover=False))
+            with patch.object(engine.manager, "initialize_devices", side_effect=late_callback) as initialize:
+                with patch.object(engine.manager, "broadcast") as broadcast:
+                    late_callback()
+                    async with engine:
+                        broadcast.assert_not_called()
+                        engine.publish_bridge_status("music", {})
+                    late_callback()
+                    broadcast.assert_called_once_with("music_status", {"music": {}})
+            initialize.assert_called_once()
+            close.assert_called_once()
+
+    async def test_bridge_notifications_resync_without_becoming_inventory_state(self):
+        async with self.engine.events() as events, asyncio.timeout(3):
+            initial = await anext(events)
+            for value in range(65):
+                self.engine.publish_bridge_status("music", {"value": value})
+            self.assertEqual(await anext(events), initial)
+            self.engine.publish_bridge_status("music", {"value": 66})
+            self.assertEqual((await anext(events))["music"], {"value": 66})
+
+    async def test_bridge_disconnect_after_stop_cannot_publish(self):
+        await self.engine.stop()
+        with patch.object(self.engine.manager, "broadcast") as broadcast:
+            await asyncio.to_thread(self.engine.publish_bridge_status, "music", {"connected": False})
+        broadcast.assert_not_called()
 
     async def test_changes_during_initial_snapshot_are_queued(self):
         snapshot = self.engine.snapshot
