@@ -246,7 +246,9 @@ async with engine.pixel_input() as pixels:
 
 Each frame has one RGB triple per logical pixel, with integer channels from 0 through 255. The input copies and validates the frame before delivery. The driver applies reversal and physical mapping. A push can be skipped by priority or rate limits. Driver I/O errors propagate to the caller. A synchronous receiver thread can call `pixels.push_from_thread(target, frame)` directly. Use `await pixels.push(target, frame)` on the engine loop.
 
-Call `await pixels.release()` to restore the preceding state while keeping the channel reserved. Context exit and engine shutdown wait for in-flight writes and release the channel. The DDP and Art-Net receiver shares one input and keeps packet assembly, universe handling and partial updates in the bridge. Set both receiver ports to zero to supply your own frames while hosting the other bridges.
+Call `await pixels.release()` to restore the preceding state while keeping the channel reserved. Receiver threads can call `pixels.release_from_thread()` after their final frame. Context exit and engine shutdown immediately reject new and queued pushes, wait for in-flight writes, then release the channel. If a restore raises `OSError`, cleanup attempts the remaining devices before surfacing the error.
+
+The DDP and Art-Net receiver shares one input and keeps packet assembly, universe handling and partial updates in the bridge. Set both receiver ports to zero to supply your own frames while hosting the other bridges. Standalone hosts should call `receiver.stop()` from a worker thread (or `await asyncio.to_thread(receiver.stop)` on the engine loop). It joins the receiver and releases its leases without waiting for expiry.
 
 ### Arm the speech visualizer
 

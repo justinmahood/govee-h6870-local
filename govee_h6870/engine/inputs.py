@@ -106,6 +106,9 @@ class PixelTarget:
     _input: PixelInput = field(repr=False)
     _device: H6870Device = field(repr=False)
 
+    def __repr__(self) -> str:
+        return f"PixelTarget(id={self.id!r}, pixel_count={self.pixel_count})"
+
     @property
     def id(self) -> str:
         return self._device.id
@@ -146,12 +149,12 @@ class PixelInput:
         return [_rgb(color) for color in frame]
 
     def _write(self, target: PixelTarget, frame: Frame) -> None:
-        with self._lock:
+        # Removal holds the strand lock through deregistration and close.
+        # Keep the identity check and delivery together under that same lock.
+        with self._lock, target._device._state_lock:
             self._require_open()
-            if self._manager.devices.get(target.id) is not target._device:
+            if target._device._closed or self._manager.devices.get(target.id) is not target._device:
                 raise KeyError(target.id)
-            # Delivery rechecks closure under the strand lock. Never resolve
-            # an old handle to a new device that happens to reuse the ID.
             self._active = True
             target._device.push_external_ddp_frame(frame)
 
@@ -161,16 +164,20 @@ class PixelInput:
             self._check()
         pixels = self._copy(target, frame)
         async with self._operations:
+            self._require_open()
             await drain(asyncio.to_thread(self._write, target, pixels))
 
-    def push_from_thread(self, target: PixelTarget, frame: Frame) -> None:
-        """Synchronous delivery for receiver threads. Use push() on the event loop."""
+    @staticmethod
+    def _require_worker(method: str) -> None:
         try:
             asyncio.get_running_loop()
         except RuntimeError:
-            pass
-        else:
-            raise RuntimeError("Use await push() on the event loop")
+            return
+        raise RuntimeError(f"Use await {method}() on the event loop")
+
+    def push_from_thread(self, target: PixelTarget, frame: Frame) -> None:
+        """Synchronous delivery for receiver threads. Use push() on the event loop."""
+        self._require_worker("push")
         self._write(target, self._copy(target, frame))
 
     async def release(self) -> None:
@@ -179,9 +186,11 @@ class PixelInput:
             self._check()
         async with self._operations:
             self._require_open()
-            await drain(asyncio.to_thread(self._release))
+            await drain(asyncio.to_thread(self.release_from_thread))
 
-    def _release(self) -> None:
+    def release_from_thread(self) -> None:
+        """Drain receiver writes and release leases. Safe to repeat during shutdown."""
+        self._require_worker("release")
         with self._lock:
             if self._active:
                 self._active = False
@@ -193,4 +202,4 @@ class PixelInput:
     async def _close(self) -> None:
         self._begin_close()
         async with self._operations:
-            await asyncio.to_thread(self._release)
+            await drain(asyncio.to_thread(self.release_from_thread))

@@ -30,6 +30,7 @@ class TestPixels(unittest.IsolatedAsyncioTestCase):
             desk, = pixels.targets()
             self.assertIsInstance(desk, PixelTarget)
             self.assertEqual((desk.id, desk.pixel_count), ("desk", 3))
+            self.assertEqual(repr(desk), "PixelTarget(id='desk', pixel_count=3)")
             await pixels.push(desk, self.frame)
             self.assertEqual(await self.desk.virtual_frame(), tuple(self.frame))
             self.assertEqual((await self.desk.snapshot())["mode"], "ddp")
@@ -77,7 +78,10 @@ class TestPixels(unittest.IsolatedAsyncioTestCase):
     async def test_bad_frame_and_wrong_loop_are_rejected_before_driver_io(self):
         async with self.engine.pixel_input() as pixels:
             desk, = pixels.targets()
-            for bad in (None, self.frame[:-1], self.frame + [(1, 2, 3)], [None] * 3, [(1, 2)] * 3,
+            for target in (self.desk, "desk", b"desk"):
+                with self.assertRaises(ValueError):
+                    await pixels.push(target, self.frame)
+            for bad in (None, "rgb", b"rgb", self.frame[:-1], self.frame + [(1, 2, 3)], [None] * 3, [(1, 2)] * 3,
                         [(True, 1, 1)] * 3, [(-1, 2, 3)] * 3, [(1, 2, 256)] * 3, [(0.5, 0, 0)] * 3):
                 with self.assertRaises(ValueError):
                     await pixels.push(desk, bad)
@@ -85,8 +89,117 @@ class TestPixels(unittest.IsolatedAsyncioTestCase):
                 await asyncio.to_thread(asyncio.run, pixels.push(desk, self.frame))
             with self.assertRaisesRegex(RuntimeError, "loop"):
                 pixels.push_from_thread(desk, self.frame)
+            with self.assertRaisesRegex(RuntimeError, "loop"):
+                pixels.release_from_thread()
             self.assertEqual((await self.desk.snapshot())["mode"], "color")
             self.assertEqual(await self.desk.virtual_frame(), self.original)
+
+    async def test_exit_rejects_ready_and_queued_pushes_before_worker_dispatch(self):
+        for queued in (False, True):
+            with self.subTest(queued=queued), patch.object(PixelInput, "_write") as write:
+                async with self.engine.pixel_input() as pixels:
+                    desk, = pixels.targets()
+                    async with pixels._operations:
+                        late = asyncio.create_task(pixels.push(desk, self.frame))
+                        if queued:
+                            await asyncio.sleep(0)  # Wait for push to queue on the lock.
+                with self.assertRaisesRegex(RuntimeError, "closed"):
+                    await late
+                write.assert_not_called()
+
+    async def test_receiver_cannot_push_between_exit_and_async_cleanup(self):
+        close = PixelInput._close
+
+        async def before_cleanup(pixels):
+            try:
+                with self.assertRaisesRegex(RuntimeError, "closed"):
+                    await asyncio.to_thread(pixels.push_from_thread, desk, self.frame)
+            finally:
+                await close(pixels)
+
+        with patch.object(PixelInput, "_close", before_cleanup):
+            async with self.engine.pixel_input() as pixels:
+                desk, = pixels.targets()
+
+    async def test_push_waiting_for_removal_rechecks_registration(self):
+        manager = self.engine.manager
+        dev = manager.devices["desk"]
+        saving, resume, waiting = threading.Event(), threading.Event(), threading.Event()
+        save = manager._save_inventory
+        lock = dev._state_lock
+
+        def blocked_save(inventory):
+            saving.set()
+            self.assertTrue(resume.wait(3))
+            save(inventory)
+
+        class ObservedLock:
+            def __enter__(self):
+                waiting.set()
+                lock.acquire()
+
+            def __exit__(self, *args):
+                lock.release()
+
+        async with self.engine.pixel_input() as pixels:
+            desk, = pixels.targets()
+            with patch.object(manager, "_save_inventory", blocked_save):
+                remove = asyncio.create_task(self.desk.remove())
+                try:
+                    self.assertTrue(await asyncio.to_thread(saving.wait, 2))
+                    # Removal holds the real strand lock until after deregistration.
+                    with patch.object(dev, "_state_lock", ObservedLock()):
+                        write = asyncio.create_task(pixels.push(desk, self.frame))
+                        self.assertTrue(await asyncio.to_thread(waiting.wait, 2))
+                finally:
+                    resume.set()
+                await remove
+                with self.assertRaises(KeyError):
+                    await write
+
+    async def test_driver_failures_reach_both_producers(self):
+        dev = self.engine.manager.devices["desk"]
+        async with self.engine.pixel_input() as pixels:
+            desk, = pixels.targets()
+            with patch.object(dev._output, "write_frame", side_effect=OSError("write failed")):
+                with self.assertRaisesRegex(OSError, "write failed"):
+                    await pixels.push(desk, self.frame)
+                with self.assertRaisesRegex(OSError, "write failed"):
+                    await asyncio.to_thread(pixels.push_from_thread, desk, self.frame)
+            self.assertFalse(dev.has_lease("ddp"))
+
+    async def test_restore_failure_releases_other_devices_and_frees_channel(self):
+        other = await self.engine.add_device(dict(driver="virtual", device_id="bar", pixel_count=3))
+        await other.command({"rgb": [5, 6, 7]})
+        dev = self.engine.manager.devices["desk"]
+        for explicit in (True, False):
+            with self.subTest(explicit=explicit), patch.object(dev, "_restore_saved_state", side_effect=OSError("restore")):
+                with self.assertRaisesRegex(OSError, "restore"):
+                    async with self.engine.pixel_input() as pixels:
+                        for target in pixels.targets():
+                            await pixels.push(target, self.frame)
+                        self.assertEqual(await other.virtual_frame(), tuple(self.frame))
+                        if explicit:
+                            await pixels.release()
+                self.assertEqual(await other.virtual_frame(), ((5, 6, 7),) * 3)
+                self.assertIsNone(self.engine._pixels)
+
+    async def test_stop_clears_input_even_when_restore_fails(self):
+        dev = self.engine.manager.devices["desk"]
+        async with self.engine.pixel_input() as pixels:
+            desk, = pixels.targets()
+            await pixels.push(desk, self.frame)
+            with patch.object(dev, "_restore_saved_state", side_effect=OSError("restore")):
+                with self.assertRaisesRegex(OSError, "restore"):
+                    await self.engine.stop()
+            self.assertIsNone(self.engine._pixels)
+            self.assertTrue(dev._closed)
+            with self.assertRaises(RuntimeError):
+                await pixels.push(desk, self.frame)
+            with self.assertRaises(RuntimeError):
+                await pixels.release()
+            with self.assertRaisesRegex(RuntimeError, "closed"):
+                await asyncio.to_thread(pixels.push_from_thread, desk, self.frame)
 
     async def test_manual_off_and_audio_priority_are_respected(self):
         async with self.engine.pixel_input() as pixels, self.engine.audio_input() as sendspin, \

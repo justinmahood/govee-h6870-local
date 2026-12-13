@@ -425,6 +425,7 @@ class EngineRuntime:
         try:
             yield pixels
         finally:
+            pixels._begin_close()
             try:
                 await drain(pixels._close())
             finally:
@@ -559,8 +560,10 @@ class EngineRuntime:
 
     async def _stop_pixels(self) -> None:
         if self._pixels is not None:
-            await self._pixels._close()
-            self._pixels = None
+            try:
+                await self._pixels._close()
+            finally:
+                self._pixels = None
 
     async def _stop_sessions(self) -> None:
         await asyncio.gather(

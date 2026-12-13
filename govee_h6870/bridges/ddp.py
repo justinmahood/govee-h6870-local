@@ -196,6 +196,8 @@ class DdpArtnetReceiver:
                 s.close()
 
     def stop(self) -> None:
+        """Join the receiver and restore any active frames from a worker thread."""
         self._stop.set()
         if self._thread and self._thread.is_alive():
             self._thread.join()
+        self.pixel_input.release_from_thread()
