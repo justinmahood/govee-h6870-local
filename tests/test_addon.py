@@ -190,7 +190,7 @@ class TestServerMaintenance(unittest.IsolatedAsyncioTestCase):
         entered, release = threading.Event(), threading.Event()
         events = []
 
-        def poll(*, after_command):
+        def poll(*, after_command, final_attempt):
             entered.set()
             release.wait(3)
             events.append("read")

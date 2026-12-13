@@ -138,6 +138,8 @@ class H6870Device:
             raise ValueError("Driver frame size does not match device capabilities")
         self.reverse = reverse
         self._request_readback = request_readback if self.capabilities.status_readback else None
+        self._readback_generation = 0
+        self._readback_fields: set[str] = set()
         self._state_lock = threading.RLock()
         self._io_lock = threading.Lock()
         self._stream_pacer = FramePacer(max(5, min(self.max_fps, int(default_fps))))
@@ -265,13 +267,54 @@ class H6870Device:
         self._map_meta = {}
         return generate_cone_spiral(self._output.pixel_count, turns=self.turns, top_down=self.top_down)
 
-    def poll_status_once(self, *, initial: bool = False, after_command: bool = False, address_changed: bool = False) -> None:
+    def _queue_readback(self, *fields: str) -> None:
+        if not self.capabilities.status_readback:
+            return
+        # Even a standalone device with no scheduler must supersede old reads.
+        self._readback_generation += 1
+        # Coalesce a burst of edits without retrying unrelated external changes.
+        if not self.on and "on" in fields:
+            self._readback_fields.clear()
+        self._readback_fields.update(fields)
+        if self._request_readback:
+            self._request_readback(self)
+
+    def _matches_command(self, reported: dict[str, Any]) -> bool:
+        # Only power is mandatory. White replies can carry placeholder RGB,
+        # and a scene or live source has no single expected solid color.
+        fields = self._readback_fields
+        if "on" in fields and reported["on"] != self.on:
+            return False
+        if "brightness" in fields and reported.get("brightness", self.brightness) != self.brightness:
+            return False
+        if "solid" not in fields:
+            return True
+        if self.mode == "white":
+            return reported.get("kelvin", self.kelvin) == self.kelvin
+        if self.mode == "color":
+            white = self.capabilities.kelvin_range is not None and reported.get("kelvin", 0) != 0
+            return not white and reported.get("rgb", self.rgb) == self.rgb
+        return True
+
+    def poll_status_once(
+        self, *, initial: bool = False, after_command: bool = False, address_changed: bool = False,
+        final_attempt: bool = False,
+    ) -> bool | None:
+        """Publish actual observations. Return False for a command that needs another read."""
         if self._closed or not self.capabilities.status_readback or (not initial and self.mode == "mapper"):
             return
+        generation = self._readback_generation
         # Waiting for a UDP reply must not stall frame delivery.
         with _reply_lock:
-            if self._closed:
-                return
+            with self._state_lock:
+                if self._closed or (not initial and self.mode == "mapper"):
+                    return
+                if generation != self._readback_generation:
+                    # A discovery scan or another strand may have held the port
+                    # through the start of a newer command's settling window.
+                    if address_changed:
+                        self._notify()
+                    return
             try:
                 reported = _validated_status(self._output.read_status())
             except (OSError, ValueError, TypeError, KeyError, OverflowError):
@@ -280,9 +323,16 @@ class H6870Device:
             with self._state_lock:
                 if self._closed:
                     return
+                if generation != self._readback_generation:
+                    # A newer write has its own settling window and readback.
+                    if address_changed:
+                        self._notify()
+                    return
                 if reported is None:
                     if after_command:
-                        return
+                        if final_attempt:
+                            self._readback_fields.clear()
+                        return False
                     self._missed_polls += 1
                     if self._missed_polls >= 3 and self.reachable:
                         self.reachable = False
@@ -308,6 +358,11 @@ class H6870Device:
                     self.mode = self._last_solid_mode if self.on else "off"
                 elif changed or address_changed:
                     self._notify()
+                if after_command:
+                    settled = self._matches_command(reported)
+                    if settled or final_attempt:
+                        self._readback_fields.clear()
+                    return settled
 
     def _set_address(self, ip: str) -> None:
         with _reply_lock, self._state_lock, self._io_lock:
@@ -445,6 +500,7 @@ class H6870Device:
                 except OSError as exc:
                     self._stream_status.last_error = f"{self._stream_status.last_error}. Restore failed: {exc}"
                     _LOGGER.warning("Could not restore %s after stream failure: %s", self.id, exc)
+                self._queue_readback("on", "brightness", "solid")
             self._notify()
 
         def step(elapsed: float) -> float:
@@ -511,8 +567,7 @@ class H6870Device:
             ):
                 self.mode = self._last_solid_mode if self.on else "off"
                 self.effect = ""
-            if self._request_readback:
-                self._request_readback(self)
+            self._queue_readback("on", "brightness", "solid")
             self._notify()
             raise
 
@@ -562,8 +617,7 @@ class H6870Device:
             self.mode = "off"
             self.effect = ""
             self.ddp_fps = 0.0
-            if self._request_readback:
-                self._request_readback(self)
+            self._queue_readback("on")
             self._notify()
             return self.to_dict()
 
@@ -576,6 +630,7 @@ class H6870Device:
                 self._baseline["brightness"] = self.brightness
 
         manual = True
+        replayed_scene = False
         if "effect" in cmd:
             self._start_stream(cmd["effect"], preset=cmd.get("stream_preset"))
             self.on, self.mode, self.effect = True, "stream", cmd["effect"]
@@ -632,13 +687,23 @@ class H6870Device:
                 scene = self.catalog.find(self.effect)
                 if scene and scene.get("customizable"):
                     self._play_onboard_scene(scene)
+                    replayed_scene = True
 
         if manual:
             self._restore_dimmed_brightness()
             self._clear_owner()
             self._manual_off = False
-        if self._request_readback and cmd.keys() & {"on", "brightness", "rgb", "kelvin", "effect", "scene", "stop_effect"}:
-            self._request_readback(self)
+        fields = cmd.keys() & {"on", "brightness"}
+        if manual or replayed_scene:
+            fields.add("on")
+            if self.mode == "stream":
+                fields.add("brightness")
+            if self.mode in ("color", "white"):
+                fields.add("solid")
+                if "rgb" not in cmd and "kelvin" not in cmd:
+                    fields.add("brightness")  # Restoring a solid writes both.
+        if fields:
+            self._queue_readback(*fields)
         self._notify()
         return self.to_dict()
 
@@ -994,7 +1059,10 @@ class H6870Device:
             if prev["effect"] in self.stream_effect_names():
                 self.apply_command({"effect": prev["effect"]})
             else:
-                self._apply_solid_color()
+                try:
+                    self._apply_solid_color()
+                finally:
+                    self._queue_readback("on", "brightness", "solid")
                 self._notify()
         elif self.capabilities.kelvin_range is not None and prev.get("mode") == "white" and prev.get("kelvin"):
             self.apply_command({"kelvin": prev["kelvin"]})
