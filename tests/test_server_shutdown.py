@@ -26,6 +26,78 @@ class TestServerShutdown(AioHTTPTestCase):
         self.assertEqual(response.status, 503)
         self.assertEqual(await response.json(), {"error": "The engine is not running"})
 
+    async def test_layout_routes_share_runtime_results_and_stop_with_the_engine(self):
+        engine = self.app[KEY_RUNTIME]
+        desk = engine.devices["desk"]
+        room = await engine.create_group(name="Room", member_ids=["desk"])
+        paths = [
+            ("/api/devices/desk", desk, "desk_3d.xmodel"),
+            (f"/api/groups/{room.id}", room, f"{room.id}_unified_3d.xmodel"),
+        ]
+        for path, target, filename in paths:
+            layout = await self.client.get(path + "/map")
+            self.assertEqual(layout.status, 200)
+            self.assertEqual(await layout.json(), await target.map_info())
+            download = await self.client.get(path + "/xmodel")
+            self.assertEqual(download.status, 200)
+            self.assertEqual(download.content_type, "application/xml")
+            self.assertEqual(download.headers["Content-Disposition"], f'attachment; filename="{filename}"')
+            self.assertEqual(await download.text(), await target.export_xmodel())
+        await engine.stop()
+        for path, _, _ in paths:
+            for suffix in ("/map", "/xmodel"):
+                await self.assert_unavailable(await self.client.get(path + suffix))
+
+    async def test_missing_and_expired_layouts_keep_json_and_download_errors(self):
+        engine = self.app[KEY_RUNTIME]
+        room = await engine.create_group(name="Room", member_ids=["desk"])
+
+        async def missing(path, kind):
+            layout = await self.client.get(path + "/map")
+            self.assertEqual(layout.status, 404)
+            self.assertEqual(await layout.json(), {"error": f"{kind} not found"})
+            download = await self.client.get(path + "/xmodel")
+            self.assertEqual(download.status, 404)
+            self.assertEqual(download.content_type, "text/plain")
+            self.assertEqual(await download.text(), f"{kind} not found")
+
+        await missing("/api/devices/missing", "Device")
+        await missing("/api/groups/missing", "Group")
+        with (
+            patch.object(RuntimeTarget, "map_info", side_effect=KeyError("removed")) as layout,
+            patch.object(RuntimeTarget, "export_xmodel", side_effect=KeyError("removed")) as export,
+        ):
+            await missing("/api/devices/desk", "Device")
+            await missing(f"/api/groups/{room.id}", "Group")
+            self.assertEqual((layout.await_count, export.await_count), (2, 2))
+
+    async def test_shutdown_drains_an_accepted_download_without_blocking_http(self):
+        engine = self.app[KEY_RUNTIME]
+        device = engine.manager.devices["desk"]
+        entered, release = threading.Event(), threading.Event()
+
+        def export():
+            entered.set()
+            self.assertTrue(release.wait(5))
+            return "<custommodel/>"
+
+        with patch.object(device, "export_xmodel", export):
+            request = asyncio.create_task(self.client.get("/api/devices/desk/xmodel"))
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                stopping = asyncio.create_task(engine.stop())
+                async with asyncio.timeout(2):
+                    while engine.running:
+                        await asyncio.sleep(0)
+                    await self.assert_unavailable(await self.client.get("/api/devices/desk/map"))
+                    self.assertFalse(stopping.done())
+            finally:
+                release.set()
+            response = await request
+            await stopping
+        self.assertEqual(response.status, 200)
+        self.assertEqual(await response.text(), "<custommodel/>")
+
     async def test_commands_in_body_read_and_requests_after_stop(self):
         engine = self.app[KEY_RUNTIME]
         room = await engine.create_group(name="Room", member_ids=["desk"])

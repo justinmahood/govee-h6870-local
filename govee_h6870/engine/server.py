@@ -273,6 +273,28 @@ def create_app(
             return web.json_response({"error": "Virtual device not found"}, status=404)
         return web.json_response({"id": dev.id, "pixels": pixels}, headers={"Cache-Control": "no-store"})
 
+    async def _target_map(req: web.Request, kind: str) -> web.Response:
+        targets = runtime.groups if kind == "group" else runtime.devices
+        try:
+            layout = await targets[req.match_info["id"]].map_info()
+        except KeyError:
+            return web.json_response({"error": f"{kind.title()} not found"}, status=404)
+        return web.json_response(layout)
+
+    async def _target_xmodel(req: web.Request, kind: str) -> web.Response:
+        targets = runtime.groups if kind == "group" else runtime.devices
+        try:
+            target = targets[req.match_info["id"]]
+            xml = await target.export_xmodel()
+        except KeyError:
+            return web.Response(status=404, text=f"{kind.title()} not found")
+        suffix = "unified_3d" if kind == "group" else "3d"
+        return web.Response(
+            text=xml,
+            content_type="application/xml",
+            headers={"Content-Disposition": f'attachment; filename="{target.id}_{suffix}.xmodel"'},
+        )
+
     async def _edit_target(req: web.Request, kind: str) -> web.Response:
         target_id = req.match_info["id"]
         try:
@@ -337,21 +359,10 @@ def create_app(
             return web.json_response({"error": str(exc), "members": exc.members}, status=502)
 
     async def handle_group_map(req: web.Request) -> web.Response:
-        grp = manager.groups.get(req.match_info["id"])
-        if not grp:
-            return web.json_response({"error": "Group not found"}, status=404)
-        return web.json_response(await asyncio.to_thread(grp.get_map_info))
+        return await _target_map(req, "group")
 
     async def handle_group_xmodel(req: web.Request) -> web.Response:
-        grp = manager.groups.get(req.match_info["id"])
-        if not grp:
-            return web.Response(status=404, text="Group not found")
-        xml = await asyncio.to_thread(grp.export_xmodel)
-        return web.Response(
-            text=xml,
-            content_type="application/xml",
-            headers={"Content-Disposition": f'attachment; filename="{grp.id}_unified_3d.xmodel"'},
-        )
+        return await _target_xmodel(req, "group")
 
     async def handle_group_mapper_pattern(req: web.Request) -> web.Response:
         grp = manager.groups.get(req.match_info["id"])
@@ -415,22 +426,10 @@ def create_app(
             return web.json_response({"error": f"Command failed for {dev_id}"}, status=502)
 
     async def handle_xmodel(req: web.Request) -> web.Response:
-        dev_id = req.match_info["id"]
-        dev = manager.devices.get(dev_id)
-        if not dev:
-            return web.Response(status=404, text="Device not found")
-        xml = dev.export_xmodel()
-        return web.Response(
-            text=xml,
-            content_type="application/xml",
-            headers={"Content-Disposition": f'attachment; filename="{dev.id}_3d.xmodel"'},
-        )
+        return await _target_xmodel(req, "device")
 
     async def handle_device_map(req: web.Request) -> web.Response:
-        dev = manager.devices.get(req.match_info["id"])
-        if not dev:
-            return web.json_response({"error": "Device not found"}, status=404)
-        return web.json_response(dev.get_map_info())
+        return await _target_map(req, "device")
 
     async def handle_mapper_pattern(req: web.Request) -> web.Response:
         dev = manager.devices.get(req.match_info["id"])
