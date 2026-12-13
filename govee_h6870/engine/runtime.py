@@ -7,6 +7,7 @@ from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass
+import json
 import math
 from types import MappingProxyType
 from typing import Any, Self, TypedDict, TypeVar
@@ -440,6 +441,26 @@ class EngineRuntime:
     async def list_groups(self) -> list[dict[str, Any]]:
         """Read detached group state without copying individual devices."""
         return (await self._call(lambda: self._snapshot(devices=False)))["groups"]
+
+    def publish_bridge_status(self, name: str, status: dict[str, Any]) -> None:
+        """Post a public status change from the engine loop or a bridge worker.
+
+        Notifications are transient. Callbacks outside the running lifetime are
+        ignored so a disconnect during shutdown cannot restart delivery.
+        """
+        if not self.running:
+            return
+        if not isinstance(name, str) or not name.isascii() or not name.isidentifier() or name == "type":
+            raise ValueError("Expected an ASCII bridge identifier other than 'type'")
+        # Validate before waking any readers. Legacy queue delivery can happen
+        # after the producer has reused its status dictionary.
+        try:
+            payload = json.loads(json.dumps(status, allow_nan=False))
+        except (TypeError, ValueError, RecursionError) as exc:
+            raise ValueError("Bridge status must be a finite JSON object") from exc
+        if not isinstance(payload, dict) or payload != status:
+            raise ValueError("Bridge status must be a JSON object with string keys")
+        self.manager.broadcast(f"{name}_status", {name: payload})
 
     @asynccontextmanager
     async def events(self) -> AsyncIterator[AsyncIterator[dict[str, Any]]]:
