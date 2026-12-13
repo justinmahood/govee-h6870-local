@@ -7,7 +7,6 @@ from collections.abc import AsyncIterator, Callable, Mapping
 from contextlib import AsyncExitStack, asynccontextmanager
 from copy import deepcopy
 from dataclasses import dataclass
-import json
 import math
 from pathlib import Path
 from types import MappingProxyType
@@ -30,6 +29,30 @@ from .registration import copy_config, validate_device_metadata
 from .speech import SpeechActivation
 
 _T = TypeVar("_T")
+
+
+def _copy_status(value: Any, depth: int = 0) -> Any:
+    """Detach JSON values with ample headroom for each subscriber's deepcopy."""
+    if value is None or type(value) in (bool, str):
+        return value
+    if type(value) is int:
+        # Honor Python's integer-to-decimal limit before a WebSocket encodes it.
+        str(value)
+        return value
+    if type(value) is float and math.isfinite(value):
+        return value
+    if depth >= 32:
+        raise ValueError("Bridge status exceeds 32 levels of nesting or contains a cycle")
+    if type(value) is dict:
+        result = {}
+        for key, item in value.items():
+            if type(key) is not str:
+                raise ValueError("Bridge status keys must be strings")
+            result[key] = _copy_status(item, depth + 1)
+        return result
+    if type(value) in (list, tuple):
+        return [_copy_status(item, depth + 1) for item in value]
+    raise ValueError("Bridge status values must be finite JSON values")
 
 
 def _finite_number(value: Any, field: str) -> float:
@@ -452,22 +475,16 @@ class EngineRuntime:
     def publish_bridge_status(self, name: str, status: dict[str, Any]) -> None:
         """Post a public status change from the engine loop or a bridge worker.
 
-        Notifications are transient. Callbacks outside the running lifetime are
-        ignored so a disconnect during shutdown cannot restart delivery.
+        Validate even outside the running lifetime, but only deliver while
+        running. Tuples become JSON arrays, including RGB color triples.
         """
-        if not self.running:
-            return
-        if not isinstance(name, str) or not name.isascii() or not name.isidentifier() or name == "type":
+        if type(name) is not str or not name.isascii() or not name.isidentifier() or name == "type":
             raise ValueError("Expected an ASCII bridge identifier other than 'type'")
-        # Validate before waking any readers. Legacy queue delivery can happen
-        # after the producer has reused its status dictionary.
-        try:
-            payload = json.loads(json.dumps(status, allow_nan=False))
-        except (TypeError, ValueError, RecursionError) as exc:
-            raise ValueError("Bridge status must be a finite JSON object") from exc
-        if not isinstance(payload, dict) or payload != status:
-            raise ValueError("Bridge status must be a JSON object with string keys")
-        self.manager.broadcast(f"{name}_status", {name: payload})
+        if type(status) is not dict:
+            raise ValueError("Bridge status must be a JSON object")
+        payload = _copy_status(status)
+        if self.running:
+            self.manager.broadcast(f"{name}_status", {name: payload})
 
     @asynccontextmanager
     async def events(self) -> AsyncIterator[AsyncIterator[dict[str, Any]]]:

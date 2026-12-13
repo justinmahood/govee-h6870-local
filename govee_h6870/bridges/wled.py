@@ -662,6 +662,8 @@ class WledBridge:
     # ---------- WLED AudioSync V2 UDP Receiver ----------
 
     def _on_audiosync_packet(self, pkt: dict[str, Any]) -> None:
+        if self._stop:
+            return
         now = time.monotonic()
         was_active = self._audiosync_active
         self._audiosync_last_rx = now
@@ -726,6 +728,7 @@ class WledBridge:
             raise
 
     async def _start_listeners(self) -> None:
+        previous = self.status_dict()
         await drain(asyncio.to_thread(self._controller_mac))
         self._stop = False
 
@@ -789,6 +792,12 @@ class WledBridge:
         # 3. Optional mDNS `_wled._tcp.local.` advertisement
         if self.mdns_enabled:
             await self._start_mdns()
+        self._publish_if_changed(previous)
+
+    def _publish_if_changed(self, previous: dict[str, Any]) -> None:
+        status = self.status_dict()
+        if status != previous:
+            self._publish(status)
 
     async def _start_mdns(self) -> None:
         try:
@@ -828,6 +837,7 @@ class WledBridge:
             _LOGGER.warning("WLED mDNS advertisement failed: %s", exc)
 
     async def stop(self) -> None:
+        previous = self.status_dict()
         self._stop = True
         try:
             await drain(self._shutdown())
@@ -836,12 +846,14 @@ class WledBridge:
                 stack, self._owned_audio = self._owned_audio, None
                 self.audio_input = None
                 await drain(stack.aclose())
+            self._publish_if_changed(previous)
 
     async def _shutdown(self) -> None:
         if self._udp_transport:
             self._udp_transport.close()
             self._udp_transport = None
         self._audiosync_active = False
+        self._audio.playing = False
         try:
             if self._render_task:
                 try:

@@ -406,11 +406,13 @@ For a long-running consumer, use `async for event in events`. Replace both lists
 
 Each reader can have up to 64 queued changes. If a reader falls behind, the engine discards its backlog and supplies a fresh inventory snapshot on its next read. Other readers continue independently. Intermediate changes and host notifications can be lost. Use command results to verify delivery.
 
-An embedded bridge can publish a public status change from an event callback or a worker thread. For example, `engine.publish_bridge_status("music", {"connected": True})` delivers `{"type": "music_status", "music": {"connected": True}}` to current subscribers. Use an ASCII identifier other than `type` and a JSON object with string keys and finite values. Keep credentials and pairing tokens out of the payload. The runtime copies the status before returning and ignores callbacks before startup or after shutdown begins.
+An embedded bridge can publish a public status change from an event callback or a worker thread. For example, `engine.publish_bridge_status("music", {"connected": True})` delivers `{"type": "music_status", "music": {"connected": True}}` to current subscribers. Use an ASCII identifier other than `type` and a plain dictionary with string keys and finite JSON values. The runtime copies up to 32 levels of containers, including the outer dictionary, and converts tuples such as RGB triples to lists. Invalid data raises `ValueError` even outside the running lifetime. Delivery begins after startup and ends when shutdown starts. Keep credentials and pairing tokens out of the payload.
 
 The bridge owns the current status. Hosts that include it in a UI should read it directly when preparing initial and recovery snapshots. Publish on changes such as connecting or disconnecting. Audio samples and pixels use the dedicated input APIs.
 
-`BridgeServices.status()` returns the current public `sendspin` and `wled` objects. The HTTP host uses these for `/api/info` and every WebSocket snapshot. Between snapshots the bridges publish `sendspin_status` and `wled_status` changes. Pairing tokens are available only through the dedicated `GET /api/sendspin` response.
+`BridgeServices.status()` returns the current public `sendspin` and `wled` objects. The HTTP host uses these for `/api/info` and every WebSocket snapshot. Between snapshots the bridges publish `sendspin_status` and `wled_status` changes, including stream timeouts and changes to WLED listeners. Pairing tokens are available only through the dedicated `GET /api/sendspin` response.
+
+`POST /api/sendspin` accepts a JSON object with optional integer `latency_ms` and boolean `reconnect` fields. The bridge clamps latency to −500 through 2000 ms. Invalid input returns HTTP 400 before applying either change. A stopped runtime returns HTTP 503.
 
 ## Runtime and storage
 
