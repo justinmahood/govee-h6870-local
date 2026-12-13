@@ -214,6 +214,32 @@ xml = await room.export_xmodel()
 
 Save `xml` as a UTF-8 `.xmodel` file to import the layout into xLights. The exporter snapshots the original coordinates and name before building the XML, replacing characters that XML 1.0 disallows with the Unicode replacement character. Each call reads the target independently, so an edit between calls can change the exported layout.
 
+### Calibrate from fixed camera angles
+
+For each angle, use a unique session ID when addressing the raw controller pixels. Use the same ID through release. On groups the indices continue across strands in member order. The camera application supplies normalized image coordinates for visible pixels.
+
+```python
+from uuid import uuid4
+
+async def capture(target, angle, detect):
+    session = uuid4().hex
+    count = (await target.snapshot())["capabilities"]["calibration_pixel_count"]
+    points = []
+    try:
+        await target.show_calibration_pattern("off", arm=True, session=session)
+        for k in range(count):
+            await target.show_calibration_pattern("single", k=k, session=session)
+            position = await detect()  # Wait for the image to settle and locate the lit pixel.
+            if position is not None:
+                u, v = position
+                points.append({"index": k, "u": u, "v": v})
+    finally:
+        await target.show_calibration_pattern("release", session=session)
+    return await target.add_calibration_capture(angle, points)
+```
+
+Pass the angle in degrees, `u` from −1 at the left to 1 at the right and `v` from 0 at the bottom to 1 at the top. A repeat angle replaces the previous view. Inspect `(await target.map_info())["pending_captures"]` and use `await target.solve_calibration()` to save and activate the map. Use `await target.reset_calibration()` to clear pending views. Add `clear_saved=True` to also delete the saved map.
+
 ### List onboard scenes
 
 Use `await engine.scene_catalog()` to get a `SceneCatalogSnapshot` containing `scenes` in catalog order and `favorite_scenes` as a list of labels. Each scene includes its display label, name, category, numeric code, type and whether it can be customized. The runtime returns independent copies and keeps the encoded controller payloads private.
