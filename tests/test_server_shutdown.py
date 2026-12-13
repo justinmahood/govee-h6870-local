@@ -244,16 +244,43 @@ class TestServerShutdown(AioHTTPTestCase):
         self.assertNotEqual((await engine.devices["desk"].snapshot())["music_visualizer"], "Glow")
         self.assertNotEqual((await save(draft))["id"], preset["id"])
 
+    async def test_scene_catalog_feeds_rest_and_both_websocket_snapshots(self):
+        engine = self.app[KEY_RUNTIME]
+        catalog = await engine.scene_catalog()
+        rows = catalog["scenes"][:2]
+        labels = [row["label"] for row in rows]
+        subset = {"scenes": rows, "favorite_scenes": labels[1:]}
+        with patch.object(engine, "scene_catalog", return_value=subset):
+            scenes = await self.client.get("/api/scenes")
+            self.assertEqual(await scenes.json(), {"scenes": rows})
+            info = await (await self.client.get("/api/info")).json()
+            self.assertEqual((info["scene_count"], info["favorite_scenes"]), (2, labels[1:]))
+            async with self.client.ws_connect("/ws") as ws, asyncio.timeout(3):
+                self.assertEqual((await ws.receive_json())["all_scenes"], labels)
+                for i in range(100):
+                    engine.manager.broadcast("counter", {"value": i})
+                while (message := await ws.receive_json())["type"] != "snapshot":
+                    pass
+                self.assertEqual(message["all_scenes"], labels)
+        await engine.stop()
+        await self.assert_unavailable(await self.client.get("/api/scenes"))
+
     async def test_stop_during_websocket_catalog_read(self):
-        await self._stop_during_catalog_read(recovery=False)
+        await self._stop_during_catalog_read("preset_catalog", recovery=False)
 
     async def test_stop_during_recovery_catalog_read(self):
-        await self._stop_during_catalog_read(recovery=True)
+        await self._stop_during_catalog_read("preset_catalog", recovery=True)
 
-    async def _stop_during_catalog_read(self, *, recovery):
+    async def test_stop_during_initial_scene_catalog_read(self):
+        await self._stop_during_catalog_read("scene_catalog", recovery=False)
+
+    async def test_stop_during_recovery_scene_catalog_read(self):
+        await self._stop_during_catalog_read("scene_catalog", recovery=True)
+
+    async def _stop_during_catalog_read(self, method, *, recovery):
         engine = self.app[KEY_RUNTIME]
         entered, release = asyncio.Event(), asyncio.Event()
-        catalog = engine.preset_catalog
+        catalog = getattr(engine, method)
         block = not recovery
 
         async def blocked():
@@ -264,7 +291,7 @@ class TestServerShutdown(AioHTTPTestCase):
             await release.wait()
             return result
 
-        with self.assertNoLogs("aiohttp.server", level="ERROR"), patch.object(engine, "preset_catalog", blocked):
+        with self.assertNoLogs("aiohttp.server", level="ERROR"), patch.object(engine, method, blocked):
             async with self.client.ws_connect("/ws") as ws, asyncio.timeout(3):
                 if recovery:
                     self.assertEqual((await ws.receive_json())["type"], "snapshot")

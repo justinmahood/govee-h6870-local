@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
-from govee_h6870.engine import DriverRegistry, EngineConfig, EngineRuntime, GroupCommandError
+from govee_h6870.engine import DriverRegistry, EngineConfig, EngineRuntime, GroupCommandError, SceneCatalogSnapshot
 from govee_h6870.outputs import H6870Driver
 from govee_h6870.rendering.spatial import export_xlights_xml
 
@@ -71,6 +71,32 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
                 await asyncio.to_thread(asyncio.run, engine.snapshot())
         with self.assertRaises(RuntimeError):
             await engine.snapshot()
+
+    async def test_scene_catalog_is_detached_and_independent_of_target_capabilities(self):
+        engine = EngineRuntime(self.config)
+        with self.assertRaises(RuntimeError):
+            await engine.scene_catalog()
+        async with engine:
+            with self.assertRaisesRegex(RuntimeError, "loop"):
+                await asyncio.to_thread(asyncio.run, engine.scene_catalog())
+            catalog: SceneCatalogSnapshot = await engine.scene_catalog()
+            labels = [row["label"] for row in catalog["scenes"]]
+            favorites = catalog["favorite_scenes"].copy()
+            self.assertTrue(favorites)
+            self.assertTrue(set(favorites).issubset(labels))
+            keys = {"name", "label", "category", "code", "type", "customizable"}
+            for row in catalog["scenes"]:
+                self.assertEqual(set(row), keys)
+            catalog["scenes"][0]["label"] = "Edited"
+            catalog["scenes"].clear()
+            catalog["favorite_scenes"].clear()
+            fresh = await engine.scene_catalog()
+            self.assertEqual([row["label"] for row in fresh["scenes"]], labels)
+            self.assertEqual(fresh["favorite_scenes"], favorites)
+            with self.assertRaisesRegex(ValueError, "onboard scenes"):
+                await engine.devices["desk"].command({"scene": favorites[0]})
+        with self.assertRaises(RuntimeError):
+            await engine.scene_catalog()
 
     async def test_map_metadata_is_detached_and_export_uses_original_coordinates(self):
         # Just below a voxel boundary. Rounding the map to four decimal
