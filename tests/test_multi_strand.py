@@ -388,9 +388,8 @@ class TestMultiStrandServer(AioHTTPTestCase):
         engine = self.app[KEY_RUNTIME]
         await asyncio.to_thread(engine.manager.add_virtual_device, {"device_id": "desk", "pixel_count": 2})
         desk = engine.devices["desk"]
-        store = engine.manager.preset_store
         layers = [{"generator": "helix", "blend": "add", "opacity": 1.0, "params": {}}]
-        old = await asyncio.to_thread(store.save, {"name": "Before", "category": "both", "layers": layers})
+        old = await engine.save_preset({"name": "Before", "category": "both", "layers": layers})
         entered, resume = asyncio.Event(), asyncio.Event()
         send = web.WebSocketResponse.send_json
 
@@ -412,8 +411,8 @@ class TestMultiStrandServer(AioHTTPTestCase):
                     room = await engine.create_group(name="Room", member_ids=["desk"])
                     await desk.command({"brightness": 26})
                     self.app[KEY_SENDSPIN].pairing_token = "sensitive"
-                    await asyncio.to_thread(store.delete, old.id)
-                    await asyncio.to_thread(store.save, {"name": "After", "category": "both", "layers": layers})
+                    await engine.delete_preset(old["preset"]["id"])
+                    await engine.save_preset({"name": "After", "category": "both", "layers": layers})
                 finally:
                     resume.set()
 

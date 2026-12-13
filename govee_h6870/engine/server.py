@@ -21,7 +21,7 @@ from ..bridges import BridgeServices, DdpArtnetReceiver, SendspinVisualizerBridg
 from ..effects.mapper_sfm import RedBlueCodebook, TernaryCodebook, solve_sfm_keyframes
 from ..protocol import LED_COUNT, PALETTES, RAZER_COUNT
 from ..rendering import generate_cone_spiral
-from ..rendering.audio import MUSIC_VISUALIZERS, SPEECH_MOODS
+from ..rendering.audio import SPEECH_MOODS
 from ..rendering.composer import (
     STARTER_TEMPLATES,
     ComposedEffectRenderer,
@@ -29,7 +29,6 @@ from ..rendering.composer import (
     SyntheticAudioGenerator,
     designer_schema_dict,
 )
-from ..rendering.spatial import STREAM_EFFECTS
 from .config import EngineConfig, atomic_write_json, parse_cli_args
 from .device_manager import DeviceManager, H6870Device
 from .groups import GroupCommandError, StrandGroup
@@ -210,11 +209,13 @@ def create_app(
             headers={"Cache-Control": "no-cache"},
         )
 
-    def _all_stream_names() -> list[str]:
-        return [*STREAM_EFFECTS.keys(), *manager.preset_store.stream_names()]
-
-    def _all_music_names() -> list[str]:
-        return [*MUSIC_VISUALIZERS, *manager.preset_store.music_names()]
+    async def _preset_info() -> dict[str, Any]:
+        catalog = await runtime.preset_catalog()
+        return {
+            "custom_presets": catalog["presets"],
+            "stream_effects": catalog["stream_effects"],
+            "music_visualizers": catalog["music_visualizers"],
+        }
 
     async def handle_info(_req: web.Request) -> web.Response:
         return web.json_response(
@@ -223,11 +224,9 @@ def create_app(
                 "version": VERSION,
                 "ddp_port": int(opts.get("ddp_port", 4048)),
                 "artnet_port": int(opts.get("artnet_port", 6454)),
-                "stream_effects": _all_stream_names(),
-                "music_visualizers": _all_music_names(),
+                **await _preset_info(),
                 "speech_moods": list(SPEECH_MOODS),
                 "ha_speech_available": bool(_read_supervisor_token()),
-                "custom_presets": manager.preset_store.list_dicts(),
                 "palettes": list(PALETTES.keys()),
                 "favorite_scenes": manager.catalog.favorite_labels(),
                 "scene_count": len(manager.catalog.scenes),
@@ -489,49 +488,28 @@ def create_app(
     async def handle_presets_list(_req: web.Request) -> web.Response:
         return web.json_response(
             {
-                "presets": manager.preset_store.list_dicts(),
+                "presets": await runtime.list_presets(),
                 "templates": STARTER_TEMPLATES,
                 "schema": designer_schema_dict(),
             }
         )
 
     async def handle_presets_save(req: web.Request) -> web.Response:
-        body = await req.json()
         try:
-            preset = await asyncio.to_thread(manager.preset_store.save, body)
+            change = await runtime.save_preset(await _json_object(req))
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
-        manager.broadcast(
-            "presets_update",
-            {
-                "presets": manager.preset_store.list_dicts(),
-                "stream_effects": _all_stream_names(),
-                "music_visualizers": _all_music_names(),
-            },
-        )
-        await asyncio.to_thread(manager.broadcast_all_devices)
-        if manager.groups:
-            manager.broadcast("groups_update", {"groups": await asyncio.to_thread(manager.list_groups)})
-        return web.json_response({"preset": preset.to_dict(), "presets": manager.preset_store.list_dicts()})
+        return web.json_response(change)
 
     async def handle_presets_delete(req: web.Request) -> web.Response:
         pid = req.match_info["id"]
-        removed = await asyncio.to_thread(manager.preset_store.delete, pid)
-        if removed is None:
+        try:
+            change = await runtime.delete_preset(pid)
+        except KeyError:
             return web.json_response({"error": f"Preset {pid!r} not found"}, status=404)
-        await asyncio.to_thread(manager.on_preset_deleted, removed.name)
-        manager.broadcast(
-            "presets_update",
-            {
-                "presets": manager.preset_store.list_dicts(),
-                "stream_effects": _all_stream_names(),
-                "music_visualizers": _all_music_names(),
-            },
-        )
-        await asyncio.to_thread(manager.broadcast_all_devices)
-        if manager.groups:
-            manager.broadcast("groups_update", {"groups": await asyncio.to_thread(manager.list_groups)})
-        return web.json_response({"deleted": removed.id, "presets": manager.preset_store.list_dicts()})
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        return web.json_response({"deleted": change["preset"]["id"], "presets": change["presets"]})
 
     @websocket
     async def handle_ws_designer(ws: web.WebSocketResponse) -> None:
@@ -1043,20 +1021,20 @@ def create_app(
                     **event,
                     "version": VERSION,
                     "palettes": list(PALETTES.keys()),
-                    "stream_effects": _all_stream_names(),
-                    "music_visualizers": _all_music_names(),
-                    "custom_presets": manager.preset_store.list_dicts(),
+                    **await _preset_info(),
                     "sendspin": sendspin.status_dict(),
                     "wled": wled.status_dict(),
                     "all_scenes": manager.catalog.all_labels(),
                 }
+                if not runtime.running:
+                    raise EngineNotRunningError("The engine is not running")
             await send_json(event)
 
-        async with runtime.events() as events, asyncio.TaskGroup() as tasks:
+        async with runtime.events() as events:
             # Never let a command reply overtake the first snapshot.
             initial = await anext(events, None)
             if initial is None:
-                return
+                raise EngineNotRunningError("The engine is not running")
             try:
                 await send_update(initial)
             except ConnectionError:
@@ -1066,56 +1044,58 @@ def create_app(
                 try:
                     async for event in events:
                         await send_update(event)
-                except ConnectionError:
+                except (ConnectionError, EngineNotRunningError):
                     pass
                 # Wake the receiver if the engine ends or the writer disconnects.
-                await ws.close()
+                code = aiohttp.WSCloseCode.OK if runtime.running else aiohttp.WSCloseCode.GOING_AWAY
+                await ws.close(code=code)
 
-            send_task = tasks.create_task(sender(), name="strand-ws-updates")
-            try:
-                async for msg in ws:
-                    if msg.type == WSMsgType.TEXT:
-                        try:
-                            payload = json.loads(msg.data)
-                        except (json.JSONDecodeError, RecursionError):
-                            await send_json({"type": "error", "message": "Invalid JSON"})
-                            continue
-                        if not isinstance(payload, dict):
-                            await send_json({"type": "error", "message": "Expected a JSON object"})
-                            continue
-                        if payload.get("type") in ("command", "group_command"):
-                            group = payload["type"] == "group_command"
-                            target_id = payload.get("group_id" if group else "device_id")
+            async with asyncio.TaskGroup() as tasks:
+                send_task = tasks.create_task(sender(), name="strand-ws-updates")
+                try:
+                    async for msg in ws:
+                        if msg.type == WSMsgType.TEXT:
                             try:
-                                targets = runtime.groups if group else runtime.devices
-                                target = targets.get(target_id) if isinstance(target_id, str) else None
-                                if target is None:
-                                    raise KeyError(target_id)
-                                data = payload.get("data")
-                                if not isinstance(data, dict):
-                                    raise ValueError("A light command must be a JSON object")
-                                await target.command(data)
-                            except EngineNotRunningError as exc:
-                                await send_json({"type": "error", "message": str(exc)})
-                                break
-                            except KeyError:
-                                await send_json({"type": "error", "message": "Unknown command target"})
-                            except GroupCommandError as exc:
-                                await send_json({
-                                    "type": "error", "message": str(exc),
-                                    "group_id": target_id, "members": exc.members,
-                                })
-                            except Exception as exc:
-                                await send_json({"type": "error", "message": str(exc)})
-                        elif payload.get("type") == "ping":
-                            await send_json({"type": "pong"})
-                    elif msg.type == WSMsgType.ERROR:
-                        break
-            except ConnectionError:
-                # A peer or the sender may close while a command is in flight.
-                pass
-            finally:
-                send_task.cancel()
+                                payload = json.loads(msg.data)
+                            except (json.JSONDecodeError, RecursionError):
+                                await send_json({"type": "error", "message": "Invalid JSON"})
+                                continue
+                            if not isinstance(payload, dict):
+                                await send_json({"type": "error", "message": "Expected a JSON object"})
+                                continue
+                            if payload.get("type") in ("command", "group_command"):
+                                group = payload["type"] == "group_command"
+                                target_id = payload.get("group_id" if group else "device_id")
+                                try:
+                                    targets = runtime.groups if group else runtime.devices
+                                    target = targets.get(target_id) if isinstance(target_id, str) else None
+                                    if target is None:
+                                        raise KeyError(target_id)
+                                    data = payload.get("data")
+                                    if not isinstance(data, dict):
+                                        raise ValueError("A light command must be a JSON object")
+                                    await target.command(data)
+                                except EngineNotRunningError as exc:
+                                    await send_json({"type": "error", "message": str(exc)})
+                                    break
+                                except KeyError:
+                                    await send_json({"type": "error", "message": "Unknown command target"})
+                                except GroupCommandError as exc:
+                                    await send_json({
+                                        "type": "error", "message": str(exc),
+                                        "group_id": target_id, "members": exc.members,
+                                    })
+                                except Exception as exc:
+                                    await send_json({"type": "error", "message": str(exc)})
+                            elif payload.get("type") == "ping":
+                                await send_json({"type": "pong"})
+                        elif msg.type == WSMsgType.ERROR:
+                            break
+                except ConnectionError:
+                    # A peer or the sender may close while a command is in flight.
+                    pass
+                finally:
+                    send_task.cancel()
 
     # ---------- Speech / Talking Tree TTS Orchestration ----------
 
