@@ -422,7 +422,8 @@ class H6870Device:
 
             def renderer(elapsed: float) -> list[RGB]:
                 latest = self.preset_store.get(preset.id)
-                if latest is not None:
+                if (latest is not None and latest is not comp.preset and latest.name == effect_name
+                        and latest.category in ("stream", "both")):
                     comp.update_preset(latest)
                 return comp.render(
                     live_pts,
@@ -961,6 +962,13 @@ class H6870Device:
         )
         self.push_music_frame(leds, request, label=f"Speaking: {mood}" if mood else None)
 
+    def forget_stream_preset(self, name: str) -> None:
+        """Remove deferred restores during a live lease or while powered off."""
+        if self._baseline and self._baseline["mode"] == "stream" and self._baseline["effect"] == name:
+            self._baseline.update(mode=self._last_solid_mode, effect="")
+        if self._pre_off_mode == "stream" and self._pre_off_effect == name:
+            self._pre_off_mode, self._pre_off_effect = self._last_solid_mode, ""
+
     def _restore_saved_state(self, prev: dict[str, Any] | None) -> None:
         if not prev:
             self._restore_dimmed_brightness()
@@ -987,6 +995,7 @@ class H6870Device:
                 self.apply_command({"effect": prev["effect"]})
             else:
                 self._apply_solid_color()
+                self._notify()
         elif self.capabilities.kelvin_range is not None and prev.get("mode") == "white" and prev.get("kelvin"):
             self.apply_command({"kelvin": prev["kelvin"]})
         elif prev.get("rgb"):
@@ -1364,16 +1373,42 @@ class DeviceManager:
             self._broadcast_device(dev)
 
     def on_preset_deleted(self, preset_name: str) -> None:
-        """Reset any device or group referencing a deleted custom preset."""
+        self.reset_preset_references(preset_name)
+
+    def reset_preset_references(self, preset_name: str, *, replacement: EffectPreset | None = None) -> None:
+        """Reset selections that no longer exist after a delete, rename or category change."""
+        category = replacement.category if replacement and replacement.name == preset_name else None
+        reset_music = category not in ("both", "music")
+        reset_stream = category not in ("both", "stream")
+        if not reset_music and not reset_stream:
+            return
+
+        def music_label(label: str) -> str:
+            if label.startswith(("Music:", "Music (", "WLED Sync:", "WLED Sync (")) and label.endswith(": " + preset_name):
+                return label[:-len(preset_name)] + DEFAULT_VISUALIZER
+            return label
+
         targets: list[H6870Device | StrandGroup] = [*self.ordered_devices(), *self.ordered_groups()]
         for target in targets:
             # Wait for a command that already resolved the deleted preset.
             # Never hold the store lock while waiting for a controller.
             with target._state_lock:
-                changed = target.music_visualizer == preset_name
+                if target._closed:
+                    continue
+                changed = reset_music and target.music_visualizer == preset_name
                 if changed:
                     target.music_visualizer = DEFAULT_VISUALIZER
-                if target.mode == "stream" and target.effect == preset_name:
+                if reset_music and target.mode == "music":
+                    label = music_label(target.effect)
+                    changed = changed or label != target.effect
+                    target.effect = label
+                    if isinstance(target, StrandGroup):
+                        for kind, (request, old_label) in target._music_sessions.items():
+                            target._music_sessions[kind] = (request, music_label(old_label))
+                if reset_stream:
+                    target.forget_stream_preset(preset_name)
+                local = isinstance(target, StrandGroup) or target._owner is None
+                if reset_stream and local and target.mode == "stream" and target.effect == preset_name:
                     try:
                         target.apply_command({"stop_effect": True})
                     except OSError as exc:

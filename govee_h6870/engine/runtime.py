@@ -16,6 +16,7 @@ from .device_manager import DeviceManager, H6870Device
 from .driver_registry import DriverRegistry
 from .groups import VALID_ARRANGEMENTS, StrandGroup
 from .maintenance import maintain_devices
+from .presets import PresetCatalog, PresetChange, PresetService
 from .registration import copy_config, validate_device_metadata
 
 _T = TypeVar("_T")
@@ -166,6 +167,7 @@ class EngineRuntime:
 
     def __init__(self, config: EngineConfig, *, drivers: DriverRegistry | None = None) -> None:
         self.manager = DeviceManager(copy_config(config.to_dict()), config.data_dir, drivers=drivers)
+        self._presets = PresetService(self.manager)
         self._lifecycle = asyncio.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._closed = False
@@ -243,6 +245,32 @@ class EngineRuntime:
             initial = await self.snapshot()
             self._require_running()
             yield changes({"type": "snapshot", **initial})
+
+    async def preset_catalog(self) -> PresetCatalog:
+        """Read the custom presets and available stream and music names together."""
+        return await self._call(self.manager.preset_store.catalog)
+
+    async def list_presets(self) -> list[dict[str, Any]]:
+        """Read detached custom preset definitions."""
+        return await self._call(self.manager.preset_store.list_dicts)
+
+    async def save_preset(self, values: Mapping[str, Any]) -> PresetChange:
+        """Create or replace a custom preset and publish updated effect choices."""
+        self._require_running()
+        if not isinstance(values, Mapping):
+            raise ValueError("Expected a preset object")
+        try:
+            raw = deepcopy(dict(values))
+        except (RecursionError, TypeError) as exc:
+            raise ValueError("Expected a copyable preset with limited nesting") from exc
+        return await self._call(lambda: self._presets.save(raw))
+
+    async def delete_preset(self, preset_id: str) -> PresetChange:
+        """Delete by ID, resetting active selections. Raise KeyError for a missing ID."""
+        self._require_running()
+        if not isinstance(preset_id, str) or not preset_id.strip():
+            raise ValueError("Expected a preset ID")
+        return await self._call(lambda: self._presets.delete(preset_id))
 
     async def discover(self, *, driver: str | None = None, timeout: float = 2.5) -> list[dict[str, Any]]:
         """Run one or all providers, persist new devices and return the full inventory."""

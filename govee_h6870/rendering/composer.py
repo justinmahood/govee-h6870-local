@@ -160,7 +160,13 @@ GENERATOR_SCHEMA: dict[str, dict[str, Any]] = {
 
 def slugify_preset_id(raw: str) -> str:
     slug = re.sub(r"[^a-z0-9_]+", "_", str(raw).strip().lower()).strip("_")
-    return slug[:48] or "custom_effect"
+    return slug[:48].rstrip("_") or "custom_effect"
+
+
+def _finite(value: float) -> float:
+    if not math.isfinite(value):
+        raise ValueError("Preset numbers must be finite")
+    return value
 
 
 def _parse_hex_or_rgb(val: Any, fallback: RGB = (255, 220, 140)) -> RGB:
@@ -202,9 +208,9 @@ class ModulatorSpec:
         curve = str(raw.get("curve", "linear"))
         if curve not in MODULATOR_CURVES:
             curve = "linear"
-        lo = float(raw.get("min", raw.get("min_val", 0.0)))
-        hi = float(raw.get("max", raw.get("max_val", 1.0)))
-        hz = max(0.05, min(5.0, float(raw.get("lfo_hz", 0.4))))
+        lo = _finite(float(raw.get("min", raw.get("min_val", 0.0))))
+        hi = _finite(float(raw.get("max", raw.get("max_val", 1.0))))
+        hz = max(0.05, min(5.0, _finite(float(raw.get("lfo_hz", 0.4)))))
         return cls(source=source, target=target, min_val=lo, max_val=hi, curve=curve, lfo_hz=hz)
 
     def to_dict(self) -> dict[str, Any]:
@@ -251,10 +257,10 @@ class LayerSpec:
         if color_source not in COLOR_SOURCES:
             color_source = "palette"
 
-        opacity = max(0.0, min(1.0, float(raw.get("opacity", 1.0))))
+        opacity = max(0.0, min(1.0, _finite(float(raw.get("opacity", 1.0)))))
         enabled = bool(raw.get("enabled", True))
         solid_color = _rgb_to_hex(_parse_hex_or_rgb(raw.get("solid_color", "#ffaa44")))
-        color_offset = float(raw.get("color_offset", 0.0)) % 1.0
+        color_offset = _finite(float(raw.get("color_offset", 0.0))) % 1.0
 
         # Normalize generator parameters against schema defaults and bounds
         raw_params = raw.get("params")
@@ -268,18 +274,16 @@ class LayerSpec:
             if ptype == "select":
                 opts = pdef["options"]
                 norm_params[key] = str(val) if str(val) in opts else pdef["default"]
-            elif ptype == "int":
-                try:
-                    iv = int(round(float(val)))
-                except (TypeError, ValueError):
-                    iv = int(pdef["default"])
-                norm_params[key] = max(int(pdef["min"]), min(int(pdef["max"]), iv))
             else:
                 try:
-                    fv = float(val)
+                    number = float(val)
                 except (TypeError, ValueError):
-                    fv = float(pdef["default"])
-                norm_params[key] = max(float(pdef["min"]), min(float(pdef["max"]), fv))
+                    number = float(pdef["default"])
+                _finite(number)
+                if ptype == "int":
+                    norm_params[key] = max(int(pdef["min"]), min(int(pdef["max"]), round(number)))
+                else:
+                    norm_params[key] = max(float(pdef["min"]), min(float(pdef["max"]), number))
 
         raw_mods = raw.get("modulators")
         if not isinstance(raw_mods, list):
@@ -385,7 +389,7 @@ class EffectPreset:
 def _apply_curve(x: float, curve: str) -> float:
     x = max(0.0, min(1.0, x))
     if curve == "sqrt":
-        return x**0.5
+        return math.sqrt(x)
     if curve == "pow2":
         return x * x
     return x
