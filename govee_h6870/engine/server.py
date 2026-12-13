@@ -298,8 +298,7 @@ def create_app(
                 "palettes": list(PALETTES.keys()),
                 "favorite_scenes": catalog["favorite_scenes"],
                 "scene_count": len(catalog["scenes"]),
-                "sendspin": sendspin.status_dict(),
-                "wled": wled.status_dict(),
+                **bridges.status(),
                 **await runtime.snapshot(),
             }
         )
@@ -493,14 +492,21 @@ def create_app(
 
     async def handle_sendspin(req: web.Request) -> web.Response:
         if req.method == "POST":
-            body = await req.json()
+            try:
+                body = await _json_object(req)
+                if "latency_ms" in body and type(body["latency_ms"]) is not int:
+                    raise ValueError("latency_ms must be an integer")
+                if "reconnect" in body and type(body["reconnect"]) is not bool:
+                    raise ValueError("reconnect must be a boolean")
+            except ValueError as exc:
+                return web.json_response({"error": str(exc)}, status=400)
             if "latency_ms" in body:
-                sendspin.set_latency_ms(int(body["latency_ms"]))
+                sendspin.set_latency_ms(body["latency_ms"])
             if body.get("reconnect"):
                 await sendspin.reconnect()
-            status = sendspin.status_dict()
-            manager.broadcast("sendspin_status", {"sendspin": status})
-            return web.json_response({"sendspin": status})
+            if not runtime.running:
+                raise EngineNotRunningError("The engine is not running")
+            return web.json_response({"sendspin": sendspin.publish_status()})
         return web.json_response({"sendspin": sendspin.status_dict(include_pairing_token=True)})
 
     async def handle_presets_list(_req: web.Request) -> web.Response:
@@ -727,8 +733,7 @@ def create_app(
                     "version": VERSION,
                     "palettes": list(PALETTES.keys()),
                     **await _preset_info(),
-                    "sendspin": sendspin.status_dict(),
-                    "wled": wled.status_dict(),
+                    **bridges.status(),
                     "all_scenes": [scene["label"] for scene in catalog["scenes"]],
                 }
                 if not runtime.running:

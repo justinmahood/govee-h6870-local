@@ -110,6 +110,123 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(order, ["ddp start", "sendspin start", "wled start",
                                  "wled stop", "sendspin stop", "ddp stop"])
 
+    async def test_status_notifications_for_runtime_and_standalone_hosts(self):
+        async with EngineRuntime(self.config) as engine, asyncio.timeout(4):
+            for host in (engine, engine.manager):
+                with self.subTest(host=type(host).__name__):
+                    services = BridgeServices(host, self.config)
+                    primary, wled = services.sendspin, services.wled
+                    primary.pairing_token = "private"
+                    async with engine.events() as events:
+                        await anext(events)
+                        await asyncio.to_thread(primary._on_metadata, SimpleNamespace(
+                            metadata=SimpleNamespace(title="Music", artist="Band"),
+                        ))
+                        event = await anext(events)
+                        self.assertEqual(event, {"type": "sendspin_status", "sendspin": primary.status_dict()})
+                        self.assertNotIn("pairing_token", event["sendspin"])
+                        self.assertEqual(event["sendspin"]["title"], "Music")
+                        wled._on_audiosync_packet({"fft": [.5] * 16, "sample_smth": 80, "sample_peak": 0})
+                        self.assertEqual(await anext(events), {"type": "wled_status", "wled": wled.status_dict()})
+                        status = services.status()
+                        status["sendspin"]["visualizers"].clear()
+                        self.assertTrue(services.status()["sendspin"]["visualizers"])
+                        self.assertNotIn("pairing_token", services.status()["sendspin"])
+
+    async def test_sendspin_publishes_stream_transitions_once_per_stream(self):
+        async with EngineRuntime(self.config) as engine, engine.events() as events, asyncio.timeout(3):
+            await anext(events)
+            primary = BridgeServices(engine, self.config).sendspin
+            primary._client = SimpleNamespace(is_time_synchronized=lambda: False, now_us=lambda: 15)
+            primary._on_visualizer_frames([])
+            self.assertFalse(primary.streaming)
+            for _ in range(10):
+                primary._on_visualizer_frames([object()])
+            self.assertTrue((await anext(events))["sendspin"]["streaming"])
+            for state in ("paused", "stopped"):
+                primary._on_group_update(SimpleNamespace(playback_state=state))
+                primary._on_stream_end(None)
+                self.assertTrue(primary._release_pending)
+                primary._on_visualizer_frames([object()])
+                self.assertFalse(primary._release_pending)
+                self.assertFalse((await anext(events))["sendspin"]["streaming"])
+                self.assertTrue((await anext(events))["sendspin"]["streaming"])
+
+    async def test_sendspin_disconnect_ignores_queued_frames_and_publishes_once(self):
+        async with EngineRuntime(self.config) as engine, engine.events() as events, asyncio.timeout(3):
+            await anext(events)
+            primary = BridgeServices(engine, self.config).sendspin
+
+            async def disconnect():
+                await asyncio.sleep(0)
+                primary._on_visualizer_frames([object()])
+                primary._on_stream_end(None)
+
+            client = primary._client = SimpleNamespace(
+                is_time_synchronized=lambda: False, now_us=lambda: 15, disconnect=disconnect,
+            )
+            primary.connected = True
+            primary._on_visualizer_frames([object()])
+            primary.audio.playing = True
+            self.assertTrue((await anext(events))["sendspin"]["streaming"])
+            await primary._disconnect(client)
+            self.assertFalse(primary._frame_heap)
+            self.assertFalse(primary.audio.playing)
+            self.assertTrue(primary._release_pending)
+            update = (await anext(events))["sendspin"]
+            self.assertFalse(update["streaming"] or update["connected"])
+            engine.publish_bridge_status("next", {})
+            self.assertEqual((await anext(events))["type"], "next_status")
+
+    async def test_idle_timeouts_publish_both_stream_end_events(self):
+        async with EngineRuntime(self.config) as engine, engine.events() as events, asyncio.timeout(3):
+            await anext(events)
+            services = self.audio_services(engine)
+            primary, wled = services.sendspin, services.wled
+            async with services.running():
+                primary._client = SimpleNamespace(
+                    is_time_synchronized=lambda: False, now_us=lambda: 15, disconnect=AsyncMock(),
+                )
+                primary._on_visualizer_frames([object()])
+                primary._on_stream_clear(None)
+                wled._on_audiosync_packet({"fft": [.5] * 16, "sample_smth": 80, "sample_peak": 0})
+                self.assertTrue((await anext(events))["sendspin"]["streaming"])
+                self.assertTrue((await anext(events))["wled"]["audiosync_streaming"])
+                primary._last_frame_rx_t = wled._audiosync_last_rx = time.monotonic() - 3
+                primary._render_task = asyncio.create_task(primary._render_loop())
+                wled._render_task = asyncio.create_task(wled._audiosync_render_loop())
+                ended = {event["type"]: event for event in (await anext(events), await anext(events))}
+                self.assertFalse(ended["sendspin_status"]["sendspin"]["streaming"])
+                self.assertFalse(ended["wled_status"]["wled"]["audiosync_streaming"])
+
+    async def test_wled_listener_status_follows_start_and_shutdown(self):
+        self.config.wled_port = 8080
+        self.config.wled_mdns = True
+        async with EngineRuntime(self.config) as engine, engine.events() as events, asyncio.timeout(3):
+            await anext(events)
+            services = BridgeServices(engine, self.config)
+            wled = services.wled
+
+            async def register():
+                wled._mdns_active = True
+
+            wled._start_mdns = register
+            with patch("aiohttp.web.AppRunner", return_value=AsyncMock()), patch(
+                "aiohttp.web.TCPSite", return_value=AsyncMock(),
+            ):
+                async with services.running():
+                    started = (await anext(events))["wled"]
+                    self.assertTrue(started["dedicated_port_bound"] and started["mdns_active"])
+                    self.assertEqual(started["http_port"], 8080)
+                    wled._on_audiosync_packet({"fft": [.5] * 16, "sample_smth": 80, "sample_peak": 0})
+                    self.assertTrue((await anext(events))["wled"]["audiosync_streaming"])
+            stopped = (await anext(events))["wled"]
+            self.assertFalse(stopped["dedicated_port_bound"] or stopped["mdns_active"])
+            self.assertFalse(stopped["audiosync_streaming"])
+            await wled.stop()
+            engine.publish_bridge_status("next", {})
+            self.assertEqual((await anext(events))["type"], "next_status")
+
     async def test_partial_startup_unwinds_started_services_and_devices(self):
         app = create_app(self.config)
         receiver, sendspin, wled = app[KEY_DDP_RX], app[KEY_SENDSPIN], app[KEY_WLED]

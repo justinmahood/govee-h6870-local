@@ -23,7 +23,7 @@ from govee_h6870.bridges.wled import WledBridge
 from govee_h6870.devices import DeviceCapabilities
 from govee_h6870.engine import RuntimeTarget
 from govee_h6870.engine.presets import PresetStore
-from govee_h6870.engine.server import KEY_RUNTIME, KEY_SENDSPIN, create_app
+from govee_h6870.engine.server import KEY_RUNTIME, KEY_SENDSPIN, KEY_WLED, create_app
 from govee_h6870.outputs import H6870_CAPABILITIES
 from govee_h6870.scenes.catalog import SceneCatalog
 
@@ -387,6 +387,53 @@ class TestMultiStrandServer(AioHTTPTestCase):
         self.assertEqual(snapshot["type"], "snapshot")
         self.assertNotIn("type", info)
 
+    async def test_bridge_events_match_http_status_without_exposing_the_pairing_token(self):
+        engine = self.app[KEY_RUNTIME]
+        primary, wled = self.app[KEY_SENDSPIN], self.app[KEY_WLED]
+        primary.pairing_token = "private-token"
+        pairing = await (await self.client.get("/api/sendspin")).json()
+        self.assertEqual(pairing["sendspin"]["pairing_token"], "private-token")
+        async with self.client.ws_connect("/ws") as ws, asyncio.timeout(3):
+            self.assertEqual((await ws.receive_json())["type"], "snapshot")
+            with patch.object(engine, "publish_bridge_status", wraps=engine.publish_bridge_status) as publish:
+                response = await self.client.post("/api/sendspin", json={"latency_ms": 123})
+                edited = await response.json()
+                self.assertEqual(edited["sendspin"]["latency_ms"], 123)
+                self.assertNotIn("pairing_token", edited["sendspin"])
+                self.assertEqual(await ws.receive_json(), {"type": "sendspin_status", **edited})
+                packet = {"fft": [.5] * 16, "sample_smth": 128, "sample_peak": 1}
+                for _ in range(10):
+                    wled._on_audiosync_packet(packet)
+                update = await ws.receive_json()
+                self.assertEqual(update, {"type": "wled_status", "wled": wled.status_dict()})
+                self.assertTrue(update["wled"]["audiosync_streaming"])
+                self.assertEqual([args.args[0] for args in publish.call_args_list], ["sendspin", "wled"])
+            info = await (await self.client.get("/api/info")).json()
+            self.assertEqual(info["sendspin"], edited["sendspin"])
+            self.assertEqual(info["wled"], update["wled"])
+
+    async def test_sendspin_rejects_invalid_edits_before_side_effects(self):
+        primary = self.app[KEY_SENDSPIN]
+        previous = primary.status_dict()
+        with patch.object(primary, "reconnect") as reconnect, patch.object(primary, "publish_status") as publish:
+            for body in (
+                "{", "[]", "null", '{"latency_ms": true}', '{"latency_ms": null}',
+                '{"latency_ms": 1.5}', '{"latency_ms": "25"}', '{"latency_ms": []}',
+                '{"latency_ms": 125, "reconnect": "false"}',
+            ):
+                with self.subTest(body=body):
+                    response = await self.client.post(
+                        "/api/sendspin", data=body, headers={"Content-Type": "application/json"},
+                    )
+                    self.assertEqual(response.status, 400)
+                    self.assertIn("error", await response.json())
+            await self.app[KEY_RUNTIME].stop()
+            response = await self.client.post("/api/sendspin", json={"latency_ms": 123, "reconnect": True})
+            self.assertEqual(response.status, 503)
+            reconnect.assert_not_awaited()
+            publish.assert_not_called()
+            self.assertEqual(primary.status_dict(), previous)
+
     async def test_slow_websocket_recovers_full_current_state_and_continues(self):
         engine = self.app[KEY_RUNTIME]
         await asyncio.to_thread(engine.manager.add_virtual_device, {"device_id": "desk", "pixel_count": 2})
@@ -410,7 +457,9 @@ class TestMultiStrandServer(AioHTTPTestCase):
                     await desk.command({"brightness": 55})
                     await entered.wait()
                     for i in range(100):
-                        engine.manager.broadcast("counter", {"value": i})
+                        engine.publish_bridge_status("counter", {"value": i})
+                    self.app[KEY_SENDSPIN].set_latency_ms(135)
+                    self.app[KEY_SENDSPIN].publish_status()
                     room = await engine.create_group(name="Room", member_ids=["desk"])
                     await desk.command({"brightness": 26})
                     self.app[KEY_SENDSPIN].pairing_token = "sensitive"
@@ -431,6 +480,7 @@ class TestMultiStrandServer(AioHTTPTestCase):
                 self.assertEqual(recovered["devices"][0]["brightness"], 26)
                 self.assertEqual(recovered["groups"][0]["id"], room.id)
                 self.assertTrue(recovered["sendspin"]["pairing_available"])
+                self.assertEqual(recovered["sendspin"]["latency_ms"], 135)
                 self.assertNotIn("pairing_token", recovered["sendspin"])
                 await desk.command({"brightness": 32})
                 self.assertEqual((await ws.receive_json())["device"]["brightness"], 32)
