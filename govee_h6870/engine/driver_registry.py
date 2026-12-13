@@ -68,6 +68,11 @@ class DriverRegistry:
                 raise ValueError(f"Driver already registered: {name}")
             self._factories[name] = (factory, validate)
 
+    def __contains__(self, name: object) -> bool:
+        """Report available names, including the two reserved engine defaults."""
+        with self._lock:
+            return isinstance(name, str) and (name in ("h6870", "virtual") or name in self._factories)
+
     def _copy(self) -> DriverRegistry:
         result = DriverRegistry()
         with self._lock:

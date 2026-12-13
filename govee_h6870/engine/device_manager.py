@@ -227,7 +227,7 @@ class H6870Device:
 
     @serialized
     def virtual_frame(self) -> tuple[RGB, ...]:
-        if not isinstance(self._output, VirtualDriver) or self._closed:
+        if self.driver_type != "virtual" or not isinstance(self._output, VirtualDriver) or self._closed:
             raise ValueError("Only active virtual devices expose a frame")
         with self._io_lock:
             return self._output.last_frame
@@ -1205,9 +1205,14 @@ class H6870Device:
 class DeviceManager:
     """Manages one or more H6870 strands and broadcasts state changes to async listeners."""
 
-    def __init__(self, options: dict[str, Any], data_dir: Path) -> None:
+    def __init__(
+        self, options: dict[str, Any], data_dir: Path, *, drivers: DriverRegistry | None = None,
+    ) -> None:
         self.options = options
-        self._drivers = DriverRegistry()._with_builtins(lambda ip: GoveeLanClient(ip))
+        if drivers is not None and not isinstance(drivers, DriverRegistry):
+            raise TypeError("drivers must be a DriverRegistry")
+        registry = drivers if drivers is not None else DriverRegistry()
+        self._drivers = registry._with_builtins(lambda ip: GoveeLanClient(ip))
         # Serialize creators independently from snapshots and unrelated edits.
         self._registration_lock = threading.RLock()
         self.data_dir = data_dir
@@ -1390,12 +1395,28 @@ class DeviceManager:
             }
             if dev.driver_type == "virtual":
                 row.update(driver="virtual", pixel_count=dev.capabilities.pixel_count)
-            else:
+            elif dev.driver_type == "h6870":
                 row.update(ip=dev.ip, hardware_id=dev.hardware_id, sku=dev.sku)
+            else:
+                row.update(driver=dev.driver_type, options=dev._driver_options)
             if dev is updated:
                 row.update(changes)
             rows.append(row)
         atomic_write_json(self._devices_file(), rows)
+
+    def add_device(self, row: dict[str, Any]) -> H6870Device:
+        """Register one configuration using the same preflight as startup."""
+        with self._registration_lock:
+            cfg, = plan_inventory([row], [], (d.id for d in self._inventory), drivers=self._drivers)
+            if cfg.driver == "h6870" and row.get("device_id") is not None:
+                # An explicit ID requests a new registration. Never substitute
+                # another handle or update its address behind the caller's back.
+                for device in self._inventory:
+                    if device.driver_type == "h6870" and (
+                        device.ip == cfg.ip or (cfg.hardware_id and device.hardware_id == cfg.hardware_id)
+                    ):
+                        raise ValueError(f"LAN device already registered as {device.id}")
+            return self._register_device(cfg, persist=True)
 
     def add_virtual_device(self, row: dict[str, Any], *, persist: bool = True) -> H6870Device:
         return self._register_device(virtual_config(row), persist=persist)
@@ -1504,6 +1525,8 @@ class DeviceManager:
         dev = self.devices.get(device_id)
         if dev is None:
             raise KeyError(device_id)
+        if "options" in changes:
+            raise ValueError("Driver options are fixed at registration")
         if "driver" in changes or "pixel_count" in changes:
             raise ValueError("Driver and pixel count are fixed at registration")
         dev.update_config(
@@ -1730,7 +1753,7 @@ class DeviceManager:
                 raise ValueError(f"Cannot load {self._devices_file()}") from exc
             if not isinstance(saved, list):
                 raise ValueError(f"Expected a list in {self._devices_file()}")
-        plan = plan_inventory(self.options.get("devices") or [], saved, self.devices)
+        plan = plan_inventory(self.options.get("devices") or [], saved, self.devices, drivers=self._drivers)
         for cfg in plan:
             self._drivers._validate(cfg)
         for cfg in plan:
