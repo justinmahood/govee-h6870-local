@@ -11,6 +11,7 @@ from typing import Any, Self, TypedDict, TypeVar
 
 from .._async import drain
 from ..rendering import RGB
+from ..rendering.spatial import export_xlights_xml
 from .config import EngineConfig
 from .device_manager import DeviceManager, H6870Device
 from .driver_registry import DriverRegistry
@@ -81,17 +82,15 @@ class RuntimeTarget:
         if self._target._closed or targets.get(self.id) is not self._target:
             raise KeyError(self.id)
 
-    async def _run(self, action: Callable[[H6870Device | StrandGroup], _T]) -> _T:
-        def run_locked() -> _T:
-            target = self._target
-            manager = self._engine.manager
-            # Close takes this same lock. Never take the inventory lock here:
-            # removal holds it while waiting to close the target.
-            with target._state_lock:
-                self._check_registered(manager)
-                return action(target)
+    def _locked(self, action: Callable[[H6870Device | StrandGroup], _T]) -> _T:
+        # Close takes this same lock. Never take the inventory lock here:
+        # removal holds it while waiting to close the target.
+        with self._target._state_lock:
+            self._check_registered(self._engine.manager)
+            return action(self._target)
 
-        return await self._engine._call(run_locked)
+    async def _run(self, action: Callable[[H6870Device | StrandGroup], _T]) -> _T:
+        return await self._engine._call(lambda: self._locked(action))
 
     async def _with_inventory(self, action: Callable[[DeviceManager], _T]) -> _T:
         def run_locked() -> _T:
@@ -161,11 +160,17 @@ class RuntimeTarget:
 
     async def map_info(self) -> dict[str, Any]:
         """Read a detached layout in physical LED order, including calibration metadata."""
-        return await self._run(lambda target: deepcopy(target.get_map_info()))
+        return await self._run(lambda target: target.get_map_info())
 
     async def export_xmodel(self) -> str:
         """Build xLights custom model XML from the target's full-precision geometry."""
-        return await self._run(lambda target: target.export_xmodel())
+        def export() -> str:
+            # Track the entire export through shutdown, but hold the target
+            # lock only while checking registration and copying the geometry.
+            data = self._locked(lambda target: target._xmodel_data())
+            return export_xlights_xml(*data)
+
+        return await self._engine._call(export)
 
     async def virtual_frame(self) -> tuple[RGB, ...]:
         """Read displayed pixels from a virtual device in display order."""

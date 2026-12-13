@@ -12,6 +12,11 @@ from aiohttp.test_utils import AioHTTPTestCase
 from govee_h6870.engine import EngineConfig, RuntimeTarget
 from govee_h6870.engine.server import KEY_RUNTIME, create_app, runtime_errors
 
+if __package__:
+    from .lock_helpers import pause_before_first_lock
+else:
+    from lock_helpers import pause_before_first_lock
+
 
 class TestServerShutdown(AioHTTPTestCase):
     async def get_application(self):
@@ -47,56 +52,102 @@ class TestServerShutdown(AioHTTPTestCase):
         for path, _, _ in paths:
             for suffix in ("/map", "/xmodel"):
                 await self.assert_unavailable(await self.client.get(path + suffix))
+        for path in ("/api/devices/missing/map", "/api/groups/missing/xmodel"):
+            await self.assert_unavailable(await self.client.get(path))
 
     async def test_missing_and_expired_layouts_keep_json_and_download_errors(self):
         engine = self.app[KEY_RUNTIME]
-        room = await engine.create_group(name="Room", member_ids=["desk"])
 
-        async def missing(path, kind):
-            layout = await self.client.get(path + "/map")
-            self.assertEqual(layout.status, 404)
-            self.assertEqual(await layout.json(), {"error": f"{kind} not found"})
-            download = await self.client.get(path + "/xmodel")
-            self.assertEqual(download.status, 404)
-            self.assertEqual(download.content_type, "text/plain")
-            self.assertEqual(await download.text(), f"{kind} not found")
+        async def missing(response, kind, resource):
+            self.assertEqual(response.status, 404)
+            if resource == "map":
+                self.assertEqual(await response.json(), {"error": f"{kind} not found"})
+            else:
+                self.assertEqual(response.content_type, "text/plain")
+                self.assertEqual(await response.text(), f"{kind} not found")
 
-        await missing("/api/devices/missing", "Device")
-        await missing("/api/groups/missing", "Group")
-        with (
-            patch.object(RuntimeTarget, "map_info", side_effect=KeyError("removed")) as layout,
-            patch.object(RuntimeTarget, "export_xmodel", side_effect=KeyError("removed")) as export,
-        ):
-            await missing("/api/devices/desk", "Device")
-            await missing(f"/api/groups/{room.id}", "Group")
-            self.assertEqual((layout.await_count, export.await_count), (2, 2))
+        for kind, key in (("Device", "desk"), ("Group", "room")):
+            base = f"/api/{kind.lower()}s"
+            group = kind == "Group"
+            if group:
+                await engine.create_group(name="Room", group_id=key, member_ids=["desk"])
+            for resource in ("map", "xmodel"):
+                await missing(await self.client.get(f"{base}/missing/{resource}"), kind, resource)
+                target = (engine.manager.groups if group else engine.manager.devices)[key]
+                handle = (engine.groups if group else engine.devices)[key]
+                path = f"{base}/{key}/{resource}"
+                with pause_before_first_lock(target) as waiting:
+                    request = asyncio.create_task(self.client.get(path))
+                    self.assertTrue(await asyncio.to_thread(waiting.wait, 2))
+                    await handle.remove()
+                    if group:
+                        await engine.create_group(name="New room", group_id=key, member_ids=["desk"])
+                    else:
+                        await engine.add_device({"driver": "virtual", "device_id": key, "pixel_count": 3})
+                await missing(await request, kind, resource)
+                async with self.client.get(path) as fresh:
+                    self.assertEqual(fresh.status, 200)
+                    await fresh.read()
+
+    async def test_device_capture_and_reset_can_wait_for_the_lock_off_the_http_loop(self):
+        device = self.app[KEY_RUNTIME].manager.devices["desk"]
+        path = "/api/devices/desk"
+        for operation, count in (("capture", 1), ("reset", 0)):
+            with pause_before_first_lock(device) as waiting:
+                request = asyncio.create_task(self.client.post(
+                    f"{path}/mapper/{operation}", json={"angle_deg": 15, "points": [{"index": 1}]},
+                ))
+                self.assertTrue(await asyncio.to_thread(waiting.wait, 2))
+                response = await asyncio.wait_for(self.client.get(path + "/map"), 1)
+                self.assertEqual(len((await response.json())["pending_captures"]), 1 - count)
+            self.assertTrue((await (await request).json())["ok"])
+            updated = await (await self.client.get(path + "/map")).json()
+            self.assertEqual(len(updated["pending_captures"]), count)
 
     async def test_shutdown_drains_an_accepted_download_without_blocking_http(self):
+        await self._drain_download(group=False)
+
+    async def test_shutdown_drains_an_accepted_group_download(self):
+        await self._drain_download(group=True)
+
+    async def _drain_download(self, *, group):
         engine = self.app[KEY_RUNTIME]
         device = engine.manager.devices["desk"]
+        if group:
+            room = await engine.create_group(name="Room", member_ids=["desk"])
+            path, filename = f"/api/groups/{room.id}", f"{room.id}_unified_3d.xmodel"
+        else:
+            path, filename = "/api/devices/desk", "desk_3d.xmodel"
         entered, release = threading.Event(), threading.Event()
 
-        def export():
+        def export(points, name):
             entered.set()
             self.assertTrue(release.wait(5))
             return "<custommodel/>"
 
-        with patch.object(device, "export_xmodel", export):
-            request = asyncio.create_task(self.client.get("/api/devices/desk/xmodel"))
+        with patch("govee_h6870.engine.runtime.export_xlights_xml", export):
+            request = asyncio.create_task(self.client.get(path + "/xmodel"))
             try:
                 self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                # XML generation no longer holds the device or group lock.
+                layout = await asyncio.wait_for(self.client.get(path + "/map"), 1)
+                self.assertEqual((await layout.json())["led_count"], 2)
                 stopping = asyncio.create_task(engine.stop())
                 async with asyncio.timeout(2):
                     while engine.running:
                         await asyncio.sleep(0)
                     await self.assert_unavailable(await self.client.get("/api/devices/desk/map"))
                     self.assertFalse(stopping.done())
+                    self.assertFalse(device._closed)
             finally:
                 release.set()
             response = await request
             await stopping
         self.assertEqual(response.status, 200)
+        self.assertEqual(response.content_type, "application/xml")
+        self.assertEqual(response.headers["Content-Disposition"], f'attachment; filename="{filename}"')
         self.assertEqual(await response.text(), "<custommodel/>")
+        self.assertTrue(device._closed)
 
     async def test_commands_in_body_read_and_requests_after_stop(self):
         engine = self.app[KEY_RUNTIME]

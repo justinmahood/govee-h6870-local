@@ -28,7 +28,7 @@ from ..rendering.geometry import (
 )
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 from .arbiter import SYNC_POLICIES, FrameSource
-from .camera_map import decode_camera_map
+from .camera_map import camera_metadata, decode_camera_map
 from .commands import MAX_CUSTOM_COLORS, normalize_command
 from .config import atomic_write_json
 from .pacing import FramePacer
@@ -1185,12 +1185,8 @@ class StrandGroup:
             "strand_count": len(devs),
             "led_count": len(leds),
             "razer_count": self._calibration_size(devs, len(self.member_ids)),
-            "saved_at": self._map_meta.get("saved_at"),
-            "captures_used": self._map_meta.get("captures_used"),
-            "stats": self._map_meta.get("stats"),
-            "method": self._map_meta.get("method"),
-            "cameras": self._map_meta.get("cameras"),
-            "offsets": self.offsets,
+            **camera_metadata(self._map_meta),
+            "offsets": {key: list(value) for key, value in self.offsets.items()},
             "pending_captures": [
                 {"angle_deg": c["angle_deg"], "points": len(c.get("points", []))}
                 for c in self._captures
@@ -1198,9 +1194,12 @@ class StrandGroup:
             "leds": leds,
         }
 
-    def export_xmodel(self) -> str:
+    def _xmodel_data(self) -> tuple[list[Point3D], str]:
         with self._state_lock:
-            return export_xlights_xml(self.points_3d, name=f"{self.name} Unified 3D")
+            return self.points_3d, f"{self.name} Unified 3D"
+
+    def export_xmodel(self) -> str:
+        return export_xlights_xml(*self._xmodel_data())
 
     def to_storage_dict(self) -> dict[str, Any]:
         on, mode, effect = self._manual_state

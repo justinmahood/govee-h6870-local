@@ -6,10 +6,11 @@ from pathlib import Path
 import re
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
-from govee_h6870.engine import EngineConfig, EngineRuntime, GroupCommandError, SceneCatalogSnapshot
+from govee_h6870.engine import DriverRegistry, EngineConfig, EngineRuntime, GroupCommandError, SceneCatalogSnapshot
+from govee_h6870.outputs import H6870Driver
 from govee_h6870.rendering.spatial import export_xlights_xml
 
 
@@ -140,6 +141,40 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
             indices = re.findall(r"\d+", root.attrib["CustomModel"])
             self.assertEqual(sorted(map(int, indices)), list(range(1, 50)))
 
+    async def test_saved_joint_map_metadata_and_export_follow_member_order(self):
+        def create_driver(config):
+            client = Mock()
+            client.get_status.return_value = {"onOff": 0}
+            return H6870Driver(client)
+
+        registry = DriverRegistry()
+        registry.register("memory", create_driver)
+        ids = ["left", "right"]
+        self.config.devices = [{"driver": "memory", "device_id": key} for key in ids]
+        points = [(x, (i % 10) / 10, (i // 10) / 25) for x in (-0.00001, 0.5) for i in range(250)]
+        saved = {
+            "member_ids": ids, "stats": {"views": [3, 4]}, "cameras": [{"position": [1, 2, 3]}],
+            "leds": [dict(x=x, y=y, z=z, observed_views=3 + i // 250) for i, (x, y, z) in enumerate(points)],
+        }
+        (self.config.data_dir / "map_group_pair.json").write_text(json.dumps(saved), encoding="utf-8")
+        async with EngineRuntime(self.config, drivers=registry) as engine:
+            pair = await engine.create_group(
+                name="Pair", group_id="pair", member_ids=ids, arrangement="joint_camera_map",
+            )
+            info = await pair.map_info()
+            self.assertEqual((info["source"], info["led_count"]), ("joint_camera", 500))
+            info["stats"]["views"].clear()
+            info["cameras"][0]["position"].clear()
+            fresh = await pair.map_info()
+            for key in ("stats", "cameras"):
+                self.assertEqual(fresh[key], saved[key])
+            self.assertEqual(await pair.export_xmodel(), export_xlights_xml(points, "Pair Unified 3D"))
+            await pair.update_config({"member_ids": ids[::-1]})
+            reordered = await pair.map_info()
+            self.assertEqual([p["observed_views"] for p in reordered["leds"]], [4] * 250 + [3] * 250)
+            expected = export_xlights_xml(points[250:] + points[:250], "Pair Unified 3D")
+            self.assertEqual(await pair.export_xmodel(), expected)
+
     async def test_layout_handles_do_not_follow_reused_ids(self):
         async with EngineRuntime(self.config) as engine:
             desk = engine.devices["desk"]
@@ -246,13 +281,18 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
             await engine.create_group(name="Room", member_ids=[], arrangement="typo")
         async with engine:
             device = engine.devices["desk"]
+            room = await engine.create_group(name="Room", member_ids=["desk"])
+            layout_reads = (device.map_info, device.export_xmodel, room.map_info, room.export_xmodel)
+            for read in layout_reads:
+                with self.assertRaisesRegex(RuntimeError, "loop"):
+                    await asyncio.to_thread(asyncio.run, read())
             with self.assertRaisesRegex(RuntimeError, "loop"):
                 await asyncio.to_thread(asyncio.run, device.snapshot())
             with self.assertRaisesRegex(RuntimeError, "loop"):
                 await asyncio.to_thread(asyncio.run, device.command("bad"))
             with self.assertRaisesRegex(RuntimeError, "loop"):
                 await asyncio.to_thread(asyncio.run, engine.create_group(name="Room", member_ids="bad"))
-        for method in (device.snapshot, device.virtual_frame, device.map_info, device.export_xmodel):
+        for method in (device.snapshot, device.virtual_frame, *layout_reads):
             with self.assertRaises(RuntimeError):
                 await method()
         with self.assertRaises(RuntimeError):
