@@ -5,6 +5,7 @@ from .config import EngineConfig, atomic_write_json, atomic_write_text, parse_cl
 from .device_manager import DeviceManager, H6870Device
 from .driver_registry import DriverDiscovery, DriverFactory, DriverRegistry, DriverValidator
 from .groups import GroupCommandError
+from .live_calibration import LiveCalibrationSession
 from .presets import PresetCatalog, PresetChange, PresetStore
 from .registration import DriverConfig
 from .runtime import EngineRuntime, EngineSnapshot, RuntimeTarget, SceneCatalogSnapshot
@@ -23,6 +24,7 @@ __all__ = [
     "FrameSource",
     "GroupCommandError",
     "H6870Device",
+    "LiveCalibrationSession",
     "PresetCatalog",
     "PresetChange",
     "PresetStore",

@@ -1,0 +1,289 @@
+"""One structured-light camera scan, independent of the camera and its transport."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator
+from copy import deepcopy
+import logging
+import math
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
+
+from .._async import drain
+from ..effects.mapper_sfm import RedBlueCodebook, solve_sfm_keyframes
+from ..protocol import LED_COUNT, RAZER_COUNT
+from ..rendering import RGB
+from .device_manager import H6870Device
+from .groups import StrandGroup
+
+if TYPE_CHECKING:
+    from .runtime import RuntimeTarget
+
+_LOGGER = logging.getLogger(__name__)
+
+
+def _interval(value: float, *, minimum: int, default: int) -> int:
+    try:
+        return max(minimum, min(400, int(float(value))))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _observations(points: list[dict[str, Any]], count: int) -> list[dict[str, Any]]:
+    """Keep the strongest finite observation for each raw controller address."""
+    best: dict[int, dict[str, Any]] = {}
+    for item in points[:count * 2]:
+        if not isinstance(item, dict):
+            continue
+        try:
+            index = int(item["index"])
+            u, v = float(item["u"]), float(item["v"])
+            confidence = float(item.get("conf", 1.0))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        if not 0 <= index < count or not all(map(math.isfinite, (u, v, confidence))):
+            continue
+        confidence = max(0.1, min(1.0, confidence))
+        if index not in best or confidence >= best[index]["conf"]:
+            best[index] = {
+                "index": index, "u": max(-2.0, min(2.0, u)),
+                "v": max(-1.0, min(2.0, v)), "conf": confidence,
+            }
+    return list(best.values())
+
+
+class LiveCalibrationSession:
+    """Use a target's live_calibration context to start one scan on the runtime loop."""
+
+    def __init__(
+        self, target: RuntimeTarget, name: str, members: tuple[H6870Device, ...],
+        revision: int, codebook: RedBlueCodebook, slot_ms: float,
+    ) -> None:
+        self._target = target
+        self._name = name
+        self._members = members
+        self._revision = revision
+        self._codebook = codebook
+        self._slot_ms = _interval(slot_ms, minimum=120, default=185)
+        self._loop = asyncio.get_running_loop()
+        self._source = f"mapper_live:{uuid4()}"
+        self._keyframes: list[dict[str, Any]] = []
+        self._views: dict[int, int] = {}
+        self._updates: dict[str, dict[str, Any]] = {}
+        self._ready = asyncio.Event()
+        self._error: Exception | None = None
+        self._closing: asyncio.Task[None] | None = None
+        self._preview: asyncio.Task[None] | None = None
+        self._final: asyncio.Task[dict[str, Any]] | None = None
+        self._beacon = asyncio.create_task(self._run_beacons(), name="live-mapper-beacon")
+
+    @classmethod
+    async def _start(cls, target: RuntimeTarget, slot_ms: float) -> LiveCalibrationSession:
+        def prepare(
+            current: H6870Device | StrandGroup,
+        ) -> tuple[str, tuple[H6870Device, ...], int, RedBlueCodebook]:
+            members = current.calibration_members()
+            book = RedBlueCodebook(len(members) * RAZER_COUNT)
+            return current.name, members, current._calibration_revision, book
+
+        name, members, revision, book = await target._run(prepare)
+        # Shutdown may have started while the worker was building the codebook.
+        target._engine._require_running()
+        return cls(target, name, members, revision, book, slot_ms)
+
+    @property
+    def active(self) -> bool:
+        return self._closing is None
+
+    @property
+    def info(self) -> dict[str, Any]:
+        """Return a detached description of the beacon sequence for the camera."""
+        return {
+            "target_name": self._name,
+            "led_count": len(self._members) * LED_COUNT,
+            "razer_count": self._codebook.count,
+            "strand_count": len(self._members),
+            "slot_ms": self._slot_ms,
+            "codebook": self._codebook.to_client_dict(),
+        }
+
+    def _publish(self, channel: str, event: dict[str, Any]) -> None:
+        # Timing and preview data go stale. Keep only the newest of each
+        # if the camera application falls behind or does not read events.
+        self._updates[channel] = event
+        self._ready.set()
+
+    async def events(self) -> AsyncIterator[dict[str, Any]]:
+        """Yield slot timing, previews and terminal errors to a single consumer."""
+        while True:
+            if self._loop is not asyncio.get_running_loop():
+                raise RuntimeError("Use the scan on the loop that started it")
+            if self._updates:
+                yield self._updates.pop(next(iter(self._updates)))
+            elif self._closing is not None and self._closing.done():
+                return
+            else:
+                self._ready.clear()
+                await self._ready.wait()
+
+    def set_speed(self, slot_ms: float) -> None:
+        """Adjust subsequent beacon slots to between 110 and 400 ms."""
+        self._target._engine._require_running()
+        self._slot_ms = _interval(slot_ms, minimum=110, default=self._slot_ms)
+
+    def submit_keyframe(
+        self, points: list[dict[str, Any]], *, aspect: float = 4 / 3, burst: int | None = None,
+    ) -> dict[str, Any] | None:
+        """Return coverage for a usable view. Ignore incomplete or late detections."""
+        self._target._engine._require_running()
+        if not self.active or not isinstance(points, list) or len(points) < 6:
+            return None
+        try:
+            aspect = float(aspect)
+            if not math.isfinite(aspect):
+                return None
+        except (TypeError, ValueError, OverflowError):
+            return None
+        try:
+            burst = int(burst) if burst is not None else len(self._keyframes)
+        except (TypeError, ValueError, OverflowError):
+            burst = len(self._keyframes)
+        clean = _observations(points, self._codebook.count)
+        if len(clean) < 6:
+            return None
+        self._keyframes.append({"burst": burst, "aspect": max(0.4, min(3.0, aspect)), "points": clean})
+        if len(self._keyframes) > 36:
+            self._keyframes.pop(len(self._keyframes) // 2)
+        for item in clean:
+            index = item["index"]
+            self._views[index] = self._views.get(index, 0) + 1
+        if len(self._keyframes) >= 2 and (self._preview is None or self._preview.done()):
+            self._preview = asyncio.create_task(self._run_preview(), name="live-mapper-preview")
+        return {
+            "keyframes": len(self._keyframes), "points_in_keyframe": len(clean),
+            "unique_razer": len(self._views), "multi_view_razer": sum(n >= 2 for n in self._views.values()),
+            "led_views": dict(self._views),
+        }
+
+    async def _solve(self, *, preview: bool) -> dict[str, Any]:
+        # Solving is pure CPU work on a snapshot. Cancelling the await drops
+        # its result even if the worker is already running.
+        return await asyncio.to_thread(
+            solve_sfm_keyframes, list(self._keyframes), count=len(self._members) * LED_COUNT,
+            strand_count=len(self._members), fast_preview=preview,
+        )
+
+    async def _run_preview(self) -> None:
+        try:
+            solved = await self._solve(preview=True)
+            event = {"type": "preview_3d", "map": solved}
+        except ValueError as exc:
+            event = {"type": "preview_status", "message": str(exc)}
+        except Exception:
+            _LOGGER.debug("Live camera preview skipped", exc_info=True)
+            return
+        if self.active:
+            self._publish("preview", event)
+
+    async def _write(self, frame: list[RGB], *, arm: bool = False, rearm: bool = False) -> None:
+        def write(current: H6870Device | StrandGroup) -> None:
+            if isinstance(current, StrandGroup):
+                current.mapper_show_colors(
+                    frame, arm=arm, source=self._source, rearm=rearm, expected_members=self._members,
+                )
+            else:
+                current.mapper_show_colors(frame, arm=arm, source=self._source, rearm=rearm)
+
+        # Runtime calls drain accepted writes even on cancellation.
+        await self._target._run(write)
+
+    async def _run_beacons(self) -> None:
+        total = self._codebook.total_frames
+        burst = 0
+        next_tick = self._loop.time()
+        try:
+            while self.active:
+                for slot in range(total):
+                    frame = self._codebook.frame_colors_for_slot(slot)
+                    first = burst == 0 and slot == 0
+                    await self._write(frame, arm=first, rearm=not first and slot == 0 and burst % 4 == 0)
+                    now = self._loop.time()
+                    if first:
+                        next_tick = now
+                    self._publish("slot", {
+                        "type": "slot", "burst": burst, "slot": slot, "total_slots": total,
+                        "slot_ms": self._slot_ms, "server_ms": round(now * 1000, 1),
+                    })
+                    next_tick = max(now + 0.06, next_tick + self._slot_ms / 1000)
+                    if next_tick - now >= 0.08:
+                        await asyncio.sleep(0.025)
+                        await self._write(frame)
+                    remaining = next_tick - self._loop.time()
+                    if remaining > 0.005:
+                        await asyncio.sleep(remaining)
+                burst += 1
+        except Exception as exc:
+            self._error = exc
+            self._begin_close()
+
+    def _begin_close(self) -> asyncio.Task[None]:
+        if self._closing is None:
+            self._updates.clear()
+            for task in (self._beacon, self._preview):
+                if task is not None and task is not asyncio.current_task():
+                    task.cancel()
+            self._closing = asyncio.create_task(self._release(), name="live-mapper-release")
+        return self._closing
+
+    async def _release(self) -> None:
+        children = [task for task in (self._beacon, self._preview) if task is not None]
+        await asyncio.gather(*children, return_exceptions=True)
+        # Release the exact registrations armed at start, even after a group
+        # edit, a failed first write, or shutdown closing runtime admission.
+        results = await asyncio.gather(*(
+            asyncio.to_thread(device.release_realtime_source, self._source) for device in self._members
+        ), return_exceptions=True)
+        for result in results:
+            if isinstance(result, Exception) and self._error is None:
+                self._error = result
+        if self._error is not None:
+            self._publish("error", {"type": "error", "message": str(self._error)})
+        self._ready.set()
+
+    async def cancel(self) -> None:
+        """Stop emitting frames and discard any outstanding solve. Safe to repeat."""
+        if self._loop is not asyncio.get_running_loop():
+            raise RuntimeError("Use the scan on the loop that started it")
+        release = self._begin_close()
+        if self._final is not None and not self._final.done():
+            self._final.cancel()
+            await drain(asyncio.gather(release, self._final, return_exceptions=True))
+        else:
+            await drain(release)
+
+    async def finish(self) -> dict[str, Any]:
+        """Release the original strands, then solve and commit once to this registration."""
+        self._target._engine._require_running()
+        if not self.active:
+            raise ValueError("No active scan session.")
+        release = self._begin_close()
+        self._final = asyncio.create_task(self._finish(release), name="live-mapper-solve")
+        return await self._final
+
+    async def _finish(self, release: asyncio.Task[None]) -> dict[str, Any]:
+        await drain(release)
+        if self._error is not None:
+            raise self._error
+        solved = await self._solve(preview=False)
+
+        def commit(current: H6870Device | StrandGroup) -> dict[str, Any]:
+            if isinstance(current, StrandGroup):
+                current.calibration_members(self._members)
+            if current._calibration_revision != self._revision:
+                raise ValueError("Calibration changed during the scan. Start a new scan.")
+            if isinstance(current, StrandGroup):
+                return deepcopy(current.mapper_save_result(solved, expected_members=self._members))
+            return deepcopy(current.mapper_save_result(solved))
+
+        return await self._target._run(commit)

@@ -17,6 +17,7 @@ from .config import EngineConfig
 from .device_manager import DeviceManager, H6870Device
 from .driver_registry import DriverRegistry
 from .groups import VALID_ARRANGEMENTS, StrandGroup
+from .live_calibration import LiveCalibrationSession
 from .maintenance import maintain_devices
 from .presets import PresetCatalog, PresetChange, PresetService
 from .registration import copy_config, validate_device_metadata
@@ -260,6 +261,19 @@ class RuntimeTarget:
 
         return await self._engine._call(export)
 
+    @asynccontextmanager
+    async def live_calibration(self, *, slot_ms: float = 185) -> AsyncIterator[LiveCalibrationSession]:
+        """Start a live camera scan. Leaving the context releases the original strands."""
+        scan = await LiveCalibrationSession._start(self, slot_ms)
+        self._engine._scans.add(scan)
+        try:
+            yield scan
+        finally:
+            try:
+                await scan.cancel()
+            finally:
+                self._engine._scans.discard(scan)
+
     async def virtual_frame(self) -> tuple[RGB, ...]:
         """Read displayed pixels from a virtual device in display order."""
         def read(target: H6870Device | StrandGroup) -> tuple[RGB, ...]:
@@ -280,6 +294,7 @@ class EngineRuntime:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._closed = False
         self._pending: set[asyncio.Task[Any]] = set()
+        self._scans: set[LiveCalibrationSession] = set()
         self._resources = AsyncExitStack()
         self._resources.callback(self.manager.detach_loop)
         self._resources.push_async_callback(asyncio.to_thread, self.manager.close_all)
@@ -461,6 +476,10 @@ class EngineRuntime:
         finally:
             self._pending.discard(task)
 
+    async def _stop_scans(self) -> None:
+        await asyncio.gather(*(scan.cancel() for scan in self._scans))
+        self._scans.clear()
+
     async def _wait_for_calls(self) -> None:
         # Each caller receives its own error. Shutdown waits for all of them.
         if self._pending:
@@ -477,6 +496,7 @@ class EngineRuntime:
                 await drain(asyncio.to_thread(self.manager.initialize_devices))
                 await self._resources.enter_async_context(maintain_devices(self.manager))
                 self._resources.push_async_callback(self._wait_for_calls)
+                self._resources.push_async_callback(self._stop_scans)
             except BaseException:
                 self._closed = True
                 await drain(self._resources.aclose())

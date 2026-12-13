@@ -240,6 +240,27 @@ async def capture(target, angle, detect):
 
 Pass the angle in degrees, `u` from −1 at the left to 1 at the right and `v` from 0 at the bottom to 1 at the top. A repeat angle replaces the previous view. Inspect `(await target.map_info())["pending_captures"]` and use `await target.solve_calibration()` to save and activate the map. Use `await target.reset_calibration()` to clear pending views. Add `clear_saved=True` to also delete the saved map.
 
+### Calibrate from live video
+
+Use `async with target.live_calibration()` for a strand or group. The engine drives the beacons. The camera application decodes the images using the sequence in `scan.info["codebook"]` and supplies keyframes. For example, a camera that synchronizes on the green pulse can run this loop.
+
+```python
+async with target.live_calibration(slot_ms=185) as scan:
+    async for event in scan.events():
+        if event["type"] == "error":
+            raise RuntimeError(event["message"])
+        if event["type"] == "slot" and event["slot"] == 0:
+            view = await camera.read_burst(scan.info["codebook"])
+            progress = scan.submit_keyframe(view.points, aspect=view.aspect, burst=event["burst"])
+            if progress and camera.done:
+                saved = await scan.finish()
+                break
+```
+
+Each detection has a raw `index`, normalized `u` and `v`, and optional confidence `conf`. The session ignores views with fewer than six distinct usable points. Coverage counts include all accepted views. The solver retains up to 36 views. Use `scan.set_speed(milliseconds)` to adjust timing.
+
+One consumer can read `slot`, `preview_3d`, `preview_status` and `error` events. Only the latest pending slot and preview are kept. Leaving the context, calling `await scan.cancel()` or stopping the engine ends the scan and releases its strands. Only `await scan.finish()` saves a map. A reset, a new capture, a newer map or changed membership invalidates the scan. Cancelling before a save starts discards the result. Once the engine accepts a save, it waits for the write to complete.
+
 ### List onboard scenes
 
 Use `await engine.scene_catalog()` to get a `SceneCatalogSnapshot` containing `scenes` in catalog order and `favorite_scenes` as a list of labels. Each scene includes its display label, name, category, numeric code, type and whether it can be customized. The runtime returns independent copies and keeps the encoded controller payloads private.
