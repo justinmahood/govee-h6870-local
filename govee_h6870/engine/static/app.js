@@ -24,6 +24,9 @@
   let yawTargetBase = '';
   let talkMood = 'cheerful';
   let talkBusy = false;
+  let talkMoodEdited = false;
+  let talkChimeEdited = false;
+  let speechOptionsRequest = 0;
   let speechOptions = { available: false, tts_entities: [], media_players: [], moods: ['cheerful', 'santa', 'mischievous', 'surprised', 'sleepy'], prefs: {} };
   let liveMapper = null;
 
@@ -1350,6 +1353,7 @@
     ).join('');
     $('talkMoodChips').querySelectorAll('button').forEach(b => {
       b.onclick = () => {
+        talkMoodEdited = true;
         talkMood = b.dataset.mood;
         renderTalkMoods();
       };
@@ -1360,7 +1364,7 @@
     const sel = $('selTalkSpeaker');
     const hint = $('talkHint');
     if (!speechOptions.available) {
-      hint.textContent = 'Home Assistant API not available in standalone mode. Use the govee_h6870.speak service in Home Assistant.';
+      hint.textContent = speechOptions.error || 'Home Assistant API not available in standalone mode. Use the govee_h6870.speak service in Home Assistant.';
       return;
     }
     const chosen = (speechOptions.media_players || []).find(p => p.entity_id === sel.value);
@@ -1373,15 +1377,32 @@
     }
   }
 
+  function showSpeechOptionsError(message) {
+    speechOptions = { ...speechOptions, available: false, error: message };
+    const speaker = $('selTalkSpeaker');
+    const voice = $('selTalkTts');
+    if (!speaker.value) speaker.replaceChildren(new Option('Speakers unavailable', ''));
+    if (!voice.value) voice.replaceChildren(new Option('TTS voices unavailable', ''));
+    updateTalkControls();
+    updateTalkSpeakerHint();
+  }
+
   async function loadSpeechOptions() {
+    const request = ++speechOptionsRequest;
     try {
       const data = await api('./api/speech/options');
+      if (request !== speechOptionsRequest) return;
+      if (data.error) {
+        showSpeechOptionsError(data.error);
+        return;
+      }
       speechOptions = data;
       const prefs = data.prefs || {};
-      if (prefs.mood && (data.moods || []).includes(prefs.mood)) talkMood = prefs.mood;
+      if (!talkMoodEdited && prefs.mood && (data.moods || []).includes(prefs.mood)) talkMood = prefs.mood;
       renderTalkMoods();
 
       const selSpk = $('selTalkSpeaker');
+      const selectedSpeaker = selSpk.value;
       const players = data.media_players || [];
       if (!players.length) {
         selSpk.innerHTML = '<option value="">No speakers found</option>';
@@ -1390,29 +1411,35 @@
           const tag = p.is_ma && p.is_group ? ' (MA Sync Group)' : (p.is_ma ? ' (MA Player)' : '');
           return `<option value="${esc(p.entity_id)}">${esc(p.name + tag)}</option>`;
         }).join('');
-        if (prefs.media_player_entity_id && players.some(p => p.entity_id === prefs.media_player_entity_id)) {
+        if (players.some(p => p.entity_id === selectedSpeaker)) {
+          selSpk.value = selectedSpeaker;
+        } else if (prefs.media_player_entity_id && players.some(p => p.entity_id === prefs.media_player_entity_id)) {
           selSpk.value = prefs.media_player_entity_id;
         }
       }
 
       const selTts = $('selTalkTts');
+      const selectedVoice = selTts.value;
       const engines = data.tts_entities || [];
       if (!engines.length) {
         selTts.innerHTML = '<option value="">No HA TTS voices found</option>';
       } else {
         selTts.innerHTML = engines.map(t => `<option value="${esc(t.entity_id)}">${esc(t.name)}</option>`).join('');
-        if (prefs.tts_entity_id && engines.some(t => t.entity_id === prefs.tts_entity_id)) {
+        if (engines.some(t => t.entity_id === selectedVoice)) {
+          selTts.value = selectedVoice;
+        } else if (prefs.tts_entity_id && engines.some(t => t.entity_id === prefs.tts_entity_id)) {
           selTts.value = prefs.tts_entity_id;
         }
       }
 
-      if (typeof prefs.use_pre_announce === 'boolean') {
+      if (!talkChimeEdited && typeof prefs.use_pre_announce === 'boolean') {
         $('chkTalkNoChime').checked = !prefs.use_pre_announce;
       }
       updateTalkControls();
       updateTalkSpeakerHint();
     } catch (e) {
-      $('talkHint').textContent = 'Could not load HA speakers/voices: ' + e.message;
+      if (request !== speechOptionsRequest) return;
+      showSpeechOptionsError('Could not load HA speakers or voices. ' + e.message);
     }
   }
 
@@ -1435,6 +1462,7 @@
     if (!msg) return;
     const mood = overrideMood || talkMood;
     if (overrideMood) {
+      talkMoodEdited = true;
       talkMood = overrideMood;
       renderTalkMoods();
     }
@@ -1475,6 +1503,7 @@
   };
   $('selTalkSpeaker').onchange = () => { updateTalkControls(); updateTalkSpeakerHint(); };
   $('selTalkTts').onchange = updateTalkControls;
+  $('chkTalkNoChime').onchange = () => { talkChimeEdited = true; };
   $('btnTalkRefresh').onclick = loadSpeechOptions;
   document.querySelectorAll('.talk-quick').forEach(b => {
     b.onclick = () => {

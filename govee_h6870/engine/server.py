@@ -7,8 +7,6 @@ from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 import json
 import logging
-import math
-import os
 from pathlib import Path
 from uuid import uuid4
 from typing import Any, Mapping, Sequence
@@ -19,11 +17,12 @@ from aiohttp import WSMsgType, web
 from .. import __version__ as VERSION
 from .._async import drain
 from ..bridges import BridgeServices, DdpArtnetReceiver, SendspinVisualizerBridge, WledBridge
+from ..bridges.ha_speech import HomeAssistantSpeech, PlaybackError, SpeechUnavailable
 from ..protocol import PALETTES
 from ..rendering.audio import SPEECH_MOODS
 from ..rendering.composer import STARTER_TEMPLATES, designer_schema_dict
 from .camera_map import CalibrationConflictError
-from .config import EngineConfig, atomic_write_json, parse_cli_args
+from .config import EngineConfig, parse_cli_args
 from .designer import DesignerFrame
 from .device_manager import DeviceManager
 from .groups import GroupCommandError
@@ -42,6 +41,7 @@ KEY_MANAGER = web.AppKey("manager", DeviceManager)
 KEY_DDP_RX = web.AppKey("ddp_rx", DdpArtnetReceiver)
 KEY_SENDSPIN = web.AppKey("sendspin", SendspinVisualizerBridge)
 KEY_WLED = web.AppKey("wled", WledBridge)
+KEY_HA_SPEECH = web.AppKey("ha_speech", HomeAssistantSpeech)
 KEY_CONFIG = web.AppKey("config", EngineConfig)
 KEY_OPTIONS = web.AppKey("options", dict)
 
@@ -192,11 +192,13 @@ def create_app(
     app[KEY_CONFIG] = cfg
     app[KEY_OPTIONS] = opts
 
+    speech = HomeAssistantSpeech(cfg.data_dir)
+    app[KEY_HA_SPEECH] = speech
     speech_tasks: set[asyncio.Task[None]] = set()
     speech_stopping = asyncio.Event()
 
     async def lifecycle(_app):
-        async with runtime, bridges.running():
+        async with runtime, bridges.running(), speech.running():
             try:
                 yield
             finally:
@@ -292,7 +294,7 @@ def create_app(
                 "artnet_port": int(opts.get("artnet_port", 6454)),
                 **await _preset_info(),
                 "speech_moods": list(SPEECH_MOODS),
-                "ha_speech_available": bool(_read_supervisor_token()),
+                "ha_speech_available": await speech.available(),
                 "palettes": list(PALETTES.keys()),
                 "favorite_scenes": catalog["favorite_scenes"],
                 "scene_count": len(catalog["scenes"]),
@@ -802,79 +804,6 @@ def create_app(
 
     # ---------- Speech / Talking Tree TTS Orchestration ----------
 
-    speech_prefs_file = cfg.data_dir / "speech_prefs.json"
-
-    def _load_speech_prefs() -> dict[str, Any]:
-        if speech_prefs_file.is_file():
-            try:
-                raw = json.loads(speech_prefs_file.read_text(encoding="utf-8"))
-                if isinstance(raw, dict):
-                    return raw
-            except (OSError, ValueError):
-                pass
-        return {}
-
-    def _save_speech_prefs(updates: dict[str, Any]) -> dict[str, Any]:
-        prefs = _load_speech_prefs()
-        for k in ("media_player_entity_id", "tts_entity_id", "mood", "use_pre_announce"):
-            if k in updates and updates[k] is not None:
-                prefs[k] = updates[k]
-        try:
-            atomic_write_json(speech_prefs_file, prefs)
-        except OSError as exc:
-            _LOGGER.warning("Could not persist speech preferences: %s", exc)
-        return prefs
-
-    def _read_supervisor_token() -> str:
-        tok = (os.environ.get("SUPERVISOR_TOKEN") or os.environ.get("HASSIO_TOKEN") or "").strip()
-        if tok:
-            return tok
-        for s6_path in (
-            Path("/run/s6/container_environment/SUPERVISOR_TOKEN"),
-            Path("/run/s6/container_environment/HASSIO_TOKEN"),
-        ):
-            try:
-                if s6_path.is_file():
-                    val = s6_path.read_text(encoding="utf-8").strip()
-                    if val:
-                        return val
-            except OSError:
-                continue
-        return ""
-
-    def _ha_api_base_and_headers() -> tuple[str, dict[str, str]] | None:
-        token = _read_supervisor_token()
-        if not token:
-            return None
-        base = os.environ.get("H6870_HA_API_URL", "http://supervisor/core/api").rstrip("/")
-        return (base, {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
-
-    def _parse_volume_opt(raw: Any) -> tuple[bool, int | None]:
-        """Return ``(ok, parsed_int_or_None)`` for optional ``announcement_volume`` in 0..100."""
-        if raw is None:
-            return (True, None)
-        if isinstance(raw, bool):
-            return (False, None)
-        if isinstance(raw, str):
-            s = raw.strip()
-            if not s:
-                return (True, None)
-            try:
-                val = int(s)
-            except ValueError:
-                return (False, None)
-        elif isinstance(raw, int):
-            val = raw
-        elif isinstance(raw, float):
-            if not math.isfinite(raw) or not raw.is_integer():
-                return (False, None)
-            val = int(raw)
-        else:
-            return (False, None)
-        if not (0 <= val <= 100):
-            return (False, None)
-        return (True, val)
-
     async def handle_speech_arm(request: web.Request) -> web.Response:
         group = request.match_info["kind"] == "groups"
         kind = "group" if group else "device"
@@ -910,194 +839,51 @@ def create_app(
             return web.json_response({"error": "Speech command failed"}, status=502)
 
     async def handle_speech_options(_request: web.Request) -> web.Response:
-        prefs = _load_speech_prefs()
-        ha_cfg = _ha_api_base_and_headers()
-        if not ha_cfg:
-            return web.json_response(
-                {
-                    "available": False,
-                    "tts_entities": [],
-                    "media_players": [],
-                    "moods": list(SPEECH_MOODS),
-                    "prefs": prefs,
-                }
-            )
-        base, headers = ha_cfg
-        tts_entities: list[dict[str, Any]] = []
-        media_players: list[dict[str, Any]] = []
-        try:
-            async with aiohttp.ClientSession() as sess:
-                async with sess.get(
-                    f"{base}/states",
-                    headers=headers,
-                    timeout=aiohttp.ClientTimeout(total=6),
-                ) as resp:
-                    if resp.status == 200:
-                        states = await resp.json()
-                        for st in states:
-                            eid = str(st.get("entity_id", ""))
-                            attrs = st.get("attributes") or {}
-                            fname = str(attrs.get("friendly_name") or eid)
-                            if eid.startswith("tts."):
-                                tts_entities.append({"entity_id": eid, "name": fname})
-                            elif eid.startswith("media_player.") and st.get("state") != "unavailable":
-                                is_ma = attrs.get("app_id") == "music_assistant" or "mass_player_type" in attrs
-                                is_group = attrs.get("mass_player_type") == "group" or bool(attrs.get("group_members"))
-                                media_players.append(
-                                    {
-                                        "entity_id": eid,
-                                        "name": fname,
-                                        "is_ma": is_ma,
-                                        "is_group": is_group,
-                                        "state": str(st.get("state", "")),
-                                    }
-                                )
-        except Exception as exc:
-            _LOGGER.warning("Could not query HA speech entities: %s", exc)
-
-        # Rank Music Assistant sync groups first (recommended for Sendspin tree sync)
-        media_players.sort(key=lambda m: (0 if (m["is_ma"] and m["is_group"]) else (1 if m["is_ma"] else 2), m["name"].lower()))
-        tts_entities.sort(key=lambda t: t["name"].lower())
-        return web.json_response(
-            {
-                "available": True,
-                "tts_entities": tts_entities,
-                "media_players": media_players,
-                "moods": list(SPEECH_MOODS),
-                "prefs": prefs,
-            }
-        )
+        return web.json_response(await speech.options())
 
     async def handle_speech_say(request: web.Request) -> web.Response:
         try:
             body = await _json_object(request, allow_empty=True)
-        except ValueError as exc:
-            return web.json_response({"error": str(exc)}, status=400)
-        message = str(body.get("message", "")).strip()
-        if not message:
-            return web.json_response({"error": "Message text is required"}, status=400)
-        if len(message) > 800:
-            return web.json_response({"error": "Message must be 800 characters or fewer"}, status=400)
-
-        ha_cfg = _ha_api_base_and_headers()
-        if not ha_cfg:
-            return web.json_response(
-                {"error": "Home Assistant API is unavailable (enable homeassistant_api in the add-on or use govee_h6870.speak in HA)"},
-                status=503,
-            )
-
-        prefs = _load_speech_prefs()
-        mood = str(body.get("mood") or prefs.get("mood") or "cheerful").strip().lower()
-        if mood not in SPEECH_MOODS:
-            mood = "cheerful"
-        media_player = str(body.get("media_player_entity_id") or prefs.get("media_player_entity_id") or "").strip()
-        tts_entity = str(body.get("tts_entity_id") or prefs.get("tts_entity_id") or "").strip()
-        use_pre_announce = bool(body.get("use_pre_announce", prefs.get("use_pre_announce", False)))
-        vol_ok, parsed_volume = _parse_volume_opt(body.get("announcement_volume"))
-        if not vol_ok:
-            return web.json_response({"error": "announcement_volume must be an integer between 0 and 100"}, status=400)
-
-        if not media_player:
-            return web.json_response({"error": "Select a speaker or Sync Group first"}, status=400)
-        if not media_player.startswith("media_player."):
-            return web.json_response({"error": "media_player_entity_id must start with media_player."}, status=400)
-        if not tts_entity:
-            return web.json_response({"error": "Select a Home Assistant TTS voice first"}, status=400)
-        if not tts_entity.startswith("tts."):
-            return web.json_response({"error": "tts_entity_id must start with tts."}, status=400)
-
-        target_id = body.get("target_id")
-        if target_id is None:
-            target_id = ""
-        if not isinstance(target_id, str):
-            return web.json_response({"error": "Expected a target ID"}, status=400)
-        ttl_s = max(18.0, min(90.0, len(message) * 0.14 + 14.0))
-        try:
+            target_id = body.get("target_id")
+            if target_id is None:
+                target_id = ""
+            if not isinstance(target_id, str):
+                raise ValueError("Expected a target ID")
+            # Resolve before loading preferences so deletion and ID reuse
+            # during preparation cannot redirect the announcement.
             target = _speech_target(runtime, target_id.strip())
-            token = await _arm_announcement(target, mood, ttl_s) if target else None
+            announcement = await speech.prepare(body)
+            if not runtime.running:
+                raise EngineNotRunningError("The engine is not running")
+            ttl_s = max(18.0, min(90.0, len(announcement.message) * 0.14 + 14.0))
+            token = await _arm_announcement(target, announcement.mood, ttl_s) if target else None
         except KeyError:
             return web.json_response({"error": "Speech target not found"}, status=404)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except SpeechUnavailable as exc:
+            return web.json_response({"error": str(exc)}, status=503)
 
-        base, headers = ha_cfg
-        method_used = "music_assistant.play_announcement"
-        tts_url = ""
-        played = False
         try:
-            _save_speech_prefs({
-                "media_player_entity_id": media_player,
-                "tts_entity_id": tts_entity,
-                "mood": mood,
-                "use_pre_announce": use_pre_announce,
-            })
-            async with aiohttp.ClientSession() as sess:
-                # 1. Generate audio URL via Home Assistant's TTS engine
-                async with sess.post(
-                    f"{base}/tts_get_url",
-                    headers=headers,
-                    json={"engine_id": tts_entity, "message": message},
-                    timeout=aiohttp.ClientTimeout(total=15),
-                ) as tresp:
-                    if tresp.status == 200:
-                        tdata = await tresp.json()
-                        tts_url = str(tdata.get("url") or "").strip()
-
-                # 2. Prefer music_assistant.play_announcement so we can suppress the pre-announce chime
-                if tts_url:
-                    ma_payload: dict[str, Any] = {
-                        "entity_id": media_player,
-                        "url": tts_url,
-                        "use_pre_announce": use_pre_announce,
-                    }
-                    if parsed_volume is not None:
-                        ma_payload["announce_volume"] = parsed_volume
-                    async with sess.post(
-                        f"{base}/services/music_assistant/play_announcement",
-                        headers=headers,
-                        json=ma_payload,
-                        timeout=aiohttp.ClientTimeout(total=95),
-                    ) as mresp:
-                        if mresp.status < 300:
-                            played = True
-
-                # 3. Clean fallback to standard tts.speak if MA service isn't available
-                if not played:
-                    method_used = "tts.speak"
-                    async with sess.post(
-                        f"{base}/services/tts/speak",
-                        headers=headers,
-                        json={
-                            "entity_id": tts_entity,
-                            "media_player_entity_id": media_player,
-                            "message": message,
-                        },
-                        timeout=aiohttp.ClientTimeout(total=15),
-                    ) as sresp:
-                        if sresp.status >= 400:
-                            err_txt = (await sresp.text()).strip()[:200]
-                            raise RuntimeError(f"HA TTS failed (HTTP {sresp.status}): {err_txt}")
+            playback = await speech.play(announcement)
         except (Exception, asyncio.CancelledError) as exc:
             if target is not None and token is not None:
                 await drain(_release_announcement(target, token))
-            if isinstance(exc, asyncio.CancelledError):
-                raise
-            return web.json_response({"error": str(exc)}, status=502)
+            if isinstance(exc, PlaybackError):
+                return web.json_response({"error": str(exc)}, status=502)
+            raise
 
-        # The blocking Music Assistant service has returned. Plain tts.speak
-        # only starts playback, so its override runs to expiry.
-        if played and target is not None and token is not None:
+        # A service which only starts playback needs the override until expiry.
+        if playback.finished and target is not None and token is not None:
             task = asyncio.create_task(_delayed_disarm(target, token, speech_stopping), name="speech-disarm")
             speech_tasks.add(task)
             task.add_done_callback(speech_tasks.discard)
 
-        return web.json_response(
-            {
-                "ok": True,
-                "method": method_used,
-                "mood": mood,
-                "media_player_entity_id": media_player,
-                "tts_entity_id": tts_entity,
-            }
-        )
+        return web.json_response({
+            "ok": True, "method": playback.method, "mood": announcement.mood,
+            "media_player_entity_id": announcement.media_player_entity_id,
+            "tts_entity_id": announcement.tts_entity_id,
+        })
 
     app.add_routes(
         [

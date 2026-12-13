@@ -21,8 +21,20 @@ function installTransport() {
   };
   window.confirm = () => true;
   window.mapRequests = [];
+  window.speechFailure = { available: false, error: 'Initial lookup failed' };
   window.fetch = async (url, options = {}) => {
     const reply = data => ({ ok: true, json: async () => data });
+    if (url.endsWith('/api/speech/options')) {
+      if (window.pendingSpeech) return reply(await window.pendingSpeech);
+      return reply(window.speechFailure || {
+        available: true,
+        media_players: [{ entity_id: 'media_player.a', name: 'A' }, { entity_id: 'media_player.b', name: 'B' }],
+        tts_entities: [{ entity_id: 'tts.a', name: 'A' }, { entity_id: 'tts.b', name: 'B' }],
+        moods: ['cheerful', 'sleepy', 'santa'],
+        prefs: { media_player_entity_id: 'media_player.a', tts_entity_id: 'tts.a',
+                 mood: 'santa', use_pre_announce: true },
+      });
+    }
     if (url.endsWith('/api/devices') && options.method === 'POST') {
       const body = JSON.parse(options.body);
       const device = {
@@ -88,13 +100,51 @@ async function exerciseControls() {
     socket.emit({ type: 'snapshot', devices: [device] });
     check(strip.hidden && !tab('scenes').hidden && !byId('scannerCard').hidden &&
           !byId('whiteControls').hidden && byId('rngKelvin').max === '9000', 'Legacy H6870 controls');
+    const speaker = byId('selTalkSpeaker');
+    const voice = byId('selTalkTts');
+    const refresh = byId('btnTalkRefresh');
+    const chime = byId('chkTalkNoChime');
+    const mood = () => document.querySelector('#talkMoodChips .selected')?.dataset.mood;
+    check(speaker.textContent.includes('unavailable') && voice.textContent.includes('unavailable')
+          && byId('btnTalkSpeak').disabled, 'Initial lookup left loading placeholders');
+    window.speechFailure = null;
+    await refresh.onclick();
+    check(!chime.checked && mood() === 'santa', 'Saved speech settings did not load');
+    chime.click();
+    document.querySelector('#talkMoodChips [data-mood="sleepy"]').click();
+    speaker.value = 'media_player.b';
+    voice.value = 'tts.b';
+    await refresh.onclick();
+    check(speaker.value === 'media_player.b' && voice.value === 'tts.b', 'Refresh lost speech selection');
+    check(chime.checked && mood() === 'sleepy', 'Refresh lost unsaved mood or chime');
+    window.speechFailure = { available: false, error: 'Lookup failed (HTTP 403)' };
+    await refresh.onclick();
+    check(byId('talkHint').textContent.includes('403') && byId('btnTalkSpeak').disabled, 'Missing lookup error');
+    window.speechFailure = null;
+    await refresh.onclick();
+    check(speaker.value === 'media_player.b' && voice.value === 'tts.b' && !byId('btnTalkSpeak').disabled,
+          'Speech selection did not recover');
+    check(chime.checked && mood() === 'sleepy', 'Recovery lost speech edits');
+    for (const reject of [false, true]) {
+      let finish;
+      window.pendingSpeech = new Promise((resolve, fail) => {
+        finish = () => reject ? fail(new Error('Stale lookup')) : resolve({ available: false });
+      });
+      const stale = refresh.onclick();
+      window.pendingSpeech = null;
+      await refresh.onclick();
+      finish();
+      await stale;
+      check(!byId('btnTalkSpeak').disabled && speaker.value === 'media_player.b' && voice.value === 'tts.b',
+            'Stale lookup replaced a newer success');
+    }
     document.body.dataset.result = 'pass';
   } catch (error) {
     document.body.dataset.result = String(error);
   }
 }
 
-test('registration, deletion, reconnect and legacy controls in the Web UI', {
+test('registration, deletion, reconnect, legacy controls and speech refresh in the Web UI', {
   skip: !chrome && 'Set CHROME_BIN to run the headless browser check',
 }, t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h6870-ui-'));
