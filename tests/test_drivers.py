@@ -117,6 +117,29 @@ class TestH6870Driver(unittest.TestCase):
         self.driver.set_rgb((1, 2, 3))
         self.assertEqual(self.clock.sleep.call_args_list, [call(0.03), call(0.25)])
 
+    def test_confirmed_on_does_not_shorten_or_restart_the_original_wake_interval(self):
+        self.driver.set_white(3200)
+        for power in (0, 1):
+            self.client.get_status.return_value = {"onOff": power}
+            self.driver.read_status()
+        self.clock.monotonic.return_value = 0.2
+        self.driver.set_rgb((1, 2, 3))
+        self.assertEqual(self.clock.sleep.call_args_list, [call(0.03), call(0.25)])
+
+    def test_unconfirmed_power_off_blocks_stale_on_until_off_is_observed(self):
+        self.driver.set_power(False)
+        self.client.get_status.return_value = {"onOff": 1}
+        for _ in range(2):
+            self.assertTrue(self.driver.read_status()["on"])
+        self.driver.set_rgb((1, 2, 3))
+        self.driver.set_power(False)
+        for power in (0, 1):
+            self.client.get_status.return_value = {"onOff": power}
+            self.driver.read_status()
+        self.clock.monotonic.return_value = 1.0
+        self.driver.set_rgb((4, 5, 6))
+        self.assertEqual(self.clock.sleep.call_args_list, [call(0.45), call(0.03)])
+
     def test_rgb_uses_normal_spacing_until_an_external_power_off(self):
         self.client.get_status.return_value = {"onOff": 1}
         self.driver.read_status()

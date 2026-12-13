@@ -63,7 +63,8 @@ class H6870Driver(H6870Output):
         self._armed = False
         self._power_lock = threading.Lock()
         self._power_seq = 0
-        self._powered: bool | None = None
+        self._commanded_on: bool | None = None
+        self._observed_on: bool | None = None
         self._rgb_ready_at = float("-inf")
 
     def read_status(self) -> dict[str, Any]:
@@ -79,18 +80,20 @@ class H6870Driver(H6870Output):
             reported["kelvin"] = int(raw["colorTemInKelvin"])
         if raw.get("color"):
             reported["rgb"] = [int(raw["color"][c]) for c in ("r", "g", "b")]
-        # Reads can overlap power writes. Ignore superseded observations
-        # here too, before the engine checks the reply against its command.
         with self._power_lock:
-            if seq == self._power_seq and (self._powered is None or not reported["on"]):
-                self._powered = reported["on"]
+            # A poll can still report on just after a power-off. Wait for
+            # confirmation before trusting on again for RGB wake timing.
+            pending_off = self._commanded_on is False and self._observed_on is None
+            if seq == self._power_seq and not (pending_off and reported["on"]):
+                self._observed_on = reported["on"]
         return reported
 
     def update_address(self, address: str) -> None:
         with self._power_lock:
             self.client.ip = address
             self._power_seq += 1
-            self._powered = None
+            self._commanded_on = None
+            self._observed_on = None
             self._rgb_ready_at = float("-inf")
 
     def set_power(self, on: bool) -> None:
@@ -99,9 +102,13 @@ class H6870Driver(H6870Output):
             self._armed = False
         with self._power_lock:
             self._power_seq += 1
-            if on and not self._powered:
+            # The newest observation since the last successful write takes
+            # precedence. A confirmed wake keeps its original deadline.
+            was_on = self._observed_on if self._observed_on is not None else self._commanded_on
+            if on and not was_on:
                 self._rgb_ready_at = time.monotonic() + self._RGB_WAKE_DELAY
-            self._powered = bool(on)
+            self._commanded_on = bool(on)
+            self._observed_on = None
 
     def set_brightness(self, brightness: int) -> None:
         self.client.set_brightness(brightness)
