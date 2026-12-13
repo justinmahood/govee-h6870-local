@@ -388,6 +388,9 @@ class TestMultiStrandServer(AioHTTPTestCase):
         engine = self.app[KEY_RUNTIME]
         await asyncio.to_thread(engine.manager.add_virtual_device, {"device_id": "desk", "pixel_count": 2})
         desk = engine.devices["desk"]
+        store = engine.manager.preset_store
+        layers = [{"generator": "helix", "blend": "add", "opacity": 1.0, "params": {}}]
+        old = await asyncio.to_thread(store.save, {"name": "Before", "category": "both", "layers": layers})
         entered, resume = asyncio.Event(), asyncio.Event()
         send = web.WebSocketResponse.send_json
 
@@ -409,6 +412,8 @@ class TestMultiStrandServer(AioHTTPTestCase):
                     room = await engine.create_group(name="Room", member_ids=["desk"])
                     await desk.command({"brightness": 26})
                     self.app[KEY_SENDSPIN].pairing_token = "sensitive"
+                    await asyncio.to_thread(store.delete, old.id)
+                    await asyncio.to_thread(store.save, {"name": "After", "category": "both", "layers": layers})
                 finally:
                     resume.set()
 
@@ -416,12 +421,101 @@ class TestMultiStrandServer(AioHTTPTestCase):
                 recovered = await ws.receive_json()
                 self.assertEqual(recovered["type"], "snapshot")
                 self.assertEqual(set(recovered), set(initial))
+                for frame, present, absent in ((initial, "Before", "After"), (recovered, "After", "Before")):
+                    self.assertEqual([p["name"] for p in frame["custom_presets"]], [present])
+                    for key in ("stream_effects", "music_visualizers"):
+                        self.assertIn(present, frame[key])
+                        self.assertNotIn(absent, frame[key])
                 self.assertEqual(recovered["devices"][0]["brightness"], 26)
                 self.assertEqual(recovered["groups"][0]["id"], room.id)
                 self.assertTrue(recovered["sendspin"]["pairing_available"])
                 self.assertNotIn("pairing_token", recovered["sendspin"])
                 await desk.command({"brightness": 32})
                 self.assertEqual((await ws.receive_json())["device"]["brightness"], 32)
+
+    async def test_ping_waits_for_compressed_recovery_snapshot(self):
+        manager = self.app[KEY_RUNTIME].manager
+        entered, resume, ping = asyncio.Event(), asyncio.Event(), asyncio.Event()
+        send, receive = web.WebSocketResponse.send_json, web.WebSocketResponse.receive
+        writes = []
+
+        async def pause_snapshot(socket, message):
+            writes.append(message["type"])
+            if message["type"] == "snapshot":
+                entered.set()
+                await resume.wait()
+            await send(socket, message)
+
+        async def observe_ping(socket, *args, **kwargs):
+            msg = await receive(socket, *args, **kwargs)
+            if msg.type == WSMsgType.TEXT:
+                ping.set()
+            return msg
+
+        with patch.object(web.WebSocketResponse, "receive", observe_ping):
+            async with self.client.ws_connect("/ws", compress=15) as ws, asyncio.timeout(4):
+                self.assertTrue(ws.compress)
+                await ws.receive_json()
+                with patch.object(web.WebSocketResponse, "send_json", pause_snapshot):
+                    try:
+                        for i in range(65):
+                            manager.broadcast("counter", {"value": i})
+                        await entered.wait()
+                        await ws.send_json({"type": "ping"})
+                        await ping.wait()
+                        self.assertEqual(writes, ["snapshot"])
+                    finally:
+                        resume.set()
+                    self.assertEqual((await ws.receive_json())["type"], "snapshot")
+                    self.assertEqual(await ws.receive_json(), {"type": "pong"})
+                    self.assertEqual(writes, ["snapshot", "pong"])
+
+    async def test_failed_command_reply_after_sender_disconnect(self):
+        manager = self.app[KEY_RUNTIME].manager
+        await asyncio.to_thread(manager.add_virtual_device, {"device_id": "desk", "pixel_count": 2})
+        entered, resume, replied = asyncio.Event(), asyncio.Event(), asyncio.Event()
+
+        async def fail_command(data):
+            entered.set()
+            await resume.wait()
+            raise OSError("strand offline")
+
+        async def disconnect(socket, message):
+            if message["type"] == "error":
+                replied.set()
+            raise ConnectionResetError("peer disconnected")
+
+        with (
+            self.assertNoLogs("aiohttp.server", level="ERROR"),
+            patch.object(RuntimeTarget, "command", side_effect=fail_command),
+        ):
+            async with self.client.ws_connect("/ws") as ws, asyncio.timeout(4):
+                await ws.receive_json()
+                with patch.object(web.WebSocketResponse, "send_json", disconnect):
+                    try:
+                        await ws.send_json({"type": "command", "device_id": "desk", "data": {"on": True}})
+                        await entered.wait()
+                        manager.broadcast("change", {})
+                        self.assertIn((await ws.receive()).type, (WSMsgType.CLOSE, WSMsgType.CLOSED))
+                    finally:
+                        resume.set()
+                    await replied.wait()
+                    while manager._streams:
+                        await asyncio.sleep(0)
+
+    async def test_websocket_rejects_non_object_command_data_and_keeps_listening(self):
+        engine = self.app[KEY_RUNTIME]
+        await asyncio.to_thread(engine.manager.add_virtual_device, {"device_id": "desk", "pixel_count": 2})
+        group = await engine.create_group(name="Room", member_ids=["desk"])
+        async with self.client.ws_connect("/ws") as ws, asyncio.timeout(3):
+            await ws.receive_json()
+            for kind, key, target in (("command", "device_id", "desk"), ("group_command", "group_id", group.id)):
+                await ws.send_json({"type": kind, key: target, "data": "bad"})
+                self.assertEqual(
+                    await ws.receive_json(), {"type": "error", "message": "A light command must be a JSON object"},
+                )
+            await ws.send_json({"type": "ping"})
+            self.assertEqual(await ws.receive_json(), {"type": "pong"})
 
     async def test_websocket_disconnect_drains_blocked_writer_and_unsubscribes(self):
         manager = self.app[KEY_RUNTIME].manager

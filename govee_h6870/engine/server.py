@@ -108,6 +108,41 @@ def create_app(
 
     app.cleanup_ctx.append(lifecycle)
 
+    # aiohttp waits for request handlers before running cleanup_ctx. Give live
+    # clients a close frame first so they can release their subscriptions/leases.
+    sockets: set[web.WebSocketResponse] = set()
+    shutting_down = False
+
+    async def close_sockets(_app: web.Application) -> None:
+        nonlocal shutting_down
+        shutting_down = True
+        await asyncio.gather(*(ws.close(code=aiohttp.WSCloseCode.GOING_AWAY) for ws in sockets))
+
+    app.on_shutdown.append(close_sockets)
+
+    def websocket(
+        session: Callable[[web.WebSocketResponse], Awaitable[None]],
+    ) -> Callable[[web.Request], Awaitable[web.WebSocketResponse]]:
+        async def handle(req: web.Request) -> web.WebSocketResponse:
+            if shutting_down or not runtime.running:
+                raise EngineNotRunningError("The engine is not running")
+            ws = web.WebSocketResponse(heartbeat=30.0)
+            await ws.prepare(req)
+            sockets.add(ws)
+            try:
+                if shutting_down or not runtime.running:
+                    await ws.close(code=aiohttp.WSCloseCode.GOING_AWAY)
+                else:
+                    await session(ws)
+            except EngineNotRunningError:
+                # Shutdown raced the initial snapshot after the HTTP upgrade.
+                await ws.close(code=aiohttp.WSCloseCode.GOING_AWAY)
+            finally:
+                sockets.discard(ws)
+            return ws
+
+        return handle
+
     # ---------- Routes ----------
 
     STATIC_MIME = {
@@ -511,10 +546,9 @@ def create_app(
             manager.broadcast("groups_update", {"groups": await asyncio.to_thread(manager.list_groups)})
         return web.json_response({"deleted": removed.id, "presets": manager.preset_store.list_dicts()})
 
-    async def handle_ws_designer(req: web.Request) -> web.WebSocketResponse:
+    @websocket
+    async def handle_ws_designer(ws: web.WebSocketResponse) -> None:
         """Live 25 FPS backend-rendered preview stream (750-byte RGB frames) for the Designer UI."""
-        ws = web.WebSocketResponse(heartbeat=30.0)
-        await ws.prepare(req)
 
         default_preset = EffectPreset.from_dict(STARTER_TEMPLATES[0])
         renderer = ComposedEffectRenderer(default_preset)
@@ -682,12 +716,10 @@ def create_app(
                 raise
             finally:
                 await release_target()
-        return ws
 
-    async def handle_ws_mapper(req: web.Request) -> web.WebSocketResponse:
+    @websocket
+    async def handle_ws_mapper(ws: web.WebSocketResponse) -> None:
         """Continuous live-video RGB coded-beacon & real-time SfM 3D reconstruction WebSocket."""
-        ws = web.WebSocketResponse(heartbeat=30.0)
-        await ws.prepare(req)
 
         session_source = f"mapper_live:{uuid4()}"
         active_target: H6870Device | StrandGroup | None = None
@@ -1006,16 +1038,16 @@ def create_app(
             except asyncio.CancelledError:
                 await cleanup
                 raise
-        return ws
 
-    async def handle_ws(req: web.Request) -> web.WebSocketResponse:
-        if not runtime.running:
-            raise EngineNotRunningError("The engine is not running")
-        ws = web.WebSocketResponse(heartbeat=30.0)
-        await ws.prepare(req)
-        if not runtime.running:
-            await ws.close()
-            return ws
+    @websocket
+    async def handle_ws(ws: web.WebSocketResponse) -> None:
+        # Compression and transport draining may yield mid-frame. Serialize
+        # pushes and replies, but never wait for this lock to close the socket.
+        send_lock = asyncio.Lock()
+
+        async def send_json(message: dict[str, Any]) -> None:
+            async with send_lock:
+                await ws.send_json(message)
 
         async def send_update(event: dict[str, Any]) -> None:
             if event["type"] == "snapshot":
@@ -1031,17 +1063,17 @@ def create_app(
                     "wled": wled.status_dict(),
                     "all_scenes": manager.catalog.all_labels(),
                 }
-            await ws.send_json(event)
+            await send_json(event)
 
         async with runtime.events() as events, asyncio.TaskGroup() as tasks:
             # Never let a command reply overtake the first snapshot.
             initial = await anext(events, None)
             if initial is None:
-                return ws
+                return
             try:
                 await send_update(initial)
             except ConnectionError:
-                return ws
+                return
 
             async def sender() -> None:
                 try:
@@ -1059,10 +1091,10 @@ def create_app(
                         try:
                             payload = json.loads(msg.data)
                         except (json.JSONDecodeError, RecursionError):
-                            await ws.send_json({"type": "error", "message": "Invalid JSON"})
+                            await send_json({"type": "error", "message": "Invalid JSON"})
                             continue
                         if not isinstance(payload, dict):
-                            await ws.send_json({"type": "error", "message": "Expected a JSON object"})
+                            await send_json({"type": "error", "message": "Expected a JSON object"})
                             continue
                         if payload.get("type") in ("command", "group_command"):
                             group = payload["type"] == "group_command"
@@ -1077,24 +1109,26 @@ def create_app(
                                     raise ValueError("A light command must be a JSON object")
                                 await target.command(data)
                             except EngineNotRunningError as exc:
-                                await ws.send_json({"type": "error", "message": str(exc)})
+                                await send_json({"type": "error", "message": str(exc)})
                                 break
                             except KeyError:
-                                await ws.send_json({"type": "error", "message": "Unknown command target"})
+                                await send_json({"type": "error", "message": "Unknown command target"})
                             except GroupCommandError as exc:
-                                await ws.send_json({
+                                await send_json({
                                     "type": "error", "message": str(exc),
                                     "group_id": target_id, "members": exc.members,
                                 })
                             except Exception as exc:
-                                await ws.send_json({"type": "error", "message": str(exc)})
+                                await send_json({"type": "error", "message": str(exc)})
                         elif payload.get("type") == "ping":
-                            await ws.send_json({"type": "pong"})
+                            await send_json({"type": "pong"})
                     elif msg.type == WSMsgType.ERROR:
                         break
+            except ConnectionError:
+                # A peer or the sender may close while a command is in flight.
+                pass
             finally:
                 send_task.cancel()
-        return ws
 
     # ---------- Speech / Talking Tree TTS Orchestration ----------
 
