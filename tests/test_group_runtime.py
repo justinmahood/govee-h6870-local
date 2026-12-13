@@ -1,5 +1,6 @@
 """Group preferences, runtime activity and worker lifecycle across inventory edits."""
 
+from concurrent.futures import ThreadPoolExecutor
 import json
 from pathlib import Path
 import tempfile
@@ -71,6 +72,31 @@ class TestGroupRuntime(unittest.TestCase):
                 self.assertEqual(self.group.to_dict()["capabilities"]["calibration_pixel_count"], 0)
                 with self.assertRaisesRegex(ValueError, "calibration"):
                     self.group.calibration_members()
+
+    def test_solve_releases_group_lock_and_cannot_overwrite_a_new_scan(self):
+        entered, release = threading.Event(), threading.Event()
+
+        def triangulate(captures, **kwargs):
+            entered.set()
+            self.assertTrue(release.wait(3))
+            self.assertEqual([c["angle_deg"] for c in captures], [0])
+            return {}
+
+        self.group.mapper_add_capture(0, [])
+        with patch("govee_h6870.engine.groups.triangulate_captures", triangulate), ThreadPoolExecutor(1) as pool:
+            solve = pool.submit(self.group.mapper_solve)
+            try:
+                self.assertTrue(entered.wait(2))
+                self.assertTrue(self.group._state_lock.acquire(blocking=False))
+                try:
+                    self.group.mapper_reset()
+                finally:
+                    self.group._state_lock.release()
+            finally:
+                release.set()
+            with self.assertRaisesRegex(ValueError, "changed during solve"):
+                solve.result(timeout=2)
+        self.assertFalse(self.group.map_file.exists())
 
     def test_music_and_stream_failure_cannot_restore_unsupported_white(self):
         self.group.apply_command({"kelvin": 3100})

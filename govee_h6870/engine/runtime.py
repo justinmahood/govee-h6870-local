@@ -7,7 +7,7 @@ from collections.abc import Callable, Mapping
 from contextlib import AsyncExitStack
 from copy import deepcopy
 from types import MappingProxyType
-from typing import Any, Self, TypeVar
+from typing import Any, Self, TypedDict, TypeVar
 
 from .._async import drain
 from ..rendering import RGB
@@ -17,6 +17,13 @@ from .groups import VALID_ARRANGEMENTS, StrandGroup
 from .maintenance import maintain_devices
 
 _T = TypeVar("_T")
+
+
+class EngineSnapshot(TypedDict):
+    """Detached target state in the current inventory order."""
+
+    devices: list[dict[str, Any]]
+    groups: list[dict[str, Any]]
 
 
 class EngineNotRunningError(RuntimeError):
@@ -112,6 +119,31 @@ class EngineRuntime:
         """A read-only snapshot of saved and newly created groups."""
         self._require_running()
         return MappingProxyType({group.id: RuntimeTarget(self, group) for group in self.manager.ordered_groups()})
+
+    def _snapshot(self, *, devices: bool = True, groups: bool = True) -> EngineSnapshot:
+        def state(target: H6870Device | StrandGroup) -> dict[str, Any]:
+            with target._state_lock:
+                return deepcopy(target.to_dict())
+
+        # Keep membership stable across both lists. Take just one target
+        # lock at a time so a group can dispatch commands to its members.
+        with self.manager._state_lock:
+            return {
+                "devices": [state(d) for d in self.manager.ordered_devices()] if devices else [],
+                "groups": [state(g) for g in self.manager.ordered_groups()] if groups else [],
+            }
+
+    async def snapshot(self) -> EngineSnapshot:
+        """Read both inventories without polling hardware or blocking the loop."""
+        return await self._call(self._snapshot)
+
+    async def list_devices(self) -> list[dict[str, Any]]:
+        """Read detached device state without waiting on group commands."""
+        return (await self._call(lambda: self._snapshot(groups=False)))["devices"]
+
+    async def list_groups(self) -> list[dict[str, Any]]:
+        """Read detached group state without copying individual devices."""
+        return (await self._call(lambda: self._snapshot(devices=False)))["groups"]
 
     async def create_group(
         self, *, name: str, member_ids: list[str], arrangement: str = "stacked",
