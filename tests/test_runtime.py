@@ -1,7 +1,6 @@
 """The engine owns resources even when startup, a caller or a driver fails."""
 
 import asyncio
-from contextlib import contextmanager
 import json
 from pathlib import Path
 import tempfile
@@ -12,27 +11,10 @@ from unittest.mock import patch
 from govee_h6870.engine import EngineConfig, EngineRuntime
 from govee_h6870.engine.groups import StrandGroup
 
-
-@contextmanager
-def pause_before_first_lock(owner):
-    """Pause one worker immediately before taking the real registration or target lock."""
-    lock = owner._state_lock
-    waiting, resume = threading.Event(), threading.Event()
-
-    def acquire():
-        if not waiting.is_set():
-            waiting.set()
-            if not resume.wait(3):
-                raise TimeoutError("test did not release worker")
-        return lock.__enter__()
-
-    with patch.object(owner, "_state_lock") as gate:
-        gate.__enter__.side_effect = acquire
-        gate.__exit__.side_effect = lock.__exit__
-        try:
-            yield waiting
-        finally:
-            resume.set()
+if __package__:
+    from .lock_helpers import pause_before_first_lock
+else:
+    from lock_helpers import pause_before_first_lock
 
 
 class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):

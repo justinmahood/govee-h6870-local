@@ -449,7 +449,7 @@ def create_app(
         if not dev:
             return web.json_response({"error": "Device not found"}, status=404)
         body = await req.json()
-        cnt = dev.mapper_add_capture(float(body["angle_deg"]), body.get("points", []))
+        cnt = await asyncio.to_thread(dev.mapper_add_capture, float(body["angle_deg"]), body.get("points", []))
         return web.json_response({"ok": True, "captures": cnt})
 
     async def handle_mapper_reset(req: web.Request) -> web.Response:
@@ -457,7 +457,7 @@ def create_app(
         if not dev:
             return web.json_response({"error": "Device not found"}, status=404)
         body = await req.json() if req.can_read_body else {}
-        dev.mapper_reset()
+        await asyncio.to_thread(dev.mapper_reset)
         if body.get("clear_saved"):
             await asyncio.to_thread(dev.mapper_clear_saved)
         return web.json_response({"ok": True})
