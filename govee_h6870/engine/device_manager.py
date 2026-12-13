@@ -33,14 +33,14 @@ from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
 from .camera_map import decode_camera_map
 from .commands import normalize_command
 from .config import atomic_write_json
-from .driver_registry import DriverRegistry
+from .driver_registry import DriverRegistry, close_after_failure
 from .events import EventBuffer
 from .groups import StrandGroup
 from .pacing import FramePacer
 from .presets import PresetStore
 from .registration import (
-    DriverConfig, physical_config, plan_inventory, slugify_id, validate_device_entry as validate_device_entry,
-    virtual_config,
+    DriverConfig, physical_config, plan_inventory, slugify_id as slugify_id,
+    validate_device_entry as validate_device_entry, virtual_config,
 )
 from .streaming import StreamEvent, StreamRunner, StreamStatus
 
@@ -128,7 +128,11 @@ class H6870Device:
         self.top_down = top_down
         self.max_fps = max(10, min(50, int(max_fps)))
 
-        self._driver_config = driver_config
+        if driver_config is not None and driver is None:
+            raise ValueError("driver_config requires an explicit driver")
+        # Keep only registration-time fields. Name, address and geometry can change.
+        self._driver_name = driver_config.driver if driver_config else None
+        self._driver_options = driver_config.options if driver_config else {}
         self._output: DeviceDriver = driver if driver is not None else H6870Driver(GoveeLanClient(ip))
         if self._output.pixel_count != self.capabilities.pixel_count:
             raise ValueError("Driver frame size does not match device capabilities")
@@ -215,8 +219,8 @@ class H6870Device:
 
     @property
     def driver_type(self) -> str:
-        if self._driver_config is not None:
-            return self._driver_config.driver
+        if self._driver_name is not None:
+            return self._driver_name
         if isinstance(self._output, VirtualDriver):
             return "virtual"
         return "h6870" if isinstance(self._output, H6870Driver) else "custom"
@@ -305,13 +309,16 @@ class H6870Device:
                 elif changed or address_changed:
                     self._notify()
 
-    def update_address(self, ip: str) -> None:
+    def _set_address(self, ip: str) -> None:
         with _reply_lock, self._state_lock, self._io_lock:
             if self._closed:
                 return
             self._output.update_address(ip)
             self.ip = ip
             self._missed_polls = 0
+
+    def update_address(self, ip: str) -> None:
+        self._set_address(ip)
         if self.capabilities.status_readback:
             self.poll_status_once(address_changed=True)
         else:
@@ -1203,7 +1210,9 @@ class DeviceManager:
     ) -> None:
         self.options = options
         registry = drivers if drivers is not None else DriverRegistry()
-        self._drivers = registry._with_builtins(GoveeLanClient)
+        self._drivers = registry._with_builtins(lambda ip: GoveeLanClient(ip))
+        # Serialize creators independently from snapshots and unrelated edits.
+        self._registration_lock = threading.RLock()
         self.data_dir = data_dir
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.catalog = SceneCatalog()
@@ -1387,25 +1396,21 @@ class DeviceManager:
             elif dev.driver_type == "h6870":
                 row.update(ip=dev.ip, hardware_id=dev.hardware_id, sku=dev.sku)
             else:
-                assert dev._driver_config is not None
-                row.update(driver=dev.driver_type, options=dev._driver_config.options)
+                row.update(driver=dev.driver_type, options=dev._driver_options)
             if dev is updated:
                 row.update(changes)
             rows.append(row)
         atomic_write_json(self._devices_file(), rows)
 
-    @serialized
     def add_device(self, row: dict[str, Any]) -> H6870Device:
         """Register one configuration using the same preflight as startup."""
-        cfg, = plan_inventory([row], [], self.devices, drivers=self._drivers)
-        self._drivers._validate(cfg)
-        return self._register_device(cfg, persist=True)
+        with self._registration_lock:
+            cfg, = plan_inventory([row], [], self.devices, drivers=self._drivers)
+            return self._register_device(cfg, persist=True)
 
-    @serialized
     def add_virtual_device(self, row: dict[str, Any], *, persist: bool = True) -> H6870Device:
         return self._register_device(virtual_config(row), persist=persist)
 
-    @serialized
     def _add_device(
         self,
         ip: str,
@@ -1418,44 +1423,56 @@ class DeviceManager:
         persist: bool = True,
         hardware_id: str | None = None,
     ) -> H6870Device:
-        if not ip:
-            raise ValueError("ip is required")
-        cfg = physical_config(
-            ip, device_id, name, sku, self.devices,
-            reverse=reverse, turns=turns, top_down=top_down, hardware_id=hardware_id,
-        )
-        return self._register_device(cfg, persist=persist)
+        with self._registration_lock:
+            _, address = validate_device_entry({
+                "ip": ip, "device_id": device_id, "hardware_id": hardware_id, "sku": sku,
+                "name": name, "reverse": reverse, "turns": turns, "top_down": top_down,
+            })
+            cfg = physical_config(
+                address, device_id, name, sku, self.devices,
+                reverse=reverse, turns=turns, top_down=top_down, hardware_id=hardware_id,
+            )
+            return self._register_device(cfg, persist=persist)
 
     def _existing_lan_device(self, cfg: DriverConfig, *, persist: bool) -> H6870Device | None:
-        # DHCP can change an address. Preserve the original registration and
-        # driver on rediscovery, including for legacy rows without a hardware ID.
-        ip, hardware_id = cfg.ip, cfg.hardware_id
-        if hardware_id:
-            for existing in self.ordered_devices():
-                if existing.hardware_id == hardware_id:
-                    if existing.ip != ip:
-                        if persist:
-                            self._save_inventory(self._inventory, updated=existing, ip=ip)
-                        existing.update_address(ip)
-                    return existing
-        for existing in self.ordered_devices():
-            if existing.ip == ip:
-                if hardware_id and existing.hardware_id is None:
-                    if persist:
-                        self._save_inventory(self._inventory, updated=existing, hardware_id=hardware_id)
-                    existing.hardware_id = hardware_id
-                return existing
-        return None
+        # An address can be reused after a DHCP lease expires. Only adopt it
+        # when the stored and discovered identities are compatible.
+        lan = [d for d in self._inventory if d.driver_type == "h6870"]
+        by_id = next((d for d in lan if cfg.hardware_id and d.hardware_id == cfg.hardware_id), None)
+        by_ip = next((d for d in lan if cfg.ip and d.ip == cfg.ip), None)
+        if by_ip is not None and cfg.hardware_id and by_ip is not by_id:
+            if by_id is not None or by_ip.hardware_id is not None:
+                raise ValueError(f"Conflicting hardware identity at {cfg.ip}")
+            if persist:
+                self._save_inventory(self._inventory, updated=by_ip, hardware_id=cfg.hardware_id)
+            by_ip.hardware_id = cfg.hardware_id
+        return by_id or by_ip
 
-    @serialized
-    def _register_device(self, cfg: DriverConfig, *, persist: bool) -> H6870Device:
-        if cfg.driver == "h6870":
-            existing = self._existing_lan_device(cfg, persist=persist)
+    def _register_device(
+        self, cfg: DriverConfig, *, persist: bool, prevalidated: bool = False,
+    ) -> H6870Device:
+        with self._registration_lock:
+            if not prevalidated:
+                self._drivers._validate(cfg)
+            with self._state_lock:
+                existing = self._existing_lan_device(cfg, persist=persist) if cfg.driver == "h6870" else None
+                if existing is None and cfg.device_id in self.devices:
+                    raise ValueError(f"Device ID already registered: {cfg.device_id}")
+                if existing is not None:
+                    if existing.ip == cfg.ip:
+                        return existing
+                    if persist:
+                        self._save_inventory(self._inventory, updated=existing, ip=cfg.ip)
+                    existing._set_address(cfg.ip)
             if existing is not None:
+                existing.poll_status_once(address_changed=True)
                 return existing
-        if cfg.device_id in self.devices:
-            raise ValueError(f"Device ID already registered: {cfg.device_id}")
-        driver = self._drivers._create(cfg)
+            return self._open_device(cfg, persist=persist)
+
+    def _open_device(self, cfg: DriverConfig, *, persist: bool) -> H6870Device:
+        # The registration lock reserves the ID. Open and probe the driver
+        # without holding the inventory lock, then publish the completed device.
+        driver = self._drivers._create(cfg, validated=True)
         try:
             dev = H6870Device(
                 driver=driver,
@@ -1475,19 +1492,20 @@ class DeviceManager:
                 max_fps=int(self.options.get("max_fps", 50)),
                 preset_store=self.preset_store,
             )
-        except BaseException:
-            driver.close()
+        except BaseException as exc:
+            close_after_failure(driver.close, exc)
             raise
         dev.hardware_id = cfg.hardware_id
-        inventory = (*self._inventory, dev)
-        if persist:
-            try:
-                self._save_inventory(inventory)
-            except BaseException:
-                dev.close()
-                raise
-        self.devices[dev.id] = dev
-        self._inventory = inventory
+        try:
+            with self._state_lock:
+                inventory = (*self._inventory, dev)
+                if persist:
+                    self._save_inventory(inventory)
+                self.devices[dev.id] = dev
+                self._inventory = inventory
+        except BaseException as exc:
+            close_after_failure(dev.close, exc)
+            raise
         self._broadcast_device(dev)
         _LOGGER.info("Registered %s (%s, id=%s)", dev.name, dev.ip or dev.driver_type, dev.id)
         return dev
@@ -1702,6 +1720,21 @@ class DeviceManager:
         return payload
 
     def initialize_devices(self) -> list[dict[str, Any]]:
+        with self._registration_lock:
+            before = set(self._inventory)
+            groups = set(self._group_order)
+            try:
+                return self._initialize_devices()
+            except BaseException as exc:
+                for group in self._group_order:
+                    if group not in groups:
+                        close_after_failure(group.close, exc)
+                for device in self._inventory:
+                    if device not in before:
+                        close_after_failure(device.close, exc)
+                raise
+
+    def _initialize_devices(self) -> list[dict[str, Any]]:
         saved = []
         if self._devices_file().is_file():
             try:
@@ -1714,7 +1747,7 @@ class DeviceManager:
         for cfg in plan:
             self._drivers._validate(cfg)
         for cfg in plan:
-            self._register_device(cfg, persist=False)
+            self._register_device(cfg, persist=False, prevalidated=True)
         if self.devices:
             self._save_inventory(self._inventory)
         if self.options.get("auto_discover", True):
@@ -1730,8 +1763,13 @@ class DeviceManager:
             _LOGGER.warning("LAN discovery failed: %s", exc)
             return self.list_devices()
         for d in found:
-            if not d.sku or d.sku.upper().startswith("H687") or not self.devices:
-                self._add_device(ip=d.ip, device_id=d.device_id, hardware_id=d.device_id, sku=d.sku or "H6870")
+            if d.sku and (not isinstance(d.sku, str) or (not d.sku.upper().startswith("H687") and self.devices)):
+                continue
+            identity = d.device_id or None
+            try:
+                self._add_device(ip=d.ip, device_id=identity, hardware_id=identity, sku=d.sku or "H6870")
+            except ValueError as exc:
+                _LOGGER.warning("Skipping invalid discovery reply: %s", exc)
         return self.list_devices()
 
     def ordered_devices(self) -> list[H6870Device]:
@@ -1743,7 +1781,7 @@ class DeviceManager:
     def close_all(self) -> None:
         # Groups release leases on their members. Close them first, and
         # still attempt every remaining close if one driver fails.
-        with ExitStack() as closing:
+        with self._registration_lock, ExitStack() as closing:
             for device in reversed(self.ordered_devices()):
                 closing.callback(device.close)
             for group in reversed(self.ordered_groups()):

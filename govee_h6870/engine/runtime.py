@@ -180,8 +180,7 @@ class EngineRuntime:
             raise ValueError("Device configuration is nested too deeply") from exc
 
         def add() -> RuntimeTarget:
-            with self.manager._state_lock:
-                return RuntimeTarget(self, self.manager.add_device(row))
+            return RuntimeTarget(self, self.manager.add_device(row))
 
         return await self._call(add)
 
