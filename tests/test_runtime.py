@@ -331,6 +331,27 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(engine.groups)
             self.assertFalse((self.config.data_dir / "groups.json").exists())
 
+    async def test_pending_edits_cannot_reach_a_reused_id(self):
+        async with self.engine as engine:
+            for group in (False, True):
+                for delete in (False, True):
+                    with self.subTest(group=group, delete=delete):
+                        stale = (await engine.create_group(name="Room", member_ids=["desk"])
+                                 if group else engine.devices["desk"])
+                        with pause_before_first_lock(engine.manager) as waiting:
+                            op = stale.remove() if delete else stale.update_config({"name": "Wrong"})
+                            task = asyncio.create_task(op)
+                            self.assertTrue(await asyncio.to_thread(waiting.wait, 2))
+                            await stale.remove()
+                            replacement = (await engine.create_group(name="Room", member_ids=["desk"])
+                                           if group else await engine.add_device(self.config.devices[0]))
+                        with self.assertRaises(KeyError):
+                            await task
+                        self.assertEqual(stale.id, replacement.id)
+                        self.assertNotEqual((await replacement.snapshot())["name"], "Wrong")
+                        if group:
+                            await replacement.remove()
+
     async def test_group_is_resolvable_at_publication_and_locked_until_handle_binding(self):
         async with self.engine as engine:
             manager = engine.manager

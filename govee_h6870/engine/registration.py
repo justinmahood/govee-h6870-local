@@ -45,12 +45,7 @@ def slugify_id(raw: str) -> str:
     return "".join(ch.lower() if ch.isalnum() else "_" for ch in raw).strip("_")
 
 
-def validate_device_entry(
-    row: dict[str, Any], *, drivers: Container[str] = (),
-) -> tuple[str, str]:
-    """Validate a registration and return its driver and stable inventory key."""
-    if not isinstance(row, dict):
-        raise ValueError("Expected a device object")
+def validate_device_metadata(row: dict[str, Any]) -> None:
     name = row.get("name")
     if name is not None and (not isinstance(name, str) or not name.strip()):
         raise ValueError("Expected a device name")
@@ -59,6 +54,15 @@ def validate_device_entry(
         raise ValueError("Expected turns between 1 and 40")
     if any(key in row and type(row[key]) is not bool for key in ("reverse", "top_down")):
         raise ValueError("Expected boolean reverse and top_down options")
+
+
+def validate_device_entry(
+    row: dict[str, Any], *, drivers: Container[str] = (),
+) -> tuple[str, str]:
+    """Validate a registration and return its driver and stable inventory key."""
+    if not isinstance(row, dict):
+        raise ValueError("Expected a device object")
+    validate_device_metadata(row)
 
     driver = row.get("driver", "h6870")
     device_id = row.get("device_id")

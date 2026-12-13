@@ -16,9 +16,29 @@ from .device_manager import DeviceManager, H6870Device
 from .driver_registry import DriverRegistry
 from .groups import VALID_ARRANGEMENTS, StrandGroup
 from .maintenance import maintain_devices
-from .registration import copy_config
+from .registration import copy_config, slugify_id, validate_device_metadata
 
 _T = TypeVar("_T")
+
+
+def _validate_group_fields(values: dict[str, Any]) -> None:
+    if values.keys() - {"name", "member_ids", "arrangement", "offsets"}:
+        raise ValueError("Expected name, member_ids, arrangement or offsets")
+    if "name" in values and (not isinstance(values["name"], str) or not values["name"].strip()):
+        raise ValueError("Group name is required")
+    if "member_ids" in values:
+        members = values["member_ids"]
+        if not isinstance(members, list) or not members or not all(isinstance(m, str) for m in members):
+            raise ValueError("Expected a nonempty list of device IDs")
+    if "arrangement" in values and values["arrangement"] not in VALID_ARRANGEMENTS:
+        raise ValueError(f"Expected one of {VALID_ARRANGEMENTS}")
+    offsets = values.get("offsets", {})
+    if not isinstance(offsets, dict) or any(
+        not isinstance(key, str) or not isinstance(coords, list) or len(coords) != 3
+        or not all(type(n) in (float, int) and -20 <= n <= 20 for n in coords)
+        for key, coords in offsets.items()
+    ):
+        raise ValueError("Each offset needs three coordinates between -20 and 20")
 
 
 class EngineSnapshot(TypedDict):
@@ -48,6 +68,11 @@ class RuntimeTarget:
         """Driver kind is fixed at registration, even when a write is pending."""
         return isinstance(self._target, H6870Device) and self._target.driver_type == "virtual"
 
+    def _check_registered(self, manager: DeviceManager) -> None:
+        targets = manager.groups if isinstance(self._target, StrandGroup) else manager.devices
+        if self._target._closed or targets.get(self.id) is not self._target:
+            raise KeyError(self.id)
+
     async def _run(self, action: Callable[[H6870Device | StrandGroup], _T]) -> _T:
         def run_locked() -> _T:
             target = self._target
@@ -55,12 +80,52 @@ class RuntimeTarget:
             # Close takes this same lock. Never take the inventory lock here:
             # removal holds it while waiting to close the target.
             with target._state_lock:
-                targets = manager.groups if isinstance(target, StrandGroup) else manager.devices
-                if target._closed or targets.get(self.id) is not target:
-                    raise KeyError(self.id)
+                self._check_registered(manager)
                 return action(target)
 
         return await self._engine._call(run_locked)
+
+    async def _with_inventory(self, action: Callable[[DeviceManager], _T]) -> _T:
+        def run_locked() -> _T:
+            manager = self._engine.manager
+            # Inventory writes and close take the manager lock first. Check
+            # identity here so a queued edit cannot reach a replacement.
+            with manager._state_lock:
+                self._check_registered(manager)
+                return action(manager)
+
+        return await self._engine._call(run_locked)
+
+    async def update_config(self, changes: Mapping[str, Any]) -> dict[str, Any]:
+        """Edit strand geometry or group membership and return detached state."""
+        self._engine._require_running()
+        if not isinstance(changes, Mapping):
+            raise ValueError("Expected a configuration object")
+        values = copy_config(dict(changes))
+        group = isinstance(self._target, StrandGroup)
+        if group:
+            _validate_group_fields(values)
+        else:
+            if values.keys() - {"name", "reverse", "turns", "top_down"} or values.get("name", "") is None:
+                raise ValueError("Expected name, reverse, turns or top_down")
+            validate_device_metadata(values)
+
+        def update(manager: DeviceManager) -> dict[str, Any]:
+            with self._target._state_lock:
+                if group:
+                    return deepcopy(manager.update_group(self.id, values))
+                return deepcopy(manager.update_device(self.id, values))
+
+        return await self._with_inventory(update)
+
+    async def remove(self) -> list[dict[str, Any]]:
+        """Delete this registration and return the remaining targets of its kind."""
+        def remove(manager: DeviceManager) -> list[dict[str, Any]]:
+            if isinstance(self._target, StrandGroup):
+                return deepcopy(manager.remove_group(self.id))
+            return deepcopy(manager.remove_device(self.id))
+
+        return await self._with_inventory(remove)
 
     async def command(self, values: Mapping[str, Any]) -> dict[str, Any]:
         """Apply the same validated command as the HTTP API and return a detached snapshot."""
@@ -183,18 +248,28 @@ class EngineRuntime:
 
         return await self._call(add)
 
+    async def reorder_devices(self, device_ids: list[str]) -> list[dict[str, Any]]:
+        """Move known IDs to the front, retaining the relative order of the rest."""
+        self._require_running()
+        if not isinstance(device_ids, list) or not all(isinstance(i, str) for i in device_ids):
+            raise ValueError("Expected a list of device IDs")
+        order = list(device_ids)
+        return await self._call(lambda: deepcopy(self.manager.reorder_devices(order)))
+
     async def create_group(
         self, *, name: str, member_ids: list[str], arrangement: str = "stacked",
-        offsets: dict[str, list[float]] | None = None,
+        offsets: dict[str, list[float]] | None = None, group_id: str | None = None,
     ) -> RuntimeTarget:
         """Persist a group and return its command handle."""
         self._require_running()
-        if not isinstance(member_ids, list) or not all(isinstance(item, str) for item in member_ids):
-            raise ValueError("Expected a list of device IDs")
-        if arrangement not in VALID_ARRANGEMENTS:
-            raise ValueError(f"Invalid arrangement {arrangement!r}. Expected one of {VALID_ARRANGEMENTS}")
+        if group_id is not None and (not isinstance(group_id, str) or not slugify_id(group_id)):
+            raise ValueError("Expected a group ID")
+        _validate_group_fields({
+            "name": name, "member_ids": member_ids, "arrangement": arrangement,
+            "offsets": {} if offsets is None else offsets,
+        })
         members = list(member_ids)
-        positions = deepcopy(offsets)
+        positions = copy_config(offsets)
 
         def create() -> RuntimeTarget:
             # Keep validation and handle binding in the same registration
@@ -205,6 +280,7 @@ class EngineRuntime:
                         raise KeyError(member)
                 group = self.manager.create_group(
                     name=name, member_ids=members, arrangement=arrangement, offsets=positions,
+                    group_id=group_id,
                 )
                 return RuntimeTarget(self, self.manager.groups[group["id"]])
 
