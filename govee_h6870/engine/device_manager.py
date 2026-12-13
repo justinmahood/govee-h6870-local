@@ -30,7 +30,7 @@ from ..rendering.composer import ComposedEffectRenderer, EffectPreset
 from ..rendering.geometry import normalize_yaw_deg
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
-from .camera_map import decode_camera_map
+from .camera_map import camera_metadata, decode_camera_map
 from .commands import normalize_command
 from .config import atomic_write_json
 from .driver_registry import DriverDiscovery, DriverRegistry, close_after_failure, discovery_replies
@@ -139,6 +139,7 @@ class H6870Device:
         self.reverse = reverse
         self._request_readback = request_readback if self.capabilities.status_readback else None
         self._readback_generation = 0
+        self._readback_fields: set[str] = set()
         self._state_lock = threading.RLock()
         self._io_lock = threading.Lock()
         self._stream_pacer = FramePacer(max(5, min(self.max_fps, int(default_fps))))
@@ -186,6 +187,7 @@ class H6870Device:
 
         # 3D coordinates (camera map if present, else parametric cone spiral)
         self._captures: list[dict[str, Any]] = []
+        self._calibration_revision = 0
         self._map_meta: dict[str, Any] = {}
         self.has_camera_map: bool = False
         self.front_yaw_deg: int = 0
@@ -266,37 +268,54 @@ class H6870Device:
         self._map_meta = {}
         return generate_cone_spiral(self._output.pixel_count, turns=self.turns, top_down=self.top_down)
 
-    def _queue_readback(self) -> None:
+    def _queue_readback(self, *fields: str) -> None:
+        if not self.capabilities.status_readback:
+            return
+        # Even a standalone device with no scheduler must supersede old reads.
+        self._readback_generation += 1
+        # Coalesce a burst of edits without retrying unrelated external changes.
+        if not self.on and "on" in fields:
+            self._readback_fields.clear()
+        self._readback_fields.update(fields)
         if self._request_readback:
-            self._readback_generation += 1
             self._request_readback(self)
 
     def _matches_command(self, reported: dict[str, Any]) -> bool:
         # Only power is mandatory. White replies can carry placeholder RGB,
         # and a scene or live source has no single expected solid color.
-        if reported["on"] != self.on:
+        fields = self._readback_fields
+        if "on" in fields and reported["on"] != self.on:
             return False
-        if not self.on:
+        if "brightness" in fields and reported.get("brightness", self.brightness) != self.brightness:
+            return False
+        if "solid" not in fields:
             return True
-        if "brightness" in reported and reported["brightness"] != self.brightness:
-            return False
         if self.mode == "white":
             return reported.get("kelvin", self.kelvin) == self.kelvin
         if self.mode == "color":
-            return reported.get("kelvin", 0) == 0 and reported.get("rgb", self.rgb) == self.rgb
+            white = self.capabilities.kelvin_range is not None and reported.get("kelvin", 0) != 0
+            return not white and reported.get("rgb", self.rgb) == self.rgb
         return True
 
     def poll_status_once(
         self, *, initial: bool = False, after_command: bool = False, address_changed: bool = False,
+        final_attempt: bool = False,
     ) -> bool | None:
         """Publish actual observations. Return False for a command that needs another read."""
         if self._closed or not self.capabilities.status_readback or (not initial and self.mode == "mapper"):
             return
+        generation = self._readback_generation
         # Waiting for a UDP reply must not stall frame delivery.
         with _reply_lock:
-            if self._closed or (not initial and self.mode == "mapper"):
-                return
-            generation = self._readback_generation
+            with self._state_lock:
+                if self._closed or (not initial and self.mode == "mapper"):
+                    return
+                if generation != self._readback_generation:
+                    # A discovery scan or another strand may have held the port
+                    # through the start of a newer command's settling window.
+                    if address_changed:
+                        self._notify()
+                    return
             try:
                 reported = _validated_status(self._output.read_status())
             except (OSError, ValueError, TypeError, KeyError, OverflowError):
@@ -312,6 +331,8 @@ class H6870Device:
                     return
                 if reported is None:
                     if after_command:
+                        if final_attempt:
+                            self._readback_fields.clear()
                         return False
                     self._missed_polls += 1
                     if self._missed_polls >= 3 and self.reachable:
@@ -339,7 +360,10 @@ class H6870Device:
                 elif changed or address_changed:
                     self._notify()
                 if after_command:
-                    return self._matches_command(reported)
+                    settled = self._matches_command(reported)
+                    if settled or final_attempt:
+                        self._readback_fields.clear()
+                    return settled
 
     def _set_address(self, ip: str) -> None:
         with _reply_lock, self._state_lock, self._io_lock:
@@ -477,6 +501,7 @@ class H6870Device:
                 except OSError as exc:
                     self._stream_status.last_error = f"{self._stream_status.last_error}. Restore failed: {exc}"
                     _LOGGER.warning("Could not restore %s after stream failure: %s", self.id, exc)
+                self._queue_readback("on", "brightness", "solid")
             self._notify()
 
         def step(elapsed: float) -> float:
@@ -543,7 +568,7 @@ class H6870Device:
             ):
                 self.mode = self._last_solid_mode if self.on else "off"
                 self.effect = ""
-            self._queue_readback()
+            self._queue_readback("on", "brightness", "solid")
             self._notify()
             raise
 
@@ -593,7 +618,7 @@ class H6870Device:
             self.mode = "off"
             self.effect = ""
             self.ddp_fps = 0.0
-            self._queue_readback()
+            self._queue_readback("on")
             self._notify()
             return self.to_dict()
 
@@ -606,6 +631,7 @@ class H6870Device:
                 self._baseline["brightness"] = self.brightness
 
         manual = True
+        replayed_scene = False
         if "effect" in cmd:
             self._start_stream(cmd["effect"], preset=cmd.get("stream_preset"))
             self.on, self.mode, self.effect = True, "stream", cmd["effect"]
@@ -662,13 +688,23 @@ class H6870Device:
                 scene = self.catalog.find(self.effect)
                 if scene and scene.get("customizable"):
                     self._play_onboard_scene(scene)
+                    replayed_scene = True
 
         if manual:
             self._restore_dimmed_brightness()
             self._clear_owner()
             self._manual_off = False
-        if cmd.keys() & {"on", "brightness", "rgb", "kelvin", "effect", "scene", "stop_effect"}:
-            self._queue_readback()
+        fields = cmd.keys() & {"on", "brightness"}
+        if manual or replayed_scene:
+            fields.add("on")
+            if self.mode == "stream":
+                fields.add("brightness")
+            if self.mode in ("color", "white"):
+                fields.add("solid")
+                if "rgb" not in cmd and "kelvin" not in cmd:
+                    fields.add("brightness")  # Restoring a solid writes both.
+        if fields:
+            self._queue_readback(*fields)
         self._notify()
         return self.to_dict()
 
@@ -1024,7 +1060,10 @@ class H6870Device:
             if prev["effect"] in self.stream_effect_names():
                 self.apply_command({"effect": prev["effect"]})
             else:
-                self._apply_solid_color()
+                try:
+                    self._apply_solid_color()
+                finally:
+                    self._queue_readback("on", "brightness", "solid")
                 self._notify()
         elif self.capabilities.kelvin_range is not None and prev.get("mode") == "white" and prev.get("kelvin"):
             self.apply_command({"kelvin": prev["kelvin"]})
@@ -1111,13 +1150,17 @@ class H6870Device:
         if arm:
             self._notify()
 
+    @serialized
     def mapper_add_capture(self, angle_deg: float, points: list[dict[str, Any]]) -> int:
-        self._captures = [c for c in self._captures if c["angle_deg"] != angle_deg]
-        self._captures.append({"angle_deg": angle_deg, "points": points})
+        capture = {"angle_deg": angle_deg, "points": points}
+        self._captures = [c for c in self._captures if c["angle_deg"] != angle_deg] + [capture]
+        self._calibration_revision += 1
         return len(self._captures)
 
+    @serialized
     def mapper_reset(self) -> None:
         self._captures = []
+        self._calibration_revision += 1
 
     @serialized
     def mapper_save_result(self, result: dict[str, Any]) -> dict[str, Any]:
@@ -1127,6 +1170,7 @@ class H6870Device:
         result = {**result, "saved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         points, meta = decode_camera_map(result, self._output.pixel_count)
         atomic_write_json(self.map_file, result)
+        self._calibration_revision += 1
         self.points_3d, self._map_meta = points, meta
         self.has_camera_map = True
         if self._owner is None and self.mode == "stream" and self.effect:
@@ -1144,19 +1188,30 @@ class H6870Device:
         return (self,)
 
     def mapper_solve(self) -> dict[str, Any]:
-        self.calibration_members()
-        result = triangulate_captures(self._captures, self._output.pixel_count)
-        return self.mapper_save_result(result)
+        with self._state_lock:
+            self.calibration_members()
+            revision = self._calibration_revision
+            captures = list(self._captures)
+            count = self._output.pixel_count
+        result = triangulate_captures(captures, count)
+        with self._state_lock:
+            if revision != self._calibration_revision:
+                raise ValueError("Device calibration changed during solve. Start a new scan.")
+            return self.mapper_save_result(result)
 
     @serialized
     def mapper_clear_saved(self) -> None:
+        if self._closed:
+            return
         if self.map_file.is_file():
             self.map_file.unlink()
+        self._calibration_revision += 1
         self.points_3d = generate_cone_spiral(self._output.pixel_count, turns=self.turns, top_down=self.top_down)
         self._map_meta = {}
         self.has_camera_map = False
         self._notify()
 
+    @serialized
     def get_map_info(self) -> dict[str, Any]:
         obs = self._map_meta.get("observed_views") or []
         leds = [
@@ -1175,11 +1230,7 @@ class H6870Device:
             "source": "camera" if self.has_camera_map else "cone",
             "has_camera_map": self.has_camera_map,
             "led_count": len(leds),
-            "saved_at": self._map_meta.get("saved_at"),
-            "captures_used": self._map_meta.get("captures_used"),
-            "stats": self._map_meta.get("stats"),
-            "method": self._map_meta.get("method"),
-            "cameras": self._map_meta.get("cameras"),
+            **camera_metadata(self._map_meta),
             "turns": self.turns,
             "top_down": self.top_down,
             "pending_captures": [
@@ -1189,8 +1240,12 @@ class H6870Device:
             "leds": leds,
         }
 
+    @serialized
+    def _xmodel_data(self) -> tuple[list[Point3D], str]:
+        return list(self.points_3d), f"{self.name} 3D"
+
     def export_xmodel(self) -> str:
-        return export_xlights_xml(self.points_3d, name=f"{self.name} 3D")
+        return export_xlights_xml(*self._xmodel_data())
 
     @serialized
     def update_config(
