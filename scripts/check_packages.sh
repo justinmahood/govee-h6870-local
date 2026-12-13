@@ -129,7 +129,8 @@ assert find_spec("govee_h6870_control") is None
 assert find_spec("govee_h6870_rendering") is None
 assert find_spec("govee_h6870_engine") is None
 assert find_spec("govee_h6870.standalone") is None
-for module in ("govee_h6870.engine.server", "govee_h6870.server", "govee_h6870.bridges", "aiohttp", "homeassistant", "aiosendspin", "zeroconf"):
+for module in ("govee_h6870.engine.server", "govee_h6870.server", "govee_h6870.bridges",
+               "govee_h6870.protocol.ble", "aiohttp", "homeassistant", "aiosendspin", "zeroconf"):
     assert module not in sys.modules, module
 assert SceneCatalog is LegacyCatalog
 assert len(SceneCatalog().scenes) == 161
