@@ -15,16 +15,21 @@ from collections.abc import Callable, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import reduce
-import hashlib
+import json
 import logging
 from operator import or_
+from pathlib import Path
+import re
+import secrets
 import socket
 import struct
+import threading
 import time
 from typing import TYPE_CHECKING, Any
 
 from .._async import drain
 from ..devices import DeviceCapabilities
+from ..engine.config import atomic_write_json
 from ..engine.inputs import AudioInput
 from ..engine.runtime import ControlSnapshot, DeviceControl, EngineNotRunningError, EngineRuntime
 from ..protocol import LED_COUNT, PALETTES, primary_lan_ip
@@ -67,11 +72,26 @@ def parse_wled_audiosync_v2(data: bytes) -> dict[str, Any] | None:
     }
 
 
-def _device_mac_hex(dev_id: str) -> str:
-    """Stable 12-hex-char locally-administered MAC identifier for WLED clients."""
-    digest = hashlib.sha256(f"govee-h6870-wled:{dev_id}".encode("utf-8")).hexdigest()
-    # Locally administered unicast prefix `a8` (matches common WLED ESP32 MAC style)
-    return "a8" + digest[:10]
+_IDENTITY_LOCK = threading.Lock()
+
+
+def _load_mac(path: Path) -> str:
+    """Load or create one virtual address for this engine data directory."""
+    try:
+        saved = json.loads(path.read_text(encoding="utf-8"))
+        mac = saved.get("mac") if isinstance(saved, dict) else None
+        if (isinstance(mac, str) and re.fullmatch(r"[0-9a-fA-F]{12}", mac)
+                and mac != "000000000000" and int(mac[:2], 16) % 2 == 0):
+            return mac.lower()
+        raise ValueError("Expected a nonzero 12-digit unicast MAC")
+    except FileNotFoundError:
+        pass
+    except ValueError as exc:
+        _LOGGER.warning("Replacing invalid WLED identity in %s: %s", path, exc)
+
+    mac = "02" + secrets.token_hex(5)  # Locally administered, unicast
+    atomic_write_json(path, {"mac": mac})
+    return mac
 
 
 class _AudioSyncProtocol(asyncio.DatagramProtocol):
@@ -114,6 +134,9 @@ class WledBridge:
         if isinstance(manager, EngineRuntime):
             manager = manager.manager
         self.manager = manager
+        directory = getattr(manager, "data_dir", None)
+        self._identity_path = directory / "wled_identity.json" if isinstance(directory, Path) else None
+        self._mac: str | None = None
         self.audio_input = AudioInput(manager, "wled_audiosync")
         self.enabled = enabled
         self.http_port = int(http_port)
@@ -158,6 +181,23 @@ class WledBridge:
 
     # ---------- WLED JSON Model Builders ----------
 
+    def _controller_mac(self) -> str:
+        # Load before binding listeners. Standalone synchronous builders can
+        # also be called without start(), including from multiple workers.
+        if self._mac is not None:
+            return self._mac
+        with _IDENTITY_LOCK:
+            if self._mac is not None:
+                return self._mac
+            if self.enabled and self._identity_path is not None:
+                try:
+                    self._mac = _load_mac(self._identity_path)
+                except OSError as exc:
+                    _LOGGER.warning("Could not persist WLED identity, using a temporary MAC: %s", exc)
+            if self._mac is None:
+                self._mac = "02" + secrets.token_hex(5)
+            return self._mac
+
     def _legacy_view(self) -> _View:
         """Synchronous compatibility path for standalone manager hosts."""
         devices = self.manager.ordered_devices()
@@ -193,7 +233,7 @@ class WledBridge:
         live = any(d.mode == "ddp" and d.ddp_fps > 0 for d in devs)
         fps = int(round(primary.ddp_fps if (primary and primary.ddp_fps > 0) else (primary.stream_fps if primary else 30)))
         name = primary.name if primary else "Govee H6870 Tree"
-        mac = _device_mac_hex(primary.id if primary else "h6870")
+        mac = self._controller_mac()
         local_ip = primary_lan_ip() or "127.0.0.1"
         return {
             "ver": "0.14.4",
@@ -599,6 +639,7 @@ class WledBridge:
     async def start(self) -> None:
         if not self.enabled:
             return
+        await drain(asyncio.to_thread(self._controller_mac))
         self._stop = False
 
         # 1. Optional dedicated HTTP port (default 80) for strict WLED clients
@@ -675,7 +716,7 @@ class WledBridge:
                 return
             devices = (await self._view()).devices
             primary = devices[0] if devices else None
-            mac = _device_mac_hex(primary.id if primary else "h6870")
+            mac = self._controller_mac()
             name = primary.name if primary else "Govee H6870 Tree"
             svc_name = f"wled-{mac[-6:]}._wled._tcp.local."
             info = ServiceInfo(
