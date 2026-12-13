@@ -1,5 +1,8 @@
 """Headless lighting runtime, driver registration, configuration and arbitration."""
 
+from ..devices import DeviceCapabilities, DeviceDriver
+from ..rendering import Frame, FrameOutput, RGB, check_frame_size
+from ..rendering.audio_features import AudioState, SPECTRUM_BINS
 from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource, SourceLease
 from .camera_map import CalibrationConflictError
 from .config import EngineConfig, atomic_write_json, atomic_write_text, parse_cli_args
@@ -20,11 +23,14 @@ from .speech import SpeechActivation
 __all__ = [
     "AudioInput",
     "AudioSource",
+    "AudioState",
     "CalibrationConflictError",
     "ControlSnapshot",
     "DesignerFrame",
     "DesignerSession",
+    "DeviceCapabilities",
     "DeviceControl",
+    "DeviceDriver",
     "DeviceManager",
     "DriverConfig",
     "DriverDiscovery",
@@ -35,7 +41,9 @@ __all__ = [
     "EngineNotRunningError",
     "EngineRuntime",
     "EngineSnapshot",
+    "Frame",
     "FrameArbiter",
+    "FrameOutput",
     "FrameSource",
     "GroupCommandError",
     "H6870Device",
@@ -45,13 +53,16 @@ __all__ = [
     "PresetCatalog",
     "PresetChange",
     "PresetStore",
+    "RGB",
     "RuntimeTarget",
+    "SPECTRUM_BINS",
     "SceneCatalogSnapshot",
     "SYNC_POLICIES",
     "SourceLease",
     "SpeechActivation",
     "atomic_write_json",
     "atomic_write_text",
+    "check_frame_size",
     "parse_cli_args",
     "validate_device_entry",
 ]

@@ -8,9 +8,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, BinaryIO
 
-from govee_h6870.devices import DeviceCapabilities, DeviceDriver
-from govee_h6870.engine import DriverConfig, DriverRegistry, EngineConfig, EngineRuntime
-from govee_h6870.rendering import Frame, RGB, check_frame_size
+from govee_h6870.engine import (
+    DeviceCapabilities, DeviceDriver, DriverConfig, DriverRegistry, EngineConfig, EngineRuntime,
+    Frame, RGB, check_frame_size,
+)
 
 
 def _pixel(rgb: RGB) -> RGB:

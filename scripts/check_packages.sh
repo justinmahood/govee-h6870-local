@@ -92,12 +92,15 @@ assert {"ControlSnapshot", "DeviceControl"} <= set(engine.__all__)
 assert {"CalibrationConflictError", "validate_device_entry"} <= set(engine.__all__)
 assert {"DesignerFrame", "DesignerSession", "SpeechActivation"} <= set(engine.__all__)
 assert {"DriverConfig", "DriverDiscovery", "DriverFactory", "DriverRegistry", "DriverValidator"} <= set(engine.__all__)
+assert {"DeviceCapabilities", "DeviceDriver", "Frame", "FrameOutput", "RGB", "check_frame_size"} <= set(engine.__all__)
+assert {"AudioState", "SPECTRUM_BINS"} <= set(engine.__all__)
 for name in engine.__all__:
     getattr(engine, name)
 assert issubclass(GroupCommandError, OSError)
 assert find_spec("govee_h6870_control") is None
 assert find_spec("govee_h6870_rendering") is None
-for module in ("govee_h6870.engine.server", "govee_h6870.server", "govee_h6870.bridges", "aiohttp", "homeassistant", "aiosendspin", "zeroconf"):
+for module in ("govee_h6870.engine.server", "govee_h6870.server", "govee_h6870.bridges",
+               "govee_h6870.protocol.ble", "aiohttp", "homeassistant", "aiosendspin", "zeroconf"):
     assert module not in sys.modules, module
 assert SceneCatalog is LegacyCatalog
 assert len(SceneCatalog().scenes) == 161
