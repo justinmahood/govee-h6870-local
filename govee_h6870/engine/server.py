@@ -178,19 +178,18 @@ def create_app(
             cfg = EngineConfig.from_mapping(cfg.to_dict(), data_dir=data_dir)
 
     runtime = EngineRuntime(cfg)
-    manager = runtime.manager
-    opts = manager.options
     bridges = BridgeServices(runtime, cfg)
     sendspin, wled = bridges.sendspin, bridges.wled
 
     app = web.Application(middlewares=[runtime_errors])
     app[KEY_RUNTIME] = runtime
-    app[KEY_MANAGER] = manager
+    # Keep the original app keys for hosts that inspect the underlying manager.
+    app[KEY_MANAGER] = runtime.manager
+    app[KEY_OPTIONS] = runtime.manager.options
     app[KEY_DDP_RX] = bridges.ddp
     app[KEY_SENDSPIN] = sendspin
     app[KEY_WLED] = wled
     app[KEY_CONFIG] = cfg
-    app[KEY_OPTIONS] = opts
 
     speech = HomeAssistantSpeech(cfg.data_dir)
     app[KEY_HA_SPEECH] = speech
@@ -290,8 +289,8 @@ def create_app(
             {
                 "name": "Govee H6870 Local Engine",
                 "version": VERSION,
-                "ddp_port": int(opts.get("ddp_port", 4048)),
-                "artnet_port": int(opts.get("artnet_port", 6454)),
+                "ddp_port": bridges.ddp.ddp_port,
+                "artnet_port": bridges.ddp.artnet_port,
                 **await _preset_info(),
                 "speech_moods": list(SPEECH_MOODS),
                 "ha_speech_available": await speech.available(),

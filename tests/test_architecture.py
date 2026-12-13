@@ -172,9 +172,10 @@ class TestPublicLibrarySurface(unittest.TestCase):
                 config = EngineConfig(data_dir=Path(directory), auto_discover=False,
                                       ddp_port=0, artnet_port=0, sendspin_enabled=False, wled_enabled=False)
                 async with EngineRuntime(config) as runtime:
-                    async with BridgeServices(runtime.manager, config).running():
-                        assert "aiohttp" not in sys.modules
-                        assert "govee_h6870.engine.server" not in sys.modules
+                    for host in (runtime, runtime.manager):
+                        async with BridgeServices(host, config).running():
+                            assert "aiohttp" not in sys.modules
+                            assert "govee_h6870.engine.server" not in sys.modules
 
             with tempfile.TemporaryDirectory() as tmp:
                 asyncio.run(run(tmp))

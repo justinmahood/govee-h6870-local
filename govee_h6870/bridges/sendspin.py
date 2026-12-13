@@ -18,8 +18,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from .._async import drain
-from ..engine import AudioInput, EngineRuntime, atomic_write_text
-from ..engine.runtime import EngineNotRunningError
+from ..engine import AudioInput, EngineNotRunningError, EngineRuntime, atomic_write_text
 from ..rendering import RGB
 from ..rendering.audio import MUSIC_VISUALIZERS
 from ..rendering.audio_features import AudioState, SPECTRUM_BINS

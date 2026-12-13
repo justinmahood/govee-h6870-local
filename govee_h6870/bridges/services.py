@@ -25,13 +25,11 @@ class BridgeServices:
         # Existing low-level hosts pass a standalone manager. Runtime hosts
         # also reserve their input channels alongside embedded producers.
         self._runtime = manager if isinstance(manager, EngineRuntime) else None
-        if isinstance(manager, EngineRuntime):
-            manager = manager.manager
         self.ddp = DdpArtnetReceiver(
             manager, ddp_port=config.ddp_port, artnet_port=config.artnet_port,
         )
         self.sendspin = SendspinVisualizerBridge(
-            manager=self._runtime or manager,
+            manager=manager,
             url=config.sendspin_url,
             client_name=config.sendspin_name,
             data_dir=config.data_dir,
@@ -39,7 +37,7 @@ class BridgeServices:
             latency_ms=config.sendspin_latency_ms,
         )
         self.wled = WledBridge(
-            manager=self._runtime or manager,
+            manager=manager,
             enabled=config.wled_enabled,
             http_port=config.wled_port,
             fallback_port=config.api_port,
@@ -55,20 +53,20 @@ class BridgeServices:
         if self._used:
             raise RuntimeError("Bridge services can only be started once")
         if self._runtime is not None:
-            self._runtime._require_running()
+            self._runtime.require_running()
         self._used = True
         cleanup = AsyncExitStack()
         try:
             # A start can fail after acquiring resources. Register each stop first.
-            if self._runtime and (self.ddp.ddp_port > 0 or self.ddp.artnet_port > 0):
+            if self._runtime is not None and (self.ddp.ddp_port > 0 or self.ddp.artnet_port > 0):
                 self.ddp.pixel_input = await cleanup.enter_async_context(self._runtime.pixel_input())
             cleanup.push_async_callback(asyncio.to_thread, self.ddp.stop)
             self.ddp.start()
-            if self._runtime and self.sendspin.enabled and self.sendspin.url:
+            if self._runtime is not None and self.sendspin.enabled and self.sendspin.url:
                 self.sendspin.audio_input = await cleanup.enter_async_context(self._runtime.audio_input("sendspin"))
             cleanup.push_async_callback(self.sendspin.stop)
             self.sendspin.start()
-            if self._runtime and self.wled.enabled and self.wled.audiosync_port > 0:
+            if self._runtime is not None and self.wled.enabled and self.wled.audiosync_port > 0:
                 self.wled.audio_input = await cleanup.enter_async_context(self._runtime.audio_input("wled_audiosync"))
             cleanup.push_async_callback(self.wled.stop)
             await self.wled.start()

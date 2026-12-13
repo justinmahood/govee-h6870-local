@@ -96,7 +96,7 @@ class LiveCalibrationSession:
 
         name, members, revision, book = await target._run(prepare)
         # Shutdown may have started while the worker was building the codebook.
-        target._engine._require_running()
+        target._engine.require_running()
         return cls(target, name, members, revision, book, slot_ms)
 
     @property
@@ -136,14 +136,14 @@ class LiveCalibrationSession:
 
     def set_speed(self, slot_ms: float) -> None:
         """Adjust subsequent beacon slots to between 110 and 400 ms."""
-        self._target._engine._require_running()
+        self._target._engine.require_running()
         self._slot_ms = _interval(slot_ms, minimum=110, default=self._slot_ms)
 
     def submit_keyframe(
         self, points: list[dict[str, Any]], *, aspect: float = 4 / 3, burst: int | None = None,
     ) -> dict[str, Any] | None:
         """Return coverage for a usable view. Ignore incomplete or late detections."""
-        self._target._engine._require_running()
+        self._target._engine.require_running()
         if not self.active or not isinstance(points, list) or len(points) < 6:
             return None
         if type(aspect) not in (float, int) or (burst is not None and type(burst) is not int):
@@ -296,7 +296,7 @@ class LiveCalibrationSession:
 
     async def finish(self) -> dict[str, Any]:
         """Release the original strands, then solve and commit once to this registration."""
-        self._target._engine._require_running()
+        self._target._engine.require_running()
         if not self.active:
             raise ValueError("No active scan session.")
         release = self._begin_close()

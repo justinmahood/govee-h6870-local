@@ -82,6 +82,7 @@ from govee_h6870.engine import EngineRuntime, GroupCommandError, RuntimeTarget
 from govee_h6870.scenes.catalog import SceneCatalog as LegacyCatalog
 
 assert {"EngineConfig", "EngineRuntime", "EngineSnapshot", "RuntimeTarget", "GroupCommandError"} <= set(engine.__all__)
+assert "EngineNotRunningError" in engine.__all__
 assert {"PresetCatalog", "PresetChange", "SceneCatalogSnapshot"} <= set(engine.__all__)
 assert "LiveCalibrationSession" in engine.__all__
 assert {"AudioInput", "AudioSource"} <= set(engine.__all__)

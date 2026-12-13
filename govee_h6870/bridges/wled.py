@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Sequence
-from contextlib import suppress
+from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass
 from functools import reduce
 import json
@@ -29,9 +29,9 @@ from typing import TYPE_CHECKING, Any
 
 from .._async import drain
 from ..devices import DeviceCapabilities
-from ..engine.config import atomic_write_json
-from ..engine.inputs import AudioInput
-from ..engine.runtime import ControlSnapshot, DeviceControl, EngineNotRunningError, EngineRuntime
+from ..engine import (
+    AudioInput, ControlSnapshot, DeviceControl, EngineNotRunningError, EngineRuntime, atomic_write_json,
+)
 from ..protocol import LED_COUNT, PALETTES, primary_lan_ip
 from ..rendering.audio_features import AudioState
 from ..rendering.geometry import pixel_spans
@@ -41,7 +41,7 @@ from ._host import status_publisher
 if TYPE_CHECKING:
     from aiohttp import web
 
-    from ..engine.device_manager import DeviceManager, H6870Device
+    from ..engine import DeviceManager, H6870Device
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -156,16 +156,15 @@ class WledBridge:
         audiosync_port: int = WLED_AUDIOSYNC_PORT,
         ddp_port: int = 4048,
     ) -> None:
+        self._host = manager
         self._runtime = manager if isinstance(manager, EngineRuntime) else None
         self._publish = status_publisher(manager, "wled")
         self._pending_poll: asyncio.Task[_View] | None = None
-        if isinstance(manager, EngineRuntime):
-            manager = manager.manager
-        self.manager = manager
         directory = getattr(manager, "data_dir", None)
         self._identity_path = directory / "wled_identity.json" if isinstance(directory, Path) else None
         self._mac: str | None = None
-        self.audio_input = AudioInput(manager, "wled_audiosync")
+        self.audio_input = None if isinstance(manager, EngineRuntime) else AudioInput(manager, "wled_audiosync")
+        self._owned_audio: AsyncExitStack | None = None
         self.enabled = enabled
         self.http_port = int(http_port)
         self.fallback_port = int(fallback_port)
@@ -174,6 +173,8 @@ class WledBridge:
         self.ddp_port = int(ddp_port)
 
         self._started_at = time.monotonic()
+        self._lifecycle = asyncio.Lock()
+        self._started = False
         self._runner: web.AppRunner | None = None
         self._bound_port: int = 0
         self._azc: Any = None
@@ -187,6 +188,11 @@ class WledBridge:
         self._audio = AudioState()
         self._render_task: asyncio.Task[None] | None = None
         self._stop = False
+
+    @property
+    def manager(self) -> DeviceManager:
+        """Legacy access for synchronous builders and apply_wled_state only."""
+        return self._host.manager if isinstance(self._host, EngineRuntime) else self._host
 
     @property
     def active_port(self) -> int:
@@ -240,7 +246,7 @@ class WledBridge:
         """Share only an unfinished GET read. Never cache a completed response."""
         if self._runtime is None:
             return await self._view()
-        self._runtime._require_running()
+        self._runtime.require_running()
         task = self._pending_poll
         if task is None or task.done():
             task = self._pending_poll = asyncio.create_task(self._view())
@@ -679,6 +685,8 @@ class WledBridge:
             self._publish(self.status_dict())
 
     async def _audiosync_render_loop(self) -> None:
+        audio_input = self.audio_input
+        assert audio_input is not None
         period = 1.0 / 35.0
         while not self._stop:
             t0 = time.monotonic()
@@ -688,14 +696,14 @@ class WledBridge:
                     self._audio.playing = False
                     self._publish(self.status_dict())
                     try:
-                        await self.audio_input.release()
+                        await audio_input.release()
                     except EngineNotRunningError:
                         return
                     except OSError as exc:
                         _LOGGER.warning("Could not restore lights after WLED AudioSync: %s", exc)
                 else:
                     try:
-                        await self.audio_input.push(self._audio)
+                        await audio_input.push(self._audio)
                     except EngineNotRunningError:
                         return
             sleep_s = period - (time.monotonic() - t0)
@@ -706,6 +714,25 @@ class WledBridge:
     async def start(self) -> None:
         if not self.enabled:
             return
+        if self._started or self._lifecycle.locked():
+            raise RuntimeError("WLED bridge is already running")
+        async with self._lifecycle:
+            if self._runtime is not None:
+                self._runtime.require_running()
+                if self.audiosync_port > 0 and self.audio_input is None:
+                    # BridgeServices supplies a reservation. Direct hosts need their own.
+                    stack = AsyncExitStack()
+                    self.audio_input = await stack.enter_async_context(self._runtime.audio_input("wled_audiosync"))
+                    self._owned_audio = stack
+            try:
+                await self._start_listeners()
+            except BaseException:
+                # HTTP and mDNS can be partially open even without AudioSync.
+                await drain(self._stop_listeners())
+                raise
+            self._started = True
+
+    async def _start_listeners(self) -> None:
         previous = self.status_dict()
         await drain(asyncio.to_thread(self._controller_mac))
         self._stop = False
@@ -815,11 +842,22 @@ class WledBridge:
             _LOGGER.warning("WLED mDNS advertisement failed: %s", exc)
 
     async def stop(self) -> None:
+        async with self._lifecycle:
+            await drain(self._stop_listeners())
+
+    async def _stop_listeners(self) -> None:
         previous = self.status_dict()
         self._stop = True
         try:
-            await drain(self._shutdown())
+            try:
+                await self._shutdown()
+            finally:
+                if self._owned_audio is not None:
+                    stack, self._owned_audio = self._owned_audio, None
+                    self.audio_input = None
+                    await stack.aclose()
         finally:
+            self._started = False
             self._publish_if_changed(previous)
 
     async def _shutdown(self) -> None:
@@ -834,8 +872,9 @@ class WledBridge:
                     await self._render_task
                 finally:
                     self._render_task = None
-                    with suppress(EngineNotRunningError):
-                        await self.audio_input.release()
+                    if self.audio_input is not None:
+                        with suppress(EngineNotRunningError):
+                            await self.audio_input.release()
         finally:
             if self._azc:
                 if self._svc_info:
