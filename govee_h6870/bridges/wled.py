@@ -11,8 +11,9 @@ WLED AudioReactive V2 UDP packets (UDP 11988) to drive our 12 3D tree visualizer
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from contextlib import suppress
+from dataclasses import dataclass
 from functools import reduce
 import hashlib
 import logging
@@ -25,7 +26,7 @@ from typing import TYPE_CHECKING, Any
 from .._async import drain
 from ..devices import DeviceCapabilities
 from ..engine.inputs import AudioInput
-from ..engine.runtime import EngineNotRunningError
+from ..engine.runtime import ControlSnapshot, DeviceControl, EngineNotRunningError, EngineRuntime
 from ..protocol import LED_COUNT, PALETTES, primary_lan_ip
 from ..rendering.audio_features import AudioState
 from ..rendering.geometry import pixel_spans
@@ -83,12 +84,25 @@ class _AudioSyncProtocol(asyncio.DatagramProtocol):
             self._on_packet(parsed)
 
 
+@dataclass(frozen=True, slots=True)
+class _View:
+    devices: Sequence[DeviceControl | H6870Device]
+    effects: list[str]
+
+    @classmethod
+    def from_snapshot(cls, snapshot: ControlSnapshot) -> _View:
+        effects = ["Solid", *snapshot.stream_effects]
+        if all(d.capabilities.onboard_scenes for d in snapshot.devices):
+            effects.extend(snapshot.favorite_scenes)
+        return cls(snapshot.devices, effects)
+
+
 class WledBridge:
     """Exposes H6870 strands via WLED HTTP JSON API, mDNS `_wled._tcp`, and AudioSync V2."""
 
     def __init__(
         self,
-        manager: DeviceManager,
+        manager: DeviceManager | EngineRuntime,
         enabled: bool = True,
         http_port: int = 80,
         fallback_port: int = 8099,
@@ -96,6 +110,9 @@ class WledBridge:
         audiosync_port: int = WLED_AUDIOSYNC_PORT,
         ddp_port: int = 4048,
     ) -> None:
+        self._runtime = manager if isinstance(manager, EngineRuntime) else None
+        if isinstance(manager, EngineRuntime):
+            manager = manager.manager
         self.manager = manager
         self.audio_input = AudioInput(manager, "wled_audiosync")
         self.enabled = enabled
@@ -141,9 +158,15 @@ class WledBridge:
 
     # ---------- WLED JSON Model Builders ----------
 
-    def _primary_device(self) -> H6870Device | None:
-        devs = self.manager.ordered_devices()
-        return devs[0] if devs else None
+    def _legacy_view(self) -> _View:
+        """Synchronous compatibility path for standalone manager hosts."""
+        devices = self.manager.ordered_devices()
+        return _View(devices, self.build_effects(devices))
+
+    async def _view(self) -> _View:
+        if self._runtime is None:
+            return await asyncio.to_thread(self._legacy_view)
+        return _View.from_snapshot(await self._runtime.control_snapshot())
 
     def build_effects(self, devices: list[H6870Device] | None = None) -> list[str]:
         devs = self.manager.ordered_devices() if devices is None else devices
@@ -159,10 +182,10 @@ class WledBridge:
         return list(PALETTES.keys())
 
     def build_info(self) -> dict[str, Any]:
-        devs = self.manager.ordered_devices()
-        return self._info(devs, self.build_effects(devs))
+        return self._info(self._legacy_view())
 
-    def _info(self, devs: list[H6870Device], effects: list[str]) -> dict[str, Any]:
+    def _info(self, view: _View) -> dict[str, Any]:
+        devs, effects = view.devices, view.effects
         # WLED light capability bits are RGB (1), white channel (2) and CCT (4).
         seglc = [5 if d.capabilities.kelvin_range else 1 for d in devs] or [5]
         primary = devs[0] if devs else None
@@ -215,10 +238,10 @@ class WledBridge:
         }
 
     def build_state(self) -> dict[str, Any]:
-        devs = self.manager.ordered_devices()
-        return self._state(devs, self.build_effects(devs))
+        return self._state(self._legacy_view())
 
-    def _state(self, devs: list[H6870Device], effects: list[str]) -> dict[str, Any]:
+    def _state(self, view: _View) -> dict[str, Any]:
+        devs, effects = view.devices, view.effects
         palettes = self.build_palettes()
 
         segs: list[dict[str, Any]] = []
@@ -317,7 +340,10 @@ class WledBridge:
         }
 
     def build_cfg(self) -> dict[str, Any]:
-        devs = self.manager.ordered_devices()
+        return self._cfg(self._legacy_view())
+
+    def _cfg(self, view: _View) -> dict[str, Any]:
+        devs = view.devices
         primary = devs[0] if devs else None
         caps = DeviceCapabilities.combined([d.capabilities for d in devs])
         return {
@@ -361,19 +387,16 @@ class WledBridge:
         }
 
     def build_si(self) -> dict[str, Any]:
-        devs = self.manager.ordered_devices()
-        effects = self.build_effects(devs)
-        return {"state": self._state(devs, effects), "info": self._info(devs, effects)}
+        return self._si(self._legacy_view())
+
+    def _si(self, view: _View) -> dict[str, Any]:
+        return {"state": self._state(view), "info": self._info(view)}
 
     def build_full(self) -> dict[str, Any]:
-        devs = self.manager.ordered_devices()
-        effects = self.build_effects(devs)
-        return {
-            "state": self._state(devs, effects),
-            "info": self._info(devs, effects),
-            "effects": effects,
-            "palettes": self.build_palettes(),
-        }
+        return self._full(self._legacy_view())
+
+    def _full(self, view: _View) -> dict[str, Any]:
+        return {**self._si(view), "effects": view.effects, "palettes": self.build_palettes()}
 
     # ---------- WLED State Mutation ----------
 
@@ -460,8 +483,17 @@ class WledBridge:
     def attach_routes(self, app: web.Application, include_root: bool = False) -> None:
         from aiohttp import web
 
-        async def handle_json(_req: web.Request) -> web.Response:
-            return web.json_response(self.build_full())
+        def read(build: Callable[[_View], Any], *, lookup_ip: bool = False):
+            async def handle(_req: web.Request) -> web.Response:
+                try:
+                    view = await self._view()
+                except EngineNotRunningError as exc:
+                    return web.json_response({"error": str(exc)}, status=503)
+                # Only info responses perform a blocking LAN address lookup.
+                result = await asyncio.to_thread(build, view) if lookup_ip else build(view)
+                return web.json_response(result)
+
+            return handle
 
         async def handle_json_post(req: web.Request) -> web.Response:
             body = await req.json()
@@ -471,43 +503,29 @@ class WledBridge:
                 return web.json_response({"error": str(exc)}, status=400)
             return web.json_response(res)
 
-        async def handle_info(_req: web.Request) -> web.Response:
-            return web.json_response(self.build_info())
-
-        async def handle_state_get(_req: web.Request) -> web.Response:
-            return web.json_response(self.build_state())
-
-        async def handle_si(_req: web.Request) -> web.Response:
-            return web.json_response(self.build_si())
-
-        async def handle_eff(_req: web.Request) -> web.Response:
-            return web.json_response(self.build_effects())
+        handle_full = read(self._full, lookup_ip=True)
+        handle_si = read(self._si, lookup_ip=True)
+        handle_eff = read(lambda view: view.effects)
 
         async def handle_pal(_req: web.Request) -> web.Response:
             return web.json_response(self.build_palettes())
-
-        async def handle_cfg(_req: web.Request) -> web.Response:
-            return web.json_response(self.build_cfg())
-
-        async def handle_fxdata(_req: web.Request) -> web.Response:
-            return web.json_response([""] * len(self.build_effects()))
 
         async def handle_presets(_req: web.Request) -> web.Response:
             return web.json_response({"0": {}})
 
         routes: list[web.RouteDef] = [
-            web.get("/json", handle_json),
+            web.get("/json", handle_full),
             web.post("/json", handle_json_post),
-            web.get("/json/info", handle_info),
-            web.get("/json/state", handle_state_get),
+            web.get("/json/info", read(self._info, lookup_ip=True)),
+            web.get("/json/state", read(self._state)),
             web.post("/json/state", handle_json_post),
             web.get("/json/si", handle_si),
             web.get("/json/eff", handle_eff),
             web.get("/json/effects", handle_eff),
             web.get("/json/pal", handle_pal),
             web.get("/json/palettes", handle_pal),
-            web.get("/json/fxdata", handle_fxdata),
-            web.get("/json/cfg", handle_cfg),
+            web.get("/json/fxdata", read(lambda view: [""] * len(view.effects))),
+            web.get("/json/cfg", read(self._cfg)),
             web.get("/presets.json", handle_presets),
         ]
         if include_root:
@@ -634,10 +652,11 @@ class WledBridge:
             _LOGGER.debug("zeroconf not installed; skipping _wled._tcp mDNS advertisement")
             return
         try:
-            local_ip = primary_lan_ip()
+            local_ip = await asyncio.to_thread(primary_lan_ip)
             if not local_ip:
                 return
-            primary = self._primary_device()
+            devices = (await self._view()).devices
+            primary = devices[0] if devices else None
             mac = _device_mac_hex(primary.id if primary else "h6870")
             name = primary.name if primary else "Govee H6870 Tree"
             svc_name = f"wled-{mac[-6:]}._wled._tcp.local."

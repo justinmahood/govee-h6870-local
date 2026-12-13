@@ -11,7 +11,8 @@ flowchart LR
     Runtime --> Engine["DeviceManager and H6870Device"]
     Music["Sendspin and WLED AudioSync"] -->|Audio inputs| Runtime
     Pixels["DDP and Art-Net"] -->|Pixel input| Runtime
-    WLED["WLED controls"] --> Engine
+    WLED["WLED controls"] -->|Inventory and effects| Runtime
+    WLED -->|Commands| Engine
     Library["Other Python applications"] --> Runtime
     Library --> Effects
     Engine --> Effects
@@ -209,6 +210,20 @@ Use `await device.update_config({"name": "Shelf", "reverse": True})` to edit a s
 `await engine.reorder_devices(["shelf", "desk"])` moves those devices first, ignoring repeated and unknown IDs. `await target.remove()` deletes a device or group and returns the remaining entries of that kind. The engine writes configuration edits before applying them to live devices or groups. A failed file write raises `OSError`. Removing a device also removes it from groups and drops any groups left empty. Entries supplied in startup configuration are seeded again on restart.
 
 Stopping rejects new calls and waits for accepted work. Cancelling a command waits for its worker to finish, so the command can still take effect. Removed targets raise `KeyError` even if a new device reuses the same ID. Using a target after shutdown raises `RuntimeError`. Calling the underlying `engine.manager` directly bypasses these lifetime checks.
+
+### Build a control panel
+
+`await engine.control_snapshot()` returns a `ControlSnapshot` with the ordered devices, stream effect names and favorite scene labels. Each `DeviceControl` captures the strand's current controls and capabilities. It also includes a `target` handle for that registration. Reordering preserves the handle. Removing the device invalidates it, even if a replacement takes the same ID.
+
+```python
+controls = await engine.control_snapshot()
+for device in controls.devices:
+    print(device.name, device.capabilities.pixel_count, device.brightness)
+    if device.on and device.brightness > 50:
+        await device.target.command({"brightness": 50})
+```
+
+The engine reads one strand at a time in a worker without polling hardware. Membership stays fixed during the read, but different strands can reflect different instants. Virtual WLED uses one such snapshot per dynamic JSON response so segment bounds, light capabilities and effect indices use the same order.
 
 ### Supply live audio
 

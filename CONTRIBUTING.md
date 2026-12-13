@@ -17,6 +17,8 @@ Run `node --check govee_h6870/engine/static/app.js` after editing the browser co
 
 If you change English entity or config-flow strings, update both `custom_components/govee_h6870/strings.json` and `custom_components/govee_h6870/translations/en.json`.
 
+For WLED performance changes, run `PYTHONPATH=. python scripts/benchmark_wled.py` with the server extras installed. It sends DDP to a 250-pixel virtual driver over loopback for five seconds at 40 FPS, then repeats with 100 state reads and 10 brightness writes per second. Compare delivered frames and the 95th percentile absolute deviation from the target frame interval on the same host. Use `--fps` and `--seconds` to vary the load. The 50 FPS engine limit can discard early frames when the sender runs near that limit.
+
 ## Control, rendering and headless engine checks
 
 Run `python -m unittest discover -s tests -p 'test_control.py' -v` for offline packet and catalog tests. Use `-p 'test_rendering.py'` for portable effects and layouts, or `-p 'test_outputs.py'` for bundled device capabilities and hardware mapping. Run `python -B -S -m unittest discover -s tests -p 'test_headless.py'` to exercise the embedded engine without site packages. Use `-p 'test_events.py'` for subscription delivery, slow readers and shutdown.

@@ -39,7 +39,7 @@ class BridgeServices:
             latency_ms=config.sendspin_latency_ms,
         )
         self.wled = WledBridge(
-            manager=manager,
+            manager=self._runtime or manager,
             enabled=config.wled_enabled,
             http_port=config.wled_port,
             fallback_port=config.api_port,
