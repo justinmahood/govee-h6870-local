@@ -173,6 +173,8 @@ class WledBridge:
         self.ddp_port = int(ddp_port)
 
         self._started_at = time.monotonic()
+        self._lifecycle = asyncio.Lock()
+        self._started = False
         self._runner: web.AppRunner | None = None
         self._bound_port: int = 0
         self._azc: Any = None
@@ -712,20 +714,23 @@ class WledBridge:
     async def start(self) -> None:
         if not self.enabled:
             return
-        if self._runtime is not None:
-            self._runtime.require_running()
-            if self.audiosync_port > 0 and self.audio_input is None:
-                # BridgeServices supplies a reservation. A directly hosted
-                # bridge must own it until its listeners have shut down.
-                stack = AsyncExitStack()
-                self.audio_input = await stack.enter_async_context(self._runtime.audio_input("wled_audiosync"))
-                self._owned_audio = stack
-        try:
-            await self._start_listeners()
-        except BaseException:
-            if self._owned_audio is not None:
-                await self.stop()
-            raise
+        if self._started or self._lifecycle.locked():
+            raise RuntimeError("WLED bridge is already running")
+        async with self._lifecycle:
+            if self._runtime is not None:
+                self._runtime.require_running()
+                if self.audiosync_port > 0 and self.audio_input is None:
+                    # BridgeServices supplies a reservation. Direct hosts need their own.
+                    stack = AsyncExitStack()
+                    self.audio_input = await stack.enter_async_context(self._runtime.audio_input("wled_audiosync"))
+                    self._owned_audio = stack
+            try:
+                await self._start_listeners()
+            except BaseException:
+                # HTTP and mDNS can be partially open even without AudioSync.
+                await drain(self._stop_listeners())
+                raise
+            self._started = True
 
     async def _start_listeners(self) -> None:
         previous = self.status_dict()
@@ -837,15 +842,22 @@ class WledBridge:
             _LOGGER.warning("WLED mDNS advertisement failed: %s", exc)
 
     async def stop(self) -> None:
+        async with self._lifecycle:
+            await drain(self._stop_listeners())
+
+    async def _stop_listeners(self) -> None:
         previous = self.status_dict()
         self._stop = True
         try:
-            await drain(self._shutdown())
+            try:
+                await self._shutdown()
+            finally:
+                if self._owned_audio is not None:
+                    stack, self._owned_audio = self._owned_audio, None
+                    self.audio_input = None
+                    await stack.aclose()
         finally:
-            if self._owned_audio is not None:
-                stack, self._owned_audio = self._owned_audio, None
-                self.audio_input = None
-                await drain(stack.aclose())
+            self._started = False
             self._publish_if_changed(previous)
 
     async def _shutdown(self) -> None:

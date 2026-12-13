@@ -1,6 +1,8 @@
-"""Exercise bridge ordering and partial startup without opening listeners."""
+"""Exercise bridge ordering and partial startup with mocks and loopback HTTP."""
 
 import asyncio
+from contextlib import asynccontextmanager
+import json
 from pathlib import Path
 import struct
 import sys
@@ -10,6 +12,9 @@ import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
+
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
 
 from govee_h6870.bridges import BridgeServices, DdpArtnetReceiver, WledBridge
 from govee_h6870.engine import AudioInput, EngineConfig, EngineNotRunningError, EngineRuntime
@@ -541,6 +546,7 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
             # Expose only the public operations the live bridges need.
             host = Mock(spec_set=EngineRuntime)
             host.data_dir = engine.data_dir
+            host.running = engine.running
             host.require_running = engine.require_running
             host.control_snapshot = engine.control_snapshot
             host.audio_input = engine.audio_input
@@ -556,10 +562,22 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
             async with services.running():
                 self.assertEqual(len(services.ddp.pixel_input.targets()), 1)
                 services.sendspin.publish_status()
-                await services.wled._apply({"on": True, "bri": 255})
-                view = await services.wled._poll_view()
-                self.assertTrue(view.devices[0].on)
-                self.assertEqual(view.devices[0].brightness, 100)
+                app = web.Application()
+                services.wled.attach_routes(app)
+                with patch("govee_h6870.bridges.wled.primary_lan_ip", return_value="127.0.0.1"):
+                    async with TestClient(TestServer(app)) as client:
+                        response = await client.post("/json/state", json={"on": True, "bri": 255})
+                        self.assertEqual(await response.json(), {"success": True})
+                        state = await (await client.get("/json/state")).json()
+                        self.assertTrue(state["on"])
+                        self.assertEqual(state["bri"], 255)
+                        info = await (await client.get("/json/info")).json()
+                        identity = json.loads((engine.data_dir / "wled_identity.json").read_text())
+                        self.assertEqual(identity["mac"], info["mac"])
+                        host.running = False
+                        response = await client.post("/json/state", json={"on": False})
+                        self.assertEqual(response.status, 503)
+                        self.assertTrue((await engine.devices["desk"].snapshot())["on"])
 
     async def test_direct_wled_reserves_before_binding_and_releases_on_stop(self):
         async with EngineRuntime(self.config) as engine:
@@ -574,6 +592,9 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
                         await bridge.start()
                     sock.assert_not_called()
                 await bridge.start()
+                with self.assertRaisesRegex(RuntimeError, "already running"):
+                    await bridge.start()
+                sock.assert_called_once()
             try:
                 self.assertIsNotNone(bridge._render_task)
                 with self.assertRaisesRegex(RuntimeError, "producer"):
@@ -584,6 +605,91 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
             transport.close.assert_called_once_with()
             async with engine.audio_input("wled_audiosync"):
                 self.assertIsNone(bridge.audio_input)
+
+    async def test_direct_wled_loop_ownership_restart_and_early_runtime_stop(self):
+        engine = EngineRuntime(self.config)
+        bridge = WledBridge(engine, http_port=0, mdns_enabled=False)
+        with self.assertRaises(EngineNotRunningError):
+            await bridge.start()
+        async with engine:
+            with self.assertRaisesRegex(RuntimeError, "loop that started it"):
+                await asyncio.to_thread(asyncio.run, bridge.start())
+            first, second = Mock(), Mock()
+            with patch("govee_h6870.bridges.wled.socket.socket"), patch.object(
+                asyncio.get_running_loop(), "create_datagram_endpoint", side_effect=[(first, None), (second, None)],
+            ):
+                await bridge.start()
+                await bridge.stop()
+                await bridge.stop()
+                first.close.assert_called_once_with()
+                await bridge.start()
+                await engine.stop()
+                await bridge.stop()
+                second.close.assert_called_once_with()
+                self.assertIsNone(bridge.audio_input)
+                self.assertIsNone(bridge._render_task)
+            with self.assertRaises(EngineNotRunningError):
+                await bridge.start()
+
+    async def test_wled_http_rollback_without_an_audio_reservation(self):
+        async with EngineRuntime(self.config) as engine:
+            for host in (engine, engine.manager):
+                for error in (ValueError, asyncio.CancelledError):
+                    bridge = WledBridge(host, http_port=8080, audiosync_port=0)
+                    bridge._start_mdns = AsyncMock(side_effect=error)
+                    runner, site = AsyncMock(), AsyncMock()
+                    with (
+                        self.subTest(host=type(host).__name__, error=error),
+                        patch("aiohttp.web.AppRunner", return_value=runner),
+                        patch("aiohttp.web.TCPSite", return_value=site),
+                    ):
+                        with self.assertRaises(error):
+                            await bridge.start()
+                        site.start.assert_awaited_once()
+                        runner.cleanup.assert_awaited_once()
+                        self.assertFalse(bridge.status_dict()["dedicated_port_bound"])
+                        await bridge.stop()
+                        runner.cleanup.assert_awaited_once()
+
+    async def test_wled_cancelled_after_udp_bind_drains_before_returning_channel(self):
+        async with EngineRuntime(self.config) as engine, asyncio.timeout(3):
+            bridge = WledBridge(engine, http_port=0)
+            transport = Mock()
+            registering = asyncio.Event()
+            reserve = engine.audio_input
+
+            @asynccontextmanager
+            async def monitored(source):
+                async with reserve(source) as channel:
+                    try:
+                        yield channel
+                    finally:
+                        transport.close.assert_called_once_with()
+                        self.assertTrue(render.done())
+
+            async def register():
+                registering.set()
+                await asyncio.Event().wait()
+
+            with (
+                patch.object(engine, "audio_input", monitored),
+                patch("govee_h6870.bridges.wled.socket.socket") as sock,
+                patch.object(asyncio.get_running_loop(), "create_datagram_endpoint", return_value=(transport, None)),
+                patch.object(bridge, "_start_mdns", register),
+            ):
+                startup = asyncio.create_task(bridge.start())
+                await registering.wait()
+                render = bridge._render_task
+                self.assertFalse(render.done())
+                with self.assertRaisesRegex(RuntimeError, "already running"):
+                    await bridge.start()
+                sock.assert_called_once()
+                startup.cancel()
+                with self.assertRaises(asyncio.CancelledError):
+                    await startup
+            async with engine.audio_input("wled_audiosync"):
+                self.assertIsNone(bridge.audio_input)
+                self.assertIsNone(bridge._render_task)
 
     async def test_direct_wled_start_failure_releases_reservation(self):
         async with EngineRuntime(self.config) as engine:

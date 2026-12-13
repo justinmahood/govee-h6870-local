@@ -432,11 +432,11 @@ To host the bridges yourself, use `async with BridgeServices(engine, config).run
 | Sendspin with a URL | Sendspin audio |
 | WLED with a positive AudioSync port | WLED AudioSync |
 
-The bridges keep their reservations between streams and release them after their workers stop. Disable an input to supply your own frames or samples on that channel. A directly started `WledBridge(engine)` also reserves AudioSync until `await bridge.stop()`. WLED stores its identity under `engine.data_dir`.
+The bridges keep their reservations between streams and release them after their workers stop. Disable an input to supply your own frames or samples on that channel. A directly started `WledBridge(engine)` also reserves AudioSync until `await bridge.stop()`. Calling `start()` twice raises `RuntimeError`. After `stop()` completes, you can start the bridge again on the running engine. Failed or cancelled startup closes any listeners it opened. WLED stores its identity under `engine.data_dir`.
 
 The standalone `DeviceManager` constructors and synchronous WLED helpers remain available to hosts that manage their own producer lifetimes. The live runtime paths use the public engine interface for inputs, status events, control snapshots and commands.
 
-Bridge startup checks the runtime and event loop before opening listeners. If the host stops the runtime early, active audio loops exit on their next input operation. Leave the bridge context to close the listeners. During normal playback, a failed restore at stream end or idle timeout logs a warning and the bridge can receive the next stream. A restore error during explicit shutdown still propagates after cleanup.
+If the host stops the runtime early, active audio loops exit on their next input operation. Leave the bridge context to close the listeners. During normal playback, a failed restore at stream end or idle timeout logs a warning and the bridge can receive the next stream. A restore error during explicit shutdown still propagates after cleanup.
 
 The server uses aiohttp. Local animation loops and the DDP/Art-Net receiver run on worker threads. Sendspin and WLED AudioSync schedule audio snapshots on the event loop and hand rendering and delivery to the engine on worker threads. The Home Assistant add-on launches the server, and the HACS integration is a client of its REST and WebSocket APIs.
 

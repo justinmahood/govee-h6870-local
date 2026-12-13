@@ -9,7 +9,9 @@ import unittest
 from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
-from govee_h6870.engine import DriverRegistry, EngineConfig, EngineRuntime, GroupCommandError, SceneCatalogSnapshot
+from govee_h6870.engine import (
+    DriverRegistry, EngineConfig, EngineNotRunningError, EngineRuntime, GroupCommandError, SceneCatalogSnapshot,
+)
 from govee_h6870.outputs import H6870Driver
 from govee_h6870.rendering.spatial import export_xlights_xml
 
@@ -24,6 +26,23 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
                 {"driver": "virtual", "device_id": "shelf", "pixel_count": 12},
             ],
         )
+
+    async def test_storage_path_and_running_loop_contract(self):
+        engine = EngineRuntime(self.config)
+
+        async def check_loop():
+            engine.require_running()
+
+        self.assertEqual(engine.data_dir, self.config.data_dir)
+        with self.assertRaises(EngineNotRunningError):
+            engine.require_running()
+        async with engine:
+            engine.require_running()
+            with self.assertRaisesRegex(RuntimeError, "loop that started it"):
+                await asyncio.to_thread(asyncio.run, check_loop())
+        self.assertEqual(engine.data_dir, self.config.data_dir)
+        with self.assertRaises(EngineNotRunningError):
+            engine.require_running()
 
     async def test_no_network_and_no_aliases_into_engine_state(self):
         with patch("socket.socket", side_effect=AssertionError("Unexpected network access")) as socket:
