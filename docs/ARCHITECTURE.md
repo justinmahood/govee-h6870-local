@@ -392,6 +392,8 @@ The HTTP server listens on TCP `8099` by default. Keep it reachable only from cl
 | `GET /api/devices/{id}/map`, `GET /api/devices/{id}/xmodel` | Read the geometry or download an xLights model |
 | `GET /api/groups/{id}/map`, `GET /api/groups/{id}/xmodel` | Read the [group layout](#inspect-a-layout-and-export-it-to-xlights) or download a unified xLights model |
 | `POST /api/{devices,groups}/{id}/mapper/{pattern,capture,reset,solve}` | Run [fixed-angle calibration](#calibrate-from-fixed-camera-angles) on a strand or group |
+| `POST /api/{devices,groups}/{id}/speech/arm` | Arm a speech visualizer or release it by token |
+| `GET /api/speech/options`, `POST /api/speech/say` | Look up Home Assistant voices and speakers or play an announcement |
 | `GET /api/sendspin`, `POST /api/sendspin` | Read bridge status, change latency, or reconnect |
 | `GET /api/presets`, `POST /api/presets`, `DELETE /api/presets/{id}` | List, save, or delete user presets |
 | `WS /ws` | Initial snapshot, update events, and device commands |
@@ -403,6 +405,12 @@ The browser sends `start` with a `device_id` or `group_id` on `/ws/mapper`. The 
 Strands and groups [validate a command](../govee_h6870/engine/commands.py) before changing settings, stopping streams or writing to controllers. Send a JSON object with at most one of `effect`, `scene`, `rgb` and `kelvin`. The engine rejects unknown fields, unknown effects, conflicting actions and malformed colors with HTTP 400 or a WebSocket `error`. Brightness, speed and other slider values retain their range limits. RGB channels must be integers from 0 to 255. A custom palette accepts up to 15 RGB triples or six-digit hex strings. An explicit `scene` selects an onboard scene. Use `effect` for a stream, custom preset or onboard scene. Non-numeric yaw values are rejected, except that booleans and non-finite values retain the legacy reset to zero.
 
 Use `{"stop_effect": true}` to restore the last solid color or white temperature. The aliases `{"effect": "Off"}` and `{"scene": null}` do the same. A stop command can include a new RGB or Kelvin value to use instead. A group remembers its last solid mode across restarts.
+
+### Speech controls
+
+Post `{"mood": "santa", "ttl_s": 25}` to a device or group speech endpoint. An empty body uses the defaults. The response contains `device` or `group`, the supported `moods` and the opaque `token` from the [runtime](#arm-the-speech-visualizer). Send `{"disarm": true, "token": "..."}` to release just that announcement. Disarming returns a null token. The speech controls work without Home Assistant.
+
+For `/api/speech/say`, use a device ID or `group:<id>` as `target_id`. A bare group ID takes precedence over a device ID for compatibility. An unknown explicit target returns HTTP 404 before playback. An empty selection uses the first group, then the first device, or plays audio alone if the inventory is empty. After Music Assistant finishes, the server allows 1.2 seconds of trailing audio before releasing the matching override. The `tts.speak` fallback leaves it active until expiry.
 
 ### Command delivery
 

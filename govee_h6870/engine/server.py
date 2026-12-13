@@ -35,6 +35,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(na
 _LOGGER = logging.getLogger("h6870.server")
 
 STATIC_DIR = Path(__file__).with_name("static")
+_ANNOUNCEMENT_TAIL = 1.2
 
 KEY_RUNTIME = web.AppKey("runtime", EngineRuntime)
 KEY_MANAGER = web.AppKey("manager", DeviceManager)
@@ -121,6 +122,44 @@ def _designer_changes(runtime: EngineRuntime, payload: dict[str, Any]) -> dict[s
     return changes
 
 
+def _speech_target(runtime: EngineRuntime, target_id: str) -> RuntimeTarget | None:
+    groups = runtime.groups
+    if target_id.startswith("group:"):
+        return groups[target_id[6:]]
+    if target_id:
+        # Preserve bare group IDs. A stale selection must never fall through
+        # to the first unrelated strand or group.
+        return groups[target_id] if target_id in groups else runtime.devices[target_id]
+    return next(iter(groups.values()), None) or next(iter(runtime.devices.values()), None)
+
+
+async def _release_announcement(target: RuntimeTarget, token: str) -> None:
+    try:
+        await target.disarm_speech(token=token)
+    except (KeyError, EngineNotRunningError):
+        pass  # The original registration is gone.
+    except Exception:
+        _LOGGER.exception("Could not release speech on %s", target.id)
+
+
+async def _arm_announcement(target: RuntimeTarget, mood: str, ttl_s: float) -> str:
+    # A cancelled worker can still arm the lights. Keep its token for cleanup.
+    arm = asyncio.create_task(target.arm_speech(mood, ttl_s))
+    try:
+        return (await drain(arm))["token"]
+    except asyncio.CancelledError:
+        if not arm.cancelled():
+            await drain(_release_announcement(target, arm.result()["token"]))
+        raise
+
+
+async def _delayed_disarm(target: RuntimeTarget, token: str) -> None:
+    try:
+        await asyncio.sleep(_ANNOUNCEMENT_TAIL)
+    finally:
+        await _release_announcement(target, token)
+
+
 def create_app(
     options: EngineConfig | Mapping[str, Any] | None = None,
     data_dir: Path | None = None,
@@ -151,9 +190,16 @@ def create_app(
     app[KEY_CONFIG] = cfg
     app[KEY_OPTIONS] = opts
 
+    speech_tasks: set[asyncio.Task[None]] = set()
+
     async def lifecycle(_app):
         async with runtime, bridges.running():
-            yield
+            try:
+                yield
+            finally:
+                for task in speech_tasks:
+                    task.cancel()
+                await drain(asyncio.gather(*speech_tasks, return_exceptions=True))
 
     app.cleanup_ctx.append(lifecycle)
 
@@ -800,28 +846,6 @@ def create_app(
         base = os.environ.get("H6870_HA_API_URL", "http://supervisor/core/api").rstrip("/")
         return (base, {"Authorization": f"Bearer {token}", "Content-Type": "application/json"})
 
-    async def _read_json_dict(request: web.Request) -> dict[str, Any] | None:
-        if not request.can_read_body:
-            return {}
-        try:
-            raw = await request.json()
-        except Exception:
-            return None
-        return raw if isinstance(raw, dict) else None
-
-    def _parse_finite_ttl(raw: Any, default: float = 25.0) -> float | None:
-        if raw is None:
-            return default
-        if isinstance(raw, bool):
-            return None
-        try:
-            val = float(raw)
-        except (TypeError, ValueError):
-            return None
-        if not math.isfinite(val):
-            return None
-        return val
-
     def _parse_volume_opt(raw: Any) -> tuple[bool, int | None]:
         """Return ``(ok, parsed_int_or_None)`` for optional ``announcement_volume`` in 0..100."""
         if raw is None:
@@ -848,45 +872,35 @@ def create_app(
             return (False, None)
         return (True, val)
 
-    async def handle_group_speech_arm(request: web.Request) -> web.Response:
-        grp = manager.groups.get(request.match_info["id"])
-        if not grp:
-            return web.json_response({"error": "Group not found"}, status=404)
-        body = await _read_json_dict(request)
-        if body is None:
-            return web.json_response({"error": "Expected JSON object"}, status=400)
-        if body.get("disarm"):
-            tok = str(body["token"]) if body.get("token") is not None else None
-            state = await asyncio.to_thread(grp.disarm_speech, token=tok)
-            return web.json_response({"group": state, "moods": list(SPEECH_MOODS), "token": None})
-        ttl_s = _parse_finite_ttl(body.get("ttl_s", 25.0))
-        if ttl_s is None:
-            return web.json_response({"error": "Invalid ttl_s"}, status=400)
-        mood = str(body.get("mood", "cheerful"))
-        state = await asyncio.to_thread(grp.arm_speech, mood, ttl_s)
-        ov = getattr(grp, "_speech_override", None)
-        tok = ov.get("token") if isinstance(ov, dict) else None
-        return web.json_response({"group": state, "moods": list(SPEECH_MOODS), "token": tok})
-
-    async def handle_device_speech_arm(request: web.Request) -> web.Response:
-        dev = manager.devices.get(request.match_info["id"])
-        if not dev:
-            return web.json_response({"error": "Device not found"}, status=404)
-        body = await _read_json_dict(request)
-        if body is None:
-            return web.json_response({"error": "Expected JSON object"}, status=400)
-        if body.get("disarm"):
-            tok = str(body["token"]) if body.get("token") is not None else None
-            state = await asyncio.to_thread(dev.disarm_speech, token=tok)
-            return web.json_response({"device": state, "moods": list(SPEECH_MOODS), "token": None})
-        ttl_s = _parse_finite_ttl(body.get("ttl_s", 25.0))
-        if ttl_s is None:
-            return web.json_response({"error": "Invalid ttl_s"}, status=400)
-        mood = str(body.get("mood", "cheerful"))
-        state = await asyncio.to_thread(dev.arm_speech, mood, ttl_s)
-        ov = getattr(dev, "_speech_override", None)
-        tok = ov.get("token") if isinstance(ov, dict) else None
-        return web.json_response({"device": state, "moods": list(SPEECH_MOODS), "token": tok})
+    async def handle_speech_arm(request: web.Request) -> web.Response:
+        group = request.match_info["kind"] == "groups"
+        kind = "group" if group else "device"
+        try:
+            target = (runtime.groups if group else runtime.devices)[request.match_info["id"]]
+            body = await _json_object(request, allow_empty=True)
+            disarm = body.get("disarm", False)
+            if type(disarm) is not bool:
+                raise ValueError("Expected a boolean disarm flag")
+            token = None
+            if disarm:
+                state = await target.disarm_speech(token=body.get("token"))
+            else:
+                ttl = body.get("ttl_s")
+                if isinstance(ttl, str):
+                    # Earlier clients also sent numeric strings.
+                    try:
+                        ttl = float(ttl)
+                    except ValueError:
+                        raise ValueError("Invalid ttl_s") from None
+                activation = await target.arm_speech(body.get("mood", "cheerful"), 25.0 if ttl is None else ttl)
+                state, token = activation["state"], activation["token"]
+            return web.json_response({kind: state, "moods": list(SPEECH_MOODS), "token": token})
+        except KeyError:
+            return web.json_response({"error": f"{kind.title()} not found"}, status=404)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except OSError:
+            return web.json_response({"error": "Speech command failed"}, status=502)
 
     async def handle_speech_options(_request: web.Request) -> web.Response:
         prefs = _load_speech_prefs()
@@ -948,9 +962,10 @@ def create_app(
         )
 
     async def handle_speech_say(request: web.Request) -> web.Response:
-        body = await _read_json_dict(request)
-        if body is None:
-            return web.json_response({"error": "Expected JSON object"}, status=400)
+        try:
+            body = await _json_object(request, allow_empty=True)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
         message = str(body.get("message", "")).strip()
         if not message:
             return web.json_response({"error": "Message text is required"}, status=400)
@@ -984,41 +999,27 @@ def create_app(
         if not tts_entity.startswith("tts."):
             return web.json_response({"error": "tts_entity_id must start with tts."}, status=400)
 
-        # Resolve target unified group or single device to arm speech mode
-        target_id = str(body.get("target_id") or "").strip()
-        target_obj: Any = None
-        if target_id.startswith("group:"):
-            target_obj = manager.groups.get(target_id[6:])
-        elif target_id in manager.groups:
-            target_obj = manager.groups[target_id]
-        elif target_id in manager.devices:
-            target_obj = manager.devices[target_id]
-        elif manager.ordered_groups():
-            target_obj = manager.ordered_groups()[0]
-        elif manager.ordered_devices():
-            target_obj = manager.ordered_devices()[0]
-
+        target_id = body.get("target_id", "")
+        if not isinstance(target_id, str):
+            return web.json_response({"error": "Expected a target ID"}, status=400)
         ttl_s = max(18.0, min(90.0, len(message) * 0.14 + 14.0))
-        speech_token: str | None = None
-        if target_obj is not None:
-            await asyncio.to_thread(target_obj.arm_speech, mood, ttl_s)
-            ov = getattr(target_obj, "_speech_override", None)
-            speech_token = ov.get("token") if isinstance(ov, dict) else None
-
-        _save_speech_prefs(
-            {
-                "media_player_entity_id": media_player,
-                "tts_entity_id": tts_entity,
-                "mood": mood,
-                "use_pre_announce": use_pre_announce,
-            }
-        )
+        try:
+            target = _speech_target(runtime, target_id.strip())
+            token = await _arm_announcement(target, mood, ttl_s) if target else None
+        except KeyError:
+            return web.json_response({"error": "Speech target not found"}, status=404)
 
         base, headers = ha_cfg
         method_used = "music_assistant.play_announcement"
         tts_url = ""
         played = False
         try:
+            _save_speech_prefs({
+                "media_player_entity_id": media_player,
+                "tts_entity_id": tts_entity,
+                "mood": mood,
+                "use_pre_announce": use_pre_announce,
+            })
             async with aiohttp.ClientSession() as sess:
                 # 1. Generate audio URL via Home Assistant's TTS engine
                 async with sess.post(
@@ -1065,20 +1066,19 @@ def create_app(
                         if sresp.status >= 400:
                             err_txt = (await sresp.text()).strip()[:200]
                             raise RuntimeError(f"HA TTS failed (HTTP {sresp.status}): {err_txt}")
-        except Exception as exc:
-            if target_obj is not None:
-                await asyncio.to_thread(target_obj.disarm_speech, token=speech_token)
+        except (Exception, asyncio.CancelledError) as exc:
+            if target is not None and token is not None:
+                await drain(_release_announcement(target, token))
+            if isinstance(exc, asyncio.CancelledError):
+                raise
             return web.json_response({"error": str(exc)}, status=502)
 
-        if played and target_obj is not None:
-            async def _delayed_disarm(obj: Any, tok: str | None) -> None:
-                await asyncio.sleep(1.2)
-                try:
-                    await asyncio.to_thread(obj.disarm_speech, token=tok)
-                except Exception:
-                    pass
-
-            asyncio.create_task(_delayed_disarm(target_obj, speech_token))
+        # The blocking Music Assistant service has returned. Plain tts.speak
+        # only starts playback, so its override runs to expiry.
+        if played and target is not None and token is not None:
+            task = asyncio.create_task(_delayed_disarm(target, token), name="speech-disarm")
+            speech_tasks.add(task)
+            task.add_done_callback(speech_tasks.discard)
 
         return web.json_response(
             {
@@ -1112,7 +1112,7 @@ def create_app(
             web.patch("/api/groups/{id}", handle_edit_group),
             web.delete("/api/groups/{id}", handle_edit_group),
             web.post("/api/groups/{id}/command", handle_group_command),
-            web.post("/api/groups/{id}/speech/arm", handle_group_speech_arm),
+            web.post("/api/{kind:devices|groups}/{id}/speech/arm", handle_speech_arm),
             web.get("/api/groups/{id}/map", handle_group_map),
             web.get("/api/groups/{id}/xmodel", handle_group_xmodel),
             web.post(
@@ -1125,7 +1125,6 @@ def create_app(
             web.post("/api/speech/say", handle_speech_say),
             web.get("/api/devices/{id}/frame", handle_virtual_frame),
             web.post("/api/devices/{id}/command", handle_command),
-            web.post("/api/devices/{id}/speech/arm", handle_device_speech_arm),
             web.get("/api/devices/{id}/map", handle_device_map),
             web.get("/api/devices/{id}/xmodel", handle_xmodel),
         ]
