@@ -96,6 +96,8 @@ class TestServerShutdown(AioHTTPTestCase):
         for path in paths:
             for operation, body, status in (
                 ("pattern", [], 400), ("pattern", {"arm": True}, 409),
+                ("pattern", {"mode": "bogus"}, 400), ("pattern", {"arm": "false"}, 400),
+                ("pattern", {"session": ""}, 400), ("pattern", {"k": "0"}, 400),
                 ("capture", {}, 400), ("capture", {"angle_deg": 0, "points": [None]}, 400),
                 ("reset", {"clear_saved": "false"}, 400), ("solve", {}, 400),
             ):
@@ -105,14 +107,80 @@ class TestServerShutdown(AioHTTPTestCase):
             capture = await self.client.post(path + "capture", json={"angle_deg": 15})
             self.assertEqual(await capture.json(), {"ok": True, "captures": 1})
             self.assertEqual(await (await self.client.post(path + "reset")).json(), {"ok": True})
+            empty = await self.client.post(path + "reset", data=b"", chunked=True)
+            self.assertEqual(await empty.json(), {"ok": True})
+            for data, mime in ((b"{", "application/json"), (b"{}", "application/json; charset=invalid")):
+                invalid = await self.client.post(path + "reset", data=data, headers={"Content-Type": mime})
+                self.assertEqual(invalid.status, 400)
+                self.assertEqual(await invalid.json(), {"error": "Invalid JSON body"})
             with patch.object(RuntimeTarget, "solve_calibration", side_effect=OSError("disk full")):
                 failed = await self.client.post(path + "solve")
                 self.assertEqual(failed.status, 502)
                 self.assertEqual(await failed.json(), {"error": "Calibration solve failed"})
         await engine.stop()
-        for path in paths:
+        for path in (*paths, "/api/devices/missing/mapper/", "/api/groups/missing/mapper/"):
             for operation in ("pattern", "capture", "reset", "solve"):
                 await self.assert_unavailable(await self.client.post(path + operation))
+
+    async def test_mapper_on_capable_device_and_group(self):
+        engine = self.app[KEY_RUNTIME]
+        client = self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
+        client.return_value.get_status.return_value = {"onOff": 0}
+        strand = await engine.add_lan_address("192.0.2.1")
+        group = await engine.create_group(name="Room", member_ids=[strand.id])
+        for kind, target in (("devices", strand), ("groups", group)):
+            path = f"/api/{kind}/{target.id}/mapper/"
+            for session, status in (("a", 200), ("b", 409)):
+                response = await self.client.post(path + "pattern", json={"arm": True, "session": session})
+                self.assertEqual(response.status, status)
+            released = await self.client.post(path + "pattern", json={"mode": "release", "session": "a"})
+            self.assertEqual(released.status, 200)
+            bad = await self.client.post(path + "pattern", json={"mode": "single", "k": 250})
+            self.assertEqual(bad.status, 400)
+            capture = await self.client.post(path + "capture", json={
+                "angle_deg": 0, "points": [{"index": 0, "u": 0.5, "v": 0.5}],
+            })
+            self.assertEqual(await capture.json(), {"ok": True, "captures": 1})
+            solved = await self.client.post(path + "solve")
+            self.assertEqual(solved.status, 200)
+            self.assertEqual((await solved.json())["led_count"], 250)
+            for operation, method in (("pattern", "mapper_show_pattern"), ("reset", "mapper_clear_saved")):
+                with patch.object(target._target, method, side_effect=OSError("private detail")):
+                    failed = await self.client.post(path + operation, json={"clear_saved": True})
+                    self.assertEqual(failed.status, 502)
+                    self.assertEqual(await failed.json(), {"error": f"Calibration {operation} failed"})
+            self.assertTrue(target._target.map_file.exists())
+            reset = await self.client.post(path + "reset", json={"clear_saved": True})
+            self.assertEqual(await reset.json(), {"ok": True})
+            self.assertFalse(target._target.map_file.exists())
+
+    async def test_replacement_and_shutdown_during_mapper_body_read(self):
+        engine = self.app[KEY_RUNTIME]
+        read = web.Request.json
+        for stopping in (False, True):
+            reading, resume = asyncio.Event(), asyncio.Event()
+
+            async def blocked(request):
+                reading.set()
+                await resume.wait()
+                return await read(request)
+
+            with patch.object(web.Request, "json", blocked):
+                request = asyncio.create_task(self.client.post("/api/devices/desk/mapper/capture", json={"angle_deg": 0}))
+                try:
+                    await asyncio.wait_for(reading.wait(), 2)
+                    if stopping:
+                        await engine.stop()
+                    else:
+                        await engine.devices["desk"].remove()
+                        await engine.add_device({"driver": "virtual", "device_id": "desk", "pixel_count": 5})
+                finally:
+                    resume.set()
+                if stopping:
+                    await self.assert_unavailable(await request)
+                else:
+                    self.assertEqual((await request).status, 404)
+                    self.assertFalse((await engine.devices["desk"].map_info())["pending_captures"])
 
     async def test_queued_mapper_capture_cannot_reach_a_replacement(self):
         engine = self.app[KEY_RUNTIME]

@@ -182,3 +182,160 @@ class TestLiveCalibration(unittest.IsolatedAsyncioTestCase):
             async with self.left.live_calibration():
                 self.fail("expired scan started")
         self.assertFalse(self.engine._scans)
+
+    async def test_stop_before_first_beacon_ends_events_cleanly(self):
+        with patch.object(self.device, "mapper_show_colors") as write:
+            async with self.left.live_calibration() as scan:
+                await self.engine.stop()
+                self.assertIsNone(await anext(scan.events(), None))
+            write.assert_not_called()
+
+    async def test_stop_between_slots_wakes_reader_without_error(self):
+        async with self.left.live_calibration(slot_ms=400) as scan:
+            await next_event(scan, "slot")
+            waiting = asyncio.create_task(anext(scan.events(), None))
+            await asyncio.sleep(0)
+            await self.engine.stop()
+            self.assertIsNone(await asyncio.wait_for(waiting, 2))
+            self.assertIsNone(self.device._owner)
+
+    async def test_inflight_preview_catches_up_even_at_view_cap(self):
+        entered, resume = threading.Event(), threading.Event()
+        observed = []
+
+        def preview(views, **kwargs):
+            observed.append((len(views), views[-1]["burst"]))
+            entered.set()
+            resume.wait(5)
+            return {"burst": views[-1]["burst"]}
+
+        points = [{"index": i, "u": 0, "v": i / 10} for i in range(6)]
+        with patch(SOLVER, preview):
+            async with self.left.live_calibration() as scan:
+                try:
+                    for _ in range(36):
+                        scan.submit_keyframe(points)
+                    self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                    for _ in range(3):
+                        progress = scan.submit_keyframe(points)
+                    self.assertEqual(progress["keyframes"], 36)
+                    self.assertEqual(progress["led_views"][0], 39)
+                finally:
+                    resume.set()
+                await asyncio.wait_for(scan._preview, 2)
+                self.assertEqual(observed, [(36, 35), (36, 38)])
+                self.assertEqual((await next_event(scan, "preview_3d"))["map"], {"burst": 38})
+
+    async def test_strict_numeric_inputs_and_loop_ownership(self):
+        points = [{"index": i, "u": 0, "v": i / 10} for i in range(6)]
+        async with self.left.live_calibration(slot_ms=True) as scan:
+            scan.set_speed(False)
+            self.assertEqual(scan.info["slot_ms"], 185)
+            for invalid in ({"index": True}, {"index": 1.5}, {"u": False}, {"v": True}, {"conf": True}):
+                self.assertIsNone(scan.submit_keyframe([points[0], {**points[1], **invalid}, *points[2:]]))
+            self.assertIsNone(scan.submit_keyframe(points, aspect=True))
+            self.assertIsNone(scan.submit_keyframe(points, burst=False))
+
+            async def foreign():
+                for call in (scan.cancel, scan.finish):
+                    with self.assertRaisesRegex(RuntimeError, "loop"):
+                        await call()
+                with self.assertRaisesRegex(RuntimeError, "loop"):
+                    await anext(scan.events())
+                with self.assertRaisesRegex(RuntimeError, "loop"):
+                    scan.submit_keyframe(points)
+
+            await asyncio.to_thread(asyncio.run, foreign())
+            self.assertTrue(scan.active)
+
+    async def test_transient_restore_failure_does_not_discard_scan(self):
+        async with self.left.live_calibration() as scan:
+            await next_event(scan, "slot")
+            with (
+                patch(SOLVER, solved),
+                patch.object(self.device._output, "set_brightness", side_effect=OSError("offline")),
+                self.assertLogs("govee_h6870.engine.live_calibration", level="WARNING"),
+            ):
+                saved = await scan.finish()
+            self.assertEqual(saved["led_count"], LED_COUNT)
+            self.assertTrue(self.device.map_file.exists())
+            self.assertIsNone(self.device._owner)
+
+    async def test_overlapping_scans_leave_first_session_in_control(self):
+        async with self.left.live_calibration() as first:
+            await next_event(first, "slot")
+            owner = self.device._owner
+            for target in (self.left, self.group):
+                async with target.live_calibration() as second:
+                    self.assertIn("Another session", (await next_event(second, "error"))["message"])
+                self.assertEqual(self.device._owner, owner)
+                self.assertIsNone(self.right._target._owner)
+                await next_event(first, "slot")
+
+    async def test_group_edits_stop_beacons_and_release_original_members(self):
+        members = self.engine.manager.ordered_devices()
+        for ids in ([self.right.id, self.left.id], [self.left.id]):
+            async with self.group.live_calibration() as scan:
+                await next_event(scan, "slot")
+                await self.group.update_config({"member_ids": ids})
+                self.assertIn("member", (await next_event(scan, "error"))["message"])
+                self.assertTrue(all(d._owner is None and not d._hw_brightness_dimmed for d in members))
+
+    async def test_final_solve_rejects_reverted_edits_and_reused_ids(self):
+        for edit in ("revert", "replace", "replace_failed_solve"):
+            entered, resume = threading.Event(), threading.Event()
+
+            def delayed(*args, **kwargs):
+                entered.set()
+                resume.wait(5)
+                if edit == "replace_failed_solve":
+                    raise ValueError("failed solve")
+                return solved(*args, **kwargs)
+
+            with patch(SOLVER, delayed):
+                async with self.group.live_calibration() as scan:
+                    finish = asyncio.create_task(scan.finish())
+                    try:
+                        self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                        if edit == "revert":
+                            await self.group.update_config({"member_ids": [self.right.id, self.left.id]})
+                            await self.group.update_config({"member_ids": [self.left.id, self.right.id]})
+                        else:
+                            await self.group.remove()
+                            self.group = await self.engine.create_group(
+                                name="New", group_id=self.group.id, member_ids=list(self.engine.devices),
+                            )
+                    finally:
+                        resume.set()
+                    with self.assertRaises(ValueError if edit == "revert" else KeyError):
+                        await finish
+                    self.assertFalse(self.group._target.map_file.exists())
+
+    async def test_cancellation_and_shutdown_wait_for_accepted_commit(self):
+        entered, resume = threading.Event(), threading.Event()
+        save = self.device.mapper_save_result
+
+        def delayed(result):
+            entered.set()
+            self.assertTrue(resume.wait(5))
+            return save(result)
+
+        with patch(SOLVER, solved), patch.object(self.device, "mapper_save_result", delayed):
+            async with self.left.live_calibration() as scan:
+                finish = asyncio.create_task(scan.finish())
+                try:
+                    self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                    finish.cancel()
+                    stop = asyncio.create_task(self.engine.stop())
+                    async with asyncio.timeout(2):
+                        while self.engine.running:
+                            await asyncio.sleep(0)
+                    self.assertFalse(stop.done())
+                    self.assertFalse(finish.done())
+                    self.assertFalse(self.device._closed)
+                finally:
+                    resume.set()
+                with self.assertRaises(asyncio.CancelledError):
+                    await finish
+                await stop
+        self.assertTrue(self.device.map_file.exists())

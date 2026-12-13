@@ -24,9 +24,11 @@ _LOGGER = logging.getLogger(__name__)
 
 
 def _interval(value: float, *, minimum: int, default: int) -> int:
+    if type(value) not in (float, int):
+        return default
     try:
-        return max(minimum, min(400, int(float(value))))
-    except (TypeError, ValueError, OverflowError):
+        return max(minimum, min(400, int(value)))
+    except (ValueError, OverflowError):
         return default
 
 
@@ -34,15 +36,19 @@ def _observations(points: list[dict[str, Any]], count: int) -> list[dict[str, An
     """Keep the strongest finite observation for each raw controller address."""
     best: dict[int, dict[str, Any]] = {}
     for item in points[:count * 2]:
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or type(item.get("index")) is not int:
+            continue
+        index = item["index"]
+        if not 0 <= index < count:
+            continue
+        if any(type(item.get(key, 1.0)) not in (float, int) for key in ("u", "v", "conf")):
             continue
         try:
-            index = int(item["index"])
             u, v = float(item["u"]), float(item["v"])
             confidence = float(item.get("conf", 1.0))
-        except (KeyError, TypeError, ValueError, OverflowError):
+        except (KeyError, OverflowError):
             continue
-        if not 0 <= index < count or not all(map(math.isfinite, (u, v, confidence))):
+        if not all(map(math.isfinite, (u, v, confidence))):
             continue
         confidence = max(0.1, min(1.0, confidence))
         if index not in best or confidence >= best[index]["conf"]:
@@ -69,6 +75,7 @@ class LiveCalibrationSession:
         self._loop = asyncio.get_running_loop()
         self._source = f"mapper_live:{uuid4()}"
         self._keyframes: list[dict[str, Any]] = []
+        self._keyframe_version = 0
         self._views: dict[int, int] = {}
         self._updates: dict[str, dict[str, Any]] = {}
         self._ready = asyncio.Event()
@@ -139,19 +146,20 @@ class LiveCalibrationSession:
         self._target._engine._require_running()
         if not self.active or not isinstance(points, list) or len(points) < 6:
             return None
+        if type(aspect) not in (float, int) or (burst is not None and type(burst) is not int):
+            return None
         try:
             aspect = float(aspect)
             if not math.isfinite(aspect):
                 return None
-        except (TypeError, ValueError, OverflowError):
+        except OverflowError:
             return None
-        try:
-            burst = int(burst) if burst is not None else len(self._keyframes)
-        except (TypeError, ValueError, OverflowError):
-            burst = len(self._keyframes)
         clean = _observations(points, self._codebook.count)
         if len(clean) < 6:
             return None
+        if burst is None:
+            burst = self._keyframe_version
+        self._keyframe_version += 1
         self._keyframes.append({"burst": burst, "aspect": max(0.4, min(3.0, aspect)), "points": clean})
         if len(self._keyframes) > 36:
             self._keyframes.pop(len(self._keyframes) // 2)
@@ -175,16 +183,19 @@ class LiveCalibrationSession:
         )
 
     async def _run_preview(self) -> None:
-        try:
-            solved = await self._solve(preview=True)
-            event = {"type": "preview_3d", "map": solved}
-        except ValueError as exc:
-            event = {"type": "preview_status", "message": str(exc)}
-        except Exception:
-            _LOGGER.debug("Live camera preview skipped", exc_info=True)
-            return
-        if self.active:
-            self._publish("preview", event)
+        while self.active:
+            version = self._keyframe_version
+            try:
+                solved = await self._solve(preview=True)
+                self._publish("preview", {"type": "preview_3d", "map": solved})
+            except ValueError as exc:
+                self._publish("preview", {"type": "preview_status", "message": str(exc)})
+            except Exception:
+                _LOGGER.debug("Live camera preview skipped", exc_info=True)
+            # Coalesce views received during this solve into one follow-up,
+            # even if the camera stops sending or the view count hit its cap.
+            if version == self._keyframe_version:
+                return
 
     async def _write(self, frame: list[RGB], *, arm: bool = False, rearm: bool = False) -> None:
         def write(current: H6870Device | StrandGroup) -> None:
@@ -199,6 +210,8 @@ class LiveCalibrationSession:
         await self._target._run(write)
 
     async def _run_beacons(self) -> None:
+        from .runtime import EngineNotRunningError
+
         total = self._codebook.total_frames
         burst = 0
         next_tick = self._loop.time()
@@ -223,6 +236,8 @@ class LiveCalibrationSession:
                     if remaining > 0.005:
                         await asyncio.sleep(remaining)
                 burst += 1
+        except EngineNotRunningError:
+            self._begin_close()
         except Exception as exc:
             self._error = exc
             self._begin_close()
@@ -237,6 +252,17 @@ class LiveCalibrationSession:
         return self._closing
 
     async def _release(self) -> None:
+        try:
+            await self._release_members()
+            if self._error is not None:
+                message = str(self._error)
+                if isinstance(self._error, KeyError):
+                    message = "Calibration target has been removed."
+                self._publish("error", {"type": "error", "message": message})
+        finally:
+            self._ready.set()
+
+    async def _release_members(self) -> None:
         children = [task for task in (self._beacon, self._preview) if task is not None]
         await asyncio.gather(*children, return_exceptions=True)
         # Release the exact registrations armed at start, even after a group
@@ -244,20 +270,26 @@ class LiveCalibrationSession:
         results = await asyncio.gather(*(
             asyncio.to_thread(device.release_realtime_source, self._source) for device in self._members
         ), return_exceptions=True)
-        for result in results:
-            if isinstance(result, Exception) and self._error is None:
+        for device, result in zip(self._members, results):
+            if isinstance(result, OSError):
+                # The lease has been released. A transient failure to restore
+                # the previous lighting state does not invalidate camera data.
+                _LOGGER.warning("Lighting restore failed for %s after calibration: %s", device.id, result)
+            elif isinstance(result, Exception) and self._error is None:
                 self._error = result
-        if self._error is not None:
-            self._publish("error", {"type": "error", "message": str(self._error)})
-        self._ready.set()
+
+    def _begin_cancel(self) -> asyncio.Task[None]:
+        release = self._begin_close()
+        if self._final is not None and not self._final.done() and not self._final.cancelling():
+            self._final.cancel()
+        return release
 
     async def cancel(self) -> None:
         """Stop emitting frames and discard any outstanding solve. Safe to repeat."""
         if self._loop is not asyncio.get_running_loop():
             raise RuntimeError("Use the scan on the loop that started it")
-        release = self._begin_close()
+        release = self._begin_cancel()
         if self._final is not None and not self._final.done():
-            self._final.cancel()
             await drain(asyncio.gather(release, self._final, return_exceptions=True))
         else:
             await drain(release)
@@ -275,7 +307,12 @@ class LiveCalibrationSession:
         await drain(release)
         if self._error is not None:
             raise self._error
-        solved = await self._solve(preview=False)
+        try:
+            solved = await self._solve(preview=False)
+        except (ValueError, OverflowError):
+            # An expired registration takes precedence over a failed solve.
+            await self._target._run(lambda _: None)
+            raise
 
         def commit(current: H6870Device | StrandGroup) -> dict[str, Any]:
             if isinstance(current, StrandGroup):

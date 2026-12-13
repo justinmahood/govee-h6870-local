@@ -30,7 +30,7 @@ from ..rendering.composer import ComposedEffectRenderer, EffectPreset
 from ..rendering.geometry import normalize_yaw_deg
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
-from .camera_map import camera_metadata, decode_camera_map
+from .camera_map import CalibrationConflictError, camera_metadata, decode_camera_map
 from .commands import normalize_command
 from .config import atomic_write_json
 from .driver_registry import DriverDiscovery, DriverRegistry, close_after_failure, discovery_replies
@@ -889,7 +889,7 @@ class H6870Device:
             baseline = self._baseline
             try:
                 self._restore_saved_state(baseline)
-            except (OSError, ValueError) as exc:
+            except Exception as exc:
                 # The lease is already gone. A failed restore must not leave
                 # an owner that can no longer renew or release its session.
                 self._clear_owner()
@@ -1073,7 +1073,7 @@ class H6870Device:
     def _calibration_count(self) -> int:
         count = self.capabilities.calibration_pixel_count
         if not count:
-            raise ValueError("This device does not support camera calibration")
+            raise CalibrationConflictError("This device does not support camera calibration")
         return count
 
     @serialized
@@ -1086,20 +1086,29 @@ class H6870Device:
             return
         count = self._calibration_count()
         if not arm and self._owner != source:
-            raise ValueError("Start a calibration session before sending patterns")
+            raise CalibrationConflictError("Start a calibration session before sending patterns")
         if not self._arbiter.try_acquire(FrameSource("mapper", source, override="mapper"), ttl_s=5.0):
-            raise ValueError("Another session is controlling the strand")
+            raise CalibrationConflictError("Another session is controlling the strand")
+        had_owner = self._owner == source
         self._take_owner(source)
-        self._stop_stream()
-        leds: list[RGB] = [(0, 0, 0)] * count
-        if mode == "all":
-            leds = [(180, 180, 180)] * count
-        elif mode == "single" and 0 <= k < count:
-            leds[k] = (255, 255, 255)
-        with self._io_lock:
-            if arm:
-                self._output.prepare_calibration(self.brightness)
-            self._output.write_calibration(leds, arm=arm, rearm=rearm, pattern=True)
+        try:
+            self._stop_stream()
+            leds: list[RGB] = [(0, 0, 0)] * count
+            if mode == "all":
+                leds = [(180, 180, 180)] * count
+            elif mode == "single" and 0 <= k < count:
+                leds[k] = (255, 255, 255)
+            with self._io_lock:
+                if arm:
+                    self._output.prepare_calibration(self.brightness)
+                self._output.write_calibration(leds, arm=arm, rearm=rearm, pattern=True)
+        except Exception:
+            if arm and not had_owner:
+                try:
+                    self.release_realtime_source(source)
+                except Exception as exc:
+                    _LOGGER.debug("Restore after failed calibration arm on %s failed: %s", self.id, exc)
+            raise
 
         self.on = True
         self.mode = "mapper"
@@ -1121,9 +1130,9 @@ class H6870Device:
             raise ValueError("Device has been removed")
         count = self._calibration_count()
         if not arm and self._owner != source:
-            raise ValueError("Start a calibration session before sending patterns")
+            raise CalibrationConflictError("Start a calibration session before sending patterns")
         if not self._arbiter.try_acquire(FrameSource("mapper", source, override="mapper"), ttl_s=5.0):
-            raise ValueError("Another session is controlling the strand")
+            raise CalibrationConflictError("Another session is controlling the strand")
         self._take_owner(source)
         self._stop_stream()
         frame = list(leds_243[:count])
@@ -1184,7 +1193,7 @@ class H6870Device:
             raise ValueError("Device has been removed")
         self._calibration_count()
         if not supports_h6870_calibration(self.capabilities):
-            raise ValueError("Camera calibration requires H6870 calibration frames")
+            raise CalibrationConflictError("Camera calibration requires H6870 calibration frames")
         return (self,)
 
     def mapper_solve(self) -> dict[str, Any]:
@@ -1838,9 +1847,12 @@ class DeviceManager:
         if grp is None:
             raise KeyError(group_id)
         new_order = tuple(g for g in self._group_order if g.id != group_id)
-        self._save_groups(new_order)
-        del self.groups[group_id]
-        grp.close()
+        # A solver committing under the group lock must see either a current
+        # registration or a closed group, including during persistence.
+        with grp._state_lock:
+            self._save_groups(new_order)
+            del self.groups[group_id]
+            grp.close()
         payload = self.list_groups()
         self.broadcast("groups_update", {"groups": payload})
         _LOGGER.info("Removed unified group %s (%s)", grp.name, grp.id)
@@ -1871,23 +1883,26 @@ class DeviceManager:
                 else:
                     dropped.append(group)
 
-            self._save_inventory(new_inv)
-            if edits or dropped:
+            # Lock the strand after its groups. Release it before dispatching
+            # group cleanup to member workers.
+            with dev._state_lock:
+                self._save_inventory(new_inv)
+                if edits or dropped:
+                    try:
+                        self._save_groups(tuple(g for g in self._group_order if g not in dropped), edits=edits)
+                    except OSError:
+                        # The inventory spans two files. Restore the first write
+                        # before surfacing the failure, with all targets still live.
+                        self._save_inventory(self._inventory)
+                        raise
+                del self.devices[device_id]
+                self._inventory = new_inv
+                for group in dropped:
+                    del self.groups[group.id]
                 try:
-                    self._save_groups(tuple(g for g in self._group_order if g not in dropped), edits=edits)
-                except OSError:
-                    # The inventory spans two files. Restore the first write
-                    # before surfacing the failure, with all targets still live.
-                    self._save_inventory(self._inventory)
-                    raise
-            del self.devices[device_id]
-            self._inventory = new_inv
-            for group in dropped:
-                del self.groups[group.id]
-            try:
-                dev.close()
-            except OSError as exc:
-                _LOGGER.warning("Could not close removed strand %s: %s", dev.id, exc)
+                    dev.close()
+                except OSError as exc:
+                    _LOGGER.warning("Could not close removed strand %s: %s", dev.id, exc)
             for group in dropped:
                 group.close()
             for group, edit in edits.items():
