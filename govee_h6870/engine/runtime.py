@@ -118,6 +118,14 @@ class RuntimeTarget:
         self._engine = engine
         self._target = target
 
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, RuntimeTarget):
+            return NotImplemented
+        return self._engine is other._engine and self._target is other._target
+
+    def __hash__(self) -> int:
+        return hash((self._engine, self._target))
+
     @property
     def id(self) -> str:
         return self._target.id

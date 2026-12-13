@@ -111,6 +111,7 @@ class WledBridge:
         ddp_port: int = 4048,
     ) -> None:
         self._runtime = manager if isinstance(manager, EngineRuntime) else None
+        self._pending_poll: asyncio.Task[_View] | None = None
         if isinstance(manager, EngineRuntime):
             manager = manager.manager
         self.manager = manager
@@ -167,6 +168,21 @@ class WledBridge:
         if self._runtime is None:
             return await asyncio.to_thread(self._legacy_view)
         return _View.from_snapshot(await self._runtime.control_snapshot())
+
+    async def _poll_view(self) -> _View:
+        """Share only an unfinished GET read. Never cache a completed response."""
+        if self._runtime is None:
+            return await self._view()
+        self._runtime._require_running()
+        task = self._pending_poll
+        if task is None or task.done():
+            task = self._pending_poll = asyncio.create_task(self._view())
+        try:
+            # Cancelling one HTTP request must not cancel other readers.
+            return await drain(task)
+        finally:
+            if self._pending_poll is task:
+                self._pending_poll = None
 
     def build_effects(self, devices: list[H6870Device] | None = None) -> list[str]:
         devs = self.manager.ordered_devices() if devices is None else devices
@@ -486,7 +502,7 @@ class WledBridge:
         def read(build: Callable[[_View], Any], *, lookup_ip: bool = False):
             async def handle(_req: web.Request) -> web.Response:
                 try:
-                    view = await self._view()
+                    view = await self._poll_view()
                 except EngineNotRunningError as exc:
                     return web.json_response({"error": str(exc)}, status=503)
                 # Only info responses perform a blocking LAN address lookup.
