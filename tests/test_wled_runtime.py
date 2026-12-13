@@ -78,9 +78,13 @@ class TestWledRuntime(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([s["n"] for s in (await self.get("/json/state"))["seg"]], ["Bar", "Desk"])
 
     async def test_empty_inventory_and_stopped_runtime(self):
+        mac = (await self.get("/json/info"))["mac"]
+        await self.engine.reorder_devices(["bar", "desk"])
+        self.assertEqual((await self.get("/json/si"))["info"]["mac"], mac)
         await self.desk.remove()
         await self.bar.remove()
         full = await self.get("/json")
+        self.assertEqual(full["info"]["mac"], mac)
         self.assertEqual(full["state"]["seg"][0]["len"], 250)
         self.assertTrue(set((await self.engine.scene_catalog())["favorite_scenes"]) <= set(full["effects"]))
         await self.engine.stop()

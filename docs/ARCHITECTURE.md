@@ -434,6 +434,7 @@ The package has no mandatory dependencies. Install `[server]` for HTTP, WebSocke
 | `custom_effects.json` | User presets |
 | `speech_prefs.json` | Last speaker, voice, mood and pre-announcement choice |
 | `sendspin_pairing.json` | Pairing identity and credentials |
+| `wled_identity.json` | Virtual WLED controller MAC shared by JSON and mDNS |
 
 The write helpers flush a temporary file and replace the destination. Discovery associates a hardware ID with the existing strand at its current address. Once recorded, that ID lets the engine follow a DHCP address change while retaining the entity ID and camera map. Inventories from older releases that contain only addresses and names use the same address-derived IDs as before.
 
@@ -508,7 +509,15 @@ The engine publishes valid observations throughout, never repeats the write, and
 
 `/ws` consumes the [same state subscription](#subscribe-to-state-updates) as Python clients. The server sends a full `snapshot` on connect and again if the client falls behind. Each snapshot includes the current scene and preset lists and bridge status. Clients should replace their previous view when they receive a snapshot. The server serializes pushes and command replies on each connection. During shutdown it closes all three WebSocket endpoints before waiting for handlers to exit. Incremental events include `device_update`, `presets_update`, `sendspin_status`, and `wled_status`. Clients can send a `command` message with `device_id` and `data`, or a `group_command` with `group_id` and `data`. See [server.py](../govee_h6870/engine/server.py) for payloads.
 
+### Virtual WLED
+
 With Virtual WLED enabled, its `/json` routes are available on the engine port and, when configured, a separate HTTP port. Use `GET /json/info` for device information and `GET /json/state` or `POST /json/state` to read or change state. See [wled.py](../govee_h6870/bridges/wled.py) for the compatibility routes.
+
+Virtual WLED assigns a locally administered unicast MAC on the first enabled startup. Keep `wled_identity.json` with the engine's data when moving installations. When cloning an engine, omit that file so the clone gets a distinct MAC. The controller keeps its address across restarts, reordering, and removal of all strands. Segment numbers still follow the current inventory order. Malformed identity files are replaced with a warning. If the file cannot be read or saved, the bridge logs a warning and keeps a temporary address for that session.
+
+**Upgrading from a strand-derived MAC** — Existing clients may need to rediscover the controller once. To retain a pairing, copy the `mac` field from the old server's `GET /json/info` before upgrading. With the engine stopped, create `wled_identity.json` in the data directory with that value, for example `{"mac":"a80102030405"}`. The bridge accepts 12 hexadecimal digits or six pairs separated by colons or hyphens, in either case. It ignores surrounding whitespace and leaves valid files unchanged.
+
+The bridge uses a hard link when creating the identity file. If two processes start at once, both use the first complete file published. If the filesystem lacks hard links, you can supply the identity file in advance.
 
 Both `POST /json` and `POST /json/state` translate segment numbers and effects against one control snapshot before sending the first command. Each command uses the captured target. DDP and Art-Net frames continue directly through the pixel input.
 
