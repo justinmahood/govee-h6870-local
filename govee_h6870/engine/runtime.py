@@ -22,6 +22,7 @@ from .live_calibration import LiveCalibrationSession
 from .maintenance import maintain_devices
 from .presets import PresetCatalog, PresetChange, PresetService
 from .registration import copy_config, validate_device_metadata
+from .speech import SpeechActivation
 
 _T = TypeVar("_T")
 
@@ -165,6 +166,30 @@ class RuntimeTarget:
         except RecursionError as exc:
             raise ValueError("Light command is nested too deeply") from exc
         return await self._run(lambda target: deepcopy(target.apply_command(payload)))
+
+    async def arm_speech(self, mood: str = "cheerful", ttl_s: float = 25.0) -> SpeechActivation:
+        """Override the Sendspin visualizer and return this announcement's state and token."""
+        self._engine._require_running()
+        if not isinstance(mood, str):
+            raise ValueError("Expected a speech mood string")
+        ttl = _finite_number(ttl_s, "ttl_s")
+
+        def arm(target: H6870Device | StrandGroup) -> SpeechActivation:
+            # _run checks registration and holds the state lock through both
+            # reads, so a concurrent announcement cannot substitute its token.
+            state = target.arm_speech(mood, ttl)
+            override = target._speech_override
+            assert override is not None
+            return {"state": deepcopy(state), "token": override["token"]}
+
+        return await self._run(arm)
+
+    async def disarm_speech(self, *, token: str | None = None) -> dict[str, Any]:
+        """End the matching announcement, or any active one when no token is given."""
+        self._engine._require_running()
+        if token is not None and not isinstance(token, str):
+            raise ValueError("Expected a speech token string")
+        return await self._run(lambda target: deepcopy(target.disarm_speech(token=token)))
 
     async def snapshot(self) -> dict[str, Any]:
         """Read current engine state without polling the hardware."""

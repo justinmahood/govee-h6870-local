@@ -10,6 +10,7 @@ from .live_calibration import LiveCalibrationSession
 from .presets import PresetCatalog, PresetChange, PresetStore
 from .registration import DriverConfig
 from .runtime import EngineRuntime, EngineSnapshot, RuntimeTarget, SceneCatalogSnapshot
+from .speech import SpeechActivation
 
 __all__ = [
     "DesignerFrame",
@@ -35,6 +36,7 @@ __all__ = [
     "SceneCatalogSnapshot",
     "SYNC_POLICIES",
     "SourceLease",
+    "SpeechActivation",
     "atomic_write_json",
     "atomic_write_text",
     "parse_cli_args",

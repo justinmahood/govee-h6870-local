@@ -155,7 +155,7 @@ class MusicEffectEngine:
         dt = 0.03 if self._last_render_t <= 0 else min(0.15, max(0.005, now - self._last_render_t))
         self._last_render_t = now
         shaped = self._shape_audio(audio, sensitivity, smoothing)
-        if custom_preset is not None:
+        if custom_preset is not None and not speech_mode:
             rend = self._custom_renderers.get(custom_preset.id)
             if rend is None:
                 rend = ComposedEffectRenderer(custom_preset)
