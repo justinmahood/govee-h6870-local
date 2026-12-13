@@ -16,7 +16,11 @@ flowchart LR
         Frames --> Virtual["VirtualOutput"]
     end
     Frames --> Custom["Custom FrameOutput"]
-    Frames --> Adapter["H6870Driver"]
+    Engine --> Registry["DriverRegistry"]
+    Registry --> External["Application driver"]
+    Registry --> Managed["VirtualDriver"]
+    Registry --> Adapter["H6870Driver"]
+    Frames --> Adapter
     Engine -->|Commands, status and calibration| Adapter
     Adapter --> Control["H6870 control library"]
     Engine -->|Discovery and scene catalog| Control
@@ -102,6 +106,8 @@ Both callbacks are synchronous and receive separate copies of a resolved `Driver
 Custom entries use the same stable ID rules as virtual strands. Supply `driver` and `device_id`, plus optional `name`, `reverse`, `turns`, `top_down` and a JSON `options` object. Keep credentials in the application. Options are stored in plain text in `devices.json` and excluded from state snapshots. Supply the registry again when reopening that directory. An unknown driver stops startup without rewriting the saved inventory.
 
 Use `EngineConfig.devices` for startup or `await engine.add_device(entry)` for a running engine. The latter persists the device and returns a `RuntimeTarget`. Like a command, a cancelled registration can still complete. The standalone HTTP server uses the built-in registry.
+
+The [RGB stream example](../examples/rgb_output.py) implements a write-only driver outside the engine package. Each frame contains one red, green and blue byte per pixel in display order, with no header. The driver validates each channel and keeps the unscaled pixels from the last successful write and flush. A partial write can leave the receiving controller between frames. A real transport needs a way to restore frame alignment before resuming. Its factory uses `BytesIO` for an offline demonstration. To use a controller, open a suitable transport in the factory and adapt the frame encoding to that controller. The example runs against the installed base wheel during package checks.
 
 For LAN devices, an explicit `device_id` in `engine.add_device()` requests a new registration. The ID, address and hardware identity must be available. Without an explicit ID the engine reuses a matching LAN registration and keeps its name and geometry. Discovery skips an address that conflicts with a known hardware identity. Startup rejects duplicate physical addresses or hardware IDs before opening any drivers.
 
