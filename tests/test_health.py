@@ -180,6 +180,31 @@ class TestStrandHealth(unittest.TestCase):
         self.assertIs(dev.poll_status_once(after_command=True), True)
         self.assertEqual(dev.reported_state["kelvin"], 3500)
 
+    def test_confirmed_white_after_early_off_reply_keeps_next_rgb_edit_fast(self):
+        # Replay the H6870's two wake-up replies before the next group edit.
+        self.client.get_status.return_value = {"onOff": 0}
+        dev = self.manager._add_device("192.0.2.7")
+        with patch("govee_h6870.outputs.time") as clock:
+            clock.monotonic.return_value = 0.0
+            dev.apply_command({"kelvin": 3200, "brightness": 16})
+            clock.monotonic.return_value = 0.26
+            self.client.get_status.return_value = {"onOff": 0, "brightness": 16}
+            self.assertIs(dev.poll_status_once(after_command=True), False)
+            self.assertFalse(dev.reported_state["on"])
+            clock.monotonic.return_value = 0.66
+            self.client.get_status.return_value = {"onOff": 1, "brightness": 16, "colorTemInKelvin": 3200}
+            self.assertIs(dev.poll_status_once(after_command=True), True)
+            self.assertTrue(dev.reported_state["on"])
+            clock.sleep.reset_mock()
+            self.client.reset_mock()
+            clock.monotonic.return_value = 1.2
+            dev.apply_command({"rgb": [55, 90, 105], "brightness": 20})
+            clock.sleep.assert_called_once_with(0.03)
+            self.client.set_power.assert_called_once_with(True)
+            self.client.set_brightness.assert_called_once_with(20)
+            self.client.set_color.assert_called_once_with(55, 90, 105, kelvin=0)
+            self.client.get_status.assert_not_called()
+
     def test_stream_checks_power_and_brightness_and_mapper_skips_reads(self):
         dev = self.manager._add_device("192.0.2.7")
         with patch.object(dev, "_start_stream"):
