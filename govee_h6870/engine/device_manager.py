@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator, Mapping
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from datetime import datetime, timezone
 from functools import wraps
 import json
@@ -33,7 +33,7 @@ from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
 from .camera_map import decode_camera_map
 from .commands import normalize_command
 from .config import atomic_write_json
-from .driver_registry import DriverRegistry, close_after_failure, discovery_replies
+from .driver_registry import DriverDiscovery, DriverRegistry, close_after_failure, discovery_replies
 from .events import EventBuffer
 from .groups import GroupEdit, StrandGroup
 from .pacing import FramePacer
@@ -1415,11 +1415,13 @@ class DeviceManager:
     def add_device(self, row: dict[str, Any]) -> H6870Device:
         """Register one configuration using the same preflight as startup."""
         with self._registration_lock:
-            cfg, = plan_inventory([row], [], (d.id for d in self._inventory), drivers=self._drivers)
+            with self._state_lock:
+                inventory = self._inventory
+            cfg, = plan_inventory([row], [], (d.id for d in inventory), drivers=self._drivers)
             if cfg.driver == "h6870" and row.get("device_id") is not None:
                 # An explicit ID requests a new registration. Never substitute
                 # another handle or update its address behind the caller's back.
-                for device in self._inventory:
+                for device in inventory:
                     if device.driver_type == "h6870" and (
                         device.ip == cfg.ip or (cfg.hardware_id and device.hardware_id == cfg.hardware_id)
                     ):
@@ -1828,20 +1830,23 @@ class DeviceManager:
         row["driver"] = driver
         _, key = validate_device_entry(row, drivers=self._drivers)
         with self._registration_lock:
-            existing = self.devices.get(key)
-            if existing is not None and existing.driver_type == driver:
-                return  # Retain the user's settings across repeated scans.
+            with self._state_lock:
+                existing = self.devices.get(key)
+                if existing is not None and existing.driver_type == driver:
+                    return  # Retain the user's settings across repeated scans.
             self.add_device(row)
 
     def run_discovery(self, timeout: float = 2.5, *, driver: str | None = None) -> list[dict[str, Any]]:
-        if type(timeout) not in (int, float) or not 0 < timeout <= threading.TIMEOUT_MAX:
-            raise ValueError("Expected a positive finite discovery timeout")
-        for name, scan in self._drivers._discovery_services(driver).items():
-            for reply in discovery_replies(name, scan, float(timeout)):
-                try:
-                    self._accept_discovery(name, reply)
-                except ValueError as exc:
-                    _LOGGER.warning("Skipping invalid %s discovery reply: %s", name, exc)
+        return self._scan_devices(self._drivers._discovery_services(driver, timeout), timeout)
+
+    def _scan_devices(self, services: dict[str, DriverDiscovery], timeout: float) -> list[dict[str, Any]]:
+        for name, scan in services.items():
+            with closing(discovery_replies(name, scan, float(timeout))) as replies:
+                for reply in replies:
+                    try:
+                        self._accept_discovery(name, reply)
+                    except ValueError as exc:
+                        _LOGGER.warning("Skipping invalid %s discovery reply: %s", name, exc)
         return self.list_devices()
 
     def ordered_devices(self) -> list[H6870Device]:
