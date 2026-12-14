@@ -73,6 +73,10 @@ class TestGroupRuntime(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "calibration"):
                     self.group.calibration_members()
 
+    def test_missing_second_member_clears_the_remaining_calibration_layout(self):
+        self.group.member_ids = [self.left.id, "missing"]
+        self.assertEqual(self.group.to_dict()["capabilities"]["calibration_pixel_count"], 0)
+
     def test_solve_releases_group_lock_and_cannot_overwrite_a_new_scan(self):
         entered, release = threading.Event(), threading.Event()
 

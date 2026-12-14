@@ -5,7 +5,7 @@ from types import MappingProxyType, SimpleNamespace
 import unittest
 from unittest.mock import Mock, PropertyMock
 
-from govee_h6870.devices import DeviceCapabilities, DeviceDriver
+from govee_h6870.devices import CalibrationLayout, DeviceCapabilities, DeviceDriver
 from govee_h6870.engine.driver_registry import DriverRegistry
 from govee_h6870.engine.registration import DriverConfig, validate_device_entry
 from govee_h6870.outputs import VirtualDriver
@@ -237,6 +237,17 @@ class TestDriverRegistry(unittest.TestCase):
                 self.registry._create(self.config)
             setattr(driver, method, Mock())
         self.assertEqual(driver.close.call_count, len(required) + 5)
+
+    def test_layout_alone_requires_calibration_methods(self):
+        driver = Mock(spec=DeviceDriver, pixel_count=3, reverse=False)
+        driver.capabilities = DeviceCapabilities(3, calibration_layout=CalibrationLayout.one_to_one(3))
+        driver.prepare_calibration = driver.write_calibration = None
+        self.registry.register("panel", lambda cfg: driver)
+        for method in ("prepare_calibration", "write_calibration"):
+            with self.assertRaisesRegex(TypeError, method):
+                self.registry._create(self.config)
+            setattr(driver, method, Mock())
+        self.assertIs(self.registry._create(self.config), driver)
 
     def test_bad_factory_results_are_rejected_and_closed(self):
         factory = Mock(return_value=None)
