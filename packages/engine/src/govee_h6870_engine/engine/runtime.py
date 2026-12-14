@@ -19,6 +19,7 @@ from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 from .config import EngineConfig
 from .designer import DEFAULT_PREVIEW_PIXELS, DesignerSession, LiveAudio
 from .device_manager import DeviceManager, ManagedDevice
+from .displays import DisplayPlan, DisplayStore
 from .driver_registry import DriverInfo, DriverRegistry
 from .groups import VALID_ARRANGEMENTS, StrandGroup
 from .inputs import AudioInput, AudioSource, PixelInput
@@ -399,6 +400,7 @@ class EngineRuntime:
             raise TypeError("Use RuntimeConfig or EngineConfig from the same installation as EngineRuntime")
         self.manager = DeviceManager(settings.to_dict(), settings.data_dir, drivers=drivers)
         self._presets = PresetService(self.manager)
+        self._displays = DisplayStore(self.manager)
         self._lifecycle = asyncio.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._closed = False
@@ -593,6 +595,29 @@ class EngineRuntime:
             return {"scenes": catalog.summary_list(), "favorite_scenes": catalog.favorite_labels()}
 
         return await self._call(read)
+
+    async def display_catalog(self) -> dict[str, Any]:
+        """Return current device layouts, group templates and saved logical displays."""
+        return await self._call(self._displays.catalog)
+
+    async def save_display(
+        self, values: Mapping[str, Any], *, revision: str, display_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Create a display or replace one by ID without changing the source devices."""
+        self.require_running()
+        if not isinstance(values, Mapping):
+            raise ValueError("Expected a display object")
+        snapshot = copy_config(dict(values))
+        return await self._call(lambda: self._displays.edit(revision, display_id, snapshot))
+
+    async def delete_display(self, display_id: str, *, revision: str) -> dict[str, Any]:
+        """Delete a saved display, preserving device and group layouts."""
+        return await self._call(lambda: self._displays.edit(revision, display_id, None))
+
+    async def compile_displays(self, display_ids: list[str]) -> DisplayPlan:
+        """Resolve selected defaults and named displays before rendering any frames."""
+        ids = copy_config(display_ids)
+        return await self._call(lambda: self._displays.compile(ids))
 
     async def preset_catalog(self) -> PresetCatalog:
         """Read the custom presets and available stream and music names together."""

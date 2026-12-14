@@ -1,0 +1,253 @@
+"""Persistent logical displays and compilation into device frame addresses."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, replace
+import hashlib
+import json
+import math
+import re
+from threading import Lock
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
+
+from ..rendering import Frame, Point3D, RGB
+from ..rendering.geometry import interleave
+from ..rendering.spatial import STREAM_EFFECTS
+from .config import atomic_write_json
+from .placement import LayoutConflictError
+
+if TYPE_CHECKING:
+    from .device_manager import DeviceManager, ManagedDevice
+
+PREVIEW_FPS = 15
+PREVIEW_EFFECTS = ("3D: Spin", "3D: Rings", "Stream: Rainbow")
+
+
+@dataclass(frozen=True, slots=True)
+class DisplayPlan:
+    """One immutable render order. Compile again after changing the catalog."""
+
+    revision: str
+    points: tuple[Point3D, ...]
+    spans: tuple[tuple[str, slice], ...]
+    # Device, logical frame length, then (sample, destination) pairs.
+    routes: tuple[tuple[str, int, tuple[tuple[int, int], ...]], ...]
+
+    def preview(self, effect: str) -> bytes:
+        """Render a four-second RGB clip in sample order, without a device lease."""
+        if effect not in PREVIEW_EFFECTS:
+            raise ValueError("Choose a supported display preview effect")
+        render = STREAM_EFFECTS[effect](list(self.points), lambda: 50, lambda: ())
+        frames = bytearray()
+        for i in range(4 * PREVIEW_FPS):
+            for rgb in render(i / PREVIEW_FPS):
+                frames.extend(rgb)
+        return bytes(frames)
+
+    def scatter(self, frame: Frame, buffers: dict[str, list[RGB]]) -> None:
+        """Fill assigned slots only. Check every buffer before touching any of them."""
+        if len(frame) != len(self.points):
+            raise ValueError("Expected one color per display sample")
+        for device_id, count, _ in self.routes:
+            if not isinstance(buffers.get(device_id), list) or len(buffers[device_id]) != count:
+                raise ValueError(f"Missing or incorrectly sized frame for {device_id}")
+        for device_id, _, pairs in self.routes:
+            dest = buffers[device_id]
+            for sample, slot in pairs:
+                dest[slot] = frame[sample]
+
+
+def _digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
+def _source(device: ManagedDevice) -> dict[str, Any]:
+    with device._state_lock:
+        layout = device.capabilities.display_layout
+        points = device.points_3d
+        count = len(points)
+        driver = device.driver_type
+        identity = [driver, device.id]
+        if layout and layout.output_ids:
+            keys = layout.output_ids
+        elif driver in ("virtual", "h6870"):
+            # Logical strand slots are fixed. A resized strip is a different set.
+            identity.extend([device.hardware_id, count])
+            keys = tuple(str(i) for i in range(count))
+        else:
+            # An anonymous channel number may mean a different lamp after rediscovery.
+            keys = ()
+        labels = list(layout.labels) if layout and layout.labels else [f"Pixel {i + 1}" for i in range(count)]
+        reverse = device.reverse
+        name = device.name
+        kind = device.display_type
+    outputs = [_digest([*identity, key]) for key in keys]
+    if reverse:
+        outputs.reverse()
+        labels.reverse()
+    return {"id": "device:" + device.id, "device_id": device.id, "name": name,
+            "kind": kind if kind in ("point", "strip") else "cloud",
+            "points": [list(p) for p in points], "labels": labels, "outputs": outputs}
+
+
+def _sources(manager: DeviceManager) -> tuple[list[dict], list[dict]]:
+    with manager._state_lock:
+        devices = {d.id: _source(d) for d in manager.ordered_devices()}
+        groups = []
+        for group in manager.ordered_groups():
+            with group._state_lock:
+                layout = group.layout_snapshot()
+                members = [devices[d.id] for d in layout.devices]
+                if not members or any(not m["outputs"] for m in members):
+                    continue
+                outputs = [key for m in members for key in m["outputs"]]
+                if layout.arrangement == "interleaved":
+                    outputs = interleave(outputs, layout.sizes)
+                # Use the same device snapshots for positions and bindings. A joint
+                # camera map already stores its own points in member block order.
+                layout = replace(layout, member_points=[m["points"] for m in members])
+                groups.append({"id": "group:" + group.id, "name": group.name, "kind": "cloud",
+                               "outputs": outputs, "points": [list(p) for p in layout.base_render_points()]})
+    return list(devices.values()), groups
+
+
+def _definition(raw: dict) -> dict:
+    if not isinstance(raw, dict) or raw.keys() != {"id", "name", "kind", "points", "outputs"}:
+        raise ValueError("Expected a name, kind, points and outputs")
+    key, name, kind = raw["id"], raw["name"], raw["kind"]
+    if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{32}", key):
+        raise ValueError("Invalid display ID")
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80:
+        raise ValueError("Use a display name of 1 to 80 characters")
+    if kind not in ("point", "strip", "cloud"):
+        raise ValueError("Choose a point, strip or cloud")
+    outputs, points = raw["outputs"], raw["points"]
+    if not isinstance(outputs, list) or not outputs or not isinstance(points, list) or len(outputs) != len(points):
+        raise ValueError("Provide a position for each selected output")
+    if kind == "point" and len(points) != 1:
+        raise ValueError("A point display needs exactly one output")
+    if any(not isinstance(k, str) or not re.fullmatch("[0-9a-f]{64}", k) for k in outputs):
+        raise ValueError("Invalid output ID")
+    if len(set(outputs)) != len(outputs):
+        raise ValueError("Each output can only be selected once")
+    # Scans and multi-strand arrangements can exceed the normalized driver bounds.
+    for xyz in points:
+        if not isinstance(xyz, (list, tuple)) or len(xyz) != 3 or any(
+            type(v) not in (int, float) or not -math.inf < v < math.inf for v in xyz
+        ):
+            raise ValueError("Expected three finite coordinates per position")
+    try:
+        coordinates = [list(map(float, xyz)) for xyz in points]
+    except OverflowError:
+        raise ValueError("Coordinates are too large") from None
+    return {"id": key, "name": name.strip(), "kind": kind, "outputs": outputs, "points": coordinates}
+
+
+def _validate_unique(rows: list[dict]) -> None:
+    owned: dict[str, str] = {}
+    ids: set[str] = set()
+    for row in rows:
+        if row["id"] in ids:
+            raise ValueError("Duplicate display ID")
+        ids.add(row["id"])
+        for key in row["outputs"]:
+            if key in owned:
+                raise ValueError(f"Output assigned to both {owned[key]} and {row['name']}")
+            owned[key] = row["name"]
+
+
+class DisplayStore:
+    """Serialize authoring independently of playback. Never persist a driver frame index."""
+
+    def __init__(self, manager: DeviceManager) -> None:
+        self.manager = manager
+        self.path = manager.data_dir / "displays.json"
+        self._lock = Lock()
+        self._generation = uuid4().hex
+
+    def _read(self) -> list[dict]:
+        try:
+            data = json.loads(self.path.read_bytes())
+            if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("displays"), list):
+                raise ValueError("Expected a version 1 display catalog")
+            rows = [_definition(row) for row in data["displays"]]
+            _validate_unique(rows)
+            return rows
+        except FileNotFoundError:
+            return []
+        except (ValueError, RecursionError) as exc:
+            raise OSError("Cannot read displays.json") from exc
+
+    def _catalog(self, devices: list[dict], groups: list[dict], rows: list[dict]) -> dict:
+        revision = _digest([self._generation, devices, groups, rows])
+        available = {key for device in devices for key in device["outputs"]}
+        return {"revision": revision, "devices": devices, "groups": groups,
+                "preview_effects": list(PREVIEW_EFFECTS), "preview_fps": PREVIEW_FPS,
+                "displays": [{**row, "missing": [i for i, key in enumerate(row["outputs"]) if key not in available]}
+                             for row in rows]}
+
+    def catalog(self) -> dict:
+        with self._lock:
+            return self._catalog(*_sources(self.manager), self._read())
+
+    def edit(self, revision: str, display_id: str | None, values: dict | None) -> dict:
+        if not isinstance(revision, str) or not revision:
+            raise ValueError("Provide the display catalog revision")
+        with self._lock:
+            devices, groups = _sources(self.manager)
+            rows = self._read()
+            if revision != _digest([self._generation, devices, groups, rows]):
+                raise LayoutConflictError("Displays or outputs changed. Reload before saving.")
+            if display_id is None:
+                if values is None:
+                    raise ValueError("Expected a new display")
+                index, display_id = len(rows), uuid4().hex
+            else:
+                index = next((i for i, row in enumerate(rows) if row["id"] == display_id), -1)
+                if index == -1:
+                    raise KeyError(display_id)
+            if values is None:
+                del rows[index]
+            else:
+                if not isinstance(values, dict) or "id" in values:
+                    raise ValueError("The engine assigns display IDs")
+                row = _definition({**values, "id": display_id})
+                available = {key for d in devices for key in d["outputs"]}
+                if not available.issuperset(row["outputs"]):
+                    raise ValueError("Replace or remove missing outputs before saving")
+                rows[index:index + 1] = [row]
+                _validate_unique(rows)
+            atomic_write_json(self.path, {"version": 1, "displays": rows})
+            self._generation = uuid4().hex
+            result = self._catalog(devices, groups, rows)
+            self.manager.broadcast("displays_update", {"revision": result["revision"]})
+            return {**result, "display_id": display_id}
+
+    def compile(self, ids: list[str]) -> DisplayPlan:
+        if not isinstance(ids, list) or not ids or not all(isinstance(k, str) and k for k in ids):
+            raise ValueError("Select at least one display")
+        catalog = self.catalog()
+        choices = {d["id"]: d for d in catalog["devices"] + catalog["displays"]}
+        slots = {key: (d["device_id"], i) for d in catalog["devices"] for i, key in enumerate(d["outputs"])}
+        sizes = {d["device_id"]: len(d["points"]) for d in catalog["devices"]}
+        selected = [choices[k] for k in ids]
+        _validate_unique(selected)
+        points, spans = [], []
+        routes: dict[str, list[tuple[int, int]]] = {}
+        for d in selected:
+            start = len(points)
+            for i, point in enumerate(d["points"]):
+                if d["outputs"]:
+                    address = slots.get(d["outputs"][i])
+                    if address is None:
+                        raise ValueError(f"Missing output at sample {i + 1} of {d['name']}")
+                    device_id, index = address
+                else:
+                    # A read-only default can still address the complete device in frame order.
+                    device_id, index = d["device_id"], i
+                routes.setdefault(device_id, []).append((len(points), index))
+                points.append(tuple(point))
+            spans.append((d["id"], slice(start, len(points))))
+        return DisplayPlan(catalog["revision"], tuple(points), tuple(spans),
+                           tuple((key, sizes[key], tuple(pairs)) for key, pairs in routes.items()))

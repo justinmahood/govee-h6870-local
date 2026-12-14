@@ -19,7 +19,7 @@ The engine keeps local coordinates in the existing rendering convention. X runs 
 | Space | Shared axes, physical dimensions and each display's position, orientation and size | A room containing the tree and lamps |
 | Effect | Color as a function of time and local or shared coordinates | A wave moving across the room |
 
-Today, editable displays follow the device boundary. Existing group arrangements still compose devices. Keep control groups useful for power and brightness even when their members belong to different spatial arrangements.
+The [display catalog](API.md#logical-displays) separates geometry from connections. A saved display can use a subset of a device or span several devices. Existing groups still control power, brightness and live playback. They can also supply a starting layout, including a joint tree scan.
 
 ## Delivery order
 
@@ -34,9 +34,11 @@ Each increment should be usable on its own. Keep the default behavior for instal
 | 5. Effects across devices | Select a display or room for playback and set a wave speed in meters per second. | Verify arrival times on virtual outputs, then check Hue and Govee together. Keep device pacing independent. |
 | 6. Calibration and import | Use scans and imported models as replaceable sources for local geometry. | Compare against known 3D fixtures and independent views. Preserve placement and output bindings when replacing a scan. |
 
-## Next step for existing layouts
+## How layouts survive changes
 
-Introduce a display with its own stable ID, local points and bindings to device outputs. Start with a default display per device so an existing layout opens unchanged. Then let an operator select a subset of the area, name it and preview it independently. A two-channel strip and a lamp can share one Hue connection even when they belong to separate displays. Keep the physical connection and stream lifecycle on the device. Resolve a display's bindings before playback and report any missing or multiply assigned output.
+Each device has an automatic display. Named displays copy their own positions when created. Later edits to a device or group leave those copies intact. A Hue output follows its service and segment through renaming and channel reordering. A virtual or H6870 strand uses its registered identity, logical length and slot before reversal. H6870 includes a hardware ID when available. A strand registered without one cannot distinguish identical replacements at the same registration. The controller still averages its seven paired LED addresses.
+
+The [routing plan](PYTHON.md#bind-a-logical-display) resolves opaque output IDs to logical frame slots. A missing output stays visible for repair. An overlap blocks compilation. Effect previews render in memory. The next increment will place these displays into a shared physical space before connecting playback to the device stream lifecycle.
 
 ## Keeping playback predictable
 

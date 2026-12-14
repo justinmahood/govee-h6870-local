@@ -63,6 +63,70 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             with self.subTest(ids=bad), self.assertRaises(ValueError):
                 engine.DisplayLayout("area", points, bad)
 
+    async def test_named_displays_route_selected_outputs_across_devices(self):
+        self.config.devices.append({"driver": "virtual", "device_id": "wall", "pixel_count": 3})
+        async with engine.EngineRuntime(self.config) as runtime:
+            catalog = await runtime.display_catalog()
+            desk, wall = catalog["devices"]
+            self.assertEqual((desk["id"], catalog["displays"]), ("device:desk", []))
+            self.assertFalse((self.config.data_dir / "displays.json").exists())
+            strip = dict(name="Edges", kind="strip", points=[[1, 0, 0], [-1.08, 0, 1]],
+                         outputs=[wall["outputs"][1], desk["outputs"][0]])
+            saved = await runtime.save_display(strip, revision=catalog["revision"])
+            key = saved["display_id"]
+            light = dict(name="Lamp", kind="point", points=[[0, 0, 0.2]], outputs=wall["outputs"][:1])
+            second = await runtime.save_display(light, revision=saved["revision"])
+            plan = await runtime.compile_displays([key, second["display_id"]])
+            self.assertIsInstance(plan, engine.DisplayPlan)
+            self.assertEqual(plan.points[plan.spans[0][1]], ((1, 0, 0), (-1.08, 0, 1)))
+            red, green, blue, unassigned = (255, 0, 0), (0, 255, 0), (0, 0, 255), (4, 5, 6)
+            buffers = {"wall": [unassigned] * 3, "desk": [unassigned] * 11}
+            with self.assertRaises(ValueError):
+                plan.scatter([red, green, blue], buffers)
+            self.assertEqual(buffers["wall"], [unassigned] * 3)
+            buffers["desk"].append(unassigned)
+            plan.scatter([red, green, blue], buffers)
+            self.assertEqual(buffers["wall"], [blue, red, unassigned])
+            self.assertEqual(buffers["desk"], [green] + [unassigned] * 11)
+            self.assertEqual(await runtime.devices["wall"].virtual_frame(), ((0, 0, 0),) * 3)
+            for ids in ([], [key, key], [key, "device:wall"]):
+                with self.assertRaises(ValueError):
+                    await runtime.compile_displays(ids)
+            await runtime.devices["desk"].update_config({"reverse": True})
+            updated = await runtime.compile_displays([key])
+            updated.scatter([red, blue], buffers)
+            self.assertEqual(buffers["desk"][-1], blue)
+            self.assertNotEqual(plan.revision, updated.revision)
+            self.assertEqual(plan.points[:2], updated.points)
+            with self.assertRaises(engine.LayoutConflictError):
+                await runtime.delete_display(key, revision=second["revision"])
+            await runtime.devices["desk"].remove()
+            missing = await runtime.display_catalog()
+            self.assertEqual(missing["displays"][0]["missing"], [1])
+            with self.assertRaisesRegex(ValueError, "Missing output"):
+                await runtime.compile_displays([key])
+            await runtime.delete_display(key, revision=missing["revision"])
+            self.assertIn("wall", runtime.devices)
+
+    async def test_group_template_keeps_interleaved_positions_and_slots_together(self):
+        self.config.devices.append({"driver": "virtual", "device_id": "star", "pixel_count": 2})
+        async with engine.EngineRuntime(self.config) as runtime:
+            group = await runtime.create_group(name="Tree", member_ids=["desk", "star"], arrangement="interleaved")
+            catalog = await runtime.display_catalog()
+            source, = catalog["groups"]
+            desk, star = catalog["devices"]
+            self.assertEqual(source["outputs"][:4], [desk["outputs"][0], star["outputs"][0],
+                                                    desk["outputs"][1], star["outputs"][1]])
+            saved = await runtime.save_display({k: source[k] for k in ("name", "kind", "points", "outputs")},
+                                               revision=catalog["revision"])
+            await group.remove()
+            source["points"][0][0] = 99
+            plan = await runtime.compile_displays([saved["display_id"]])
+            self.assertEqual(plan.points[0][0], 1)
+            buffers = {"desk": [None] * 12, "star": [None] * 2}
+            plan.scatter([(i, 0, 0) for i in range(14)], buffers)
+            self.assertEqual(buffers["star"], [(1, 0, 0), (3, 0, 0)])
+
     async def test_engine_positions_follow_outputs_across_reverse_restart_and_replacement(self):
         registry = engine.DriverRegistry()
         ids = ["a", "b"]

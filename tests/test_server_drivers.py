@@ -73,6 +73,63 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
     def client(self):
         return TestClient(TestServer(create_app(self.config, drivers=self.registry)))
 
+    async def test_display_edits_are_atomic_and_require_current_revision(self):
+        self.registry = DriverRegistry(builtins=("virtual",))
+        self.config.devices = [{"driver": "virtual", "device_id": "desk", "pixel_count": 3}]
+        path = "/api/displays"
+        async with self.client() as client:
+            initial = await (await client.get(path)).json()
+            keys = initial["devices"][0]["outputs"]
+            request = dict(revision=initial["revision"], name="Left", kind="point",
+                           outputs=keys[:1], points=[[0, 0, 0]])
+            for invalid in ({"revision": None}, {"name": " "}, {"kind": "bad"}, {"kind": []},
+                            {"points": [[True, 1, 2]]}, {"outputs": ["0" * 64]}, {"points": []},
+                            {"points": [[0, 0, 0]] * 2, "outputs": keys[:2]},
+                            {"outputs": [keys[0]] * 2, "points": [[0, 0, 0]] * 2, "kind": "strip"},
+                            {"id": "device:desk"}, {"extra": True}):
+                with self.subTest(invalid=invalid):
+                    self.assertEqual((await client.post(path, json={**request, **invalid})).status, 400)
+            with patch("govee_h6870.engine.displays.atomic_write_json", side_effect=OSError("private path")):
+                failure = await client.post(path, json=request)
+                self.assertEqual(failure.status, 500)
+                self.assertNotIn("private path", await failure.text())
+            self.assertEqual(await (await client.get(path)).json(), initial)
+            async with client.ws_connect("/ws") as ws:
+                await ws.receive_json()
+                created = await (await client.post(path, json=request)).json()
+                change = await ws.receive_json(timeout=2)
+                self.assertEqual(change, {"type": "displays_update", "revision": created["revision"]})
+            url = path + "/" + created["display_id"]
+            params = {"effect": "3D: Spin", "revision": created["revision"]}
+            preview = await client.get(url + "/preview", params=params)
+            self.assertEqual(preview.content_type, "application/octet-stream")
+            clip = await preview.read()
+            self.assertEqual(len(clip), 4 * created["preview_fps"] * 3)
+            self.assertNotEqual(clip[:3], clip[-3:])
+            self.assertEqual((await client.get(url + "/preview", params={**params, "effect": "bad"})).status, 400)
+            self.assertFalse((await (await client.get("/api/info")).json())["devices"][0]["on"])
+            self.assertEqual((await client.put(url, json=request)).status, 409)
+            request.update(revision=created["revision"], name="Lamp")
+            self.assertEqual((await client.post(path, json=request)).status, 400)
+            renamed = await (await client.put(url, json=request)).json()
+            self.assertEqual(renamed["display_id"], created["display_id"])
+            self.assertEqual(renamed["displays"][0]["name"], "Lamp")
+            self.assertEqual((await client.get(url + "/preview", params=params)).status, 409)
+            self.assertEqual((await client.delete(url, json={"revision": created["revision"]})).status, 409)
+            deleted = await (await client.delete(url, json={"revision": renamed["revision"]})).json()
+            self.assertEqual(deleted["displays"], [])
+            self.assertEqual(deleted["devices"], initial["devices"])
+            self.assertEqual((await client.delete(url, json={"revision": deleted["revision"]})).status, 404)
+
+    async def test_bad_display_file_does_not_block_devices_or_get_overwritten(self):
+        path = self.config.data_dir / "displays.json"
+        path.write_text("corrupt")
+        async with self.client() as client:
+            self.assertEqual((await client.get("/api/info")).status, 200)
+            self.assertEqual((await client.get("/api/displays")).status, 500)
+            self.assertEqual((await client.post("/api/displays", json={"revision": "old"})).status, 500)
+        self.assertEqual(path.read_text(), "corrupt")
+
     def test_registry_must_match_the_server_installation(self):
         invalid = [object()]
         if find_spec("govee_h6870_engine") is not None:

@@ -216,6 +216,40 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
         self.bridge.start.assert_not_called()
         self.bridge.stop.assert_not_called()
 
+    async def test_named_fixture_follows_renumbering_and_flags_replacement(self):
+        channels = tuple(replace(ch, members=((AREA.light_ids[0], i),)) for i, ch in enumerate(AREA.channels))
+        self.bridge.area.return_value = replace(AREA, channels=channels)
+        self.bridge.channel_labels.return_value = ("Desk", "Shelf")
+        drivers = DriverRegistry()
+        register_hue_area(drivers, self.bridge, AREA.id)
+        self.config.auto_discover = True
+        async with TestClient(TestServer(create_app(self.config, drivers=drivers))) as client:
+            catalog = await (await client.get("/api/displays")).json()
+            room, = catalog["devices"]
+            self.assertEqual(room["labels"], ["Desk", "Shelf"])
+            self.assertNotIn(AREA.light_ids[0], json.dumps(catalog))
+            response = await client.post("/api/displays", json={
+                "revision": catalog["revision"], "name": "Desk", "kind": "point",
+                "outputs": room["outputs"][:1], "points": [[0.1, 0.2, 0.3]],
+            })
+            self.assertEqual(response.status, 201)
+            key = (await response.json())["display_id"]
+        self.bridge.area.return_value = replace(AREA, channels=(replace(channels[1], id=1), replace(channels[0], id=5)))
+        self.bridge.channel_labels.return_value = ("Books", "Renamed")
+        app = create_app(self.config, drivers=drivers)
+        async with TestClient(TestServer(app)):
+            plan = await app[KEY_RUNTIME].compile_displays([key])
+            self.assertEqual(plan.points, ((0.1, 0.2, 0.3),))
+            self.assertEqual(plan.routes, ((DEVICE_ID, 2, ((0, 1),)),))
+        self.bridge.area.return_value = replace(AREA, channels=(
+            replace(channels[0], members=((str(UUID(int=77)), 0),)), channels[1]))
+        async with TestClient(TestServer(create_app(self.config, drivers=drivers))) as client:
+            catalog = await (await client.get("/api/displays")).json()
+            self.assertEqual(catalog["displays"][0]["missing"], [0])
+        self.bridge.set_lights.assert_not_called()
+        self.bridge.start.assert_not_called()
+        self.bridge.stop.assert_not_called()
+
     async def test_engine_uses_channel_count_and_restores_solid_after_live_input(self):
         self.config.auto_discover = True
         self.config.devices = [{"driver": "virtual", "device_id": "tree", "pixel_count": 37}]

@@ -319,6 +319,39 @@ def create_app(
 
     # ---------- Unified Multi-Strand Groups ----------
 
+    # Only one clip uses a worker at a time, independently of live output.
+    preview_slot = asyncio.Semaphore(1)
+
+    async def handle_displays(req: web.Request) -> web.Response:
+        try:
+            if req.method in ("GET", "HEAD"):
+                if "id" in req.match_info:
+                    async with preview_slot:
+                        plan = await runtime.compile_displays([req.match_info["id"]])
+                        if plan.revision != req.query.get("revision"):
+                            raise LayoutConflictError("Displays or outputs changed. Reload before previewing.")
+                        clip = await drain(asyncio.to_thread(plan.preview, req.query.get("effect", "")))
+                    return web.Response(body=clip, content_type="application/octet-stream",
+                                        headers={"Cache-Control": "no-store"})
+                return web.json_response(await runtime.display_catalog())
+            body = await _json_object(req)
+            revision = body.pop("revision", None)
+            if req.method == "DELETE":
+                if body:
+                    raise ValueError("Expected only the display catalog revision")
+                result = await runtime.delete_display(req.match_info["id"], revision=revision)
+            else:
+                result = await runtime.save_display(body, revision=revision, display_id=req.match_info.get("id"))
+            return web.json_response(result, status=201 if req.method == "POST" else 200)
+        except KeyError:
+            return web.json_response({"error": "Saved display not found"}, status=404)
+        except LayoutConflictError as exc:
+            return web.json_response({"error": str(exc)}, status=409)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except OSError:
+            return web.json_response({"error": "Could not read or save the display catalog"}, status=500)
+
     async def handle_groups(_req: web.Request) -> web.Response:
         return web.json_response({"groups": await runtime.list_groups()})
 
@@ -575,6 +608,11 @@ def create_app(
             web.post("/api/devices/reorder", handle_reorder_devices),
             web.patch("/api/devices/{id}", handle_edit_device),
             web.delete("/api/devices/{id}", handle_edit_device),
+            web.get("/api/displays", handle_displays),
+            web.get("/api/displays/{id}/preview", handle_displays),
+            web.post("/api/displays", handle_displays),
+            web.put("/api/displays/{id}", handle_displays),
+            web.delete("/api/displays/{id}", handle_displays),
             web.get("/api/groups", handle_groups),
             web.post("/api/groups", handle_create_group),
             web.patch("/api/groups/{id}", handle_edit_group),

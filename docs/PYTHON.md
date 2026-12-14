@@ -171,6 +171,28 @@ if edit and not edit["stale"]:
 
 Use `await target.set_layout(None, revision=saved["placement"]["revision"])` to restore defaults. On `LayoutConflictError`, inspect the latest map before retrying. See [display geometry](API.md#display-geometry).
 
+## Bind a logical display
+
+In a running engine with a fresh virtual device, create a strip using the first two outputs. These positions belong to the strip independently of the device's original geometry.
+
+```python
+catalog = await engine.display_catalog()
+device = catalog["devices"][0]
+saved = await engine.save_display({
+    "name": "Shelf",
+    "kind": "strip",
+    "points": [[-1, 0, 0.5], [1, 0, 0.5]],
+    "outputs": device["outputs"][:2],
+}, revision=catalog["revision"])
+plan = await engine.compile_displays([saved["display_id"]])
+frames = {device["device_id"]: [(0, 0, 0)] * len(device["points"])}
+plan.scatter([(255, 0, 0), (0, 0, 255)], frames)
+```
+
+`DisplayPlan.points` follows the requested display order. `spans` associates each display ID with its slice. Compile once per selection and rebuild after the inventory or layout changes. Missing outputs and overlapping selections fail at compile time. `scatter` writes only assigned slots into caller-owned logical frame buffers. It performs no driver I/O or identity lookups. The device driver still applies reversal and any controller-specific averaging.
+
+Use `save_display(values, revision=..., display_id=...)` to replace a saved definition or `delete_display(display_id, revision=...)` to remove it. Read the [display catalog](API.md#logical-displays) again after a conflict. A plan is an immutable snapshot and keeps no device handles.
+
 ## Calibrate from fixed camera angles
 
 Use a device or group that supports calibration and provide a `detect()` callback for the camera. Virtual devices cannot display calibration patterns. For each angle, use a unique session ID when addressing the raw controller pixels. Use the same ID through release. On groups the indices continue across strands in member order. Group snapshots and live scan descriptions expose the raw counts as `calibration_counts`. A 12-pixel one-to-one strip followed by an H6870 gives `[12, 243]`. The H6870 starts at raw address 12, which lights logical LEDs 12 and 13. The combined map has 262 LEDs and the legacy `razer_count` field reports 255 scan addresses. For groups with custom layouts, capture each strand to give the solver local points for interpolation. Live reconstruction needs multi-view points on each such strand. The camera application supplies normalized image coordinates for visible pixels.

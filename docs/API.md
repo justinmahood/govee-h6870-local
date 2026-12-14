@@ -96,6 +96,30 @@ An editable map includes `placement` with `labels` in map order, an opaque `revi
 
 X and Y range from −1 to 1 and Z from 0 to 1. Success returns the updated map with `source` set to `engine` and a fresh revision. Send `"points": null` with that revision to delete the override and restore `source` to `driver`. Both operations affect only the local engine. Invalid coordinates return 400. On 409, reload the map. If `stale` is true, the engine is using defaults because it could not apply the saved file. Restore the original device configuration or explicitly reset the override before saving new positions.
 
+## Logical displays
+
+`GET /api/displays` reads the engine's display catalog. Fetch it on demand. Geometry stays out of the regular device status feed.
+
+| Field | Meaning |
+| --- | --- |
+| `revision` | Opaque token for the current inventory, source geometry and saved displays. |
+| `devices` | Automatic layouts named `device:<id>`. The arrays `outputs`, `points` and `labels` follow device frame order. An empty `outputs` array means the driver lacks stable bindings. |
+| `groups` | Templates in render order. These include calibrated group geometry when active. |
+| `displays` | Saved layouts with IDs and zero-based `missing` indices for unresolved outputs. |
+| `preview_effects`, `preview_fps` | Available preview names and the playback rate of a preview clip. |
+
+Create with `POST /api/displays`. The request below uses placeholders for the catalog revision and one opaque output ID. Take both from the same catalog.
+
+```json
+{"revision":"catalog-revision","name":"Reading light","kind":"point","outputs":["output-id"],"points":[[0.6,-0.1,0.8]]}
+```
+
+Use `point` for one sample, `strip` for an ordered path and `cloud` for a collection of points. Supply one finite XYZ triple per output, in the same order. Preserve scan coordinates even if they extend past the usual unit bounds. Each logical output may belong to one saved display. Automatic layouts remain available.
+
+Replace with `PUT /api/displays/{id}` using the same fields. Delete with `DELETE /api/displays/{id}` and a JSON body containing just `revision`. Success returns the refreshed catalog plus `display_id`. A `displays_update` WebSocket event carries the new revision. Refresh before retrying a stale edit (409). Invalid, overlapping or unresolved bindings return 400. Missing saved IDs return 404.
+
+`GET /api/displays/{id}/preview?revision=…&effect=…` renders four seconds of the selected effect. URL-encode the name and use the current catalog revision. The response is packed RGB bytes in display order, three bytes per sample per frame. No output session opens. Continue to use device and group endpoints for live commands.
+
 ## Device registration and discovery
 
 The `drivers` array in `GET /api/drivers`, `GET /api/info` and WebSocket snapshots
