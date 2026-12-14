@@ -33,6 +33,7 @@ from govee_h6870.protocol.lan import map_250_to_243
 class TestStaticAndCatalog(unittest.TestCase):
     def test_all_python_files_compile(self) -> None:
         py_files = [
+            ROOT / "setup.py",
             *ROOT.glob("govee_h6870/**/*.py"),
             *ROOT.glob("packages/*/src/**/*.py"),
             *ROOT.glob("custom_components/govee_h6870/*.py"),

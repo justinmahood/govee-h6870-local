@@ -480,7 +480,7 @@ from importlib.resources import files
 import sys
 
 import govee_h6870 as app
-from govee_h6870 import devices, engine, outputs, protocol, rendering
+from govee_h6870 import devices, effects, engine, outputs, protocol, rendering
 from govee_h6870.effects import calibration
 from govee_h6870.engine import runtime
 
@@ -489,12 +489,14 @@ assert devices.DeviceCapabilities is engine.DeviceCapabilities
 assert outputs.VirtualDriver(5).pixel_count == 5
 assert calibration.triangulate_captures is app.triangulate_captures
 assert importlib.util.find_spec("govee_h6870.engine.server") is not None
-paths = list(app.__path__)
-assert len(paths) == len(set(paths)), paths
-if sys.argv[1] == "strict":
-    assert len(paths) == len(engine.__path__) == 1, paths
-importlib.reload(app)
-assert list(app.__path__) == paths, app.__path__
+for package in (app, engine, effects):
+    paths = list(package.__path__)
+    assert len(paths) == len(set(paths)), (package, paths)
+    if sys.argv[1] == "strict":
+        assert len(paths) == 1, (package, paths)
+    importlib.reload(package)
+    assert list(package.__path__) == paths, (package, package.__path__)
+    assert "_extend_package" not in vars(package), package
 assert not {"_Path", "_here", "_project", "_module", "_src", "_add_checkout_package"} & set(dir(app))
 assert app.SceneCatalog is protocol.SceneCatalog
 assert len(app.SceneCatalog().scenes) == 161
