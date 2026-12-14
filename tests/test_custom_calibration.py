@@ -12,7 +12,7 @@ from govee_h6870.outputs import VirtualDriver
 
 
 def walk_around(count, visible, *, turns=2, angles=(-50, -25, 0, 25, 50)):
-    """Project a helix onto five cameras with known partial visibility."""
+    """Project a helix onto cameras with known partial visibility."""
     views = []
     for angle, indices in zip(angles, visible):
         points = []
@@ -26,6 +26,27 @@ def walk_around(count, visible, *, turns=2, angles=(-50, -25, 0, 25, 50)):
 
 
 class TestCustomCameraScans(unittest.IsolatedAsyncioTestCase):
+    def test_only_narrow_baseline_depth_errors_get_bounded_strand_repairs(self):
+        # A center light appears at the same image position five times.
+        # A single wide angle constrains its depth even when the rest agree.
+        layout = CalibrationLayout.one_to_one(61)
+        for last_angle, horizontal, repair in [(2, 0, True), (40, 0, False), (2, 0.3, False)]:
+            with self.subTest(last_angle=last_angle, horizontal=horizontal):
+                angles = [-60, -45, -2, -1, 0, 1, last_angle, 45, 60]
+                visible = [[k for k in range(61) if k != 30 or abs(angle) < 45] for angle in angles]
+                views = walk_around(61, visible, angles=angles)
+                for frame in views[2:7]:
+                    frame["points"][30]["u"] = horizontal
+                result = solve_sfm_keyframes(views, layouts=[layout])
+                stats = result["stats"]
+                self.assertEqual(stats["narrow_baseline_repairs"], int(repair))
+                self.assertEqual(stats["outliers_repaired"], int(repair))
+                self.assertEqual(stats["outlier_repairs_blocked"], int(not repair))
+                led = result["leds"][30]
+                self.assertEqual(led["observed_views"], 5)
+                if repair:
+                    self.assertLess(abs(led["y"] - result["leds"][29]["y"]), 0.2)
+
     def test_isolated_camera_flip_is_removed_before_refitting(self):
         angles = [-40, -30, -20, 140, 0, 10, 20, 30, 40]
         views = walk_around(60, [range(60)] * len(angles), angles=angles)

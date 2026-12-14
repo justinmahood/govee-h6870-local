@@ -24,6 +24,10 @@ test('final fit distinguishes multi-view observations, unavailable fits and lega
   assert.match(describeMapFit(stats), /2\+ views.*median 0%.*p95 1.2% of frame height/);
   assert.match(describeMapFit({ ...stats, pose_rejected_views: [2], outlier_repairs_blocked: 4,
     max_camera_step_deg: 19 }), /Largest camera step 19°.*Skipped views 1.*Positions protected 4/);
+  assert.match(describeMapFit({ ...stats, unconfirmed_corrections: 21, narrow_baseline_repairs: 3 }),
+    /Unconfirmed readings skipped 21.*Depth repairs 3/);
+  assert.equal(describeMapFit({ ...stats, unconfirmed_corrections: 0, narrow_baseline_repairs: 0 }),
+    describeMapFit(stats));
   assert.match(describeMapFit({ final_reproj_samples: 0, final_reproj_behind_camera: 3 }),
     /unavailable.*3 projections behind camera/);
 });

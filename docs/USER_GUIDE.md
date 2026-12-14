@@ -52,9 +52,11 @@ A camera map helps when the lights are unevenly spaced or the display isn't cone
 3. When **Done** becomes available and you have covered the tree, select it to solve and save the map.
 4. Inspect **Current 3D LED Map** from the front, side and top. Run a stream to check the result. Use **Download .xmodel** for xLights or **Download .json** for the coordinates.
 
-The live counter shows how many independently controlled lights the camera has identified in at least two views. Two bulbs that always light together count once. **Done** means the engine has enough observations to try a solve. Keep scanning from different angles if important areas are still missing.
+The live counter shows how many independently controlled lights the camera has decoded in at least two views, before filtering. Two bulbs that always light together count once. **Done** means the engine has enough observations to try a solve. Keep scanning from different angles if important areas are still missing.
 
-On the saved map, **2+ views** counts LEDs with triangulated depth. **1 view** means the engine estimated depth from nearby lights. **Interpolated** means the engine filled in a position along the strand. A high interpolated count is a reason to try another angle, even when the error is small.
+On the saved map, **2+ views** counts LEDs triangulated from multiple views, including those adjusted during depth repair. **1 view** means the engine estimated depth from nearby lights. **Interpolated** means the engine filled in a position along the strand. A high interpolated count is a reason to try another angle, even when the error is small.
+
+**Unconfirmed readings skipped** counts individual corrected light IDs the engine could not verify in a neighboring burst. A light can have multiple skipped readings. **Depth repairs** counts LEDs adjusted using nearby lights on the same strand because the camera saw them from nearly the same angle. Pause briefly at each viewpoint, then move slowly to a different angle.
 
 **Final error** measures how closely the saved positions line up with the accepted multi-view observations, as a percentage of camera frame height. The median describes the middle observation. The **p95** value means 95% of these observations have that much error or less. Older scans show the solver median from before the final position adjustments.
 

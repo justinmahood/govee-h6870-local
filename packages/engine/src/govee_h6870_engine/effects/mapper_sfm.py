@@ -7,7 +7,7 @@ placed in a room corner with limited viewing arcs (< 180 deg) and heavy occlusio
 
 from __future__ import annotations
 
-from itertools import product
+from itertools import combinations, product
 import math
 from typing import Any, Iterable, Sequence
 
@@ -22,6 +22,14 @@ SYMBOL_COLORS: tuple[RGB, RGB, RGB] = (
     (0, 20, 255),   # 2 = Blue
 )
 SYNC_WHITE: RGB = (225, 225, 225)
+
+# Confidence values in live_video_sfm_v1 identify how the code was decoded.
+# The browser's buildDecoder and both Python codebooks use the same values.
+_CORRECTED_CONF = 0.8
+_ONE_ERASURE_CONF = 0.9
+_CONFIRM_RADIUS = 0.05  # fraction of frame height
+_NARROW_BASELINE_COS = math.cos(math.radians(10.0))
+_MAX_REPAIR_ERROR_PCT = 10.0
 
 
 # =====================================================================
@@ -120,7 +128,7 @@ class TernaryCodebook:
                 if hit is not None:
                     matches.append(hit)
             if len(matches) == 1:
-                return (matches[0], 0.9)
+                return (matches[0], _ONE_ERASURE_CONF)
             return None
 
         key = tuple(int(s) for s in symbols)  # type: ignore[arg-type]
@@ -129,7 +137,7 @@ class TernaryCodebook:
             return (hit, 1.0)
         hit1 = self._one_err.get(key)
         if hit1 is not None:
-            return (hit1, 0.8)
+            return (hit1, _CORRECTED_CONF)
         return None
 
     def to_client_dict(self) -> dict[str, Any]:
@@ -233,7 +241,7 @@ class RedBlueCodebook:
                     if match is not None:
                         return None
                     match = hit
-            confidence = (1.0, 0.9, 0.7, 0.55)[len(erasure_pos)]
+            confidence = (1.0, _ONE_ERASURE_CONF, 0.7, 0.55)[len(erasure_pos)]
             return (match, confidence) if match is not None else None
 
         key = tuple(bits)
@@ -242,7 +250,7 @@ class RedBlueCodebook:
             return (hit, 1.0)
         hit1 = self._one_err.get(key)
         if hit1 is not None:
-            return (hit1, 0.8)
+            return (hit1, _CORRECTED_CONF)
         return None
 
     def to_client_dict(self) -> dict[str, Any]:
@@ -429,58 +437,82 @@ def _median(vals: list[float]) -> float:
 # 3. Free-Walk Structure-from-Motion + Perspective Bundle Adjustment
 # =====================================================================
 
+_Observations = dict[int, tuple[float, float, float]]
+
+
+def _burst(frame: dict[str, Any], index: int) -> int:
+    burst = frame.get("burst")
+    return burst if type(burst) is int else index
+
+
+def _raw_observations(frame: dict[str, Any], address_count: int) -> _Observations:
+    """Keep the best decode per address in centered coordinates (+v down)."""
+    try:
+        aspect = float(frame.get("aspect", 4.0 / 3.0))
+    except (TypeError, ValueError, OverflowError):
+        return {}
+    points = frame.get("points")
+    if not math.isfinite(aspect) or not isinstance(points, list):
+        return {}
+    aspect = max(0.4, min(3.0, aspect))
+    observations: _Observations = {}
+    for item in points:
+        if not isinstance(item, dict):
+            continue
+        try:
+            address = int(item["index"])
+            u, v = float(item["u"]), float(item["v"])
+            conf = float(item.get("conf", 1.0))
+        except (KeyError, TypeError, ValueError, OverflowError):
+            continue
+        if not 0 <= address < address_count or not all(map(math.isfinite, (u, v, conf))):
+            continue
+        conf = max(0.1, min(1.0, conf))
+        if address not in observations or conf >= observations[address][2]:
+            observations[address] = (u * aspect, 1.0 - 2.0 * v, conf)
+    return observations
+
+
 def _expand_keyframes_to_physical(
     keyframes: list[dict[str, Any]],
     geometry: CalibrationGeometry,
-) -> tuple[list[int], list[dict[int, tuple[float, float, float]]]]:
-    """Convert raw keyframes with raw addresses into aspect-corrected isotropic coords per physical LED.
+) -> tuple[list[int], list[_Observations], int]:
+    """Confirm corrected IDs in raw address order before expanding paired LEDs."""
+    raw = []
+    by_burst: dict[int, _Observations] = {}
+    for index, frame in enumerate(keyframes):
+        if not isinstance(frame, dict):
+            continue
+        burst = _burst(frame, index)
+        observations = _raw_observations(frame, len(geometry.addresses))
+        raw.append((index, burst, observations))
+        by_burst[burst] = observations
 
-    Input observations have ``index`` (raw address in scan order), ``u`` in [-1, 1] (or [0,1]),
-    ``v`` in [0, 1] (bottom=0, top=1), optional ``conf`` in (0, 1].
-    Return original frame indices and centered observations (+v = down).
-    """
-    cleaned_views: list[dict[int, tuple[float, float, float]]] = []
-    indices = []
-    for index, kf in enumerate(keyframes):
-        if not isinstance(kf, dict):
-            continue
-        try:
-            aspect = float(kf.get("aspect", 4.0 / 3.0))
-        except (TypeError, ValueError):
-            continue
-        if not math.isfinite(aspect):
-            continue
-        aspect = max(0.4, min(3.0, aspect))
-        obs_map: dict[int, tuple[float, float, float]] = {}
-        raw_pts = kf.get("points")
-        if not isinstance(raw_pts, list):
-            continue
-        for item in raw_pts:
-            if not isinstance(item, dict):
+    indices, views = [], []
+    rejected = 0
+    for index, burst, observations in raw:
+        neighbors = (by_burst.get(burst - 1, {}), by_burst.get(burst + 1, {}))
+        physical: _Observations = {}
+        kept = 0
+        for address, obs in observations.items():
+            u, v, conf = obs
+            # Use beacon numbers, since retained views can have gaps. Both
+            # axes span two units per frame height after aspect correction.
+            if conf == _CORRECTED_CONF and not any(
+                (point := neighbor.get(address)) is not None
+                and point[2] >= _ONE_ERASURE_CONF
+                and math.hypot(u - point[0], v - point[1]) < 2 * _CONFIRM_RADIUS
+                for neighbor in neighbors
+            ):
+                rejected += 1
                 continue
-            try:
-                r_idx = int(item["index"])
-                u_raw = float(item["u"])
-                v_raw = float(item["v"])
-                conf_raw = float(item.get("conf", 1.0))
-            except (KeyError, TypeError, ValueError, OverflowError):
-                continue
-            if not (0 <= r_idx < len(geometry.addresses)):
-                continue
-            if not (math.isfinite(u_raw) and math.isfinite(v_raw) and math.isfinite(conf_raw)):
-                continue
-            # Standard right-handed camera image plane: +u = right, +v = down, +z = forward (det(R) = +1)
-            u_iso = u_raw * aspect
-            v_iso = 1.0 - 2.0 * v_raw
-            conf = max(0.1, min(1.0, conf_raw))
-            for target in geometry.addresses[r_idx]:
-                prev = obs_map.get(target)
-                if prev is None or conf >= prev[2]:
-                    obs_map[target] = (u_iso, v_iso, conf)
-        if len(obs_map) >= 8:
+            kept += 1
+            for target in geometry.addresses[address]:
+                physical[target] = obs
+        if kept >= 6 and len(physical) >= 8:
             indices.append(index)
-            cleaned_views.append(obs_map)
-    return indices, cleaned_views
+            views.append(physical)
+    return indices, views, rejected
 
 
 def _factorize_weak_perspective(
@@ -1032,9 +1064,10 @@ def _solve_views(
     keyframes: list[dict[str, Any]], geometry: CalibrationGeometry, fast_preview: bool,
 ) -> dict[str, Any]:
     count = geometry.count
-    frame_indices, views = _expand_keyframes_to_physical(keyframes, geometry)
+    frame_indices, views, rejected_corrections = _expand_keyframes_to_physical(keyframes, geometry)
     if len(views) < 2:
-        raise ValueError("Need at least 2 keyframes with 8+ decoded LEDs to triangulate 3D geometry.")
+        raise ValueError("Need at least 2 keyframes with 6+ addresses and 8+ LEDs after filtering. "
+                         "Hold the camera steady for overlapping views.")
 
     # Count views per physical LED (prefer high-confidence exact/erasure decodes for SfM init)
     obs_views: dict[int, list[int]] = {}
@@ -1159,36 +1192,28 @@ def _solve_views(
     if _vec_norm(ez) < 1e-6:
         ez = [0.0, 0.0, 1.0]
 
-    # Pre-alignment narrow-baseline parallax & 3D spatial envelope filter:
-    # Demote depth blow-ups (e.g. 2-view narrow-parallax points) BEFORE trunk fitting & Stage 4 interpolation!
+    # Measure parallax before alignment and anisotropic map normalization.
+    # Even many inliers may come from nearly the same camera position.
     good_view_set = set(good_view_ids)
-    if len(pts_map) > 16:
-        min_cos_parallax = math.cos(math.radians(6.0))
-        to_demote: set[int] = set()
-        for pid, p in pts_map.items():
-            rays: list[list[float]] = []
-            low_confidence = False
-            for j in good_view_ids:
-                if (j, pid) in inliers:
-                    low_confidence |= views[j][pid][2] < 0.8
-                    c_w = cam_centers_raw[j]
-                    rays.append(_vec_unit([p[0] - c_w[0], p[1] - c_w[1], p[2] - c_w[2]]))
-            # A two-ray intersection involving a multi-gap decode can fit a
-            # reflection and displace a whole run of interpolated neighbors.
-            # Require a third inlier before using it as a strand anchor.
-            if len(rays) < 2 or (len(rays) == 2 and low_confidence):
-                to_demote.add(pid)
-                continue
-            # Check widest ray convergence angle across all inlier views of this point
-            min_dot = 1.0
-            for i_r in range(len(rays)):
-                for j_r in range(i_r + 1, len(rays)):
-                    d = _vec_dot(rays[i_r], rays[j_r])
-                    if d < min_dot:
-                        min_dot = d
-            if len(rays) <= 2 and min_dot > min_cos_parallax:
-                to_demote.add(pid)
+    narrow_baseline: set[int] = set()
+    min_cos_parallax = math.cos(math.radians(6.0))
+    to_demote: set[int] = set()
+    for pid, p in pts_map.items():
+        rays: list[list[float]] = []
+        low_confidence = False
+        for j in good_view_ids:
+            if (j, pid) in inliers:
+                low_confidence |= views[j][pid][2] < _CORRECTED_CONF
+                c_w = cam_centers_raw[j]
+                rays.append(_vec_unit([p[0] - c_w[0], p[1] - c_w[1], p[2] - c_w[2]]))
+        if len(rays) >= 2 and all(_vec_dot(a, b) > _NARROW_BASELINE_COS for a, b in combinations(rays, 2)):
+            narrow_baseline.add(pid)
+        # Two nearly parallel rays or a multi-gap decode need a third
+        # observation before this point can anchor its neighbors.
+        if len(rays) < 2 or (len(rays) == 2 and (low_confidence or _vec_dot(rays[0], rays[1]) > min_cos_parallax)):
+            to_demote.add(pid)
 
+    if len(pts_map) > 16:
         # Robust 3D MAD envelope filter on surviving points
         surv = [p for pid, p in pts_map.items() if pid not in to_demote]
         if len(surv) >= 12:
@@ -1256,10 +1281,9 @@ def _solve_views(
         cam_rays_R.append(R_al)
         view_inliers = sum(1 for jj, _pid in inliers if jj == j)
         index = frame_indices[j]
-        burst = keyframes[index].get("burst")
         aligned_cams.append({
             "view": index,
-            "burst": burst if type(burst) is int else index,
+            "burst": _burst(keyframes[index], index),
             "pos": [round(x, 4) for x in c_al],
             "inliers": view_inliers,
         })
@@ -1435,28 +1459,30 @@ def _solve_views(
     def rounded(point: Point3D) -> Point3D:
         return round(point[0], 4), round(point[1], 4), round(point[2], 4)
 
-    # Keep the fixed-angle mapper's strand-local median as a proposal only.
-    # A repair must preserve every supported ray and must not collapse
-    # distinct observed lights onto a neighbor's exact saved position.
+    # A strand-local median can rescue unreliable depth when the rays
+    # are nearly parallel. Still bound its error in every supporting view.
     proposed = norm.copy()
     geometry.repair_outliers(proposed, 0.42)
     norm = [rounded(point) for point in norm]
     occupied = {norm[i] for i in range(count) if support[i]}
-    outliers = blocked = 0
+    outliers = blocked = narrow_repairs = 0
     for pid, point in enumerate(proposed):
         candidate = rounded(point)
         original = norm[pid]
         if candidate == original:
             continue
         if support[pid]:
+            weak_depth = pid in multi_set and pid in narrow_baseline
             if candidate in occupied or any(
                 not math.isfinite(err := projection_error(pid, j, candidate))
-                or err > projection_error(pid, j, original)
+                or err > (_MAX_REPAIR_ERROR_PCT if weak_depth else projection_error(pid, j, original))
                 for j in support[pid]
             ):
                 blocked += 1
                 continue
             occupied.add(candidate)
+            if weak_depth:
+                narrow_repairs += 1
         norm[pid] = candidate
         outliers += 1
 
@@ -1476,7 +1502,7 @@ def _solve_views(
     inlier_errs = [reproj[k] for k in inliers if k in reproj]
     med_reproj_pct = round((_median(inlier_errs) if inlier_errs else 0.0) * 50.0, 2)  # % of frame height
 
-    # Only multi-view observations independently constrain depth.
+    # Include repaired coordinates in the reported multi-view fit.
     final_errors = []
     behind_camera = 0
     for pid in multi_set:
@@ -1499,9 +1525,11 @@ def _solve_views(
         "cameras": export_cams,
         "stats": {
             "multi_view_leds": len(multi_set),
+            "unconfirmed_corrections": rejected_corrections,
             "single_view_leds": single_view_count,
             "interpolated_leds": interp_count,
             "outliers_repaired": outliers,
+            "narrow_baseline_repairs": narrow_repairs,
             "outlier_repairs_blocked": blocked,
             "arc_deg": arc_deg,
             "reproj_err_pct": med_reproj_pct,

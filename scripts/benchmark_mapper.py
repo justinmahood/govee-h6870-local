@@ -121,7 +121,20 @@ def placement_errors(truth: list[tuple[float, float, float]], leds: list[dict]) 
     return errors
 
 
-def benchmark(seed: int, loss: float, flip: float) -> None:
+def _false_corrections(frames: list[dict], count: int, seed: int) -> list[list[dict]]:
+    """Simulate tracks spuriously decoded as addresses missing from each view."""
+    rng = random.Random(seed + 1000)
+    injected = []
+    for frame in frames:
+        missing = sorted(set(range(2 * RAZER_COUNT)) - {p["index"] for p in frame["points"]})
+        injected.append([
+            {"index": index, "u": rng.uniform(-0.7, 0.7), "v": rng.uniform(0.2, 0.8), "conf": 0.8}
+            for index in rng.sample(missing, min(count, len(missing)))
+        ])
+    return injected
+
+
+def benchmark(seed: int, loss: float, flip: float, false_corrections: int = 0) -> None:
     cone = generate_cone_spiral(LED_COUNT)
     truth = compose_unified_points([cone, cone], arrangement="interleaved")
     frames = simulate_corner_walk_keyframes(truth, num_views=13, seed=seed)
@@ -141,11 +154,14 @@ def benchmark(seed: int, loss: float, flip: float) -> None:
         for frame in frames
     ]
     print(f"13 views, 110° arc, seed {seed}, {loss:.1%} missing slots, {flip:.1%} misreads")
+    injected = _false_corrections(frames, false_corrections, seed)
+    if false_corrections:
+        print(f"Adding {sum(map(len, injected))} false one-bit corrections after decoding per policy")
     for policy, limit in (("Baseline (one gap)", 1), ("Two gaps, three on confirmed tracks", 3)):
         keyframes = []
         wrong = decoded = 0
         previous: dict[int, int] = {}
-        for frame, burst in zip(frames, bursts):
+        for frame, burst, extra in zip(frames, bursts, injected):
             points = []
             current = {}
             for point, symbols in burst:
@@ -164,7 +180,7 @@ def benchmark(seed: int, loss: float, flip: float) -> None:
                 decoded += 1
                 points.append({**point, "index": index, "conf": conf})
             previous = current
-            keyframes.append({**frame, "points": points})
+            keyframes.append({**frame, "points": points + extra})
         print(f"\n{policy}  {decoded}/{sum(map(len, bursts))} decoded, {wrong} wrong IDs")
         try:
             result = solve_sfm_keyframes(keyframes, count=len(truth), strand_count=2)
@@ -172,6 +188,8 @@ def benchmark(seed: int, loss: float, flip: float) -> None:
             print(f"Reconstruction unavailable. {error}")
             continue
         stats = result["stats"]
+        print(f"Unconfirmed one-bit corrections skipped {stats['unconfirmed_corrections']}, "
+              f"narrow-baseline repairs {stats['narrow_baseline_repairs']}")
         print(f"Final multi-view fit (% of frame height): median {stats['final_reproj_median_pct']}, "
               f"p95 {stats['final_reproj_p95_pct']}")
         print("3D error (canonical units)    n    median      p95    >0.10")
@@ -187,7 +205,11 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=7)
     parser.add_argument("--loss", type=float, default=0.10, help="Independent probability of a missing slot")
     parser.add_argument("--flip", type=float, default=0.0, help="Probability of misreading a received color")
+    parser.add_argument("--false-corrections", type=int, default=0,
+                        help="Add up to this many spurious corrected IDs per view after decoding")
     args = parser.parse_args()
     if not (0 <= args.loss <= 1 and 0 <= args.flip <= 1):
         parser.error("--loss and --flip must be between 0 and 1")
-    benchmark(args.seed, args.loss, args.flip)
+    if args.false_corrections < 0:
+        parser.error("--false-corrections must be nonnegative")
+    benchmark(args.seed, args.loss, args.flip, args.false_corrections)

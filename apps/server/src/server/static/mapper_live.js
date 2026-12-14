@@ -29,6 +29,8 @@
     if (behind) details.push(`${behind} projections behind camera`);
     if (stats.max_camera_step_deg != null) details.push(`Largest camera step ${stats.max_camera_step_deg}°`);
     if (stats.pose_rejected_views?.length) details.push(`Skipped views ${stats.pose_rejected_views.length}`);
+    if (stats.unconfirmed_corrections) details.push(`Unconfirmed readings skipped ${stats.unconfirmed_corrections}`);
+    if (stats.narrow_baseline_repairs) details.push(`Depth repairs ${stats.narrow_baseline_repairs}`);
     if (stats.outlier_repairs_blocked) details.push(`Positions protected ${stats.outlier_repairs_blocked}`);
     return details.join(' · ');
   }
@@ -755,10 +757,10 @@
         label = `Locked ${seenAny} lights — move slowly to map depth`;
         phase = 'painting';
       } else if (ready) {
-        label = `${seenTwice}/${totalRazer} seen twice · Done available`;
+        label = `${seenTwice}/${totalRazer} decoded twice · Done available`;
         phase = 'ready';
       } else {
-        label = `${seenTwice}/${totalRazer} seen twice · Keep moving slowly`;
+        label = `${seenTwice}/${totalRazer} decoded twice · Keep moving slowly`;
         phase = 'painting';
       }
 

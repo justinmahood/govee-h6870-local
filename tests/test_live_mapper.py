@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
 from itertools import combinations
 import math
 from pathlib import Path
@@ -26,6 +27,7 @@ from govee_h6870.effects.mapper_sfm import (
     SYNC_WHITE,
     RedBlueCodebook,
     TernaryCodebook,
+    _expand_keyframes_to_physical,
     solve_sfm_keyframes,
 )
 from govee_h6870.effects.spatial import (
@@ -38,7 +40,11 @@ from govee_h6870.engine import DriverRegistry, EngineRuntime, RuntimeConfig
 from govee_h6870.engine.camera_map import replay_path
 from govee_h6870.outputs import VirtualDriver
 from govee_h6870.server import KEY_MANAGER, KEY_RUNTIME, create_app
-from scripts.benchmark_mapper import placement_errors, simulate_corner_walk_keyframes as _simulate_corner_walk_keyframes
+from scripts.benchmark_mapper import (
+    _false_corrections,
+    placement_errors,
+    simulate_corner_walk_keyframes as _simulate_corner_walk_keyframes,
+)
 from scripts.replay_mapper import legacy_camera_check, reference_errors, replay
 
 
@@ -151,6 +157,61 @@ class TestTernaryCodebook(unittest.TestCase):
 
 
 class TestCornerTreeSfMSolver(unittest.TestCase):
+    def test_benchmark_injects_reproducible_corrections_only_for_missing_addresses(self):
+        frames = [{"points": [{"index": i} for i in range(2 * RAZER_COUNT - 2)]}]
+        injected = _false_corrections(frames, 50, seed=7)
+        self.assertEqual(injected, _false_corrections(frames, 50, seed=7))
+        self.assertEqual(sorted(p["index"] for p in injected[0]), [484, 485])
+        self.assertTrue(all(p["conf"] == 0.8 for p in injected[0]))
+        self.assertEqual(_false_corrections(frames, 0, seed=7), [[]])
+
+    def test_one_bit_confirmation_is_per_address_and_uses_actual_adjacent_bursts(self):
+        # Two physical LEDs share the first address. Confirm it once at the
+        # raw address level, with the camera's aspect applied horizontally.
+        layout = CalibrationLayout(13, ((0, 1),) + tuple((i,) for i in range(2, 13)))
+        geometry = CalibrationGeometry([layout], 13, None)
+        frames = [
+            {"burst": burst, "aspect": 0.5, "points": [
+                {"index": i, "u": 0, "v": 0.5, "conf": 1.0} for i in range(12)
+            ]} for burst in (4, 5, 6, 8)
+        ]
+        first, middle, last, gap = (f["points"] for f in frames)
+        first[0].update(conf=0.8, u=0.18)  # 4.5% of frame height
+        middle[0]["conf"] = 0.9  # one missing color still confirms the previous and next frames
+        last[0].update(conf=0.8, v=0.46)
+        gap[0]["conf"] = 0.8  # missing burst 7
+        middle[1].update(conf=0.8, u=0.21)
+        middle[2].update(conf=0.8, v=0.56)
+        first[3]["conf"] = middle[3]["conf"] = 0.8  # cannot confirm one another
+        last[3]["conf"] = 0.7  # multi-gap recovery is preserved but cannot confirm
+        first[4]["conf"] = 0.55
+        before = deepcopy(frames)
+        indices, views, rejected = _expand_keyframes_to_physical(frames, geometry)
+        self.assertEqual(frames, before)
+        self.assertEqual(indices, [0, 1, 2, 3])
+        self.assertEqual(rejected, 5)
+        self.assertEqual([set(range(13)) - set(view) for view in views],
+                         [{4}, {2, 3, 4}, set(), {0, 1}])
+        self.assertEqual(views[0][0], views[0][1])
+        self.assertEqual(views[0][5][2], 0.55)
+
+    def test_spurious_corrected_view_cannot_change_preview_or_final_geometry(self):
+        frames = _simulate_corner_walk_keyframes(generate_cone_spiral(LED_COUNT), num_views=5)
+        ghost = {"aspect": 4 / 3, "burst": 2, "points": [
+            {"index": i, "u": -1.8, "v": 0.5, "conf": 0.8} for i in range(16)
+        ]}
+        for f in frames[2:]:
+            f["burst"] += 1
+        with_ghost = [*frames[:2], ghost, *frames[2:]]
+        for preview in (True, False):
+            expected = solve_sfm_keyframes(frames, fast_preview=preview)
+            actual = solve_sfm_keyframes(with_ghost, fast_preview=preview)
+            self.assertEqual(actual["leds"], expected["leds"])
+            self.assertEqual(actual["stats"]["unconfirmed_corrections"], 16)
+            self.assertEqual([c["view"] for c in actual["cameras"]], [0, 1, 3, 4, 5])
+        with self.assertRaisesRegex(ValueError, "after filtering"):
+            solve_sfm_keyframes([ghost, {**ghost, "burst": 3}])
+
     def test_placement_benchmark_removes_yaw_and_counts_each_address_once(self):
         truth = generate_cone_spiral(LED_COUNT)
         leds = [dict(x=-y, y=x, z=z, observed_views=3) for x, y, z in truth]
@@ -322,6 +383,8 @@ class TestMixedLiveScan(unittest.IsolatedAsyncioTestCase):
             views = _simulate_corner_walk_keyframes(compose_unified_points([cone, cone], arrangement="interleaved"))
             async with target.live_calibration() as scan:
                 self.assertEqual(scan.info["calibration_counts"], [243, 45])
+                # Keep the original decode available even when the solver rejects it.
+                views[0]["points"][0].update(conf=0.8, u=1.8)
                 for view in views:
                     # Only the first 45 sampled locations of the second spiral exist on this strip.
                     scan.submit_keyframe([p for p in view["points"] if p["index"] < 288], aspect=view["aspect"])
@@ -333,6 +396,8 @@ class TestMixedLiveScan(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await target.map_info())["source"], "joint_camera")
             exported = await target.calibration_replay()
             self.assertEqual([s["pixel_count"] for s in exported["calibration_layouts"]], [250, 45])
+            self.assertEqual(exported["keyframes"][0]["points"][0]["conf"], 0.8)
+            self.assertEqual(result["stats"]["unconfirmed_corrections"], 1)
             self.assertEqual(replay(exported)["leds"], result["leds"])
             exported["keyframes"][0]["points"].append(exported["keyframes"][0]["points"][0])
             with self.assertRaisesRegex(ValueError, "duplicate"):
