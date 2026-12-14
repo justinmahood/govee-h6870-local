@@ -447,6 +447,7 @@
     };
     const isGrp = d && d.kind === 'unified_group';
     const caps = capabilities(d);
+    const driverLabel = driverSetup.lookup(d?.driver)?.label || d?.driver || 'H6870 LAN';
     const countLabel = `${caps.pixel_count ?? 0} logical` +
       (caps.calibration_pixel_count ? ` (${caps.calibration_pixel_count} scan addresses)` : '');
     const hwRows = d ? (isGrp ? [
@@ -458,8 +459,8 @@
       ['Engine mode', `${d.on ? 'ON' : 'OFF'} / ${d.mode}`],
     ] : [
       ['Device', d.name],
-      ['Driver', driverSetup.lookup(d.driver)?.label || d.driver || 'H6870 LAN'],
-      ...(d.sku && d.sku !== d.driver ? [['Model / SKU', d.sku]] : []),
+      ['Driver', driverLabel],
+      ...(d.sku && d.sku !== d.driver && d.sku !== driverLabel ? [['Model / SKU', d.sku]] : []),
       ...(d.ip ? [['LAN Address', !d.driver || d.driver === 'h6870' ? `${d.ip}:4003` : d.ip]] : []),
       ['LEDs', countLabel],
       ['3D Geometry', d.has_camera_map ? 'Calibrated Camera 3D' : 'Parametric Cone Spiral'],
@@ -3103,7 +3104,8 @@
   }).catch(() => {});
 
   api('./api/info').then(info => {
-    if (!info.error) driverSetup.update(info.drivers);
+    if (info.error) return;
+    driverSetup.update(info.drivers);
     engineInfo = {
       version: info.version || engineInfo.version,
       ddp_port: info.ddp_port ?? 4048,

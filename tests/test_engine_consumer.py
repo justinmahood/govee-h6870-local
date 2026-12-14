@@ -41,13 +41,13 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
     async def test_registration_fields_are_immutable_and_checked_before_callbacks(self):
         registry = engine.DriverRegistry()
         fields = [
-            engine.DriverOption("port", "Panel port", "integer", minimum=1, maximum=4),
+            engine.DriverOption("port", "  Panel port ", "integer", minimum=1, maximum=4),
             engine.DriverOption("address", "Address"),
             engine.DriverOption("flip", "Flip", "boolean", required=False),
         ]
         create = Mock(return_value=VirtualDriver(4))
         validate = Mock()
-        registry.register("panel", create, label="RGB panel", options=fields, validate=validate)
+        registry.register("panel", create, label=" RGB panel  ", options=fields, validate=validate)
         fields.clear()
         runtime = engine.EngineRuntime(self.config, drivers=registry)
         registry.register("late", Mock())
@@ -58,12 +58,14 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             info = runtime.drivers[-1]
             self.assertIsInstance(info, engine.DriverInfo)
             self.assertEqual((info.label, info.discoverable), ("RGB panel", False))
+            self.assertEqual(info.options[0].label, "Panel port")
             self.assertEqual([f.name for f in info.options], ["port", "address", "flip"])
             with self.assertRaises(AttributeError):
                 info.options[0].minimum = 0
             base = {"driver": "panel", "device_id": "wall"}
             valid = {"port": 4, "address": "left"}
-            for change in ({"port": 0}, {"port": 5}, {"port": True}, {"flip": 1},
+            for change in ({"port": 0}, {"port": 5}, {"port": True}, {"port": 1.0},
+                           {"port": float("nan")}, {"port": float("inf")}, {"flip": 1}, {"flip": None},
                            {"address": " "}, {"other": 3}, {"port": "1"}):
                 with self.subTest(change=change), self.assertRaises(ValueError):
                     await runtime.add_device({**base, "options": {**valid, **change}})
@@ -74,6 +76,57 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             await runtime.add_device({**base, "options": valid})
             validate.assert_called_once()
             self.assertEqual(create.call_args.args[0].options, valid)
+
+    async def test_typed_options_preflight_the_entire_saved_inventory(self):
+        registry = engine.DriverRegistry()
+        create = Mock()
+        registry.register("panel", create, options=[engine.DriverOption("width", "Width", "integer")])
+        inventory = self.config.data_dir / "devices.json"
+        original = json.dumps([
+            {"driver": "panel", "device_id": "first", "options": {"width": 4}},
+            {"driver": "panel", "device_id": "second", "options": {"width": True}},
+        ])
+        inventory.write_text(original)
+        with self.assertRaisesRegex(ValueError, "Invalid integer option: width"):
+            await engine.EngineRuntime(self.config, drivers=registry).start()
+        create.assert_not_called()
+        self.assertEqual(inventory.read_text(), original)
+
+    async def test_discovery_validates_typed_options_before_opening_devices(self):
+        registry = engine.DriverRegistry()
+        create = Mock(return_value=VirtualDriver(4))
+        registry.register("panel", create, options=[
+            engine.DriverOption("flip", "Flip", "boolean", required=False),
+        ], discover=lambda timeout: [
+            {"device_id": "bad", "options": {"flip": None}},
+            {"device_id": "good", "options": {"flip": False}},
+        ])
+        async with engine.EngineRuntime(self.config, drivers=registry) as runtime:
+            with self.assertLogs(level="WARNING") as logs:
+                rows = await runtime.discover(driver="panel")
+            self.assertIn("Invalid boolean option: flip", logs.output[0])
+            self.assertEqual([row["id"] for row in rows], ["desk", "good"])
+            create.assert_called_once()
+            self.assertEqual(create.call_args.args[0].options, {"flip": False})
+
+    async def test_runtime_selection_only_narrows_builtins_and_preserves_empty_schema(self):
+        registry = engine.DriverRegistry(builtins=("virtual",))
+        registry.register("panel", lambda cfg: VirtualDriver(4), options=[])
+        config = engine.RuntimeConfig(data_dir=self.config.data_dir, builtin_drivers=[], auto_discover=False)
+        runtime = engine.EngineRuntime(config, drivers=registry)
+        config.builtin_drivers.append("virtual")
+        async with runtime:
+            panel, = runtime.drivers
+            self.assertEqual((panel.name, panel.options), ("panel", ()))
+            with self.assertRaisesRegex(ValueError, "Unknown device driver"):
+                await runtime.add_device(self.config.devices[0])
+            entry = {"driver": "panel", "device_id": "wall"}
+            with self.assertRaisesRegex(ValueError, "Unknown driver option"):
+                await runtime.add_device({**entry, "options": {"width": 4}})
+            await runtime.add_device(entry)
+        self.assertIn("virtual", registry)
+        with self.assertRaisesRegex(ValueError, "disabled by the host"):
+            engine.EngineRuntime(config, drivers=engine.DriverRegistry(builtins=()))
 
     async def test_default_drivers_follow_the_installation(self):
         registry = engine.DriverRegistry()

@@ -1,5 +1,7 @@
 """Application driver boundaries through the real HTTP and WebSocket handlers."""
 
+import errno
+from importlib.util import find_spec
 import json
 from pathlib import Path
 import tempfile
@@ -71,6 +73,31 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
     def client(self):
         return TestClient(TestServer(create_app(self.config, drivers=self.registry)))
 
+    def test_registry_must_match_the_server_installation(self):
+        invalid = [object()]
+        if find_spec("govee_h6870_engine") is not None:
+            from govee_h6870_engine import DriverRegistry as StandaloneRegistry
+            invalid.append(StandaloneRegistry())
+        for registry in invalid:
+            with self.subTest(registry=registry), self.assertRaisesRegex(TypeError, "DriverRegistry.*same installation"):
+                create_app(self.config, drivers=registry)
+
+    async def test_server_start_failure_closes_previously_opened_drivers(self):
+        output = VirtualDriver(4)
+        self.registry.register("panel", Mock(side_effect=[output, OSError("open failed")]))
+        self.config.devices = [{"driver": "panel", "device_id": name} for name in ("first", "second")]
+        app = create_app(self.config, drivers=self.registry)
+        server = TestServer(app)
+        with patch.object(output, "close", wraps=output.close) as close:
+            try:
+                with self.assertRaisesRegex(OSError, "open failed"):
+                    await server.start_server()
+            finally:
+                await server.close()
+            close.assert_called_once()
+        self.assertFalse(app[KEY_RUNTIME].running)
+        self.assertFalse((self.config.data_dir / "devices.json").exists())
+
     def test_builtin_selection_precedence_and_invalid_values(self):
         path = self.config.data_dir / "options.json"
         path.write_text(json.dumps({"builtin_drivers": ["virtual"]}))
@@ -97,7 +124,13 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             info = await (await client.get("/api/info")).json()
             self.assertEqual([d["name"] for d in info["drivers"]], ["virtual"])
             self.assertEqual(info["scene_count"], 0)
-            self.assertEqual((await client.post("/api/devices", json={"ip": "192.0.2.1"})).status, 400)
+            with patch.object(app[KEY_RUNTIME], "add_lan_address") as register:
+                for body in ({}, {"driver": "h6870"}, {"ip": "192.0.2.1"}):
+                    with self.subTest(body=body):
+                        response = await client.post("/api/devices", json=body)
+                        self.assertEqual(response.status, 400)
+                        self.assertEqual(await response.json(), {"error": "Unknown device driver: 'h6870'"})
+                register.assert_not_called()
             self.assertEqual((await client.post("/api/discover", json={"driver": "h6870"})).status, 400)
             self.assertEqual(await (await client.post("/api/discover")).json(), {"devices": []})
             demo = {"driver": "virtual", "pixel_count": 3}
@@ -151,6 +184,9 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(bad.status, 400)
             await client.app[KEY_RUNTIME].stop()
             self.assertEqual((await client.get("/api/drivers")).status, 503)
+            self.assertEqual((await client.post("/api/discover", json={"driver": "panel"})).status, 503)
+            row = {"driver": "panel", "device_id": "wall", "options": {"size": 2}}
+            self.assertEqual((await client.post("/api/devices", json=row)).status, 503)
         scan.assert_not_called()
         factory.assert_not_called()
 
@@ -224,13 +260,18 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
         self.scan.assert_not_called()
 
     async def test_device_open_errors_are_sanitized(self):
-        self.registry.register("panel", Mock(side_effect=OSError("private path")),
+        errors = [OSError("private options"), OSError(errno.EACCES, "private path")]
+        self.registry.register("panel", Mock(side_effect=errors),
                                discover=lambda timeout: [{"device_id": "desk"}])
         async with self.client() as client:
-            for path, body in (("discover", {}), ("devices", {"driver": "panel", "device_id": "desk"})):
-                response = await client.post("/api/" + path, json=body)
+            for path, body, reason in (("discover", {}, "OSError"),
+                                       ("devices", {"driver": "panel", "device_id": "desk"}, "EACCES")):
+                with self.assertLogs("h6870.server", level="WARNING") as logs:
+                    response = await client.post("/api/" + path, json=body)
                 self.assertEqual(response.status, 502)
                 self.assertNotIn("private", await response.text())
+                self.assertIn(reason, logs.output[0])
+                self.assertNotIn("private", logs.output[0])
             self.assertEqual(await (await client.get("/api/devices")).json(), {"devices": []})
 
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from _thread import LockType
+from collections.abc import Iterable
 import threading
 from typing import Any
 
@@ -100,7 +101,7 @@ def _validate_builtin(config: DriverConfig) -> None:
 
 
 def bind_builtin_drivers(
-    registry: DriverRegistry, *, builtins: list[str] | None = None,
+    registry: DriverRegistry, *, builtins: Iterable[str] | None = None,
 ) -> tuple[DriverRegistry, OnboardScenes]:
     """Preserve host registrations and load scenes only for an enabled provider."""
     def h6870(config: DriverConfig) -> DeviceDriver:

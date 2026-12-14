@@ -37,7 +37,10 @@ function createDriverSetup({ post, registered }) {
       if (field.maximum != null) input.max = field.maximum;
     } else {
       input.type = 'text';
-      if (field.required) input.pattern = '.*\\S.*';
+      if (field.required) {
+        input.pattern = '.*\\S.*';
+        input.title = 'Enter at least one non-whitespace character.';
+      }
     }
     if (!nested && field.name === 'pixel_count') {
       input.id = 'txtAddPixels';
