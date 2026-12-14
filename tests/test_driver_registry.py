@@ -54,6 +54,22 @@ class TestDriverRegistry(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "Unknown built-in driver"):
                 DriverRegistry(builtins=("virtual", bad))
 
+    def test_bind_builtin_enforces_selection_and_keeps_application_discovery(self):
+        registry = DriverRegistry(builtins=("h6870",))
+        scan_panel, scan_lan = Mock(), Mock()
+        registry.register("panel", Mock(), discover=scan_panel)
+        private = registry._copy()
+        factory, validate = Mock(), Mock()
+        with self.assertRaisesRegex(ValueError, "Disabled built-in driver: virtual"):
+            private._bind_builtin("virtual", factory, validate)
+        private._bind_builtin("h6870", factory, validate, discover=scan_lan)
+        self.assertEqual(private._lookup("h6870"), (factory, validate))
+        services = private._discovery_services(None, 1)
+        self.assertEqual(list(services.items()), [("h6870", scan_lan), ("panel", scan_panel)])
+        self.assertEqual(registry._discovery_services(None, 1), {"panel": scan_panel})
+        with self.assertRaisesRegex(ValueError, "Unknown device driver"):
+            registry._lookup("h6870")
+
     def test_plain_name_collections_still_extend_builtins(self):
         names = {"panel"}
         lan = {"ip": "192.0.2.1"}

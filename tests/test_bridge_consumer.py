@@ -35,6 +35,14 @@ class TestBridgeConsumer(unittest.IsolatedAsyncioTestCase):
             with self.subTest(bridge=constructor.__name__), self.assertRaisesRegex(TypeError, "same installation"):
                 constructor(object(), *args)
 
+    async def test_empty_wled_inventory_has_only_rendered_effects_without_h6870(self):
+        config = RuntimeConfig(data_dir=self.config.data_dir, auto_discover=False)
+        async with EngineRuntime(config, drivers=DriverRegistry(builtins=())) as engine:
+            wled = bridges.WledBridge(engine)
+            expected = ["Solid", *(await engine.preset_catalog())["stream_effects"]]
+            self.assertEqual((await wled._view()).effects, expected)
+            self.assertEqual(wled.build_effects([]), expected)
+
     async def test_pixel_delivery_and_wled_control(self):
         drivers = DriverRegistry(builtins=("virtual",))
         async with EngineRuntime(self.config, drivers=drivers) as engine:

@@ -382,7 +382,7 @@ If the camera adds views while a preview is computing, the next preview uses the
 
 Use `await engine.scene_catalog()` to get a `SceneCatalogSnapshot` containing `scenes` in catalog order and `favorite_scenes` as a list of labels. Each scene includes its display label, name, category, numeric code, type and whether it can be customized. The runtime returns independent copies and keeps the encoded controller payloads private.
 
-The catalog describes the bundled H6870 scenes. Check `(await target.snapshot())["capabilities"]["onboard_scenes"]` on a device before sending a scene command. A group needs support on every member, and an empty group has no capabilities.
+The catalog describes the bundled H6870 scenes. Before offering a scene, check both `(await target.snapshot())["capabilities"]["onboard_scenes"]` and the available entries in `(await engine.scene_catalog())["scenes"]`. A custom driver can support scene playback even when the host has disabled the only catalog provider. In that case the catalog is empty and the engine rejects scene requests. A group needs support on every member, and an empty group has no capabilities. If a saved group scene is unavailable at restart, the group starts off without replaying the scene.
 
 ### Manage custom presets
 

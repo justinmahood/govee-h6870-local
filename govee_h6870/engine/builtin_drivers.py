@@ -8,12 +8,20 @@ from typing import Any
 from ..devices import DeviceDriver
 from ..outputs import H6870Driver, VirtualDriver
 from ..protocol import GoveeLanClient, SceneCatalog
-from .commands import OnboardScenes
 from .driver_registry import DriverDiscovery, DriverRegistry
 from .registration import DriverConfig, validate_device_entry
 
 
 class _EmptyScenes:
+    """Keep legacy manager catalog reads available without loading a scene file."""
+
+    @property
+    def scenes(self) -> list[dict[str, Any]]:
+        return []
+
+    def all_labels(self) -> list[str]:
+        return []
+
     def find(self, query: str | int) -> None:
         return None
 
@@ -44,7 +52,7 @@ def _validate_builtin(config: DriverConfig) -> None:
 
 def bind_builtin_drivers(
     registry: DriverRegistry, client: Callable[[str], GoveeLanClient], discover: DriverDiscovery,
-) -> tuple[DriverRegistry, OnboardScenes]:
+) -> tuple[DriverRegistry, SceneCatalog | _EmptyScenes]:
     """Preserve host registrations and load scenes only for an enabled provider."""
     def h6870(config: DriverConfig) -> DeviceDriver:
         return H6870Driver(client(config.ip), reverse=config.reverse)
