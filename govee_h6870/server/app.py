@@ -12,7 +12,7 @@ from typing import Any, Mapping, Sequence
 from aiohttp import web
 
 from .._async import drain
-from ..bridges import BridgeServices, DdpArtnetReceiver, SendspinVisualizerBridge, WledBridge
+from ..bridges import BridgeConfig, BridgeServices, DdpArtnetReceiver, SendspinVisualizerBridge, WledBridge
 from ..bridges.ha_speech import HomeAssistantSpeech, PlaybackError, SpeechUnavailable
 from ..engine import (
     CalibrationConflictError, DeviceManager, EngineConfig, EngineNotRunningError, EngineRuntime,
@@ -152,8 +152,8 @@ def create_app(
             cfg = EngineConfig.from_mapping(cfg.to_dict(), data_dir=data_dir)
 
     runtime = EngineRuntime(cfg.runtime_config())
-    bridges = BridgeServices(runtime, cfg)
-    sendspin, wled = bridges.sendspin, bridges.wled
+    bridges = BridgeServices(runtime, BridgeConfig.from_engine_config(cfg))
+    sendspin = bridges.sendspin
 
     app = web.Application(middlewares=[runtime_errors])
     app[KEY_RUNTIME] = runtime
@@ -162,7 +162,7 @@ def create_app(
     app[KEY_OPTIONS] = cfg.to_dict()
     app[KEY_DDP_RX] = bridges.ddp
     app[KEY_SENDSPIN] = sendspin
-    app[KEY_WLED] = wled
+    app[KEY_WLED] = bridges.wled
     app[KEY_CONFIG] = cfg
 
     speech = HomeAssistantSpeech(cfg.data_dir)
@@ -549,8 +549,7 @@ def create_app(
             web.get("/api/devices/{id}/xmodel", handle_xmodel),
         ]
     )
-    if wled.enabled:
-        wled.attach_routes(app, include_root=False)
+    bridges.attach_routes(app)
     return app
 
 
