@@ -39,6 +39,13 @@ dev = [
 [tool.uv]
 # The lock includes the optional Sendspin extra, which requires Python 3.12.
 environments = ["python_version >= '3.12'"]
+# setup.py reads the checkout's source map when assembling the application.
+cache-keys = [
+    { file = "pyproject.toml" },
+    { file = "setup.py" },
+    { file = "setup.cfg" },
+    { file = "govee_h6870/_workspace.py" },
+]
 
 [tool.uv.workspace]
 members = ["packages/rendering", "packages/govee-h6870-control", "packages/engine", "packages/bridges"]
@@ -63,10 +70,6 @@ packages = [
     "govee_h6870.scenes",
     "govee_h6870.server",
 ]
-
-[tool.setuptools.package-dir]
-"govee_h6870.protocol" = "packages/govee-h6870-control/src/protocol"
-"govee_h6870.rendering" = "packages/rendering/src/rendering"
 
 [tool.setuptools.package-data]
 govee_h6870 = ["py.typed", "bridges/py.typed", "server/static/*"]

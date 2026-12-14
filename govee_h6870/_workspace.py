@@ -1,28 +1,38 @@
-"""Locate the sources that the application wheel combines at build time."""
+"""Source locations shared by the application build and a bare checkout."""
 
 from pathlib import Path
 
-ENGINE = Path("packages/engine/src/govee_h6870_engine")
-# Each entry pairs a shared source directory with a file present in an installed app.
-SOURCES = {
-    "govee_h6870": [
-        (Path("packages/rendering/src"), "rendering/__init__.py"),
-        (Path("packages/govee-h6870-control/src"), "protocol/__init__.py"),
-        (ENGINE, "devices.py"),
-    ],
-    "govee_h6870.bridges": [(Path("packages/bridges/src/govee_h6870_bridges"), "_api.py")],
-    "govee_h6870.engine": [(ENGINE / "engine", "_api.py")],
-    "govee_h6870.effects": [(ENGINE / "effects", "calibration.py")],
+# Each entry is a direct child of govee_h6870. Its directory must match
+# the child's name because checkout imports search the directory's parent.
+PACKAGE_DIRS = {
+    "govee_h6870.protocol": "packages/govee-h6870-control/src/protocol",
+    "govee_h6870.rendering": "packages/rendering/src/rendering",
+}
+
+# These directories provide additional modules alongside application-owned files.
+_ENGINE = Path("packages/engine/src/govee_h6870_engine")
+SHARED_MODULES = {
+    "govee_h6870": _ENGINE,
+    "govee_h6870.engine": _ENGINE / "engine",
+    "govee_h6870.effects": _ENGINE / "effects",
+    "govee_h6870.bridges": Path("packages/bridges/src/govee_h6870_bridges"),
 }
 
 
-def extend_package(paths: list[str], name: str, filename: str) -> None:
-    """Support a checkout without site packages, including direct CLI use."""
-    here = Path(filename).absolute().parent
-    for folder, marker in SOURCES[name]:
-        # Look in the installed tree before following strict editable symlinks.
-        if (here / marker).is_file():
-            continue
-        src = Path(__file__).resolve().parents[1] / folder
-        if (src / marker).is_file() and str(src) not in paths:
-            paths.append(str(src))
+def extend_package(paths: list[str], name: str) -> None:
+    """Mirror the wheel's import order when running from the source tree."""
+    # A sibling devices.py marks a complete install for all four packages.
+    # Check before following strict editable symlinks back into the checkout.
+    if Path(__file__).with_name("devices.py").is_file():
+        return
+
+    root = Path(__file__).resolve().parents[1]
+    folders = []
+    if name == "govee_h6870":
+        # Prefer the bundled libraries over the engine's standalone adapters.
+        folders.extend(Path(folder).parent for folder in PACKAGE_DIRS.values())
+    folders.append(SHARED_MODULES[name])
+    for folder in folders:
+        source = root / folder
+        if source.is_dir() and str(source) not in paths:
+            paths.append(str(source))
