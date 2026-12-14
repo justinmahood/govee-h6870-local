@@ -20,7 +20,9 @@ By default the engine includes both built-in drivers. To use only your own
 drivers, create `registry = DriverRegistry(builtins=())`, register your
 factories and pass `drivers=registry` to the runtime. Use `builtins=("virtual",)`
 to keep virtual outputs as well. Discovery then runs only your own registered
-providers.
+providers. Both choices skip the H6870 scene catalog. The engine returns
+empty onboard scenes and favorites while retaining rendered effects and
+palettes. The control library remains an installation dependency.
 
 This minimal example uses a temporary directory for settings.
 

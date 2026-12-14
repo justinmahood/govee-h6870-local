@@ -112,10 +112,17 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
 
         registry.register("panel", create, discover=scan)
         config = engine.RuntimeConfig(data_dir=self.config.data_dir)
-        with patch("socket.socket", side_effect=AssertionError("Unexpected LAN access")):
+        with (
+            patch("socket.socket", side_effect=AssertionError("Unexpected LAN access")),
+            patch.object(SceneCatalog, "_load", side_effect=AssertionError("Unexpected H6870 catalog")),
+        ):
             async with engine.EngineRuntime(config, drivers=registry) as runtime:
                 scan.assert_called_once()
                 self.assertEqual(list(runtime.devices), ["wall"])
+                self.assertEqual(await runtime.scene_catalog(), {"scenes": [], "favorite_scenes": []})
+                self.assertEqual((await runtime.control_snapshot()).favorite_scenes, ())
+                with self.assertRaisesRegex(ValueError, "Unknown scene"):
+                    await runtime.devices["wall"].command({"scene": "Classic Christmas"})
                 await runtime.discover()
                 self.assertEqual(scan.call_count, 2)
                 self.assertEqual(len(created), 1)

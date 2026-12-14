@@ -232,7 +232,7 @@ class TestVirtualInventory(unittest.TestCase):
         self.lan.return_value.close.assert_called_once()
         driver = VirtualDriver(37)
         with (
-            patch("govee_h6870.engine.driver_registry.VirtualDriver", return_value=driver),
+            patch("govee_h6870.engine.builtin_drivers.VirtualDriver", return_value=driver),
             patch.object(manager, "_save_inventory", side_effect=OSError("storage full")),
             self.assertRaisesRegex(OSError, "storage full"),
         ):

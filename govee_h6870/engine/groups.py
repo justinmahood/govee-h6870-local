@@ -14,8 +14,8 @@ from typing import TYPE_CHECKING, Any, Callable
 from ..devices import DeviceCapabilities
 from ..effects.calibration import triangulate_captures
 from ..outputs import H6870_CAPABILITIES, supports_h6870_calibration
-from ..protocol import LED_COUNT, PALETTES, RAZER_COUNT, SceneCatalog
-from ..rendering import Point3D, RGB
+from ..protocol import LED_COUNT, RAZER_COUNT
+from ..rendering import PALETTES, Point3D, RGB
 from ..rendering.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
 from ..rendering.composer import ComposedEffectRenderer, EffectPreset
 from ..rendering.geometry import (
@@ -29,7 +29,7 @@ from ..rendering.geometry import (
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 from .arbiter import SYNC_POLICIES, FrameSource
 from .camera_map import CalibrationConflictError, camera_metadata, decode_camera_map
-from .commands import MAX_CUSTOM_COLORS, normalize_command
+from .commands import MAX_CUSTOM_COLORS, OnboardScenes, normalize_command
 from .config import atomic_write_json
 from .pacing import FramePacer
 from .presets import PresetStore
@@ -176,7 +176,7 @@ class StrandGroup:
         member_ids: list[str],
         *,
         manager: DeviceManager,
-        catalog: SceneCatalog,
+        catalog: OnboardScenes,
         preset_store: PresetStore,
         data_dir: Path,
         on_change: Callable[[StrandGroup], None],

@@ -10,10 +10,10 @@ from unittest.mock import AsyncMock, Mock
 
 if find_spec("govee_h6870") is None:
     from govee_h6870_bridges import BridgeConfig, BridgeServices
-    from govee_h6870_engine import AudioState, EngineRuntime, RuntimeConfig
+    from govee_h6870_engine import AudioState, DriverRegistry, EngineRuntime, RuntimeConfig
 else:
     from govee_h6870.bridges import BridgeConfig, BridgeServices
-    from govee_h6870.engine import AudioState, EngineRuntime, RuntimeConfig
+    from govee_h6870.engine import AudioState, DriverRegistry, EngineRuntime, RuntimeConfig
 
 
 class TestBridgeConsumer(unittest.IsolatedAsyncioTestCase):
@@ -24,7 +24,9 @@ class TestBridgeConsumer(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_pixel_delivery_and_wled_control(self):
-        async with EngineRuntime(self.config) as engine:
+        drivers = DriverRegistry(builtins=("virtual",))
+        async with EngineRuntime(self.config, drivers=drivers) as engine:
+            self.assertEqual((await engine.scene_catalog())["scenes"], [])
             desk = engine.devices["desk"]
             config = BridgeConfig(ddp_port=4048, artnet_port=6454, wled_enabled=True)
             services = BridgeServices(engine, config)

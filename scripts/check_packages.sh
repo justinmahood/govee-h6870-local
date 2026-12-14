@@ -116,6 +116,7 @@ for path in dist.files:
 assert engine.AudioState is AudioState
 assert engine.FrameOutput is FrameOutput
 assert protocol.GoveeLanClient is control.GoveeLanClient
+assert protocol.PALETTES is control.PALETTES
 assert protocol.SceneCatalog is control.SceneCatalog
 for name in engine.__all__:
     getattr(engine, name)

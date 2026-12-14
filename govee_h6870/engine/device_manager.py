@@ -19,20 +19,16 @@ from .._async import post_to_loop
 from ..devices import DeviceCapabilities, DeviceDriver
 from ..effects.calibration import triangulate_captures
 from ..outputs import H6870Driver, VirtualDriver, supports_h6870_calibration
-from ..protocol import (
-    PALETTES,
-    GoveeLanClient,
-    SceneCatalog,
-    discover,
-)
-from ..rendering import Frame, Point3D, RGB, check_frame_size, generate_cone_spiral, rotate_points_z
+from ..protocol import GoveeLanClient, discover
+from ..rendering import PALETTES, Frame, Point3D, RGB, check_frame_size, generate_cone_spiral, rotate_points_z
 from ..rendering.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
 from ..rendering.composer import ComposedEffectRenderer, EffectPreset
 from ..rendering.geometry import normalize_yaw_deg
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
+from .builtin_drivers import bind_builtin_drivers
 from .camera_map import CalibrationConflictError, camera_metadata, decode_camera_map
-from .commands import normalize_command
+from .commands import OnboardScenes, normalize_command
 from .config import atomic_write_json
 from .driver_registry import DriverDiscovery, DriverRegistry, close_after_failure, discovery_replies
 from .events import EventBuffer
@@ -148,7 +144,7 @@ class H6870Device:
         device_id: str,
         ip: str,
         name: str,
-        catalog: SceneCatalog,
+        catalog: OnboardScenes,
         data_dir: Path,
         on_change: Callable[[H6870Device], None],
         sku: str = "H6870",
@@ -1448,12 +1444,11 @@ class DeviceManager:
         if drivers is not None and not isinstance(drivers, DriverRegistry):
             raise TypeError("drivers must be a DriverRegistry")
         registry = drivers if drivers is not None else DriverRegistry()
-        self._drivers = registry._with_builtins(lambda ip: GoveeLanClient(ip), _discover_lan)
+        self._drivers, self.catalog = bind_builtin_drivers(registry, lambda ip: GoveeLanClient(ip), _discover_lan)
         # Serialize creators independently from snapshots and unrelated edits.
         self._registration_lock = threading.RLock()
         self.data_dir = data_dir
         self.data_dir.mkdir(parents=True, exist_ok=True)
-        self.catalog = SceneCatalog()
         self.preset_store = PresetStore(self.data_dir)
         self.devices: dict[str, H6870Device] = {}
         self.groups: dict[str, StrandGroup] = {}

@@ -9,9 +9,7 @@ import threading
 from typing import Any, TypeAlias
 
 from ..devices import DeviceCapabilities, DeviceDriver
-from ..outputs import H6870Driver, VirtualDriver
-from ..protocol import GoveeLanClient
-from .registration import BUILTIN_DRIVERS, DriverConfig, copy_config, validate_device_entry
+from .registration import BUILTIN_DRIVERS, DriverConfig, copy_config
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -39,24 +37,6 @@ def close_after_failure(close: Callable[[], None], error: BaseException) -> None
     except Exception as secondary:
         error.add_note(f"Cleanup also failed: {secondary!r}")
         _LOGGER.warning("Cleanup after driver registration failure raised %r", secondary)
-
-
-def _validate_builtin(config: DriverConfig) -> None:
-    row: dict[str, Any] = {
-        "driver": config.driver, "device_id": config.device_id, "name": config.name, "sku": config.sku,
-        "reverse": config.reverse, "turns": config.turns, "top_down": config.top_down,
-    }
-    if config.driver == "virtual":
-        if config.ip or config.hardware_id is not None or set(config.options) != {"pixel_count"}:
-            raise ValueError("Expected a virtual driver with only a pixel_count option")
-        row["pixel_count"] = config.options["pixel_count"]
-    else:
-        if config.options:
-            raise ValueError("H6870 drivers do not accept options")
-        row.update(ip=config.ip, hardware_id=config.hardware_id)
-    _, key = validate_device_entry(row)
-    if config.driver == "h6870" and key != config.ip:
-        raise ValueError("Expected a normalized IPv4 address")
 
 
 class DriverRegistry:
@@ -124,21 +104,17 @@ class DriverRegistry:
             result._discoverers = self._discoverers.copy()
         return result
 
-    def _with_builtins(self, client: Callable[[str], GoveeLanClient], discover: DriverDiscovery) -> DriverRegistry:
-        """Bind the host's LAN transport without modifying application registrations."""
-        def h6870(config: DriverConfig) -> DeviceDriver:
-            return H6870Driver(client(config.ip), reverse=config.reverse)
-
-        def virtual(config: DriverConfig) -> DeviceDriver:
-            return VirtualDriver(config.options["pixel_count"], reverse=config.reverse)
-
-        result = self._copy()
-        if "h6870" in self._builtins:
-            result._discoverers = {"h6870": discover, **result._discoverers}
-            result._factories["h6870"] = (h6870, _validate_builtin)
-        if "virtual" in self._builtins:
-            result._factories["virtual"] = (virtual, _validate_builtin)
-        return result
+    def _bind_builtin(
+        self, name: str, factory: DriverFactory, validate: DriverValidator,
+        *, discover: DriverDiscovery | None = None,
+    ) -> None:
+        """Install a selected built-in on the engine's private registry copy."""
+        if name not in self._builtins:
+            raise ValueError(f"Disabled built-in driver: {name}")
+        with self._lock:
+            self._factories[name] = (factory, validate)
+            if discover is not None:
+                self._discoverers = {name: discover, **self._discoverers}
 
     def _lookup(self, name: str) -> tuple[DriverFactory, DriverValidator | None]:
         with self._lock:

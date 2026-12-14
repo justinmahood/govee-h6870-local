@@ -71,7 +71,7 @@ async def measure(fps, seconds, loaded):
         address = receiver.getsockname()
         cfg = RuntimeConfig(data_dir=Path(tmp), auto_discover=False)
         driver = TimedDriver()
-        registry = DriverRegistry()
+        registry = DriverRegistry(builtins=())
         registry.register("timed", lambda config: driver)
         async with EngineRuntime(cfg, drivers=registry) as engine:
             target = await engine.add_device({"driver": "timed", "device_id": "bench"})
