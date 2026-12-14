@@ -22,7 +22,7 @@ sendspin = ["aiosendspin>=13.0.0,<14.0"]
 
 [tool.hatch.build]
 include = [
-    "/__init__.py", "/_host.py", "/ddp.py", "/sendspin.py", "/services.py", "/wled.py", "/py.typed",
+    "/__init__.py", "/_host.py", "/ddp.py", "/identity.py", "/sendspin.py", "/services.py", "/wled.py", "/py.typed",
 ]
 
 [tool.hatch.build.targets.sdist.force-include]

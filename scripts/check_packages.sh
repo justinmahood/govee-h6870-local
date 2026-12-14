@@ -18,7 +18,7 @@ cp -R "$tmp/bundle/govee_h6870/rendering" "$tmp/rendering"
 cp -R "$tmp/bundle/govee_h6870" "$tmp/engine"
 cp -R "$tmp/bundle/govee_h6870/bridges" "$tmp/bridges"
 cmp LICENSE "$tmp/bridges/standalone/LICENSE"
-cp tests/test_bridge_consumer.py "$tmp/tests/"
+cp tests/test_bridge_consumer.py tests/test_bridge_identity.py "$tmp/tests/"
 cp tests/test_control.py tests/test_rendering.py tests/test_outputs.py tests/test_headless.py tests/test_engine_consumer.py \
   tests/test_events.py tests/test_inventory.py tests/test_driver_registry.py tests/test_runtime_drivers.py \
   tests/test_readback.py tests/test_readback_concurrency.py tests/test_recovery_policy.py \
@@ -209,7 +209,7 @@ for name in bridges.__all__:
     getattr(bridges, name)
 dist = distribution("govee-h6870-bridges")
 assert not dist.entry_points and bridges.ddp.VERSION == bridges.sendspin.VERSION == dist.version
-modules = {"__init__.py", "_host.py", "ddp.py", "services.py", "sendspin.py", "wled.py", "py.typed"}
+modules = {"__init__.py", "_host.py", "ddp.py", "identity.py", "services.py", "sendspin.py", "wled.py", "py.typed"}
 with tarfile.open(next(Path("bridges-dist").glob("*.tar.gz"))) as archive:
     sources = {Path(m.name).relative_to(Path(m.name).parts[0]).as_posix()
                for m in archive.getmembers() if m.isfile()}
@@ -232,7 +232,7 @@ with patch("importlib.metadata.version", side_effect=PackageNotFoundError("govee
     import govee_h6870_bridges as bridges
 assert bridges.ddp.VERSION == bridges.sendspin.VERSION == "0+unknown"
 PY
-bridges-env/bin/python -I -m unittest discover -s tests -p test_bridge_consumer.py
+bridges-env/bin/python -I -m unittest discover -s tests -p 'test_bridge_*.py'
 
 bundle-env/bin/python -I - <<'PY'
 from importlib.metadata import distribution

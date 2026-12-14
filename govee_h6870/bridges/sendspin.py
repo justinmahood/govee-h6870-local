@@ -22,6 +22,7 @@ from ._bindings import (
     EngineRuntime, atomic_write_text, drain,
 )
 from ._host import resolve_runtime, status_publisher
+from .identity import BridgeIdentity, check_identity
 
 if TYPE_CHECKING:
     from aiosendspin.noise import Identity
@@ -100,7 +101,7 @@ def decode_sendspin_peak(peak_strength: int) -> float:
 
 
 class SendspinVisualizerBridge:
-    """Connects to Music Assistant's Sendspin server and feeds audio-reactive frames to H6870s."""
+    """Connects to Music Assistant's Sendspin server and supplies the engine with live audio."""
 
     def __init__(
         self,
@@ -110,7 +111,11 @@ class SendspinVisualizerBridge:
         data_dir: Path,
         enabled: bool = True,
         latency_ms: int = 0,
+        *, identity: BridgeIdentity | None = None,
     ) -> None:
+        check_identity(identity)
+        self._product_name = identity.model if identity else "Govee H6870 Tree"
+        self._manufacturer = identity.manufacturer if identity else "Govee Local Engine"
         runtime = resolve_runtime(manager, "SendspinVisualizerBridge")
         self._publish = status_publisher(manager, "sendspin")
         self.audio_input = None if runtime is not None else AudioInput(cast("DeviceManager", manager), "sendspin")
@@ -399,8 +404,8 @@ class SendspinVisualizerBridge:
                     roles=[Roles.VISUALIZER, Roles.COLOR],
                     pairing_store=store,
                     device_info=DeviceInfo(
-                        product_name="Govee H6870 Tree",
-                        manufacturer="Govee Local Engine",
+                        product_name=self._product_name,
+                        manufacturer=self._manufacturer,
                         software_version=VERSION,
                     ),
                     visualizer_support=vis_support,

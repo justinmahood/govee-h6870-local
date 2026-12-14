@@ -43,6 +43,34 @@ async def main():
 asyncio.run(main())
 ```
 
+## Controller identification
+
+Embedded hosts can supply one `BridgeIdentity` to the enabled bridges.
+
+```python
+from govee_h6870_bridges import BridgeConfig, BridgeIdentity
+
+config = BridgeConfig(
+    identity=BridgeIdentity(
+        name="Studio lights", manufacturer="Example", model="RGB panel", mdns_prefix="studio",
+    ),
+    ddp_port=4048, wled_enabled=True, wled_port=8080, wled_mdns=True,
+)
+```
+
+DDP reports the manufacturer and model. Sendspin uses them in its device
+information and keeps the separately configured `sendspin_name`. WLED uses
+the model as its product and the name for the controller, leaving real segment
+names intact. Its mDNS hostname adds the last six MAC digits to the prefix.
+Use a host label of at most 56 ASCII letters, digits and internal hyphens.
+The other fields accept nonblank printable text up to 128 UTF-8 bytes each.
+
+Omit `identity` to retain the existing Govee metadata and WLED naming by the
+first registered device. Changing these labels preserves the saved WLED MAC
+and Sendspin pairing identity. Direct bridge constructors also accept `identity=`.
+
+## Lifecycle
+
 Construct a fresh service for each lifetime. Exit its context before closing
 the runtime so workers can finish and release the active inputs. To use the
 application bundle instead, change both imports to `govee_h6870.bridges` and

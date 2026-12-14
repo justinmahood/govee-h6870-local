@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, cast
 
 from ._bindings import VERSION, EngineRuntime, PixelInput, PixelTarget, pixel_spans
 from ._host import EMPTY_INVENTORY_PIXELS, resolve_runtime
+from .identity import BridgeIdentity, check_identity
 
 if TYPE_CHECKING:
     from ._bindings import DeviceManager
@@ -49,7 +50,13 @@ def _make_udp_socket(port: int) -> socket.socket:
 class DdpArtnetReceiver:
     """Assemble DDP and Art-Net frames on one worker for the engine pixel input."""
 
-    def __init__(self, manager: DeviceManager | EngineRuntime, ddp_port: int = 4048, artnet_port: int = 6454) -> None:
+    def __init__(
+        self, manager: DeviceManager | EngineRuntime, ddp_port: int = 4048, artnet_port: int = 6454,
+        *, identity: BridgeIdentity | None = None,
+    ) -> None:
+        check_identity(identity)
+        self._manufacturer = identity.manufacturer if identity else "GoveeH6870Addon"
+        self._model = identity.model if identity else "H6870"
         runtime = resolve_runtime(manager, "DdpArtnetReceiver")
         self.pixel_input = None if runtime is not None else PixelInput(cast("DeviceManager", manager))
         self.ddp_port = ddp_port
@@ -107,7 +114,10 @@ class DdpArtnetReceiver:
         flags1, _f2, _dt, dest_id, offset, length = struct.unpack("!BBBBIH", data[:10])
         if flags1 & DDP_FLAG_QUERY:
             reply_obj = (
-                {"status": {"man": "GoveeH6870Addon", "mod": "H6870", "ver": VERSION, "push": True, "num_leds": total_leds}}
+                {"status": {
+                    "man": self._manufacturer, "mod": self._model, "ver": VERSION,
+                    "push": True, "num_leds": total_leds,
+                }}
                 if dest_id == DDP_ID_STATUS
                 else {"config": {"num_leds": total_leds, "ports": [{"port": 0, "ts": 0, "l": total_leds}]}}
             )
