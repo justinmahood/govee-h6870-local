@@ -6,8 +6,11 @@ from typing import TYPE_CHECKING
 # A checkout also supports direct CLI and python -S use. The application
 # wheel already has these modules in place via setuptools' package-dir.
 _here = _Path(__file__).resolve().parent
-if not (_here / "rendering" / "__init__.py").is_file():
-    __path__.append(str(_here.parent / "packages" / "rendering" / "src"))
+for _module, _project in (("rendering", "rendering"), ("protocol", "govee-h6870-control")):
+    if not (_here / _module / "__init__.py").is_file():
+        _src = _here.parent / "packages" / _project / "src"
+        if (_src / _module / "__init__.py").is_file():
+            __path__.append(str(_src))
 
 if TYPE_CHECKING:
     from .protocol import (

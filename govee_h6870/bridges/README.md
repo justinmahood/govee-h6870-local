@@ -13,7 +13,7 @@ Govee LAN devices should declare `govee-h6870-engine[h6870]` explicitly.
 From a checkout, install all four projects together.
 
 ```bash
-python -m pip install ./govee_h6870/protocol ./packages/rendering "./govee_h6870[h6870]" ./govee_h6870/bridges
+python -m pip install ./packages/govee-h6870-control ./packages/rendering "./govee_h6870[h6870]" ./govee_h6870/bridges
 ```
 
 An existing control installation still enables H6870 discovery by default.

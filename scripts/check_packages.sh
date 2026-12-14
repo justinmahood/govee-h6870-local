@@ -9,7 +9,7 @@ trap 'rm -rf "$tmp"' EXIT
 mkdir "$tmp/tests"
 bash scripts/stage_bundle.sh "$tmp/bundle"
 cp examples/rgb_output.py examples/standalone_engine.py "$tmp/"
-cp -R "$tmp/bundle/govee_h6870/protocol" "$tmp/control"
+cp -R "$tmp/bundle/packages/govee-h6870-control" "$tmp/control"
 cp -R "$tmp/bundle/packages/rendering" "$tmp/rendering"
 cp -R "$tmp/bundle/govee_h6870" "$tmp/engine"
 cp -R "$tmp/bundle/govee_h6870/bridges" "$tmp/bridges"

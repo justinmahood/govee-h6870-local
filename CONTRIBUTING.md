@@ -64,7 +64,7 @@ in sync with the checkout paths in `govee_h6870/__init__.py` so that CLI tools s
 work without an installation. Shared contract tests stay in `tests/` and run against
 the application and the individual wheels.
 
-- Keep device protocols, onboard scenes and physical pixel mapping in `govee_h6870/protocol/`. This directory builds independently. Use relative imports within it and keep Bluetooth dependencies in `ble.py`.
+- Keep device protocols, onboard scenes and physical pixel mapping in `packages/govee-h6870-control/src/protocol/`. Use relative imports within it and keep Bluetooth dependencies in `ble.py`.
 - Keep geometry, effects, audio features, preset rendering and logical frame interfaces in `packages/rendering/src/rendering/`. Use relative imports for its own modules. Derive frame length from the points. Keep its `colors.py` in sync with `protocol/colors.py`. Use `FrameOutput` for frame-only consumers.
 - Keep camera solvers in `govee_h6870/effects/` and the historical map format in `govee_h6870/_legacy_calibration.py`. Use the renderer directly for new effects. Audio acquisition belongs in bridges and preset persistence belongs in the engine.
 - Keep managed device contracts in `govee_h6870/devices.py` and the public output imports in `govee_h6870/outputs.py`. Keep the optional H6870 adapter in `govee_h6870/_h6870_output.py`. In `govee_h6870/engine/`, keep inventory validation in `registration.py`, application factory registration in `driver_registry.py` and built-in factories and catalog selection in `builtin_drivers.py`. Run `test_drivers.py`, `test_driver_registry.py` and `test_runtime_drivers.py` when changing controller sequencing, registration or lifecycle handling.

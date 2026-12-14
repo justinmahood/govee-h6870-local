@@ -50,10 +50,10 @@ See [Music Assistant and external sync](addon_h6870_engine/DOCS.md#music-assista
 
 ## Use the Python library or CLI
 
-For direct device control, install the [standalone library](govee_h6870/protocol/README.md) from a checkout. It includes LAN discovery, Razer streaming and the onboard scene catalog. Bluetooth support is available with `"./govee_h6870/protocol[ble]"`.
+For direct device control, install the [standalone library](packages/govee-h6870-control/README.md) from a checkout. It includes LAN discovery, Razer streaming and the onboard scene catalog. Bluetooth support is available with `"./packages/govee-h6870-control[ble]"`.
 
 ```bash
-python -m pip install ./govee_h6870/protocol
+python -m pip install ./packages/govee-h6870-control
 ```
 
 To play a scene on a strand with a known IP, use the following Python code.
@@ -89,7 +89,7 @@ python -m pip install ./packages/rendering ./govee_h6870
 python examples/standalone_engine.py
 ```
 
-For Govee LAN control, use `govee-h6870-engine[h6870]` in your requirements. From a checkout, run `python -m pip install ./govee_h6870/protocol ./packages/rendering "./govee_h6870[h6870]"`. The engine detects an existing control installation at import time. The full application and Home Assistant add-on continue to include it.
+For Govee LAN control, use `govee-h6870-engine[h6870]` in your requirements. From a checkout, run `python -m pip install ./packages/govee-h6870-control ./packages/rendering "./govee_h6870[h6870]"`. The engine detects an existing control installation at import time. The full application and Home Assistant add-on continue to include it.
 
 The [standalone example](examples/standalone_engine.py) feeds a double helix into a virtual strand, then releases the input and checks that the manual color returns. For a minimal offline setup, use a fresh directory and disable discovery.
 
@@ -133,7 +133,7 @@ The [standalone bridges](govee_h6870/bridges/README.md) add DDP, Art-Net, WLED a
 python -m pip install ./packages/rendering ./govee_h6870 ./govee_h6870/bridges
 ```
 
-From bridges 0.2 onward, this installation supports virtual and custom drivers. For Govee LAN devices, include `./govee_h6870/protocol` and use `"./govee_h6870[h6870]"` for the engine as shown above. The bundled application and Home Assistant add-on continue to include the driver.
+From bridges 0.2 onward, this installation supports virtual and custom drivers. For Govee LAN devices, include `./packages/govee-h6870-control` and use `"./govee_h6870[h6870]"` for the engine as shown above. The bundled application and Home Assistant add-on continue to include the driver.
 
 Use `BridgeServices(engine, BridgeConfig(ddp_port=4048))` from `govee_h6870_bridges` for DDP alone. A new `BridgeConfig()` leaves listeners disabled. Enter the service's `running()` context inside the engine context. See the [bridge example and optional dependencies](govee_h6870/bridges/README.md).
 

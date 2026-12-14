@@ -294,8 +294,13 @@ def _read_dotenv_var(key: str) -> str:
     candidates = [Path.cwd() / ".env"]
     # The checkout's CLI scripts also support a repository-level .env.
     source = Path(__file__).resolve().parent
-    root = source.parent.parent
-    if (source / "pyproject.toml").is_file() and (root / "pyproject.toml").is_file():
+    project = source.parent.parent
+    root = project.parent.parent
+    if (
+        source == root / "packages" / "govee-h6870-control" / "src" / "protocol"
+        and (project / "pyproject.toml").is_file()
+        and (root / "pyproject.toml").is_file()
+    ):
         candidates.append(root / ".env")
     for path in candidates:
         if not path.is_file():

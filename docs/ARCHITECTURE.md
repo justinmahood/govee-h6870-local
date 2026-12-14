@@ -36,11 +36,11 @@ flowchart LR
 
 ## Component boundaries
 
-The [control library](../govee_h6870/protocol/README.md) owns discovery, LAN and optional BLE commands, scene data and encoding, and the mapping between 250 physical LEDs and 243 Razer pixels. It has no imports from the engine, renderers, bridges or Home Assistant. A client that sends frames directly owns its timing and must coordinate access to the device.
+The [control library](../packages/govee-h6870-control/README.md) owns discovery, LAN and optional BLE commands, scene data and encoding, and the mapping between 250 physical LEDs and 243 Razer pixels. It has no imports from the engine, renderers, bridges or Home Assistant. A client that sends frames directly owns its timing and must coordinate access to the device.
 
 | Build directory | Distribution | Python import | Contents |
 | --- | --- | --- | --- |
-| `govee_h6870/protocol/` | `govee-h6870-control` | `govee_h6870_control` | Standalone device control |
+| `packages/govee-h6870-control/` | `govee-h6870-control` | `govee_h6870_control` | Standalone device control |
 | `packages/rendering/` | `govee-h6870-rendering` | `govee_h6870_rendering` | Logical frames, effects, music, presets and xLights export |
 | `govee_h6870/` | `govee-h6870-engine` | `govee_h6870_engine` | Headless runtime, device drivers, groups, presets, calibration and live inputs |
 | `govee_h6870/bridges/` | `govee-h6870-bridges` | `govee_h6870_bridges` | DDP, Art-Net, WLED and Sendspin |
