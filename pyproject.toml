@@ -64,10 +64,6 @@ packages = [
     "govee_h6870.server",
 ]
 
-[tool.setuptools.package-dir]
-"govee_h6870.protocol" = "packages/govee-h6870-control/src/protocol"
-"govee_h6870.rendering" = "packages/rendering/src/rendering"
-
 [tool.setuptools.package-data]
 govee_h6870 = ["py.typed", "bridges/py.typed", "server/static/*"]
 "govee_h6870.protocol" = ["py.typed", "scenes_h6870_raw.json"]

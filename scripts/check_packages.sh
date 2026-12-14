@@ -462,19 +462,24 @@ PY
 bundle-env/bin/python -I rgb_output.py
 bundle-env/bin/python -I standalone_engine.py
 
-# Exercise the application from outside its source tree. Strict editable
+# Exercise each workspace project from outside its source tree. Strict editable
 # installs link the bundled modules into a separate tree beside __init__.py.
 python -m venv editable-env
 for mode in default strict; do
   python - "$mode" <<'PY'
 from build import ProjectBuilder
+from pathlib import Path
 import sys
+import tomllib
 
 mode = sys.argv[1]
 settings = {"editable_mode": "strict"} if mode == "strict" else {}
-ProjectBuilder("bundle").build("editable", f"{mode}-dist", config_settings=settings)
+root = Path("bundle")
+workspace = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["uv"]["workspace"]
+for project in [root, *(root / member for member in workspace["members"])]:
+    ProjectBuilder(project).build("editable", f"{mode}-dist", config_settings=settings)
 PY
-  editable-env/bin/python -I -m pip install --no-index --no-deps --force-reinstall "$mode-dist"/*.whl
+  editable-env/bin/python -I -m pip install --no-index --no-deps --force-reinstall "$mode-dist"/govee_h6870-*.whl
   editable-env/bin/python -I - "$mode" <<'PY'
 import importlib
 import importlib.util
@@ -486,7 +491,10 @@ from govee_h6870 import bridges, devices, engine, outputs, protocol, rendering
 from govee_h6870.effects import calibration
 from govee_h6870.engine import runtime
 
+for project in ("bridges", "engine", "rendering", "control"):
+    assert importlib.util.find_spec(f"govee_h6870_{project}") is None
 assert bridges._bindings.EngineRuntime is engine.EngineRuntime
+assert engine.FrameOutput is rendering.FrameOutput
 assert importlib.util.find_spec("govee_h6870.bridges.ha_speech") is not None
 assert runtime.EngineRuntime is engine.EngineRuntime
 assert devices.DeviceCapabilities is engine.DeviceCapabilities
@@ -505,6 +513,40 @@ assert len(app.SceneCatalog().scenes) == 161
 assert app.Point3D is rendering.Point3D
 for library in (protocol, rendering):
     assert files(library).joinpath("py.typed").is_file()
+PY
+
+  # Resolve the editable dependency chain from bridges down to rendering.
+  python -m venv "$mode-libs"
+  python_bin="$mode-libs/bin/python"
+  "$python_bin" -I -m pip install --no-index --find-links "$mode-dist" govee-h6870-bridges
+  "$python_bin" -I - <<'PY'
+from importlib.util import find_spec
+import govee_h6870_bridges as bridges
+import govee_h6870_engine as engine
+from govee_h6870_rendering.audio_features import AudioState
+
+for name in ("govee_h6870", "govee_h6870_control", "govee_h6870_engine.engine.server",
+             "govee_h6870_bridges.ha_speech"):
+    assert find_spec(name) is None, name
+assert engine.DriverRegistry().enabled_builtins == {"virtual"}
+assert bridges._bindings.EngineRuntime is engine.EngineRuntime
+assert bridges._bindings.AudioState is engine.AudioState is AudioState
+PY
+  "$python_bin" -I -m pip install --no-index --find-links "$mode-dist" govee-h6870 'govee-h6870-engine[h6870]'
+  "$python_bin" -I -m pip check
+  "$python_bin" -I - <<'PY'
+import govee_h6870_bridges as bridges
+import govee_h6870_control as control
+import govee_h6870_engine as engine
+from govee_h6870_engine import protocol
+from govee_h6870 import bridges as app_bridges, engine as app_engine, protocol as app_protocol
+
+assert engine.DriverRegistry().enabled_builtins == {"virtual", "h6870"}
+assert protocol.SceneCatalog is control.SceneCatalog
+assert app_protocol.SceneCatalog is not control.SceneCatalog
+assert app_bridges._bindings.EngineRuntime is app_engine.EngineRuntime
+assert bridges._bindings.EngineRuntime is engine.EngineRuntime
+assert engine.EngineRuntime is not app_engine.EngineRuntime
 PY
 done
 echo "Verified control, rendering, engine and bridges with and without H6870, and the application bundle."

@@ -4,7 +4,7 @@ from typing import TYPE_CHECKING
 
 from ._workspace import extend_package as _extend_package
 
-_extend_package(__path__, __name__, __file__)
+_extend_package(__path__, __name__)
 del _extend_package
 
 if TYPE_CHECKING:

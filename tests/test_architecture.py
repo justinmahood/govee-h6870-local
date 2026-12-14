@@ -259,7 +259,7 @@ class TestPublicLibrarySurface(unittest.TestCase):
         for root in govee_h6870.__path__:
             packages.update(_source_packages(Path(root)))
         self.assertEqual(packages, set(build["packages"]))
-        for module, directory in build["package-dir"].items():
+        for module, directory in govee_h6870._workspace.PACKAGE_DIRS.items():
             with self.subTest(module=module):
                 spec = find_spec(module)
                 self.assertIsNotNone(spec, module)
@@ -282,6 +282,24 @@ class TestPublicLibrarySurface(unittest.TestCase):
                 self.assertIsNotNone(spec)
                 self.assertIsNotNone(spec.origin)
                 self.assertEqual(Path(spec.origin).resolve(), path)
+
+    def test_only_application_adapters_shadow_shared_modules(self) -> None:
+        from govee_h6870._workspace import SHARED_MODULES
+
+        shadowed = set()
+        for package, directory in SHARED_MODULES.items():
+            for path in (ROOT / directory).glob("*.py"):
+                if path.name == "__init__.py":
+                    continue
+                name = f"{package}.{path.stem}"
+                spec = find_spec(name)
+                self.assertIsNotNone(spec, name)
+                self.assertIsNotNone(spec.origin, name)
+                if Path(spec.origin).resolve() != path:
+                    shadowed.add(name)
+        self.assertEqual(shadowed, {
+            "govee_h6870._installation", "govee_h6870.protocol", "govee_h6870.bridges._bindings",
+        })
 
     def test_package_walk_stops_at_non_package_directories(self) -> None:
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))

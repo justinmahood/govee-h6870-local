@@ -62,17 +62,22 @@ Its `src/govee_h6870_engine` tree includes the runtime, drivers, solvers and lig
 imports of the standalone renderer and optional control package. The application
 keeps the legacy server launcher and its own compatibility exports. Its
 [build command](setup.py) and [checkout imports](govee_h6870/_workspace.py) share a
-source map so they use the same runtime files.
+source map so they use the same runtime files. The packaging checks exercise
+both default and strict editable installs. They start with the application in
+one environment and the standalone bridges in another, then install all five
+projects together and check which engine each bridge uses.
 
 In a fresh environment use `python -m pip install -e ./packages/rendering -e ./packages/engine -e ./packages/bridges` to test the standalone engine and bridges without control. The root application still supports `pip install -e ".[server]"`.
 
 ## Where changes belong
 
-Each project under `packages/` owns its source tree. The root build maps that source
-into the self-contained application wheel. Keep its package list and directory mappings
-in sync with the checkout paths in `govee_h6870/_workspace.py` so that CLI tools still
-work without an installation. Shared contract tests stay in `tests/` and run against
-the application and the individual wheels.
+Each project under `packages/` owns its source tree. The root `pyproject.toml` lists
+the application packages and their data files. In `govee_h6870/_workspace.py`,
+`PACKAGE_DIRS` maps whole packages and `SHARED_MODULES` maps directories that
+contribute Python modules alongside application code. Application modules and
+complete packages take precedence over standalone adapters. The architecture
+tests check for unintended name collisions. Shared contract tests stay in
+`tests/` and run against the application and the individual wheels.
 
 - Keep device protocols, onboard scenes and physical pixel mapping in `packages/govee-h6870-control/src/protocol/`. Use relative imports within it and keep Bluetooth dependencies in `ble.py`.
 - Keep geometry, effects, audio features, preset rendering and logical frame interfaces in `packages/rendering/src/rendering/`. Use relative imports for its own modules. Derive frame length from the points. Keep its `colors.py` in sync with `protocol/colors.py`. Use `FrameOutput` for frame-only consumers.
