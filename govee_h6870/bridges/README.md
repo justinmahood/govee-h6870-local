@@ -7,6 +7,10 @@ standalone engine in a Python 3.11+ host. Install from the repository root.
 python -m pip install ./govee_h6870/protocol ./govee_h6870/rendering ./govee_h6870 ./govee_h6870/bridges
 ```
 
+The bridges currently require the control library. With engine 0.2 this also
+enables the H6870 driver by default. Pass `DriverRegistry(builtins=("virtual",))`
+to the runtime as `drivers` for virtual and custom drivers only.
+
 Use `"./govee_h6870/bridges[server]"` for WLED HTTP and mDNS support, or
 `"./govee_h6870/bridges[sendspin]"` for Music Assistant. DDP, Art-Net and
 AudioSync need no extras. The Home Assistant speech adapter stays in the app.

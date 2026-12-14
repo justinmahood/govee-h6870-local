@@ -10,7 +10,9 @@ from typing import Any, TypeAlias
 
 from ..devices import DeviceCapabilities, DeviceDriver
 from .recovery import RecoveryPolicy
-from .registration import BUILTIN_DRIVERS, DriverConfig, copy_config
+from .registration import (
+    AVAILABLE_BUILTINS, BUILTIN_DRIVERS, CONTROL_REQUIRED, DriverConfig, copy_config, installation_hint,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -43,7 +45,7 @@ def close_after_failure(close: Callable[[], None], error: BaseException) -> None
 class DriverRegistry:
     """A set of trusted factory functions. Each engine takes its own copy."""
 
-    def __init__(self, *, builtins: Iterable[str] = BUILTIN_DRIVERS) -> None:
+    def __init__(self, *, builtins: Iterable[str] = AVAILABLE_BUILTINS) -> None:
         """Choose built-in drivers independently of application registrations and discovery."""
         # A mapping such as {"h6870": False} would enable LAN discovery by its key.
         if isinstance(builtins, (Mapping, str, bytes, bytearray)):
@@ -52,6 +54,8 @@ class DriverRegistry:
         for name in builtins:
             if not isinstance(name, str) or name not in BUILTIN_DRIVERS:
                 raise ValueError(f"Unknown built-in driver: {name!r}")
+            if name not in AVAILABLE_BUILTINS:
+                raise ValueError(CONTROL_REQUIRED)
             selected.add(name)
         self._builtins = frozenset(selected)
         self._lock = threading.Lock()
@@ -101,7 +105,8 @@ class DriverRegistry:
             if driver is None:
                 return self._discoverers.copy()
             if not isinstance(driver, str) or driver not in self._discoverers:
-                raise ValueError(f"No discovery service for driver {driver!r}")
+                hint = installation_hint(driver) if isinstance(driver, str) else ""
+                raise ValueError(f"No discovery service for driver {driver!r}{hint}")
             return {driver: self._discoverers[driver]}
 
     @property

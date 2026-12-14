@@ -20,7 +20,7 @@ class TestH6870Driver(unittest.TestCase):
     def setUp(self):
         self.client = Mock(spec=GoveeLanClient)
         self.driver = H6870Driver(self.client, reverse=True)
-        self.clock = self.enterContext(patch("govee_h6870.outputs.time"))
+        self.clock = self.enterContext(patch("govee_h6870._h6870_output.time"))
         self.clock.monotonic.return_value = 0.0
         self.trace = Mock()
         self.trace.attach_mock(self.client, "lan")
@@ -122,7 +122,7 @@ class TestH6870Driver(unittest.TestCase):
         self.clock.sleep.assert_called_once_with(0.45)
 
     def test_scene_and_calibration_start_the_same_solid_wake_interval(self):
-        with patch("govee_h6870.outputs.build_scene_frames", return_value=[]):
+        with patch("govee_h6870._h6870_output.build_scene_frames", return_value=[]):
             self.driver.play_scene({}, speed=50, colors=[])
         self.clock.monotonic.return_value = 0.2
         self.driver.set_rgb((1, 2, 3))
@@ -235,7 +235,7 @@ class TestH6870Driver(unittest.TestCase):
         self.assertEqual(self.clock.sleep.call_args_list, [call(0.03), call(0.45)])
 
     def test_white_uses_remaining_wake_time_after_scene(self):
-        with patch("govee_h6870.outputs.build_scene_frames", return_value=[]):
+        with patch("govee_h6870._h6870_output.build_scene_frames", return_value=[]):
             self.driver.play_scene({}, speed=50, colors=[])
         self.clock.monotonic.return_value = 0.2
         self.driver.set_white(3500)
@@ -261,7 +261,7 @@ class TestH6870Driver(unittest.TestCase):
             self.driver.ensure_stream(80)
             self.client.reset_mock()
             scene = {"customizable": customizable}
-            with patch("govee_h6870.outputs.build_scene_frames", return_value=[b"frame"]) as build:
+            with patch("govee_h6870._h6870_output.build_scene_frames", return_value=[b"frame"]) as build:
                 self.driver.play_scene(scene, speed=60, colors=colors)
                 build.assert_called_once_with(scene, speed=60 if customizable else None,
                                               colors=colors if customizable and colors else None)

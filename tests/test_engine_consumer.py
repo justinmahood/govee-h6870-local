@@ -1,6 +1,7 @@
 """Run the same public contracts against each installed engine, offline."""
 
 import asyncio
+from contextlib import nullcontext
 from importlib.util import find_spec
 import json
 from pathlib import Path
@@ -11,7 +12,10 @@ from xml.etree import ElementTree
 
 if find_spec("govee_h6870") is None:
     import govee_h6870_engine as engine
-    from govee_h6870_control import SceneCatalog
+    if find_spec("govee_h6870_control") is None:
+        SceneCatalog = None
+    else:
+        from govee_h6870_control import SceneCatalog
     from govee_h6870_engine.outputs import VirtualDriver
     from govee_h6870_rendering.audio_features import AudioState
     from govee_h6870_rendering.geometry import generate_cone_spiral
@@ -32,6 +36,47 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             auto_discover=False,
             devices=[{"driver": "virtual", "device_id": "desk", "pixel_count": 12}],
         )
+
+    async def test_default_drivers_follow_the_installation(self):
+        registry = engine.DriverRegistry()
+        if SceneCatalog is not None:
+            self.assertEqual(registry.enabled_builtins, {"virtual", "h6870"})
+            self.assertEqual(engine.validate_device_entry({"ip": "192.0.2.1"}), ("h6870", "192.0.2.1"))
+            return
+
+        self.assertEqual(registry.enabled_builtins, {"virtual"})
+        with self.assertRaisesRegex(ValueError, "reserved"):
+            registry.register("h6870", Mock())
+        hint = r"govee-h6870-engine\[h6870\]"
+        with self.assertRaisesRegex(ValueError, hint):
+            engine.DriverRegistry(builtins=("h6870",))
+        with self.assertRaisesRegex(ValueError, hint):
+            engine.validate_device_entry({"ip": "192.0.2.1"})
+        self.config.auto_discover = True
+        with patch("socket.socket", side_effect=AssertionError("Unexpected LAN access")):
+            async with engine.EngineRuntime(self.config) as runtime:
+                self.assertEqual(await runtime.scene_catalog(), {"scenes": [], "favorite_scenes": []})
+                with self.assertRaisesRegex(ValueError, hint):
+                    await runtime.discover(driver="h6870")
+                with self.assertRaisesRegex(ValueError, hint):
+                    await runtime.add_lan_address("192.0.2.1")
+                with self.assertRaisesRegex(ValueError, hint):
+                    await runtime.add_device({"driver": "h6870", "ip": "192.0.2.1"})
+                with self.assertRaisesRegex(ValueError, hint):
+                    engine.H6870Device("tree", "192.0.2.1", "Tree", runtime.manager.catalog,
+                                      self.config.data_dir, Mock())
+                self.assertEqual(list(runtime.devices), ["desk"])
+
+        create, scan = Mock(), Mock()
+        registry.register("panel", create, discover=scan)
+        inventory = self.config.data_dir / "devices.json"
+        original = '[{"driver": "panel", "device_id": "wall"}, {"ip": "192.0.2.1"}]'
+        inventory.write_text(original)
+        with self.assertRaisesRegex(ValueError, hint):
+            await engine.EngineRuntime(self.config, drivers=registry).start()
+        self.assertEqual(inventory.read_text(), original)
+        create.assert_not_called()
+        scan.assert_not_called()
 
     async def test_managed_device_preserves_the_legacy_class_identity(self):
         self.assertIs(engine.H6870Device, engine.ManagedDevice)
@@ -117,7 +162,8 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
 
     async def test_inventory_subscription_and_restart(self):
         async with engine.EngineRuntime(self.config) as runtime:
-            self.assertEqual((await runtime.scene_catalog())["scenes"], SceneCatalog().summary_list())
+            expected_scenes = SceneCatalog().summary_list() if SceneCatalog is not None else []
+            self.assertEqual((await runtime.scene_catalog())["scenes"], expected_scenes)
             async with runtime.events() as events, asyncio.timeout(5):
                 self.assertEqual((await anext(events))["type"], "snapshot")
                 desk = runtime.devices["desk"]
@@ -224,7 +270,8 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
         config = engine.RuntimeConfig(data_dir=self.config.data_dir)
         with (
             patch("socket.socket", side_effect=AssertionError("Unexpected LAN access")),
-            patch.object(SceneCatalog, "_load", side_effect=AssertionError("Unexpected H6870 catalog")),
+            patch.object(SceneCatalog, "_load", side_effect=AssertionError("Unexpected H6870 catalog"))
+            if SceneCatalog is not None else nullcontext(),
         ):
             async with engine.EngineRuntime(config, drivers=registry) as runtime:
                 scan.assert_called_once()
@@ -251,6 +298,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(created), 2)
                 self.assertEqual((await restarted.devices["wall"].snapshot())["driver"], "panel")
 
+    @unittest.skipIf(SceneCatalog is None, "Seeding an onboard scene requires the control extra")
     async def test_scene_capable_panels_restart_without_the_catalog_provider(self):
         panels = []
 

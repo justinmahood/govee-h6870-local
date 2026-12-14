@@ -319,7 +319,7 @@ class TestVirtualInventory(unittest.TestCase):
 
 class TestMixedGroup(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch("govee_h6870.outputs.time.sleep"))
+        self.enterContext(patch("govee_h6870._h6870_output.time.sleep"))
         lan = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
         self.client = lan.return_value
         self.client.get_status.return_value = {"onOff": 1}

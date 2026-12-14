@@ -82,12 +82,14 @@ See the [CLI scripts](cli) for animation, DDP, and BLE commands. The direct-cont
 
 ## Embed the engine in Python
 
-With Python 3.11 or later, you can install the [standalone engine](govee_h6870/standalone/README.md) and its two libraries from a checkout. This gives an application device management, effects, groups, calibration and live inputs without the web server, browser assets or network bridges.
+With Python 3.11 or later, you can install the [standalone engine](govee_h6870/standalone/README.md) with just the rendering library for virtual and custom drivers. This gives an application device management, effects, groups, calibration and live inputs without the web server, browser assets or network bridges.
 
 ```bash
-python -m pip install ./govee_h6870/protocol ./govee_h6870/rendering ./govee_h6870
+python -m pip install ./govee_h6870/rendering ./govee_h6870
 python examples/standalone_engine.py
 ```
+
+For Govee LAN control, use `govee-h6870-engine[h6870]` in your requirements. From a checkout, run `python -m pip install ./govee_h6870/protocol ./govee_h6870/rendering "./govee_h6870[h6870]"`. The engine detects an existing control installation at import time. The full application and Home Assistant add-on continue to include it.
 
 The [standalone example](examples/standalone_engine.py) feeds a double helix into a virtual strand, then releases the input and checks that the manual color returns. For a minimal offline setup, use a fresh directory and disable discovery.
 
