@@ -9,6 +9,7 @@ import threading
 from typing import Any, TypeAlias
 
 from ..devices import DeviceCapabilities, DeviceDriver
+from .recovery import RecoveryPolicy
 from .registration import BUILTIN_DRIVERS, DriverConfig, copy_config
 
 _LOGGER = logging.getLogger(__name__)
@@ -56,17 +57,19 @@ class DriverRegistry:
         self._lock = threading.Lock()
         self._factories: dict[str, tuple[DriverFactory, DriverValidator | None]] = {}
         self._discoverers: dict[str, DriverDiscovery] = {}
+        self._recovery: dict[str, RecoveryPolicy] = {}
 
     def register(
         self, name: str, factory: DriverFactory, *, validate: DriverValidator | None = None,
-        discover: DriverDiscovery | None = None,
+        discover: DriverDiscovery | None = None, recovery: RecoveryPolicy | None = None,
     ) -> None:
         """Bind a new driver name. Validation must be side-effect free.
 
         The factory returns a fresh driver per device. It owns resources until
         it returns successfully, at which point the engine takes ownership.
         Optional discovery takes a timeout in seconds and yields registrations
-        for this driver. Callbacks run synchronously on worker threads.
+        for this driver. Optional recovery plans a single corrective write
+        for an unconfirmed edit. Callbacks run synchronously on worker threads.
         """
         if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name):
             raise ValueError("Expected a lowercase driver name starting with a letter")
@@ -74,6 +77,8 @@ class DriverRegistry:
             raise TypeError("Driver factories and validators must be callable")
         if discover is not None and not callable(discover):
             raise TypeError("Driver discovery must be callable")
+        if recovery is not None and not callable(recovery):
+            raise TypeError("Driver recovery policy must be callable")
         with self._lock:
             if name in BUILTIN_DRIVERS:
                 raise ValueError(f"Built-in driver name is reserved: {name}")
@@ -82,6 +87,12 @@ class DriverRegistry:
             self._factories[name] = (factory, validate)
             if discover is not None:
                 self._discoverers[name] = discover
+            if recovery is not None:
+                self._recovery[name] = recovery
+
+    def _recovery_policy(self, name: str) -> RecoveryPolicy | None:
+        with self._lock:
+            return self._recovery.get(name)
 
     def _discovery_services(self, driver: str | None, timeout: float) -> dict[str, DriverDiscovery]:
         if type(timeout) not in (int, float) or not 0 < timeout <= threading.TIMEOUT_MAX:
@@ -108,6 +119,7 @@ class DriverRegistry:
         with self._lock:
             result._factories = self._factories.copy()
             result._discoverers = self._discoverers.copy()
+            result._recovery = self._recovery.copy()
         return result
 
     def _bind_builtin(

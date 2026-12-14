@@ -14,6 +14,7 @@ from .groups import GroupCommandError
 from .inputs import AudioInput, AudioSource, PixelInput, PixelTarget
 from .live_calibration import LiveCalibrationSession
 from .presets import PresetCatalog, PresetChange, PresetStore
+from .recovery import RecoveryEdit, RecoveryPlan, RecoveryPolicy
 from .registration import DriverConfig, validate_device_entry
 from .runtime import (
     ControlSnapshot, DeviceControl, EngineNotRunningError, EngineRuntime, EngineSnapshot,
@@ -56,6 +57,9 @@ __all__ = [
     "PresetChange",
     "PresetStore",
     "RGB",
+    "RecoveryEdit",
+    "RecoveryPlan",
+    "RecoveryPolicy",
     "RuntimeConfig",
     "RuntimeTarget",
     "SPECTRUM_BINS",

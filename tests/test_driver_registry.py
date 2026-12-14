@@ -17,6 +17,8 @@ class TestDriverRegistry(unittest.TestCase):
         self.config = DriverConfig("panel", "wall", "Wall", "RGB", options={"sizes": [7]})
 
     def test_registration_is_explicit_and_scoped(self):
+        with self.assertRaisesRegex(TypeError, "recovery"):
+            self.registry.register("panel", Mock(), recovery=42)
         for name in ("", "Panel", "vendor.module", "1panel", "a" * 65, "virtual", "h6870"):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 self.registry.register(name, Mock())

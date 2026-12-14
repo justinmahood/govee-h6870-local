@@ -118,6 +118,35 @@ class TestCommandRecovery(unittest.IsolatedAsyncioTestCase):
         self.dev._recover_command(self.dev._readback_generation, lambda: True)
         self.client.set_color.assert_called_once()
 
+    def test_faulty_policy_cannot_hide_a_completed_write_or_rearm_recovery(self):
+        for error in ("planning", "invalid plan", "observation"):
+            with self.subTest(error=error):
+                self.client.get_status.return_value = WHITE
+                self.dev.poll_status_once()
+                self.client.reset_mock()
+                policy = self.dev._recovery
+
+                def broken(edit, previous):
+                    if error == "planning":
+                        raise OSError("policy failed")
+                    plan = policy(edit, previous)
+                    if error == "invalid plan":
+                        plan.deadline = float("nan")
+                    else:
+                        def fail(reply, **kwargs):
+                            reply["on"] = False
+                            raise ValueError("bad observation")
+                        plan.observe = fail
+                    return plan
+
+                with (patch.object(self.dev, "_recovery", broken),
+                      self.assertLogs("govee_h6870.engine.recovery", "ERROR")):
+                    generation = self.failed_edit()
+                self.dev._recover_command(generation, lambda: True)
+                self.assertEqual(self.dev.brightness, 20)
+                self.assertTrue(self.dev.reported_state["on"])
+                self.client.set_color.assert_called_once()
+
     def test_ineligible_edits_never_repeat_color(self):
         for index, changes in enumerate((
             {"on": False, "mode": "off"}, {"mode": "scene"}, {"mode": "stream"},
@@ -313,7 +342,6 @@ class TestCommandRecovery(unittest.IsolatedAsyncioTestCase):
             (dict(onOff=1, brightness=20, color=RGB["color"]), {}),
             (RGB, {"intervening": lambda: self.dev.apply_command({"brightness": 15})}),
             (RGB, {"intervening": lambda: setattr(self.dev, "hardware_id", "replacement")}),
-            (RGB, {"intervening": lambda: setattr(self.dev._pending_solid, "deadline", 0)}),
             (RGB, {"after_command": False}),
         ), start=2):
             with self.subTest(late=late, options=options):
@@ -323,6 +351,12 @@ class TestCommandRecovery(unittest.IsolatedAsyncioTestCase):
                 fresh = {**RGB, **(late or {}), "brightness": 16, "onOff": 1}
                 self.overlap(late, [fresh] * 3, **options)
                 self.client.set_color.assert_not_called()
+
+    def test_expired_prior_edit_cannot_establish_a_baseline(self):
+        with patch("govee_h6870.engine.h6870_recovery.time") as clock:
+            clock.monotonic.return_value = float("inf")
+            self.overlap(RGB, [dict(RGB, brightness=16)] * 3)
+        self.client.set_color.assert_not_called()
 
     def test_external_color_after_overlap_cancels_retry(self):
         stale_rgb = dict(RGB, brightness=16)
@@ -565,7 +599,7 @@ class TestCommandRecovery(unittest.IsolatedAsyncioTestCase):
                 self.client.set_color.assert_called_once()
 
     def test_expiry_and_identity_change_cancel_recovery(self):
-        with patch("govee_h6870.engine.device_manager._RECOVERY_WINDOW", 0):
+        with patch("govee_h6870.engine.h6870_recovery._RECOVERY_WINDOW", 0):
             generation = self.failed_edit()
         self.dev._recover_command(generation, lambda: True)
         self.client.set_color.assert_called_once()

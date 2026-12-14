@@ -154,6 +154,14 @@ The [RGB stream example](../examples/rgb_output.py) implements a write-only driv
 
 For LAN devices, an explicit `device_id` in `engine.add_device()` requests a new registration. The ID, address and hardware identity must be available. Without an explicit ID the engine reuses a matching LAN registration and keeps its name and geometry. Discovery skips an address that conflicts with a known hardware identity. Startup rejects duplicate physical addresses or hardware IDs before opening any drivers.
 
+### Opt into command recovery
+
+By default, application drivers only receive readback probes after a command. To enable a corrective write, pass `recovery=policy` to `registry.register()` for a driver with status readback. The [recovery contracts](../govee_h6870/engine/recovery.py) are exported from the engine API. The built-in [H6870 policy](../govee_h6870/engine/h6870_recovery.py) applies only to that driver and model.
+
+`policy(edit, previous)` receives an immutable `RecoveryEdit` and a copy of the last observation. Return `None` to skip recovery, or a fresh `RecoveryPlan` subclass instance for that edit with field `solid` or `brightness` and a finite monotonic deadline. Keep planning, `observe()` and optional `confirm_previous()` fast and free of I/O. Return false from `observe()` to disarm the plan. A late confirmation may refine the baseline for the next command. A failed policy callback cancels recovery.
+
+After a valid final mismatch, the engine checks the generation, target, device identity, live lease, deadline and runtime before calling `retry(driver)` once under the write lock. Return true after sending a correction to schedule read-only verification. The engine discards the plan even if the write fails. See [state updates](#state-updates) for the H6870 rules.
+
 ### Discover devices
 
 An application can pass an optional synchronous discovery function to its driver registration. The engine supplies the driver name when registering a result.
