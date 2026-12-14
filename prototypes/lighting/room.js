@@ -36,7 +36,7 @@ function camera(w, h, view, scope) {
     b = Math.sin(yaw),
     c = Math.cos(pitch),
     d = Math.sin(pitch);
-  const [x, y, z] = scope === 'tree' ? [1.95, 2.2, 2.65] : roomSize;
+  const [x, y, z] = scope !== 'room' ? [1.92, 1.1, 2.72] : roomSize;
   const scale = Math.min(
     (w - 14) / (x * Math.abs(a) + y * Math.abs(b)),
     (h - 16) / (z * c + (x * Math.abs(b) + y * Math.abs(a)) * d),
@@ -387,6 +387,71 @@ function lamp(b, position, index, color, plan) {
   ctx.globalCompositeOperation = 'source-over';
 }
 
+function soloStage(ctx, cam, tree) {
+  const b = { ctx, ...brushes(ctx, cam) };
+  const { ellipse, scale: s, haze, circle, project } = b;
+  const w = project([0, 0, 1.45])[0] * 2,
+    h = project([0, 0, 1.45])[1] * 2;
+  for (let i = 0; i < 148; i++) {
+    const xy = [(((i * 73.3) % 149) / 149) * w, (((i * 33.571) % 151) / 151) * h];
+    const light = 0.2 + 0.16 * Math.sin(6.65 * i);
+    circle(xy, 0.5 + (i % 7) * 0.09, ink([188, 205, 255], light));
+    if (i % 5 === 0) haze(xy, s * 0.095, s * 0.095, [158, 159, 244], light * 0.46);
+  }
+  const base = project([0, 0, 0.09]);
+  haze(base, 2 * s, 0.36 * s, [78, 69, 161], 0.52);
+  for (let i = 0; i < 3; i++) ellipse(0, 0, 0.05, 0.92 + i * 0.16, null, '#978cff36');
+  ellipse(0, 0, 0.055, 0.89, '#18182c', '#696291');
+  ellipse(0, 0, 0.09, 0.89, '#32324e', '#9591c0');
+  if (tree) spruce(b, [0, 0, 0.1]);
+}
+function soloLamp(b, color) {
+  const { ctx, project, haze, scale: s, ellipse, line } = b;
+  const { c, gain, light } = color;
+  const p = project([0, 0, 1.96]),
+    base = project([0, 0, 0.12]);
+  ellipse(0, 0, 0.15, 0.37, '#18192e', '#64627b');
+  ellipse(0, 0, 0.2, 0.33, '#494568', '#7f789c');
+  line([0, 0, 0.2], [0, 0, 2], '#86869c', s * 0.074);
+  line([0, 0, 0.2], [0, 0, 2], '#e7dcdb', s * 0.019);
+  ctx.globalCompositeOperation = 'lighter';
+  haze(p, 2.15 * s, 2.05 * s, c, 0.69 * gain);
+  haze(base, 1.49 * s, 0.41 * s, c, 0.67 * gain);
+  const fill = ctx.createLinearGradient(0, p[1], 0, base[1]);
+  fill.addColorStop(0, ink(c, 0.76 * gain));
+  fill.addColorStop(1, ink(c, 0.03 * gain));
+  polyScreen(
+    b,
+    [
+      [p[0] - 0.36 * s, p[1]],
+      [p[0] + 0.36 * s, p[1]],
+      [base[0] + 1.14 * s, base[1]],
+      [base[0] - 1.14 * s, base[1]],
+    ],
+    fill,
+  );
+  const a = project([0, 0, 2.4]),
+    d = project([0, 0, 1.61]);
+  const shade = ctx.createLinearGradient(p[0] - 0.6 * s, 0, p[0] + 0.6 * s, 0);
+  shade.addColorStop(0, ink(light, 0.52));
+  shade.addColorStop(0.45, ink(light));
+  shade.addColorStop(1, ink(light, 0.47));
+  ellipse(0, 0, 1.61, 0.63, ink(light, 0.5), '#aea6c8');
+  polyScreen(
+    b,
+    [
+      [a[0] - 0.46 * s, a[1]],
+      [a[0] + 0.46 * s, a[1]],
+      [d[0] + 0.63 * s, d[1]],
+      [d[0] - 0.63 * s, d[1]],
+    ],
+    shade,
+  );
+  ellipse(0, 0, 2.4, 0.46, ink(light, 0.83), '#c7c5df');
+  haze(p, s * 0.76, s * 0.75, [255, 249, 228], 0.8 * gain);
+  ctx.globalCompositeOperation = 'source-over';
+}
+
 export class Room {
   constructor(canvas, tree) {
     this.canvas = canvas;
@@ -401,10 +466,16 @@ export class Room {
     const w = canvas.clientWidth,
       h = canvas.clientHeight;
     if (!w || !h) return;
-    const { scope, plan, layout, selection, focus, highlight, markers } = scene;
+    const { scope, plan, layout, selection, samples, active, highlight, markers } = scene;
+    const tree = samples[0] || samples[11];
+    const visible = (i) => (i === 0 ? !!tree : !!samples[i]);
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const view = plan ? { yaw: 0, pitch: Math.PI / 2 } : this.view;
-    const key = [w, h, dpr, scope, plan, view.yaw, view.pitch, layout.tree.join()].join('/');
+    const view = plan
+      ? { yaw: 0, pitch: Math.PI / 2 }
+      : scope === 'room'
+        ? this.view
+        : { ...this.view, pitch: this.view.pitch * 0.55 };
+    const key = [w, h, dpr, scope, !!tree, plan, view.yaw, view.pitch, layout.tree.join()].join('/');
     const cam = (this.cam = camera(w, h, view, scope));
     const b = { ctx, ...brushes(ctx, cam) };
     const { project, scale: s, haze, circle, line } = b;
@@ -417,48 +488,50 @@ export class Room {
       bg.setTransform(dpr, 0, 0, dpr, 0, 0);
       if (scope === 'room') {
         interior(bg, cam, plan);
-        if (!plan) spruce({ ctx: bg, ...brushes(bg, cam) }, layout.tree);
+        if (!plan && tree) spruce({ ctx: bg, ...brushes(bg, cam) }, layout.tree);
       } else {
-        const brush = brushes(bg, cam);
-        const extent = scope === 'tree' ? 1 : 3;
-        for (let i = -4; i <= 4; i++) {
-          const u = (i * extent) / 4;
-          brush.line([u, -extent, 0.06], [u, extent, 0.06], '#97a5eb32', 0.7);
-          brush.line([-extent, u, 0.06], [extent, u, 0.06], '#97a5eb32', 0.7);
-        }
+        soloStage(bg, cam, scope === 'tree');
       }
       const o = scope === 'tree' ? [0, 0, 0.1] : layout.tree;
       this.leds = this.tree
         .map(([x, y, z], i) => {
           const xyz = [o[0] + x * 1.18, o[1] + (y + 0.26) * 0.92, o[2] + 0.15 + z * 2.26];
-          return { xyz, p: project(xyz), i };
+          const world = xyz.map((v, j) => v + layout.tree[j] - o[j]);
+          return { xyz: world, p: project(xyz), i };
         })
         .sort((a, b) => a.p[2] - b.p[2]);
     }
     ctx.clearRect(0, 0, w, h);
     ctx.drawImage(backdrop, 0, 0, w, h);
-    const tree = scene.sample('tree'),
-      hue = scene.sample('hue');
+    if (scope === 'lamp') {
+      this.handles = [];
+      const channel = active[0];
+      soloLamp(b, samples[channel](...layout.hue[channel - 1], channel - 1));
+      return;
+    }
     const positions = [layout.tree, ...layout.hue];
     this.handles = positions.map((pos, i) => project(i === 0 && !plan ? [pos[0], pos[1], pos[2] + 1.2] : pos));
     if (scope !== 'tree')
       layout.hue.forEach((pos, i) => {
-        const color = hue(...pos, i);
-        if (focus === 'tree' || plan) color.gain *= 0.34;
+        if (!samples[i + 1]) return;
+        const color = samples[i + 1](...pos, i);
+        if (plan) color.gain *= 0.34;
         lamp(b, pos, i, color, plan);
       });
-    if (scope !== 'hue') {
+    if (tree) {
       const [x, y, z] = scope === 'tree' ? [0, 0, 0.1] : layout.tree;
       ctx.globalCompositeOperation = 'lighter';
-      const light = tree(x, y, z, 0);
+      const light = tree(...layout.tree, 0);
       haze(project([x, y, z]), s * 1.45, s * 0.52, light.c, light.gain * 0.48);
       haze(project([x, y, z + 1.12]), s * 1.21, s * 1.92, light.c, light.gain * 0.27);
       for (const { xyz, p, i } of this.leds) {
-        const { c, gain } = tree(...xyz, i);
+        const strand = samples[i < 250 ? 0 : 11];
+        if (!strand) continue;
+        const { c, gain } = strand(...xyz, i);
         const radius = clamp(s * (scope === 'tree' ? 0.061 : 0.092), 2.4, 10) * (1 + 0.18 * Math.sin(i * 768.32));
         if (gain) {
           ctx.globalAlpha = clamp(
-            gain * (focus === 'hue' || plan ? 0.23 : 0.84) * (0.98 + 0.16 * Math.cos(i * 85.2)),
+            gain * (plan ? 0.23 : scope === 'tree' ? 0.74 : 0.84) * (0.98 + 0.16 * Math.cos(i * 85.2)),
           );
           ctx.drawImage(sprite(c), p[0] - radius, p[1] - radius, radius * 2, radius * 2);
           ctx.fillStyle = '#a7c7e0';
@@ -468,7 +541,7 @@ export class Room {
       }
       ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = 'source-over';
-      if (scope === 'room' && !plan) {
+      if (!plan) {
         const v = project([x, y, z + 2.62]),
           star = [];
         for (let i = 0; i < 10; i++) {
@@ -483,6 +556,7 @@ export class Room {
     if (markers) {
       const entries = new Map();
       positions.forEach((xyz, i) => {
+        if (!visible(i)) return;
         const k = xyz.join();
         if (!entries.has(k)) entries.set(k, []);
         entries.get(k).push(i);
@@ -501,7 +575,7 @@ export class Room {
     }
     if (highlight !== null) {
       this.handles.forEach((p, i) => {
-        if ((i === 0) !== (highlight === 'tree')) return;
+        if (!visible(i) || (i === 0) !== (highlight !== 2)) return;
         circle(p, 17, null, 'white', 1.7);
       });
     }

@@ -1,4 +1,6 @@
 const paths = {
+  setup: 'M3 4h7v7H3zM14 4h7v7h-7zM3 15h7v6H3zM14 18h7m-3.5-3.5v7',
+  lamp: 'M7 3h10l4 10H3zM12 13v8m-4 0h8m-3-8v3',
   music: 'M9 17V5l12-2v12M9 9l12-2M9 17a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0M21 15a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0',
   next: 'M5 5l10 7-10 7ZM19 5v14',
   volume: 'M3 9h4l5-5v16l-5-5H3ZM16 8q4 4 0 8m3-11q7 7 0 14',

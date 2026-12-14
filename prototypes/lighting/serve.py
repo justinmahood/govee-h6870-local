@@ -10,7 +10,7 @@ from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
 ASSETS = {"index.html": "text/html", "style.css": "text/css", "app.js": "text/javascript",
-          "music.js": "text/javascript",
+          "music.js": "text/javascript", "installation.js": "text/javascript",
           "room.js": "text/javascript", "looks.js": "text/javascript", "icons.js": "text/javascript"}
 
 
