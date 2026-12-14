@@ -1,4 +1,4 @@
-"""Typed engine configuration, CLI argument parsing, and atomic persistence helpers."""
+"""Flat application settings, CLI compatibility and atomic persistence helpers."""
 
 from __future__ import annotations
 
@@ -10,6 +10,9 @@ import os
 from pathlib import Path
 import tempfile
 from typing import Any, Mapping, Sequence
+
+from .registration import copy_config
+from .runtime_config import RuntimeConfig, default_data_dir
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -66,7 +69,7 @@ def _device_entries(raw: Any) -> list[dict[str, Any]]:
         return []
     if not isinstance(raw, (list, tuple)) or any(not isinstance(item, Mapping) for item in raw):
         raise ValueError("Expected a list of device objects")
-    return [dict(item) for item in raw]
+    return copy_config([dict(item) for item in raw])
 
 
 def _parse_bool(val: Any, default: bool) -> bool:
@@ -82,21 +85,17 @@ def _parse_bool(val: Any, default: bool) -> bool:
     return default
 
 
-def _default_data_dir() -> Path:
-    return Path("/data") if Path("/data").is_dir() else Path("/tmp/h6870_data")
-
-
 @dataclass
 class EngineConfig:
-    """Typed runtime configuration for the Govee H6870 Local Engine server."""
+    """Combined server, bridge and runtime options for the CLI and existing callers."""
 
     api_host: str = "0.0.0.0"
     api_port: int = 8099
     ddp_port: int = 4048
     artnet_port: int = 6454
-    default_fps: int = 30
-    max_fps: int = 50
-    auto_discover: bool = True
+    default_fps: int = RuntimeConfig.default_fps
+    max_fps: int = RuntimeConfig.max_fps
+    auto_discover: bool = RuntimeConfig.auto_discover
 
     sendspin_enabled: bool = True
     sendspin_url: str = "ws://localhost:8927/sendspin"
@@ -108,8 +107,15 @@ class EngineConfig:
     wled_mdns: bool = True
     wled_audiosync_port: int = 11988
 
-    data_dir: Path = field(default_factory=_default_data_dir)
+    data_dir: Path = field(default_factory=default_data_dir)
     devices: list[dict[str, Any]] = field(default_factory=list)
+
+    def runtime_config(self) -> RuntimeConfig:
+        """Take a snapshot without HTTP, bridge or pairing settings."""
+        return RuntimeConfig(
+            default_fps=self.default_fps, max_fps=self.max_fps, auto_discover=self.auto_discover,
+            data_dir=self.data_dir, devices=copy_config(self.devices),
+        )
 
     def to_dict(self) -> dict[str, Any]:
         """Return a JSON-serializable options dict (backwards-compatible with legacy callers)."""
@@ -130,7 +136,7 @@ class EngineConfig:
             "wled_mdns": self.wled_mdns,
             "wled_audiosync_port": self.wled_audiosync_port,
             "data_dir": str(self.data_dir),
-            "devices": [dict(d) for d in self.devices],
+            "devices": copy_config(self.devices),
         }
 
     @classmethod

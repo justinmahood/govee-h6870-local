@@ -96,12 +96,12 @@ import asyncio
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from govee_h6870_engine import EngineConfig, EngineRuntime
+from govee_h6870_engine import EngineRuntime, RuntimeConfig
 
 
 async def main() -> None:
     with TemporaryDirectory() as directory:
-        config = EngineConfig(
+        config = RuntimeConfig(
             data_dir=Path(directory),
             auto_discover=False,
             devices=[{"driver": "virtual", "device_id": "desk", "pixel_count": 37}],
@@ -115,7 +115,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-The full application (`python -m pip install .`) provides the same API through `from govee_h6870.engine import EngineConfig, EngineRuntime`. Existing applications can keep that import. See [component boundaries](docs/ARCHITECTURE.md#component-boundaries) when using both distributions in one environment.
+The full application (`python -m pip install .`) provides the same API through `from govee_h6870.engine import EngineRuntime, RuntimeConfig`. Existing applications can keep that import. See [component boundaries](docs/ARCHITECTURE.md#component-boundaries) when using both distributions in one environment.
 
 Discovery is enabled by default. A reused data directory can also contain physical devices. See the [headless Python API](docs/ARCHITECTURE.md#headless-python-api) for effects, saved groups, [state subscriptions](docs/ARCHITECTURE.md#subscribe-to-state-updates) and shutdown behavior.
 

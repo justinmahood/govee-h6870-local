@@ -25,11 +25,54 @@ else:
 
 class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
-        self.config = engine.EngineConfig(
+        self.config = engine.RuntimeConfig(
             data_dir=Path(self.enterContext(TemporaryDirectory())),
             auto_discover=False,
             devices=[{"driver": "virtual", "device_id": "desk", "pixel_count": 12}],
         )
+
+    async def test_runtime_options_are_isolated_from_host_and_driver_settings(self):
+        devices = [{"driver": "panel", "device_id": "panel", "options": {"pins": [4]}}]
+        host = engine.EngineConfig(data_dir=self.config.data_dir, devices=devices, auto_discover=False,
+                                   default_fps=21, max_fps=32, api_port=8822, sendspin_url="ws://host")
+        settings = host.runtime_config()
+        self.assertIsInstance(settings, engine.RuntimeConfig)
+        self.assertEqual(engine.EngineConfig().runtime_config(), engine.RuntimeConfig())
+        runtimes = [engine.EngineRuntime(config) for config in (host, settings)]
+        devices[0]["options"]["pins"].append(5)
+        self.assertEqual(settings.devices[0]["options"]["pins"], [4])
+        settings.devices[0]["options"]["pins"].clear()
+        for runtime in runtimes:
+            self.assertEqual(runtime.manager.options, {
+                "devices": [{"driver": "panel", "device_id": "panel", "options": {"pins": [4]}}],
+                "data_dir": str(self.config.data_dir), "auto_discover": False, "default_fps": 21, "max_fps": 32,
+            })
+
+    def test_runtime_config_rejects_invalid_and_mutated_settings(self):
+        with self.assertRaises(TypeError):
+            engine.RuntimeConfig(21)
+        with self.assertRaisesRegex(TypeError, "same installation"):
+            engine.EngineRuntime(object())
+        for name, value in (("default_fps", True), ("max_fps", 30.5), ("auto_discover", "false"),
+                            ("data_dir", "tmp"), ("devices", ())):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(TypeError, name):
+                    engine.RuntimeConfig(**{name: value})
+                config = engine.RuntimeConfig(data_dir=self.config.data_dir)
+                setattr(config, name, value)
+                with self.assertRaisesRegex(TypeError, name):
+                    engine.EngineRuntime(config)
+
+    async def test_runtime_config_controls_initial_and_maximum_frame_rate(self):
+        config = engine.RuntimeConfig(
+            data_dir=self.config.data_dir, auto_discover=False, devices=self.config.devices,
+            default_fps=21, max_fps=32,
+        )
+        async with engine.EngineRuntime(config) as runtime:
+            desk = runtime.devices["desk"]
+            self.assertEqual((await desk.snapshot())["stream_fps"], 21)
+            await desk.command({"stream_fps": 49})
+            self.assertEqual((await desk.snapshot())["stream_fps"], 32)
 
     async def test_inventory_subscription_and_restart(self):
         async with engine.EngineRuntime(self.config) as runtime:

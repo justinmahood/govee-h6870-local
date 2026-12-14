@@ -151,7 +151,7 @@ def create_app(
         if data_dir is not None:
             cfg = EngineConfig.from_mapping(cfg.to_dict(), data_dir=data_dir)
 
-    runtime = EngineRuntime(cfg)
+    runtime = EngineRuntime(cfg.runtime_config())
     bridges = BridgeServices(runtime, cfg)
     sendspin, wled = bridges.sendspin, bridges.wled
 
@@ -159,7 +159,7 @@ def create_app(
     app[KEY_RUNTIME] = runtime
     # Keep the original app keys for hosts that inspect the underlying manager.
     app[KEY_MANAGER] = runtime.manager
-    app[KEY_OPTIONS] = runtime.manager.options
+    app[KEY_OPTIONS] = cfg.to_dict()
     app[KEY_DDP_RX] = bridges.ddp
     app[KEY_SENDSPIN] = sendspin
     app[KEY_WLED] = wled
