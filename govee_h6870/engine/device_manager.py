@@ -1686,7 +1686,7 @@ class DeviceManager:
             return self._register_device(cfg, persist=True)
 
     def add_virtual_device(self, row: dict[str, Any], *, persist: bool = True) -> H6870Device:
-        return self._register_device(virtual_config(row), persist=persist)
+        return self._register_device(virtual_config(row, drivers=self._drivers), persist=persist)
 
     def _add_device(
         self,
@@ -1704,7 +1704,7 @@ class DeviceManager:
             _, address = validate_device_entry({
                 "ip": ip, "device_id": device_id, "hardware_id": hardware_id, "sku": sku,
                 "name": name, "reverse": reverse, "turns": turns, "top_down": top_down,
-            })
+            }, drivers=self._drivers)
             cfg = physical_config(
                 address, device_id, name, sku, self.devices,
                 reverse=reverse, turns=turns, top_down=top_down, hardware_id=hardware_id,

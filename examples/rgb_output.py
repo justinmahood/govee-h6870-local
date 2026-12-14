@@ -147,7 +147,7 @@ async def main() -> None:
         streams[config.device_id] = stream
         return driver
 
-    registry = DriverRegistry()
+    registry = DriverRegistry(builtins=())
     registry.register("rgb_stream", create_strip, validate=validate_strip)
     with TemporaryDirectory() as directory:
         config = RuntimeConfig(data_dir=Path(directory), auto_discover=False)

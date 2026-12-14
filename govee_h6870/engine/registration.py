@@ -11,6 +11,7 @@ import re
 from typing import Any, TypeVar
 
 _T = TypeVar("_T")
+BUILTIN_DRIVERS = frozenset({"h6870", "virtual"})
 
 
 def copy_config(value: _T) -> _T:
@@ -59,18 +60,23 @@ def validate_device_metadata(row: dict[str, Any]) -> None:
 def validate_device_entry(
     row: dict[str, Any], *, drivers: Container[str] = (),
 ) -> tuple[str, str]:
-    """Validate a registration and return its driver and stable inventory key."""
+    """Validate against a registry or a collection of additional driver names."""
     if not isinstance(row, dict):
         raise ValueError("Expected a device object")
     validate_device_metadata(row)
 
     driver = row.get("driver", "h6870")
+    if not isinstance(driver, str):
+        raise ValueError(f"Unknown device driver: {driver!r}")
+    # Plain containers have always listed extra drivers. Only a registry
+    # explicitly selects which built-ins are available.
+    allowed = getattr(drivers, "enabled_builtins", BUILTIN_DRIVERS) if driver in BUILTIN_DRIVERS else drivers
+    if driver not in allowed:
+        raise ValueError(f"Unknown device driver: {driver!r}")
     device_id = row.get("device_id")
-    if driver in ("h6870", "virtual") and "options" in row:
+    if driver in BUILTIN_DRIVERS and "options" in row:
         raise ValueError("Only application drivers accept options")
     if driver != "h6870":
-        if not isinstance(driver, str) or (driver != "virtual" and driver not in drivers):
-            raise ValueError(f"Unknown device driver: {driver!r}")
         if not isinstance(device_id, str) or not re.fullmatch(r"[a-z0-9](?:[a-z0-9_]{0,78}[a-z0-9])?", device_id):
             raise ValueError("Expected device_id with 1–80 lowercase ASCII letters, numbers or internal underscores")
         if device_id.startswith("group_"):
@@ -200,12 +206,12 @@ def plan_inventory(
     return plan
 
 
-def virtual_config(row: dict[str, Any]) -> DriverConfig:
+def virtual_config(row: dict[str, Any], *, drivers: Container[str] = ()) -> DriverConfig:
     if not isinstance(row, dict):
         raise ValueError("Expected a device object")
     if row.get("driver", "virtual") != "virtual":
         raise ValueError("Expected a virtual device")
-    _, device_id = validate_device_entry({"driver": "virtual", **row})
+    _, device_id = validate_device_entry({"driver": "virtual", **row}, drivers=drivers)
     return _fixed_config("virtual", device_id, row)
 
 

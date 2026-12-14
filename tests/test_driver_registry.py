@@ -1,13 +1,13 @@
 """Factory registration, configuration isolation and driver ownership."""
 
 from concurrent.futures import ThreadPoolExecutor
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 import unittest
 from unittest.mock import Mock, PropertyMock
 
 from govee_h6870.devices import DeviceCapabilities, DeviceDriver
 from govee_h6870.engine.driver_registry import DriverRegistry
-from govee_h6870.engine.registration import DriverConfig
+from govee_h6870.engine.registration import DriverConfig, validate_device_entry
 from govee_h6870.outputs import VirtualDriver
 
 
@@ -29,6 +29,45 @@ class TestDriverRegistry(unittest.TestCase):
         for registry in (before, DriverRegistry()):
             with self.assertRaisesRegex(ValueError, "Unknown device driver"):
                 registry._validate(self.config)
+
+    def test_builtin_selection_is_copied_and_disabled_names_stay_reserved(self):
+        names = ["virtual"]
+        registry = DriverRegistry(builtins=names)
+        names.append("h6870")
+        for candidate in (registry, registry._copy()):
+            self.assertIn("virtual", candidate)
+            self.assertNotIn("h6870", candidate)
+            with self.assertRaisesRegex(ValueError, "reserved: h6870"):
+                candidate.register("h6870", Mock())
+        self.assertIn("h6870", self.registry)
+
+    def test_selection_accepts_names_and_rejects_ambiguous_inputs(self):
+        names = (name for name in ("h6870", "h6870"))
+        registry = DriverRegistry(builtins=names)
+        self.assertEqual(registry.enabled_builtins, frozenset({"h6870"}))
+        self.assertNotIn("virtual", registry)
+        for bad in ("virtual", b"", bytearray(), bytearray(b"virtual"), {}, {"h6870": False},
+                    MappingProxyType({"h6870": False, "virtual": True})):
+            with self.subTest(bad=bad), self.assertRaisesRegex(TypeError, "collection of built-in"):
+                DriverRegistry(builtins=bad)
+        for bad in ("mistyped", 1, False, None, ["virtual"], {"h6870": False}):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "Unknown built-in driver"):
+                DriverRegistry(builtins=("virtual", bad))
+
+    def test_plain_name_collections_still_extend_builtins(self):
+        names = {"panel"}
+        lan = {"ip": "192.0.2.1"}
+        virtual = {"driver": "virtual", "device_id": "desk", "pixel_count": 7}
+        panel = {"driver": "panel", "device_id": "wall"}
+        self.assertEqual(validate_device_entry(lan, drivers=names), ("h6870", lan["ip"]))
+        self.assertEqual(validate_device_entry(virtual, drivers=names), ("virtual", "desk"))
+        self.assertEqual(validate_device_entry(panel, drivers=names), ("panel", "wall"))
+        registry = DriverRegistry(builtins=())
+        registry.register("panel", Mock())
+        self.assertEqual(validate_device_entry(panel, drivers=registry), ("panel", "wall"))
+        for row in (lan, virtual):
+            with self.assertRaisesRegex(ValueError, "Unknown device driver"):
+                validate_device_entry(row, drivers=registry)
 
     def test_validation_and_creation_get_separate_options(self):
         def validate(config):

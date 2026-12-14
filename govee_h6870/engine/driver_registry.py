@@ -11,7 +11,7 @@ from typing import Any, TypeAlias
 from ..devices import DeviceCapabilities, DeviceDriver
 from ..outputs import H6870Driver, VirtualDriver
 from ..protocol import GoveeLanClient
-from .registration import DriverConfig, copy_config, validate_device_entry
+from .registration import BUILTIN_DRIVERS, DriverConfig, copy_config, validate_device_entry
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -62,7 +62,17 @@ def _validate_builtin(config: DriverConfig) -> None:
 class DriverRegistry:
     """A set of trusted factory functions. Each engine takes its own copy."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, builtins: Iterable[str] = BUILTIN_DRIVERS) -> None:
+        """Choose built-in drivers independently of application registrations and discovery."""
+        # A mapping such as {"h6870": False} would enable LAN discovery by its key.
+        if isinstance(builtins, (Mapping, str, bytes, bytearray)):
+            raise TypeError("Expected a collection of built-in driver names")
+        selected: set[str] = set()
+        for name in builtins:
+            if not isinstance(name, str) or name not in BUILTIN_DRIVERS:
+                raise ValueError(f"Unknown built-in driver: {name!r}")
+            selected.add(name)
+        self._builtins = frozenset(selected)
         self._lock = threading.Lock()
         self._factories: dict[str, tuple[DriverFactory, DriverValidator | None]] = {}
         self._discoverers: dict[str, DriverDiscovery] = {}
@@ -85,7 +95,9 @@ class DriverRegistry:
         if discover is not None and not callable(discover):
             raise TypeError("Driver discovery must be callable")
         with self._lock:
-            if name in ("h6870", "virtual") or name in self._factories:
+            if name in BUILTIN_DRIVERS:
+                raise ValueError(f"Built-in driver name is reserved: {name}")
+            if name in self._factories:
                 raise ValueError(f"Driver already registered: {name}")
             self._factories[name] = (factory, validate)
             if discover is not None:
@@ -101,13 +113,18 @@ class DriverRegistry:
                 raise ValueError(f"No discovery service for driver {driver!r}")
             return {driver: self._discoverers[driver]}
 
+    @property
+    def enabled_builtins(self) -> frozenset[str]:
+        """Built-in names selected for discovery and registration."""
+        return self._builtins
+
     def __contains__(self, name: object) -> bool:
-        """Report available names, including the two reserved engine defaults."""
+        """Report enabled built-ins and application registrations."""
         with self._lock:
-            return isinstance(name, str) and (name in ("h6870", "virtual") or name in self._factories)
+            return isinstance(name, str) and (name in self._builtins or name in self._factories)
 
     def _copy(self) -> DriverRegistry:
-        result = DriverRegistry()
+        result = DriverRegistry(builtins=self._builtins)
         with self._lock:
             result._factories = self._factories.copy()
             result._discoverers = self._discoverers.copy()
@@ -122,8 +139,11 @@ class DriverRegistry:
             return VirtualDriver(config.options["pixel_count"], reverse=config.reverse)
 
         result = self._copy()
-        result._discoverers = {"h6870": discover, **result._discoverers}
-        result._factories.update(h6870=(h6870, _validate_builtin), virtual=(virtual, _validate_builtin))
+        if "h6870" in self._builtins:
+            result._discoverers = {"h6870": discover, **result._discoverers}
+            result._factories["h6870"] = (h6870, _validate_builtin)
+        if "virtual" in self._builtins:
+            result._factories["virtual"] = (virtual, _validate_builtin)
         return result
 
     def _lookup(self, name: str) -> tuple[DriverFactory, DriverValidator | None]:

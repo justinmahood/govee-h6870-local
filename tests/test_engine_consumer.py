@@ -5,6 +5,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
 if find_spec("govee_h6870") is None:
@@ -123,6 +124,79 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(wall.target, runtime.devices["wall"])
             await wall.target.command({"rgb": [4, 20, 30], "brightness": 75})
             self.assertEqual((await runtime.control_snapshot()).devices[1].brightness, 75)
+
+    async def test_application_only_discovery_and_restart_without_lan(self):
+        registry = engine.DriverRegistry(builtins=())
+        entry = {"device_id": "wall", "options": {"pixels": 7}}
+        scan = Mock(return_value=[entry])
+        created = []
+
+        def create(cfg):
+            output = VirtualDriver(cfg.options["pixels"])
+            created.append(output)
+            return output
+
+        registry.register("panel", create, discover=scan)
+        config = engine.RuntimeConfig(data_dir=self.config.data_dir)
+        with patch("socket.socket", side_effect=AssertionError("Unexpected LAN access")):
+            async with engine.EngineRuntime(config, drivers=registry) as runtime:
+                scan.assert_called_once()
+                self.assertEqual(list(runtime.devices), ["wall"])
+                await runtime.discover()
+                self.assertEqual(scan.call_count, 2)
+                self.assertEqual(len(created), 1)
+                await runtime.devices["wall"].command({"rgb": [10, 20, 30], "brightness": 50})
+                self.assertEqual(created[0].last_frame, ((5, 10, 15),) * 7)
+                with self.assertRaisesRegex(ValueError, "No discovery service"):
+                    await runtime.discover(driver="h6870")
+                with self.assertRaisesRegex(ValueError, "Unknown device driver"):
+                    await runtime.add_lan_address("192.0.2.1")
+                for row in ({"ip": "192.0.2.1"}, self.config.devices[0]):
+                    with self.assertRaisesRegex(ValueError, "Unknown device driver"):
+                        await runtime.add_device(row)
+            scan.return_value = []
+            async with engine.EngineRuntime(config, drivers=registry) as restarted:
+                self.assertEqual(list(restarted.devices), ["wall"])
+                self.assertEqual(len(created), 2)
+                self.assertEqual((await restarted.devices["wall"].snapshot())["driver"], "panel")
+
+    async def test_empty_registry_has_no_automatic_or_manual_discovery(self):
+        config = engine.RuntimeConfig(data_dir=self.config.data_dir, auto_discover=True)
+        with patch("socket.socket", side_effect=AssertionError("Unexpected LAN access")):
+            async with engine.EngineRuntime(config, drivers=engine.DriverRegistry(builtins=())) as runtime:
+                self.assertFalse(runtime.devices)
+                self.assertEqual(await runtime.discover(), [])
+                with self.assertRaisesRegex(ValueError, "No discovery service"):
+                    await runtime.discover(driver="h6870")
+
+    async def test_disabled_seed_is_rejected_before_factories_or_discovery(self):
+        registry = engine.DriverRegistry(builtins=())
+        create, scan = Mock(), Mock()
+        registry.register("panel", create, discover=scan)
+        for row in ({"ip": "192.0.2.1"}, self.config.devices[0]):
+            config = engine.RuntimeConfig(
+                data_dir=self.config.data_dir, auto_discover=True,
+                devices=[{"driver": "panel", "device_id": "wall"}, row],
+            )
+            with (self.subTest(row=row), patch("socket.socket", side_effect=AssertionError("Unexpected LAN access")),
+                  self.assertRaisesRegex(ValueError, "Unknown device driver")):
+                await engine.EngineRuntime(config, drivers=registry).start()
+        create.assert_not_called()
+        scan.assert_not_called()
+        self.assertFalse((self.config.data_dir / "devices.json").exists())
+
+    async def test_disabled_builtin_in_saved_inventory_fails_before_factories(self):
+        registry = engine.DriverRegistry(builtins=("virtual",))
+        create = Mock()
+        registry.register("panel", create)
+        inventory = self.config.data_dir / "devices.json"
+        original = '[{"driver": "panel", "device_id": "wall"}, {"ip": "192.0.2.1"}]'
+        inventory.write_text(original)
+        with (patch("socket.socket", side_effect=AssertionError("Unexpected LAN access")),
+              self.assertRaisesRegex(ValueError, "Unknown device driver.*h6870")):
+            await engine.EngineRuntime(self.config, drivers=registry).start()
+        create.assert_not_called()
+        self.assertEqual(inventory.read_text(), original)
 
     async def test_model_export_and_speech_activation(self):
         async with engine.EngineRuntime(self.config) as runtime:

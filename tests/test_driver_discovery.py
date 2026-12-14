@@ -52,6 +52,30 @@ class TestDriverDiscovery(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(list(restored.devices), ["wall"])
         self.lan.assert_not_called()
 
+    async def test_virtual_only_host_can_enable_automatic_custom_discovery(self):
+        self.registry = DriverRegistry(builtins=["virtual"])
+        self.config.auto_discover = True
+        self.config.devices = [{"driver": "virtual", "device_id": "desk", "pixel_count": 3}]
+        with patch("govee_h6870.engine.device_manager.GoveeLanClient") as client:
+            async with self.runtime(lambda _: [self.entry]) as engine:
+                self.assertEqual(list(engine.devices), ["desk", "wall"])
+                group = await engine.create_group(name="Pair", member_ids=["wall", "desk"])
+                self.assertEqual((await group.snapshot())["led_count"], 7)
+                with self.assertRaisesRegex(ValueError, "Unknown device driver"):
+                    await engine.add_device({"driver": "h6870", "ip": "192.0.2.1"})
+            client.assert_not_called()
+        self.lan.assert_not_called()
+
+    async def test_lan_only_registry_rejects_virtual_before_validating_fields(self):
+        self.config.auto_discover = True
+        async with EngineRuntime(self.config, drivers=DriverRegistry(builtins=("h6870",))) as runtime:
+            self.lan.assert_called_once_with(timeout=2.5)
+            for entry in ({"device_id": "desk"}, {"device_id": "desk", "pixel_count": 5}):
+                with self.subTest(entry=entry), self.assertRaisesRegex(ValueError, "Unknown device driver.*virtual"):
+                    runtime.manager.add_virtual_device(entry)
+            self.assertFalse(runtime.devices)
+        self.assertFalse((self.folder / "devices.json").exists())
+
     async def test_startup_isolates_provider_io_errors_and_copies_registry(self):
         self.config.auto_discover = True
         self.lan.side_effect = OSError("offline")
