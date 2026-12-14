@@ -22,7 +22,7 @@ from .device_manager import DeviceManager, ManagedDevice
 from .driver_registry import DriverInfo, DriverRegistry
 from .groups import VALID_ARRANGEMENTS, StrandGroup
 from .inputs import AudioInput, AudioSource, PixelInput
-from .live_calibration import LiveCalibrationSession
+from .live_calibration import LiveCalibrationSession, read_replay
 from .maintenance import maintain_devices
 from .presets import PresetCatalog, PresetChange, PresetService
 from .registration import copy_config, validate_device_metadata
@@ -269,6 +269,10 @@ class RuntimeTarget:
     async def map_info(self) -> dict[str, Any]:
         """Read a detached layout in physical LED order, including calibration metadata."""
         return await self._run(lambda target: target.get_map_info())
+
+    async def calibration_replay(self) -> dict[str, Any]:
+        """Export the last finished live scan in its original address order."""
+        return await self._run(read_replay)
 
     async def show_calibration_pattern(
         self, mode: str, *, k: int = 0, arm: bool = False, session: str = "default",

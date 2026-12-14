@@ -432,15 +432,16 @@ def _median(vals: list[float]) -> float:
 def _expand_keyframes_to_physical(
     keyframes: list[dict[str, Any]],
     geometry: CalibrationGeometry,
-) -> list[dict[int, tuple[float, float, float]]]:
+) -> tuple[list[int], list[dict[int, tuple[float, float, float]]]]:
     """Convert raw keyframes with raw addresses into aspect-corrected isotropic coords per physical LED.
 
     Input observations have ``index`` (raw address in scan order), ``u`` in [-1, 1] (or [0,1]),
     ``v`` in [0, 1] (bottom=0, top=1), optional ``conf`` in (0, 1].
-    Output coords: ``u_iso`` in [-aspect, aspect], ``v_iso`` in [-1, 1] (+v = up), centered at (0,0).
+    Return original frame indices and centered observations (+v = down).
     """
     cleaned_views: list[dict[int, tuple[float, float, float]]] = []
-    for kf in keyframes:
+    indices = []
+    for index, kf in enumerate(keyframes):
         if not isinstance(kf, dict):
             continue
         try:
@@ -477,8 +478,9 @@ def _expand_keyframes_to_physical(
                 if prev is None or conf >= prev[2]:
                     obs_map[target] = (u_iso, v_iso, conf)
         if len(obs_map) >= 8:
+            indices.append(index)
             cleaned_views.append(obs_map)
-    return cleaned_views
+    return indices, cleaned_views
 
 
 def _factorize_weak_perspective(
@@ -964,6 +966,40 @@ def _estimate_trunk_axis(pts: dict[int, list[float]]) -> tuple[float, float]:
     return (ax, ay)
 
 
+class CameraPathError(ValueError):
+    """The reconstructed poses are inconsistent with a continuous camera walk."""
+
+
+def _check_camera_path(cameras: list[dict[str, Any]]) -> tuple[float, list[int]]:
+    """Find isolated pose flips in a continuous walk, preserving deliberate gaps."""
+    angles = [math.atan2(c["pos"][1], c["pos"][0]) for c in cameras]
+
+    def distance(i: int, j: int) -> float:
+        return abs(math.degrees(math.remainder(angles[i] - angles[j], math.tau)))
+
+    steps = [distance(i, i + 1) for i in range(len(angles) - 1)]
+    largest = round(max(steps, default=0.0), 1)
+    # Pauses, dropped bursts and widely spaced captures can be legitimate.
+    # Require a local cadence before interpreting a jump as a pose failure.
+    adjacent = [i for i in range(len(steps)) if cameras[i + 1]["burst"] == cameras[i]["burst"] + 1]
+    if len(adjacent) < 4:
+        return largest, []
+    limit = max(100.0, 5 * _median([steps[i] for i in adjacent]))
+    jumps = {i for i in adjacent if steps[i] > limit}
+    rejected = []
+    for i in sorted(jumps):
+        if i in jumps and i + 1 in jumps and distance(i, i + 2) <= 45:
+            rejected.append(cameras[i + 1]["view"])
+            jumps.difference_update((i, i + 1))
+    if jumps:
+        i = min(jumps)
+        raise CameraPathError(
+            f"Camera position jumped {steps[i]:.0f}° between bursts {cameras[i]['burst']} and "
+            f"{cameras[i + 1]['burst']}. Keep overlapping views as you move around the tree."
+        )
+    return largest, rejected
+
+
 def solve_sfm_keyframes(
     keyframes: list[dict[str, Any]],
     count: int | None = None,
@@ -978,8 +1014,25 @@ def solve_sfm_keyframes(
     requiring known camera angles.
     """
     geometry = CalibrationGeometry(layouts, count, strand_count)
+    result = _solve_views(keyframes, geometry, fast_preview)
+    largest, rejected = _check_camera_path(result["cameras"])
+    if rejected:
+        # Refit once from the original observations. Simply hiding a camera
+        # would leave its influence in the points, focal length and trunk axis.
+        kept = [frame if i not in rejected else {} for i, frame in enumerate(keyframes)]
+        result = _solve_views(kept, geometry, fast_preview)
+        largest, remaining = _check_camera_path(result["cameras"])
+        if remaining:
+            raise CameraPathError("Unstable camera positions. Try a slower walk with more overlapping views.")
+    result["stats"].update(max_camera_step_deg=largest, pose_rejected_views=rejected)
+    return result
+
+
+def _solve_views(
+    keyframes: list[dict[str, Any]], geometry: CalibrationGeometry, fast_preview: bool,
+) -> dict[str, Any]:
     count = geometry.count
-    views = _expand_keyframes_to_physical(keyframes, geometry)
+    frame_indices, views = _expand_keyframes_to_physical(keyframes, geometry)
     if len(views) < 2:
         raise ValueError("Need at least 2 keyframes with 8+ decoded LEDs to triangulate 3D geometry.")
 
@@ -1202,8 +1255,11 @@ def solve_sfm_keyframes(
         cam_centers.append(c_al)
         cam_rays_R.append(R_al)
         view_inliers = sum(1 for jj, _pid in inliers if jj == j)
+        index = frame_indices[j]
+        burst = keyframes[index].get("burst")
         aligned_cams.append({
-            "view": j,
+            "view": index,
+            "burst": burst if type(burst) is int else index,
             "pos": [round(x, 4) for x in c_al],
             "inliers": view_inliers,
         })
@@ -1297,6 +1353,10 @@ def solve_sfm_keyframes(
 
     full_pts: list[list[float]] = [[0.0, 0.0, 0.0]] * count
     final_views: list[int] = [0] * count
+    support: list[list[int]] = [[] for _ in range(count)]
+    for j, pid in inliers:
+        if pid in multi_set and j in good_view_set:
+            support[pid].append(j)
 
     for pid in range(count):
         if pid in aligned_pts:
@@ -1321,6 +1381,7 @@ def solve_sfm_keyframes(
                 final_views[pid] = 0
             else:
                 full_pts[pid] = cand
+                support[pid].append(j)
                 single_view_count += 1
                 final_views[pid] = 1
         else:
@@ -1358,16 +1419,56 @@ def solve_sfm_keyframes(
         ]
         export_cams.append(cam)
 
-    outliers = geometry.repair_outliers(norm, 0.42)
+    def projection_error(pid: int, j: int, point: Point3D) -> float:
+        # Undo both normalizations before comparing with the camera, in
+        # percent of frame height. Check the same precision that is saved.
+        x, y, z = point
+        ox, oy, oz = cam_centers[j]
+        xc, yc, zc = _mat3_vec(cam_rays_R[j], [
+            cx + x * scale_r - ox, cy + y * scale_r - oy, zmin + z * zspan - oz,
+        ])
+        if zc <= 0:
+            return math.inf
+        u, v, _ = views[j][pid]
+        return 50.0 * math.hypot(focal * xc / zc - u, focal * yc / zc - v)
+
+    def rounded(point: Point3D) -> Point3D:
+        return round(point[0], 4), round(point[1], 4), round(point[2], 4)
+
+    # Keep the fixed-angle mapper's strand-local median as a proposal only.
+    # A repair must preserve every supported ray and must not collapse
+    # distinct observed lights onto a neighbor's exact saved position.
+    proposed = norm.copy()
+    geometry.repair_outliers(proposed, 0.42)
+    norm = [rounded(point) for point in norm]
+    occupied = {norm[i] for i in range(count) if support[i]}
+    outliers = blocked = 0
+    for pid, point in enumerate(proposed):
+        candidate = rounded(point)
+        original = norm[pid]
+        if candidate == original:
+            continue
+        if support[pid]:
+            if candidate in occupied or any(
+                not math.isfinite(err := projection_error(pid, j, candidate))
+                or err > projection_error(pid, j, original)
+                for j in support[pid]
+            ):
+                blocked += 1
+                continue
+            occupied.add(candidate)
+        norm[pid] = candidate
+        outliers += 1
+
     final_leds: list[dict[str, Any]] = []
     for i, (x, y, z) in enumerate(norm):
         final_leds.append(
             {
                 "index": i,
                 "strand_index": geometry.strand_indices[i],
-                "x": round(x, 4),
-                "y": round(y, 4),
-                "z": round(z, 4),
+                "x": x,
+                "y": y,
+                "z": z,
                 "observed_views": final_views[i],
             }
         )
@@ -1375,26 +1476,16 @@ def solve_sfm_keyframes(
     inlier_errs = [reproj[k] for k in inliers if k in reproj]
     med_reproj_pct = round((_median(inlier_errs) if inlier_errs else 0.0) * 50.0, 2)  # % of frame height
 
-    # Check the exported coordinates after clipping, strand repairs and rounding.
-    # Undo the two different scale factors before projecting into each camera.
-    # Single-view rays and interpolations have no independent depth constraint.
+    # Only multi-view observations independently constrain depth.
     final_errors = []
     behind_camera = 0
-    for j, pid in inliers:
-        if pid not in multi_set or j not in good_view_set:
-            continue
-        led = final_leds[pid]
-        ox, oy, oz = cam_centers[j]
-        xc, yc, zc = _mat3_vec(cam_rays_R[j], [
-            cx + led["x"] * scale_r - ox,
-            cy + led["y"] * scale_r - oy,
-            zmin + led["z"] * zspan - oz,
-        ])
-        if zc <= 0:
-            behind_camera += 1
-            continue
-        u, v, _ = views[j][pid]
-        final_errors.append(50.0 * math.hypot(focal * xc / zc - u, focal * yc / zc - v))
+    for pid in multi_set:
+        for j in support[pid]:
+            error = projection_error(pid, j, norm[pid])
+            if math.isfinite(error):
+                final_errors.append(error)
+            else:
+                behind_camera += 1
     final_errors.sort()
     samples = len(final_errors)
     final_median = (final_errors[(samples - 1) // 2] + final_errors[samples // 2]) / 2 if samples else None
@@ -1411,6 +1502,7 @@ def solve_sfm_keyframes(
             "single_view_leds": single_view_count,
             "interpolated_leds": interp_count,
             "outliers_repaired": outliers,
+            "outlier_repairs_blocked": blocked,
             "arc_deg": arc_deg,
             "reproj_err_pct": med_reproj_pct,
             "final_reproj_samples": samples,

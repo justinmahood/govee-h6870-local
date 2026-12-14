@@ -47,6 +47,7 @@ Use `Content-Type: application/json` for JSON bodies. Replace `{id}` with the id
 | `POST /api/groups/{id}/command` | Apply the same command to a unified canvas |
 | `GET /api/devices/{id}/map`, `GET /api/devices/{id}/xmodel` | Read the geometry or download an xLights model |
 | `GET /api/groups/{id}/map`, `GET /api/groups/{id}/xmodel` | Read the [group layout](PYTHON.md#inspect-a-layout-and-export-it-to-xlights) or download a unified xLights model |
+| `GET /api/{devices,groups}/{id}/map/replay` | Download the [last finished live scan](#live-mapping) for offline reconstruction |
 | `POST /api/{devices,groups}/{id}/mapper/{pattern,capture,reset,solve}` | Run [fixed-angle calibration](PYTHON.md#calibrate-from-fixed-camera-angles) on a strand or group |
 | `POST /api/{devices,groups}/{id}/speech/arm` | Arm a speech visualizer or release it by token |
 | `GET /api/speech/options`, `POST /api/speech/say` | Look up Home Assistant voices and speakers or play an announcement |
@@ -61,6 +62,10 @@ For WLED compatibility routes see [Virtual WLED](ARCHITECTURE.md#virtual-wled). 
 ### Live mapping
 
 The browser sends `start` with a `device_id` or `group_id` on `/ws/mapper`. The server replies with `started` and the codebook before forwarding timing and preview events. Send `keyframe` for each decoded view, `set_speed` to change the slot interval and `finish` to solve and save. A new `start` or `cancel` releases the previous scan before acknowledging the request. The [runtime session](../packages/engine/src/govee_h6870_engine/engine/live_calibration.py) owns the beacon timing, lease and map checks for both the WebSocket and embedded Python clients.
+
+A `preview_status` with `reason: "camera_path"` warns about a sudden change in camera position. A later `preview_3d` clears the warning. A rejected final solve leaves the active map unchanged.
+
+`GET /api/devices/{id}/map/replay` and `GET /api/groups/{id}/map/replay` return a JSON attachment with `format: "live_video_sfm_v1"`, UTC `captured_at`, solver `outcome` (`solved` or `rejected`), ordered `calibration_layouts` and up to 36 decoded `keyframes`. Each keyframe contains `burst`, `aspect` and raw address observations (`index`, `u`, `v`, `conf`). The export omits device IDs and camera images. HTTP 404 means there is no target or saved scan. HTTP 409 means the file is unreadable or incompatible with the current strand order or wiring. See [offline replay](../CONTRIBUTING.md#replay-a-live-scan).
 
 ## Light commands
 

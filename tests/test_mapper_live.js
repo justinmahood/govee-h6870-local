@@ -22,6 +22,8 @@ test('final fit distinguishes multi-view observations, unavailable fits and lega
   assert.match(describeMapFit({ reproj_err_pct: 0.2 }), /Solver median error 0.2%/);
   const stats = { final_reproj_samples: 45, final_reproj_median_pct: 0, final_reproj_p95_pct: 1.2 };
   assert.match(describeMapFit(stats), /2\+ views.*median 0%.*p95 1.2% of frame height/);
+  assert.match(describeMapFit({ ...stats, pose_rejected_views: [2], outlier_repairs_blocked: 4,
+    max_camera_step_deg: 19 }), /Largest camera step 19°.*Skipped views 1.*Positions protected 4/);
   assert.match(describeMapFit({ final_reproj_samples: 0, final_reproj_behind_camera: 3 }),
     /unavailable.*3 projections behind camera/);
 });

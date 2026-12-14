@@ -35,9 +35,11 @@ from govee_h6870.effects.spatial import (
     generate_cone_spiral,
 )
 from govee_h6870.engine import DriverRegistry, EngineRuntime, RuntimeConfig
+from govee_h6870.engine.camera_map import replay_path
 from govee_h6870.outputs import VirtualDriver
 from govee_h6870.server import KEY_MANAGER, KEY_RUNTIME, create_app
 from scripts.benchmark_mapper import placement_errors, simulate_corner_walk_keyframes as _simulate_corner_walk_keyframes
+from scripts.replay_mapper import legacy_camera_check, reference_errors, replay
 
 
 class TestTernaryCodebook(unittest.TestCase):
@@ -199,9 +201,10 @@ class TestCornerTreeSfMSolver(unittest.TestCase):
         multi = sorted(errors["multi-view"])
         self.assertLess(multi[len(multi) // 2], 0.06)
 
-    def test_export_error_includes_repairs_without_changing_solver_fit(self):
+    def test_export_blocks_repairs_that_disagree_with_camera_observations(self):
         frames = _simulate_corner_walk_keyframes(generate_cone_spiral(LED_COUNT), num_views=5)
-        baseline = solve_sfm_keyframes(frames, fast_preview=True)["stats"]
+        with patch.object(CalibrationGeometry, "repair_outliers", return_value=0):
+            baseline = solve_sfm_keyframes(frames, fast_preview=True)
 
         def perturb(self, points, threshold):
             for i, (x, y, z) in enumerate(points):
@@ -209,9 +212,37 @@ class TestCornerTreeSfMSolver(unittest.TestCase):
             return len(points)
 
         with patch.object(CalibrationGeometry, "repair_outliers", perturb):
-            changed = solve_sfm_keyframes(frames, fast_preview=True)["stats"]
-        self.assertEqual(changed["reproj_err_pct"], baseline["reproj_err_pct"])
-        self.assertGreater(changed["final_reproj_p95_pct"], baseline["final_reproj_p95_pct"] + 5)
+            changed = solve_sfm_keyframes(frames, fast_preview=True)
+        stats = changed["stats"]
+        self.assertEqual(stats["outlier_repairs_blocked"], stats["multi_view_leds"] + stats["single_view_leds"])
+        self.assertEqual(stats["outliers_repaired"], stats["interpolated_leds"])
+        self.assertEqual(stats["final_reproj_p95_pct"], baseline["stats"]["final_reproj_p95_pct"])
+        for before, after in zip(baseline["leds"], changed["leds"]):
+            if before["observed_views"]:
+                self.assertEqual(before, after)
+
+    def test_legacy_camera_check_treats_crossing_180_as_continuous(self):
+        angles = [166, 172, 178, -176, -170, -164]
+        cameras = [{"view": i, "pos": [math.cos(a), math.sin(a), 0]}
+                   for i, a in enumerate(map(math.radians, angles))]
+        self.assertIn("Largest step 6.0°", legacy_camera_check(cameras))
+        for c in cameras[3:]:
+            c["pos"] = [1, 0, 0]
+        self.assertIn("jumped 178°", legacy_camera_check(cameras))
+
+    def test_independent_reference_holds_out_each_address(self):
+        leds = [{"x": x, "y": y, "z": z} for x, y, z in generate_cone_spiral(14)]
+        groups = [[0, 1]] + [[i] for i in range(2, 14)]
+        mapping = {"leds": leds, "calibration_layouts": [{"pixel_count": 14, "addresses": groups}]}
+        ref = {}
+        for i, group in enumerate(groups):
+            x, y, z = [sum(leds[k][axis] for k in group) / len(group) for axis in "xyz"]
+            ref[str(i)] = {"x": 200 + 90 * x + 30 * y, "y": 450 - 280 * z}
+        self.assertAlmostEqual(max(reference_errors(mapping, ref).values()), 0)
+        ref["0"]["x"] += 40
+        self.assertAlmostEqual(reference_errors(mapping, ref)[0], 40)
+        with self.assertRaises(ValueError):
+            reference_errors(mapping, {"0": ref["0"]})
 
     def test_custom_layout_uses_raw_addresses_and_logical_strand_boundaries(self):
         # Reuse the projection fixture, treating the sampled points as
@@ -300,6 +331,12 @@ class TestMixedLiveScan(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([p["strand_index"] for p in result["leds"]], [0] * 250 + [1] * 45)
             self.assertLess(result["stats"]["reproj_err_pct"], 1.5)
             self.assertEqual((await target.map_info())["source"], "joint_camera")
+            exported = await target.calibration_replay()
+            self.assertEqual([s["pixel_count"] for s in exported["calibration_layouts"]], [250, 45])
+            self.assertEqual(replay(exported)["leds"], result["leds"])
+            exported["keyframes"][0]["points"].append(exported["keyframes"][0]["points"][0])
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                replay(exported)
 
 
 class TestLiveMapperWebSocket(AioHTTPTestCase):
@@ -336,6 +373,24 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
         self.assertEqual(resp.status, 200)
         text = await resp.text()
         self.assertIn("createLiveVideoMapper", text)
+
+    async def test_rejected_device_scan_is_downloadable_and_bad_files_are_reported(self):
+        dev = self.app[KEY_MANAGER].ordered_devices()[0]
+        url = f"/api/devices/{dev.id}/map/replay"
+        self.assertEqual((await self.client.get(url)).status, 404)
+        target = self.app[KEY_RUNTIME].devices[dev.id]
+        with patch("govee_h6870.engine.live_calibration.solve_sfm_keyframes", side_effect=ValueError("bad walk")):
+            async with target.live_calibration() as scan:
+                for burst in range(2):
+                    scan.submit_keyframe([{"index": i, "u": i / 10, "v": 0.4} for i in range(8)], burst=burst)
+                with self.assertRaisesRegex(ValueError, "bad walk"):
+                    await scan.finish()
+        response = await self.client.get(url)
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await response.json())["outcome"], "rejected")
+        self.assertFalse(dev.map_file.exists())
+        replay_path(dev.map_file).write_text("{", encoding="utf-8")
+        self.assertEqual((await self.client.get(url)).status, 409)
 
     async def _next_result(self, ws):
         async with asyncio.timeout(4):
@@ -779,6 +834,14 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
         self.assertTrue(gmap["has_joint_camera_map"])
         self.assertEqual(gmap["method"], "live_video_sfm")
         self.assertEqual(gmap["stats"]["final_reproj_p95_pct"], smap["stats"]["final_reproj_p95_pct"])
+        self.assertNotIn("keyframes", gmap)
+        replay_response = await self.client.get(f"/api/groups/{gid}/map/replay")
+        self.assertEqual(replay_response.status, 200)
+        self.assertEqual(replay_response.headers["Cache-Control"], "no-store")
+        exported = await replay_response.json()
+        self.assertEqual(len(exported["keyframes"]), len(keyframes))
+        self.assertNotIn("member_ids", exported)
+        self.assertEqual((await asyncio.to_thread(replay, exported))["leds"], smap["leds"])
         self.assertEqual(len(gmap["cameras"]), 5)
 
         mgr = self.app[KEY_MANAGER]

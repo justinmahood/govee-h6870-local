@@ -25,7 +25,12 @@
     const fit = stats.final_reproj_samples
       ? `Final error (2+ views) · median ${stats.final_reproj_median_pct}% · p95 ${stats.final_reproj_p95_pct}% of frame height`
       : 'Final error unavailable';
-    return behind ? `${fit} · ${behind} projections behind camera` : fit;
+    const details = [fit];
+    if (behind) details.push(`${behind} projections behind camera`);
+    if (stats.max_camera_step_deg != null) details.push(`Largest camera step ${stats.max_camera_step_deg}°`);
+    if (stats.pose_rejected_views?.length) details.push(`Skipped views ${stats.pose_rejected_views.length}`);
+    if (stats.outlier_repairs_blocked) details.push(`Positions protected ${stats.outlier_repairs_blocked}`);
+    return details.join(' · ');
   }
 
   // The raw scan addresses can have different boundaries from the logical LEDs.
@@ -436,6 +441,7 @@
     let totalKeyframes = 0;
     let ledViews = new Map();
     let latestArcDeg = 0;
+    let cameraWarning = false;
     let latestMultiView = 0;
     let flowAccumX = 0;
     let flowAccumY = 0;
@@ -729,11 +735,14 @@
       const pct = Math.min(100, Math.round(100 * seenTwice / totalRazer));
       // SfM needs at least ten multi-view LEDs. One raw address can light several LEDs.
       const minReady = Math.max(Math.min(totalRazer, 10), Math.round(totalRazer * 0.28));
-      const ready = keyframes >= 3 && (locked >= minReady || (latestArcDeg >= 30 && locked >= 35));
+      const ready = !cameraWarning && keyframes >= 3 && (locked >= minReady || (latestArcDeg >= 30 && locked >= 35));
 
       let label;
       let phase = 'scanning';
-      if (curSlot < 0) {
+      if (cameraWarning) {
+        label = 'Camera jump · Move slowly and overlap views';
+        phase = 'warning';
+      } else if (curSlot < 0) {
         label = 'Starting tree lights…';
         phase = 'arming';
       } else if (visibleLeds < Math.min(8, totalRazer) && seenAny === 0) {
@@ -941,6 +950,7 @@
         ledViews.clear();
         totalKeyframes = 0;
         latestArcDeg = 0;
+        cameraWarning = false;
         latestMultiView = 0;
         flowAccumX = 0;
         flowAccumY = 0;
@@ -1016,7 +1026,13 @@
             const info = computeProgressInfo(dynCount, msg.keyframes);
             onProgress?.(info);
             onStateChange?.({ running: true, keyframes: info.keyframes, ready: info.ready });
+          } else if (msg.type === 'preview_status' && msg.reason === 'camera_path') {
+            cameraWarning = true;
+            onLog?.(msg.message);
+            onProgress?.(computeProgressInfo(0));
+            onStateChange?.({ running: true, keyframes: totalKeyframes, ready: false });
           } else if (msg.type === 'preview_3d' && msg.map) {
+            cameraWarning = false;
             const st = msg.map.stats || {};
             latestArcDeg = Number(st.arc_deg || 0);
             latestMultiView = Number(st.multi_view_leds || 0);

@@ -11,10 +11,10 @@ from govee_h6870.engine import CalibrationLayout, DeviceCapabilities, DriverRegi
 from govee_h6870.outputs import VirtualDriver
 
 
-def walk_around(count, visible, *, turns=2):
+def walk_around(count, visible, *, turns=2, angles=(-50, -25, 0, 25, 50)):
     """Project a helix onto five cameras with known partial visibility."""
     views = []
-    for angle, indices in zip((-50, -25, 0, 25, 50), visible):
+    for angle, indices in zip(angles, visible):
         points = []
         for i in indices:
             t = i / (count - 1)
@@ -26,6 +26,29 @@ def walk_around(count, visible, *, turns=2):
 
 
 class TestCustomCameraScans(unittest.IsolatedAsyncioTestCase):
+    def test_isolated_camera_flip_is_removed_before_refitting(self):
+        angles = [-40, -30, -20, 140, 0, 10, 20, 30, 40]
+        views = walk_around(60, [range(60)] * len(angles), angles=angles)
+        layout = [CalibrationLayout.one_to_one(60)]
+        result = solve_sfm_keyframes(views, layouts=layout)
+        expected = solve_sfm_keyframes(views[:3] + views[4:], layouts=layout)
+        self.assertEqual(result["stats"]["pose_rejected_views"], [3])
+        self.assertEqual([c["view"] for c in result["cameras"]], [0, 1, 2, 4, 5, 6, 7, 8])
+        self.assertEqual(result["leds"], expected["leds"])
+        self.assertEqual(result["stats"]["final_reproj_samples"], 8 * 60)
+
+    def test_sustained_camera_jump_distinguishes_missing_bursts(self):
+        angles = [-20, -15, -10, -5, 0, 153, 158, 163, 168, 173]
+        views = walk_around(60, [range(60)] * len(angles), angles=angles)
+        layout = [CalibrationLayout.one_to_one(60)]
+        with self.assertRaisesRegex(ValueError, "jumped .* between bursts 4 and 5"):
+            solve_sfm_keyframes(views, layouts=layout)
+        for i, frame in enumerate(views):
+            frame["burst"] = i if i < 5 else i + 8
+        result = solve_sfm_keyframes(views, layouts=layout)
+        self.assertGreater(result["stats"]["max_camera_step_deg"], 130)
+        self.assertEqual(result["captures_used"], 10)
+
     def test_recovered_color_needs_a_third_ray_to_anchor_interpolation(self):
         # The first light has two strong observations. The next two have
         # a weak observation, but only the third also has a third angle.
@@ -63,8 +86,17 @@ class TestCustomCameraScans(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([led["strand_index"] for led in result["leds"]], [0] * count)
             saved = await target.map_info()
             self.assertEqual(saved["source"], "camera")
+            scan_data = await target.calibration_replay()
+            self.assertEqual(scan_data["outcome"], "solved")
+            self.assertNotIn("member_ids", scan_data)
+            self.assertNotIn("keyframes", saved)
         async with EngineRuntime(config, drivers=registry) as restarted:
-            restored = await restarted.devices["strip"].map_info()
+            restored_target = restarted.devices["strip"]
+            restored = await restored_target.map_info()
+            self.assertEqual(await restored_target.calibration_replay(), scan_data)
+            await restored_target.reset_calibration(clear_saved=True)
+            with self.assertRaises(KeyError):
+                await restored_target.calibration_replay()
             self.assertEqual(restored["source"], "camera")
             self.assertEqual(restored["leds"], saved["leds"])
             return restored

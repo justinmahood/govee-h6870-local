@@ -28,7 +28,7 @@ from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
 from .builtin_drivers import (
     bind_builtin_drivers, builtin_name, builtin_recovery, open_h6870, readback_lock,
 )
-from .camera_map import CalibrationConflictError, camera_metadata, decode_camera_map, encode_layouts
+from .camera_map import CalibrationConflictError, camera_metadata, decode_camera_map, encode_layouts, replay_path
 from .commands import OnboardScenes, normalize_command
 from .config import atomic_write_json
 from .driver_registry import DriverDiscovery, DriverRegistry, close_after_failure, discovery_replies
@@ -1230,6 +1230,7 @@ class ManagedDevice:
     def mapper_clear_saved(self) -> None:
         if self._closed:
             return
+        replay_path(self.map_file).unlink(missing_ok=True)
         if self.map_file.is_file():
             self.map_file.unlink()
         self._calibration_revision += 1

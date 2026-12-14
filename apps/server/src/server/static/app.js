@@ -885,6 +885,7 @@
       $('scannerCard').querySelector('.legacy-mapper').open = true;
     }
     liveControls.hidden = tripodOnly;
+    $('btnScanReplay').hidden = !canScan || tripodOnly;
     $('btnUseCone').hidden = !canScan;
     if (!canScan && video.srcObject) {
       if (isCapturing) captureAborted = true;
@@ -1948,6 +1949,22 @@
     if (!d) return;
     window.open(relUrl(`${targetApiBase(d)}/map`), '_blank');
   };
+  $('btnScanReplay').onclick = async () => {
+    const d = currentDev();
+    if (!d) return;
+    const base = targetApiBase(d);
+    try {
+      const scan = await api(`${base}/map/replay`);
+      if (scan.error) throw new Error(scan.error);
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([JSON.stringify(scan)], { type: 'application/json' }));
+      link.download = 'live-scan.json';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+    } catch (err) {
+      if (currentDev() && targetApiBase(currentDev()) === base) showLiveScanNotice(err.message, 'warn');
+    }
+  };
   $('btnXmodel').onclick = () => {
     const d = currentDev();
     if (d) window.location.href = relUrl(`${targetApiBase(d)}/xmodel`);
@@ -2165,6 +2182,7 @@
         vfPill?.classList.toggle('ready', !!info.ready);
         if (info.phase === 'error') {
           showLiveScanNotice(info.label, 'warn');
+          loadCurrentMap();
         }
       },
       onPreviewMap: mapData => {

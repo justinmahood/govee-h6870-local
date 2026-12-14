@@ -205,6 +205,8 @@ Each detection has a raw `index`, normalized `u` and `v`, and optional confidenc
 
 One consumer can read `slot`, `preview_3d`, `preview_status` and `error` events. Only the latest pending slot and preview are kept. Leaving the context, calling `await scan.cancel()` or stopping the engine ends the scan and releases its strands. Only `await scan.finish()` saves a map. A reset, a new capture, a newer map or changed membership invalidates the scan. Cancelling before a save starts discards the result. Once the engine accepts a save, it waits for the write to complete.
 
+Use `await target.calibration_replay()` to read the last finished live scan with at least two accepted keyframes. The returned [scan dictionary](API.md#live-mapping) includes the solver outcome. A rejected solve can therefore be replayed while the previous map remains active. A missing scan raises `KeyError`, and incompatible strand order or wiring raises `ValueError`. Calling `await target.reset_calibration(clear_saved=True)` clears both the saved map and replay.
+
 If the camera adds views while a preview is computing, the next preview uses the newest available views. A clean engine shutdown ends iteration without an error event. If the controller is unreachable while restoring the previous lighting state, the engine logs a warning and still solves the captured views on Finish.
 
 ## List onboard scenes

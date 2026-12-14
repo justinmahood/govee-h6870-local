@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 import math
+from pathlib import Path
 from typing import Any, Sequence
 
 from .._legacy_calibration import LEGACY_LAYOUT
@@ -17,6 +18,11 @@ _METADATA_KEYS = ("saved_at", "captures_used", "stats", "cameras", "method")
 
 class CalibrationConflictError(ValueError):
     """The target layout or current control lease prevents calibration."""
+
+
+def replay_path(map_file: Path) -> Path:
+    """Keep only the last finished live scan, independently of the active geometry."""
+    return map_file.with_name(f"scan_{map_file.name}")
 
 
 def camera_metadata(data: dict[str, Any]) -> dict[str, Any]:

@@ -41,6 +41,19 @@ If you change English entity or config-flow strings, update both `custom_compone
 
 For WLED performance changes, run `PYTHONPATH=. python scripts/benchmark_wled.py` with the server extras installed. It sends DDP to a 250-pixel virtual driver over loopback for five seconds at 40 FPS, then repeats with 100 state reads and 10 brightness writes per second. Compare delivered frames and the 95th percentile absolute deviation from the target frame interval on the same host. Use `--fps` and `--seconds` to vary the load. The 50 FPS engine limit can discard early frames when the sender runs near that limit.
 
+### Replay a live scan
+
+In **3D Map & Setup**, select **Download last scan** after finishing a scan. Run the production solver from the repository root. The output path must be new. This runs offline and leaves the active map and lights alone.
+
+```sh
+PYTHONPATH=. python scripts/replay_mapper.py live-scan.json --output solved.json
+PYTHONPATH=. python scripts/replay_mapper.py solved.json --reference positions.json
+```
+
+For an independent check, measure lights from a fixed camera. Use one pixel location per zero-based raw controller address in original scan order across all strands. For example, the entry for address zero looks like `{"positions":{"0":{"x":140,"y":210}}}`. Include at least five addresses spread across the display, with enough depth variation to fit a camera after excluding any one address. Record a paired light once. The script averages the corresponding 3D coordinates.
+
+For each address the script fits an affine projection on the other addresses and measures the held-out distance in pixels. Compare the median and p95 using the same reference lights, camera and resolution. Perspective and measurement errors also affect this score. You can pass `--reference` directly on a replay or on a saved coordinate map. Add `--h6870` only for all-H6870 maps that lack wiring data. Coordinates alone cannot recover the original keyframes. For older camera trails, the tool assumes adjacent view numbers were consecutive bursts. Treat jump warnings on these exports as estimates. Keep personal captures and reference files out of commits.
+
 ## Control, rendering and headless engine checks
 
 Run `python -m unittest discover -s tests -p 'test_control.py' -v` for offline packet and catalog tests. Use `-p 'test_rendering.py'` for portable effects and layouts, or `-p 'test_outputs.py'` for bundled device capabilities and hardware mapping. Run `python -B -S -m unittest discover -s tests -p 'test_headless.py'` to exercise the embedded engine without site packages. Use `-p 'test_events.py'` for subscription delivery, slow readers and shutdown.

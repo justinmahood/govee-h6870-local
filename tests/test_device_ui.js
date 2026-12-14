@@ -60,6 +60,7 @@ function installTransport(failInfo) {
       socket.emit({ type: 'devices_update', devices: [] });
       return reply({ devices: [] });
     }
+    if (url.endsWith('/map/replay')) return reply({ error: 'No saved scan' });
     if (url.endsWith('/map')) {
       const count = device.capabilities?.pixel_count ?? 250;
       mapRequests.push(count);
@@ -124,13 +125,16 @@ async function exerciseControls() {
     await tick();
     device.capabilities = { pixel_count: 5, calibration_pixel_count: 5 };
     socket.emit({ type: 'snapshot', devices: [device] });
-    check(!byId('scannerCard').hidden && !byId('btnLiveStart').getClientRects().length &&
+    check(!byId('scannerCard').hidden && byId('btnScanReplay').hidden && !byId('btnLiveStart').getClientRects().length &&
           byId('btnLiveStart').closest('.scan-hero').hidden, 'Small strips support fixed scans only');
     check(byId('scannerCard').querySelector('.legacy-mapper').open, 'Missing tripod controls');
     delete device.capabilities;
     socket.emit({ type: 'snapshot', devices: [device] });
     check(!byId('btnLiveStart').closest('.scan-hero').hidden &&
           byId('btnLiveStart').getClientRects().length > 0, 'Live scan restored');
+    check(!byId('btnScanReplay').hidden, 'Missing scan download');
+    await byId('btnScanReplay').onclick();
+    check(byId('liveScanStats').textContent === 'No saved scan', 'Missing replay feedback');
 
     const appSocket = window.socket;
     let progress;
@@ -150,6 +154,13 @@ async function exerciseControls() {
     ack(10);
     check(progress.ready && progress.phase === 'ready', 'Missing ready cue at ten locked LEDs');
     check(progress.pct === 77 && progress.label.includes('10/13'), 'Coverage should count actual addresses');
+    socket.emit({ type: 'preview_status', reason: 'camera_path', message: 'Jump' });
+    check(!progress.ready && progress.phase === 'warning', 'Missing camera warning');
+    ack(12);
+    check(!progress.ready && progress.label.includes('overlap'), 'Coverage masked camera warning');
+    socket.emit({ type: 'preview_3d', map: { stats: { multi_view_leds: 12 } } });
+    ack(12);
+    check(progress.ready, 'Camera warning persisted after successful preview');
     mapper.cancel();
     window.socket = appSocket;
     tab('control').click();
