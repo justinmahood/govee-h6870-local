@@ -448,7 +448,7 @@ class WledBridge:
             },
             "if": {
                 "live": {
-                    "en": True,
+                    "en": self.ddp_port > 0,
                     "mso": False,
                     "port": self.ddp_port,
                     "mc": False,
@@ -461,7 +461,7 @@ class WledBridge:
             },
             "um": {
                 "AudioReactive": {
-                    "enabled": True,
+                    "enabled": self.audiosync_port > 0,
                     "sync": {
                         "port": self.audiosync_port,
                         "mode": 2,
@@ -751,7 +751,8 @@ class WledBridge:
                 if self._runner is not None:
                     await self._runner.cleanup()
                     self._runner = None
-                _LOGGER.warning("Could not bind dedicated WLED port %d (%s)", self.http_port, exc)
+                fallback = f", using host port {self.fallback_port}" if self.fallback_port > 0 else ""
+                _LOGGER.warning("Could not bind dedicated WLED port %d (%s)%s", self.http_port, exc, fallback)
 
         # 2. Optional WLED AudioSync V2 UDP listener (multicast 239.0.0.1:11988 + unicast)
         if self.audiosync_port > 0:
@@ -785,8 +786,11 @@ class WledBridge:
                     sock.close()
 
         # 3. Optional mDNS `_wled._tcp.local.` advertisement
-        if self.mdns_enabled and self.active_port > 0:
-            await self._start_mdns()
+        if self.mdns_enabled:
+            if self.active_port > 0:
+                await self._start_mdns()
+            else:
+                _LOGGER.info("Skipping WLED mDNS because no HTTP port is available")
         self._publish_if_changed(previous)
 
     def _publish_if_changed(self, previous: dict[str, Any]) -> None:

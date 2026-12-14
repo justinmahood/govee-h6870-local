@@ -35,6 +35,24 @@ class BridgeConfig:
     wled_mdns: bool = False
     wled_audiosync_port: int = 0
 
+    def __post_init__(self) -> None:
+        for name in ("ddp_port", "artnet_port", "wled_port", "wled_fallback_port", "wled_audiosync_port"):
+            port = getattr(self, name)
+            if type(port) is not int:
+                raise TypeError(f"{name} must be an integer")
+            if not 0 <= port <= 65535:
+                raise ValueError(f"{name} must be between 0 and 65535")
+        for name in ("sendspin_enabled", "wled_enabled", "wled_mdns"):
+            if type(getattr(self, name)) is not bool:
+                raise TypeError(f"{name} must be a boolean")
+        if type(self.sendspin_latency_ms) is not int:
+            raise TypeError("sendspin_latency_ms must be an integer")
+        if self.sendspin_data_dir is not None and not isinstance(self.sendspin_data_dir, Path):
+            raise TypeError("sendspin_data_dir must be a Path or None")
+        for name in ("sendspin_name", "sendspin_url"):
+            if not isinstance(getattr(self, name), str):
+                raise TypeError(f"{name} must be a string")
+
     @classmethod
     def from_engine_config(cls, config: EngineConfig) -> BridgeConfig:
         """Preserve the flat CLI and add-on options, including the host's HTTP port."""

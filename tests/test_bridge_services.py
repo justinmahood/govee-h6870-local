@@ -81,17 +81,42 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
             devices=[{"driver": "virtual", "device_id": "desk", "pixel_count": 37}],
         )
 
+    def test_bridge_config_validates_before_reserving_inputs(self):
+        for name in ("ddp_port", "artnet_port", "wled_port", "wled_fallback_port", "wled_audiosync_port"):
+            for value, error in ((True, TypeError), ("80", TypeError), (-1, ValueError), (65536, ValueError)):
+                with self.subTest(name=name, value=value), self.assertRaisesRegex(error, name):
+                    BridgeConfig(**{name: value})
+            self.assertEqual(getattr(BridgeConfig(**{name: 65535}), name), 65535)
+        for name, value in (("sendspin_enabled", 1), ("wled_enabled", "false"), ("wled_mdns", 0),
+                            ("sendspin_latency_ms", False), ("sendspin_data_dir", "/tmp"),
+                            ("sendspin_name", 7), ("sendspin_url", None)):
+            with self.subTest(name=name), self.assertRaisesRegex(TypeError, name):
+                BridgeConfig(**{name: value})
+
+    def test_manager_defaults_and_explicit_sendspin_directory(self):
+        manager = DeviceManager({}, self.config.data_dir)
+        self.addCleanup(manager.close_all)
+        self.assertEqual(BridgeServices(manager, BridgeConfig()).sendspin.data_dir, manager.data_dir)
+        chosen = manager.data_dir / "pairing"
+        services = BridgeServices(manager, BridgeConfig(sendspin_data_dir=chosen))
+        self.assertEqual(services.sendspin.data_dir, chosen)
+        for ddp, audio in ((4048, 0), (0, 11988)):
+            cfg = BridgeConfig(wled_enabled=True, ddp_port=ddp, wled_audiosync_port=audio)
+            view = BridgeServices(manager, cfg).wled.build_cfg()
+            self.assertIs(view["if"]["live"]["en"], bool(ddp))
+            self.assertIs(view["um"]["AudioReactive"]["enabled"], bool(audio))
+
     def test_flat_host_options_are_preserved_when_constructing_bridges(self):
         cfg = EngineConfig(
             data_dir=self.config.data_dir, api_port=8899, ddp_port=4011, artnet_port=6012,
-            sendspin_enabled=False, sendspin_url="ws://localhost:9900", sendspin_name="Test",
-            sendspin_latency_ms=-100, wled_enabled=True, wled_port=8001, wled_mdns=False,
+            sendspin_enabled=True, sendspin_url="ws://localhost:9900", sendspin_name="Test",
+            sendspin_latency_ms=-100, wled_enabled=True, wled_port=8001, wled_mdns=True,
             wled_audiosync_port=12000,
         )
         expected = BridgeConfig(
-            ddp_port=4011, artnet_port=6012, sendspin_url="ws://localhost:9900",
+            ddp_port=4011, artnet_port=6012, sendspin_enabled=True, sendspin_url="ws://localhost:9900",
             sendspin_name="Test", sendspin_latency_ms=-100, sendspin_data_dir=cfg.data_dir,
-            wled_enabled=True, wled_port=8001, wled_fallback_port=8899, wled_audiosync_port=12000,
+            wled_enabled=True, wled_port=8001, wled_fallback_port=8899, wled_audiosync_port=12000, wled_mdns=True,
         )
         self.assertEqual(BridgeConfig.from_engine_config(cfg), expected)
         app = create_app(cfg)
@@ -99,6 +124,8 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(app[KEY_DDP_RX].artnet_port, 6012)
         self.assertEqual(app[KEY_WLED].ddp_port, 4011)
         self.assertEqual(app[KEY_WLED].active_port, 8899)
+        self.assertTrue(app[KEY_WLED].mdns_enabled)
+        self.assertTrue(app[KEY_SENDSPIN].enabled)
         self.assertEqual(app[KEY_SENDSPIN].latency_ms, -100)
         self.assertEqual(app[KEY_SENDSPIN].data_dir, cfg.data_dir)
 
@@ -130,6 +157,47 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await (await client.get("/")).text(), "custom host")
                 state = await (await client.get("/json/state")).json()
                 self.assertEqual(state["seg"][0]["len"], 37)
+                cfg = await (await client.get("/json/cfg")).json()
+                self.assertFalse(cfg["if"]["live"]["en"])
+                self.assertFalse(cfg["um"]["AudioReactive"]["enabled"])
+
+    async def test_mdns_uses_host_port_without_binding_it_twice(self):
+        async with EngineRuntime(self.config) as runtime:
+            for port in (0, 8099):
+                cfg = BridgeConfig(wled_enabled=True, wled_mdns=True, wled_port=port, wled_fallback_port=8099)
+                services = BridgeServices(runtime, cfg)
+                wled = services.wled
+                with self.subTest(port=port), patch("aiohttp.web.AppRunner") as bind, patch.object(
+                    wled, "_start_mdns", new_callable=AsyncMock,
+                ) as advertise:
+                    async with services.running():
+                        self.assertEqual(wled.active_port, 8099)
+                        advertise.assert_awaited_once()
+                        bind.assert_not_called()
+
+    async def test_dedicated_bind_failure_only_advertises_an_available_fallback(self):
+        async with EngineRuntime(self.config) as runtime:
+            for fallback in (0, 8099):
+                cfg = BridgeConfig(wled_enabled=True, wled_mdns=True, wled_port=80, wled_fallback_port=fallback)
+                services = BridgeServices(runtime, cfg)
+                wled = services.wled
+                site = AsyncMock()
+                site.start.side_effect = OSError("busy")
+                with (
+                    self.subTest(fallback=fallback),
+                    patch("aiohttp.web.AppRunner", return_value=AsyncMock()),
+                    patch("aiohttp.web.TCPSite", return_value=site),
+                    patch.object(wled, "_start_mdns", new_callable=AsyncMock) as advertise,
+                    self.assertLogs("govee_h6870.bridges.wled", level="INFO") as logs,
+                ):
+                    async with services.running():
+                        self.assertEqual(wled.active_port, fallback)
+                        if fallback:
+                            advertise.assert_awaited_once()
+                            self.assertIn("using host port 8099", " ".join(logs.output))
+                        else:
+                            advertise.assert_not_awaited()
+                            self.assertIn("Skipping WLED mDNS", " ".join(logs.output))
 
     async def test_http_host_owns_runtime_outside_the_bridge_lifetime(self):
         app = create_app(self.config)
