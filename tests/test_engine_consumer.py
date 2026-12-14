@@ -108,6 +108,61 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             await runtime.delete_display(key, revision=missing["revision"])
             self.assertIn("wall", runtime.devices)
 
+    async def test_spaces_keep_ordered_references_and_do_not_claim_light_outputs(self):
+        self.config.devices.append({"driver": "virtual", "device_id": "wall", "pixel_count": 3})
+        path = self.config.data_dir / "spaces.json"
+        async with engine.EngineRuntime(self.config) as runtime:
+            first = await runtime.space_catalog()
+            self.assertFalse(path.exists())
+            desk, wall = first["displays"]
+            self.assertTrue(desk["automatic"])
+            values = {"name": "Front yard", "display_ids": [wall["id"], desk["id"]]}
+            saved = await runtime.save_space(values, revision=first["revision"])
+            key = saved["space_id"]
+            saved["spaces"][0]["display_ids"].clear()
+            self.assertEqual((await runtime.space_catalog())["spaces"][0]["display_ids"], values["display_ids"])
+            self.assertFalse((self.config.data_dir / "displays.json").exists())
+            self.assertEqual(await runtime.devices["wall"].virtual_frame(), ((0, 0, 0),) * 3)
+
+        async with engine.EngineRuntime(self.config) as runtime:
+            current = await runtime.space_catalog()
+            self.assertEqual(current["spaces"][0]["id"], key)
+            self.assertEqual(current["spaces"][0]["display_ids"], values["display_ids"])
+            with self.assertRaises(engine.LayoutConflictError):
+                await runtime.delete_space(key, revision=saved["revision"])
+            display = await runtime.display_catalog()
+            lamp = await runtime.save_display({
+                "name": "Lamp", "kind": "point", "points": [[0, 0, 0.7]],
+                "outputs": display["devices"][1]["outputs"][:1],
+            }, revision=display["revision"])
+            with self.assertRaises(engine.LayoutConflictError):
+                await runtime.save_space(values, revision=current["revision"])
+            current = await runtime.space_catalog()
+            self.assertEqual(current["displays"][1]["conflicts"], [lamp["display_id"]])
+            with self.assertRaisesRegex(ValueError, "assigned"):
+                await runtime.save_space(dict(name="Overlap", display_ids=[wall["id"], lamp["display_id"]]),
+                                         revision=current["revision"])
+            other = await runtime.save_space(dict(name="Porch", display_ids=[lamp["display_id"], desk["id"]]),
+                                             revision=current["revision"])
+            await runtime.delete_display(lamp["display_id"], revision=lamp["revision"])
+            updated = await runtime.space_catalog()
+            self.assertIsNone(updated["spaces"][0]["issue"])
+            self.assertIn("unavailable", updated["spaces"][1]["issue"])
+            repaired = await runtime.save_space(values, space_id=other["space_id"], revision=updated["revision"])
+            self.assertIsNone(repaired["spaces"][1]["issue"])
+            await runtime.devices["wall"].remove()
+            self.assertTrue(all(row["issue"] for row in (await runtime.space_catalog())["spaces"]))
+
+    async def test_competing_space_saves_require_a_fresh_revision(self):
+        self.config.devices.append({"driver": "virtual", "device_id": "wall", "pixel_count": 3})
+        async with engine.EngineRuntime(self.config) as runtime:
+            revision = (await runtime.space_catalog())["revision"]
+            values = dict(name="Front yard", display_ids=["device:desk", "device:wall"])
+            results = await asyncio.gather(*(runtime.save_space(values, revision=revision) for _ in range(2)),
+                                           return_exceptions=True)
+            self.assertEqual(sum(isinstance(r, engine.LayoutConflictError) for r in results), 1)
+            self.assertEqual(len((await runtime.space_catalog())["spaces"]), 1)
+
     async def test_group_template_keeps_interleaved_positions_and_slots_together(self):
         self.config.devices.append({"driver": "virtual", "device_id": "star", "pixel_count": 2})
         async with engine.EngineRuntime(self.config) as runtime:

@@ -121,6 +121,52 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(deleted["devices"], initial["devices"])
             self.assertEqual((await client.delete(url, json={"revision": deleted["revision"]})).status, 404)
 
+    async def test_spaces_api_rejects_invalid_members_and_stale_edits(self):
+        self.registry = DriverRegistry(builtins=("virtual",))
+        self.config.devices = [{"driver": "virtual", "device_id": name, "pixel_count": 4}
+                               for name in ("tree", "strip")]
+        path = "/api/spaces"
+        async with self.client() as client:
+            catalog = await (await client.get(path)).json()
+            ids = [d["id"] for d in catalog["displays"]]
+            values = dict(revision=catalog["revision"], name="Patio", display_ids=ids)
+            for invalid in ({"id": "fake"}, {"name": " "}, {"name": "X" * 81}, {"revision": None},
+                            {"display_ids": ids[:1]}, {"display_ids": ids * 2}, {"display_ids": [ids[0], []]},
+                            {"display_ids": [ids[0], "ghost"]}, {"unexpected": True}):
+                with self.subTest(invalid=invalid):
+                    self.assertEqual((await client.post(path, json={**values, **invalid})).status, 400)
+            with patch("govee_h6870.engine.spaces.atomic_write_json", side_effect=OSError("private path")):
+                failed = await client.post(path, json=values)
+                self.assertEqual(failed.status, 500)
+                self.assertNotIn("private path", await failed.text())
+            self.assertEqual(await (await client.get(path)).json(), catalog)
+            async with client.ws_connect("/ws") as ws:
+                await ws.receive_json()
+                response = await client.post(path, json=values)
+                self.assertEqual(response.status, 201)
+                saved = await response.json()
+                event = await ws.receive_json(timeout=3)
+                self.assertEqual(event, {"type": "spaces_update", "revision": saved["revision"]})
+            url = path + "/" + saved["space_id"]
+            self.assertEqual((await client.put(url, json=values)).status, 409)
+            values.update(revision=saved["revision"], name=" Front yard ")
+            edited = await (await client.put(url, json=values)).json()
+            self.assertEqual(edited["spaces"][0]["name"], "Front yard")
+            self.assertEqual((await client.delete(url, json={"revision": saved["revision"]})).status, 409)
+            deleted = await (await client.delete(url, json={"revision": edited["revision"]})).json()
+            self.assertEqual(deleted["spaces"], [])
+            self.assertEqual(deleted["displays"], catalog["displays"])
+            self.assertEqual((await client.delete(url, json={"revision": deleted["revision"]})).status, 404)
+
+    async def test_bad_space_file_is_isolated_from_displays(self):
+        path = self.config.data_dir / "spaces.json"
+        path.write_text('{"version":2,"spaces":[]}')
+        async with self.client() as client:
+            self.assertEqual((await client.get("/api/displays")).status, 200)
+            self.assertEqual((await client.get("/api/spaces")).status, 500)
+            self.assertEqual((await client.post("/api/spaces", json={})).status, 500)
+        self.assertEqual(path.read_text(), '{"version":2,"spaces":[]}')
+
     async def test_bad_display_file_does_not_block_devices_or_get_overwritten(self):
         path = self.config.data_dir / "displays.json"
         path.write_text("corrupt")

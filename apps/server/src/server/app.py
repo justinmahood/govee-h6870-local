@@ -352,6 +352,28 @@ def create_app(
         except OSError:
             return web.json_response({"error": "Could not read or save the display catalog"}, status=500)
 
+    async def handle_spaces(req: web.Request) -> web.Response:
+        try:
+            if req.method in ("GET", "HEAD"):
+                return web.json_response(await runtime.space_catalog())
+            body = await _json_object(req)
+            revision = body.pop("revision", None)
+            if req.method == "DELETE":
+                if body:
+                    raise ValueError("Expected only the space catalog revision")
+                result = await runtime.delete_space(req.match_info["id"], revision=revision)
+            else:
+                result = await runtime.save_space(body, revision=revision, space_id=req.match_info.get("id"))
+            return web.json_response(result, status=201 if req.method == "POST" else 200)
+        except KeyError:
+            return web.json_response({"error": "Saved space not found"}, status=404)
+        except LayoutConflictError as exc:
+            return web.json_response({"error": str(exc)}, status=409)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except OSError:
+            return web.json_response({"error": "Could not read or save the space catalog"}, status=500)
+
     async def handle_groups(_req: web.Request) -> web.Response:
         return web.json_response({"groups": await runtime.list_groups()})
 
@@ -613,6 +635,10 @@ def create_app(
             web.post("/api/displays", handle_displays),
             web.put("/api/displays/{id}", handle_displays),
             web.delete("/api/displays/{id}", handle_displays),
+            web.get("/api/spaces", handle_spaces),
+            web.post("/api/spaces", handle_spaces),
+            web.put("/api/spaces/{id}", handle_spaces),
+            web.delete("/api/spaces/{id}", handle_spaces),
             web.get("/api/groups", handle_groups),
             web.post("/api/groups", handle_create_group),
             web.patch("/api/groups/{id}", handle_edit_group),

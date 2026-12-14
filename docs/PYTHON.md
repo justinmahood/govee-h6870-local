@@ -193,6 +193,21 @@ plan.scatter([(255, 0, 0), (0, 0, 255)], frames)
 
 Use `save_display(values, revision=..., display_id=...)` to replace a saved definition or `delete_display(display_id, revision=...)` to remove it. Read the [display catalog](API.md#logical-displays) again after a conflict. A plan is an immutable snapshot and keeps no device handles.
 
+## Save a space
+
+With two registered virtual displays, save a named selection without measuring anything.
+
+```python
+catalog = await engine.space_catalog()
+saved = await engine.save_space({
+    "name": "Front yard",
+    "display_ids": ["device:tree", "device:strip"],
+}, revision=catalog["revision"])
+space_id = saved["space_id"]
+```
+
+Pass `space_id=space_id` to `save_space` to replace the selection or use `await engine.delete_space(space_id, revision=saved["revision"])` to remove it. Read the [space catalog](API.md#spaces) again after a conflict. For a temporary selection use `compile_displays` without saving a space.
+
 ## Calibrate from fixed camera angles
 
 Use a device or group that supports calibration and provide a `detect()` callback for the camera. Virtual devices cannot display calibration patterns. For each angle, use a unique session ID when addressing the raw controller pixels. Use the same ID through release. On groups the indices continue across strands in member order. Group snapshots and live scan descriptions expose the raw counts as `calibration_counts`. A 12-pixel one-to-one strip followed by an H6870 gives `[12, 243]`. The H6870 starts at raw address 12, which lights logical LEDs 12 and 13. The combined map has 262 LEDs and the legacy `razer_count` field reports 255 scan addresses. For groups with custom layouts, capture each strand to give the solver local points for interpolation. Live reconstruction needs multi-view points on each such strand. The camera application supplies normalized image coordinates for visible pixels.

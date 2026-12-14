@@ -28,6 +28,7 @@ from .maintenance import maintain_devices
 from .presets import PresetCatalog, PresetChange, PresetService
 from .registration import copy_config, validate_device_metadata
 from .runtime_config import RuntimeConfig
+from .spaces import SpaceStore
 from .speech import SpeechActivation
 
 _T = TypeVar("_T")
@@ -401,6 +402,7 @@ class EngineRuntime:
         self.manager = DeviceManager(settings.to_dict(), settings.data_dir, drivers=drivers)
         self._presets = PresetService(self.manager)
         self._displays = DisplayStore(self.manager)
+        self._spaces = SpaceStore(self._displays)
         self._lifecycle = asyncio.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._closed = False
@@ -618,6 +620,24 @@ class EngineRuntime:
         """Resolve selected defaults and named displays before rendering any frames."""
         ids = copy_config(display_ids)
         return await self._call(lambda: self._displays.compile(ids))
+
+    async def space_catalog(self) -> dict[str, Any]:
+        """List optional named selections and their available displays."""
+        return await self._call(self._spaces.catalog)
+
+    async def save_space(
+        self, values: Mapping[str, Any], *, revision: str, space_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Save or replace a space without taking ownership of any outputs."""
+        self.require_running()
+        if not isinstance(values, Mapping):
+            raise ValueError("Expected a space object")
+        snapshot = copy_config(dict(values))
+        return await self._call(lambda: self._spaces.edit(revision, space_id, snapshot))
+
+    async def delete_space(self, space_id: str, *, revision: str) -> dict[str, Any]:
+        """Forget a space and keep all member displays."""
+        return await self._call(lambda: self._spaces.edit(revision, space_id, None))
 
     async def preset_catalog(self) -> PresetCatalog:
         """Read the custom presets and available stream and music names together."""

@@ -120,6 +120,20 @@ Replace with `PUT /api/displays/{id}` using the same fields. Delete with `DELETE
 
 `GET /api/displays/{id}/preview?revision=…&effect=…` renders four seconds of the selected effect. URL-encode the name and use the current catalog revision. The response is packed RGB bytes in display order, three bytes per sample per frame. No output session opens. Continue to use device and group endpoints for live commands.
 
+## Spaces
+
+`GET /api/spaces` lists `spaces` and available `displays`, including automatic displays for whole devices. Each choice lists its sample `count`, number of `missing` outputs and IDs of `conflicts` that would select the same outputs. A saved space keeps its ordered `display_ids` even if a display disappears. An `issue` explains a broken selection. Choose replacements or delete the space.
+
+Create with `POST /api/spaces` using the revision from this endpoint. For example, with virtual devices registered as `tree` and `strip`, send
+
+```json
+{"revision":"space-catalog-revision","name":"Front yard","display_ids":["device:tree","device:strip"]}
+```
+
+Use at least two distinct displays. Use IDs from the catalog, including the opaque ID of a named display if you have one. Automatic displays follow the entire device registration. Named displays follow the saved definition. A display can participate in several spaces. Within a single space, each output must appear only once.
+
+Replace with `PUT /api/spaces/{id}` using the same fields. Delete with `DELETE /api/spaces/{id}` and just `revision` in the JSON body. Both leave displays, device configuration and playback unchanged. Successful edits return the catalog plus `space_id` and emit a `spaces_update` event with the new revision. A `displays_update` also invalidates a space catalog. Compare its revision to `display_revision`. On 409 reload the catalog before editing. Invalid selections return 400 and an unknown space returns 404.
+
 ## Device registration and discovery
 
 The `drivers` array in `GET /api/drivers`, `GET /api/info` and WebSocket snapshots
