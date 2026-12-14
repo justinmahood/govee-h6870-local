@@ -50,6 +50,28 @@ class CalibrationGeometry:
         if start < count:
             raise ValueError("Too few strands for the requested LED count")
 
+    def repair_outliers(self, points: list[Point3D], threshold: float) -> int:
+        """Apply strand-local median repairs in place, using the original neighbors."""
+        repaired = 0
+        for start, end in self.spans:
+            candidates: list[tuple[int, Point3D]] = []
+            for i in range(start, end):
+                win = points[max(start, i - 4) : min(end, i + 5)]
+                mx = _median([p[0] for p in win])
+                my = _median([p[1] for p in win])
+                mz = _median([p[2] for p in win])
+                x, y, z = points[i]
+                if math.sqrt((x - mx) ** 2 + (y - my) ** 2 + (z - mz) ** 2) > threshold:
+                    candidates.append((i, (mx, my, mz)))
+            # On a sparsely sampled curve this window can span a whole turn.
+            # Require a majority of points to support the filter on new layouts.
+            if not self.h6870 and len(candidates) * 2 >= end - start:
+                continue
+            for i, point in candidates:
+                points[i] = point
+            repaired += len(candidates)
+        return repaired
+
 
 def _median(vals: list[float]) -> float:
     s = sorted(vals)
@@ -157,16 +179,9 @@ def triangulate_captures(
         for x, y, z in pts
     ]
 
-    outliers = 0
+    outliers = geometry.repair_outliers(norm, 0.40)
     final_leds = []
-    for i in range(count):
-        strand_start, strand_end = geometry.spans[geometry.strand_indices[i]]
-        win = norm[max(strand_start, i - 4) : min(strand_end, i + 5)]
-        mx, my, mz = _median([p[0] for p in win]), _median([p[1] for p in win]), _median([p[2] for p in win])
-        x, y, z = norm[i]
-        if math.sqrt((x - mx) ** 2 + (y - my) ** 2 + (z - mz) ** 2) > 0.40:
-            x, y, z = mx, my, mz
-            outliers += 1
+    for i, (x, y, z) in enumerate(norm):
         final_leds.append(
             {"index": i, "x": round(x, 4), "y": round(y, 4), "z": round(z, 4), "observed_views": len(obs.get(i, []))}
         )

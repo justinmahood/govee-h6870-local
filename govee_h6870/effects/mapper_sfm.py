@@ -1347,22 +1347,13 @@ def solve_sfm_keyframes(
         ]
         export_cams.append(cam)
 
-    # Gentle per-strand median outlier repair (strictly within each strand boundary)
-    outliers = 0
+    outliers = geometry.repair_outliers(norm, 0.42)
     final_leds: list[dict[str, Any]] = []
-    for i in range(count):
-        s_idx = geometry.strand_indices[i]
-        s_start, s_end = geometry.spans[s_idx]
-        win = norm[max(s_start, i - 4) : min(s_end, i + 5)]
-        mx, my, mz = _median([p[0] for p in win]), _median([p[1] for p in win]), _median([p[2] for p in win])
-        x, y, z = norm[i]
-        if math.sqrt((x - mx) ** 2 + (y - my) ** 2 + (z - mz) ** 2) > 0.42:
-            x, y, z = mx, my, mz
-            outliers += 1
+    for i, (x, y, z) in enumerate(norm):
         final_leds.append(
             {
                 "index": i,
-                "strand_index": s_idx,
+                "strand_index": geometry.strand_indices[i],
                 "x": round(x, 4),
                 "y": round(y, 4),
                 "z": round(z, 4),
