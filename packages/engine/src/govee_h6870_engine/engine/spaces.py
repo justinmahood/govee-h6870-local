@@ -2,41 +2,96 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict, dataclass
 import json
 import re
 from typing import Any
 from uuid import uuid4
 
+from ..rendering.geometry import SpaceTransform
+from ..rendering.spatial import traveling_wave
 from .config import atomic_write_json
-from .displays import DisplayStore, catalog_digest, resolve_displays
+from .displays import (
+    PREVIEW_EFFECTS, PREVIEW_FPS, DisplayPlan, DisplayStore, catalog_digest, compile_plan, preview_clip,
+    resolve_displays,
+)
 from .placement import LayoutConflictError
+
+WAVE = "Wave · 1 m/s"
+
+
+@dataclass(frozen=True, slots=True)
+class SpacePlan(DisplayPlan):
+    """Shared meter coordinates with the exact same route order as the source displays."""
+
+    transforms: tuple[SpaceTransform, ...]
+
+    def layout(self) -> dict:
+        return {"revision": self.revision, "points": self.points,
+                "members": [{"id": key, "start": span.start, "count": span.stop - span.start,
+                             **asdict(transform)}
+                            for (key, span), transform in zip(self.spans, self.transforms, strict=True)]}
+
+    def preview(self, effect: str) -> bytes:
+        if effect == WAVE:
+            return preview_clip(traveling_wave(self.points))
+        return DisplayPlan.preview(self, effect)
+
+
+def _transform(value: dict) -> SpaceTransform:
+    if (not isinstance(value, dict) or "position" not in value
+            or value.keys() - {"position", "rotation", "scale"}):
+        raise ValueError("A placement requires a position and optional rotation and scale")
+    return SpaceTransform(**value)
+
+
+def _selection(raw: dict) -> dict:
+    ids = raw.get("display_ids")
+    if (not isinstance(ids, list) or len(ids) < 2 or not all(isinstance(k, str) and k for k in ids)
+            or len(ids) != len(set(ids))):
+        raise ValueError("Choose at least two different displays without duplicates")
+    placements = raw.get("placements", {})
+    if not isinstance(placements, dict) or placements.keys() - set(ids):
+        raise ValueError("Only selected displays can have placements")
+    return {"display_ids": ids, "placements": {k: asdict(_transform(v)) for k, v in placements.items()}}
+
+
+def _compile(catalog: dict, row: dict, revision: str) -> SpacePlan:
+    try:
+        plan = compile_plan(catalog, row["display_ids"])
+    except KeyError as exc:
+        raise ValueError("A display is unavailable. Replace or remove it.") from exc
+    placements = row["placements"]
+    points, transforms = [], []
+    for i, (key, span) in enumerate(plan.spans):
+        if key in placements:
+            transform = _transform(placements[key])
+        else:
+            # An illustrative row works immediately. Nothing is measured or written.
+            x = (i - (len(plan.spans) - 1) / 2) * 2.5
+            transform = SpaceTransform((x, 0, 1 if span.stop - span.start == 1 else 0))
+        transforms.append(transform)
+        points.extend(transform.place(plan.points[span]))
+    return SpacePlan(revision, tuple(points), plan.spans, plan.routes, tuple(transforms))
 
 
 def _definition(raw: dict) -> dict:
-    if not isinstance(raw, dict) or raw.keys() != {"id", "name", "display_ids"}:
+    if not isinstance(raw, dict) or raw.keys() - {"placements"} != {"id", "name", "display_ids"}:
         raise ValueError("Expected a space name and display_ids")
-    key, name, ids = raw["id"], raw["name"], raw["display_ids"]
+    key, name = raw["id"], raw["name"]
     if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{32}", key):
         raise ValueError("Invalid space ID")
     if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80:
         raise ValueError("Use a space name of 1 to 80 characters")
-    if (not isinstance(ids, list) or len(ids) < 2 or not all(isinstance(k, str) and k for k in ids)
-            or len(ids) != len(set(ids))):
-        raise ValueError("Choose at least two different displays without duplicates")
-    return {"id": key, "name": name.strip(), "display_ids": ids}
-
-
-def _resolve(catalog: dict, row: dict) -> list[dict]:
-    try:
-        return resolve_displays(catalog, row["display_ids"])
-    except KeyError as exc:
-        raise ValueError("A display is unavailable. Replace or remove it.") from exc
+    return {"id": key, "name": name.strip(), **_selection(raw)}
 
 
 def _status(catalog: dict, row: dict) -> dict:
     # Missing members stay in the file. Never silently drop them or match by name.
     try:
-        _resolve(catalog, row)
+        resolve_displays(catalog, row["display_ids"])
+    except KeyError:
+        return {**row, "issue": "A display is unavailable. Replace or remove it."}
     except ValueError as exc:
         return {**row, "issue": str(exc)}
     return {**row, "issue": None}
@@ -86,6 +141,7 @@ class SpaceStore:
 
     def _catalog(self, catalog: dict, rows: list[dict]) -> dict:
         return {"revision": self._revision(catalog, rows), "display_revision": catalog["revision"],
+                "preview_effects": [WAVE, *PREVIEW_EFFECTS], "preview_fps": PREVIEW_FPS,
                 "displays": _choices(catalog), "spaces": [_status(catalog, row) for row in rows]}
 
     def catalog(self) -> dict:
@@ -97,6 +153,22 @@ class SpaceStore:
             raise ValueError("Provide the space catalog revision")
         if revision != self._revision(catalog, rows):
             raise LayoutConflictError("Spaces or displays changed. Reload before continuing.")
+
+    def compile(self, selection: str | dict, revision: str | None) -> SpacePlan:
+        with self.displays.snapshot() as catalog:
+            rows = self._read()
+            if revision is not None:
+                self._check(catalog, rows, revision)
+            current = self._revision(catalog, rows)
+            if isinstance(selection, str):
+                row = next((r for r in rows if r["id"] == selection), None)
+                if row is None:
+                    raise KeyError(selection)
+            else:
+                if not isinstance(selection, dict) or selection.keys() - {"display_ids", "placements"}:
+                    raise ValueError("Expected display_ids and optional placements")
+                row = _selection(selection)
+        return _compile(catalog, row, current)
 
     def edit(self, revision: str, space_id: str | None, values: dict[str, Any] | None) -> dict:
         with self.displays.snapshot() as catalog:
@@ -115,8 +187,12 @@ class SpaceStore:
             else:
                 if "id" in values:
                     raise ValueError("The engine assigns space IDs")
+                # A membership-only edit preserves placements for retained IDs.
+                if index < len(rows) and "placements" not in values:
+                    ids = _selection(values)["display_ids"]
+                    values = {**values, "placements": {k: v for k, v in rows[index]["placements"].items() if k in ids}}
                 row = _definition({**values, "id": space_id})
-                _resolve(catalog, row)
+                _compile(catalog, row, revision)
                 rows[index:index + 1] = [row]
             atomic_write_json(self.path, {"version": 1, "spaces": rows})
             self._generation = uuid4().hex

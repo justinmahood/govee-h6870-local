@@ -3,12 +3,60 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 from functools import lru_cache
 import math
 from typing import Any, TypeVar
 
 Point3D = tuple[float, float, float]
 _T = TypeVar("_T")
+
+
+@dataclass(frozen=True, slots=True)
+class SpaceTransform:
+    """Place the bottom center of a display's local bounds at a point in meters."""
+
+    position: Point3D
+    rotation: Point3D = (0.0, 0.0, 0.0)
+    scale: Point3D = (1.0, 1.0, 1.0)
+
+    def __post_init__(self) -> None:
+        for field in ("position", "rotation", "scale"):
+            raw = getattr(self, field)
+            if (not isinstance(raw, (tuple, list)) or len(raw) != 3
+                    or any(type(v) not in (float, int) or not -math.inf < v < math.inf for v in raw)):
+                raise ValueError(f"Expected three finite numbers for {field}")
+            try:
+                object.__setattr__(self, field, tuple(map(float, raw)))
+            except OverflowError:
+                raise ValueError(f"Values too large for {field}") from None
+        if min(self.scale) <= 0:
+            raise ValueError("Scale must be positive on each axis")
+
+    def place(self, points: Sequence[Point3D]) -> tuple[Point3D, ...]:
+        """Scale, rotate about X, Y and Z in degrees, then translate. Keep sample order."""
+        if not points:
+            raise ValueError("Cannot place an empty display")
+        xs, ys, zs = zip(*points)
+        ox, oy = min(xs) / 2 + max(xs) / 2, min(ys) / 2 + max(ys) / 2
+        oz = min(zs)
+        sx, sy, sz = self.scale
+        dx, dy, dz = self.position
+        rx, ry, rz = (math.radians(angle % 360) for angle in self.rotation)
+        cx, cy, cz = math.cos(rx), math.cos(ry), math.cos(rz)
+        ax, ay, az = math.sin(rx), math.sin(ry), math.sin(rz)
+        result = []
+        for x, y, z in points:
+            x, y, z = (x - ox) * sx, (y - oy) * sy, (z - oz) * sz
+            y, z = y * cx - z * ax, y * ax + z * cx
+            x, z = x * cy + z * ay, z * cy - x * ay
+            x, y = x * cz - y * az, x * az + y * cz
+            point = (x + dx, y + dy, z + dz)
+            # Leave headroom for bounding boxes and effect phase calculations.
+            if not all(math.isfinite(v * 1000) for v in point):
+                raise ValueError("Transformed coordinates are too large")
+            result.append(point)
+        return tuple(result)
 
 
 def generate_cone_spiral(

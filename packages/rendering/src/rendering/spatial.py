@@ -92,6 +92,19 @@ EffectRenderer = Callable[[float], list[RGB]]
 EffectBuilder = Callable[[list[Point3D], Callable[[], float], Callable[[], Sequence[RGB]]], EffectRenderer]
 
 
+def traveling_wave(points: Sequence[Point3D], speed_mps: float = 1.0) -> EffectRenderer:
+    """A four-meter repeating wave traveling along +X in shared metric coordinates."""
+    if type(speed_mps) not in (int, float) or not 0 < speed_mps < math.inf:
+        raise ValueError("Expected a positive speed in meters per second")
+    phases = tuple(x % 4.0 for x, _, _ in points)
+
+    def render(t: float) -> list[RGB]:
+        offset = (t * speed_mps) % 4.0
+        return [lerp_palette((), (x - offset) * 0.25) for x in phases]
+
+    return render
+
+
 def _speed_factor(speed_pct: float) -> float:
     return 0.15 + (max(0.0, min(100.0, speed_pct)) / 50.0)
 

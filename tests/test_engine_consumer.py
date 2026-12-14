@@ -153,6 +153,69 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             await runtime.devices["wall"].remove()
             self.assertTrue(all(row["issue"] for row in (await runtime.space_catalog())["spaces"]))
 
+    async def test_metric_preview_keeps_local_geometry_and_routes_across_restart(self):
+        self.config.devices.append({"driver": "virtual", "device_id": "wall", "pixel_count": 1})
+        path = self.config.data_dir / "spaces.json"
+        async with engine.EngineRuntime(self.config) as runtime:
+            display = await runtime.display_catalog()
+            saved = await runtime.save_display(dict(name="Arch", kind="strip", points=[[-1, 0, 0], [1, 0, 1]],
+                                                    outputs=display["devices"][0]["outputs"][:2]),
+                                               revision=display["revision"])
+            key = saved["display_id"]
+            ids = [key, "device:wall"]
+            revision = (await runtime.space_catalog())["revision"]
+            defaults = await runtime.compile_space({"display_ids": ids}, revision=revision)
+            self.assertIsInstance(defaults, engine.SpacePlan)
+            self.assertFalse(path.exists())
+            self.assertLess(defaults.points[0][0], defaults.points[-1][0])
+            draft = dict(display_ids=ids, placements={
+                key: {"position": [0, 0, 0.5], "rotation": [0, 0, 90], "scale": [2, 1, 3]},
+                "device:wall": {"position": [1, 2, 1]},
+            })
+            plan = await runtime.compile_space(draft, revision=revision)
+            self.assertEqual(plan.routes, defaults.routes)
+            self.assertEqual(plan.points[2], (1, 2, 1))
+            self.assertEqual(plan.points[0][1:], (-2, 0.5))
+            self.assertEqual(plan.points[1][1:], (2, 3.5))
+            self.assertFalse(path.exists())
+            result = await runtime.save_space(dict(draft, name="Yard"), revision=revision)
+            sid = result["space_id"]
+            with self.assertRaises(engine.LayoutConflictError):
+                await runtime.compile_space(draft, revision=revision)
+            self.assertEqual((await runtime.compile_space(sid)).points, plan.points)
+            reordered = await runtime.save_space(dict(name="Front yard", display_ids=ids[::-1]),
+                                                 revision=result["revision"], space_id=sid)
+            self.assertEqual((await runtime.compile_space(sid)).points[0], plan.points[2])
+            self.assertEqual((await runtime.compile_displays([key])).points, ((-1, 0, 0), (1, 0, 1)))
+            self.assertEqual((await runtime.display_catalog())["revision"], saved["revision"])
+
+        async with engine.EngineRuntime(self.config) as runtime:
+            restored = await runtime.compile_space(sid)
+            self.assertEqual(restored.points, (plan.points[2], *plan.points[:2]))
+            await runtime.save_space(dict(name="Yard", display_ids=ids, placements={}),
+                                     revision=restored.revision, space_id=reordered["space_id"])
+            self.assertEqual((await runtime.compile_space(sid)).points, defaults.points)
+
+    async def test_bad_transforms_cannot_be_saved_or_previewed(self):
+        self.config.devices.append({"driver": "virtual", "device_id": "wall", "pixel_count": 1})
+        async with engine.EngineRuntime(self.config) as runtime:
+            start = await runtime.space_catalog()
+            ids = ["device:desk", "device:wall"]
+            origin = {"position": [0, 0, 0]}
+            invalid = [None, [], {"unselected": origin}]
+            invalid += [{ids[0]: v} for v in ({}, dict(origin, angle=2), dict(position=[0, 1]),
+                        dict(position=[0, True, 0]), dict(position=[0, 10**500, 0]),
+                        dict(origin, scale=[1, 0, 1]), dict(origin, rotation=[0, 0, float("nan")]),
+                        dict(origin, scale=[1e308, 1, 1]))]
+            for placements in invalid:
+                draft = dict(display_ids=ids, placements=placements)
+                with self.subTest(placements=placements):
+                    with self.assertRaises(ValueError):
+                        await runtime.compile_space(draft)
+                    with self.assertRaises(ValueError):
+                        await runtime.save_space(dict(draft, name="Yard"), revision=start["revision"])
+            self.assertEqual(await runtime.space_catalog(), start)
+
     async def test_competing_space_saves_require_a_fresh_revision(self):
         self.config.devices.append({"driver": "virtual", "device_id": "wall", "pixel_count": 3})
         async with engine.EngineRuntime(self.config) as runtime:

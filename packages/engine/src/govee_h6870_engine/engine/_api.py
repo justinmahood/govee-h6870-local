@@ -23,6 +23,7 @@ from .runtime import (
     RuntimeTarget, SceneCatalogSnapshot,
 )
 from .runtime_config import RuntimeConfig
+from .spaces import SpacePlan
 from .speech import SpeechActivation
 
 __all__ = [
@@ -75,6 +76,7 @@ __all__ = [
     "SceneCatalogSnapshot",
     "SYNC_POLICIES",
     "SourceLease",
+    "SpacePlan",
     "SpeechActivation",
     "atomic_write_json",
     "atomic_write_text",

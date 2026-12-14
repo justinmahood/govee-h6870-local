@@ -208,6 +208,20 @@ space_id = saved["space_id"]
 
 Pass `space_id=space_id` to `save_space` to replace the selection or use `await engine.delete_space(space_id, revision=saved["revision"])` to remove it. Read the [space catalog](API.md#spaces) again after a conflict. For a temporary selection use `compile_displays` without saving a space.
 
+Compile a saved space by ID or try an unsaved selection with optional placement. Both produce an immutable `SpacePlan` with the same routing interface as `DisplayPlan`.
+
+```python
+plan = await engine.compile_space(space_id)
+draft = await engine.compile_space({
+    "display_ids": ["device:tree", "device:strip"],
+    "placements": {"device:tree": {"position": [-1, 0, 0], "scale": [0.7, 0.7, 2.1]}},
+}, revision=plan.revision)
+geometry = draft.layout()
+clip = draft.preview("Wave · 1 m/s")
+```
+
+`points` are now in meters and `transforms` follow `spans`. The synchronous clip renderer produces RGB bytes in memory. Use `asyncio.to_thread` for large previews on an event loop. See [placement and preview](API.md#place-and-preview-displays) for the wire format.
+
 ## Calibrate from fixed camera angles
 
 Use a device or group that supports calibration and provide a `detect()` callback for the camera. Virtual devices cannot display calibration patterns. For each angle, use a unique session ID when addressing the raw controller pixels. Use the same ID through release. On groups the indices continue across strands in member order. Group snapshots and live scan descriptions expose the raw counts as `calibration_counts`. A 12-pixel one-to-one strip followed by an H6870 gives `[12, 243]`. The H6870 starts at raw address 12, which lights logical LEDs 12 and 13. The combined map has 262 LEDs and the legacy `razer_count` field reports 255 scan addresses. For groups with custom layouts, capture each strand to give the solver local points for interpolation. Live reconstruction needs multi-view points on each such strand. The camera application supplies normalized image coordinates for visible pixels.

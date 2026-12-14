@@ -6,7 +6,7 @@ The engine owns the positions that effects sample. A driver tells it which outpu
 
 ## Start with a single display
 
-The first three increments are available in this checkout. Place the channels of an existing Hue Entertainment area in the [visual editor](USER_GUIDE.md#place-individual-lights) or through the [layout API](API.md#display-geometry). Then [build a display](USER_GUIDE.md#build-a-display) from the lights you want to preview together. Other drivers can opt in by supplying stable output IDs. A position belongs to the physical output, even when two bulbs have identical default coordinates. Editing a position leaves color, power and transport settings alone.
+The first four increments are available in this checkout. Place the channels of an existing Hue Entertainment area in the [visual editor](USER_GUIDE.md#place-individual-lights) or through the [layout API](API.md#display-geometry). Then [build a display](USER_GUIDE.md#build-a-display) from the lights you want to preview together. Other drivers can opt in by supplying stable output IDs. A position belongs to the physical output, even when two bulbs have identical default coordinates. Editing a position leaves color, power and transport settings alone.
 
 The engine keeps local coordinates in the existing rendering convention. X runs left to right and Y runs back to front, both from −1 to 1. Height Z spans 0 to 1. These are relative coordinates. A camera scan and a Hue area have independent origins and scales until someone places them in a common space.
 
@@ -39,6 +39,14 @@ Each increment should be usable on its own. Keep the default behavior for instal
 Each device has an automatic display. Named displays copy their own positions when created. Later edits to a device or group leave those copies intact. A Hue output follows its service and segment through renaming and channel reordering. A virtual or H6870 strand uses its registered identity, logical length and slot before reversal. H6870 includes a hardware ID when available. A strand registered without one cannot distinguish identical replacements at the same registration. The controller still averages its seven paired LED addresses.
 
 The [routing plan](PYTHON.md#bind-a-logical-display) resolves opaque output IDs to logical frame slots. A missing output stays visible for repair. An overlap blocks compilation. Effect previews render in memory. You can save [a space](API.md#spaces) before placing any of its displays. A space groups independent displays. Combining strands into one tree instead gives them a single local map and identity.
+
+## Placement in a space
+
+Each space has its own meter coordinates and no required walls or bounds. A display can have different placements in different spaces. Unplaced displays start in a centered row, 2.5 m apart in selection order. An individual point starts at 1 m elevation and a larger display starts at ground level. These are preview defaults. Explicit placements follow their display IDs as the selection changes.
+
+The [transform](API.md#place-and-preview-displays) anchors the center of the local X/Y bounding box at its lowest Z. The renderer scales along local axes, applies right-handed rotations around X, Y and Z in that order, then moves the anchor to the requested position. A point lands exactly at its position. Scaling a scan or moving a tree leaves its source map and output order intact.
+
+One compiled set of points feeds the effect across all selected displays. The wave preview moves along positive X at one meter per second, repeating every four meters. Live playback still belongs to devices and groups.
 
 ## Keeping playback predictable
 

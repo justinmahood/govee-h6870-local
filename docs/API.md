@@ -134,6 +134,25 @@ Use at least two distinct displays. Use IDs from the catalog, including the opaq
 
 Replace with `PUT /api/spaces/{id}` using the same fields. Delete with `DELETE /api/spaces/{id}` and just `revision` in the JSON body. Both leave displays, device configuration and playback unchanged. Successful edits return the catalog plus `space_id` and emit a `spaces_update` event with the new revision. A `displays_update` also invalidates a space catalog. Compare its revision to `display_revision`. On 409 reload the catalog before editing. Invalid selections return 400 and an unknown space returns 404.
 
+### Place and preview displays
+
+Add an optional `placements` object to a space. Keys are selected display IDs. Each entry requires `position` in meters. Optional `rotation` defaults to zero degrees and `scale` to one meter per local unit on each axis. Each triple uses X, Y, Z order. A membership edit that omits `placements` keeps existing placements for retained displays. Supply `{}` to clear all placements or send the complete desired set of overrides.
+
+`POST /api/spaces/preview` is read-only. Supply the current revision plus either `space_id` or an unsaved selection like this one.
+
+```json
+{
+  "revision": "space-catalog-revision",
+  "display_ids": ["device:tree", "device:strip"],
+  "placements": {
+    "device:tree": {"position":[-1,0,0], "scale":[0.7,0.7,2.1]},
+    "device:strip": {"position":[1,0,1.2], "rotation":[0,0,90]}
+  }
+}
+```
+
+The JSON response contains `revision`, metric `points` and ordered `members` with the effective transform, sample `start` and `count` for each display. Add an `effect` from the catalog's `preview_effects` to the same request to receive four seconds of packed RGB instead. The clip uses the same order and `preview_fps`. An outdated revision returns 409. Neither request changes playback or saves the selection.
+
 ## Device registration and discovery
 
 The `drivers` array in `GET /api/drivers`, `GET /api/info` and WebSocket snapshots

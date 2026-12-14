@@ -28,7 +28,7 @@ from .maintenance import maintain_devices
 from .presets import PresetCatalog, PresetChange, PresetService
 from .registration import copy_config, validate_device_metadata
 from .runtime_config import RuntimeConfig
-from .spaces import SpaceStore
+from .spaces import SpacePlan, SpaceStore
 from .speech import SpeechActivation
 
 _T = TypeVar("_T")
@@ -638,6 +638,14 @@ class EngineRuntime:
     async def delete_space(self, space_id: str, *, revision: str) -> dict[str, Any]:
         """Forget a space and keep all member displays."""
         return await self._call(lambda: self._spaces.edit(revision, space_id, None))
+
+    async def compile_space(
+        self, selection: str | Mapping[str, Any], *, revision: str | None = None,
+    ) -> SpacePlan:
+        """Compile a saved ID or a temporary placement without persisting or playing it."""
+        self.require_running()
+        snapshot = copy_config(dict(selection)) if isinstance(selection, Mapping) else selection
+        return await self._call(lambda: self._spaces.compile(snapshot, revision))
 
     async def preset_catalog(self) -> PresetCatalog:
         """Read the custom presets and available stream and music names together."""

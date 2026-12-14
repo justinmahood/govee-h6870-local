@@ -358,6 +358,22 @@ def create_app(
                 return web.json_response(await runtime.space_catalog())
             body = await _json_object(req)
             revision = body.pop("revision", None)
+            if req.match_info.route.name == "space-preview":
+                if not revision:
+                    raise ValueError("Provide the space catalog revision")
+                effect = body.pop("effect", None)
+                selection = body
+                if "space_id" in body:
+                    if len(body) != 1 or not isinstance(body["space_id"], str):
+                        raise ValueError("Choose a saved space or a temporary selection")
+                    selection = body["space_id"]
+                async with preview_slot:
+                    plan = await runtime.compile_space(selection, revision=revision)
+                    if effect is None:
+                        return web.json_response(plan.layout())
+                    clip = await drain(asyncio.to_thread(plan.preview, effect))
+                return web.Response(body=clip, content_type="application/octet-stream",
+                                    headers={"Cache-Control": "no-store"})
             if req.method == "DELETE":
                 if body:
                     raise ValueError("Expected only the space catalog revision")
@@ -637,6 +653,7 @@ def create_app(
             web.delete("/api/displays/{id}", handle_displays),
             web.get("/api/spaces", handle_spaces),
             web.post("/api/spaces", handle_spaces),
+            web.post("/api/spaces/preview", handle_spaces, name="space-preview"),
             web.put("/api/spaces/{id}", handle_spaces),
             web.delete("/api/spaces/{id}", handle_spaces),
             web.get("/api/groups", handle_groups),

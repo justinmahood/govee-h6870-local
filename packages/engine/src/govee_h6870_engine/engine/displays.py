@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 import hashlib
@@ -41,11 +41,7 @@ class DisplayPlan:
         if effect not in PREVIEW_EFFECTS:
             raise ValueError("Choose a supported display preview effect")
         render = STREAM_EFFECTS[effect](list(self.points), lambda: 50, lambda: ())
-        frames = bytearray()
-        for i in range(4 * PREVIEW_FPS):
-            for rgb in render(i / PREVIEW_FPS):
-                frames.extend(rgb)
-        return bytes(frames)
+        return preview_clip(render)
 
     def scatter(self, frame: Frame, buffers: dict[str, list[RGB]]) -> None:
         """Fill assigned slots only. Check every buffer before touching any of them."""
@@ -58,6 +54,14 @@ class DisplayPlan:
             dest = buffers[device_id]
             for sample, slot in pairs:
                 dest[slot] = frame[sample]
+
+
+def preview_clip(render: Callable[[float], Frame]) -> bytes:
+    frames = bytearray()
+    for i in range(4 * PREVIEW_FPS):
+        for rgb in render(i / PREVIEW_FPS):
+            frames.extend(rgb)
+    return bytes(frames)
 
 
 def catalog_digest(value: Any) -> str:
