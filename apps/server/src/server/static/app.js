@@ -522,6 +522,10 @@
 
   function selectStrand(devId) {
     if (!devId || devId === selectedId) return;
+    if (positionEditor.dirty && !window.confirm('Discard unsaved light positions and switch displays?')) {
+      $('devSelect').value = selectedId;
+      return;
+    }
     flushYaw();
     yawDragging = false;
     if (liveMapper?.isRunning()) liveMapper.cancel();
@@ -890,7 +894,8 @@
     if (scenes.hidden && scenes.classList.contains('active')) switchTab('control');
     const canScan = caps.calibration_pixel_count > 0;
     $('mapGrid').hidden = !caps.pixel_count;
-    $('mapGrid').classList.toggle('without-scanner', !canScan);
+    $('mapGrid').classList.toggle('without-scanner', !canScan && !d?.layout_revision);
+    $('btnColorMode').hidden = Boolean(d?.layout_revision);
     $('scannerCard').hidden = !canScan;
     const liveControls = $('btnLiveStart').closest('.scan-hero');
     const tripodOnly = canScan && (caps.calibration_pixel_count < 6 || caps.pixel_count < 10);
@@ -1659,14 +1664,28 @@
   let currentMapData = null;
   let mapTarget = '';
   let mapRequest = 0;
+  const positionEditor = createPositionEditor({
+    api, redraw: draw3DMap,
+    refresh(map) {
+      if (!map) return loadCurrentMap();
+      if (map.device_id !== currentDev()?.id) return;
+      ++mapRequest;
+      currentMapData = map;
+      positionEditor.load(map, targetApiBase(currentDev()));
+      updateMapMetaBox();
+      draw3DMap();
+    },
+  });
 
   // Registration may arrive over WebSocket before the matching HTTP response.
   // Refresh both views on the actual selection change, whichever event caused it.
   function syncMapTarget(d) {
-    const key = d ? JSON.stringify([targetApiBase(d), capabilities(d).pixel_count,
+    const revisions = d?.member_ids?.map(id => devices.find(dev => dev.id === id)?.layout_revision);
+    const key = d ? JSON.stringify([targetApiBase(d), capabilities(d).pixel_count, d.layout_revision, revisions,
       d.member_ids, d.arrangement, d.offsets, d.display_type, d.turns, d.top_down, d.has_camera_map, d.has_joint_camera_map]) : '';
     if (key === mapTarget) return false;
     mapTarget = key;
+    positionEditor.select(targetApiBase(d));
     ++mapRequest;
     currentMapData = null;
     desFrameBytes = null;
@@ -1704,6 +1723,7 @@
       if (request !== mapRequest) return;
       if (map.error) throw new Error(map.error);
       currentMapData = map;
+      positionEditor.load(map, targetApiBase(d));
       const maxR = capabilities(d).calibration_pixel_count || 0;
       $('prog').max = Math.max(1, maxR);
       if (!isCapturing) {
@@ -1768,12 +1788,15 @@
       $('mapMetaBox').innerHTML =
         `<strong>${esc(title)} Map</strong> (${m.led_count} LEDs · ${m.captures_used || '?'} views · ${esc(when)})<br>` +
         `2+ views: <strong>${st.multi_view_leds ?? '?'}</strong> · 1 view: <strong>${st.single_view_leds ?? '?'}</strong> · Wrapped: <strong>${st.interpolated_leds ?? '?'}</strong>${sfmExtra}${esc(pend)}`;
-    } else if (m.source === 'driver') {
-      $('mapSourceBadge').textContent = layoutLabel(m) || 'Driver layout';
+    } else if (m.source === 'driver' || m.source === 'engine') {
+      const saved = m.source === 'engine';
+      $('mapSourceBadge').textContent = saved ? 'Engine layout' : layoutLabel(m) || 'Driver layout';
       $('mapSourceBadge').style.color = '';
       $('mapSourceBadge').style.borderColor = '';
       $('mapMetaBox').className = 'info-box';
-      $('mapMetaBox').textContent = `${m.led_count} positions supplied by the driver.${pend}`;
+      $('mapMetaBox').textContent = saved
+        ? `${m.led_count} positions saved in this engine. Driver defaults are unchanged.`
+        : `${m.led_count} positions supplied by the driver.${pend}`;
     } else {
       $('mapSourceBadge').textContent = 'Ideal Cone Spiral';
       $('mapSourceBadge').style.color = '';
@@ -1793,7 +1816,7 @@
 
     const cosY = Math.cos(previewYaw), sinY = Math.sin(previewYaw);
     const cosP = Math.cos(previewPitch), sinP = Math.sin(previewPitch);
-    const scale = Math.min(w, h) * 0.42;
+    const scale = Math.min(w, h) * (currentMapData.placement ? 0.26 : 0.42);
     const cx = w * 0.5, cy = h * 0.52;
 
     function project(x, y, z) {
@@ -1822,7 +1845,7 @@
     ctx.lineTo(axTop.sx, axTop.sy);
     ctx.stroke();
 
-    const leds = currentMapData.leds;
+    const leds = positionEditor.preview || currentMapData.leds;
     const proj = leds.map(l => ({ ...l, ...project(l.x, l.y, l.z) }));
 
     // Strand order wire (break line between separate strands in unified canvases)
@@ -1853,7 +1876,7 @@
         const hue = (p.index / n) * 290;
         color = `hsl(${hue}, 92%, 60%)`;
       }
-      const r = Math.max(1.8, 2.7 * p.persp);
+      const r = Math.max(1.8, (currentMapData.placement ? 5 : 2.7) * p.persp);
       ctx.globalAlpha = Math.max(0.35, Math.min(1, 0.72 + p.depth * 0.25));
       ctx.fillStyle = color;
       ctx.beginPath();
@@ -1861,6 +1884,15 @@
       ctx.fill();
     }
     ctx.globalAlpha = 1;
+
+    const selected = proj[positionEditor.selected];
+    if (selected) {
+      ctx.strokeStyle = '#f8fafc';
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(selected.sx, selected.sy, 11, 0, Math.PI * 2);
+      ctx.stroke();
+    }
 
     // Draw 3D camera walk trajectory when solved by Live Video SfM
     const cams = currentMapData.cameras;
@@ -1909,12 +1941,12 @@
     ctx.font = '11px -apple-system, BlinkMacSystemFont, sans-serif';
     const label = currentMapData.method === 'live_video_sfm'
       ? (currentMapData.preview ? 'Live SfM 3D' : 'Live Video 3D')
-      : (hasQuality ? 'Camera 3D' : 'Cone Spiral');
+      : (hasQuality ? 'Camera 3D' : layoutLabel(currentMapData) || 'Cone Spiral');
     const camNote = Array.isArray(cams) && cams.length ? ` · ${cams.length} cam views` : '';
     const legend = (previewColorMode === 'quality' && hasQuality)
       ? `${label}${camNote} · Green: 2+ views  Blue: 1 view  Amber: wrapped`
       : `${label}${camNote} · Red = LED 0 → Violet = LED ${leds.length - 1}`;
-    ctx.fillText(legend, 10, h - 10);
+    ctx.fillText(selected ? label + ' · Selected light ' + (selected.index + 1) : legend, 10, h - 10);
   }
 
   function previewTick() {
@@ -2882,7 +2914,7 @@
 
     const cosY = Math.cos(desYaw), sinY = Math.sin(desYaw);
     const cosP = Math.cos(desPitch), sinP = Math.sin(desPitch);
-    const scale = Math.min(w, h) * 0.43;
+    const scale = Math.min(w, h) * (currentMapData.placement ? 0.26 : 0.43);
     const cx = w * 0.5, cy = h * 0.52;
 
     function project(x, y, z) {
@@ -3115,6 +3147,7 @@
 
   // ---------- Boot ----------
   initQuickSwatches();
+  if (location.hash === '#mapper') switchTab('mapper');
 
   api('./api/scenes').then(r => {
     allScenes = r.scenes || [];

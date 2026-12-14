@@ -21,7 +21,7 @@ Control **Govee H6870 Christmas Sparkle String Lights** over your LAN with the s
 
 **Govee H6870.** The built-in physical driver targets the H6870. Its 250 LEDs use 243 independent addresses during LAN streaming because seven pairs near the ends share colors. Send the engine **250 RGB pixels** per H6870. It handles the [mapping](docs/PROTOCOL.md#datagram-size-and-pixel-mapping).
 
-**Philips Hue (experimental).** The [standalone Hue driver](docs/HUE.md) can treat color bulbs and strips in an existing Entertainment area as one display. The bridge supplies the positions and channel count. Static colors and live effects work through separate local connections.
+**Philips Hue (experimental).** The [standalone Hue driver](docs/HUE.md) treats color bulbs and strips in one Entertainment area as a display. Start from the Bridge positions or [place the lights yourself](docs/USER_GUIDE.md#place-individual-lights) for spatial effects. The engine saves your layout locally and leaves the Hue app settings alone.
 
 > **Network access** — Keep the engine on a trusted LAN. Direct HTTP and WebSocket connections have no built-in authentication, even when you use Home Assistant Ingress.
 

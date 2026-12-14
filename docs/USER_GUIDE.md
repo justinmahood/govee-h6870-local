@@ -17,6 +17,17 @@ If you have a [virtual tree](STANDALONE.md#try-a-virtual-tree), start at step 3 
 
 **Add a device** lists the drivers enabled by the host. If the host provides an [application driver](../apps/server/README.md#register-a-custom-driver), enter a stable device ID and the settings it requests. Some drivers accept a JSON object. The engine stores options in plain text, so keep credentials out of the form. If several drivers support discovery, use **Scan selected driver** for one or **Discover devices** for all.
 
+## Place individual lights
+
+Select a display with identifiable outputs, such as a [Hue Entertainment area](HUE.md). Open **3D Map & Setup → Light positions**. You can also open the server URL with `/#mapper` at the end. Camera-calibrated devices keep their existing scan controls.
+
+1. Choose the light by name. If several share one spot, use **Next light** to step through them. Each number in the grid matches the number in the menu.
+2. Tap the grid to place the selected light, or drag an existing dot. The top is the back of the display. Move the height slider from floor to ceiling. For exact placement use X and Y from −1 to 1 and Z from 0 to 1.
+3. Check the white ring around the selected light in the 3D preview. Edits stay in this browser until you choose **Save positions**. **Discard edits** returns to the last saved layout.
+4. Save to apply the positions to engine effects, including a running spatial effect. **Restore defaults** removes the local override after confirmation. Neither operation changes the vendor's configuration or the order of external RGB frames.
+
+If another editor saved first, discard your draft to reload its layout. If the set of physical outputs changed, the engine uses the driver defaults and retains the incompatible file until you explicitly reset it.
+
 ## Try a scene and a stream
 
 | Try this | What to expect |

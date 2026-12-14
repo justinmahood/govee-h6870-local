@@ -6,9 +6,9 @@ The engine owns the positions that effects sample. A driver tells it which outpu
 
 ## Start with a single display
 
-The first increment lets an operator place the channels of an existing Hue Entertainment area through the [layout API](API.md#display-geometry). Other drivers can opt in by supplying stable output IDs. A position belongs to the physical output, even when two bulbs have identical default coordinates. Editing a position leaves color, power and transport settings alone.
+The first two increments are available in this checkout. Place the channels of an existing Hue Entertainment area in the [visual editor](USER_GUIDE.md#place-individual-lights) or through the [layout API](API.md#display-geometry). Other drivers can opt in by supplying stable output IDs. A position belongs to the physical output, even when two bulbs have identical default coordinates. Editing a position leaves color, power and transport settings alone.
 
-The engine keeps local coordinates in the existing rendering convention. X and Y span −1 to 1, and height Z spans 0 to 1. These are relative coordinates. A camera scan and a Hue area have independent origins and scales until someone places them in a common space.
+The engine keeps local coordinates in the existing rendering convention. X runs left to right and Y runs back to front, both from −1 to 1. Height Z spans 0 to 1. These are relative coordinates. A camera scan and a Hue area have independent origins and scales until someone places them in a common space.
 
 ## Boundaries
 
@@ -33,6 +33,10 @@ Each increment should be usable on its own. Keep the default behavior for instal
 | 4. Room coordinates | Place displays in meters using translation, rotation and scale. | Move a calibrated tree beside a strip without rewriting either local layout. Reopen the room and reproduce its geometry. |
 | 5. Effects across devices | Select a display or room for playback and set a wave speed in meters per second. | Verify arrival times on virtual outputs, then check Hue and Govee together. Keep device pacing independent. |
 | 6. Calibration and import | Use scans and imported models as replaceable sources for local geometry. | Compare against known 3D fixtures and independent views. Preserve placement and output bindings when replacing a scan. |
+
+## Next step for existing layouts
+
+Introduce a display with its own stable ID, local points and bindings to device outputs. Start with a default display per device so an existing layout opens unchanged. Then let an operator select a subset of the area, name it and preview it independently. A two-channel strip and a lamp can share one Hue connection even when they belong to separate displays. Keep the physical connection and stream lifecycle on the device. Resolve a display's bindings before playback and report any missing or multiply assigned output.
 
 ## Keeping playback predictable
 

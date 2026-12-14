@@ -60,6 +60,19 @@ function installTransport(failInfo) {
       socket.emit({ type: 'devices_update', devices: [] });
       return reply({ devices: [] });
     }
+    if (url.endsWith('/map') && window.editMap) return reply(structuredClone(window.editMap));
+    if (url.endsWith('/layout') && options.method === 'PUT') {
+      const body = JSON.parse(options.body);
+      window.layoutWrite = { url, ...body };
+      if (window.layoutFailure) return reply({ error: 'Stale positions' });
+      const points = body.points || [[0, 0, 0.5], [0, 0, 0.5]];
+      window.editMap = { ...window.editMap, source: body.points ? 'engine' : 'driver',
+        leds: points.map(([x, y, z], index) => ({ index, x, y, z })),
+        placement: { ...window.editMap.placement, revision: body.revision + 'a' } };
+      const saved = structuredClone(window.editMap);
+      if (window.layoutDelay) await window.layoutDelay;
+      return reply(saved);
+    }
     if (url.endsWith('/map')) {
       const count = device.capabilities?.pixel_count ?? 250;
       mapRequests.push(count);
@@ -339,7 +352,115 @@ async function exerciseFailedBoot() {
   document.body.dataset.result = text('ownerLabel').includes('No device drivers') ? 'pass' : 'Snapshot ignored';
 }
 
+async function exercisePlacement() {
+  const el = name => document.getElementById('position' + name);
+  const tick = () => new Promise(resolve => setTimeout(resolve, 10));
+  const input = (name, value) => {
+    el(name).value = value;
+    el(name).dispatchEvent(new Event('input'));
+  };
+  function check(value, message) {
+    if (!value) throw new Error(message);
+  }
+  try {
+    window.device = { id: 'room', name: 'Music area', display_type: 'area', driver: 'hue_area',
+      mode: 'off', on: false, layout_revision: 'a',
+      capabilities: { pixel_count: 2, calibration_pixel_count: 0, onboard_scenes: false,
+                      status_readback: false, kelvin_range: null } };
+    window.editMap = { device_id: 'room', display_type: 'area', source: 'driver', led_count: 2,
+      leds: [0, 1].map(index => ({ x: 0, y: 0, z: 0.5, index })),
+      placement: { labels: ['Lamp <b>X</b>', 'Lamp 2'], revision: 'a', stale: false } };
+    socket.emit({ type: 'snapshot', devices: [device] });
+    document.querySelector('[data-tab="mapper"]').click();
+    await tick();
+    check(!el('Editor').hidden && el('Light').options.length === 2, 'No light picker');
+    check(!el('Light').querySelector('b') && el('Light').textContent.includes('<b>'), 'Unsafe name');
+    check(el('Status').textContent.includes('shares') && el('Save').disabled, 'No overlap hint');
+    el('Next').click();
+    input('X', '');
+    check(el('Next').disabled && el('Save').disabled, 'Empty X allowed');
+    input('X', 1.2);
+    check(el('Save').disabled, 'Invalid X allowed');
+    input('X', -0.25);
+    input('Height', 0.8);
+    check(el('Z').value === '0.8' && !el('Save').disabled && !window.layoutWrite, 'Edits not staged');
+    el('Undo').click();
+    check(el('X').value === '0' && el('Save').disabled, 'Discard failed');
+    const floor = el('Floor'), rect = floor.getBoundingClientRect();
+    floor.setPointerCapture = () => {};
+    floor.dispatchEvent(new PointerEvent('pointerdown', { pointerId: 42, isPrimary: true,
+      clientX: rect.left + rect.width / 4, clientY: rect.top + rect.height / 4 }));
+    check(el('X').value === '-0.5' && el('Y').value === '-0.5', 'Incorrect top view axes');
+    input('Height', 0.8);
+    el('Light').selectedIndex = 0;
+    el('Light').dispatchEvent(new Event('change'));
+    check(el('X').value === '0', 'Overlapping outputs moved together');
+    socket.emit({ type: 'device_update', device });
+    document.querySelector('[data-tab="mapper"]').click();
+    await tick();
+    el('Next').click();
+    check(el('X').value === '-0.5', 'Refresh dropped draft');
+    window.layoutFailure = true;
+    el('Save').click();
+    await tick();
+    check(el('Status').textContent.includes('Stale') && !el('Save').disabled, 'Error dropped draft');
+    window.layoutFailure = false;
+    el('Save').click();
+    await tick();
+    check(layoutWrite.url.endsWith('/api/devices/room/layout') && layoutWrite.revision === 'a' &&
+          JSON.stringify(layoutWrite.points) === '[[0,0,0.5],[-0.5,-0.5,0.8]]', 'Wrong layout payload');
+    check(document.getElementById('mapSourceBadge').textContent === 'Engine layout', 'Source not updated');
+    el('Reset').click();
+    await tick();
+    check(layoutWrite.points === null && layoutWrite.revision === 'aa' && el('X').value === '0',
+          'Reset did not restore positions');
+    input('Y', 1);
+    editMap.placement.revision = device.layout_revision = 'other';
+    socket.emit({ type: 'device_update', device });
+    await tick();
+    check(el('Status').textContent.includes('elsewhere') && el('Save').disabled, 'Overwrite allowed');
+    el('Undo').click();
+    await tick();
+    check(el('Y').value === '0' && !el('Y').disabled, 'Reload did not replace stale draft');
+    editMap.placement.stale = true;
+    editMap.placement.revision = device.layout_revision = 'incompatible';
+    socket.emit({ type: 'device_update', device });
+    await tick();
+    check(el('X').disabled && !el('Reset').disabled, 'Incompatible layout can be overwritten');
+    editMap.placement.stale = false;
+    el('Reset').click();
+    await tick();
+    floor.querySelector('[data-index="0"]').dispatchEvent(new PointerEvent('pointerdown',
+      { bubbles: true, pointerId: 43, isPrimary: true }));
+    check(el('Light').selectedIndex === 0 && el('Save').disabled, 'Selecting a dot moved it');
+    input('X', 0.5);
+    let finish;
+    window.layoutDelay = new Promise(resolve => { finish = resolve; });
+    el('Save').click();
+    check(el('Save').disabled && el('Y').disabled, 'Pending save can be edited');
+    device.layout_revision = editMap.placement.revision;
+    socket.emit({ type: 'device_update', device });
+    await tick();
+    check(el('Y').disabled, 'Socket update unlocked a pending save');
+    finish();
+    await tick();
+    check(el('X').value === '0.5' && !el('Y').disabled, 'Socket race lost saved layout');
+    input('X', -0.6);
+    window.layoutDelay = new Promise(resolve => { finish = resolve; });
+    el('Save').click();
+    socket.emit({ type: 'snapshot', devices: [] });
+    finish();
+    await tick();
+    check(el('Editor').hidden, 'Late response reopened a removed device');
+    document.body.dataset.result = 'pass';
+  } catch (error) {
+    document.body.dataset.result = String(error);
+  }
+}
+
 const browser = { skip: !chrome && 'Set CHROME_BIN to run the headless browser check' };
+test('placement drafts, coincident fixtures, save, reset and concurrent edits',
+     browser, t => runBrowser(t, exercisePlacement));
 test('registration, deletion, reconnect, legacy controls and speech refresh in the Web UI',
      browser, t => runBrowser(t, exerciseControls));
 test('driver catalog, typed registration fields, validation and legacy fallback',
