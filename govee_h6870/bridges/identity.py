@@ -18,7 +18,9 @@ class BridgeIdentity:
             value = getattr(self, field)
             if not isinstance(value, str):
                 raise TypeError(f"{field} must be a string")
-            if not value.strip() or not value.isprintable() or len(value.encode("utf-8")) > 128:
+            if value != value.strip():
+                raise ValueError(f"{field} must not have leading or trailing whitespace")
+            if not value or not value.isprintable() or len(value.encode("utf-8")) > 128:
                 raise ValueError(f"{field} must be nonblank printable text of at most 128 UTF-8 bytes")
         # The advertised host label appends a hyphen and six MAC digits.
         if not re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,54}[a-zA-Z0-9])?", self.mdns_prefix):

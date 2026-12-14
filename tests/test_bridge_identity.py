@@ -28,16 +28,37 @@ class TestBridgeIdentity(unittest.IsolatedAsyncioTestCase):
     def test_identity_validates_display_fields_and_leaves_room_for_mac_suffix(self):
         with self.assertRaises(TypeError):
             bridges.BridgeConfig(identity=self.fields)
+        with self.assertRaises(FrozenInstanceError):
+            self.identity.name = "Changed"
+        with self.assertRaises(TypeError):
+            bridges.BridgeIdentity(*self.fields.values())
         for key in self.fields:
             with self.subTest(field=key), self.assertRaises(TypeError):
                 bridges.BridgeIdentity(**{**self.fields, key: 12})
-            for value in (" ", "a\nb", "é" * 65):
+            for value in ("", " ", " x", "x ", "a\nb", "a\x00b", "a\rb", "a\tb", "\ud800", "é" * 64 + "a"):
                 with self.subTest(field=key, value=value), self.assertRaises(ValueError):
                     bridges.BridgeIdentity(**{**self.fields, key: value})
-        for prefix in ("-bar", "bar-", "a.b", "too long", "ü", "x" * 57):
+            if key != "mdns_prefix":
+                bridges.BridgeIdentity(**{**self.fields, key: "é" * 64})
+        for prefix in ("-bar", "bar-", "a.b", "a_b", "too long", "ü", "٣", "x" * 57):
             with self.subTest(prefix=prefix), self.assertRaises(ValueError):
                 bridges.BridgeIdentity(**{**self.fields, "mdns_prefix": prefix})
-        bridges.BridgeIdentity(**{**self.fields, "mdns_prefix": "x" * 56})
+        for prefix in ("a", "A1", "ABC", "x" * 56):
+            bridges.BridgeIdentity(**{**self.fields, "mdns_prefix": prefix})
+
+    async def test_direct_bridge_identity_arguments(self):
+        async with EngineRuntime(self.cfg) as engine:
+            for factory, args in (
+                (bridges.DdpArtnetReceiver, ()),
+                (bridges.WledBridge, ()),
+                (bridges.SendspinVisualizerBridge, ("", "Test", engine.data_dir)),
+            ):
+                with self.subTest(bridge=factory.__name__):
+                    factory(engine, *args, identity=self.identity)
+                    with self.assertRaisesRegex(TypeError, "BridgeIdentity"):
+                        factory(engine, *args, identity=self.fields)
+            config = bridges.BridgeConfig(identity=self.identity)
+            self.assertEqual(bridges.BridgeServices(engine, config).sendspin.client_name, "Christmas Tree Lights")
 
     def test_ipv4_route_selection_skips_internal_networks_and_unavailable_routes(self):
         probe = MagicMock()
@@ -45,10 +66,30 @@ class TestBridgeIdentity(unittest.IsolatedAsyncioTestCase):
         with patch.object(bridges.wled.socket, "socket", return_value=probe):
             probe.getsockname.side_effect = [("127.0.0.1", 0), ("172.30.1.2", 0), ("192.0.2.6", 0)]
             self.assertEqual(bridges.wled.primary_lan_ip(), "192.0.2.6")
-            self.assertEqual(probe.__exit__.call_count, 3)
+            self.assertEqual(probe.connect.call_args_list, [
+                call(("192.168.1.1", 80)), call(("10.0.0.1", 80)), call(("8.8.8.8", 80)),
+            ])
+            probe.connect.side_effect = [OSError(), None, None]
+            probe.getsockname.side_effect = [("0.0.0.0", 0), ("192.0.2.7", 0)]
+            self.assertEqual(bridges.wled.primary_lan_ip(), "192.0.2.7")
             probe.connect.side_effect = OSError()
             self.assertIsNone(bridges.wled.primary_lan_ip())
-            self.assertEqual(probe.__exit__.call_count, 6)
+            self.assertEqual(probe.__exit__.call_count, 9)
+
+    async def test_offline_wled_uses_loopback_and_skips_advertising(self):
+        self.enterContext(patch.object(bridges.wled, "primary_lan_ip", return_value=None))
+        azc = Mock()
+        self.enterContext(patch.dict(sys.modules, {
+            "zeroconf": Mock(), "zeroconf.asyncio": Mock(AsyncZeroconf=azc),
+        }))
+        async with EngineRuntime(self.cfg) as engine:
+            wled = bridges.WledBridge(engine)
+            self.assertEqual(wled.build_info()["ip"], "127.0.0.1")
+            with patch.object(wled, "_view", new_callable=AsyncMock) as snapshot:
+                await wled._start_mdns()
+                snapshot.assert_not_awaited()
+            azc.assert_not_called()
+            self.assertFalse(wled.status_dict()["mdns_active"])
 
     async def test_wled_metadata_and_mdns_preserve_mac_and_segment_names(self):
         self.enterContext(patch.object(bridges.wled, "primary_lan_ip", return_value="192.0.2.6"))
@@ -65,8 +106,10 @@ class TestBridgeIdentity(unittest.IsolatedAsyncioTestCase):
             config = bridges.BridgeConfig(identity=self.identity, wled_enabled=True, wled_mdns=True,
                                           wled_fallback_port=8099)
             services = bridges.BridgeServices(engine, config)
+            wled = services.wled
+            snapshot = self.enterContext(patch.object(engine, "control_snapshot", wraps=engine.control_snapshot))
             async with services.running():
-                wled = services.wled
+                snapshot.assert_not_awaited()
                 self.assertEqual(wled.build_state()["seg"][0]["n"], self.identity.name)
                 await engine.add_device(dict(driver="virtual", device_id="left", name="Left", pixel_count=3))
                 view = await wled._view()
