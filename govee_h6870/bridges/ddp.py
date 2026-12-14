@@ -26,7 +26,8 @@ DDP_FLAG_TIMECODE = 0x10
 DDP_FLAG_REPLY = 0x04
 DDP_FLAG_QUERY = 0x02
 DDP_FLAG_PUSH = 0x01
-DDP_ID_STATUS = 250
+DDP_ID_CONFIG = 250
+DDP_ID_STATUS = 251
 
 ARTNET_HEADER = b"Art-Net\x00"
 ARTNET_OP_DMX = 0x5000
@@ -112,6 +113,8 @@ class DdpArtnetReceiver:
             return
         total_leds = self._ensure_fb_size()
         flags1, _f2, _dt, dest_id, offset, length = struct.unpack("!BBBBIH", data[:10])
+        if flags1 & DDP_FLAG_REPLY:
+            return
         if flags1 & DDP_FLAG_QUERY:
             reply_obj = (
                 {"status": {
@@ -124,6 +127,10 @@ class DdpArtnetReceiver:
             body = json.dumps(reply_obj, separators=(",", ":")).encode("utf-8")
             hdr = struct.pack("!BBBBIH", DDP_FLAG_VER1 | DDP_FLAG_REPLY | DDP_FLAG_PUSH, 0, 0, dest_id, 0, len(body))
             sock.sendto(hdr + body, addr)
+            return
+
+        # The bridge only supports queries for these JSON destinations.
+        if dest_id in (DDP_ID_CONFIG, DDP_ID_STATUS):
             return
 
         hdr_len = 14 if (flags1 & DDP_FLAG_TIMECODE) else 10

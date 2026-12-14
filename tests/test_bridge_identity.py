@@ -1,6 +1,7 @@
 """Controller announcements in the bundled and standalone bridges."""
 
 import asyncio
+from dataclasses import FrozenInstanceError
 from importlib.util import find_spec
 import json
 from pathlib import Path
@@ -8,7 +9,7 @@ import struct
 import sys
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
 
 if find_spec("govee_h6870") is None:
     import govee_h6870_bridges as bridges
@@ -87,7 +88,7 @@ class TestBridgeIdentity(unittest.IsolatedAsyncioTestCase):
                 services = bridges.BridgeServices(engine, config)
                 services.ddp.start = Mock()
                 async with services.running():
-                    query = struct.pack("!BBBBIH", 0x42, 0, 0, 250, 0, 0)
+                    query = struct.pack("!BBBBIH", 0x42, 0, 0, bridges.ddp.DDP_ID_STATUS, 0, 0)
                     sock = Mock()
                     await asyncio.to_thread(services.ddp._handle_ddp, query, ("127.0.0.1", 4048), sock)
                     packet = sock.sendto.call_args.args[0]
