@@ -226,6 +226,8 @@ The [camera map decoder](../govee_h6870/engine/camera_map.py) checks LED counts,
 
 Changing membership clears pending fixed-angle captures. The decoder accepts older joint maps without layout data only for matching H6870 layouts. If a saved joint map has different wiring, different lengths or missing member IDs, the engine keeps the file and falls back to stacked geometry when joint mapping was selected. Restore the original strands and select **Joint Camera Map** to reuse their scan, or calibrate the new group.
 
+Both solvers check for outliers against nearby LEDs on the same strand. On sparse curves the median window can span a full turn. For custom layouts, if the filter would replace half or more of a strand, the solver keeps that strand’s original points. H6870-only solves keep their previous filtering behavior.
+
 A fixed-angle solve works from a snapshot of the captures. Replacing a capture, resetting the scan or changing the saved map during the solve invalidates its result. Start a new solve with the current captures.
 
 ## Headless Python API

@@ -58,9 +58,16 @@ class TestCustomCameraScans(unittest.IsolatedAsyncioTestCase):
             restored = await restarted.devices["strip"].map_info()
             self.assertEqual(restored["source"], "camera")
             self.assertEqual(restored["leds"], saved["leds"])
+            return restored
 
     async def test_thirteen_led_strip_keeps_nine_point_bridging_views(self):
-        await self.check_scan(13, [range(10), range(9), range(2, 11), range(4, 13), range(3, 13)])
+        saved = await self.check_scan(13, [range(10), range(9), range(2, 11), range(4, 13), range(3, 13)])
+        # The nine-neighbor median spans more than a turn of this helix.
+        # The resulting map should retain its horizontal extent in both axes.
+        self.assertEqual(saved["stats"]["outliers_repaired"], 0)
+        for axis in ("x", "y"):
+            coords = [led[axis] for led in saved["leds"]]
+            self.assertGreater(max(coords) - min(coords), 1.0)
 
     async def test_long_strip_remains_one_strand_after_reload(self):
         await self.check_scan(300, [range(300)] * 5)
