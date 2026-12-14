@@ -44,6 +44,12 @@ Keep engine and bridge ports on a trusted network. The engine's direct HTTP and 
 
 To try an effect without hardware, open **3D Map & Setup**, choose **Virtual RGB**, enter a pixel count (1–4096) and click **Add Device**. Under **Control**, turn the strand on and choose a color or stream. The preview strip shows its displayed pixels. You can add it to a group with physical strands and select it again to inspect its part of the running effect.
 
+The **Add a device** form lists the drivers enabled by the server. For an
+[application driver](docs/ARCHITECTURE.md#register-an-application-driver), enter
+a stable device ID and the requested settings. Drivers without a field declaration
+accept a JSON object. The server stores these settings in plain text, so keep
+credentials out of the form.
+
 For camera capture from a phone, open the Web UI over HTTPS, for example through Home Assistant Ingress on an HTTPS Home Assistant instance. To prevent automatic takeover while mapping, select **Off (Manual)** under **Live Sync Priority** on each strand. Turning Live Sync off on a group only pauses unified music for that group. Its members can still follow other groups or direct inputs.
 
 See [Music Assistant and external sync](addon_h6870_engine/DOCS.md#music-assistant-and-external-sync) for source selection, pairing, and ports.

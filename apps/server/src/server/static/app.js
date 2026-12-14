@@ -1528,43 +1528,14 @@
   $('btnApplyCustomPal').onclick = () => sendCmd({ custom_colors: [$('cp1').value, $('cp2').value, $('cp3').value] });
   $('btnClearCustomPal').onclick = () => sendCmd({ palette: 'Default' });
 
-  $('addDriver').onchange = () => {
-    const virtual = $('addDriver').value === 'virtual';
-    $('txtAddIp').hidden = virtual;
-    $('addPixels').hidden = !virtual;
-    $('addDevStatus').textContent = '';
-  };
-  $('addDriver').onchange();
-
-  $('btnAddDevice').onclick = async () => {
-    const virtual = $('addDriver').value === 'virtual';
-    const pixels = $('txtAddPixels');
-    const ip = $('txtAddIp').value.trim();
-    const name = $('txtAddName').value.trim();
-    if (virtual && !pixels.reportValidity()) return;
-    if (!virtual && !ip) { $('addDevStatus').textContent = 'Enter a LAN IP address.'; return; }
-    $('addDevStatus').textContent = 'Adding...';
-    $('btnAddDevice').disabled = true;
-    try {
-      const payload = virtual ? { driver: 'virtual', pixel_count: pixels.valueAsNumber } : { ip };
-      if (name) payload.name = name;
-      const r = await api('./api/devices', payload);
-      if (r.error) {
-        $('addDevStatus').textContent = r.error;
-        return;
-      }
-      if (r.devices) devices = r.devices;
-      if (r.device?.id && r.device.id !== selectedId) selectStrand(r.device.id);
+  const driverSetup = createDriverSetup({
+    post: api,
+    registered(result) {
+      devices = result.devices;
+      if (result.device.id !== selectedId) selectStrand(result.device.id);
       else renderUI();
-      $('txtAddIp').value = '';
-      $('txtAddName').value = '';
-      $('addDevStatus').textContent = `Added ${r.device?.name || name || ip}.`;
-    } catch (e) {
-      $('addDevStatus').textContent = 'Failed: ' + e.message;
-    } finally {
-      $('btnAddDevice').disabled = false;
-    }
-  };
+    },
+  });
 
   // ---------- Main WebSocket Connection ----------
   function syncCustomPresetNames(list) {
@@ -1578,6 +1549,7 @@
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
       if (msg.type === 'snapshot') {
+        driverSetup.update(msg.drivers, true);
         if (msg.version) engineInfo.version = msg.version;
         devices = msg.devices || [];
         groups = msg.groups || [];
@@ -3114,6 +3086,7 @@
   }).catch(() => {});
 
   api('./api/info').then(info => {
+    if (!info.error) driverSetup.update(info.drivers);
     engineInfo = {
       version: info.version || engineInfo.version,
       ddp_port: info.ddp_port ?? 4048,

@@ -763,20 +763,16 @@
 
           <div class="divider"></div>
 
-          <div class="row">
-            <select id="addDriver" aria-label="Device type">
-              <option value="h6870">H6870 LAN</option>
-              <option value="virtual">Virtual RGB</option>
-            </select>
-            <label id="addPixels" hidden>
-              <input id="txtAddPixels" class="mono-input" type="number" min="1" max="4096" step="1" value="37" required style="width:90px" />
-              pixels
-            </label>
-            <input id="txtAddIp" class="mono-input" type="text" placeholder="192.168.1.50" style="width:155px" aria-label="Device LAN IP address" />
-            <input id="txtAddName" type="text" placeholder="Optional name (e.g. Living Room Tree)" style="flex:1;min-width:170px;max-width:260px" aria-label="Optional device name" />
-            <button id="btnAddDevice" class="sec" type="button">Add Device</button>
-            <span id="addDevStatus" class="card-sub" role="status"></span>
-          </div>
+          <form id="driverSetup">
+            <fieldset id="driverControls" disabled>
+              <legend class="section-label">Add a device</legend>
+              <label>Device type<select id="addDriver"></select></label>
+              <div id="driverFields"></div>
+              <label>Name (optional)<input id="txtAddName" type="text" maxlength="80" placeholder="Living room" /></label>
+              <button id="btnAddDevice" class="sec" type="submit">Add Device</button>
+            </fieldset>
+            <span id="addDevStatus" class="card-sub" role="status">Loading device drivers…</span>
+          </form>
         </div>
       </div>
     </section>
@@ -814,6 +810,7 @@
 
   <script src="./static/mapper_live.js"></script>
   <script src="./static/light_commands.js"></script>
+  <script src="./static/driver_setup.js"></script>
   <script src="./static/app.js"></script>
 </body>
 </html>

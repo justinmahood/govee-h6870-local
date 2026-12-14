@@ -21,6 +21,7 @@ function installTransport() {
   };
   window.confirm = () => true;
   window.mapRequests = [];
+  window.registrations = [];
   window.speechFailure = { available: false, error: 'Initial lookup failed' };
   window.fetch = async (url, options = {}) => {
     const reply = data => ({ ok: true, json: async () => data });
@@ -37,9 +38,11 @@ function installTransport() {
     }
     if (url.endsWith('/api/devices') && options.method === 'POST') {
       const body = JSON.parse(options.body);
+      registrations.push(body);
+      if (window.rejectRegistration) return reply({ error: 'Device ID already registered' });
       const device = {
-        id: 'desk', name: 'Desk', driver: body.driver, mode: 'off', on: false,
-        capabilities: { pixel_count: body.pixel_count, onboard_scenes: false,
+        id: body.device_id || 'desk', name: body.name || 'Desk', driver: body.driver, mode: 'off', on: false,
+        capabilities: { pixel_count: body.pixel_count || 7, onboard_scenes: false,
                         calibration_pixel_count: 0, kelvin_range: null, status_readback: false },
       };
       window.device = device;
@@ -183,16 +186,91 @@ async function exerciseControls() {
   }
 }
 
-test('registration, deletion, reconnect, legacy controls and speech refresh in the Web UI', {
-  skip: !chrome && 'Set CHROME_BIN to run the headless browser check',
-}, t => {
+async function exerciseDrivers() {
+  const byId = id => document.getElementById(id);
+  const field = name => byId('driverSetup').elements.namedItem(name);
+  const tick = () => new Promise(resolve => setTimeout(resolve, 10));
+  function check(value, message) {
+    if (!value) throw new Error(message);
+  }
+  try {
+    const panel = {
+      name: 'panel', label: 'RGB <b>panel</b>', discoverable: true,
+      fields: [{ name: 'device_id', label: 'Device ID', kind: 'string', required: true }],
+      options: [
+        { name: 'width', label: 'Width', kind: 'integer', minimum: 2, maximum: 8, required: true },
+        { name: 'flip', label: 'Flip', kind: 'boolean', required: true },
+        { name: 'address', label: 'Address', kind: 'string', required: false },
+      ],
+    };
+    const panelSnapshot = { type: 'snapshot', devices: [], drivers: [panel] };
+    socket.emit(panelSnapshot);
+    document.querySelector('[data-tab="mapper"]').click();
+    await tick();
+    const picker = byId('addDriver');
+    check(picker.options.length === 1 && picker.value === 'panel', 'Built-in exposed or stale HTTP catalog');
+    check(picker.textContent === panel.label && !picker.querySelector('b'), 'Unsafe label');
+    check(!byId('txtAddIp') && !byId('txtAddPixels'), 'Unexpected built-in fields');
+    field('device_id').value = 'group_reserved';
+    field('options.width').value = 9;
+    check(!field('device_id').checkValidity() && !field('options.width').checkValidity(), 'Invalid inputs allowed');
+    byId('btnAddDevice').click();
+    check(!registrations.length, 'Invalid registration sent');
+    field('device_id').value = 'wall';
+    field('options.width').value = 7;
+    field('options.flip').value = 'false';
+    byId('txtAddName').value = 'Office';
+    socket.emit(panelSnapshot);
+    check(field('options.width').value === '7', 'Snapshot discarded pending edits');
+    window.rejectRegistration = true;
+    byId('btnAddDevice').click();
+    await tick();
+    check(byId('addDevStatus').textContent.includes('already') && field('device_id').value === 'wall',
+          'Failed registration lost inputs');
+    window.rejectRegistration = false;
+    byId('btnAddDevice').click();
+    await tick();
+    const request = registrations.at(-1);
+    check(request.device_id === 'wall' && request.name === 'Office' && request.driver === 'panel' &&
+          request.options.width === 7 && request.options.flip === false && !('address' in request.options),
+          'Incorrectly typed driver options');
+    check(byId('devSelect').value === 'wall' && !field('device_id').value, 'Device selection after submission');
+    socket.emit({ ...panelSnapshot, drivers: [{ ...panel, name: 'strip', options: null }] });
+    field('device_id').value = 'desk';
+    field('options').value = '[]';
+    byId('btnAddDevice').click();
+    check(registrations.length === 2 && byId('addDevStatus').textContent.includes('object'), 'Invalid JSON accepted');
+    field('options').value = '{"pins":[4]}';
+    byId('btnAddDevice').click();
+    await tick();
+    check(registrations[2].options.pins[0] === 4, 'Nested JSON options lost');
+    socket.emit({ ...panelSnapshot, drivers: [] });
+    check(!picker.options.length && byId('btnAddDevice').matches(':disabled'), 'Empty catalog had fallback drivers');
+    socket.emit({ type: 'snapshot', devices: [] });
+    byId('txtAddIp').value = '192.0.2.1';
+    byId('btnAddDevice').click();
+    await tick();
+    check(JSON.stringify(registrations[3]) === '{"ip":"192.0.2.1"}', 'Legacy LAN registration changed');
+    document.body.dataset.result = 'pass';
+  } catch (error) {
+    document.body.dataset.result = String(error);
+  }
+}
+
+const browser = { skip: !chrome && 'Set CHROME_BIN to run the headless browser check' };
+test('registration, deletion, reconnect, legacy controls and speech refresh in the Web UI',
+     browser, t => runBrowser(t, exerciseControls));
+test('driver catalog, typed registration fields, validation and legacy fallback',
+     browser, t => runBrowser(t, exerciseDrivers));
+
+function runBrowser(t, exercise) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h6870-ui-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
   const assets = path.resolve(__dirname, '../apps/server/src/server/static');
   fs.cpSync(assets, path.join(dir, 'static'), { recursive: true });
   const html = fs.readFileSync(path.join(assets, 'index.html'), 'utf8')
     .replace('<body>', '<body><script>(' + installTransport + ')()</script>')
-    .replace('</body>', '<script>(' + exerciseControls + ')()</script></body>');
+    .replace('</body>', '<script>(' + exercise + ')()</script></body>');
   const page = path.join(dir, 'test.html');
   fs.writeFileSync(page, html);
   const dom = execFileSync(chrome, [
@@ -201,4 +279,4 @@ test('registration, deletion, reconnect, legacy controls and speech refresh in t
     '--dump-dom', pathToFileURL(page).href,
   ], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] });
   assert.equal(dom.match(/<body[^>]*data-result="([^"]+)"/)?.[1], 'pass');
-});
+}
