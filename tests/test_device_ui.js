@@ -105,13 +105,40 @@ async function exerciseControls() {
           mixed.map(s => s.end).join() === '7,250,254', 'Mixed calibration boundaries');
     const legacy = window.calibrationSpans({ strand_count: 2 }, 486);
     check(legacy[0].end === 243 && legacy[1].start === 243, 'Legacy scan boundaries');
+    const empty = window.calibrationSpans({ strand_count: 2, calibration_counts: [] }, 486);
+    check(empty.length === 2 && empty[1].start === 243, 'Missing per-strand counts');
+    tab('mapper').click();
+    await tick();
     device.capabilities = { pixel_count: 5, calibration_pixel_count: 5 };
     socket.emit({ type: 'snapshot', devices: [device] });
     check(!byId('scannerCard').hidden && !byId('btnLiveStart').getClientRects().length &&
           byId('btnLiveStart').closest('.scan-hero').hidden, 'Small strips support fixed scans only');
+    check(byId('scannerCard').querySelector('.legacy-mapper').open, 'Missing tripod controls');
     delete device.capabilities;
     socket.emit({ type: 'snapshot', devices: [device] });
-    check(!byId('btnLiveStart').closest('.scan-hero').hidden, 'Live scan restored');
+    check(!byId('btnLiveStart').closest('.scan-hero').hidden &&
+          byId('btnLiveStart').getClientRects().length > 0, 'Live scan restored');
+
+    const appSocket = window.socket;
+    let progress;
+    const mapper = window.createLiveVideoMapper({
+      video: { srcObject: {} }, liveCanvas: document.createElement('canvas'), relWsUrl: url => url,
+      getTarget: () => ({ id: 'strip', name: 'Strip', capabilities: { calibration_pixel_count: 13 } }),
+      onProgress: state => { progress = state; },
+    });
+    mapper.start();
+    socket.emit({ type: 'slot', burst: 0, slot: 0 });
+    const ack = n => socket.emit({
+      type: 'keyframe_ack', keyframes: 3,
+      led_views: Object.fromEntries(Array.from({ length: n }, (_, i) => [i, 2])),
+    });
+    ack(9);
+    check(!progress.ready && progress.locked === 9, 'Early ready cue on small strip');
+    ack(10);
+    check(progress.ready && progress.phase === 'ready', 'Missing ready cue at ten locked LEDs');
+    mapper.cancel();
+    window.socket = appSocket;
+    tab('control').click();
     const speaker = byId('selTalkSpeaker');
     const voice = byId('selTalkTts');
     const refresh = byId('btnTalkRefresh');

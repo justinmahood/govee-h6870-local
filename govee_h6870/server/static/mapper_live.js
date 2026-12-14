@@ -22,7 +22,8 @@
   window.calibrationSpans = function calibrationSpans(target, total) {
     const strands = target.strand_count || 1;
     // Older servers only offered equal-length H6870 groups.
-    const counts = target.calibration_counts || Array(strands).fill(total / strands);
+    const counts = target.calibration_counts?.length
+      ? target.calibration_counts : Array(strands).fill(total / strands);
     let start = 0;
     return counts.map(count => {
       const span = { start, end: start + count };
@@ -720,7 +721,7 @@
       }
     }
 
-    function computeProgressInfo(visibleLeds) {
+    function computeProgressInfo(visibleLeds, keyframes = totalKeyframes) {
       const targetLocked = Math.min(totalRazer, Math.max(40, Math.round(totalRazer * 0.50)));
       const locked = Math.max(
         latestMultiView,
@@ -728,7 +729,9 @@
       );
       const seenAny = ledViews.size;
       const pct = Math.max(0, Math.min(100, Math.round((locked / targetLocked) * 100)));
-      const ready = totalKeyframes >= 3 && (locked >= Math.round(totalRazer * 0.28) || (latestArcDeg >= 30 && locked >= 35));
+      // SfM needs at least ten multi-view LEDs. One raw address can light several LEDs.
+      const minReady = Math.max(Math.min(totalRazer, 10), Math.round(totalRazer * 0.28));
+      const ready = keyframes >= 3 && (locked >= minReady || (latestArcDeg >= 30 && locked >= 35));
 
       let label;
       let phase = 'scanning';
@@ -738,10 +741,10 @@
       } else if (visibleLeds < Math.min(8, totalRazer) && seenAny === 0) {
         label = 'Point camera at your tree';
         phase = 'aim';
-      } else if (totalKeyframes < 1) {
+      } else if (keyframes < 1) {
         label = 'Locking onto tree lights…';
         phase = 'locking';
-      } else if (totalKeyframes < 2) {
+      } else if (keyframes < 2) {
         label = `Locked ${seenAny} lights — move slowly to map depth`;
         phase = 'painting';
       } else if (ready) {
@@ -752,7 +755,7 @@
         phase = 'painting';
       }
 
-      return { phase, label, pct, ready, keyframes: totalKeyframes, locked, seenAny, totalRazer, arcDeg: latestArcDeg };
+      return { phase, label, pct, ready, keyframes, locked, seenAny, totalRazer, arcDeg: latestArcDeg };
     }
 
     function drawAROverlay(w, h, now) {
@@ -899,6 +902,7 @@
       frameGreenness = [];
       finalizedBursts.clear();
       ledViews.clear();
+      strandEnds = [];
       curBurst = -1;
       curSlot = -1;
       clockOffsetMs = null;
@@ -996,9 +1000,9 @@
               }
             }
             const dynCount = tracks.reduce((acc, tr) => acc + (tr.isDynamic && tr.missed <= 2 ? 1 : 0), 0);
-            const info = computeProgressInfo(dynCount);
+            const info = computeProgressInfo(dynCount, msg.keyframes);
             onProgress?.(info);
-            onStateChange?.({ running: true, keyframes: msg.keyframes, ready: info.ready });
+            onStateChange?.({ running: true, keyframes: info.keyframes, ready: info.ready });
           } else if (msg.type === 'preview_3d' && msg.map) {
             const st = msg.map.stats || {};
             latestArcDeg = Number(st.arc_deg || 0);

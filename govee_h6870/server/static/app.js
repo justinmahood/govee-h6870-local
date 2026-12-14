@@ -868,7 +868,12 @@
     $('mapGrid').hidden = !caps.pixel_count;
     $('mapGrid').classList.toggle('without-scanner', !canScan);
     $('scannerCard').hidden = !canScan;
-    $('btnLiveStart').closest('.scan-hero').hidden = caps.calibration_pixel_count < 6 || caps.pixel_count < 10;
+    const liveControls = $('btnLiveStart').closest('.scan-hero');
+    const tripodOnly = canScan && (caps.calibration_pixel_count < 6 || caps.pixel_count < 10);
+    if (tripodOnly && !liveControls.hidden) {
+      $('scannerCard').querySelector('.legacy-mapper').open = true;
+    }
+    liveControls.hidden = tripodOnly;
     $('btnUseCone').hidden = !canScan;
     if (!canScan && video.srcObject) {
       if (isCapturing) captureAborted = true;

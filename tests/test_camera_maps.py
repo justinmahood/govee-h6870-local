@@ -8,7 +8,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from govee_h6870.devices import CalibrationLayout, DeviceCapabilities
+from govee_h6870.engine.camera_map import decode_camera_map
 from govee_h6870.engine.device_manager import DeviceManager
+from govee_h6870.outputs import H6870Output
 from govee_h6870.protocol import LED_COUNT
 
 
@@ -65,6 +68,37 @@ class TestCameraMaps(unittest.TestCase):
         self.assertEqual(restored["source"], "joint_camera")
         self.assertEqual([led["observed_views"] for led in restored["leds"]], [4] * 250 + [3] * 250)
         self.assertEqual(json.loads(self.group.map_file.read_text()), legacy)
+
+    def test_legacy_h6870_maps_cannot_activate_on_equal_length_one_to_one_strips(self):
+        device = self.manager.devices[self.left]
+        device.map_file.write_text(json.dumps(solved_map(1)))
+        joint = json.loads(self.original)
+        del joint["calibration_layouts"]
+        self.group.map_file.write_text(json.dumps(joint))
+        before = device.map_file.read_bytes(), self.group.map_file.read_bytes()
+        caps = DeviceCapabilities(250, calibration_layout=CalibrationLayout.one_to_one(250))
+        with patch.object(H6870Output, "capabilities", caps):
+            restored = self._start()
+            self.assertEqual(restored.devices[self.left].get_map_info()["source"], "cone")
+            self.assertEqual(restored.groups[self.gid].get_map_info()["source"], "stacked")
+        self.assertEqual((device.map_file.read_bytes(), self.group.map_file.read_bytes()), before)
+
+    def test_malformed_layout_metadata_is_rejected(self):
+        layout = CalibrationLayout.one_to_one(2)
+        data = {"led_count": 2, "leds": [{"x": 0, "y": 0, "z": 0}] * 2}
+        valid = {"pixel_count": 2, "addresses": [[0], [1]]}
+        for raw in (None, {}, [], [None], [valid, valid], [{}], [{"addresses": [[0], [1]]}],
+                    [{**valid, "pixel_count": 2.0}], [{**valid, "addresses": {"0": [0]}}],
+                    [{**valid, "addresses": [[0], [True]]}], [{**valid, "addresses": [0, 1]}],
+                    [{**valid, "addresses": [[0], [0]]}], [{**valid, "addresses": [[1], [0]]}]):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                decode_camera_map({**data, "calibration_layouts": raw}, 2, layouts=(layout,))
+
+    def test_deeply_nested_joint_map_falls_back_without_rewriting_file(self):
+        nested = "[" * 5000 + "]" * 5000
+        self.group.map_file.write_text(nested)
+        self.assertEqual(self._start().groups[self.gid].get_map_info()["source"], "stacked")
+        self.assertEqual(self.group.map_file.read_text(), nested)
 
     def test_replacement_preserves_file_and_discards_pending_captures(self):
         self.group.mapper_add_capture(0, [{"index": 1}])

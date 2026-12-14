@@ -267,7 +267,7 @@ class StrandGroup:
                     raise ValueError("Camera map belongs to a different group")
                 layouts = tuple(d.calibration_layout() for d in devs)
                 return decode_camera_map(data, sum(_sizes(devs)), member_ids=ids, layouts=layouts)
-            except (OSError, ValueError) as exc:
+            except (OSError, ValueError, RecursionError) as exc:
                 _LOGGER.warning("Ignoring joint 3D map %s: %s", self.map_file, exc)
         return None, {}
 
@@ -920,6 +920,10 @@ class StrandGroup:
         if mode == "release":
             self._dispatch_parallel(devs, lambda _i, d: d.mapper_show_pattern("release", source=source))
             return
+        if mode == "single":
+            spans = pixel_spans(tuple(d.calibration_layout().address_count for d in devs))
+            if type(k) is not int or not 0 <= k < spans[-1].stop:
+                raise ValueError(f"k={k} out of range (0..{spans[-1].stop - 1})")
         # Member arbitration pauses the lower-priority group stream. Keep
         # its worker alive so a release or a failed arm resumes delivery.
         try:
@@ -938,10 +942,6 @@ class StrandGroup:
                 )
                 return
             if mode == "single":
-                spans = pixel_spans(tuple(d.calibration_layout().address_count for d in devs))
-                if not 0 <= k < spans[-1].stop:
-                    raise ValueError(f"k={k} out of range (0..{spans[-1].stop - 1})")
-
                 def _show(idx: int, d: H6870Device) -> None:
                     span = spans[idx]
                     if span.start <= k < span.stop:

@@ -66,6 +66,38 @@ class TestMixedCalibration(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(self.panel.write_calibration.call_args.args[0]), 12)
             self.assertEqual(len(self.client.razer_colors.call_args.args[0]), 243)
 
+    async def test_invalid_rearm_preserves_current_pattern_lease(self):
+        await self.target.show_calibration_pattern("off", arm=True)
+        members = self.group.members()
+        owners = [device._owner for device in members]
+        self.assertTrue(all(owners))
+        self.panel.write_calibration.reset_mock()
+        self.client.razer_colors.reset_mock()
+        for invalid in (-1, 255):
+            with self.subTest(k=invalid), self.assertRaises(ValueError):
+                await self.target.show_calibration_pattern("single", k=invalid, arm=True)
+            # Exercise group-level validation directly, bypassing the runtime guard.
+            with self.assertRaises(ValueError):
+                self.group.mapper_show_pattern("single", k=invalid, arm=True, source=owners[0])
+            self.assertEqual([device._owner for device in members], owners)
+        self.panel.write_calibration.assert_not_called()
+        self.client.razer_colors.assert_not_called()
+        await self.target.show_calibration_pattern("single", k=12)
+        await self.target.show_calibration_pattern("release")
+
+    async def test_single_device_rewiring_rejects_same_length_map_on_restart(self):
+        strip = self.engine.devices["strip"]
+        await strip.add_calibration_capture(0, [{"index": 0, "u": 0, "v": 0}])
+        await strip.solve_calibration()
+        self.assertEqual((await strip.map_info())["source"], "camera")
+        path = self.engine.manager.devices["strip"].map_file
+        saved = path.read_bytes()
+        await self.engine.stop()
+        self.layout = CalibrationLayout(12, self.layout.addresses[::-1])
+        async with EngineRuntime(self.config, drivers=self.drivers) as restored:
+            self.assertEqual((await restored.devices["strip"].map_info())["source"], "cone")
+        self.assertEqual(path.read_bytes(), saved)
+
     async def _solve(self):
         first = {"index": 11, "u": 0, "v": 0}
         second = {"index": 12, "u": 0.5, "v": 1}
