@@ -10,7 +10,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -18,7 +18,9 @@ sys.path.insert(0, str(ROOT))
 from aiohttp import WSMsgType, web
 from aiohttp.test_utils import AioHTTPTestCase
 from govee_h6870 import __version__ as VERSION
-from govee_h6870.bridges.ddp import DDP_FLAG_PUSH, DDP_FLAG_QUERY, DDP_FLAG_VER1, DdpArtnetReceiver
+from govee_h6870.bridges.ddp import (
+    DDP_FLAG_PUSH, DDP_FLAG_QUERY, DDP_FLAG_VER1, DDP_ID_CONFIG, DDP_ID_STATUS, DdpArtnetReceiver,
+)
 from govee_h6870.bridges.wled import WledBridge
 from govee_h6870.devices import DeviceCapabilities
 from govee_h6870.engine import DeviceManager, RuntimeTarget
@@ -95,9 +97,10 @@ class TestMultiStrandDdp(unittest.TestCase):
             mgr = _FakeManager([short, long], Path(tmp))
             rx = DdpArtnetReceiver(mgr)
             addr, sock = ("192.0.2.5", 4048), _FakeSock()
-            query = struct.pack("!BBBBIH", DDP_FLAG_VER1 | DDP_FLAG_QUERY, 0, 0, 250, 0, 0)
-            rx._handle_ddp(query, addr, sock)
-            self.assertEqual(json.loads(sock.sent[0][10:])["status"]["num_leds"], 287)
+            for destination, key in ((DDP_ID_STATUS, "status"), (DDP_ID_CONFIG, "config")):
+                query = struct.pack("!BBBBIH", DDP_FLAG_VER1 | DDP_FLAG_QUERY, 0, 0, destination, 0, 0)
+                rx._handle_ddp(query, addr, sock)
+                self.assertEqual(json.loads(sock.sent[-1][10:])[key]["num_leds"], 287)
             rx._handle_ddp(self._make_ddp_packet(36 * 3, bytes(range(6))), addr, sock)
             self.assertEqual([len(s.ddp_frames[0]) for s in (short, long)], [37, 250])
             self.assertEqual(short.ddp_frames[0][-1], (0, 1, 2))
@@ -207,16 +210,34 @@ class TestMultiStrandDdp(unittest.TestCase):
             self.assertEqual(bytes(rx._fb[:3]), bytes([12, 34, 56]))
             self.assertEqual(bytes(rx._fb[750:753]), bytes([0, 0, 0]))
 
-    def test_ddp_query_reports_current_version(self) -> None:
+    def test_ddp_query_ids_and_reply_headers_match_on_cli_and_engine(self) -> None:
+        from cli.ddp_bridge import H6870Bridge, StrandOutput
+
+        self.assertEqual((DDP_ID_CONFIG, DDP_ID_STATUS), (250, 251))
         with tempfile.TemporaryDirectory() as tmp:
-            mgr = _FakeManager([_FakeStrand("s0")], Path(tmp))
-            rx = DdpArtnetReceiver(mgr)
-            sock = _FakeSock()
-            query_pkt = struct.pack("!BBBBIH", DDP_FLAG_VER1 | DDP_FLAG_QUERY, 0, 0, 250, 0, 0)
-            rx._handle_ddp(query_pkt, ("192.0.2.5", 4048), sock)  # type: ignore[arg-type]
-            self.assertEqual(len(sock.sent), 1)
-            payload = json.loads(sock.sent[0][10:].decode("utf-8"))
-            self.assertEqual(payload["status"]["ver"], VERSION)
+            strand = _FakeStrand("s0")
+            rx = DdpArtnetReceiver(_FakeManager([strand], Path(tmp)))
+            cli = H6870Bridge([StrandOutput("192.0.2.6", Mock(), 0)])
+            addr = ("192.0.2.5", 4048)
+            for handle, version in ((rx._handle_ddp, VERSION), (cli.handle_ddp, "1.0")):
+                for dest, key in ((250, "config"), (251, "status")):
+                    with self.subTest(handler=handle.__qualname__, dest=dest):
+                        sock = _FakeSock()
+                        handle(struct.pack("!BBBBIH", 0x42, 0, 0, dest, 0, 0), addr, sock)
+                        reply, = sock.sent
+                        self.assertEqual(struct.unpack("!BBBBIH", reply[:10]), (0x45, 0, 0, dest, 0, len(reply) - 10))
+                        payload = json.loads(reply[10:])
+                        self.assertEqual(set(payload), {key})
+                        if key == "status":
+                            self.assertEqual(payload[key]["ver"], version)
+                        else:
+                            self.assertEqual(payload[key]["ports"], [{"port": 0, "ts": 0, "l": 250}])
+                        # A discovery reply must never be displayed as RGB data.
+                        handle(reply, addr, sock)
+                        handle(bytes([0x41]) + reply[1:], addr, sock)
+                        self.assertEqual(len(sock.sent), 1)
+            self.assertFalse(strand.ddp_frames)
+            self.assertEqual(cli.frames_tx, 0)
 
 
 class TestMultiStrandWled(unittest.TestCase):
