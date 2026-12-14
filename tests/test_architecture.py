@@ -64,7 +64,7 @@ class TestPublicLibrarySurface(unittest.TestCase):
         from govee_h6870.rendering import audio_features
 
         for owner, names in (
-            (devices, ("DeviceCapabilities", "DeviceDriver")),
+            (devices, ("CalibrationLayout", "DeviceCapabilities", "DeviceDriver")),
             (rendering, ("Frame", "FrameOutput", "RGB", "check_frame_size")),
             (audio_features, ("AudioState", "SPECTRUM_BINS")),
         ):

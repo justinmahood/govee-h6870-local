@@ -3,10 +3,41 @@
 import unittest
 from unittest.mock import MagicMock, Mock
 
-from govee_h6870.devices import DeviceCapabilities
-from govee_h6870.outputs import H6870Output
+from govee_h6870.devices import CalibrationLayout, DeviceCapabilities
+from govee_h6870.outputs import H6870_LAYOUT, H6870Output, calibration_layout_for
 from govee_h6870.protocol import GoveeLanClient
 from govee_h6870.rendering import FrameOutput
+
+
+class TestCalibrationLayout(unittest.TestCase):
+    def test_grouped_and_permuted_addresses_are_immutable(self):
+        groups = [[2, 0], [1]]
+        layout = CalibrationLayout(3, groups)
+        groups[0].clear()
+        self.assertEqual(layout.addresses, ((2, 0), (1,)))
+        self.assertEqual(DeviceCapabilities(3, calibration_layout=layout).calibration_pixel_count, 2)
+        for sizes in ((4, 2), (3, 3)):
+            with self.assertRaises(ValueError):
+                DeviceCapabilities(*sizes, calibration_layout=layout)
+
+    def test_rejects_invalid_layouts(self):
+        for size in (0, -1, True, 1.5):
+            with self.assertRaises(ValueError):
+                CalibrationLayout.one_to_one(size)
+        for groups in ((), (0, 1), ((), (0, 1)), ((0,),), ((0, 1), (0,)), ((0, True),),
+                       ((0, 2),), ((-1, 1),), ((0, 1.0),)):
+            with self.subTest(groups=groups), self.assertRaises(ValueError):
+                CalibrationLayout(2, groups)
+
+    def test_hardware_layout_and_legacy_fallback(self):
+        self.assertIs(H6870Output.capabilities.calibration_layout, H6870_LAYOUT)
+        self.assertEqual(H6870_LAYOUT.address_count, 243)
+        self.assertEqual(H6870_LAYOUT.addresses[:5], ((0, 1), (2, 3), (4, 5), (6, 7), (8,)))
+        self.assertEqual(H6870_LAYOUT.addresses[-4:], ((243,), (244, 245), (246, 247), (248, 249)))
+        self.assertIs(calibration_layout_for(DeviceCapabilities(250, 243)), H6870_LAYOUT)
+        self.assertIsNone(calibration_layout_for(DeviceCapabilities(10, 10)))
+        other = CalibrationLayout(250, H6870_LAYOUT.addresses[::-1])
+        self.assertIs(calibration_layout_for(DeviceCapabilities(250, calibration_layout=other)), other)
 
 
 class TestDeviceCapabilities(unittest.TestCase):

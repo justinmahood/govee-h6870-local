@@ -33,6 +33,13 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             devices=[{"driver": "virtual", "device_id": "desk", "pixel_count": 12}],
         )
 
+    def test_calibration_contract_is_available_to_external_drivers(self):
+        layout = engine.CalibrationLayout.one_to_one(12)
+        caps = engine.DeviceCapabilities(12, calibration_layout=layout)
+        self.assertEqual(layout.addresses, tuple((i,) for i in range(12)))
+        self.assertEqual(caps.to_dict()["calibration_pixel_count"], 12)
+        self.assertNotIn("calibration_layout", caps.to_dict())
+
     async def test_runtime_options_are_isolated_from_host_and_driver_settings(self):
         devices = [{"driver": "panel", "device_id": "panel", "options": {"pins": [4]}}]
         host = engine.EngineConfig(data_dir=self.config.data_dir, devices=devices, auto_discover=False,

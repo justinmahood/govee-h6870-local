@@ -9,6 +9,44 @@ from .rendering import Frame, FrameOutput, RGB
 
 
 @dataclass(frozen=True, slots=True)
+class CalibrationLayout:
+    """Logical LED indices lit by each raw scan address, before reversal."""
+
+    pixel_count: int
+    addresses: tuple[tuple[int, ...], ...]
+
+    def __post_init__(self) -> None:
+        if type(self.pixel_count) is not int or self.pixel_count < 1:
+            raise ValueError("Expected a positive logical pixel count")
+        try:
+            addresses = tuple(tuple(group) for group in self.addresses)
+        except TypeError as exc:
+            raise ValueError("Expected a sequence of LED index groups") from exc
+        seen: set[int] = set()
+        for group in addresses:
+            if not group:
+                raise ValueError("Every calibration address must light at least one LED")
+            for i in group:
+                if type(i) is not int or not 0 <= i < self.pixel_count or i in seen:
+                    raise ValueError("Expected distinct, in-range logical LED indices")
+                seen.add(i)
+        if len(seen) != self.pixel_count:
+            raise ValueError("Calibration addresses must cover every logical LED")
+        object.__setattr__(self, "addresses", addresses)
+
+    @property
+    def address_count(self) -> int:
+        return len(self.addresses)
+
+    @classmethod
+    def one_to_one(cls, pixel_count: int) -> CalibrationLayout:
+        """Each scan address lights the corresponding logical LED."""
+        if type(pixel_count) is not int or pixel_count < 1:
+            raise ValueError("Expected a positive logical pixel count")
+        return cls(pixel_count, tuple((i,) for i in range(pixel_count)))
+
+
+@dataclass(frozen=True, slots=True)
 class DeviceCapabilities:
     """RGB, brightness, power and logical frames are common to every strand."""
 
@@ -17,12 +55,20 @@ class DeviceCapabilities:
     kelvin_range: tuple[int, int] | None = None
     onboard_scenes: bool = False
     status_readback: bool = False
+    calibration_layout: CalibrationLayout | None = None
 
     def __post_init__(self) -> None:
         if type(self.pixel_count) is not int or self.pixel_count < 1:
             raise ValueError("A device needs at least one logical pixel")
         if type(self.calibration_pixel_count) is not int or self.calibration_pixel_count < 0:
             raise ValueError("Expected a nonnegative calibration pixel count")
+        layout = self.calibration_layout
+        if layout is not None:
+            if not isinstance(layout, CalibrationLayout) or layout.pixel_count != self.pixel_count:
+                raise ValueError("Calibration layout must match the device's logical pixel count")
+            if self.calibration_pixel_count not in (0, layout.address_count):
+                raise ValueError("Calibration pixel count does not match the layout")
+            object.__setattr__(self, "calibration_pixel_count", layout.address_count)
         if self.kelvin_range is not None:
             bounds = self.kelvin_range
             if (not isinstance(bounds, tuple) or len(bounds) != 2
