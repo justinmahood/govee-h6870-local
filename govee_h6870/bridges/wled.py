@@ -1,6 +1,6 @@
 """Virtual WLED controller shim (HTTP JSON API, mDNS `_wled._tcp`, and AudioSync V2 UDP).
 
-Makes the Govee H6870 Local Engine discoverable and controllable as a multi-strand WLED controller by:
+Makes the lighting engine discoverable and controllable as a multi-strand WLED controller by:
   - Music Assistant 2.11+ WLED Audio Sync / DDP Light Sync provider
   - LedFx, xLights, Hyperion, WLED mobile app, and Home Assistant's WLED integration
 
@@ -28,15 +28,15 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from ._bindings import (
-    LED_COUNT, PALETTES, STREAM_EFFECTS, AudioInput, AudioState, ControlSnapshot, DeviceCapabilities,
+    PALETTES, STREAM_EFFECTS, AudioInput, AudioState, ControlSnapshot, DeviceCapabilities,
     DeviceControl, EngineNotRunningError, EngineRuntime, atomic_write_json, drain, pixel_spans, primary_lan_ip,
 )
-from ._host import resolve_runtime, status_publisher
+from ._host import EMPTY_INVENTORY_PIXELS, resolve_runtime, status_publisher
 
 if TYPE_CHECKING:
     from aiohttp import web
 
-    from ._bindings import DeviceManager, H6870Device
+    from ._bindings import DeviceManager, ManagedDevice
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -127,7 +127,7 @@ class _AudioSyncProtocol(asyncio.DatagramProtocol):
 
 @dataclass(frozen=True, slots=True)
 class _View:
-    devices: Sequence[DeviceControl | H6870Device]
+    devices: Sequence[DeviceControl | ManagedDevice]
     effects: list[str]
 
     @classmethod
@@ -139,7 +139,7 @@ class _View:
 
 
 class WledBridge:
-    """Exposes H6870 strands via WLED HTTP JSON API, mDNS `_wled._tcp`, and AudioSync V2."""
+    """Exposes managed devices via WLED HTTP JSON API, mDNS `_wled._tcp`, and AudioSync V2."""
 
     def __init__(
         self,
@@ -252,7 +252,7 @@ class WledBridge:
             if self._pending_poll is task:
                 self._pending_poll = None
 
-    def build_effects(self, devices: list[H6870Device] | None = None) -> list[str]:
+    def build_effects(self, devices: list[ManagedDevice] | None = None) -> list[str]:
         devs = self.manager.ordered_devices() if devices is None else devices
         favorites = self.manager.catalog.favorite_labels() if all(d.capabilities.onboard_scenes for d in devs) else []
         return [
@@ -283,7 +283,7 @@ class WledBridge:
             "ver": "0.14.4",
             "vid": 2406180,
             "leds": {
-                "count": caps.pixel_count if caps else LED_COUNT,
+                "count": caps.pixel_count if caps else EMPTY_INVENTORY_PIXELS,
                 "pwr": 0,
                 "fps": fps,
                 "maxpwr": 0,
@@ -334,8 +334,8 @@ class WledBridge:
                 {
                     "id": 0,
                     "start": 0,
-                    "stop": LED_COUNT,
-                    "len": LED_COUNT,
+                    "stop": EMPTY_INVENTORY_PIXELS,
+                    "len": EMPTY_INVENTORY_PIXELS,
                     "grp": 1,
                     "spc": 0,
                     "of": 0,
@@ -440,7 +440,7 @@ class WledBridge:
             },
             "hw": {
                 "led": {
-                    "total": caps.pixel_count if caps else LED_COUNT,
+                    "total": caps.pixel_count if caps else EMPTY_INVENTORY_PIXELS,
                     "maxpwr": 0,
                     "cct": caps is None or caps.kelvin_range is not None,
                     "fps": primary.stream_fps if primary else 30,

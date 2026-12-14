@@ -5,6 +5,9 @@ from typing import Any, cast
 
 from ._bindings import DeviceManager, EngineRuntime
 
+# Keep the historical WLED and DDP advertisement until a real target supplies a size.
+EMPTY_INVENTORY_PIXELS = 250
+
 
 def resolve_runtime(host: EngineRuntime | DeviceManager, owner: str) -> EngineRuntime | None:
     """Only a local standalone manager can bypass the runtime input reservations."""
