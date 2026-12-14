@@ -37,7 +37,8 @@ The [control library](../packages/govee-h6870-control/README.md) owns discovery,
 
 | Build directory | Distribution | Python import | Contents |
 | --- | --- | --- | --- |
-| `packages/govee-h6870-control/` | `govee-h6870-control` | `govee_h6870_control` | Standalone device control |
+| `packages/govee-h6870-control/` | `govee-h6870-control` | `govee_h6870_control` | Standalone H6870 device control |
+| [`packages/hue-control/`](../packages/hue-control/README.md) | `hue-area-control` | `hue_area_control` | Hue pairing, static light control and optional Entertainment streaming |
 | `packages/rendering/` | `govee-h6870-rendering` | `govee_h6870_rendering` | Logical frames, effects, music, presets and xLights export |
 | `packages/engine/` | `govee-h6870-engine` | `govee_h6870_engine` | Headless runtime, device drivers, groups, presets, calibration and live inputs |
 | `packages/bridges/` | `govee-h6870-bridges` | `govee_h6870_bridges` | DDP, Art-Net, WLED and Sendspin |
@@ -47,9 +48,9 @@ The browser and the [Home Assistant integration](../custom_components/govee_h687
 
 Each standalone library builds from its own directory and has an independent version. Control and rendering use only the standard library for their core features. The [standalone engine](../packages/engine/README.md) requires rendering. Install `govee-h6870-engine[h6870]` to include control. The standalone bridges depend on the engine and renderer. A host can run network inputs for virtual and custom devices with only those three packages.
 
-The [application build](../setup.py) and an uninstalled checkout use the same [source map](../govee_h6870/_workspace.py). The application includes control and rendering as complete packages under `govee_h6870.protocol` and `govee_h6870.rendering`. It combines shared engine and bridge modules with local adapters for the bundled libraries, the legacy server launcher and Home Assistant speech. The resulting application wheel works without the standalone distributions or a checkout.
+The [application build](../setup.py) and an uninstalled checkout use the same [source map](../govee_h6870/_workspace.py). The application includes both control libraries and rendering as complete packages under `govee_h6870.protocol`, `govee_h6870.hue_control` and `govee_h6870.rendering`. It combines shared engine and bridge modules with local adapters for the bundled libraries, the legacy server launcher and Home Assistant speech. The resulting application wheel works without the standalone distributions or a checkout.
 
-All five wheels can coexist. Pair `govee_h6870_bridges` with `govee_h6870_engine`, or use the bundled `govee_h6870.bridges` and `govee_h6870.engine` together. The [bridge package](../packages/bridges/README.md) imports the public engine and rendering APIs directly. Only the application includes the Home Assistant speech adapter. For each runtime, import `EngineRuntime`, `DeviceCapabilities`, `AudioState` and the driver contracts together from either `govee_h6870_engine` or `govee_h6870.engine`. Python loads separate classes for the two paths. For example, the standalone engine accepts `govee_h6870_rendering.audio_features.AudioState` and the bundled engine accepts `govee_h6870.rendering.audio_features.AudioState`. Exchange RGB tuples or preset JSON between installations. The former `govee_h6870.scenes.catalog` path re-exports the bundled catalog.
+All six wheels can coexist. Pair `govee_h6870_bridges` with `govee_h6870_engine`, or use the bundled `govee_h6870.bridges` and `govee_h6870.engine` together. The [bridge package](../packages/bridges/README.md) imports the public engine and rendering APIs directly. Only the application includes the Home Assistant speech adapter. For each runtime, import `EngineRuntime`, `DeviceCapabilities`, `AudioState` and the driver contracts together from either `govee_h6870_engine` or `govee_h6870.engine`. Python loads separate classes for the two paths. For example, the standalone engine accepts `govee_h6870_rendering.audio_features.AudioState` and the bundled engine accepts `govee_h6870.rendering.audio_features.AudioState`. Exchange RGB tuples or preset JSON between installations. The former `govee_h6870.scenes.catalog` path re-exports the bundled catalog.
 
 ## Server application
 

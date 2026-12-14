@@ -9,6 +9,7 @@ dist/
 .ledfx-config/
 .DS_Store
 .env
+hue-pairing.json
 *.pem
 *.key
 captures_2d.json

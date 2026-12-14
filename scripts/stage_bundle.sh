@@ -20,10 +20,10 @@ cd -- "$(dirname "$0")/.."
 COPYFILE_DISABLE=1 tar --exclude='build' --exclude='dist' --exclude='*.egg-info' \
   --exclude='__pycache__' --exclude='*.py[cod]' --exclude='.DS_Store' \
   --exclude='.venv*' --exclude='.pytest_cache' --exclude='.ledfx-config' \
-  --exclude='.env' --exclude='.env.*' --exclude='*.pem' --exclude='*.key' \
+  --exclude='.env' --exclude='.env.*' --exclude='*.pem' --exclude='*.key' --exclude='hue-pairing.json' \
   --exclude='captures_2d.json' --exclude='tree_map_3d_raw.json' \
   -cf - pyproject.toml setup.py README.md LICENSE govee_h6870 apps/server/src/server \
-  packages/rendering packages/govee-h6870-control packages/engine packages/bridges | tar -xf - -C "$dest"
+  packages/rendering packages/govee-h6870-control packages/engine packages/bridges packages/hue-control | tar -xf - -C "$dest"
 if [[ "${2:-}" == "--addon" ]]; then
   cp addon_h6870_engine/{config.yaml,build.yaml,Dockerfile} "$dest/"
 fi

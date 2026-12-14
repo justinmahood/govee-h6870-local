@@ -65,6 +65,7 @@ python examples/standalone_engine.py
 | Choose a component | Use it to |
 | --- | --- |
 | [Control](packages/govee-h6870-control/README.md) | Discover an H6870, send LAN commands, encode scenes or use optional BLE. |
+| [Hue area control](packages/hue-control/README.md) | Pair a Philips Hue Bridge, inspect Entertainment areas and send RGB frames. |
 | [Rendering](packages/rendering/README.md) | Generate RGB frames from geometry, audio and presets using the standard library. |
 | [Engine](packages/engine/README.md) | Manage devices, groups, timing, storage and [custom drivers](docs/ARCHITECTURE.md#register-an-application-driver). |
 | [Bridges](packages/bridges/README.md) | Add DDP, Art-Net, WLED and Sendspin to an embedded engine. |

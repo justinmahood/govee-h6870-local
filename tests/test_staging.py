@@ -46,7 +46,7 @@ class TestStaging(unittest.TestCase):
         nested = repo / "govee_h6870" / "nested"
         nested.mkdir(parents=True)
         (nested / "module.py").touch()
-        for name in (".env", ".env.local", "tls.pem", "tls.key", "old.pyo", "old.pyc",
+        for name in (".env", ".env.local", "hue-pairing.json", "tls.pem", "tls.key", "old.pyo", "old.pyc",
                      ".venv/bin/python", ".pytest_cache/data", "__pycache__/code"):
             path = nested / name
             path.parent.mkdir(parents=True, exist_ok=True)
