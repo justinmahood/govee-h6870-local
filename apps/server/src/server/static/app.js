@@ -378,6 +378,12 @@
       const isMatch = b.dataset.tab === tabName;
       b.classList.toggle('active', isMatch);
       b.setAttribute('aria-selected', isMatch ? 'true' : 'false');
+      if (isMatch) {
+        const nav = b.parentElement;
+        const left = b.getBoundingClientRect().left - nav.getBoundingClientRect().left;
+        if (left < 0) nav.scrollLeft += left;
+        else if (left + b.offsetWidth > nav.clientWidth) nav.scrollLeft += left + b.offsetWidth - nav.clientWidth;
+      }
     });
     document.querySelectorAll('.panel').forEach(p => {
       p.classList.toggle('active', p.id === 'tab-' + tabName);
@@ -388,6 +394,8 @@
       liveMapper.cancel();
     }
     if (tabName === 'mapper') loadCurrentMap();
+    if (tabName === 'displays') displays.open(selectedId);
+    else if (prevTab === 'displays') displays.stop();
     if (tabName === 'designer') openDesigner();
     else if (prevTab === 'designer') closeDesigner();
   }
@@ -1616,6 +1624,8 @@
           renderDesPresetPicker();
         }
         renderUI();
+      } else if (msg.type === 'displays_update') {
+        displays.changed(msg.revision);
       } else if (msg.type === 'groups_update' && Array.isArray(msg.groups)) {
         groups = msg.groups;
         if (isGroupSelected() && !groups.some(g => 'group:' + g.id === selectedId)) {
@@ -3146,8 +3156,10 @@
   };
 
   // ---------- Boot ----------
+  const displays = createDisplays({ api, relUrl });
   initQuickSwatches();
   if (location.hash === '#mapper') switchTab('mapper');
+  if (location.hash === '#displays') switchTab('displays');
 
   api('./api/scenes').then(r => {
     allScenes = r.scenes || [];

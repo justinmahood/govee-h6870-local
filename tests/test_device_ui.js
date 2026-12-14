@@ -458,7 +458,93 @@ async function exercisePlacement() {
   }
 }
 
+async function exerciseDisplays() {
+  const el = name => document.getElementById('display' + name);
+  const tick = () => new Promise(resolve => setTimeout(resolve, 10));
+  const boxes = () => el('Outputs').querySelectorAll('input');
+  function check(value, message) {
+    if (!value) throw new Error(message);
+  }
+  function change(name, value, event = 'change') {
+    el(name).value = value;
+    el(name).dispatchEvent(new Event(event));
+  }
+  try {
+    const fetch = window.fetch;
+    const catalog = { revision: 'one', preview_effects: ['3D: Spin'], preview_fps: 15, displays: [],
+      devices: [
+        { id: 'device:area', device_id: 'area', name: 'Area', kind: 'cloud', outputs: ['lamp', 'shelf'],
+          labels: ['Desk <b>Lamp</b>', 'Shelf'], points: [[0, 0, 0.5], [0, 0, 0.5]] },
+        { id: 'device:tree', device_id: 'tree', name: 'Tree', kind: 'cloud', outputs: ['led'],
+          labels: ['LED 1'], points: [[1, 0, 0]] },
+      ],
+      groups: [{ id: 'group:all', name: 'Joint scan', outputs: ['lamp', 'shelf', 'led'],
+                 points: [[0, 0, 0], [0, 0, 0.5], [0, -1.08, 1]] }] };
+    let written, preview, reject = true;
+    window.fetch = async (url, options = {}) => {
+      if (url.includes('/preview?')) {
+        preview = url;
+        return { ok: true, arrayBuffer: async () => new ArrayBuffer(360) };
+      }
+      if (!url.includes('/api/displays')) return fetch(url, options);
+      if (options.body) {
+        written = JSON.parse(options.body);
+        if (reject) return { ok: false, json: async () => ({ error: 'Cannot save' }) };
+        catalog.revision += 'x';
+        catalog.display_id = 'saved';
+        catalog.displays = options.method === 'DELETE' ? [] : [{ ...written, id: 'saved', missing: [] }];
+      }
+      return { ok: true, json: async () => structuredClone(catalog) };
+    };
+    socket.emit({ type: 'snapshot', devices: [] });
+    document.querySelector('[data-tab="displays"]').click();
+    await tick();
+    check(!el('All').disabled && boxes().length === 2 && !el('Outputs').querySelector('b'), 'Unsafe or empty source');
+    change('Name', 'Desk and tree', 'input');
+    boxes()[1].click();
+    change('Source', 'device:tree');
+    el('All').click();
+    change('Kind', 'point');
+    check(el('Save').disabled && el('Sample').options.length === 2, 'Invalid point allowed');
+    change('Kind', 'strip');
+    el('Earlier').click();
+    change('Y', '', 'input');
+    check(el('Save').disabled, 'Incomplete coordinates');
+    change('Y', '-1.08', 'input');
+    el('Save').click();
+    await tick();
+    check(el('Status').textContent.includes('Cannot save') && !el('Save').disabled, 'Failed save dropped edits');
+    check(written.outputs.join() === 'led,shelf' && written.points[0][1] === -1.08, 'Wrong order or points');
+    reject = false;
+    el('Save').click();
+    await tick();
+    check(el('Library').value === 'saved' && !el('Play').disabled, 'Missing saved preview');
+    el('Play').click();
+    await tick();
+    check(preview.includes('/saved/preview?') && preview.includes('revision=onex') &&
+          el('Play').textContent.includes('Stop'), 'Wrong preview target');
+    el('New').click();
+    change('Source', 'group:all');
+    check(boxes()[2].disabled && boxes()[1].disabled && !boxes()[0].disabled, 'Assigned lights available');
+    el('All').click();
+    check(el('Sample').options.length === 1 && el('Z').value === '0', 'Group coordinates ignored');
+    socket.emit({ type: 'displays_update', revision: 'changed' });
+    check(el('Status').textContent.includes('elsewhere') && el('Save').disabled, 'Concurrent edit ignored');
+    el('Discard').click();
+    await tick();
+    change('Library', 'saved');
+    el('Delete').click();
+    await tick();
+    check(written.revision === 'onex' && !catalog.displays.length && el('Delete').hidden, 'Delete failed');
+    document.body.dataset.result = 'pass';
+  } catch (err) {
+    document.body.dataset.result = String(err);
+  }
+}
+
 const browser = { skip: !chrome && 'Set CHROME_BIN to run the headless browser check' };
+test('display selection across devices, order, scan geometry, stale edits and local preview',
+     browser, t => runBrowser(t, exerciseDisplays));
 test('placement drafts, coincident fixtures, save, reset and concurrent edits',
      browser, t => runBrowser(t, exercisePlacement));
 test('registration, deletion, reconnect, legacy controls and speech refresh in the Web UI',

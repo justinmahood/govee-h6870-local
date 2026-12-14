@@ -28,6 +28,19 @@ Select a display with identifiable outputs, such as a [Hue Entertainment area](H
 
 If another editor saved first, discard your draft to reload its layout. If the set of physical outputs changed, the engine uses the driver defaults and retains the incompatible file until you explicitly reset it.
 
+## Build a display
+
+Open **Displays** or add `/#displays` to the server URL. A display is a set of lights with its own positions and order. Previewing a display leaves the physical lights alone. The power, brightness and stop controls in the top bar still act on the selected device or group.
+
+1. Choose **New display** and name it. Pick **Single light** for a bulb, **Ordered strip** for a path or **Point cloud** for a tree or cluster of lights.
+2. Select a **Source device or group**. Check the lights you want or choose **Add available**. Switch sources to add lights from another device. A greyed-out light belongs to the display named beside it.
+3. Choose a sample under **Display order**. Change its local coordinates or move it earlier or later in the path. Drag the preview to rotate. A multiplier beside a dot means several lights share its position.
+4. Choose **Save display**, select an effect and press **Play preview**. The engine renders a four-second clip. **Spin** follows the angle around the center, **Rings** uses height and **Rainbow** follows output order.
+
+To copy a calibrated two-strand tree, choose the **group** as the source and select **Add available**. This copies the joint scan. Adding the strands separately uses their individual maps instead. For Hue, select individual Entertainment channels to build several displays within one area.
+
+Saved displays retain their positions when you change the original device or group. If a light disappears, use **Display order** to remove the missing output and add a replacement. Deleting a display frees its outputs and preserves the device, group and calibration. Live playback continues through the existing device and group controls.
+
 ## Try a scene and a stream
 
 | Try this | What to expect |

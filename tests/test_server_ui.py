@@ -27,7 +27,7 @@ class TestServerUI(AioHTTPTestCase):
         self.assertEqual(index.headers["Cache-Control"], "no-cache")
         html = await index.text()
         self.assertEqual(html, (STATIC_DIR / "index.html").read_text(encoding="utf-8"))
-        for name in ("styles.css", "light_commands.js", "driver_setup.js", "position_editor.js", "app.js", "mapper_live.js"):
+        for name in ("styles.css", "light_commands.js", "driver_setup.js", "position_editor.js", "displays.js", "app.js", "mapper_live.js"):
             with self.subTest(name=name):
                 self.assertIn(f"./static/{name}", html)
                 response = await self.client.get(f"/static/{name}")
