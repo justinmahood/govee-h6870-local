@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import Counter
 import math
-from typing import Any, Sequence
+from typing import Any, Iterable
 
 from ..devices import CalibrationLayout
 from ..outputs import H6870_LAYOUT
@@ -15,7 +15,7 @@ class CalibrationGeometry:
     """Expand raw observations once per solve, keeping logical strand boundaries."""
 
     def __init__(
-        self, layouts: Sequence[CalibrationLayout] | None, count: int | None, strand_count: int | None,
+        self, layouts: Iterable[CalibrationLayout] | None, count: int | None, strand_count: int | None,
     ) -> None:
         if layouts is None:
             # Compatibility for callers that only supply H6870 counts.
@@ -25,6 +25,7 @@ class CalibrationGeometry:
             strands = strand_count if strand_count is not None else max(1, round(count / size))
             layouts = (H6870_LAYOUT,) * strands
         else:
+            layouts = tuple(layouts)
             total = sum(layout.pixel_count for layout in layouts)
             if ((count is not None and count != total)
                     or (strand_count is not None and strand_count != len(layouts))):
@@ -60,7 +61,7 @@ def triangulate_captures(
     count: int | None = None,
     *,
     strand_count: int | None = None,
-    layouts: Sequence[CalibrationLayout] | None = None,
+    layouts: Iterable[CalibrationLayout] | None = None,
 ) -> dict[str, Any]:
     if not captures:
         raise ValueError("No captures available.")
@@ -113,15 +114,15 @@ def triangulate_captures(
         raw_pts[idx] = (-u * math.sin(th) + 0.15 * math.cos(th), u * math.cos(th) + 0.15 * math.sin(th), z_est)
         single_view += 1
 
-    # Legacy H6870 scans can be sparse across the entire canvas. Other
-    # layouts must never borrow coordinates from a different device.
-    legacy_known = sorted(raw_pts) if geometry.h6870 else []
-    known_by_strand = []
-    for start, end in geometry.spans:
-        known = legacy_known or [i for i in range(start, end) if i in raw_pts]
-        if not known:
+    if geometry.h6870:
+        # Preserve the original canvas-wide interpolation for sparse H6870 scans.
+        known_by_strand = [sorted(raw_pts)] * len(geometry.spans)
+    else:
+        known_by_strand = [
+            [i for i in range(start, end) if i in raw_pts] for start, end in geometry.spans
+        ]
+        if not all(known_by_strand):
             raise ValueError("Need observations on every strand to calibrate this group")
-        known_by_strand.append(known)
     pts: list[Point3D] = [(0.0, 0.0, 0.0)] * count
     for i in range(count):
         if i in raw_pts:

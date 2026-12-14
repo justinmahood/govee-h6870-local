@@ -1018,10 +1018,10 @@ class StrandGroup:
             members = tuple(self.members())
             if not members or len(members) != len(self.member_ids):
                 raise CalibrationConflictError("All group members must be registered to calibrate")
-            for device in members:
-                device.calibration_layout()
             if expected is not None and members != expected:
                 raise ValueError("Group membership or order changed during calibration. Start a new scan.")
+            for device in members:
+                device.calibration_layout()
             return members
 
     def mapper_save_result(
@@ -1246,7 +1246,7 @@ class StrandGroup:
         capabilities = DeviceCapabilities.combined([d.capabilities for d in devs])
         calibration_size = self._calibration_size(devs, len(member_ids))
         if capabilities and not calibration_size:
-            capabilities = replace(capabilities, calibration_pixel_count=0)
+            capabilities = replace(capabilities, calibration_pixel_count=0, calibration_layout=None)
         any_reachable = any(d.reachable for d in devs)
         all_reachable = bool(devs) and all(d.reachable for d in devs)
         any_on = any(d.on for d in devs) if devs else self.on

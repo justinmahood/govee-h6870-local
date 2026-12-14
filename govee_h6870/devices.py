@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterable, Mapping, Set
 from dataclasses import dataclass
 from typing import Any, Protocol, Sequence
 
 from .rendering import Frame, FrameOutput, RGB
+
+
+def _ordered_items(items: Any) -> Iterable[Any]:
+    if isinstance(items, (Mapping, Set, str, bytes, bytearray, memoryview)):
+        raise ValueError("Expected an ordered sequence of calibration addresses or LED indices")
+    try:
+        return iter(items)
+    except TypeError as exc:
+        raise ValueError("Expected an iterable of calibration addresses or LED indices") from exc
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,21 +28,23 @@ class CalibrationLayout:
     def __post_init__(self) -> None:
         if type(self.pixel_count) is not int or self.pixel_count < 1:
             raise ValueError("Expected a positive logical pixel count")
-        try:
-            addresses = tuple(tuple(group) for group in self.addresses)
-        except TypeError as exc:
-            raise ValueError("Expected a sequence of LED index groups") from exc
+        # Reject duplicates and excess indices while consuming the input,
+        # before an unbounded iterable could be materialized.
+        addresses: list[tuple[int, ...]] = []
         seen: set[int] = set()
-        for group in addresses:
-            if not group:
-                raise ValueError("Every calibration address must light at least one LED")
-            for i in group:
+        for group in _ordered_items(self.addresses):
+            indices: list[int] = []
+            for i in _ordered_items(group):
                 if type(i) is not int or not 0 <= i < self.pixel_count or i in seen:
                     raise ValueError("Expected distinct, in-range logical LED indices")
                 seen.add(i)
+                indices.append(i)
+            if not indices:
+                raise ValueError("Every calibration address must light at least one LED")
+            addresses.append(tuple(indices))
         if len(seen) != self.pixel_count:
             raise ValueError("Calibration addresses must cover every logical LED")
-        object.__setattr__(self, "addresses", addresses)
+        object.__setattr__(self, "addresses", tuple(addresses))
 
     @property
     def address_count(self) -> int:
@@ -46,36 +58,54 @@ class CalibrationLayout:
         return cls(pixel_count, tuple((i,) for i in range(pixel_count)))
 
 
-@dataclass(frozen=True, slots=True)
+class _Unset:
+    """Distinguish an omitted scan count from an explicit zero."""
+
+
+_UNSET = _Unset()
+
+
+@dataclass(frozen=True, slots=True, init=False)
 class DeviceCapabilities:
     """RGB, brightness, power and logical frames are common to every strand."""
 
     pixel_count: int
-    calibration_pixel_count: int = 0
-    kelvin_range: tuple[int, int] | None = None
-    onboard_scenes: bool = False
-    status_readback: bool = False
-    calibration_layout: CalibrationLayout | None = None
+    calibration_pixel_count: int
+    kelvin_range: tuple[int, int] | None
+    onboard_scenes: bool
+    status_readback: bool
+    calibration_layout: CalibrationLayout | None
 
-    def __post_init__(self) -> None:
-        if type(self.pixel_count) is not int or self.pixel_count < 1:
+    def __init__(
+        self, pixel_count: int, calibration_pixel_count: int | _Unset = _UNSET,
+        kelvin_range: tuple[int, int] | None = None, onboard_scenes: bool = False,
+        status_readback: bool = False, calibration_layout: CalibrationLayout | None = None,
+    ) -> None:
+        if type(pixel_count) is not int or pixel_count < 1:
             raise ValueError("A device needs at least one logical pixel")
-        if type(self.calibration_pixel_count) is not int or self.calibration_pixel_count < 0:
+        if calibration_layout is not None and (
+            not isinstance(calibration_layout, CalibrationLayout) or calibration_layout.pixel_count != pixel_count
+        ):
+            raise ValueError("Calibration layout must match the device's logical pixel count")
+        if calibration_pixel_count is _UNSET:
+            calibration_pixel_count = calibration_layout.address_count if calibration_layout else 0
+        if type(calibration_pixel_count) is not int or calibration_pixel_count < 0:
             raise ValueError("Expected a nonnegative calibration pixel count")
-        layout = self.calibration_layout
-        if layout is not None:
-            if not isinstance(layout, CalibrationLayout) or layout.pixel_count != self.pixel_count:
-                raise ValueError("Calibration layout must match the device's logical pixel count")
-            if self.calibration_pixel_count not in (0, layout.address_count):
-                raise ValueError("Calibration pixel count does not match the layout")
-            object.__setattr__(self, "calibration_pixel_count", layout.address_count)
-        if self.kelvin_range is not None:
-            bounds = self.kelvin_range
+        if calibration_layout is not None and calibration_pixel_count != calibration_layout.address_count:
+            raise ValueError("Calibration pixel count does not match the layout")
+        if kelvin_range is not None:
+            bounds = kelvin_range
             if (not isinstance(bounds, tuple) or len(bounds) != 2
                     or any(type(k) is not int for k in bounds) or not 0 < bounds[0] <= bounds[1]):
                 raise ValueError("Expected an inclusive (minimum, maximum) Kelvin range")
-        if not isinstance(self.onboard_scenes, bool) or not isinstance(self.status_readback, bool):
+        if not isinstance(onboard_scenes, bool) or not isinstance(status_readback, bool):
             raise ValueError("Expected boolean scene and readback capabilities")
+        object.__setattr__(self, "pixel_count", pixel_count)
+        object.__setattr__(self, "calibration_pixel_count", calibration_pixel_count)
+        object.__setattr__(self, "kelvin_range", kelvin_range)
+        object.__setattr__(self, "onboard_scenes", onboard_scenes)
+        object.__setattr__(self, "status_readback", status_readback)
+        object.__setattr__(self, "calibration_layout", calibration_layout)
 
     def clamp_kelvin(self, value: int) -> int | None:
         """Return a supported temperature, or None when white is unavailable."""
@@ -86,9 +116,11 @@ class DeviceCapabilities:
 
     @classmethod
     def combined(cls, members: Sequence[DeviceCapabilities]) -> DeviceCapabilities | None:
-        """Sum the canvas sizes and expose only controls shared by all members."""
+        """Keep a single layout intact. Multi-device totals omit the per-driver layouts."""
         if not members:
             return None
+        if len(members) == 1:
+            return members[0]
         ranges = [m.kelvin_range for m in members if m.kelvin_range is not None]
         shared = None
         if len(ranges) == len(members):

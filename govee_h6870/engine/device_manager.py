@@ -414,13 +414,17 @@ class H6870Device:
     @serialized
     def to_dict(self) -> dict[str, Any]:
         mood = self.active_speech_mood()
+        caps = self.capabilities
+        controls = caps.to_dict()
+        if calibration_layout_for(caps) is None:
+            controls["calibration_pixel_count"] = 0
         return {
             "id": self.id,
             "name": self.name,
             "ip": self.ip,
             "sku": self.sku,
             "driver": self.driver_type,
-            "capabilities": self.capabilities.to_dict(),
+            "capabilities": controls,
             "reachable": self.reachable,
             "last_seen": self.last_seen,
             "reported_state": dict(self.reported_state),
@@ -1080,12 +1084,6 @@ class H6870Device:
         elif prev.get("rgb"):
             self.apply_command({"rgb": prev["rgb"]})
 
-    def _calibration_count(self) -> int:
-        count = self.capabilities.calibration_pixel_count
-        if not count:
-            raise CalibrationConflictError("This device does not support camera calibration")
-        return count
-
     @serialized
     def mapper_show_pattern(self, mode: str, k: int = 0, arm: bool = False,
                             source: str = "mapper", *, rearm: bool = False) -> None:
@@ -1094,7 +1092,7 @@ class H6870Device:
         if mode == "release":
             self.release_realtime_source(source)
             return
-        count = self._calibration_count()
+        count = self.calibration_layout().address_count
         if not arm and self._owner != source:
             raise CalibrationConflictError("Start a calibration session before sending patterns")
         if not self._arbiter.try_acquire(FrameSource("mapper", source, override="mapper"), ttl_s=5.0):
@@ -1138,7 +1136,7 @@ class H6870Device:
         """Display a raw controller frame during structured-light 3D calibration."""
         if self._closed:
             raise ValueError("Device has been removed")
-        count = self._calibration_count()
+        count = self.calibration_layout().address_count
         if not arm and self._owner != source:
             raise CalibrationConflictError("Start a calibration session before sending patterns")
         if not self._arbiter.try_acquire(FrameSource("mapper", source, override="mapper"), ttl_s=5.0):
