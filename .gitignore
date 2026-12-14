@@ -4,6 +4,7 @@ __pycache__/
 build/
 dist/
 .venv/
+.pytest_cache/
 .venv-ledfx/
 .ledfx-config/
 .DS_Store

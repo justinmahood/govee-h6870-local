@@ -1,18 +1,15 @@
 #!/usr/bin/env bash
 # Build each wheel from its sdist, then test the installs away from the checkout.
 set -euo pipefail
+unset CDPATH
 export PIP_NO_CACHE_DIR=1
 cd "$(dirname "$0")/.."
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-mkdir "$tmp/bundle" "$tmp/tests"
-cp pyproject.toml README.md LICENSE "$tmp/bundle/"
+mkdir "$tmp/tests"
+bash scripts/stage_bundle.sh "$tmp/bundle"
 cp examples/rgb_output.py examples/standalone_engine.py "$tmp/"
-# Stage the sources once so previous in-tree builds cannot affect any wheel.
-COPYFILE_DISABLE=1 tar --exclude='build' --exclude='dist' --exclude='*.egg-info' \
-  --exclude='__pycache__' --exclude='*.pyc' --exclude='.DS_Store' \
-  -cf - govee_h6870 | tar -xf - -C "$tmp/bundle"
 cp -R "$tmp/bundle/govee_h6870/protocol" "$tmp/control"
 cp -R "$tmp/bundle/govee_h6870/rendering" "$tmp/rendering"
 cp -R "$tmp/bundle/govee_h6870" "$tmp/engine"
@@ -358,6 +355,20 @@ assert standalone_rendering.PALETTES == bundled_rendering.PALETTES == standalone
 assert bundled_rendering.__all__ == standalone_rendering.__all__
 assert bundled.__all__ == standalone.__all__
 assert bundled.SceneCatalog().scenes == standalone.SceneCatalog().scenes
+
+def payload(root, prefix=""):
+    result = {}
+    for entry in root.iterdir():
+        path = prefix + entry.name
+        if entry.is_file():
+            result[path] = entry.read_bytes()
+        elif entry.name != "__pycache__":
+            result.update(payload(entry, path + "/"))
+    return result
+
+for library, packaged in ((standalone, bundled), (standalone_rendering, bundled_rendering)):
+    assert payload(files(library)) == payload(files(packaged)), library.__name__
+
 assert bundled_engine.__all__ == standalone_engine.__all__
 assert bundled_engine.EngineRuntime is not standalone_engine.EngineRuntime
 assert bundled_bridges.__all__ == standalone_bridges.__all__
