@@ -26,6 +26,15 @@ def walk_around(count, visible, *, turns=2):
 
 
 class TestCustomCameraScans(unittest.IsolatedAsyncioTestCase):
+    def test_recovered_color_needs_a_third_ray_to_anchor_interpolation(self):
+        # The first light has two strong observations. The next two have
+        # a weak observation, but only the third also has a third angle.
+        views = walk_around(40, [range(40), range(3, 40), range(2, 40), range(3, 40), range(40)])
+        for point in views[0]["points"][1:3]:
+            point["conf"] = 0.7
+        result = solve_sfm_keyframes(views, layouts=[CalibrationLayout.one_to_one(40)])
+        self.assertEqual([p["observed_views"] for p in result["leds"][:3]], [2, 1, 3])
+
     async def check_scan(self, count, visible):
         layout = CalibrationLayout.one_to_one(count)
 

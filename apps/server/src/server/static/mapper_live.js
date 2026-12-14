@@ -5,12 +5,11 @@
    * Continuous Handheld Live-Video 3D LED Mapper
    *
    * Zero-ceremony AR scanning pipeline:
-   * 1. Engine cycles a Green-Sync + Balanced Red/Blue Binary Hamming [n, k, d=3]_2 beacon
-   *    (1 pure-Green Sync slot + 13-14 pure Red/Blue data slots, ~2.6s/burst) with steady
+   * 1. Engine cycles a green sync and a balanced distance-four red/blue code
+   *    (one green slot plus 14, 15 or 17 red/blue slots) with steady
    *    monotonic pacing and moderate RGB intensity to prevent sensor bloom.
-   * 2. Browser detects bright point-source LEDs with tight Gaussian-weighted unclipped core
-   *    chroma (zero bookshelf/wall false positives, zero dense-neighbor color bleed) and tracks
-   *    them continuously at 30 FPS via 4-DOF similarity optical flow.
+   * 2. Browser detects native-resolution light peaks, samples their core color
+   *    and tracks them at up to 30 FPS via 4-DOF similarity optical flow.
    * 3. Each completed burst auto-calibrates exact camera + Wi-Fi + proxy latency (20-420ms)
    *    by cross-correlating the pure-Green Sync flash in the video stream, then retro-slices
    *    every track's history using self-calibrating per-bulb log(R/B) midpoint decoding.
@@ -18,8 +17,19 @@
    *    as its 3D coordinates lock in.
    */
 
+  function describeMapFit(stats) {
+    if (stats.final_reproj_samples === undefined) {
+      return stats.reproj_err_pct == null ? '' : `Solver median error ${stats.reproj_err_pct}% of frame height`;
+    }
+    const behind = stats.final_reproj_behind_camera || 0;
+    const fit = stats.final_reproj_samples
+      ? `Final error (2+ views) · median ${stats.final_reproj_median_pct}% · p95 ${stats.final_reproj_p95_pct}% of frame height`
+      : 'Final error unavailable';
+    return behind ? `${fit} · ${behind} projections behind camera` : fit;
+  }
+
   // The raw scan addresses can have different boundaries from the logical LEDs.
-  window.calibrationSpans = function calibrationSpans(target, total) {
+  function calibrationSpans(target, total) {
     const strands = target.strand_count || 1;
     // Older servers only offered equal-length H6870 groups.
     const counts = target.calibration_counts?.length
@@ -30,12 +40,13 @@
       start = span.end;
       return span;
     });
-  };
+  }
 
   function buildDecoder(cb) {
     const slots = cb.slots;
     const words = cb.codewords || [];
     const isBinary = cb.scheme === 'rb_green_sync';
+    const maxMissing = isBinary ? 3 : 1;
     const alphabet = isBinary ? ['0', '1'] : ['0', '1', '2'];
     const exact = new Map();
     const oneErr = new Map();
@@ -55,28 +66,28 @@
 
     function decode(syms) {
       if (!syms || syms.length !== slots) return null;
-      let erasures = 0;
-      let erasePos = -1;
+      const gaps = [];
       for (let i = 0; i < slots; i++) {
-        if (syms[i] === null || syms[i] === undefined) {
-          erasures++;
-          erasePos = i;
-        }
+        if (syms[i] == null) gaps.push(i);
+        else if (!Number.isInteger(syms[i]) || syms[i] < 0 || syms[i] >= alphabet.length) return null;
       }
-      if (erasures > 1) return null;
-      if (erasures === 1) {
-        let hit = -1;
-        let hitCount = 0;
-        for (const alt of alphabet) {
-          let key = '';
-          for (let i = 0; i < slots; i++) key += i === erasePos ? alt : String(syms[i]);
-          const idx = exact.get(key);
-          if (idx !== undefined) {
-            hit = idx;
-            hitCount++;
+      if (gaps.length > maxMissing) return null;
+      if (gaps.length) {
+        // Only exact completions. Never combine missing slots with bit correction.
+        const bits = syms.slice();
+        let hit;
+        for (let n = 0; n < alphabet.length ** gaps.length; n++) {
+          let value = n;
+          for (const pos of gaps) {
+            bits[pos] = value % alphabet.length;
+            value = Math.floor(value / alphabet.length);
           }
+          const index = exact.get(bits.join(''));
+          if (index === undefined) continue;
+          if (hit !== undefined) return null;
+          hit = index;
         }
-        return hitCount === 1 ? { index: hit, conf: 0.9 } : null;
+        return hit === undefined ? null : { index: hit, conf: [1, 0.9, 0.7, 0.55][gaps.length] };
       }
       const key = syms.join('');
       const ex = exact.get(key);
@@ -86,7 +97,40 @@
       return null;
     }
 
-    return { slots, isBinary, decode };
+    return { slots, isBinary, maxMissing, decode };
+  }
+
+  // Self-calibrate red/blue contrast per bulb. Only absent camera samples
+  // qualify for the extra erasure budget, never ambiguous measured colors.
+  function decodeScores(decoder, scores, knownId) {
+    const valid = scores.filter(sc => sc !== null).sort((a, b) => a - b);
+    const missing = scores.length - valid.length;
+    if (missing > decoder.maxMissing) return null;
+    // Each transmitted word contains at least four slots of each color.
+    const k = Math.min(3, 4 - missing, Math.floor(valid.length / 3));
+    if (!k) return null;
+    let lo = 0, hi = 0;
+    for (let i = 0; i < k; i++) {
+      lo += valid[i] / k;
+      hi += valid[valid.length - 1 - i] / k;
+    }
+    const span = hi - lo;
+    if (span < 0.42) return null; // Static light or room spill
+    const mid = (lo + hi) / 2;
+    const hard = scores.map(sc => sc === null ? null : (sc > mid ? 0 : 1));
+    if (missing >= 2) {
+      if (valid.some(sc => Math.abs(sc - mid) < 0.2 * span)) return null;
+      const dec = decoder.decode(hard);
+      // Never let a partial decode override a track. With three gaps even
+      // one flipped bit can match another word, so require a prior ID too.
+      if (!dec || (missing === 3 && knownId == null)) return null;
+      if (knownId != null && knownId !== dec.index) return null;
+      return dec;
+    }
+
+    const soft = scores.map((sc, i) => sc === null || Math.abs(sc - mid) < 0.08 * span ? null : hard[i]);
+    const erasures = soft.filter(v => v === null).length;
+    return decoder.decode(erasures <= 1 ? soft : hard);
   }
 
   function median(arr) {
@@ -104,27 +148,54 @@
     return (lo + hi) * 0.5;
   }
 
-  /**
-   * Bright point-source LED detector + tight Gaussian-weighted unclipped core chroma extractor.
-   * Rejects dim room edges/bookshelves (peak >= 100) and avoids dense-neighbor color bleed (r <= 4).
-   */
-  function detectBlobs(data, w, h, manualThresh) {
+  // Track in a fixed coordinate system even when the phone reduces readback
+  // resolution. Cap the full-resolution pass to the pixel count of a 1080p frame.
+  function frameSize(width, height, limit) {
+    const scale = Math.min(1, limit / Math.max(width, height), Math.sqrt(1920 * 1080 / (width * height)));
+    return { w: Math.max(1, Math.round(width * scale)), h: Math.max(1, Math.round(height * scale)) };
+  }
+
+  // Split nearby peaks only when there is a dark valley between them. A fixed
+  // exclusion radius would either merge sharp neighbors or split one bright halo.
+  function sharesBloom(c, b, lum, w, radius2) {
+    const dx = b.x - c.x, dy = b.y - c.y;
+    const d2 = dx * dx + dy * dy;
+    if (d2 >= radius2) return false;
+    if (d2 < 25) return true;
+    const cutoff = Math.min(c.peak, b.peak) - Math.max(32, 0.25 * Math.min(c.score, b.score));
+    for (let t = 0.25; t <= 0.75; t += 0.25) {
+      if (lum[Math.round(c.y + dy * t) * w + Math.round(c.x + dx * t)] < cutoff) return false;
+    }
+    return true;
+  }
+
+  // A clipped core can span several native pixels. Seed the centroid at
+  // the center of the plateau to avoid a bias toward its top left edge.
+  function plateauOffset(lum, i, stride, radius) {
+    let lo = 0, hi = 0;
+    while (lo > -radius && lum[i + (lo - 1) * stride] === lum[i]) lo--;
+    while (hi < radius && lum[i + (hi + 1) * stride] === lum[i]) hi++;
+    return Math.round((lo + hi) / 2);
+  }
+
+  function detectBlobs(data, w, h, manualThresh, lum = new Uint8Array(w * h)) {
     const n = w * h;
-    const lum = new Uint8Array(n);
     for (let i = 0, p = 0; i < n; i++, p += 4) {
       const r = data[p], g = data[p + 1], b = data[p + 2];
       lum[i] = r >= g ? (r >= b ? r : b) : (g >= b ? g : b);
     }
 
-    const ring = 7;
+    const detail = Math.max(1, Math.max(w, h) / 640);
+    const ring = Math.round(7 * detail);
+    const sampleStep = Math.round(16 * detail);
     const ringW = ring * w;
 
     let thresh = manualThresh;
     if (!thresh || thresh <= 0) {
       const samples = [];
-      for (let y = ring; y < h - ring; y += 16) {
+      for (let y = ring; y < h - ring; y += sampleStep) {
         const row = y * w;
-        for (let x = ring; x < w - ring; x += 16) {
+        for (let x = ring; x < w - ring; x += sampleStep) {
           const idx = row + x;
           const bg = median4(lum[idx - ring], lum[idx + ring], lum[idx - ringW], lum[idx + ringW]);
           const diff = lum[idx] - bg;
@@ -140,51 +211,42 @@
       }
     }
 
-    const cands = [];
-    // Real lit LEDs are crisp bright pinpoints (>125); dim needle glare & room spill stay below
+    // Find native pixel peaks before any downsampling. Break ties on clipped
+    // plateaus in scan order. Bucket by contrast to bound sorting on noisy frames.
+    const maxBlobs = 480;
+    const peaks = Array.from({ length: 256 }, () => []);
     const peakFloor = Math.max(125, thresh + 50);
-    for (let y = ring; y < h - ring; y += 2) {
-      const row = y * w;
-      for (let x = ring; x < w - ring; x += 2) {
-        const idx = row + x;
-        const v = lum[idx];
-        if (v < peakFloor) continue;
-        const bg = median4(lum[idx - ring], lum[idx + ring], lum[idx - ringW], lum[idx + ringW]);
-        const contrast = v - bg;
-        if (contrast < thresh) continue;
-
-        let bx = x, by = y, bv = v;
-        for (let dy = -2; dy <= 2; dy++) {
-          const r2 = (y + dy) * w;
-          for (let dx = -2; dx <= 2; dx++) {
-            const tv = lum[r2 + x + dx];
-            if (tv > bv) { bv = tv; bx = x + dx; by = y + dy; }
-          }
-        }
-        cands.push({ x: bx, y: by, score: bv - bg, peak: bv });
+    for (let y = ring; y < h - ring; y++) {
+      const end = (y + 1) * w - ring;
+      for (let i = y * w + ring; i < end; i++) {
+        const v = lum[i];
+        if (v < peakFloor || v <= lum[i - 1] || v < lum[i + 1] ||
+            v <= lum[i - w] || v <= lum[i - w - 1] || v <= lum[i - w + 1] ||
+            v < lum[i + w] || v < lum[i + w - 1] || v < lum[i + w + 1]) continue;
+        const bg = median4(lum[i - ring], lum[i + ring], lum[i - ringW], lum[i + ringW]);
+        const score = Math.round(v - bg);
+        if (score >= thresh && peaks[score].length < maxBlobs) peaks[score].push(i);
       }
     }
 
-    cands.sort((a, b) => b.score - a.score);
-
     const blobs = [];
-    // 9px NMS prevents one bright LED bloom/halo from splitting into 2-3 adjacent blobs on phones
-    const minDist2 = 81;
-    const maxBlobs = 480;
+    const radius2 = (9 * detail) ** 2;
+    const diag = Math.round(5 * detail);
     const ringOffsets = [
-      [-7, 0], [7, 0], [0, -7], [0, 7],
-      [-5, -5], [5, -5], [-5, 5], [5, 5],
+      [-ring, 0], [ring, 0], [0, -ring], [0, ring],
+      [-diag, -diag], [diag, -diag], [-diag, diag], [diag, diag],
     ];
 
-    for (let ci = 0; ci < cands.length && blobs.length < maxBlobs; ci++) {
-      const c = cands[ci];
-      let dup = false;
-      for (let bi = 0; bi < blobs.length; bi++) {
-        const dx = c.x - blobs[bi].x;
-        const dy = c.y - blobs[bi].y;
-        if (dx * dx + dy * dy < minDist2) { dup = true; break; }
+    let score = 255;
+    while (score >= 0 && blobs.length < maxBlobs) {
+      const i = peaks[score].pop();
+      if (i === undefined) { score--; continue; }
+      const c = { x: i % w, y: Math.floor(i / w), score, peak: lum[i] };
+      if (c.peak >= 248) {
+        c.x += plateauOffset(lum, i, 1, ring);
+        c.y += plateauOffset(lum, c.y * w + c.x, w, ring);
       }
-      if (dup) continue;
+      if (blobs.some(b => sharesBloom(c, b, lum, w, radius2))) continue;
 
       const cx0 = c.x, cy0 = c.y;
       let bgR = 0, bgG = 0, bgB = 0, bgN = 0;
@@ -334,7 +396,7 @@
     };
   }
 
-  window.createLiveVideoMapper = function createLiveVideoMapper(opts) {
+  function createLiveVideoMapper(opts) {
     const {
       video,
       liveCanvas,
@@ -380,6 +442,9 @@
     let lastKeyframeSentAt = 0;
     let lastProgressEmitAt = 0;
     let lastFrameSampleAt = 0;
+    let detailLimit = 1920;
+    let slowFrames = 0;
+    let luminance = new Uint8Array(0);
 
     function makeTrack(b, now) {
       return {
@@ -566,16 +631,15 @@
       for (let ti = 0; ti < tracks.length; ti++) {
         const tr = tracks[ti];
         const hist = tr.hist;
-        if (hist.length < numSlots) continue;
+        if (hist.length < numSlots - decoder.maxMissing) continue;
 
         const sR = new Float32Array(numSlots + 1);
-        const sG = new Float32Array(numSlots + 1);
         const sB = new Float32Array(numSlots + 1);
         const sN = new Uint16Array(numSlots + 1);
         let midX = tr.x, midY = tr.y, bestMidDt = 1e9;
 
         for (let hi = 0; hi < hist.length; hi++) {
-          const [ft, fx, fy, dr, dg, db] = hist[hi];
+          const [ft, fx, fy, dr, , db] = hist[hi];
           if (ft < bStart + lag - 20 || ft > bEnd + lag + 20) continue;
           const dtMid = Math.abs(ft - midTime);
           if (dtMid < bestMidDt) {
@@ -589,7 +653,6 @@
             if (ft >= bd.ts + lag + 0.22 * bd.dur && ft <= bd.te + lag - 0.10 * bd.dur) {
               const s = bd.slot;
               sR[s] += dr;
-              sG[s] += dg;
               sB[s] += db;
               sN[s] += 1;
               break;
@@ -597,77 +660,13 @@
           }
         }
 
-        // Self-calibrating per-bulb Red/Blue binary Hamming decoder
-        const scores = new Array(numSlots);
-        const validScores = [];
-        let missing = 0;
-        for (let s = 1; s <= numSlots; s++) {
-          const cnt = sN[s];
-          if (cnt === 0) {
-            scores[s - 1] = null;
-            missing++;
-          } else {
-            const sc = Math.log((sR[s] / cnt + 8.0) / (sB[s] / cnt + 8.0));
-            scores[s - 1] = sc;
-            validScores.push(sc);
-          }
-        }
-        if (missing > 1 || validScores.length < numSlots - 1) continue;
-
-        validScores.sort((a, b) => a - b);
-        const k = Math.min(3, Math.floor(validScores.length / 3));
-        let loSum = 0, hiSum = 0;
-        for (let i = 0; i < k; i++) {
-          loSum += validScores[i];
-          hiSum += validScores[validScores.length - 1 - i];
-        }
-        const loMean = loSum / k;
-        const hiMean = hiSum / k;
-        const span = hiMean - loMean;
-        // Static objects (bookshelf, lamp, wall) have near-zero Red<->Blue swing!
-        if (span < 0.42) continue;
-
-        const mid = 0.5 * (loMean + hiMean);
-        const deadband = 0.08 * span;
-        const syms = new Array(numSlots);
-        let lowMarginIdx = -1;
-        let lowMarginVal = 1e9;
-        let erasures = 0;
-
-        for (let i = 0; i < numSlots; i++) {
-          const sc = scores[i];
-          if (sc === null) {
-            syms[i] = null;
-            erasures++;
-            continue;
-          }
-          const margin = Math.abs(sc - mid);
-          if (margin < lowMarginVal) {
-            lowMarginVal = margin;
-            lowMarginIdx = i;
-          }
-          if (margin < deadband) {
-            syms[i] = null;
-            erasures++;
-          } else {
-            // 0 = Red (sc > mid), 1 = Blue (sc < mid)
-            syms[i] = sc > mid ? 0 : 1;
-          }
-        }
-
-        let dec = erasures <= 1 ? decoder.decode(syms) : null;
-        // Soft-decision fallback: if 0 erasures failed exact/1-err, try hard bits without deadband
-        if (!dec && erasures > 1 && missing <= 1) {
-          const hard = scores.map(sc => (sc === null ? null : (sc > mid ? 0 : 1)));
-          dec = decoder.decode(hard);
-        }
-        // Soft-decision erasure on single weakest-margin bit if exact/1-err failed
-        if (!dec && erasures === 0 && lowMarginIdx >= 0) {
-          const soft = syms.slice();
-          soft[lowMarginIdx] = null;
-          dec = decoder.decode(soft);
-        }
-        if (!dec) continue;
+        const scores = Array.from({ length: numSlots }, (_, i) => {
+          const s = i + 1; // Skip green sync
+          if (!sN[s]) return null;
+          return Math.log((sR[s] / sN[s] + 8) / (sB[s] / sN[s] + 8));
+        });
+        const dec = decodeScores(decoder, scores, tr.knownId);
+        if (!dec || (dec.conf < 0.8 && bestMidDt > curSlotMs)) continue;
 
         const prev = bestByIndex.get(dec.index);
         const rank = dec.conf * 1000 + tr.peakScore;
@@ -715,20 +714,19 @@
           aspect: w / h,
           points: decoded.map(({ index, u, v, conf }) => ({ index, u, v, conf })),
         }));
-        onLog?.(`View #${totalKeyframes}: ${decoded.length} LEDs decoded (auto-lag ${lag}ms, green-sync ${bestScore.toFixed(0)}).`);
+        const recovered = decoded.filter(p => p.conf < 0.8).length;
+        onLog?.(`View #${totalKeyframes}: ${decoded.length} LEDs decoded (${recovered} with multiple gaps, auto-lag ${lag}ms, green-sync ${bestScore.toFixed(0)}).`);
       } else {
         onLog?.(`Burst #${burstId + 1}: ${decoded.length} LEDs decoded (auto-lag ${lag}ms, green-sync ${bestScore.toFixed(0)}).`);
       }
     }
 
     function computeProgressInfo(visibleLeds, keyframes = totalKeyframes) {
-      const targetLocked = Math.min(totalRazer, Math.max(40, Math.round(totalRazer * 0.50)));
-      const locked = Math.max(
-        latestMultiView,
-        Array.from(ledViews.values()).filter(v => v >= 2).length
-      );
+      // Report coverage in raw addresses. A paired LED counts once here.
+      const seenTwice = Array.from(ledViews.values()).filter(v => v >= 2).length;
+      const locked = Math.max(latestMultiView, seenTwice);
       const seenAny = ledViews.size;
-      const pct = Math.max(0, Math.min(100, Math.round((locked / targetLocked) * 100)));
+      const pct = Math.min(100, Math.round(100 * seenTwice / totalRazer));
       // SfM needs at least ten multi-view LEDs. One raw address can light several LEDs.
       const minReady = Math.max(Math.min(totalRazer, 10), Math.round(totalRazer * 0.28));
       const ready = keyframes >= 3 && (locked >= minReady || (latestArcDeg >= 30 && locked >= 35));
@@ -748,10 +746,10 @@
         label = `Locked ${seenAny} lights — move slowly to map depth`;
         phase = 'painting';
       } else if (ready) {
-        label = `Looking great · ${pct}% — tap Done anytime`;
+        label = `${seenTwice}/${totalRazer} seen twice · Done available`;
         phase = 'ready';
       } else {
-        label = `Move around to paint lights green · ${pct}%`;
+        label = `${seenTwice}/${totalRazer} seen twice · Keep moving slowly`;
         phase = 'painting';
       }
 
@@ -851,13 +849,7 @@
       rafId = requestAnimationFrame(tickVideo);
 
       if (!video.videoWidth || !video.videoHeight) return;
-      const scale = Math.min(1, 640 / Math.max(video.videoWidth, video.videoHeight));
-      const w = Math.max(160, Math.round(video.videoWidth * scale));
-      const h = Math.max(120, Math.round(video.videoHeight * scale));
-      if (grabCanvas.width !== w || grabCanvas.height !== h) {
-        grabCanvas.width = w;
-        grabCanvas.height = h;
-      }
+      const { w, h } = frameSize(video.videoWidth, video.videoHeight, 640);
       if (liveCanvas.width !== w || liveCanvas.height !== h) {
         liveCanvas.width = w;
         liveCanvas.height = h;
@@ -871,16 +863,33 @@
       }
       lastFrameSampleAt = now;
 
-      gctx.drawImage(video, 0, 0, w, h);
-      const imgData = gctx.getImageData(0, 0, w, h).data;
-      const manualThresh = Number(getThresh?.()) || 0;
-      const blobs = detectBlobs(imgData, w, h, manualThresh);
+      const { w: dw, h: dh } = frameSize(video.videoWidth, video.videoHeight, detailLimit);
+      if (grabCanvas.width !== dw || grabCanvas.height !== dh || luminance.length !== dw * dh) {
+        grabCanvas.width = dw;
+        grabCanvas.height = dh;
+        luminance = new Uint8Array(dw * dh);
+      }
+      gctx.drawImage(video, 0, 0, dw, dh);
+      const imgData = gctx.getImageData(0, 0, dw, dh).data;
+      const blobs = detectBlobs(imgData, dw, dh, Number(getThresh?.()) || 0, luminance);
+      for (const b of blobs) {
+        b.x = (b.x + 0.5) * w / dw;
+        b.y = (b.y + 0.5) * h / dh;
+      }
 
       if (curSlot >= 0) {
         updateTracksWithBlobs(blobs, now, w, h);
       }
 
       drawAROverlay(w, h, now);
+
+      // Preserve slot sampling on slow phones. Ignore isolated GC or startup spikes.
+      slowFrames = performance.now() - now > 25 ? slowFrames + 1 : 0;
+      if (slowFrames >= 3 && Math.max(dw, dh) > 640) {
+        detailLimit = Math.max(dw, dh) > 1280 ? 1280 : 640;
+        slowFrames = 0;
+        onLog?.(`Reducing camera processing to ${detailLimit}px to keep up with the scan.`);
+      }
 
       if (now - lastProgressEmitAt >= 180) {
         lastProgressEmitAt = now;
@@ -892,6 +901,8 @@
     function cleanup() {
       running = false;
       if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      grabCanvas.width = grabCanvas.height = 0;
+      luminance = new Uint8Array(0);
       lctx.clearRect(0, 0, liveCanvas.width, liveCanvas.height);
       if (ws) {
         try { ws.close(); } catch {}
@@ -935,6 +946,8 @@
         flowAccumY = 0;
         lastKeyframeSentAt = 0;
         lastFrameSampleAt = 0;
+        detailLimit = 1920;
+        slowFrames = 0;
         curBurst = -1;
         curSlot = -1;
         clockOffsetMs = null;
@@ -964,7 +977,7 @@
             totalSlots = msg.codebook.total_frames;
             totalRazer = msg.razer_count || totalRazer;
             strandEnds = new Array(totalRazer);
-            for (const { start, end } of window.calibrationSpans(msg, totalRazer)) {
+            for (const { start, end } of calibrationSpans(msg, totalRazer)) {
               strandEnds.fill(end, start, end);
             }
             curSlotMs = msg.slot_ms || curSlotMs;
@@ -989,8 +1002,8 @@
             // Finalize previous burst on slot === 2 (~370ms drain) so even 300ms camera lag
             // captures ALL data slots + the closing Green Sync pulse cleanly!
             if (msg.slot === 2 && msg.burst > 0) {
-              const w = grabCanvas.width || video.videoWidth || 480;
-              const h = grabCanvas.height || video.videoHeight || 360;
+              const w = liveCanvas.width;
+              const h = liveCanvas.height;
               finalizeBurst(msg.burst - 1, w, h, now);
             }
           } else if (msg.type === 'keyframe_ack') {
@@ -1015,7 +1028,7 @@
           } else if (msg.type === 'saved' && msg.map) {
             const st = msg.map.stats || {};
             onLog?.(
-              `Saved 3D Map (${st.multi_view_leds} 3D locked · ${st.arc_deg}° arc · ${st.reproj_err_pct}% err).`
+              `Saved 3D Map (${st.multi_view_leds} in 2+ views · ${st.arc_deg}° arc). ${describeMapFit(st)}`
             );
             cleanup();
             onSavedMap?.(msg.map);
@@ -1053,5 +1066,11 @@
         }
       },
     };
-  };
+  }
+
+  if (typeof module !== 'undefined' && module.exports) {
+    module.exports = { buildDecoder, decodeScores, describeMapFit, frameSize, detectBlobs };
+  } else {
+    Object.assign(window, { calibrationSpans, createLiveVideoMapper, describeMapFit });
+  }
 })();

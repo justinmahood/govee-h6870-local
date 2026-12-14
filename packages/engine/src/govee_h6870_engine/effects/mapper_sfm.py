@@ -7,6 +7,7 @@ placed in a room corner with limited viewing arcs (< 180 deg) and heavy occlusio
 
 from __future__ import annotations
 
+from itertools import product
 import math
 from typing import Any, Iterable, Sequence
 
@@ -156,8 +157,8 @@ class RedBlueCodebook:
     - Red vs Blue gives ~20x Bayer-channel separation on webcams/phones (zero Green<->Blue crosstalk).
     - Pure-Green Slot 0 provides a self-synchronizing global greenness pulse that auto-calibrates
       arbitrary camera + Wi-Fi + reverse-proxy latency per burst.
-    - Overall parity bit upgrades Hamming d=3 to SECDED d=4: corrects any 1-bit error, recovers any
-      1 erasure, and detects/rejects 100% of 2-bit errors (preventing random wrong LED IDs).
+    - Distance four allows up to three missing slots when all received bits are correct.
+      With no missing slots, correct one bit and reject two-bit errors.
     """
 
     def __init__(self, count: int) -> None:
@@ -215,22 +216,27 @@ class RedBlueCodebook:
 
     def decode(self, symbols: Sequence[int | None]) -> tuple[int, float] | None:
         """Decode a binary slot sequence (len == self.slots) of {0, 1, None}."""
-        if len(symbols) != self.slots:
+        if len(symbols) != self.slots or any(v not in (0, 1, None) for v in symbols):
             return None
         erasure_pos = [i for i, v in enumerate(symbols) if v is None]
-        if len(erasure_pos) > 1:
+        if len(erasure_pos) > 3:
             return None
-        if len(erasure_pos) == 1:
-            pos = erasure_pos[0]
-            matches: list[int] = []
-            for alt in (0, 1):
-                cand = tuple(alt if i == pos else int(symbols[i]) for i in range(self.slots))  # type: ignore[arg-type]
-                hit = self._exact.get(cand)
+        bits = [0 if v is None else v for v in symbols]
+        if erasure_pos:
+            # At most eight exact lookups. Never correct a bit while filling holes.
+            match = None
+            for values in product((0, 1), repeat=len(erasure_pos)):
+                for pos, value in zip(erasure_pos, values):
+                    bits[pos] = value
+                hit = self._exact.get(tuple(bits))
                 if hit is not None:
-                    matches.append(hit)
-            return (matches[0], 0.9) if len(matches) == 1 else None
+                    if match is not None:
+                        return None
+                    match = hit
+            confidence = (1.0, 0.9, 0.7, 0.55)[len(erasure_pos)]
+            return (match, confidence) if match is not None else None
 
-        key = tuple(int(v) for v in symbols)  # type: ignore[arg-type]
+        key = tuple(bits)
         hit = self._exact.get(key)
         if hit is not None:
             return (hit, 1.0)
@@ -1108,11 +1114,16 @@ def solve_sfm_keyframes(
         to_demote: set[int] = set()
         for pid, p in pts_map.items():
             rays: list[list[float]] = []
+            low_confidence = False
             for j in good_view_ids:
                 if (j, pid) in inliers:
+                    low_confidence |= views[j][pid][2] < 0.8
                     c_w = cam_centers_raw[j]
                     rays.append(_vec_unit([p[0] - c_w[0], p[1] - c_w[1], p[2] - c_w[2]]))
-            if len(rays) < 2:
+            # A two-ray intersection involving a multi-gap decode can fit a
+            # reflection and displace a whole run of interpolated neighbors.
+            # Require a third inlier before using it as a strand anchor.
+            if len(rays) < 2 or (len(rays) == 2 and low_confidence):
                 to_demote.add(pid)
                 continue
             # Check widest ray convergence angle across all inlier views of this point
@@ -1293,7 +1304,7 @@ def solve_sfm_keyframes(
             final_views[pid] = inlier_counts.get(pid, 2)
         elif pid in obs_views and any(j in good_view_set for j in obs_views[pid]):
             # 1-view ray-constrained projection onto the wire-interpolated prior depth!
-            j = next(jj for jj in obs_views[pid] if jj in good_view_set)
+            j = max((jj for jj in obs_views[pid] if jj in good_view_set), key=lambda jj: views[jj][pid][2])
             u_obs, v_obs, _c = views[j][pid]
             ray_cam = _vec_unit([u_obs / focal, v_obs / focal, 1.0])
             ray_w = _mat3_t_vec(cam_rays_R[j], ray_cam)
@@ -1364,6 +1375,30 @@ def solve_sfm_keyframes(
     inlier_errs = [reproj[k] for k in inliers if k in reproj]
     med_reproj_pct = round((_median(inlier_errs) if inlier_errs else 0.0) * 50.0, 2)  # % of frame height
 
+    # Check the exported coordinates after clipping, strand repairs and rounding.
+    # Undo the two different scale factors before projecting into each camera.
+    # Single-view rays and interpolations have no independent depth constraint.
+    final_errors = []
+    behind_camera = 0
+    for j, pid in inliers:
+        if pid not in multi_set or j not in good_view_set:
+            continue
+        led = final_leds[pid]
+        ox, oy, oz = cam_centers[j]
+        xc, yc, zc = _mat3_vec(cam_rays_R[j], [
+            cx + led["x"] * scale_r - ox,
+            cy + led["y"] * scale_r - oy,
+            zmin + led["z"] * zspan - oz,
+        ])
+        if zc <= 0:
+            behind_camera += 1
+            continue
+        u, v, _ = views[j][pid]
+        final_errors.append(50.0 * math.hypot(focal * xc / zc - u, focal * yc / zc - v))
+    final_errors.sort()
+    samples = len(final_errors)
+    final_median = (final_errors[(samples - 1) // 2] + final_errors[samples // 2]) / 2 if samples else None
+
     return {
         **geometry.metadata,
         "method": "live_video_sfm",
@@ -1378,6 +1413,10 @@ def solve_sfm_keyframes(
             "outliers_repaired": outliers,
             "arc_deg": arc_deg,
             "reproj_err_pct": med_reproj_pct,
+            "final_reproj_samples": samples,
+            "final_reproj_behind_camera": behind_camera,
+            "final_reproj_median_pct": round(final_median, 2) if final_median is not None else None,
+            "final_reproj_p95_pct": round(final_errors[math.ceil(0.95 * samples) - 1], 2) if samples else None,
         },
         "leds": final_leds,
     }

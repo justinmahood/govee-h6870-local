@@ -149,6 +149,7 @@ async function exerciseControls() {
     check(!progress.ready && progress.locked === 9, 'Early ready cue on small strip');
     ack(10);
     check(progress.ready && progress.phase === 'ready', 'Missing ready cue at ten locked LEDs');
+    check(progress.pct === 77 && progress.label.includes('10/13'), 'Coverage should count actual addresses');
     mapper.cancel();
     window.socket = appSocket;
     tab('control').click();

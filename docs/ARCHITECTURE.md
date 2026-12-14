@@ -240,6 +240,10 @@ Designer ownership belongs to the preview session on its selected strand. Camera
 
 ### Camera calibration
 
+The [live mapper](../apps/server/src/server/static/mapper_live.js) requests a 1080p camera feed. It finds peaks before scaling to the 640-pixel tracking coordinates. Close peaks must have a dip in brightness between them. The browser reads at most one image per sample, up to 1920 pixels on the long edge and about two megapixels. Three consecutive samples over 25 ms reduce the processing limit to 1280 and then 640 pixels. The overlay and the coordinates sent to the engine stay in the same frame of reference. Camera images stay in the browser.
+
+The red/blue code has a minimum distance of four. With no missing slots the decoder can correct one flipped bit. With gaps it accepts only a unique exact completion. With two or three gaps the browser requires clear separation between colors and rejects a result that conflicts with the track's ID. With three gaps the track must already have an ID. The engine gives those recoveries lower weight. Where the solver has enough anchors to filter depth outliers, a two-view point relying on a low-confidence recovery needs a third inlier before it can guide strand interpolation.
+
 A live scan on `/ws/mapper` binds beacon indices to the ordered strands present at Start. Finish cancels the preview, waits for pending controller writes, releases those original strands and runs the final solve. A cancelled preview can finish computing in a worker thread, but it can no longer publish a result. The engine checks membership and order again under the group lock before committing. If either changed during the scan, start a new scan.
 
 The [camera map decoder](../packages/engine/src/govee_h6870_engine/engine/camera_map.py) checks LED counts, positions, finite coordinates and observation counts before activation or file replacement. New maps include `calibration_layouts` in scan order. Each entry records the logical length and the raw address groups. A joint map stores one variable-length block per member. Reordering the group moves each block and its observation counts together in memory, including after a restart. The file keeps the original order.
@@ -247,6 +251,8 @@ The [camera map decoder](../packages/engine/src/govee_h6870_engine/engine/camera
 Changing membership clears pending fixed-angle captures. The decoder accepts older joint maps without layout data only for matching H6870 layouts. If a saved joint map has different wiring, different lengths or missing member IDs, the engine keeps the file and falls back to stacked geometry when joint mapping was selected. Restore the original strands and select **Joint Camera Map** to reuse their scan, or calibrate the new group.
 
 Both solvers check for outliers against nearby LEDs on the same strand. On sparse curves the median window can span a full turn. For custom layouts, if the filter would replace half or more of a strand, the solver keeps that strand’s original points. H6870-only solves keep their previous filtering behavior.
+
+Live maps retain the solver median in `stats.reproj_err_pct`. After clipping, strand repairs and rounding, the solver reverses the map normalization and projects the exported coordinates into the accepted cameras. `final_reproj_median_pct` and `final_reproj_p95_pct` summarize deviations in percent of frame height over `final_reproj_samples` multi-view inlier observations in logical LED order. Projections behind a camera count separately in `final_reproj_behind_camera`. These diagnostics measure consistency with the scan. The [offline benchmark](../scripts/benchmark_mapper.py) measures 3D placement against known coordinates, including estimated points.
 
 A fixed-angle solve works from a snapshot of the captures. Replacing a capture, resetting the scan or changing the saved map during the solve invalidates its result. Start a new solve with the current captures.
 
