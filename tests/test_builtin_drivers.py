@@ -76,6 +76,24 @@ class TestBuiltins(unittest.TestCase):
         self.assertEqual((saved["device_id"], saved["ip"], saved["hardware_id"]), ("mine", "192.0.2.8", "AA:01"))
         self.lan.assert_called_once()
 
+    def test_failed_dhcp_save_preserves_address_in_memory_on_disk_and_on_driver(self):
+        old_ip, new_ip = "192.0.2.7", "192.0.2.8"
+        original = self.manager._add_device(old_ip, hardware_id="AA:01")
+        before = (self.folder / "devices.json").read_bytes()
+        reply = {"sku": "H6870", "device_id": "AA:01", "ip": new_ip}
+        with (patch.object(self.manager, "_save_inventory", side_effect=OSError("full")),
+              patch.object(original._output, "update_address") as update,
+              patch.object(original, "poll_status_once") as poll):
+            with self.assertRaisesRegex(OSError, "full"):
+                self.manager._accept_discovery("h6870", reply)
+            update.assert_not_called()
+            poll.assert_not_called()
+        self.assertEqual(original.ip, old_ip)
+        self.assertEqual((self.folder / "devices.json").read_bytes(), before)
+        self.manager._accept_discovery("h6870", reply)
+        self.assertEqual((original.ip, self.client.ip), (new_ip, new_ip))
+        self.lan.assert_called_once()
+
     def test_preflight_checks_every_row_before_creation(self):
         self.manager.options["devices"] = [{"ip": "192.0.2.1"}, {"ip": "192.0.2.2"}]
         with (patch.object(self.manager._drivers, "_validate", side_effect=[None, ValueError("bad second")]),
