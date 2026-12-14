@@ -4,23 +4,36 @@ import threading
 import time
 from typing import Any
 
-from .devices import DeviceCapabilities
-from .protocol import LED_COUNT, RAZER_COUNT, GoveeLanClient, build_scene_frames, map_250_to_243
+from .devices import CalibrationLayout, DeviceCapabilities
+from .protocol import (
+    LED_COUNT, RAZER_COUNT, GoveeLanClient, build_scene_frames, map_250_to_243, razer_index_to_physical_250,
+)
 from .rendering import Frame, RGB, VirtualOutput, check_frame_size
 
 
+H6870_LAYOUT = CalibrationLayout(
+    LED_COUNT, tuple(tuple(razer_index_to_physical_250(i)) for i in range(RAZER_COUNT))
+)
 H6870_CAPABILITIES = DeviceCapabilities(
     pixel_count=LED_COUNT,
-    calibration_pixel_count=RAZER_COUNT,
+    calibration_layout=H6870_LAYOUT,
     kelvin_range=(2000, 9000),
     onboard_scenes=True,
     status_readback=True,
 )
 
 
+def calibration_layout_for(capabilities: DeviceCapabilities) -> CalibrationLayout | None:
+    """Preserve the original count-only H6870 contract for existing drivers."""
+    if capabilities.calibration_layout is not None:
+        return capabilities.calibration_layout
+    if capabilities.pixel_count == LED_COUNT and capabilities.calibration_pixel_count == RAZER_COUNT:
+        return H6870_LAYOUT
+    return None
+
+
 def supports_h6870_calibration(capabilities: DeviceCapabilities) -> bool:
-    """Both camera solvers map 243 raw addresses to 250 logical LEDs per strand."""
-    return capabilities.pixel_count == LED_COUNT and capabilities.calibration_pixel_count == RAZER_COUNT
+    return calibration_layout_for(capabilities) == H6870_LAYOUT
 
 
 class H6870Output:
