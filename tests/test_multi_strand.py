@@ -21,11 +21,9 @@ from govee_h6870 import __version__ as VERSION
 from govee_h6870.bridges.ddp import DDP_FLAG_PUSH, DDP_FLAG_QUERY, DDP_FLAG_VER1, DdpArtnetReceiver
 from govee_h6870.bridges.wled import WledBridge
 from govee_h6870.devices import DeviceCapabilities
-from govee_h6870.engine import RuntimeTarget
-from govee_h6870.engine.presets import PresetStore
+from govee_h6870.engine import DeviceManager, RuntimeTarget
 from govee_h6870.server import KEY_RUNTIME, KEY_SENDSPIN, KEY_WLED, create_app
 from govee_h6870.outputs import H6870_CAPABILITIES
-from govee_h6870.scenes.catalog import SceneCatalog
 
 
 class _FakeSock:
@@ -70,11 +68,10 @@ class _FakeStrand:
             self.brightness = int(cmd["brightness"])
 
 
-class _FakeManager:
+class _FakeManager(DeviceManager):
     def __init__(self, strands: list[_FakeStrand], data_dir: Path):
+        super().__init__({"auto_discover": False}, data_dir)
         self.devices = {s.id: s for s in strands}
-        self.preset_store = PresetStore(data_dir)
-        self.catalog = SceneCatalog()
         self.sent_commands: list[tuple[str, dict]] = []
 
     def ordered_devices(self) -> list[_FakeStrand]:

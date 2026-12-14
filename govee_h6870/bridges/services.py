@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ._bindings import AudioState, DeviceManager, EngineConfig, EngineRuntime, drain
+from ._host import resolve_runtime
 from .ddp import DdpArtnetReceiver
 from .sendspin import SendspinVisualizerBridge
 from .wled import WledBridge
@@ -77,9 +78,7 @@ class BridgeServices:
             raise TypeError("Use BridgeConfig from the same installation as BridgeServices")
         # Existing low-level hosts pass a standalone manager. Runtime hosts
         # also reserve their input channels alongside embedded producers.
-        self._runtime = manager if isinstance(manager, EngineRuntime) else None
-        if self._runtime is None and not isinstance(manager, DeviceManager):
-            raise TypeError("Use EngineRuntime or DeviceManager from the same installation as BridgeServices")
+        self._runtime = resolve_runtime(manager, "BridgeServices")
         self.ddp = DdpArtnetReceiver(
             manager, ddp_port=config.ddp_port, artnet_port=config.artnet_port,
         )

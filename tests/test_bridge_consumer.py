@@ -9,9 +9,11 @@ import unittest
 from unittest.mock import AsyncMock, Mock
 
 if find_spec("govee_h6870") is None:
+    import govee_h6870_bridges as bridges
     from govee_h6870_bridges import BridgeConfig, BridgeServices
     from govee_h6870_engine import AudioState, EngineRuntime, RuntimeConfig
 else:
+    from govee_h6870 import bridges
     from govee_h6870.bridges import BridgeConfig, BridgeServices
     from govee_h6870.engine import AudioState, EngineRuntime, RuntimeConfig
 
@@ -22,6 +24,16 @@ class TestBridgeConsumer(unittest.IsolatedAsyncioTestCase):
             data_dir=Path(self.enterContext(TemporaryDirectory())), auto_discover=False,
             devices=[{"driver": "virtual", "device_id": "desk", "pixel_count": 2}],
         )
+
+    def test_direct_constructors_require_a_matching_host(self):
+        for constructor, args in (
+            (bridges.WledBridge, ()),
+            (bridges.DdpArtnetReceiver, ()),
+            (bridges.SendspinVisualizerBridge, ("", "Test", self.config.data_dir)),
+            (BridgeServices, (BridgeConfig(),)),
+        ):
+            with self.subTest(bridge=constructor.__name__), self.assertRaisesRegex(TypeError, "same installation"):
+                constructor(object(), *args)
 
     async def test_pixel_delivery_and_wled_control(self):
         async with EngineRuntime(self.config) as engine:

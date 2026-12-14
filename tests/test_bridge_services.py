@@ -24,7 +24,7 @@ from govee_h6870.rendering.audio_features import AudioState
 
 class TestReceiver(unittest.TestCase):
     def test_bind_and_partial_startup_failures_close_sockets(self):
-        receiver = DdpArtnetReceiver(Mock())
+        receiver = DdpArtnetReceiver(Mock(spec=DeviceManager))
         first, second = Mock(), Mock()
         second.bind.side_effect = OverflowError("port out of range")
         with patch("govee_h6870.bridges.ddp.socket.socket", side_effect=[first, second]):
@@ -48,7 +48,7 @@ class TestReceiver(unittest.TestCase):
             sock.close.assert_called_once()
 
     def test_continuously_readable_socket_observes_stop(self):
-        receiver = DdpArtnetReceiver(Mock(), artnet_port=0)
+        receiver = DdpArtnetReceiver(Mock(spec=DeviceManager), artnet_port=0)
         sock = Mock()
         entered = threading.Event()
         packet = (b"packet", ("192.0.2.1", 4048))

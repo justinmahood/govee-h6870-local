@@ -10,9 +10,10 @@ import socket
 import struct
 import threading
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from ._bindings import LED_COUNT, VERSION, EngineRuntime, PixelInput, PixelTarget, pixel_spans
+from ._host import resolve_runtime
 
 if TYPE_CHECKING:
     from ._bindings import DeviceManager
@@ -48,7 +49,8 @@ class DdpArtnetReceiver:
     """Assemble DDP and Art-Net frames on one worker for the engine pixel input."""
 
     def __init__(self, manager: DeviceManager | EngineRuntime, ddp_port: int = 4048, artnet_port: int = 6454) -> None:
-        self.pixel_input = None if isinstance(manager, EngineRuntime) else PixelInput(manager)
+        runtime = resolve_runtime(manager, "DdpArtnetReceiver")
+        self.pixel_input = None if runtime is not None else PixelInput(cast("DeviceManager", manager))
         self.ddp_port = ddp_port
         self.artnet_port = artnet_port
         self._stop = threading.Event()
