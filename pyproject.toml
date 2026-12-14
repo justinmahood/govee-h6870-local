@@ -31,7 +31,6 @@ govee-h6870-server = "govee_h6870.server:main"
 dev = [
     "govee-h6870[server]",
     "build",
-    "hatchling>=1.27",
     "pytest>=8",
     "setuptools>=77",
     "wheel",
@@ -42,9 +41,10 @@ dev = [
 environments = ["python_version >= '3.12'"]
 
 [tool.uv.workspace]
-members = ["packages/rendering", "packages/govee-h6870-control", "packages/engine"]
+members = ["packages/rendering", "packages/govee-h6870-control", "packages/engine", "packages/bridges"]
 
 [tool.uv.sources]
+govee-h6870-engine = { workspace = true }
 govee-h6870-rendering = { workspace = true }
 govee-h6870-control = { workspace = true }
 

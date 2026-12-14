@@ -4,7 +4,7 @@ Use DDP, Art-Net, WLED AudioSync, the WLED HTTP API or Sendspin with the
 standalone engine in a Python 3.11+ host. Install from the repository root.
 
 ```bash
-python -m pip install ./packages/rendering ./packages/engine ./govee_h6870/bridges
+python -m pip install ./packages/rendering ./packages/engine ./packages/bridges
 ```
 
 **Upgrading from 0.1** — Bridges 0.2 requires engine 0.2. A fresh install
@@ -13,15 +13,15 @@ Govee LAN devices should declare `govee-h6870-engine[h6870]` explicitly.
 From a checkout, install all four projects together.
 
 ```bash
-python -m pip install ./packages/govee-h6870-control ./packages/rendering "./packages/engine[h6870]" ./govee_h6870/bridges
+python -m pip install ./packages/govee-h6870-control ./packages/rendering "./packages/engine[h6870]" ./packages/bridges
 ```
 
 An existing control installation still enables H6870 discovery by default.
 To restrict a host to virtual and custom drivers, pass
 `drivers=DriverRegistry(builtins=("virtual",))` to `EngineRuntime`.
 
-Use `"./govee_h6870/bridges[server]"` for WLED HTTP and mDNS support, or
-`"./govee_h6870/bridges[sendspin]"` for Music Assistant. DDP, Art-Net and
+Use `"./packages/bridges[server]"` for WLED HTTP and mDNS support, or
+`"./packages/bridges[sendspin]"` for Music Assistant. DDP, Art-Net and
 AudioSync need no extras. The Home Assistant speech adapter stays in the app.
 
 This example opens only a DDP listener on UDP port 4048 for ten seconds.

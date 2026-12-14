@@ -10,6 +10,7 @@ SOURCES = {
         (Path("packages/govee-h6870-control/src"), "protocol/__init__.py"),
         (ENGINE, "devices.py"),
     ],
+    "govee_h6870.bridges": [(Path("packages/bridges/src/govee_h6870_bridges"), "_api.py")],
     "govee_h6870.engine": [(ENGINE / "engine", "_api.py")],
     "govee_h6870.effects": [(ENGINE / "effects", "calibration.py")],
 }

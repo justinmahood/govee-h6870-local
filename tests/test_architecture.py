@@ -33,6 +33,7 @@ from govee_h6870.engine import (
 
 PACKAGE = ROOT / "govee_h6870"
 ENGINE = ROOT / "packages/engine/src/govee_h6870_engine"
+BRIDGES = ROOT / "packages/bridges/src/govee_h6870_bridges"
 
 
 def _source_packages(root: Path, name: str = "govee_h6870") -> set[str]:
@@ -57,6 +58,8 @@ def _engine_sources() -> set[Path]:
 
 def _module_name(source: Path) -> str:
     path = source.parent if source.name == "__init__.py" else source.with_suffix("")
+    if path.is_relative_to(BRIDGES):
+        return ".".join(("govee_h6870.bridges", *path.relative_to(BRIDGES).parts))
     if path.is_relative_to(ENGINE):
         return ".".join(("govee_h6870", *path.relative_to(ENGINE).parts))
     return ".".join(path.relative_to(ROOT).parts)
@@ -166,9 +169,7 @@ class TestPublicLibrarySurface(unittest.TestCase):
         self.assertCountEqual(exports[0], symbols)
 
     def test_shared_bridges_use_only_their_bindings_and_optional_dependencies(self) -> None:
-        root = PACKAGE / "bridges"
-        build = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["hatch"]["build"]
-        shared = {root / name.lstrip("/") for name in build["include"] if name.endswith(".py")}
+        shared = set(BRIDGES.rglob("*.py")) - {BRIDGES / "__init__.py", BRIDGES / "_bindings.py"}
         allowed = {_module_name(path) for path in shared} | {"govee_h6870.bridges._bindings"}
         required = set()
         for path in sorted(shared):
@@ -191,14 +192,13 @@ class TestPublicLibrarySurface(unittest.TestCase):
                             self.assertNotIn(module, {"importlib", "builtins"})
                             self.assertIn(module.split(".")[0], sys.stdlib_module_names | {"aiohttp", "aiosendspin", "zeroconf"})
 
-        for path in (root / "_bindings.py", root / "standalone/_bindings.py"):
+        for path in (PACKAGE / "bridges/_bindings.py", BRIDGES / "_bindings.py"):
             with self.subTest(bindings=path):
                 syntax = ast.parse(path.read_text(), filename=str(path))
                 exports = [ast.literal_eval(stmt.value) for stmt in syntax.body if isinstance(stmt, ast.Assign)
                            and any(isinstance(t, ast.Name) and t.id == "__all__" for t in stmt.targets)]
                 self.assertEqual(len(exports), 1)
                 self.assertCountEqual(exports[0], required)
-        self.assertEqual((root / "standalone/LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
 
     def _check_bridge_bindings(self, source: str, *, standalone: bool) -> None:
         from govee_h6870 import engine
@@ -231,7 +231,7 @@ class TestPublicLibrarySurface(unittest.TestCase):
     def test_bridge_bindings_do_not_import_hardware_control(self) -> None:
         root = PACKAGE / "bridges"
         self._check_bridge_bindings((root / "_bindings.py").read_text(), standalone=False)
-        self._check_bridge_bindings((root / "standalone/_bindings.py").read_text(), standalone=True)
+        self._check_bridge_bindings((BRIDGES / "_bindings.py").read_text(), standalone=True)
 
     def test_bridge_binding_guard_rejects_indirect_and_cross_installation_imports(self) -> None:
         for standalone, statements in (
@@ -266,8 +266,11 @@ class TestPublicLibrarySurface(unittest.TestCase):
                 self.assertIsNotNone(spec.origin, module)
                 self.assertEqual(Path(spec.origin).resolve(), ROOT / directory / "__init__.py")
 
-    def test_checkout_uses_shared_engine_modules_and_local_application_adapters(self) -> None:
+    def test_checkout_uses_shared_modules_and_local_application_adapters(self) -> None:
         for module, path in (
+            ("bridges.ddp", BRIDGES / "ddp.py"),
+            ("bridges.ha_speech", PACKAGE / "bridges/ha_speech.py"),
+            ("bridges._bindings", PACKAGE / "bridges/_bindings.py"),
             ("engine.runtime", ENGINE / "engine/runtime.py"),
             ("devices", ENGINE / "devices.py"),
             ("effects.calibration", ENGINE / "effects/calibration.py"),

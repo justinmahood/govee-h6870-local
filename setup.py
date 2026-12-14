@@ -18,7 +18,7 @@ class BundleModules(build_py):
             if "/" in marker:
                 continue
             for path in sorted(folder.glob("*.py")):
-                if path.stem not in {"__init__", "_installation", "protocol"}:
+                if path.stem not in {"__init__", "_installation", "protocol", "_bindings"}:
                     modules.append((package, path.stem, str(path)))
         return modules
 
