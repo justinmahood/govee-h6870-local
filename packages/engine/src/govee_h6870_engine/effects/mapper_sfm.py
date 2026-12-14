@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from itertools import combinations, product
 import math
+from statistics import median
 from typing import Any, Iterable, Sequence
 
 from ..devices import CalibrationLayout
@@ -438,6 +439,7 @@ def _median(vals: list[float]) -> float:
 # =====================================================================
 
 _Observations = dict[int, tuple[float, float, float]]
+_InitialGeometry = tuple[list[list[list[float]]], list[float], list[tuple[float, float]], dict[int, list[float]]]
 
 
 def _burst(frame: dict[str, Any], index: int) -> int:
@@ -515,10 +517,72 @@ def _expand_keyframes_to_physical(
     return indices, views, rejected
 
 
-def _factorize_weak_perspective(
-    views: list[dict[int, tuple[float, float, float]]],
-    multi_ids: list[int],
-) -> tuple[list[list[list[float]]], list[float], list[tuple[float, float]], dict[int, list[float]]]:
+def _initialize_camera_arc(views: list[_Observations], multi_ids: list[int], bursts: list[int]) -> _InitialGeometry:
+    """Seed a smooth partial walk when missing observations split the factorized camera path.
+
+    Burst spacing preserves pauses in observation coverage. The 120° arc is
+    only a starting guess. Perspective refinement can move every camera.
+    """
+    if len(bursts) < 2 or any(a >= b for a, b in zip(bursts, bursts[1:])):
+        raise ValueError("Camera arc needs increasing burst numbers")
+    times = [(burst - bursts[0]) / (bursts[-1] - bursts[0]) for burst in bursts]
+    center = sum(times) / len(times)
+    angles = [math.radians(120) * (t - center) for t in times]
+    axes = [(math.cos(a), math.sin(a)) for a in angles]
+
+    tracks: dict[int, list[tuple[int, float, float]]] = {pid: [] for pid in multi_ids}
+    centroids = []
+    for j, view in enumerate(views):
+        us, vs = [], []
+        for pid, (u, v, _) in view.items():
+            if pid in tracks:
+                tracks[pid].append((j, u, v))
+                us.append(u)
+                vs.append(v)
+        centroids.append((median(us), median(vs)) if us else (0.0, 0.0))
+
+    # Alternate triangulation and robust image centering. With upright
+    # cameras, u = c*x + s*y + cu and v = -z + cv. A small ridge stabilizes
+    # the horizontal 2x2 solve for lights visible over a very short arc.
+    points: dict[int, list[float]] = {}
+    for _ in range(6):
+        for pid, hits in tracks.items():
+            xx = yy = 0.035
+            xy = xu = yu = z = 0.0
+            for j, u, v in hits:
+                c, s = axes[j]
+                cu, cv = centroids[j]
+                xx += c * c
+                yy += s * s
+                xy += c * s
+                xu += c * (u - cu)
+                yu += s * (u - cu)
+                z += cv - v
+            det = xx * yy - xy * xy
+            points[pid] = [
+                (yy * xu - xy * yu) / det,
+                (xx * yu - xy * xu) / det,
+                z / (len(hits) + 0.001),
+            ]
+        for j, view in enumerate(views):
+            c, s = axes[j]
+            us, vs = [], []
+            for pid, (u, v, _) in view.items():
+                if pid in points:
+                    x, y, z = points[pid]
+                    us.append(u - c * x - s * y)
+                    vs.append(v + z)
+            if us:
+                centroids[j] = median(us), median(vs)
+
+    scale = math.sqrt(sum(_vec_dot(p, p) for p in points.values()) / len(points))
+    if not math.isfinite(scale) or scale < 1e-8:
+        raise ValueError("Insufficient spread for camera arc")
+    rotations = [[[c, s, 0.0], [0.0, 0.0, -1.0], [-s, c, 0.0]] for c, s in axes]
+    return rotations, [scale] * len(views), centroids, {pid: [x / scale for x in p] for pid, p in points.items()}
+
+
+def _factorize_weak_perspective(views: list[_Observations], multi_ids: list[int]) -> _InitialGeometry:
     """Missing-data EM-SVD + Tomasi-Kanade metric upgrade for arbitrary handheld camera paths.
 
     Returns ``(R_list, scale_list, centroid_list, pts_3d_map)``.
@@ -1046,13 +1110,53 @@ def solve_sfm_keyframes(
     requiring known camera angles.
     """
     geometry = CalibrationGeometry(layouts, count, strand_count)
-    result = _solve_views(keyframes, geometry, fast_preview)
+    primary = _solve_candidate(keyframes, geometry, fast_preview, use_arc=False)
+    stats = primary["stats"]
+    # A large gap alone can be intentional. Retry only a poorly fitting
+    # final walk with enough views to assess a camera path.
+    if (
+        fast_preview
+        or primary["captures_used"] < 5
+        or stats["max_camera_step_deg"] <= 60
+        or (stats["final_reproj_p95_pct"] or 0) <= 2.0
+    ):
+        return primary
+    try:
+        alternate = _solve_candidate(keyframes, geometry, fast_preview, use_arc=True)
+    except (ValueError, ArithmeticError):
+        stats["arc_retry"] = "failed"
+        return primary
+    if _prefer_arc(primary, alternate):
+        alternate["stats"]["arc_retry"] = "selected"
+        return alternate
+    stats["arc_retry"] = "rejected"
+    return primary
+
+
+def _prefer_arc(primary: dict[str, Any], alternate: dict[str, Any]) -> bool:
+    """Require a smoother path and a substantial fit gain without losing support."""
+    old, new = primary["stats"], alternate["stats"]
+    return (
+        alternate["captures_used"] >= primary["captures_used"]
+        and new["multi_view_leds"] >= old["multi_view_leds"]
+        and new["final_reproj_samples"] >= old["final_reproj_samples"]
+        and new["final_reproj_behind_camera"] <= old["final_reproj_behind_camera"]
+        and new["max_camera_step_deg"] < old["max_camera_step_deg"]
+        and new["final_reproj_median_pct"] <= old["final_reproj_median_pct"]
+        and new["final_reproj_p95_pct"] <= 0.8 * old["final_reproj_p95_pct"]
+    )
+
+
+def _solve_candidate(
+    keyframes: list[dict[str, Any]], geometry: CalibrationGeometry, fast_preview: bool, *, use_arc: bool,
+) -> dict[str, Any]:
+    result = _solve_views(keyframes, geometry, fast_preview, use_arc=use_arc)
     largest, rejected = _check_camera_path(result["cameras"])
     if rejected:
         # Refit once from the original observations. Simply hiding a camera
         # would leave its influence in the points, focal length and trunk axis.
         kept = [frame if i not in rejected else {} for i, frame in enumerate(keyframes)]
-        result = _solve_views(kept, geometry, fast_preview)
+        result = _solve_views(kept, geometry, fast_preview, use_arc=use_arc)
         largest, remaining = _check_camera_path(result["cameras"])
         if remaining:
             raise CameraPathError("Unstable camera positions. Try a slower walk with more overlapping views.")
@@ -1061,7 +1165,7 @@ def solve_sfm_keyframes(
 
 
 def _solve_views(
-    keyframes: list[dict[str, Any]], geometry: CalibrationGeometry, fast_preview: bool,
+    keyframes: list[dict[str, Any]], geometry: CalibrationGeometry, fast_preview: bool, *, use_arc: bool,
 ) -> dict[str, Any]:
     count = geometry.count
     frame_indices, views, rejected_corrections = _expand_keyframes_to_physical(keyframes, geometry)
@@ -1087,8 +1191,12 @@ def _solve_views(
             f"Only {len(multi_ids)} LEDs seen across 2+ keyframes. Walk slightly slower or capture more overlapping views."
         )
 
-    # Stage 1: Missing-data weak-perspective factorization + Tomasi-Kanade metric upgrade
-    R_list, scale_list, centroids, pts_map = _factorize_weak_perspective(views, multi_ids)
+    # Stage 1: Initialize the same perspective solve from either weak-perspective model.
+    if use_arc:
+        bursts = [_burst(keyframes[i], i) for i in frame_indices]
+        R_list, scale_list, centroids, pts_map = _initialize_camera_arc(views, multi_ids, bursts)
+    else:
+        R_list, scale_list, centroids, pts_map = _factorize_weak_perspective(views, multi_ids)
     # Seed any remaining multi-view points at origin so Pass-1 BA triangulates them cleanly against initial cameras
     for pid in all_multi_ids:
         if pid not in pts_map:

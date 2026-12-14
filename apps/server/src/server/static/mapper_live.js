@@ -27,6 +27,7 @@
       : 'Final error unavailable';
     const details = [fit];
     if (behind) details.push(`${behind} projections behind camera`);
+    if (stats.arc_retry === 'selected') details.push('Camera fit improved on second pass');
     if (stats.max_camera_step_deg != null) details.push(`Largest camera step ${stats.max_camera_step_deg}°`);
     if (stats.pose_rejected_views?.length) details.push(`Skipped views ${stats.pose_rejected_views.length}`);
     if (stats.unconfirmed_corrections) details.push(`Unconfirmed readings skipped ${stats.unconfirmed_corrections}`);

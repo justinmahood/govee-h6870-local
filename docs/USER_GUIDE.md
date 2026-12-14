@@ -60,6 +60,8 @@ On the saved map, **2+ views** counts LEDs triangulated from multiple views, inc
 
 **Final error** measures how closely the saved positions line up with the accepted multi-view observations, as a percentage of camera frame height. The median describes the middle observation. The **p95** value means 95% of these observations have that much error or less. Older scans show the solver median from before the final position adjustments.
 
+After you select **Done**, the engine may take extra time to reconstruct a scan with a large gap between camera positions and a high final error. **Camera fit improved on second pass** means it found a smoother path with lower error while keeping at least as many camera views and triangulated LEDs. Both passes use the light positions from the same scan.
+
 If you see **Camera jump**, move more slowly and keep the same lights visible across consecutive views. The engine can skip an isolated bad view and try again. If the final camera path is still inconsistent, the previous map stays active. **Skipped views** counts the views removed for a camera jump. **Positions protected** counts proposed adjustments the engine skipped to preserve observed positions.
 
 Use **Download last scan** to [replay a capture offline](../CONTRIBUTING.md#replay-a-live-scan). Each strand or group keeps one finished live scan with at least two usable views, even if the solver rejected it. Download it before finishing another scan. The file contains decoded light positions and wiring, without photos or video. Cancelling leaves the previous scan intact. Older maps have coordinates only.
