@@ -40,9 +40,11 @@ govee-h6870-server --host 127.0.0.1 --config ./hue-test/options.json \
 
 Open [the local UI](http://127.0.0.1:8099). The area should appear under its Hue name after startup discovery. If you disabled startup discovery, use **Discover devices** or send `POST /api/discover` with `{"driver":"hue_area"}`. The server reads the selected area from the paired bridge. HTTP clients cannot supply another address, key or area.
 
-1. Check the point count and positions under **3D Map & Setup**.
+1. Check the point count and positions under **3D Map & Setup**. Several channels can share one position. A spatial effect can then give them the same color even though each channel is independently addressable.
 2. Set a low brightness and a solid color. Confirm that only the selected lights respond.
 3. Start a slow animation, then stop it. Verify the solid color returns, power off, and check that `list` reports the area idle.
+
+The first animation can take several seconds to start while the engine opens the Entertainment session. The driver reuses that connection for subsequent frames. Stopping an effect restores the engine's solid color. If you want to restore a particular Hue scene afterward, save it in the Hue app before testing.
 
 To mix devices, omit `--builtin-drivers none` and use the same two environment variables. Enable external inputs only when you're ready to let them drive the lights. For embedding, pass an application `DriverRegistry`, a paired `HueBridge` and the area UUID to [`register_hue_area`](../govee_h6870/hue.py) before constructing the runtime.
 
