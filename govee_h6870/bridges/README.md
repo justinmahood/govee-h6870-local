@@ -7,8 +7,8 @@ standalone engine in a Python 3.11+ host. Install from the repository root.
 python -m pip install ./govee_h6870/protocol ./govee_h6870/rendering ./govee_h6870 ./govee_h6870/bridges
 ```
 
-The bridges currently require the control library. With engine 0.2 this also
-enables the H6870 driver by default. Pass `DriverRegistry(builtins=("virtual",))`
+The bridges require engine 0.2 and currently install the control library,
+which enables the H6870 driver by default. Pass `DriverRegistry(builtins=("virtual",))`
 to the runtime as `drivers` for virtual and custom drivers only.
 
 Use `"./govee_h6870/bridges[server]"` for WLED HTTP and mDNS support, or

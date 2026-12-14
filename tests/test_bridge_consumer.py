@@ -2,20 +2,23 @@
 
 import asyncio
 from importlib.util import find_spec
+import json
 from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
 import unittest
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import AsyncMock, Mock, patch
 
 if find_spec("govee_h6870") is None:
     import govee_h6870_bridges as bridges
     from govee_h6870_bridges import BridgeConfig, BridgeServices
     from govee_h6870_engine import AudioState, DriverRegistry, EngineRuntime, RuntimeConfig
+    from govee_h6870_rendering import PALETTES
 else:
     from govee_h6870 import bridges
     from govee_h6870.bridges import BridgeConfig, BridgeServices
     from govee_h6870.engine import AudioState, DriverRegistry, EngineRuntime, RuntimeConfig
+    from govee_h6870.rendering import PALETTES
 
 
 class TestBridgeConsumer(unittest.IsolatedAsyncioTestCase):
@@ -42,6 +45,37 @@ class TestBridgeConsumer(unittest.IsolatedAsyncioTestCase):
             expected = ["Solid", *(await engine.preset_catalog())["stream_effects"]]
             self.assertEqual((await wled._view()).effects, expected)
             self.assertEqual(wled.build_effects([]), expected)
+
+    async def test_ddp_and_wled_follow_inventory_including_empty_transitions(self):
+        self.enterContext(patch.object(bridges.wled, "primary_lan_ip", return_value=None))
+        cfg = RuntimeConfig(data_dir=self.config.data_dir, auto_discover=False)
+        async with EngineRuntime(cfg, drivers=DriverRegistry(builtins=("virtual",))) as engine:
+            services = BridgeServices(engine, BridgeConfig(ddp_port=4048, wled_enabled=True))
+            rx, wled = services.ddp, services.wled
+            rx.start = Mock()
+            self.assertIs(bridges._bindings.PALETTES, PALETTES)
+            self.assertEqual(wled.build_palettes(), list(PALETTES))
+
+            async def check_sizes(*sizes):
+                sock = Mock()
+                query = struct.pack("!BBBBIH", 0x42, 0, 0, 250, 0, 0)
+                await asyncio.to_thread(rx._handle_ddp, query, ("127.0.0.1", 4048), sock)
+                status = json.loads(sock.sendto.call_args.args[0][10:])["status"]
+                view = await wled._view()
+                self.assertEqual(status["num_leds"], sum(sizes))
+                self.assertEqual(wled._info(view)["leds"]["count"], sum(sizes))
+                self.assertEqual(wled._cfg(view)["hw"]["led"]["total"], sum(sizes))
+                self.assertEqual([s["len"] for s in wled._state(view)["seg"]], list(sizes))
+
+            async with services.running():
+                await check_sizes(250)
+                desk = await engine.add_device(self.config.devices[0])
+                panel = await engine.add_device({"driver": "virtual", "device_id": "panel", "pixel_count": 37})
+                await check_sizes(2, 37)
+                await desk.remove()
+                await check_sizes(37)
+                await panel.remove()
+                await check_sizes(250)
 
     async def test_pixel_delivery_and_wled_control(self):
         drivers = DriverRegistry(builtins=("virtual",))

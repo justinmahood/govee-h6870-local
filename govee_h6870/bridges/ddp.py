@@ -1,4 +1,4 @@
-"""Integrated DDP (UDP 4048) & Art-Net (UDP 6454) listener for the H6870 Add-on engine."""
+"""DDP (UDP 4048) and Art-Net (UDP 6454) listener for the engine pixel input."""
 
 from __future__ import annotations
 
@@ -12,8 +12,8 @@ import threading
 
 from typing import TYPE_CHECKING, cast
 
-from ._bindings import LED_COUNT, VERSION, EngineRuntime, PixelInput, PixelTarget, pixel_spans
-from ._host import resolve_runtime
+from ._bindings import VERSION, EngineRuntime, PixelInput, PixelTarget, pixel_spans
+from ._host import EMPTY_INVENTORY_PIXELS, resolve_runtime
 
 if TYPE_CHECKING:
     from ._bindings import DeviceManager
@@ -25,6 +25,7 @@ DDP_FLAG_TIMECODE = 0x10
 DDP_FLAG_REPLY = 0x04
 DDP_FLAG_QUERY = 0x02
 DDP_FLAG_PUSH = 0x01
+DDP_ID_STATUS = 250
 
 ARTNET_HEADER = b"Art-Net\x00"
 ARTNET_OP_DMX = 0x5000
@@ -55,7 +56,7 @@ class DdpArtnetReceiver:
         self.artnet_port = artnet_port
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
-        self._fb = bytearray(LED_COUNT * 3)
+        self._fb = bytearray(EMPTY_INVENTORY_PIXELS * 3)
         self._dirty_strands: set[int] = set()
         self._devices: tuple[PixelTarget, ...] = ()
         self._spans: tuple[slice, ...] = ()
@@ -66,7 +67,7 @@ class DdpArtnetReceiver:
         if devices != self._devices:
             # Keep partial updates tied to the same device across reorders.
             spans = pixel_spans(tuple(d.pixel_count * 3 for d in devices))
-            fb = bytearray(spans[-1].stop if spans else LED_COUNT * 3)
+            fb = bytearray(spans[-1].stop if spans else EMPTY_INVENTORY_PIXELS * 3)
             previous = {d: i for i, d in enumerate(self._devices)}
             dirty = set()
             for i, dev in enumerate(devices):
@@ -107,7 +108,7 @@ class DdpArtnetReceiver:
         if flags1 & DDP_FLAG_QUERY:
             reply_obj = (
                 {"status": {"man": "GoveeH6870Addon", "mod": "H6870", "ver": VERSION, "push": True, "num_leds": total_leds}}
-                if dest_id == 250
+                if dest_id == DDP_ID_STATUS
                 else {"config": {"num_leds": total_leds, "ports": [{"port": 0, "ts": 0, "l": total_leds}]}}
             )
             body = json.dumps(reply_obj, separators=(",", ":")).encode("utf-8")
