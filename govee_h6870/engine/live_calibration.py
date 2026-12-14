@@ -203,13 +203,15 @@ class LiveCalibrationSession:
             if version == self._keyframe_version:
                 return
 
-    def _check_layouts(self) -> None:
+    def _check_layouts(self, current: H6870Device | StrandGroup) -> None:
+        if isinstance(current, StrandGroup):
+            current.calibration_members(self._members)
         if tuple(d.calibration_layout() for d in self._members) != self._layouts:
             raise ValueError("Calibration layout changed during the scan. Start a new scan.")
 
     async def _write(self, frame: list[RGB], *, arm: bool = False, rearm: bool = False) -> None:
         def write(current: H6870Device | StrandGroup) -> None:
-            self._check_layouts()
+            self._check_layouts(current)
             if isinstance(current, StrandGroup):
                 current.mapper_show_colors(
                     frame, arm=arm, source=self._source, rearm=rearm, expected_members=self._members,
@@ -326,9 +328,7 @@ class LiveCalibrationSession:
             raise
 
         def commit(current: H6870Device | StrandGroup) -> dict[str, Any]:
-            if isinstance(current, StrandGroup):
-                current.calibration_members(self._members)
-            self._check_layouts()
+            self._check_layouts(current)
             if current._calibration_revision != self._revision:
                 raise ValueError("Calibration changed during the scan. Start a new scan.")
             if isinstance(current, StrandGroup):

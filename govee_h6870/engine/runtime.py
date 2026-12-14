@@ -286,7 +286,7 @@ class RuntimeTarget:
                 if isinstance(target, StrandGroup):
                     count = sum(d.capabilities.calibration_pixel_count for d in target.calibration_members())
                 else:
-                    count = target._calibration_count()
+                    count = target.calibration_layout().address_count
                 if not 0 <= k < count:
                     raise ValueError(f"Calibration index {k} out of range for {count} addresses")
             target.mapper_show_pattern(mode, k, arm, source)

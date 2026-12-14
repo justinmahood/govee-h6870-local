@@ -27,6 +27,15 @@ class TestCalibrationGeometry(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "counts"):
             triangulate_captures([capture], strand_count=1, layouts=layouts)
 
+    def test_edge_outlier_uses_only_its_own_strand_for_repair(self):
+        # The last LED on the first strand is a full unit above its neighbors.
+        # A median including the next four LEDs would leave it there.
+        layouts = [CalibrationLayout.one_to_one(3), CalibrationLayout(4, ((0, 1, 2, 3),))]
+        points = [{"index": i, "u": 0, "v": v} for i, v in enumerate([0, 0, 1, 1])]
+        result = triangulate_captures([{"angle_deg": 0, "points": points}], layouts=iter(layouts))
+        self.assertEqual(result["stats"]["outliers_repaired"], 1)
+        self.assertEqual([p["z"] for p in result["leds"]], [0] * 3 + [1] * 4)
+
     def test_long_panel_is_one_logical_strand(self):
         data = {"leds": [{"strand_index": 0, "x": 0, "y": 0, "z": 0}] * 300}
         self.assertEqual(len(decode_camera_map(data, 300)[0]), 300)

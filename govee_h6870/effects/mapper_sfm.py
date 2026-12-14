@@ -8,7 +8,7 @@ placed in a room corner with limited viewing arcs (< 180 deg) and heavy occlusio
 from __future__ import annotations
 
 import math
-from typing import Any, Sequence
+from typing import Any, Iterable, Sequence
 
 from ..devices import CalibrationLayout
 from ..rendering import Point3D, RGB
@@ -963,7 +963,7 @@ def solve_sfm_keyframes(
     count: int | None = None,
     *,
     strand_count: int | None = None,
-    layouts: Sequence[CalibrationLayout] | None = None,
+    layouts: Iterable[CalibrationLayout] | None = None,
     fast_preview: bool = False,
 ) -> dict[str, Any]:
     """Solve full 3D LED positions & camera trajectory from uncalibrated walk-around keyframes.
@@ -1051,7 +1051,10 @@ def solve_sfm_keyframes(
     view_in_counts = [sum(1 for jj, _p in inliers if jj == j) for j in range(len(views))]
     pos_counts = [float(c) for c in view_in_counts if c > 0]
     med_v_in = _median(pos_counts) if pos_counts else 0.0
-    min_v_in = max(10, min(18, int(round(0.30 * med_v_in))))
+    # Small strips need partially overlapping views. Pose refinement
+    # still needs six inliers, and layouts of 20+ LEDs keep the old floor.
+    min_floor = min(10, max(6, count // 2))
+    min_v_in = max(min_floor, min(18, int(round(0.30 * med_v_in))))
     bad_views: set[int] = set()
     for j in range(len(views)):
         v_in = view_in_counts[j]

@@ -1016,10 +1016,10 @@ class StrandGroup:
             members = tuple(self.members())
             if not members or len(members) != len(self.member_ids):
                 raise CalibrationConflictError("All group members must be registered to calibrate")
-            if any(not supports_h6870_calibration(d.capabilities) for d in members):
-                raise CalibrationConflictError("Group calibration requires H6870 calibration frames")
             if expected is not None and members != expected:
                 raise ValueError("Group membership or order changed during calibration. Start a new scan.")
+            if any(not supports_h6870_calibration(d.capabilities) for d in members):
+                raise CalibrationConflictError("Group calibration requires H6870 calibration frames")
             return members
 
     def mapper_save_result(
