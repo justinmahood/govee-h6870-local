@@ -422,7 +422,7 @@ class H6870Device:
             self._command_check = None
             self._pending_solid = None
             self.ip = ip
-            self._readback.missed_polls = 0
+            self._readback.reset_misses()
 
     def update_address(self, ip: str) -> None:
         self._set_address(ip)
