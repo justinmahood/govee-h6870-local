@@ -1,0 +1,52 @@
+"""Exercise the build context shared by package checks and add-on deployment."""
+
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import tempfile
+import tomllib
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@unittest.skipUnless(os.name == "posix", "the deployment scripts require a POSIX host")
+class TestStaging(unittest.TestCase):
+    def test_stage_clean_sources_once(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        repo = base / "source"
+        script = repo / "scripts" / "stage_bundle.sh"
+        script.parent.mkdir(parents=True)
+        shutil.copy2(ROOT / "scripts" / script.name, script)
+        for name in ("pyproject.toml", "README.md", "LICENSE"):
+            (repo / name).touch()
+        workspace = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["uv"]["workspace"]
+        for member in workspace["members"]:
+            (repo / member).mkdir(parents=True)
+        nested = repo / "govee_h6870" / "nested"
+        nested.mkdir(parents=True)
+        (nested / "module.py").touch()
+        for name in (".env", ".env.local", "tls.pem", "tls.key", "old.pyo", "old.pyc",
+                     ".venv/bin/python", ".pytest_cache/data", "__pycache__/code"):
+            path = nested / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+
+        dest = "-staged app"
+        decoy = base / "decoy"
+        (decoy / dest).mkdir(parents=True)
+        env = dict(os.environ, CDPATH=str(decoy))
+        subprocess.run([script, dest], cwd=base, env=env, check=True)
+        staged = base / dest / nested.relative_to(repo)
+        self.assertEqual(list(staged.iterdir()), [staged / "module.py"])
+        self.assertFalse(any((decoy / dest).iterdir()))
+
+        used = base / "used"
+        used.mkdir()
+        (used / ".hidden").touch()
+        result = subprocess.run([script, used], cwd=base, env=env, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must be empty", result.stderr)
+        self.assertEqual(list(used.iterdir()), [used / ".hidden"])

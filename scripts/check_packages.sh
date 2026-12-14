@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build each wheel from its sdist, then test the installs away from the checkout.
 set -euo pipefail
+unset CDPATH
 export PIP_NO_CACHE_DIR=1
 cd "$(dirname "$0")/.."
 tmp="$(mktemp -d)"
@@ -355,11 +356,18 @@ assert bundled_rendering.__all__ == standalone_rendering.__all__
 assert bundled.__all__ == standalone.__all__
 assert bundled.SceneCatalog().scenes == standalone.SceneCatalog().scenes
 
-def payload(module):
-    return {p.name: p.read_bytes() for p in files(module).iterdir() if p.is_file()}
+def payload(root, prefix=""):
+    result = {}
+    for entry in root.iterdir():
+        path = prefix + entry.name
+        if entry.is_file():
+            result[path] = entry.read_bytes()
+        elif entry.name != "__pycache__":
+            result.update(payload(entry, path + "/"))
+    return result
 
 for library, packaged in ((standalone, bundled), (standalone_rendering, bundled_rendering)):
-    assert payload(library) == payload(packaged), library.__name__
+    assert payload(files(library)) == payload(files(packaged)), library.__name__
 
 assert bundled_engine.__all__ == standalone_engine.__all__
 assert bundled_engine.EngineRuntime is not standalone_engine.EngineRuntime
