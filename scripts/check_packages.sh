@@ -219,6 +219,14 @@ assert bundled.__all__ == standalone.__all__
 assert bundled.SceneCatalog().scenes == standalone.SceneCatalog().scenes
 assert bundled_engine.__all__ == standalone_engine.__all__
 assert bundled_engine.EngineRuntime is not standalone_engine.EngineRuntime
+for api, foreign in ((bundled_engine, standalone_engine), (standalone_engine, bundled_engine)):
+    for config in (foreign.RuntimeConfig(), foreign.EngineConfig()):
+        try:
+            api.EngineRuntime(config)
+        except TypeError as exc:
+            assert "same installation" in str(exc)
+        else:
+            raise AssertionError("EngineRuntime accepted a foreign configuration")
 assert bundled_engine.AudioState is BundledAudio
 assert standalone_engine.AudioState is StandaloneAudio
 assert BundledAudio is not StandaloneAudio

@@ -6,6 +6,7 @@ import sys
 import tempfile
 from textwrap import dedent
 import unittest
+from unittest.mock import patch
 
 from aiohttp.test_utils import TestClient, TestServer
 
@@ -99,6 +100,29 @@ class TestServerImports(unittest.TestCase):
 
 
 class TestLegacyApplication(unittest.IsolatedAsyncioTestCase):
+    def test_data_directory_override_and_nested_settings_are_independent(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for kind in ("mapping", "config", "sources"):
+            with self.subTest(kind=kind):
+                pins = [4]
+                row = {"driver": "panel", "device_id": "wall", "options": {"pins": pins}}
+                original = EngineConfig(data_dir=root / "old", devices=[row])
+                options = {"mapping": {"devices": [row]}, "config": original, "sources": None}[kind]
+                override = root / kind
+                with patch.object(EngineConfig, "from_sources", return_value=original):
+                    app = server.create_app(options, data_dir=override)
+                cfg, full, manager = app[server.KEY_CONFIG], app[server.KEY_OPTIONS], app[server.KEY_MANAGER]
+                self.assertEqual(cfg.data_dir, override)
+                self.assertEqual(full["data_dir"], str(override))
+                self.assertEqual(manager.data_dir, override)
+                self.assertEqual(manager.options["data_dir"], str(override))
+                self.assertEqual(original.data_dir, root / "old")
+                copies = [pins, cfg.devices[0]["options"]["pins"], full["devices"][0]["options"]["pins"],
+                          manager.options["devices"][0]["options"]["pins"]]
+                for index, values in enumerate(copies):
+                    values.append(index)
+                self.assertEqual(copies, [[4, 0], [4, 1], [4, 2], [4, 3]])
+
     async def test_legacy_factory_serves_the_new_ui_and_owns_one_runtime(self):
         config = EngineConfig(
             data_dir=Path(self.enterContext(tempfile.TemporaryDirectory())),
