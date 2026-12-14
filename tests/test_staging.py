@@ -20,11 +20,12 @@ class TestStaging(unittest.TestCase):
         script = repo / "scripts" / "stage_bundle.sh"
         script.parent.mkdir(parents=True)
         shutil.copy2(ROOT / "scripts" / script.name, script)
-        for name in ("pyproject.toml", "README.md", "LICENSE"):
+        for name in ("pyproject.toml", "setup.py", "README.md", "LICENSE"):
             (repo / name).touch()
         workspace = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["uv"]["workspace"]
         for member in workspace["members"]:
             (repo / member).mkdir(parents=True)
+            (repo / member / "pyproject.toml").touch()
         nested = repo / "govee_h6870" / "nested"
         nested.mkdir(parents=True)
         (nested / "module.py").touch()
@@ -39,7 +40,12 @@ class TestStaging(unittest.TestCase):
         (decoy / dest).mkdir(parents=True)
         env = dict(os.environ, CDPATH=str(decoy))
         subprocess.run([script, dest], cwd=base, env=env, check=True)
-        staged = base / dest / nested.relative_to(repo)
+        bundle = base / dest
+        self.assertTrue((bundle / "setup.py").is_file())
+        for member in workspace["members"]:
+            with self.subTest(member=member):
+                self.assertTrue((bundle / member / "pyproject.toml").is_file())
+        staged = bundle / nested.relative_to(repo)
         self.assertEqual(list(staged.iterdir()), [staged / "module.py"])
         self.assertFalse(any((decoy / dest).iterdir()))
 

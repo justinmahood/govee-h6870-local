@@ -42,7 +42,11 @@ dev = [
 environments = ["python_version >= '3.12'"]
 
 [tool.uv.workspace]
-members = ["packages/rendering", "packages/govee-h6870-control"]
+members = ["packages/rendering", "packages/govee-h6870-control", "packages/engine"]
+
+[tool.uv.sources]
+govee-h6870-rendering = { workspace = true }
+govee-h6870-control = { workspace = true }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

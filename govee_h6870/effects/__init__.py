@@ -1,5 +1,10 @@
 """Real-time 2D/3D spatial shaders and audio-reactive visualizers."""
 
+from .._workspace import extend_package as _extend_package
+
+_extend_package(__path__, __name__, __file__)
+del _extend_package
+
 from .audio import (
     DEFAULT_VISUALIZER,
     MUSIC_VISUALIZERS,

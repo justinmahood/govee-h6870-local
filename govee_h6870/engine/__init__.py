@@ -1,78 +1,9 @@
-"""Headless lighting runtime, driver registration, configuration and arbitration."""
+"""Bundled lighting engine and compatibility server entry point."""
 
-from .._async import drain
-from ..devices import CalibrationLayout, DeviceCapabilities, DeviceDriver
-from ..rendering import Frame, FrameOutput, RGB, check_frame_size
-from ..rendering.audio_features import AudioState, SPECTRUM_BINS
-from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource, SourceLease
-from .camera_map import CalibrationConflictError
-from .config import EngineConfig, atomic_write_json, atomic_write_text, parse_cli_args
-from .designer import DesignerFrame, DesignerSession
-from .device_manager import DeviceManager, H6870Device, ManagedDevice
-from .driver_registry import DriverDiscovery, DriverFactory, DriverRegistry, DriverValidator
-from .groups import GroupCommandError
-from .inputs import AudioInput, AudioSource, PixelInput, PixelTarget
-from .live_calibration import LiveCalibrationSession
-from .presets import PresetCatalog, PresetChange, PresetStore
-from .recovery import RecoveryEdit, RecoveryPlan, RecoveryPolicy
-from .registration import DriverConfig, validate_device_entry
-from .runtime import (
-    ControlSnapshot, DeviceControl, EngineNotRunningError, EngineRuntime, EngineSnapshot,
-    RuntimeTarget, SceneCatalogSnapshot,
-)
-from .runtime_config import RuntimeConfig
-from .speech import SpeechActivation
+from .._workspace import extend_package as _extend_package
 
-__all__ = [
-    "AudioInput",
-    "AudioSource",
-    "AudioState",
-    "CalibrationConflictError",
-    "CalibrationLayout",
-    "ControlSnapshot",
-    "DesignerFrame",
-    "DesignerSession",
-    "DeviceCapabilities",
-    "DeviceControl",
-    "DeviceDriver",
-    "DeviceManager",
-    "DriverConfig",
-    "DriverDiscovery",
-    "DriverFactory",
-    "DriverRegistry",
-    "DriverValidator",
-    "EngineConfig",
-    "EngineNotRunningError",
-    "EngineRuntime",
-    "EngineSnapshot",
-    "Frame",
-    "FrameArbiter",
-    "FrameOutput",
-    "FrameSource",
-    "GroupCommandError",
-    "H6870Device",
-    "LiveCalibrationSession",
-    "ManagedDevice",
-    "PixelInput",
-    "PixelTarget",
-    "PresetCatalog",
-    "PresetChange",
-    "PresetStore",
-    "RGB",
-    "RecoveryEdit",
-    "RecoveryPlan",
-    "RecoveryPolicy",
-    "RuntimeConfig",
-    "RuntimeTarget",
-    "SPECTRUM_BINS",
-    "SceneCatalogSnapshot",
-    "SYNC_POLICIES",
-    "SourceLease",
-    "SpeechActivation",
-    "atomic_write_json",
-    "atomic_write_text",
-    "check_frame_size",
-    "drain",
-    "parse_cli_args",
-    "validate_device_entry",
-]
+_extend_package(__path__, __name__, __file__)
+del _extend_package
+
+from ._api import *
+from ._api import __all__ as __all__
