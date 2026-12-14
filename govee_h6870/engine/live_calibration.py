@@ -14,7 +14,7 @@ from .._async import drain
 from ..devices import CalibrationLayout
 from ..effects.mapper_sfm import RedBlueCodebook, solve_sfm_keyframes
 from ..rendering import RGB
-from .device_manager import H6870Device
+from .device_manager import ManagedDevice
 from .groups import StrandGroup
 
 if TYPE_CHECKING:
@@ -63,7 +63,7 @@ class LiveCalibrationSession:
     """Use a target's live_calibration context to start one scan on the runtime loop."""
 
     def __init__(
-        self, target: RuntimeTarget, name: str, members: tuple[H6870Device, ...],
+        self, target: RuntimeTarget, name: str, members: tuple[ManagedDevice, ...],
         revision: int, layouts: tuple[CalibrationLayout, ...], codebook: RedBlueCodebook, slot_ms: float,
     ) -> None:
         self._target = target
@@ -90,8 +90,8 @@ class LiveCalibrationSession:
     @classmethod
     async def _start(cls, target: RuntimeTarget, slot_ms: float) -> LiveCalibrationSession:
         def prepare(
-            current: H6870Device | StrandGroup,
-        ) -> tuple[str, tuple[H6870Device, ...], int, tuple[CalibrationLayout, ...], RedBlueCodebook]:
+            current: ManagedDevice | StrandGroup,
+        ) -> tuple[str, tuple[ManagedDevice, ...], int, tuple[CalibrationLayout, ...], RedBlueCodebook]:
             members = current.calibration_members()
             layouts = tuple(d.calibration_layout() for d in members)
             addresses = sum(layout.address_count for layout in layouts)
@@ -204,14 +204,14 @@ class LiveCalibrationSession:
             if version == self._keyframe_version:
                 return
 
-    def _check_layouts(self, current: H6870Device | StrandGroup) -> None:
+    def _check_layouts(self, current: ManagedDevice | StrandGroup) -> None:
         if isinstance(current, StrandGroup):
             current.calibration_members(self._members)
         if tuple(d.calibration_layout() for d in self._members) != self._layouts:
             raise ValueError("Calibration layout changed during the scan. Start a new scan.")
 
     async def _write(self, frame: list[RGB], *, arm: bool = False, rearm: bool = False) -> None:
-        def write(current: H6870Device | StrandGroup) -> None:
+        def write(current: ManagedDevice | StrandGroup) -> None:
             self._check_layouts(current)
             if isinstance(current, StrandGroup):
                 current.mapper_show_colors(
@@ -328,7 +328,7 @@ class LiveCalibrationSession:
             await self._target._run(lambda _: None)
             raise
 
-        def commit(current: H6870Device | StrandGroup) -> dict[str, Any]:
+        def commit(current: ManagedDevice | StrandGroup) -> dict[str, Any]:
             self._check_layouts(current)
             if current._calibration_revision != self._revision:
                 raise ValueError("Calibration changed during the scan. Start a new scan.")

@@ -226,7 +226,7 @@ class TestVirtualInventory(unittest.TestCase):
 
     def test_factory_output_is_closed_if_strand_construction_or_persistence_fails(self):
         manager = self.start()
-        with patch("govee_h6870.engine.device_manager.H6870Device", side_effect=ValueError("strand")):
+        with patch("govee_h6870.engine.device_manager.ManagedDevice", side_effect=ValueError("strand")):
             with self.assertRaisesRegex(ValueError, "strand"):
                 manager._add_device("192.0.2.1")
         self.lan.return_value.close.assert_called_once()

@@ -12,7 +12,7 @@ import logging
 import math
 
 from .._async import drain, post_to_loop
-from .device_manager import DeviceManager, H6870Device
+from .device_manager import DeviceManager, ManagedDevice
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -42,15 +42,15 @@ async def maintain_devices(
     loop = asyncio.get_running_loop()
     stopped = asyncio.Event()
     wake = asyncio.Event()
-    pending: dict[H6870Device, tuple[float, int, int]] = {}
+    pending: dict[ManagedDevice, tuple[float, int, int]] = {}
     reads = ThreadPoolExecutor(max_workers=_READBACK_WORKERS, thread_name_prefix="strand-readback")
 
-    def enqueue(device: H6870Device, generation: int) -> None:
+    def enqueue(device: ManagedDevice, generation: int) -> None:
         if not stopped.is_set() and generation == device._readback_generation:
             pending[device] = (loop.time() + readback_delay, 0, generation)
             wake.set()
 
-    def request_readback(device: H6870Device) -> None:
+    def request_readback(device: ManagedDevice) -> None:
         if not stopped.is_set():
             # The writer still holds the strand lock here. The loop may
             # receive this callback after another command has superseded it.
@@ -66,7 +66,7 @@ async def maintain_devices(
         return False
 
     async def visit(
-        device: H6870Device, action: Callable[[H6870Device], bool | None], *,
+        device: ManagedDevice, action: Callable[[ManagedDevice], bool | None], *,
         executor: ThreadPoolExecutor | None = None,
     ) -> bool | None:
         def run_if_current() -> bool | None:
@@ -88,7 +88,7 @@ async def maintain_devices(
                     return
                 await visit(device, lambda dev: dev.expire_source())
 
-    async def poll_in_order(devices: list[H6870Device]) -> None:
+    async def poll_in_order(devices: list[ManagedDevice]) -> None:
         for device in devices:
             if stopped.is_set():
                 return
@@ -98,7 +98,7 @@ async def maintain_devices(
         while await delay(status_interval):
             # Keep inventory order on each shared transport without allocating
             # a worker thread for every device waiting for the same lock.
-            groups: dict[LockType, list[H6870Device]] = {}
+            groups: dict[LockType, list[ManagedDevice]] = {}
             for device in manager.ordered_devices():
                 if device._readback.enabled:
                     groups.setdefault(device._readback_lock, []).append(device)
@@ -120,7 +120,7 @@ async def maintain_devices(
                 except Exception:
                     _LOGGER.exception("Speech expiry failed for group %s", group.id)
 
-    def check_command(device: H6870Device, generation: int, last: bool) -> bool | None:
+    def check_command(device: ManagedDevice, generation: int, last: bool) -> bool | None:
         settled = device.poll_status_once(after_command=True, final_attempt=last, expected_generation=generation)
         if last and settled is False:
             device._recover_command(
@@ -130,7 +130,7 @@ async def maintain_devices(
 
     busy: set[LockType] = set()
 
-    async def probe(device: H6870Device, lock: LockType, attempt: int, generation: int) -> None:
+    async def probe(device: ManagedDevice, lock: LockType, attempt: int, generation: int) -> None:
         try:
             last = attempt == len(_READBACK_RETRY_DELAYS)
             settled = await visit(device, lambda dev: check_command(dev, generation, last), executor=reads)

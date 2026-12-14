@@ -180,7 +180,7 @@ class TestRuntimeDrivers(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(ValueError, "frame size"):
                     await engine.add_device({**self.entry, "driver": "broken"})
                 broken.close.assert_called_once()
-                for failure in (patch("govee_h6870.engine.device_manager.H6870Device", side_effect=OSError("init")),
+                for failure in (patch("govee_h6870.engine.device_manager.ManagedDevice", side_effect=OSError("init")),
                                 patch.object(engine.manager, "_save_inventory", side_effect=OSError("storage"))):
                     with failure, self.assertRaises(OSError):
                         await engine.add_device(self.entry)

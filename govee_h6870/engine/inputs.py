@@ -14,7 +14,7 @@ from ..rendering import Frame, RGB
 from ..rendering.audio_features import AudioState, SPECTRUM_BINS
 
 if TYPE_CHECKING:
-    from .device_manager import DeviceManager, H6870Device
+    from .device_manager import DeviceManager, ManagedDevice
 
 AudioSource = Literal["sendspin", "wled_audiosync"]
 
@@ -104,7 +104,7 @@ class PixelTarget:
     """Stable registration within one pixel input, independent of its index."""
 
     _input: PixelInput = field(repr=False)
-    _device: H6870Device = field(repr=False)
+    _device: ManagedDevice = field(repr=False)
 
     def __repr__(self) -> str:
         return f"PixelTarget(id={self.id!r}, pixel_count={self.pixel_count})"

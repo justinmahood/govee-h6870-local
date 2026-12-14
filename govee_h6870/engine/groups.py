@@ -36,7 +36,7 @@ from .speech import SpeechOverride, new_speech_override, speech_mood
 from .streaming import FrameDeliveryError, StreamEvent, StreamRunner, StreamStatus
 
 if TYPE_CHECKING:
-    from .device_manager import DeviceManager, H6870Device
+    from .device_manager import DeviceManager, ManagedDevice
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -95,7 +95,7 @@ class GroupCommandError(OSError):
         super().__init__(". ".join(problems) or "No members available")
 
 
-def _sizes(devs: list[H6870Device]) -> tuple[int, ...]:
+def _sizes(devs: list[ManagedDevice]) -> tuple[int, ...]:
     return tuple(d.capabilities.pixel_count for d in devs)
 
 
@@ -108,7 +108,7 @@ class GroupEdit:
     arrangement: str
     offsets: dict[str, list[float]]
     joint_map: tuple[list[Point3D] | None, dict[str, Any]] | None
-    previous_members: list[H6870Device] | None
+    previous_members: list[ManagedDevice] | None
     rebuild: bool
 
     def fields(self) -> dict[str, Any]:
@@ -120,7 +120,7 @@ class GroupEdit:
 class GroupLayout:
     """One member order for gathering points, scattering colors and routing slices."""
 
-    devices: list[H6870Device]
+    devices: list[ManagedDevice]
     sizes: tuple[int, ...]
     arrangement: str
     offsets: dict[str, list[float]]
@@ -278,11 +278,11 @@ class StrandGroup:
         if points is None and self.arrangement == "joint_camera_map":
             self.arrangement = "stacked"
 
-    def members(self) -> list[H6870Device]:
+    def members(self) -> list[ManagedDevice]:
         return [d for mid in self.member_ids if (d := self._manager.devices.get(mid)) is not None]
 
     @staticmethod
-    def _control_capabilities(devs: list[H6870Device]) -> DeviceCapabilities:
+    def _control_capabilities(devs: list[ManagedDevice]) -> DeviceCapabilities:
         # With every member missing, still validate before reporting skipped IDs.
         return DeviceCapabilities.combined([d.capabilities for d in devs]) or H6870_CAPABILITIES
 
@@ -353,8 +353,8 @@ class StrandGroup:
 
     def _dispatch_parallel(
         self,
-        devs: list[H6870Device],
-        fn: Callable[[int, H6870Device], Any],
+        devs: list[ManagedDevice],
+        fn: Callable[[int, ManagedDevice], Any],
         *,
         raise_errors: bool = False,
         recoverable: type[Exception] = Exception,
@@ -404,14 +404,14 @@ class StrandGroup:
             self._stream_thread.join(timeout=1.5)
         self._stream_thread = None
 
-    def _release_group_leases(self, devs: list[H6870Device] | None = None) -> None:
+    def _release_group_leases(self, devs: list[ManagedDevice] | None = None) -> None:
         targets = devs if devs is not None else self.members()
         src = self._source_id()
         sessions = list(self._music_sessions.values())
         self._music_sessions.clear()
         self._restore_music_baseline()
 
-        def _rel(_i: int, d: H6870Device) -> None:
+        def _rel(_i: int, d: ManagedDevice) -> None:
             d.release_realtime_source(src)
             for request, _label in sessions:
                 d.release_realtime_source(request.session_id)
@@ -487,7 +487,7 @@ class StrandGroup:
                 raise ValueError(f"Expected {len(pts)} pixels, got {len(frame)}")
             now = pacer.now()
 
-            def _send(idx: int, d: H6870Device) -> bool:
+            def _send(idx: int, d: ManagedDevice) -> bool:
                 if pacer.stopped or self._closed or now < retry_after.get(d.id, 0):
                     return False
                 chunk = frame[spans[idx]]
@@ -524,7 +524,7 @@ class StrandGroup:
         self._stream_thread.start()
 
     def _dispatch_command(
-        self, devs: list[H6870Device], payload: dict[str, Any],
+        self, devs: list[ManagedDevice], payload: dict[str, Any],
     ) -> dict[str, list[str]]:
         """Collect group-ordered outcomes. Only the manual command path uses these semantics."""
         results = self._dispatch_parallel(
@@ -729,7 +729,7 @@ class StrandGroup:
             self._music_engines[source] = MusicEffectEngine(led_count=self.led_count)
         return self._music_engines[source]
 
-    def _retire_unused_music(self, request: FrameSource, devs: list[H6870Device]) -> None:
+    def _retire_unused_music(self, request: FrameSource, devs: list[ManagedDevice]) -> None:
         if request.kind in self._music_sessions and not any(d.has_lease(request.session_id) for d in devs):
             self._release_music_session(request.kind)
             self._update_music_state()
@@ -796,7 +796,7 @@ class StrandGroup:
                 )
             )
 
-            def _push(_idx: int, d: H6870Device) -> bool:
+            def _push(_idx: int, d: ManagedDevice) -> bool:
                 return d.push_group_frame(frame[positions[d.id]], source=request, mode="music", label=label)
 
             targets = [d for d in devs if d.id in positions]
@@ -898,7 +898,7 @@ class StrandGroup:
             return
         spans = pixel_spans(sizes)
 
-        def _push(idx: int, d: H6870Device) -> None:
+        def _push(idx: int, d: ManagedDevice) -> None:
             chunk = leds[spans[idx]]
             if len(chunk) < sizes[idx]:
                 chunk = [*chunk, *((0, 0, 0),) * (sizes[idx] - len(chunk))]
@@ -942,7 +942,7 @@ class StrandGroup:
                 )
                 return
             if mode == "single":
-                def _show(idx: int, d: H6870Device) -> None:
+                def _show(idx: int, d: ManagedDevice) -> None:
                     span = spans[idx]
                     if span.start <= k < span.stop:
                         local_k = k - span.start
@@ -972,7 +972,7 @@ class StrandGroup:
         arm: bool = False,
         source: str = "mapper",
         rearm: bool = False,
-        expected_members: tuple[H6870Device, ...] | None = None,
+        expected_members: tuple[ManagedDevice, ...] | None = None,
     ) -> None:
         """Split a beacon frame in raw address order across the original members."""
         devs = list(self.calibration_members(expected_members))
@@ -980,7 +980,7 @@ class StrandGroup:
         if len(leds_total) != spans[-1].stop:
             raise ValueError(f"Expected {spans[-1].stop} calibration addresses")
 
-        def _send(idx: int, d: H6870Device) -> None:
+        def _send(idx: int, d: ManagedDevice) -> None:
             d.mapper_show_colors(leds_total[spans[idx]], arm=arm, source=source, rearm=rearm)
 
         try:
@@ -1003,14 +1003,14 @@ class StrandGroup:
             self._calibration_revision += 1
 
     @staticmethod
-    def _calibration_size(devs: list[H6870Device], expected: int) -> int:
+    def _calibration_size(devs: list[ManagedDevice], expected: int) -> int:
         if len(devs) != expected or any(calibration_layout_for(d.capabilities) is None for d in devs):
             return 0
         return sum(d.capabilities.calibration_pixel_count for d in devs)
 
     def calibration_members(
-        self, expected: tuple[H6870Device, ...] | None = None
-    ) -> tuple[H6870Device, ...]:
+        self, expected: tuple[ManagedDevice, ...] | None = None
+    ) -> tuple[ManagedDevice, ...]:
         """Snapshot or verify the exact ordered strands addressed by the beacon codes."""
         with self._state_lock:
             if self._closed:
@@ -1025,7 +1025,7 @@ class StrandGroup:
             return members
 
     def mapper_save_result(
-        self, result: dict[str, Any], *, expected_members: tuple[H6870Device, ...] | None = None
+        self, result: dict[str, Any], *, expected_members: tuple[ManagedDevice, ...] | None = None
     ) -> dict[str, Any]:
         """Validate the scan against current membership and commit under the same lock."""
         with self._state_lock:

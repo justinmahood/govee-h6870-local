@@ -60,6 +60,22 @@ class TestBuiltins(unittest.TestCase):
         self.assertEqual([(row["ip"], row["hardware_id"]) for row in rows],
                          [("192.0.2.7", "AA:01"), ("192.0.2.8", None)])
 
+    def test_discovery_adopts_identity_only_after_persistence_and_preserves_the_handle(self):
+        original = self.manager.add_device({"ip": "192.0.2.7", "device_id": "mine", "reverse": True})
+        reply = {"sku": "H6870", "device_id": "AA:01", "ip": original.ip}
+        with (patch.object(self.manager, "_save_inventory", side_effect=OSError("full")),
+              self.assertRaisesRegex(OSError, "full")):
+            self.manager._accept_discovery("h6870", reply)
+        self.assertIsNone(original.hardware_id)
+        self.manager._accept_discovery("h6870", reply)
+        self.manager._accept_discovery("h6870", {**reply, "ip": "192.0.2.8"})
+        self.assertIs(self.manager.devices["mine"], original)
+        self.assertEqual((original.hardware_id, original.ip, original.reverse), ("AA:01", "192.0.2.8", True))
+        saved, = json.loads((self.folder / "devices.json").read_text())
+        self.assertNotIn("driver", saved)
+        self.assertEqual((saved["device_id"], saved["ip"], saved["hardware_id"]), ("mine", "192.0.2.8", "AA:01"))
+        self.lan.assert_called_once()
+
     def test_preflight_checks_every_row_before_creation(self):
         self.manager.options["devices"] = [{"ip": "192.0.2.1"}, {"ip": "192.0.2.2"}]
         with (patch.object(self.manager._drivers, "_validate", side_effect=[None, ValueError("bad second")]),
@@ -85,7 +101,7 @@ class TestBuiltins(unittest.TestCase):
 
     def test_cleanup_does_not_mask_construction_or_storage_errors(self):
         self.client.close.side_effect = OSError("close failed")
-        for fail in (patch("govee_h6870.engine.device_manager.H6870Device", side_effect=ValueError("primary")),
+        for fail in (patch("govee_h6870.engine.device_manager.ManagedDevice", side_effect=ValueError("primary")),
                      patch.object(self.manager, "_save_inventory", side_effect=ValueError("primary"))):
             with (fail, self.assertLogs("govee_h6870.engine.driver_registry", level="WARNING"),
                   self.assertRaisesRegex(ValueError, "primary") as caught):
