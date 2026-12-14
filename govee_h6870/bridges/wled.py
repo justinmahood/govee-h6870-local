@@ -29,9 +29,10 @@ from typing import TYPE_CHECKING, Any
 
 from ._bindings import (
     PALETTES, STREAM_EFFECTS, AudioInput, AudioState, ControlSnapshot, DeviceCapabilities,
-    DeviceControl, EngineNotRunningError, EngineRuntime, atomic_write_json, drain, pixel_spans, primary_lan_ip,
+    DeviceControl, EngineNotRunningError, EngineRuntime, atomic_write_json, drain, pixel_spans,
 )
 from ._host import EMPTY_INVENTORY_PIXELS, resolve_runtime, status_publisher
+from .identity import BridgeIdentity, check_identity
 
 if TYPE_CHECKING:
     from aiohttp import web
@@ -43,6 +44,20 @@ _LOGGER = logging.getLogger(__name__)
 WLED_AUDIOSYNC_MCAST = "239.0.0.1"
 WLED_AUDIOSYNC_PORT = 11988
 WLED_AUDIOSYNC_V2_FMT = "<6s2BffBB16BHff"  # 44 bytes packed
+
+
+def primary_lan_ip() -> str | None:
+    """Select an IPv4 route for WLED without advertising loopback or the HA add-on network."""
+    for target in ("192.168.1.1", "10.0.0.1", "8.8.8.8"):
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
+                probe.connect((target, 80))
+                ip = probe.getsockname()[0]
+            if ip and not ip.startswith(("0.", "127.", "172.30.")):
+                return ip
+        except OSError:
+            continue
+    return None
 
 
 def parse_wled_audiosync_v2(data: bytes) -> dict[str, Any] | None:
@@ -150,7 +165,11 @@ class WledBridge:
         mdns_enabled: bool = True,
         audiosync_port: int = WLED_AUDIOSYNC_PORT,
         ddp_port: int = 4048,
+        *, identity: BridgeIdentity | None = None,
     ) -> None:
+        check_identity(identity)
+        self._identity = identity
+        self._mdns_prefix = identity.mdns_prefix if identity else "govee-h6870"
         self._host = manager
         self._runtime = resolve_runtime(manager, "WledBridge")
         self._publish = status_publisher(manager, "wled")
@@ -209,6 +228,11 @@ class WledBridge:
         }
 
     # ---------- WLED JSON Model Builders ----------
+
+    def _controller_name(self, devices: Sequence[DeviceControl | ManagedDevice]) -> str:
+        if self._identity:
+            return self._identity.name
+        return devices[0].name if devices else "Govee H6870 Tree"
 
     def _controller_mac(self) -> str:
         # Load before binding listeners. Standalone synchronous builders can
@@ -276,7 +300,7 @@ class WledBridge:
         caps = DeviceCapabilities.combined([d.capabilities for d in devs])
         live = any(d.mode == "ddp" and d.ddp_fps > 0 for d in devs)
         fps = int(round(primary.ddp_fps if (primary and primary.ddp_fps > 0) else (primary.stream_fps if primary else 30)))
-        name = primary.name if primary else "Govee H6870 Tree"
+        name = self._controller_name(devs)
         mac = self._controller_mac()
         local_ip = primary_lan_ip() or "127.0.0.1"
         return {
@@ -316,7 +340,7 @@ class WledBridge:
             "uptime": int(time.monotonic() - self._started_at),
             "opt": 79,
             "brand": "WLED",
-            "product": "Govee H6870 Local Engine",
+            "product": self._identity.model if self._identity else "Govee H6870 Local Engine",
             "mac": mac,
             "ip": local_ip,
         }
@@ -359,7 +383,7 @@ class WledBridge:
                     "o3": False,
                     "si": 0,
                     "m12": 0,
-                    "n": "Christmas Tree",
+                    "n": self._identity.name if self._identity else "Christmas Tree",
                 }
             )
         else:
@@ -434,8 +458,8 @@ class WledBridge:
             "rev": [1, 0],
             "vid": 2406180,
             "id": {
-                "mdns": "govee-h6870",
-                "name": primary.name if primary else "Govee H6870 Tree",
+                "mdns": self._mdns_prefix,
+                "name": self._controller_name(devs),
                 "inv": "Light",
             },
             "hw": {
@@ -809,10 +833,9 @@ class WledBridge:
             local_ip = await asyncio.to_thread(primary_lan_ip)
             if not local_ip:
                 return
-            devices = (await self._view()).devices
-            primary = devices[0] if devices else None
+            devices = () if self._identity else (await self._view()).devices
             mac = self._controller_mac()
-            name = primary.name if primary else "Govee H6870 Tree"
+            name = self._controller_name(devices)
             svc_name = f"wled-{mac[-6:]}._wled._tcp.local."
             info = ServiceInfo(
                 type_="_wled._tcp.local.",
@@ -820,7 +843,7 @@ class WledBridge:
                 addresses=[socket.inet_aton(local_ip)],
                 port=self.active_port,
                 properties={"mac": mac, "name": name},
-                server=f"govee-h6870-{mac[-6:]}.local.",
+                server=f"{self._mdns_prefix}-{mac[-6:]}.local.",
             )
             azc = AsyncZeroconf()
             try:

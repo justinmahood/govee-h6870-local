@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from ._bindings import AudioState, DeviceManager, EngineConfig, EngineRuntime, drain
 from ._host import resolve_runtime
 from .ddp import DdpArtnetReceiver
+from .identity import BridgeIdentity, check_identity
 from .sendspin import SendspinVisualizerBridge
 from .wled import WledBridge
 
@@ -23,6 +24,7 @@ if TYPE_CHECKING:
 class BridgeConfig:
     """Opt-in network inputs for an embedded host. All listeners start disabled."""
 
+    identity: BridgeIdentity | None = None
     ddp_port: int = 0
     artnet_port: int = 0
     sendspin_enabled: bool = False
@@ -37,6 +39,7 @@ class BridgeConfig:
     wled_audiosync_port: int = 0
 
     def __post_init__(self) -> None:
+        check_identity(self.identity)
         for name in ("ddp_port", "artnet_port", "wled_port", "wled_fallback_port", "wled_audiosync_port"):
             port = getattr(self, name)
             if type(port) is not int:
@@ -80,10 +83,11 @@ class BridgeServices:
         # also reserve their input channels alongside embedded producers.
         self._runtime = resolve_runtime(manager, "BridgeServices")
         self.ddp = DdpArtnetReceiver(
-            manager, ddp_port=config.ddp_port, artnet_port=config.artnet_port,
+            manager, ddp_port=config.ddp_port, artnet_port=config.artnet_port, identity=config.identity,
         )
         self.sendspin = SendspinVisualizerBridge(
             manager=manager,
+            identity=config.identity,
             url=config.sendspin_url,
             client_name=config.sendspin_name,
             data_dir=config.sendspin_data_dir if config.sendspin_data_dir is not None else manager.data_dir,
@@ -92,6 +96,7 @@ class BridgeServices:
         )
         self.wled = WledBridge(
             manager=manager,
+            identity=config.identity,
             enabled=config.wled_enabled,
             http_port=config.wled_port,
             fallback_port=config.wled_fallback_port,

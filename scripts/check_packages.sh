@@ -18,7 +18,7 @@ cp -R "$tmp/bundle/govee_h6870/rendering" "$tmp/rendering"
 cp -R "$tmp/bundle/govee_h6870" "$tmp/engine"
 cp -R "$tmp/bundle/govee_h6870/bridges" "$tmp/bridges"
 cmp LICENSE "$tmp/bridges/standalone/LICENSE"
-cp tests/test_bridge_consumer.py "$tmp/tests/"
+cp tests/test_bridge_consumer.py tests/test_bridge_identity.py "$tmp/tests/"
 cp tests/test_control.py tests/test_rendering.py tests/test_outputs.py tests/test_headless.py tests/test_engine_consumer.py \
   tests/test_events.py tests/test_inventory.py tests/test_driver_registry.py tests/test_runtime_drivers.py \
   tests/test_readback.py tests/test_readback_concurrency.py tests/test_recovery_policy.py \
@@ -209,7 +209,7 @@ for name in bridges.__all__:
     getattr(bridges, name)
 dist = distribution("govee-h6870-bridges")
 assert not dist.entry_points and bridges.ddp.VERSION == bridges.sendspin.VERSION == dist.version
-modules = {"__init__.py", "_host.py", "ddp.py", "services.py", "sendspin.py", "wled.py", "py.typed"}
+modules = {"__init__.py", "_host.py", "ddp.py", "identity.py", "services.py", "sendspin.py", "wled.py", "py.typed"}
 with tarfile.open(next(Path("bridges-dist").glob("*.tar.gz"))) as archive:
     sources = {Path(m.name).relative_to(Path(m.name).parts[0]).as_posix()
                for m in archive.getmembers() if m.isfile()}
@@ -232,7 +232,7 @@ with patch("importlib.metadata.version", side_effect=PackageNotFoundError("govee
     import govee_h6870_bridges as bridges
 assert bridges.ddp.VERSION == bridges.sendspin.VERSION == "0+unknown"
 PY
-bridges-env/bin/python -I -m unittest discover -s tests -p test_bridge_consumer.py
+bridges-env/bin/python -I -m unittest discover -s tests -p 'test_bridge_*.py'
 
 bundle-env/bin/python -I - <<'PY'
 from importlib.metadata import distribution
@@ -385,9 +385,9 @@ for path in shared:
     engine_source = files(standalone_engine).joinpath(*path.parts)
     assert app_source.read_bytes() == engine_source.read_bytes(), path
 
-def reject_mixed_installation(factory, *args):
+def reject_mixed_installation(factory, *args, **kwargs):
     try:
-        factory(*args)
+        factory(*args, **kwargs)
     except TypeError as exc:
         assert "same installation" in str(exc), exc
     else:
@@ -397,7 +397,16 @@ async def check_installations(api, bridges, foreign_audio, foreign_bridges):
     with TemporaryDirectory() as directory:
         config = api.EngineConfig(data_dir=Path(directory), auto_discover=False)
         async with api.EngineRuntime(config) as runtime, runtime.audio_input() as audio:
+            identity = foreign_bridges.BridgeIdentity(
+                name="Studio", manufacturer="Example", model="Panel", mdns_prefix="studio",
+            )
+            reject_mixed_installation(bridges.BridgeConfig, identity=identity)
             for host in (runtime, runtime.manager):
+                reject_mixed_installation(bridges.WledBridge, host, identity=identity)
+                reject_mixed_installation(bridges.DdpArtnetReceiver, host, identity=identity)
+                reject_mixed_installation(
+                    bridges.SendspinVisualizerBridge, host, "", "Test", Path(directory), identity=identity,
+                )
                 reject_mixed_installation(foreign_bridges.BridgeServices, host, foreign_bridges.BridgeConfig())
                 reject_mixed_installation(foreign_bridges.WledBridge, host)
                 reject_mixed_installation(foreign_bridges.DdpArtnetReceiver, host)
