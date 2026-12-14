@@ -737,6 +737,16 @@ h2 {
 .name {
   width: 100%;
 }
+.backdrop-choice {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.backdrop-choice button {
+  min-height: 44px;
+}
 .name {
   height: 52px;
   font-size: 16px;
@@ -1087,7 +1097,7 @@ nav a[aria-current] svg {
   }
 }
 
-/* Music shares the room preview, with the transport always within reach. */
+/* Music shares the space preview, with the transport always within reach. */
 .route {
   max-width: 65%;
   min-height: 42px;
@@ -1388,10 +1398,10 @@ nav a[aria-current] svg {
   overflow-wrap: anywhere;
 }
 .setup-list .option,
-.empty-room {
+.empty-space {
   font-size: 15px;
 }
-.empty-room {
+.empty-space {
   width: 100%;
   text-align: left;
   padding: 18px;
@@ -1400,10 +1410,10 @@ nav a[aria-current] svg {
   border: 1px solid #383650;
   border-radius: 18px;
 }
-.empty-room svg {
+.empty-space svg {
   color: var(--accent);
 }
-.empty-room small {
+.empty-space small {
   font-size: 13px;
   line-height: 1.55;
   margin-top: 5px;

@@ -1,6 +1,6 @@
 import { clamp, ink } from './looks.js';
 
-export const roomSize = [6.4, 4.6, 2.9];
+export const spaceSize = [6.4, 4.6, 2.9];
 export const initialTree = [-1.96, -0.51, 0.08];
 export const example = [
   [-2.45, -2.12, 2.5],
@@ -29,14 +29,14 @@ const hex = (n, d = 0) => {
   return 'rgb(' + [v, v + 3, v + 12].join(',') + ')';
 };
 
-// Orthographic camera, with positive Y toward the viewer. Units in the room are meters.
+// Orthographic camera, with positive Y toward the viewer. Units in the space are meters.
 function camera(w, h, view, scope) {
   const { yaw, pitch } = view,
     a = Math.cos(yaw),
     b = Math.sin(yaw),
     c = Math.cos(pitch),
     d = Math.sin(pitch);
-  const [x, y, z] = scope !== 'room' ? [1.92, 1.1, 2.72] : roomSize;
+  const [x, y, z] = scope !== 'space' ? [1.92, 1.1, 2.72] : spaceSize;
   const scale = Math.min(
     (w - 14) / (x * Math.abs(a) + y * Math.abs(b)),
     (h - 16) / (z * c + (x * Math.abs(b) + y * Math.abs(a)) * d),
@@ -144,6 +144,63 @@ function brushes(ctx, cam) {
     return g;
   };
   return { poly, line, panel, box, floor, circle, haze, ellipse, fade, project, scale };
+}
+
+// Backdrops share the same coordinates. Only the scenery changes.
+function yard(ctx, cam, plan) {
+  const { poly, line, panel, box, floor, circle, haze, ellipse, fade, project, scale: s } = brushes(ctx, cam);
+  const [width, depth] = spaceSize;
+  const left = -width / 2,
+    back = -depth / 2;
+  if (!plan) {
+    const [cx, cy] = project([0, 0, 1.45]);
+    haze([cx, cy * 0.7], cx, cy, [57, 93, 146], 0.58);
+    for (let i = 1; i <= 96; i++) {
+      const xy = [((i * 0.618) % 1) * cx * 2, ((i * 0.317) % 1) * cy];
+      circle(xy, 0.4 + (i % 4) * 0.13, '#ccdeff88');
+    }
+  }
+  box(left, back, -0.12, width, depth, 0.12, 27, '#72889c88');
+  floor(left, back, 0, width, depth, fade([left, back, 0], [0, -back, 0], '#112136', '#244748'));
+  // Stepping stones and a low border.
+  for (let i = 0; i < 9; i++) {
+    const y = -2.22 + i * 0.5;
+    const x = -0.41 + 0.48 * Math.sin(i * 0.4);
+    box(x, y, 0, 0.82, 0.42, 0.025, 61, '#72919970');
+  }
+  for (const x of [left + 0.27, -left - 0.27]) {
+    for (let i = 0; i < 9; i++) {
+      const y = -2 + i * 0.5;
+      ellipse(x, y, 0.02, 0.26, '#0b1a2b');
+      circle(project([x, y, 0.16]), s * (0.18 + 0.06 * Math.cos(i * 4)), '#1c3a3e', '#32625c');
+    }
+  }
+  if (plan) return;
+  for (let i = 0; i < 8; i++) box(left, back + i * 0.64, 0, 0.08, 0.08, 0.77, 66);
+  for (const z of [0.27, 0.59]) box(left, back, z, 0.08, depth, 0.08, 62);
+
+  // Gabled front with a recessed door and two warm windows.
+  const y = back + 0.02;
+  panel(-1.6, y, 0, 3.2, 1.92, '#353e58', false, '#78839a');
+  for (let i = 1; i < 13; i++) line([-1.6, y, i * 0.15], [1.6, y, i * 0.15], '#222c46');
+  const roof = [
+    [-1.75, y, 1.86],
+    [0, y, 2.88],
+    [1.75, y, 1.86],
+  ];
+  poly(roof, '#252e4a');
+  poly(roof, null, '#8195b0', s * 0.075);
+  circle(project([0, y, 2.23]), s * 0.15, '#18213a', '#9aabc1');
+  panel(-0.36, y, 0, 0.72, 1.59, '#152239', false, '#8597a9');
+  panel(-0.24, y, 0.97, 0.48, 0.47, '#a57556');
+  circle(project([0.2, y, 0.72]), 0.032 * s, '#ebc68d');
+  for (const x of [-1.06, 1.06]) {
+    panel(x - 0.35, y, 0.55, 0.7, 0.94, fade([x, y, 0.55], [x, y, 1.49], '#975a46', '#dfac83'), false, '#a4a2ad');
+    panel(x - 0.02, y, 0.55, 0.04, 0.94, '#343642');
+    panel(x - 0.35, y, 1.02, 0.7, 0.04, '#343642');
+    box(x - 0.4, y, 0.5, 0.8, 0.08, 0.05, 88);
+    haze(project([x, y, 1]), s * 0.84, s, [255, 166, 97], 0.26);
+  }
 }
 
 // Furniture, floor and architecture are cached until the camera moves.
@@ -334,13 +391,14 @@ function sprite(c) {
   return item;
 }
 
-function lamp(b, position, index, color, plan) {
+function lamp(b, position, index, color, plan, outdoor) {
   const { ctx, project, scale: s, line, circle, haze, ellipse, poly } = b;
   const { c, gain } = color,
     [x, y, z] = position,
     p = project(position);
   const base = project([x, y, 0]);
-  if (!plan && (index === 5 || index === 6)) {
+  const freestanding = !plan && (index === 5 || index === 6);
+  if (freestanding) {
     ellipse(x, y, 0.035, 0.18, '#1e1925', '#857696');
     line([x, y, 0], position, '#292239', 0.049 * s);
     line([x, y, 0], position, '#a596b1', 0.015 * s);
@@ -361,7 +419,10 @@ function lamp(b, position, index, color, plan) {
   haze(p, s * 1.46, s * 1.48, c, 0.53 * gain);
   haze(p, s * 0.62, s * 0.62, c, 0.63 * gain);
   ctx.globalCompositeOperation = 'source-over';
-  if (!plan && (index === 5 || index === 6)) {
+  if (freestanding && outdoor) {
+    circle(p, s * 0.16, gain ? ink(color.light) : '#635772', '#e2e1ff99');
+    ellipse(x, y, z - 0.14, 0.11, '#21273c', '#657188');
+  } else if (freestanding) {
     const r = index === 5 ? 0.165 : 0.24;
     const top = project([x, y, z + 0.16]),
       bot = project([x, y, z - 0.16]);
@@ -452,7 +513,7 @@ function soloLamp(b, color) {
   ctx.globalCompositeOperation = 'source-over';
 }
 
-export class Room {
+export class Scene {
   constructor(canvas, tree) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
@@ -466,16 +527,16 @@ export class Room {
     const w = canvas.clientWidth,
       h = canvas.clientHeight;
     if (!w || !h) return;
-    const { scope, plan, layout, selection, samples, active, highlight, markers } = scene;
+    const { scope, outdoor, plan, layout, selection, samples, active, highlight, markers } = scene;
     const tree = samples[0] || samples[11];
     const visible = (i) => (i === 0 ? !!tree : !!samples[i]);
     const dpr = Math.min(2, window.devicePixelRatio || 1);
     const view = plan
       ? { yaw: 0, pitch: Math.PI / 2 }
-      : scope === 'room'
+      : scope === 'space'
         ? this.view
         : { ...this.view, pitch: this.view.pitch * 0.55 };
-    const key = [w, h, dpr, scope, !!tree, plan, view.yaw, view.pitch, layout.tree.join()].join('/');
+    const key = [w, h, dpr, scope, outdoor, !!tree, plan, view.yaw, view.pitch, layout.tree.join()].join('/');
     const cam = (this.cam = camera(w, h, view, scope));
     const b = { ctx, ...brushes(ctx, cam) };
     const { project, scale: s, haze, circle, line } = b;
@@ -486,8 +547,9 @@ export class Room {
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       const bg = backdrop.getContext('2d');
       bg.setTransform(dpr, 0, 0, dpr, 0, 0);
-      if (scope === 'room') {
-        interior(bg, cam, plan);
+      if (scope === 'space') {
+        if (outdoor) yard(bg, cam, plan);
+        else interior(bg, cam, plan);
         if (!plan && tree) spruce({ ctx: bg, ...brushes(bg, cam) }, layout.tree);
       } else {
         soloStage(bg, cam, scope === 'tree');
@@ -516,7 +578,7 @@ export class Room {
         if (!samples[i + 1]) return;
         const color = samples[i + 1](...pos, i);
         if (plan) color.gain *= 0.34;
-        lamp(b, pos, i, color, plan);
+        lamp(b, pos, i, color, plan, outdoor);
       });
     if (tree) {
       const [x, y, z] = scope === 'tree' ? [0, 0, 0.1] : layout.tree;

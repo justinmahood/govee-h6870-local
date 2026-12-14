@@ -2,17 +2,19 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   installation,
+  restorePreview,
+  storedPreview,
   available,
   addFixtures,
   combine,
   separate,
   putAway,
-  saveRoom,
+  saveSpace,
   portsFor,
   endHolds,
 } from './installation.js';
 
-test('a single tree needs no room, and adding lights gives them independent settings', () => {
+test('a single tree needs no space, and adding lights gives them independent settings', () => {
   const light = { look: { name: 'Aurora' } };
   const state = installation(light);
   assert.deepEqual(portsFor(state, state.home), [0, 11]);
@@ -21,7 +23,7 @@ test('a single tree needs no room, and adding lights gives them independent sett
   assert.equal(state.displays.tree.light.look.name, 'Aurora');
   assert.equal(state.displays.p6.light.look.name, 'Aurora');
   assert.deepEqual(portsFor(state, ['tree', 'p6']), [0, 11, 6]);
-  assert.deepEqual(state.rooms, {});
+  assert.deepEqual(state.spaces, {});
 });
 
 test('legacy preview keeps named outputs and assigns every fixture exactly once', () => {
@@ -33,23 +35,41 @@ test('legacy preview keeps named outputs and assigns every fixture exactly once'
   assert.deepEqual(available(state), []);
 });
 
-test('saved room membership follows grouping, splitting and removing displays', () => {
+test('existing saved groups keep their identities, names and selection across the terminology change', () => {
+  const saved = {
+    displays: { tree: { ports: [0, 11] }, p7: { ports: [7] } },
+    rooms: { r1: { name: 'Living room', ids: ['tree', 'p7'] } },
+    home: 'r1',
+    nextId: 2,
+  };
+  const state = restorePreview(saved);
+  assert.equal(state.spaces[state.home].name, 'Living room');
+  assert.deepEqual(portsFor(state, state.home), [0, 11, 7]);
+  assert.deepEqual(storedPreview(state), saved);
+  saveSpace(state, ['tree', 'p7'], 'Front yard', state.home, 'outdoor');
+  const restored = restorePreview(storedPreview(state));
+  saveSpace(restored, ['p7', 'tree'], 'Holiday lights', restored.home);
+  assert.equal(restored.spaces.r1.backdrop, 'outdoor');
+  assert.deepEqual(portsFor(restored, 'r1'), [7, 0, 11]);
+});
+
+test('saved space membership follows grouping, splitting and removing displays', () => {
   const state = installation({});
   const group = addFixtures(state, [7, 6], {});
-  const living = saveRoom(state, ['tree', ...group], 'Living room');
-  const pair = saveRoom(state, group, 'Lamps');
+  const yard = saveSpace(state, ['tree', ...group], 'Front yard');
+  const pair = saveSpace(state, group, 'Lamps');
   state.home = pair;
   const joined = combine(state, group, 'Two lamps');
-  assert.deepEqual(state.rooms[living].ids, ['tree', joined]);
-  assert.equal(state.rooms[pair], undefined);
+  assert.deepEqual(state.spaces[yard].ids, ['tree', joined]);
+  assert.equal(state.spaces[pair], undefined);
   assert.equal(state.home, joined);
   assert.deepEqual(separate(state, joined), group);
-  assert.deepEqual(portsFor(state, living), [0, 11, 7, 6]);
+  assert.deepEqual(portsFor(state, yard), [0, 11, 7, 6]);
   putAway(state, 'p7');
   putAway(state, 'p6');
   assert.equal(state.home, 'tree');
-  assert.deepEqual(state.rooms, {});
-  assert.throws(() => saveRoom(state, ['tree'], 'Invalid'));
+  assert.deepEqual(state.spaces, {});
+  assert.throws(() => saveSpace(state, ['tree'], 'Invalid'));
 });
 
 test('an override releases only on the selected event, time or manual rejoin', () => {

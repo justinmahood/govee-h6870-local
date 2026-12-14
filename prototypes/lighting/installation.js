@@ -32,13 +32,22 @@ export function installation(tree, hue, names = {}) {
     displays.p6 = { name: fixtures[6], ports: [6], light: clone(hue) };
     displays.hue = { name: names.hue || 'Accent lights', ports: [1, 2, 3, 4, 5, 8, 9, 10], light: clone(hue) };
   }
-  return { displays, rooms: {}, home: 'tree', nextId: 1 };
+  return { displays, spaces: {}, home: 'tree', nextId: 1 };
 }
 
-// A transient selection is an array of display IDs. Only named rooms and single
-// displays have a stable identity, so a one-off selection never creates a room.
+// Keep the v2 storage format readable across prototype revisions. Saved names
+// and IDs (including the last selected target) belong to the user.
+export function restorePreview({ rooms, ...state }) {
+  return { ...state, spaces: rooms ?? {} };
+}
+export function storedPreview({ spaces, ...state }) {
+  return { ...state, rooms: spaces };
+}
+
+// A transient selection is an array of display IDs. Only named spaces and single
+// displays have a stable identity, so a one-off selection never creates a space.
 export const members = (state, target) =>
-  Array.isArray(target) ? target : (state.rooms[target]?.ids ?? [target]);
+  Array.isArray(target) ? target : (state.spaces[target]?.ids ?? [target]);
 export const selection = (ids) => (ids.length === 1 ? ids[0] : ids);
 export const portsFor = (state, target) => members(state, target).flatMap((id) => state.displays[id].ports);
 export function available(state) {
@@ -56,20 +65,26 @@ export function addFixtures(state, ports, light) {
   }
   return ids;
 }
-export function saveRoom(state, ids, name, id = 'r' + state.nextId++) {
+export function saveSpace(
+  state,
+  ids,
+  name,
+  id = 'r' + state.nextId++,
+  backdrop = state.spaces[id]?.backdrop ?? 'indoor',
+) {
   if (new Set(ids).size < 2 || ids.some((k) => !state.displays[k])) throw Error('Choose two or more displays');
-  state.rooms[id] = { name, ids: [...new Set(ids)] };
+  state.spaces[id] = { name, ids: [...new Set(ids)], backdrop };
   return id;
 }
 
-// Replace the relevant room members as a unit. Every output keeps exactly one owner.
+// Replace the relevant space members as a unit. Every output keeps exactly one owner.
 function replace(state, oldIds, newIds) {
   for (const id of oldIds) delete state.displays[id];
-  for (const [id, room] of Object.entries(state.rooms)) {
-    room.ids = [...new Set(room.ids.flatMap((k) => (oldIds.includes(k) ? newIds : [k])))];
-    if (room.ids.length < 2) delete state.rooms[id];
+  for (const [id, space] of Object.entries(state.spaces)) {
+    space.ids = [...new Set(space.ids.flatMap((k) => (oldIds.includes(k) ? newIds : [k])))];
+    if (space.ids.length < 2) delete state.spaces[id];
   }
-  if (!state.displays[state.home] && !state.rooms[state.home])
+  if (!state.displays[state.home] && !state.spaces[state.home])
     state.home = newIds[0] ?? Object.keys(state.displays)[0];
 }
 export function combine(state, ids, name) {

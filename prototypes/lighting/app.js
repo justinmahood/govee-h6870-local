@@ -1,13 +1,15 @@
 import {
   clone,
   installation,
+  restorePreview,
+  storedPreview,
   fixtures,
   available,
   addFixtures,
   selection,
   members,
   portsFor,
-  saveRoom,
+  saveSpace,
   combine,
   separate,
   putAway,
@@ -18,7 +20,7 @@ import {
 } from './installation.js';
 import { icon } from './icons.js';
 import { looks, colors, artwork, sampler, clamp } from './looks.js';
-import { Room, defaults, example, initialTree, syntheticTree } from './room.js';
+import { Scene, defaults, example, initialTree, syntheticTree } from './room.js';
 import { PreviewPlayer, musicDefaults, modes, tracks, musicSampler, visualizerArt } from './music.js';
 
 const $ = (s) => document.querySelector(s);
@@ -58,15 +60,16 @@ function fresh() {
 }
 let state = fresh();
 try {
-  const data = JSON.parse(localStorage.getItem(store) ?? localStorage.getItem('lighting-preview-v1'));
-  if (data?.layout?.hue?.length === 10) {
+  const saved = JSON.parse(localStorage.getItem(store) ?? localStorage.getItem('lighting-preview-v1'));
+  if (saved?.layout?.hue?.length === 10) {
+    const data = restorePreview(saved);
     if (!data.displays && data.tree?.look) {
       Object.assign(data, installation(data.tree, data.hue, data.names));
       delete data.names;
       delete data.tree;
       delete data.hue;
     }
-    if (data.displays?.[data.home] || data.rooms?.[data.home]) state = data;
+    if (data.displays?.[data.home] || data.spaces?.[data.home]) state = data;
     state.music = { ...musicDefaults(), ...state.music };
   }
 } catch {}
@@ -78,7 +81,7 @@ const sourceName = () =>
   ({ sendspin: 'Music Assistant', wled: 'WLED AudioSync', file: 'Local file' })[player.source];
 function persist() {
   try {
-    localStorage.setItem(store, JSON.stringify(state));
+    localStorage.setItem(store, JSON.stringify(storedPreview(state)));
   } catch {
     notify('Changes will last until you close the page');
   }
@@ -100,7 +103,7 @@ function notify(text) {
 const canvas = document.createElement('canvas');
 canvas.id = 'stage';
 canvas.setAttribute('role', 'img');
-const room = new Room(canvas, tree);
+const scene = new Scene(canvas, tree);
 let page,
   panel = 'effects',
   target = state.home,
@@ -133,11 +136,11 @@ const shortList = (value) => {
   return list.slice(0, 2).map(label).join(' · ') + (list.length > 2 ? ' + ' + (list.length - 2) + ' more' : '');
 };
 const label = (value) =>
-  Array.isArray(value) ? value.length + ' displays' : esc((state.rooms[value] || state.displays[value]).name);
+  Array.isArray(value) ? value.length + ' displays' : esc((state.spaces[value] || state.displays[value]).name);
 const symbol = (value) =>
   Array.isArray(value)
     ? 'displays'
-    : state.rooms[value]
+    : state.spaces[value]
       ? 'spaces'
       : isTree(ports(value))
         ? 'tree'
@@ -181,7 +184,7 @@ function buttons(items, active, act, extra = '') {
     items
       .map(
         ([id, title]) =>
-          '<button data-act="' +
+          '<button type="button" data-act="' +
           act +
           '" data-id="' +
           id +
@@ -376,10 +379,10 @@ function music() {
     })
     .join('');
   const response = {
-    scroll: 'Waves of sound travel upward from the floor.',
-    spectrum: 'Sixteen frequency bands spread across the room.',
+    scroll: 'Waves of sound travel upward from the ground.',
+    spectrum: 'Sixteen frequency bands spread across the scene.',
     ripples: 'Bass hits send ripples up through the lights.',
-    vu: 'Bass and volume raise the light level from the floor.',
+    vu: 'Bass and volume raise the light level from the ground.',
     pulse: 'Bass, mids and highs brighten different heights.',
     look: 'Follows the full mix by default. Choose a band or turn response off in Create.',
   };
@@ -629,7 +632,7 @@ function control() {
   return (
     heading(
       label(target),
-      Array.isArray(target) || state.rooms[target] ? shortList(target) : '',
+      Array.isArray(target) || state.spaces[target] ? shortList(target) : '',
       ids().length > 1 ? 'targets' : '',
       sw,
     ) +
@@ -746,9 +749,7 @@ function placement() {
     icon('down', 19) +
     '</button>' +
     (same > 1
-      ? '<p class="tip">' +
-        same +
-        ' lights share this position. Select one and drag its marker in Floor plan.</p>'
+      ? '<p class="tip">' + same + ' lights share this position. Select one and drag its marker in Top view.</p>'
       : '') +
     '<div class="ranges">' +
     slider('x', 'Left / right', v[0], -3.1, 3.1, ' m', '', 0.01) +
@@ -757,20 +758,20 @@ function placement() {
     '</div>' +
     (layoutIndices().some((p) => p > 0)
       ? section('Starting positions') +
-        '<div class="pair"><button data-act="example">Example room</button><button data-act="bridge">Bridge layout</button></div>' +
-        '<p class="note">The room is an example. Bridge layout uses the original Hue coordinates, including shared positions. Edits stay on this browser.</p>'
+        '<div class="pair"><button data-act="example">Example layout</button><button data-act="bridge">Bridge layout</button></div>' +
+        '<p class="note">Bridge layout uses the original Hue coordinates, including shared positions. Edits stay on this browser.</p>'
       : '')
   );
 }
-function spaces() {
+function spatialLayout() {
   return (
     back() +
-    heading(arranging ? label(arranging) : 'Spatial layout', 'Shared coordinates · Example space') +
+    heading(arranging ? label(arranging) : 'Spatial layout', 'Shared positions · Preview only') +
     '<div class="work"><div class="visual">' +
     buttons(
       [
         ['orbit', icon('spaces', 18) + ' Orbit'],
-        ['floor', icon('move', 18) + ' Floor plan'],
+        ['floor', icon('move', 18) + ' Top view'],
       ],
       plan ? 'floor' : 'orbit',
       'view',
@@ -785,7 +786,7 @@ function spaces() {
 const back = () => `<button class="text back" data-act="setup">${icon('right', 16)}Setup</button>`;
 function setup() {
   const free = available(state);
-  const rooms = Object.keys(state.rooms);
+  const spaces = Object.keys(state.spaces);
   const several = ids().length > 1;
   return (
     heading(
@@ -811,10 +812,13 @@ function setup() {
     </div><div>
     ${
       several
-        ? section('Rooms', '<button class="text" data-act="new-room">' + icon('plus', 16) + 'New room</button>') +
-          (rooms.length
-            ? `<div class="card setup-list">${rooms.map((id) => item(id, 'manage-room')).join('')}</div>`
-            : `<button class="empty-room" data-act="new-room">${icon('spaces', 26)}<span><strong>Save a group you use often</strong><small>Coordinate displays now and arrange them whenever you’re ready.</small></span>${icon('right', 17)}</button>`)
+        ? section(
+            'Spaces',
+            '<button class="text" data-act="new-space">' + icon('plus', 16) + 'New space</button>',
+          ) +
+          (spaces.length
+            ? `<div class="card setup-list">${spaces.map((id) => item(id, 'manage-space')).join('')}</div>`
+            : `<button class="empty-space" data-act="new-space">${icon('spaces', 26)}<span><strong>Save a group you use often</strong><small>Group displays for a patio, front yard or holiday show.</small></span>${icon('right', 17)}</button>`)
         : ''
     }
     ${section('More options')}
@@ -946,7 +950,7 @@ function fact(key, value) {
 let pickingMusic = false,
   picks = [],
   purpose,
-  editingRoom = null;
+  editingSpace = null;
 function choose(value, forMusic = false) {
   $('#toast').classList.remove('visible');
   if (forMusic) {
@@ -960,11 +964,11 @@ function choose(value, forMusic = false) {
     }
   }
   sheet.close();
-  room.view = defaults();
+  scene.view = defaults();
   refresh();
 }
 function summary(id) {
-  if (state.rooms[id]) return shortList(id);
+  if (state.spaces[id]) return shortList(id);
   const d = light(id);
   return followsMusic(id)
     ? 'Music · ' + modes[state.music.mode]
@@ -976,14 +980,14 @@ const item = (id, action, active = false) => option(action, id, symbol(id), labe
 function picker(forMusic = false) {
   pickingMusic = forMusic;
   const value = forMusic ? musicTarget : target;
-  const rooms = Object.keys(state.rooms);
+  const spaces = Object.keys(state.spaces);
   modal(
     forMusic ? 'Sync music to' : 'Control',
     (ids().length > 1
       ? `<button class="wide pick-many" data-act="multi">${icon('displays', 19)}Choose several</button>`
       : '') +
-      (rooms.length
-        ? section('Rooms') + rooms.map((id) => item(id, 'pick', id === value)).join('') + section('Displays')
+      (spaces.length
+        ? section('Spaces') + spaces.map((id) => item(id, 'pick', id === value)).join('') + section('Displays')
         : '') +
       ids()
         .map((id) => item(id, 'pick', id === value))
@@ -996,15 +1000,15 @@ function picker(forMusic = false) {
 function selectMany(mode, initial = [], id = null) {
   picks = [...initial];
   purpose = mode;
-  editingRoom = id;
+  editingSpace = id;
   const [title, tip, button] = {
     music: ['Sync together', 'Pick the displays that should follow the music.', 'Sync selection'],
     control: [
       'Control together',
-      'Change these together for now. You can save them as a room later.',
+      'Control these together for now. Save them as a space anytime.',
       'Use selection',
     ],
-    room: ['Room members', 'Choose at least two displays. You can arrange them later.', 'Next'],
+    space: ['Displays in this space', 'Choose at least two displays. You can arrange them later.', 'Next'],
     combine: [
       'Combine displays',
       'Choose parts of one object. They will share a name and use the first selection’s look.',
@@ -1044,19 +1048,30 @@ function checkPicks() {
   btn.dataset.text ??= btn.textContent;
   btn.textContent = btn.dataset.text + (picks.length ? ' (' + picks.length + ')' : '');
   for (const row of rows) row.setAttribute('aria-pressed', picks.includes(row.dataset.id));
-  $('#accept-picks').disabled = picks.length < (['room', 'combine'].includes(purpose) ? 2 : 1);
+  $('#accept-picks').disabled = picks.length < (['space', 'combine'].includes(purpose) ? 2 : 1);
   $('[data-act="all"]').textContent = rows.length === picks.length ? 'Clear all' : 'Select all';
 }
-function roomName() {
-  const existing = state.rooms[editingRoom];
-  const defaultName = Object.keys(state.rooms).length
-    ? 'Room ' + (Object.keys(state.rooms).length + 1)
-    : 'Living room';
+function spaceName() {
+  const existing = state.spaces[editingSpace];
+  const names = new Set(Object.values(state.spaces).map((space) => space.name));
+  let number = 1;
+  while (names.has('Space ' + number)) number++;
   nameSheet(
-    'Name your room',
-    existing?.name ?? defaultName,
-    'save-room',
-    existing ? 'Save changes' : 'Save room',
+    'Name your space',
+    existing?.name ?? 'Space ' + number,
+    'save-space',
+    existing ? 'Save changes' : 'Save space',
+    `<div class="backdrop-choice" role="group" aria-label="Preview backdrop">
+      Preview backdrop
+      ${buttons(
+        [
+          ['indoor', icon('spaces', 17) + ' Indoor'],
+          ['outdoor', icon('tree', 17) + ' Outdoor'],
+        ],
+        existing?.backdrop ?? 'indoor',
+        'backdrop',
+      )}
+    </div>`,
   );
 }
 function enteredName() {
@@ -1083,18 +1098,18 @@ let priorMusic = [];
 function rememberMusic() {
   priorMusic = ports(musicTarget);
 }
-function changeRoom(id) {
+function changeSpace(id) {
   pickingMusic = false;
-  selectMany('room', id ? chosen(id) : [], id);
+  selectMany('space', id ? chosen(id) : [], id);
 }
-function editRoom(id) {
+function editSpace(id) {
   modal(
     label(id),
     `<p class="note">${summary(id)}</p>
-    <button class="wide primary" data-act="open-room" data-id="${id}">Control room</button>
+    <button class="wide primary" data-act="open-space" data-id="${id}">Control space</button>
     <button class="wide" data-act="arrange" data-id="${id}">${icon('spaces', 18)} Arrange in 3D</button>
-    <button class="wide" data-act="members" data-id="${id}">Edit name and members</button>
-    <button class="wide" data-act="remove-room" data-id="${id}">Remove room</button>`,
+    <button class="wide" data-act="members" data-id="${id}">Edit space</button>
+    <button class="wide" data-act="remove-space" data-id="${id}">Remove space</button>`,
   );
 }
 function confirmChange(title, note, action, id, text) {
@@ -1143,40 +1158,45 @@ const organization = {
           'beforebegin',
           '<p class="note caution">This replaces ' +
             picks.map(label).join(', ') +
-            ' in all rooms. Rooms left with one display will be removed.</p>',
+            ' in all spaces. Spaces left with one display will be removed.</p>',
         );
-    } else if (purpose === 'room') roomName();
+    } else if (purpose === 'space') spaceName();
     else choose(selection(picks), purpose === 'music');
   },
   remember() {
     pickingMusic = page === 'music';
     picks = [...chosen(pickingMusic ? musicTarget : target)];
-    editingRoom = null;
-    roomName();
+    editingSpace = null;
+    spaceName();
   },
-  'save-room'() {
+  backdrop(id) {
+    for (const button of sheet.querySelectorAll('[data-act="backdrop"]'))
+      button.setAttribute('aria-pressed', button.dataset.id === id);
+  },
+  'save-space'() {
     const name = enteredName();
     if (!name) return;
-    const roomId = saveRoom(state, picks, name, editingRoom ?? undefined);
+    const backdrop = sheet.querySelector('[data-act="backdrop"][aria-pressed="true"]').dataset.id;
+    const spaceId = saveSpace(state, picks, name, editingSpace ?? undefined, backdrop);
     persist();
     if (page === 'setup') {
       sheet.close();
       refresh();
-    } else choose(roomId, pickingMusic);
-    notify('Room saved');
+    } else choose(spaceId, pickingMusic);
+    notify('Space saved');
   },
-  'new-room'() {
-    changeRoom();
+  'new-space'() {
+    changeSpace();
   },
-  members: changeRoom,
-  'manage-room': editRoom,
-  'open-room'(id) {
+  members: changeSpace,
+  'manage-space': editSpace,
+  'open-space'(id) {
     choose(id);
     go('control');
   },
-  'remove-room'(id) {
+  'remove-space'(id) {
     confirmChange(
-      'Remove room?',
+      'Remove space?',
       'Your displays and their settings will stay available.',
       'confirm-remove',
       id,
@@ -1186,7 +1206,7 @@ const organization = {
   'confirm-remove'(id) {
     if (target === id) target = chosen(id)[0];
     if (musicTarget === id) musicTarget = [...chosen(id)];
-    delete state.rooms[id];
+    delete state.spaces[id];
     if (state.home === id) state.home = chosen()[0];
     persist();
     sheet.close();
@@ -1228,7 +1248,7 @@ const organization = {
   remove() {
     confirmChange(
       'Remove from preview?',
-      'You can add these lights again. Their lighting settings will reset. Rooms left with one display will be removed.',
+      'You can add these lights again. Their lighting settings will reset. Spaces left with one display will be removed.',
       'confirm-away',
       display,
       'Remove',
@@ -1253,7 +1273,7 @@ const organization = {
     go('control');
   },
   arrange(id) {
-    arranging = state.rooms[id] ? id : null;
+    arranging = state.spaces[id] ? id : null;
     selected = layoutIndices()[0];
     priorLayout = null;
     plan = true;
@@ -1287,7 +1307,7 @@ function quickActions(value) {
   if (!list.length && !Array.isArray(value)) return '';
   return (
     `<div class="quick-actions">
-    ${Array.isArray(value) ? `<button data-act="remember">${icon('spaces', 16)}Save as room</button>` : ''}
+    ${Array.isArray(value) ? `<button data-act="remember">${icon('spaces', 16)}Save as a space</button>` : ''}
     ${list.length ? `<button data-act="override">${icon('devices', 16)}${active.length ? 'Adjust again' : 'Adjust one light'}</button>` : ''}
     </div>` +
     active
@@ -1400,7 +1420,9 @@ const overrideActions = {
 };
 function refresh() {
   seeking = false;
-  main.innerHTML = { control, music, spaces, displays, designer, setup, devices: equipment }[page]();
+  main.innerHTML = { control, music, spaces: spatialLayout, displays, designer, setup, devices: equipment }[
+    page
+  ]();
   $('.viewer')?.append(canvas);
   canvas.setAttribute('aria-label', 'Lighting preview');
   paintArt();
@@ -1424,11 +1446,11 @@ function navigate() {
   let key = location.hash.slice(1);
   if (key === 'create') key = 'designer';
   page = Object.hasOwn(pages, key) || secondary.includes(key) ? key : 'control';
-  if (arranging && !state.rooms[arranging]) arranging = null;
+  if (arranging && !state.spaces[arranging]) arranging = null;
   if (page === 'spaces' && !layoutIndices().includes(selected)) selected = layoutIndices()[0];
   if (page !== 'spaces') priorLayout = null;
   if (page === 'designer') draft = designFromTarget();
-  room.view = defaults();
+  scene.view = defaults();
   drag = null;
   highlight = null;
   nav();
@@ -1473,7 +1495,7 @@ function settings() {
   modal(
     'Preview settings',
     '<div class="card">' +
-      fact('Room', 'Illustrative layout') +
+      fact('Space', 'Illustrative layout') +
       fact('Tree', model.tree ? '500 scanned points' : 'Simulated') +
       fact('Hue', model.hue ? '10 mapped channels' : 'Simulated') +
       '<button class="row fact" data-act="still" aria-pressed="' +
@@ -1515,12 +1537,13 @@ function designValue() {
   return { ...copy(draft.look), id: 'custom', name: 'Custom look', speed: draft.speed, reverse: draft.reverse };
 }
 
-function nameSheet(title, value, action, button) {
+function nameSheet(title, value, action, button, options = '') {
   modal(
     title,
     '<form><input class="name" value="' +
       esc(value) +
       '" aria-label="Name" maxlength="24" required>' +
+      options +
       '<button type="submit" class="primary wide" data-act="' +
       action +
       '">' +
@@ -1562,7 +1585,7 @@ const actions = {
   reset() {
     modal(
       'Reset this preview?',
-      '<p class="note">Return to just the tree and clear saved looks, rooms and placements on this browser.</p>' +
+      '<p class="note">Return to just the tree and clear saved looks, spaces and placements on this browser.</p>' +
         '<div class="pair actions"><button data-act="close">Cancel</button><button class="primary" data-act="clear">Reset</button></div>',
     );
   },
@@ -1665,7 +1688,7 @@ const actions = {
     }
   },
   'reset-camera'() {
-    room.view = defaults();
+    scene.view = defaults();
     dirty = true;
   },
   expand: toggleFull,
@@ -1790,7 +1813,7 @@ document.addEventListener('change', ({ target: input }) => {
 function near(x, y, candidates) {
   let found = -1,
     distance = 23;
-  room.handles.forEach(([u, v], i) => {
+  scene.handles.forEach(([u, v], i) => {
     if (!candidates.includes(i)) return;
     const d = Math.hypot(u - x, v - y);
     if (d < distance || (d === distance && i === selected)) {
@@ -1803,14 +1826,14 @@ function near(x, y, candidates) {
 let tapped = -1;
 canvas.onpointerdown = (e) => {
   tapped = -1;
-  if (!e.isPrimary || e.button !== 0 || !room.handles) return;
+  if (!e.isPrimary || e.button !== 0 || !scene.handles) return;
   const x = e.offsetX,
     y = e.offsetY,
     hit = near(x, y, page === 'spaces' ? layoutIndices() : tappableLights());
-  drag = { id: e.pointerId, x, y, hit, ...room.view, plan: page === 'spaces' && plan, moved: false };
+  drag = { id: e.pointerId, x, y, hit, ...scene.view, plan: page === 'spaces' && plan, moved: false };
   if (drag.plan && hit >= 0) {
     selected = hit;
-    drag.origin = room.handles[hit];
+    drag.origin = scene.handles[hit];
     dirty = true;
   }
   canvas.setPointerCapture(e.pointerId);
@@ -1823,13 +1846,13 @@ canvas.onpointermove = (e) => {
   if (drag.plan) {
     if (drag.hit < 0) return;
     if (!drag.moved) layoutChange();
-    const [x, y] = room.cam.ground(drag.origin[0] + dx, drag.origin[1] + dy, lamp()[2]);
+    const [x, y] = scene.cam.ground(drag.origin[0] + dx, drag.origin[1] + dy, lamp()[2]);
     lamp()[0] = x;
     lamp()[1] = y;
   } else {
     const yaw = drag.yaw - dx * 0.008;
-    room.view.yaw = page === 'displays' ? yaw : clamp(yaw, 0.06, 1.49);
-    room.view.pitch = clamp(drag.pitch + dy * 0.007, 0.13, 1.28);
+    scene.view.yaw = page === 'displays' ? yaw : clamp(yaw, 0.06, 1.49);
+    scene.view.pitch = clamp(drag.pitch + dy * 0.007, 0.13, 1.28);
   }
   drag.moved = true;
   dirty = true;
@@ -1841,8 +1864,10 @@ canvas.onpointerup = (e) => {
 };
 canvas.onclick = () => {
   if (tapped < 1) return;
-  const [x, y] = room.handles[tapped];
-  const overlap = tappableLights().filter((p) => Math.hypot(room.handles[p][0] - x, room.handles[p][1] - y) < 6);
+  const [x, y] = scene.handles[tapped];
+  const overlap = tappableLights().filter(
+    (p) => Math.hypot(scene.handles[p][0] - x, scene.handles[p][1] - y) < 6,
+  );
   pickOverride(overlap);
   tapped = -1;
 };
@@ -1875,16 +1900,17 @@ function frame(now) {
     refresh();
   }
   const visible = activeTarget();
+  const space = state.spaces[visible];
   const visibleIds = chosen(visible);
   const active = ports(visible);
   const scope =
-    page === 'spaces' || page === 'devices'
-      ? 'room'
+    page === 'spaces' || page === 'devices' || space
+      ? 'space'
       : isTree(active)
         ? 'tree'
         : active.length === 1
           ? 'lamp'
-          : 'room';
+          : 'space';
   let animate = false;
   const samples = {};
   for (const k of ids()) {
@@ -1912,8 +1938,9 @@ function frame(now) {
     }
   }
   if (!dirty && !animate) return;
-  room.render({
+  scene.render({
     scope,
+    outdoor: space?.backdrop === 'outdoor',
     plan: page === 'spaces' && plan,
     layout: state.layout,
     selection: selected,
