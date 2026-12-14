@@ -301,7 +301,14 @@ def _read_dotenv_var(key: str) -> str:
         and (project / "pyproject.toml").is_file()
         and (root / "pyproject.toml").is_file()
     ):
-        candidates.append(root / ".env")
+        repo_env = root / ".env"
+        try:
+            same_file = repo_env.samefile(candidates[0])
+        except OSError:
+            # Either file can be missing, including the local override.
+            same_file = False
+        if not same_file:
+            candidates.append(repo_env)
     for path in candidates:
         if not path.is_file():
             continue
