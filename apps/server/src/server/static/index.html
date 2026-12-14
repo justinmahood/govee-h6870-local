@@ -31,13 +31,13 @@
 
           <div class="device-bar">
             <select id="devSelect" class="device-select" aria-label="Select strand or group"></select>
-            <button id="btnDiscover" class="sec" type="button" title="Scan local LAN for Govee H6870 strands">
+            <button id="btnDiscover" class="sec" type="button" hidden>
               <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <circle cx="12" cy="12" r="2"></circle>
                 <path d="M16.24 7.76a6 6 0 0 1 0 8.49m-8.48-.01a6 6 0 0 1 0-8.49"></path>
                 <path d="M19.07 4.93a10 10 0 0 1 0 14.14m-14.14 0a10 10 0 0 1 0-14.14"></path>
               </svg>
-              <span>Discover LAN</span>
+              <span>Discover devices</span>
             </button>
           </div>
         </div>
@@ -95,6 +95,7 @@
         </div>
 
         <div id="commandError" role="alert" hidden></div>
+        <div id="discoveryError" role="alert" hidden></div>
 
         <!-- Primary Navigation -->
         <nav class="nav-tabs" role="tablist" aria-label="Workspace navigation">
@@ -102,7 +103,7 @@
             Control
           </button>
           <button class="tab" role="tab" aria-selected="false" data-tab="scenes" type="button">
-            Scenes <span id="tabSceneCount" class="tab-count">161</span>
+            Scenes <span id="tabSceneCount" class="tab-count"></span>
           </button>
           <button class="tab" role="tab" aria-selected="false" data-tab="designer" type="button">
             Designer
@@ -368,11 +369,11 @@
       <div class="card">
         <div class="card-hdr">
           <div class="card-title-group">
-            <h2>Onboard H6870 Firmware Scenes</h2>
-            <p class="card-sub">161 hardware-native scenes running directly on the Govee MCU (0% host streaming CPU)</p>
+            <h2>Onboard Scenes</h2>
+            <p class="card-sub">These scenes run directly on the controller.</p>
           </div>
           <div class="row">
-            <span id="sceneCountBadge" class="count-badge">161 scenes</span>
+            <span id="sceneCountBadge" class="count-badge"></span>
             <button id="btnExitScene" class="warn mini-btn" type="button" disabled>Exit Scene</button>
           </div>
         </div>
@@ -682,8 +683,8 @@
                   <div class="cam-crosshair" aria-hidden="true"><div class="cam-ring"></div></div>
                 </div>
                 <div class="prog-wrap" style="margin-top:8px">
-                  <progress id="prog" value="0" max="243"></progress>
-                  <span id="lblProg" class="slider-val" style="width:64px">0 / 243</span>
+                  <progress id="prog" value="0" max="1"></progress>
+                  <span id="lblProg" class="slider-val" style="width:64px"></span>
                 </div>
                 <div class="row" style="margin-top:10px">
                   <button id="btnCam" class="sec" type="button">Start Tripod Camera</button>
@@ -763,20 +764,17 @@
 
           <div class="divider"></div>
 
-          <div class="row">
-            <select id="addDriver" aria-label="Device type">
-              <option value="h6870">H6870 LAN</option>
-              <option value="virtual">Virtual RGB</option>
-            </select>
-            <label id="addPixels" hidden>
-              <input id="txtAddPixels" class="mono-input" type="number" min="1" max="4096" step="1" value="37" required style="width:90px" />
-              pixels
-            </label>
-            <input id="txtAddIp" class="mono-input" type="text" placeholder="192.168.1.50" style="width:155px" aria-label="Device LAN IP address" />
-            <input id="txtAddName" type="text" placeholder="Optional name (e.g. Living Room Tree)" style="flex:1;min-width:170px;max-width:260px" aria-label="Optional device name" />
-            <button id="btnAddDevice" class="sec" type="button">Add Device</button>
-            <span id="addDevStatus" class="card-sub" role="status"></span>
-          </div>
+          <form id="driverSetup">
+            <fieldset id="driverControls" disabled>
+              <legend class="section-label">Add a device</legend>
+              <label>Device type<select id="addDriver"></select></label>
+              <button id="btnScanDriver" class="sec" type="button" hidden>Scan selected driver</button>
+              <div id="driverFields"></div>
+              <label>Name (optional)<input id="txtAddName" type="text" maxlength="80" placeholder="Living room" /></label>
+              <button id="btnAddDevice" class="sec" type="submit">Add Device</button>
+            </fieldset>
+            <span id="addDevStatus" class="card-sub" role="status">Loading device drivers…</span>
+          </form>
         </div>
       </div>
     </section>
@@ -814,6 +812,7 @@
 
   <script src="./static/mapper_live.js"></script>
   <script src="./static/light_commands.js"></script>
+  <script src="./static/driver_setup.js"></script>
   <script src="./static/app.js"></script>
 </body>
 </html>

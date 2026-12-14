@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from _thread import LockType
+from collections.abc import Iterable
 import threading
 from typing import Any
 
@@ -100,7 +101,7 @@ def _validate_builtin(config: DriverConfig) -> None:
 
 
 def bind_builtin_drivers(
-    registry: DriverRegistry,
+    registry: DriverRegistry, *, builtins: Iterable[str] | None = None,
 ) -> tuple[DriverRegistry, OnboardScenes]:
     """Preserve host registrations and load scenes only for an enabled provider."""
     def h6870(config: DriverConfig) -> DeviceDriver:
@@ -109,10 +110,10 @@ def bind_builtin_drivers(
     def virtual(config: DriverConfig) -> DeviceDriver:
         return VirtualDriver(config.options["pixel_count"], reverse=config.reverse)
 
-    drivers = registry._copy()
+    drivers = registry._copy(builtins=builtins)
     if "virtual" in drivers:
-        drivers._bind_builtin("virtual", virtual, _validate_builtin)
+        drivers._bind_builtin("virtual", virtual, _validate_builtin, label="Virtual RGB")
     if CONTROL_AVAILABLE and "h6870" in drivers:
-        drivers._bind_builtin("h6870", h6870, _validate_builtin, discover=_discover_lan)
+        drivers._bind_builtin("h6870", h6870, _validate_builtin, label="H6870 LAN", discover=_discover_lan)
         return drivers, SceneCatalog()
     return drivers, _EmptyScenes()

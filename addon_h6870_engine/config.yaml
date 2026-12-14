@@ -25,6 +25,9 @@ options:
   default_fps: 30
   max_fps: 50
   auto_discover: true
+  builtin_drivers:
+    - h6870
+    - virtual
   sendspin_enabled: true
   sendspin_url: "ws://localhost:8927/sendspin"
   sendspin_name: "Christmas Tree Lights"
@@ -41,6 +44,8 @@ schema:
   default_fps: int(5,50)
   max_fps: int(10,50)
   auto_discover: bool
+  builtin_drivers:
+    - list(h6870|virtual)
   sendspin_enabled: bool
   sendspin_url: str
   sendspin_name: str

@@ -73,7 +73,7 @@ class H6870StopEffectButton(H6870BaseEntity, ButtonEntity):
 
 
 class H6870DiscoverButton(H6870HubEntity, ButtonEntity):
-    """Trigger a LAN UDP discovery scan on the Govee H6870 Local Engine."""
+    """Scan with the engine's enabled discovery providers."""
 
     _attr_entity_category = EntityCategory.CONFIG
     _attr_translation_key = "discover_lan"
@@ -83,6 +83,10 @@ class H6870DiscoverButton(H6870HubEntity, ButtonEntity):
         super().__init__(client)
         prefix = entry_id or client.entry_id or "engine"
         self._attr_unique_id = f"{prefix}_discover"
+
+    @property
+    def available(self) -> bool:
+        return super().available and self._client.supports_discovery
 
     async def async_press(self) -> None:
         await self._client.async_discover()

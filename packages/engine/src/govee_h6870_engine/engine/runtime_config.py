@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from .registration import copy_config
+from .registration import configured_builtins, copy_config
 
 
 def default_data_dir() -> Path:
@@ -20,9 +20,12 @@ class RuntimeConfig:
     auto_discover: bool = True
     data_dir: Path = field(default_factory=default_data_dir)
     devices: list[dict[str, Any]] = field(default_factory=list)
+    builtin_drivers: list[str] | None = None
 
     def __post_init__(self) -> None:
         self._validate()
+        if self.builtin_drivers is not None:
+            self.builtin_drivers = configured_builtins(self.builtin_drivers)
 
     def _validate(self) -> None:
         for name in ("default_fps", "max_fps"):
@@ -44,4 +47,5 @@ class RuntimeConfig:
             "auto_discover": self.auto_discover,
             "data_dir": str(self.data_dir),
             "devices": copy_config(self.devices),
+            **({"builtin_drivers": configured_builtins(self.builtin_drivers)} if self.builtin_drivers is not None else {}),
         }

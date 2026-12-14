@@ -106,7 +106,7 @@
         "name": "Stop Effect"
       },
       "discover_lan": {
-        "name": "Discover LAN Devices"
+        "name": "Discover Devices"
       },
       "reconnect_sendspin": {
         "name": "Reconnect Sendspin"
@@ -167,8 +167,8 @@
       "description": "Exit any active onboard scene or 3D stream and return the lights to solid color."
     },
     "discover": {
-      "name": "Discover H6870 Devices",
-      "description": "Trigger a LAN UDP scan on the H6870 Engine Add-on to detect newly connected strands."
+      "name": "Discover Devices",
+      "description": "Scan for new devices using the engine's enabled discovery providers."
     }
   }
 }

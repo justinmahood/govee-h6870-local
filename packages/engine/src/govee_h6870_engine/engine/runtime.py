@@ -19,7 +19,7 @@ from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 from .config import EngineConfig
 from .designer import DEFAULT_PREVIEW_PIXELS, DesignerSession, LiveAudio
 from .device_manager import DeviceManager, ManagedDevice
-from .driver_registry import DriverRegistry
+from .driver_registry import DriverInfo, DriverRegistry
 from .groups import VALID_ARRANGEMENTS, StrandGroup
 from .inputs import AudioInput, AudioSource, PixelInput
 from .live_calibration import LiveCalibrationSession
@@ -417,6 +417,12 @@ class EngineRuntime:
             raise EngineNotRunningError("The engine is not running")
         if self._loop is not asyncio.get_running_loop():
             raise RuntimeError("Use the engine on the loop that started it")
+
+    @property
+    def drivers(self) -> tuple[DriverInfo, ...]:
+        """Describe enabled drivers without inspecting individual devices or running discovery."""
+        self.require_running()
+        return self.manager._drivers._descriptions()
 
     @property
     def devices(self) -> Mapping[str, RuntimeTarget]:

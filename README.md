@@ -29,6 +29,11 @@ Open [localhost:8099](http://localhost:8099). If discovery fails, add the strand
 
 The same options work with `python -m govee_h6870.server`. To host the [aiohttp application](docs/ARCHITECTURE.md#server-application) yourself, import `create_app` from `govee_h6870.server`. The previous `govee_h6870.engine.server` module still works for existing launch scripts and imports.
 
+For a virtual-only server, use a fresh data directory and add `--builtin-drivers virtual`
+to the command above. This disables Govee LAN registration, discovery and the
+onboard catalog. The bridges have their own settings. See
+[driver selection](docs/ARCHITECTURE.md#select-built-in-drivers) for other configurations.
+
 Virtual WLED keeps its MAC in `wled_identity.json` across strand changes. If you already paired a client, [save the previous MAC before upgrading](docs/ARCHITECTURE.md#virtual-wled) to avoid rediscovery.
 
 Keep engine and bridge ports on a trusted network. The engine's direct HTTP and WebSocket listeners have no built-in authentication, including when the Home Assistant sidebar uses Ingress.
@@ -43,6 +48,12 @@ Keep engine and bridge ports on a trusted network. The engine's direct HTTP and 
 | **3D Map & Setup** | Register a device, inspect the default cone model, capture a camera map, or export an xLights model. |
 
 To try an effect without hardware, open **3D Map & Setup**, choose **Virtual RGB**, enter a pixel count (1–4096) and click **Add Device**. Under **Control**, turn the strand on and choose a color or stream. The preview strip shows its displayed pixels. You can add it to a group with physical strands and select it again to inspect its part of the running effect.
+
+The **Add a device** form lists the drivers enabled by the server. For an
+[application driver](docs/ARCHITECTURE.md#register-an-application-driver), enter
+a stable device ID and the requested settings. Drivers without a field declaration
+accept a JSON object. The server stores these settings in plain text, so keep
+credentials out of the form.
 
 For camera capture from a phone, open the Web UI over HTTPS, for example through Home Assistant Ingress on an HTTPS Home Assistant instance. To prevent automatic takeover while mapping, select **Off (Manual)** under **Live Sync Priority** on each strand. Turning Live Sync off on a group only pauses unified music for that group. Its members can still follow other groups or direct inputs.
 

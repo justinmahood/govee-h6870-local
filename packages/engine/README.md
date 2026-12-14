@@ -5,6 +5,29 @@ includes virtual outputs, custom drivers, groups, presets, mapping, events and
 live audio and RGB inputs. It requires only the rendering library. The host
 owns the event loop and any listeners.
 
+## Describe registration options
+
+An application can declare a display label and public fields when it registers a
+factory. For example, given a factory named `open_panel` and a registry named `drivers`,
+
+```python
+from govee_h6870_engine import DriverOption
+
+drivers.register("panel", open_panel, label="RGB panel", options=[
+    DriverOption("address", "Controller address"),
+    DriverOption("width", "Width", "integer", minimum=1, maximum=64),
+    DriverOption("serpentine", "Serpentine wiring", "boolean", required=False),
+])
+```
+
+The running engine exposes immutable `runtime.drivers` descriptions without
+calling factories or discovery providers. Each declared option accepts a
+nonblank string, integer or boolean. The engine rejects unknown fields,
+missing required fields and invalid values before calling the driver validator.
+Use `options=[]` for a driver with no settings. Omit the declaration for drivers
+that accept arbitrary JSON objects, including nested data. Keep private credentials
+in the host. Persisted options are plain text.
+
 ## Installation
 
 For virtual and custom drivers, install these two projects from the checkout.
@@ -39,6 +62,11 @@ it finds the control library. Without it, a request for that driver or a saved
 LAN device fails with an installation hint before startup opens any devices
 or rewrites the inventory. Pass an iterable of enabled names to `builtins`.
 Mappings of names to flags are rejected.
+
+Use `RuntimeConfig(builtin_drivers=["virtual"])` to narrow the built-ins
+for one runtime, or `builtin_drivers=[]` for application drivers only.
+Omitting the setting keeps the host registry's selection. A runtime cannot
+enable a built-in excluded by the host or change the host's registry.
 
 To use only your own drivers, create `registry = DriverRegistry(builtins=())`,
 register your factories and pass `drivers=registry` to the runtime.

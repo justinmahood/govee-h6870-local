@@ -130,7 +130,14 @@
   }
 
   function deviceLabel(d) {
-    return d.driver === 'virtual' ? `Virtual RGB · ${capabilities(d).pixel_count} pixels` : d.ip;
+    if (!d.driver || d.driver === 'h6870') return d.ip || d.sku || 'H6870';
+    const driver = driverSetup.lookup(d.driver);
+    return `${driver?.label || d.sku || d.driver} · ${capabilities(d).pixel_count} pixels`;
+  }
+
+  function setupHint() {
+    if (!driverSetup.enabled) return 'No device drivers are enabled.';
+    return $('btnDiscover').hidden ? 'Add a device in 3D Map & Setup.' : 'Discover devices or add one in 3D Map & Setup.';
   }
 
   function targetApiBase(t) {
@@ -170,7 +177,7 @@
     },
     streamFps: {
       title: 'Stream Frame Rate (10–50 FPS)',
-      html: 'Target LAN UDP frame rate sent to the H6870 controller.<span class="dir"><strong>30 FPS:</strong> smooth and reliable on busy Wi-Fi.</span><span class="dir"><strong>40–50 FPS:</strong> ultra-fluid motion if your tree has strong Wi-Fi signal.</span>'
+      html: 'Target frame rate for streamed effects. Start at 30 FPS and increase it if your controller and connection can keep up.'
     },
     syncArbiter: {
       title: 'Frame Arbiter Priority',
@@ -440,6 +447,7 @@
     };
     const isGrp = d && d.kind === 'unified_group';
     const caps = capabilities(d);
+    const driverLabel = driverSetup.lookup(d?.driver)?.label || d?.driver || 'H6870 LAN';
     const countLabel = `${caps.pixel_count ?? 0} logical` +
       (caps.calibration_pixel_count ? ` (${caps.calibration_pixel_count} scan addresses)` : '');
     const hwRows = d ? (isGrp ? [
@@ -451,8 +459,9 @@
       ['Engine mode', `${d.on ? 'ON' : 'OFF'} / ${d.mode}`],
     ] : [
       ['Device', d.name],
-      ['Model / SKU', d.sku || 'H6870'],
-      ...(d.ip ? [['LAN Address', `${d.ip}:4003`]] : []),
+      ['Driver', driverLabel],
+      ...(d.sku && d.sku !== d.driver && d.sku !== driverLabel ? [['Model / SKU', d.sku]] : []),
+      ...(d.ip ? [['LAN Address', !d.driver || d.driver === 'h6870' ? `${d.ip}:4003` : d.ip]] : []),
       ['LEDs', countLabel],
       ['3D Geometry', d.has_camera_map ? 'Calibrated Camera 3D' : 'Parametric Cone Spiral'],
       ...(caps.status_readback ? [
@@ -522,8 +531,9 @@
     strip.style.display = 'flex';
     const devPills = devices.map((dev, idx) => {
       const isSel = dev.id === selectedId;
-      const dotCls = dev.reachable === false ? 'warn' : (dev.on ? 'ok' : '');
-      const modeLbl = dev.reachable === false ? 'offline' : (dev.on ? dev.mode : 'off');
+      const offline = capabilities(dev).status_readback && dev.reachable === false;
+      const dotCls = offline ? 'warn' : (dev.on ? 'ok' : '');
+      const modeLbl = offline ? 'offline' : (dev.on ? dev.mode : 'off');
       return `<button type="button" class="strand-pill ${isSel ? 'selected' : ''}" data-sid="${esc(dev.id)}" title="Switch to ${esc(dev.name)} (${esc(deviceLabel(dev))})">
         <span class="strand-idx">#${idx + 1}</span>
         <span class="dot ${dotCls}"></span>
@@ -553,7 +563,7 @@
   function renderStrandManagement(force = false) {
     const box = $('strandMgmtList');
     if (!box) return;
-    const sig = devices.map(d => `${d.id}:${d.name}:${deviceLabel(d)}:${capabilities(d).pixel_count}:${d.reverse}:${d.turns}:${d.top_down}:${d.id === selectedId}`).join('|');
+    const sig = devices.map(d => `${d.id}:${d.name}:${deviceLabel(d)}:${capabilities(d).pixel_count}:${d.reverse}:${d.turns}:${d.top_down}:${d.id === selectedId}`).join('|') || setupHint();
     if (!force && sig === _lastMgmtSig) {
       return;
     }
@@ -564,7 +574,7 @@
     }
     _lastMgmtSig = sig;
     if (!devices.length) {
-      box.innerHTML = '<div class="info-box">No strands registered yet. Click Discover LAN or add a device below.</div>';
+      box.innerHTML = '<div class="info-box">' + esc(setupHint()) + '</div>';
       return;
     }
     let offset = 0;
@@ -848,12 +858,13 @@
     const caps = capabilities(d);
     const bounds = caps.kelvin_range;
     $('solidTitle').textContent = bounds ? 'Solid Color & White' : 'Solid Color';
-    $('solidDescription').textContent = d?.driver === 'virtual' ? deviceLabel(d)
+    $('solidDescription').textContent = d?.driver && d.driver !== 'h6870' ? deviceLabel(d)
       : d ? `${caps.pixel_count ?? 0} logical pixels` : 'Select a strand or group to control its color';
     $('whiteControls').hidden = !bounds;
     if (bounds) {
       const slider = $('rngKelvin');
       [slider.min, slider.max] = bounds;
+      slider.step = bounds.every(k => k % 100 === 0) ? 100 : 1;
       slider.value = d.kelvin || 2700;
       $('lblKelvin').textContent = slider.value + 'K';
       document.querySelectorAll('.kelvin-quick').forEach(btn => {
@@ -924,7 +935,7 @@
     updateDesTreeBtn();
 
     if (!d) {
-      $('ownerLabel').textContent = 'Add a device in 3D Map & Setup or discover LAN';
+      $('ownerLabel').textContent = setupHint();
       $('ownerPill').className = 'owner-pill';
       $('ownerDot').className = 'dot warn';
       $('btnPowerToggle').classList.remove('on');
@@ -1235,17 +1246,24 @@
   // ---------- Wire Global & Control Events ----------
   $('devSelect').onchange = e => selectStrand(e.target.value);
 
-  $('btnDiscover').onclick = async () => {
-    const btn = $('btnDiscover');
-    btn.disabled = true;
+  async function discover(filter) {
+    const error = $('discoveryError');
+    error.hidden = true;
+    $('btnDiscover').disabled = $('btnScanDriver').disabled = true;
     try {
-      const r = await api('./api/discover', {});
-      devices = r.devices || [];
+      const r = await api('./api/discover', filter);
+      if (r.error || !Array.isArray(r.devices)) throw new Error(r.error || 'Discovery failed.');
+      devices = r.devices;
       renderUI();
+    } catch (e) {
+      error.textContent = e.message;
+      error.hidden = false;
     } finally {
-      btn.disabled = false;
+      $('btnDiscover').disabled = $('btnScanDriver').disabled = false;
     }
-  };
+  }
+  $('btnDiscover').onclick = () => discover({});
+  $('btnScanDriver').onclick = () => discover({ driver: $('addDriver').value });
 
   $('btnPowerToggle').onclick = () => {
     const d = currentDev();
@@ -1528,43 +1546,14 @@
   $('btnApplyCustomPal').onclick = () => sendCmd({ custom_colors: [$('cp1').value, $('cp2').value, $('cp3').value] });
   $('btnClearCustomPal').onclick = () => sendCmd({ palette: 'Default' });
 
-  $('addDriver').onchange = () => {
-    const virtual = $('addDriver').value === 'virtual';
-    $('txtAddIp').hidden = virtual;
-    $('addPixels').hidden = !virtual;
-    $('addDevStatus').textContent = '';
-  };
-  $('addDriver').onchange();
-
-  $('btnAddDevice').onclick = async () => {
-    const virtual = $('addDriver').value === 'virtual';
-    const pixels = $('txtAddPixels');
-    const ip = $('txtAddIp').value.trim();
-    const name = $('txtAddName').value.trim();
-    if (virtual && !pixels.reportValidity()) return;
-    if (!virtual && !ip) { $('addDevStatus').textContent = 'Enter a LAN IP address.'; return; }
-    $('addDevStatus').textContent = 'Adding...';
-    $('btnAddDevice').disabled = true;
-    try {
-      const payload = virtual ? { driver: 'virtual', pixel_count: pixels.valueAsNumber } : { ip };
-      if (name) payload.name = name;
-      const r = await api('./api/devices', payload);
-      if (r.error) {
-        $('addDevStatus').textContent = r.error;
-        return;
-      }
-      if (r.devices) devices = r.devices;
-      if (r.device?.id && r.device.id !== selectedId) selectStrand(r.device.id);
+  const driverSetup = createDriverSetup({
+    post: api,
+    registered(result) {
+      devices = result.devices;
+      if (result.device.id !== selectedId) selectStrand(result.device.id);
       else renderUI();
-      $('txtAddIp').value = '';
-      $('txtAddName').value = '';
-      $('addDevStatus').textContent = `Added ${r.device?.name || name || ip}.`;
-    } catch (e) {
-      $('addDevStatus').textContent = 'Failed: ' + e.message;
-    } finally {
-      $('btnAddDevice').disabled = false;
-    }
-  };
+    },
+  });
 
   // ---------- Main WebSocket Connection ----------
   function syncCustomPresetNames(list) {
@@ -1578,6 +1567,7 @@
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
       if (msg.type === 'snapshot') {
+        driverSetup.update(msg.drivers, true);
         if (msg.version) engineInfo.version = msg.version;
         devices = msg.devices || [];
         groups = msg.groups || [];
@@ -3114,6 +3104,8 @@
   }).catch(() => {});
 
   api('./api/info').then(info => {
+    if (info.error) return;
+    driverSetup.update(info.drivers);
     engineInfo = {
       version: info.version || engineInfo.version,
       ddp_port: info.ddp_port ?? 4048,

@@ -35,6 +35,7 @@ class GoveeH6870Client:
 
         self.connected: bool = False
         self.version: str = ""
+        self.drivers: dict[str, dict[str, Any]] | None = None
         self.devices: dict[str, dict[str, Any]] = {}
         self.groups: dict[str, dict[str, Any]] = {}
         self.palettes: list[str] = []
@@ -50,6 +51,15 @@ class GoveeH6870Client:
         self._new_group_listeners: set[Callable[[dict[str, Any]], None]] = set()
         self._ws_task: asyncio.Task[None] | None = None
         self._stopping = False
+
+    @property
+    def supports_discovery(self) -> bool:
+        # Servers predating the catalog always support LAN discovery.
+        return self.drivers is None or any(d.get("discoverable") for d in self.drivers.values())
+
+    def _update_drivers(self, snapshot: dict[str, Any]) -> None:
+        drivers = snapshot.get("drivers")
+        self.drivers = None if drivers is None else {d["name"]: d for d in drivers}
 
     @property
     def hub_identifier(self) -> tuple[str, str] | None:
@@ -133,6 +143,7 @@ class GoveeH6870Client:
             info = await resp.json()
 
         self.version = str(info.get("version", ""))
+        self._update_drivers(info)
         self.palettes = list(info.get("palettes", []))
         self.stream_effects = list(info.get("stream_effects", []))
         self.music_visualizers = list(info.get("music_visualizers", []))
@@ -231,10 +242,11 @@ class GoveeH6870Client:
         if mtype == "snapshot":
             self.connected = True
             self.version = str(msg.get("version", self.version))
+            self._update_drivers(msg)
             if msg.get("palettes"):
                 self.palettes = list(msg["palettes"])
-            if msg.get("all_scenes"):
-                self.all_scenes = list(msg["all_scenes"])
+            if "all_scenes" in msg:
+                self.all_scenes = list(msg.get("all_scenes") or [])
             if msg.get("stream_effects"):
                 self.stream_effects = list(msg["stream_effects"])
             if msg.get("music_visualizers"):

@@ -13,6 +13,37 @@ def device_info_field(entity, key):
 
 @unittest.skipUnless(find_spec("homeassistant"), "requires Home Assistant Core")
 class TestHomeAssistantHealth(unittest.TestCase):
+    def test_custom_driver_metadata_and_discovery_follow_reconnects(self):
+        from homeassistant.core import HomeAssistant
+        from custom_components.govee_h6870 import coordinator
+        from custom_components.govee_h6870.button import H6870DiscoverButton
+        from custom_components.govee_h6870.light import H6870Light
+
+        with patch.object(coordinator, "async_get_clientsession"):
+            client = coordinator.GoveeH6870Client(unittest.mock.Mock(spec=HomeAssistant), "http://localhost")
+        button = H6870DiscoverButton(client)
+        light = H6870Light(client, "wall")
+        panel = {"name": "panel", "label": "RGB panel", "discoverable": True}
+        wall = {"id": "wall", "driver": "panel", "sku": "panel", "capabilities": {"status_readback": False}}
+        snapshot = {"type": "snapshot", "devices": [wall], "drivers": [panel]}
+        client._handle_ws_message(snapshot)
+        self.assertTrue(button.available)
+        self.assertIsNone(device_info_field(light, "manufacturer"))
+        self.assertEqual(device_info_field(light, "model"), "RGB panel")
+        self.assertEqual(device_info_field(light, "name"), "RGB panel (wall)")
+        client._handle_ws_message({**snapshot, "drivers": [{**panel, "discoverable": False}]})
+        self.assertFalse(button.available)
+        for empty in ([], None):
+            client._handle_ws_message({**snapshot, "all_scenes": ["Classic Christmas"]})
+            self.assertEqual(client.all_scenes, ["Classic Christmas"])
+            client._handle_ws_message({"type": "snapshot", "drivers": [], "all_scenes": empty})
+            self.assertEqual(client.all_scenes, [])
+        self.assertFalse(button.available)
+        client._handle_ws_message({"type": "snapshot", "devices": [{"id": "wall"}]})
+        self.assertTrue(button.available)
+        self.assertEqual(device_info_field(light, "manufacturer"), "Govee")
+        self.assertEqual(device_info_field(light, "model"), "H6870")
+
     def test_light_tracks_snapshot_and_legacy_engine(self):
         from homeassistant.core import HomeAssistant
         from custom_components.govee_h6870 import coordinator
@@ -162,8 +193,31 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertTrue("Music (Twin Trees): Spectrum".startswith(_EXTERNAL_EFFECT_PREFIXES))
         self.assertTrue("WLED Sync (Twin Trees): Bars".startswith(_EXTERNAL_EFFECT_PREFIXES))
 
+
 @unittest.skipUnless(find_spec("homeassistant"), "requires Home Assistant Core")
-class TestCommandErrors(unittest.IsolatedAsyncioTestCase):
+class TestCoordinator(unittest.IsolatedAsyncioTestCase):
+    async def test_initial_driver_catalog_precedes_websocket_updates(self):
+        from homeassistant.core import HomeAssistant
+        from custom_components.govee_h6870 import coordinator
+
+        panel = {"name": "panel", "label": "RGB panel", "discoverable": False}
+        with patch.object(coordinator, "async_get_clientsession") as session:
+            client = coordinator.GoveeH6870Client(unittest.mock.Mock(spec=HomeAssistant), "http://localhost")
+
+        def response(payload):
+            request = unittest.mock.MagicMock()
+            request.__aenter__.return_value = unittest.mock.Mock(
+                status=200, json=unittest.mock.AsyncMock(return_value=payload),
+            )
+            return request
+
+        session.return_value.get.side_effect = [response({"drivers": [panel]}), response({"scenes": []})]
+        await client.async_fetch_initial()
+        self.assertEqual(client.drivers, {"panel": panel})
+        self.assertFalse(client.supports_discovery)
+        client._handle_ws_message({"type": "snapshot", "drivers": [{**panel, "discoverable": True}]})
+        self.assertTrue(client.supports_discovery)
+
     async def test_scene_select_requires_support_and_defaults_to_enabled_on_legacy_engines(self):
         from homeassistant.core import HomeAssistant
         from custom_components.govee_h6870 import coordinator, select

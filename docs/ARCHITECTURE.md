@@ -154,7 +154,14 @@ Both callbacks are synchronous and receive separate copies of a resolved `Driver
 
 Custom entries use the same stable ID rules as virtual strands. Supply `driver` and `device_id`, plus optional `name`, `reverse`, `turns`, `top_down` and a JSON `options` object. Keep credentials in the application. Options are stored in plain text in `devices.json` and excluded from state snapshots. Supply the registry again when reopening that directory. An unknown driver stops startup without rewriting the saved inventory.
 
-Use `RuntimeConfig.devices` for startup or `await engine.add_device(entry)` for a running engine. The latter persists the device and returns a `RuntimeTarget`. Like a command, a cancelled registration can still complete. The standalone HTTP server uses the built-in registry.
+Use `RuntimeConfig.devices` for startup or `await engine.add_device(entry)` for a running engine. The latter persists the device and returns a `RuntimeTarget`. Like a command, a cancelled registration can still complete.
+
+Python hosts can pass the same registry to `create_app(config, drivers=registry)` from
+`govee_h6870.server`. Use the bundled `govee_h6870.engine.DriverRegistry`. The server
+takes a snapshot when the app is created, starts the configured devices and discovery
+providers with the runtime, and closes the devices on shutdown. Pass the registry
+again on restart. Omitting it keeps the built-in defaults. Only register drivers
+that are safe for clients of this server to operate.
 
 The [RGB stream example](../examples/rgb_output.py) implements a write-only driver outside the engine package. Each frame contains one red, green and blue byte per pixel in display order, with no header. The driver validates each channel and keeps the unscaled pixels from the last successful write and flush. A partial write can leave the receiving controller between frames. A real transport needs a way to restore frame alignment before resuming. Its factory uses `BytesIO` for an offline demonstration. To use a controller, open a suitable transport in the factory and adapt the frame encoding to that controller. Package checks run the example with the standalone engine, with the base application wheel and with both installed. When both are present, the example selects the bundled engine.
 
@@ -469,7 +476,7 @@ The bridge owns the current status. Hosts that include it in a UI should read it
 
 ## Runtime and storage
 
-Use `RuntimeConfig` for embedding. It contains the data directory, device entries, discovery flag and default and maximum frame rates. The runtime snapshots nested driver settings when constructed. The server still reads the flat `EngineConfig` from the CLI, environment and add-on options. Existing calls to `EngineRuntime(config)` with that type select the same five fields as `config.runtime_config()`. The full options snapshot is available at `app[KEY_OPTIONS]`. The manager receives only runtime settings.
+Use `RuntimeConfig` for embedding. It contains the data directory, device entries, optional built-in driver selection, discovery flag and default and maximum frame rates. The runtime snapshots nested driver settings when constructed. The server still reads the flat `EngineConfig` from the CLI, environment and add-on options. Existing calls to `EngineRuntime(config)` with that type select the same fields as `config.runtime_config()`. The full options snapshot is available at `app[KEY_OPTIONS]`. The manager receives only runtime settings.
 
 [`EngineRuntime`](../packages/engine/src/govee_h6870_engine/engine/runtime.py) owns one device manager for a single async lifetime. Startup attaches the event loop, initializes devices and groups in a worker, then starts [maintenance](../packages/engine/src/govee_h6870_engine/engine/maintenance.py). Independent tasks check leases every 250 ms, poll status every 15 seconds and read back each strand 200 ms after its latest command. Shutdown drains pending I/O, closes groups before their devices and detaches the loop. A cancelled startup waits for the initialization worker and closes any partially registered inventory.
 
@@ -517,6 +524,30 @@ Groups save the last manual setting (off, color, white or onboard scene) and pre
 
 Configuration is applied in order from built-in defaults to options file, environment variables, and command-line flags. Select the JSON options file with `--config` or `H6870_OPTIONS_FILE`. The default path is `/data/options.json`. Supply `--ip`, `H6870_IP`, or `GOVEE_H6870_IP` to seed device addresses.
 
+### Select built-in drivers
+
+By default the runtime enables all installed built-ins allowed by its host.
+Select a subset with `builtin_drivers` in the JSON options, add-on settings,
+`EngineConfig` or `RuntimeConfig`. The CLI and environment accept comma-separated
+names or `none`. For example, these three settings are equivalent.
+
+| Source | Virtual devices only |
+| --- | --- |
+| JSON | `{"builtin_drivers":["virtual"]}` |
+| Environment | `H6870_BUILTIN_DRIVERS=virtual` |
+| CLI | `--builtin-drivers virtual` |
+
+An empty list disables all built-ins. A host can still register application
+drivers. Configuration cannot load Python code or enable a driver excluded
+by the host registry. Unknown or unavailable names fail validation. If configured
+or saved devices require a disabled driver, startup stops before opening hardware
+or changing the inventory. Re-enable the driver or use a separate data directory.
+
+With only virtual devices enabled, the server skips Govee LAN discovery and
+has no onboard scenes. Rendered effects and presets remain available.
+`--no-discover` only skips automatic discovery. It leaves manual discovery
+and driver availability unchanged. Network bridge settings are independent.
+
 ## API
 
 The HTTP server listens on TCP `8099` by default. Keep it reachable only from clients you trust. The direct listener accepts commands without authentication.
@@ -525,9 +556,10 @@ The HTTP server listens on TCP `8099` by default. Keep it reachable only from cl
 | --- | --- |
 | `GET /`, `GET /static/{filename}` | Web interface and assets |
 | `GET /api/info`, `GET /api/scenes` | Engine metadata, bridge status, and scene catalog |
-| `GET /api/devices`, `POST /api/devices` | List strands or register a physical or virtual device |
+| `GET /api/drivers` | Describe enabled drivers, required registration fields and discovery support |
+| `GET /api/devices`, `POST /api/devices` | List strands or register a device using an enabled driver |
 | `GET /api/devices/{id}/frame` | Inspect the latest displayed RGB pixels of a virtual device |
-| `POST /api/discover` | Run all registered discovery providers and return the full device inventory |
+| `POST /api/discover` | Run one or all discovery providers and return the full device inventory |
 | `POST /api/devices/{id}/command` | Set power, brightness, RGB, white temperature, scene, effect, palette, speed, or sync settings |
 | `POST /api/groups/{id}/command` | Apply the same command to a unified canvas |
 | `GET /api/devices/{id}/map`, `GET /api/devices/{id}/xmodel` | Read the geometry or download an xLights model |
@@ -546,6 +578,31 @@ The browser sends `start` with a `device_id` or `group_id` on `/ws/mapper`. The 
 Strands and groups [validate a command](../packages/engine/src/govee_h6870_engine/engine/commands.py) before changing settings, stopping streams or writing to controllers. Send a JSON object with at most one of `effect`, `scene`, `rgb` and `kelvin`. The engine rejects unknown fields, unknown effects, conflicting actions and malformed colors with HTTP 400 or a WebSocket `error`. Brightness, speed and other slider values retain their range limits. RGB channels must be integers from 0 to 255. A custom palette accepts up to 15 RGB triples or six-digit hex strings. An explicit `scene` selects an onboard scene. Use `effect` for a stream, custom preset or onboard scene. Non-numeric yaw values are rejected, except that booleans and non-finite values retain the legacy reset to zero.
 
 Use `{"stop_effect": true}` to restore the last solid color or white temperature. The aliases `{"effect": "Off"}` and `{"scene": null}` do the same. A stop command can include a new RGB or Kelvin value to use instead. A group remembers its last solid mode across restarts.
+
+### Device registration and discovery
+
+The `drivers` array in `GET /api/drivers`, `GET /api/info` and WebSocket snapshots
+describes the registry captured by this runtime. An empty array means no drivers
+are enabled. Each entry has a stable `name`, display `label`, a `discoverable` flag,
+top-level registration `fields` and nested `options`. Use `name` as the submitted
+`driver`. Fields include a name, label, kind, required flag and optional inclusive
+integer bounds (`minimum` and `maximum`). A null `options` permits a JSON object
+subject to the host's validator. An empty list means no driver options. Omit
+`options` for built-ins. The catalog contains no device settings or credentials.
+Device capabilities come from the registered output and can vary by device.
+
+For a host that registered a `panel` driver, post
+`{"driver":"panel","device_id":"wall","options":{"pins":[4]}}` to `/api/devices`.
+The engine validates and persists the entry just as it does at startup. Use a
+stable ID for application drivers. Only virtual devices get an autogenerated
+ID when omitted. An IP address with no driver retains the H6870 address-matching
+behavior. The response includes `device` and `devices`. Driver options stay out
+of snapshots. Use public error messages in validators and keep secrets in the host.
+
+Post `{"driver":"panel"}` to `/api/discover` to scan just that provider, or send
+an empty body or `{}` to scan all enabled providers. An unsupported provider
+returns HTTP 400 without scanning. The response includes the complete inventory,
+including previously registered devices.
 
 ### Speech controls
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Generator, Iterable, Mapping
+from dataclasses import dataclass
 import logging
 import re
 import threading
@@ -11,7 +12,7 @@ from typing import Any, TypeAlias
 from ..devices import DeviceCapabilities, DeviceDriver
 from .recovery import RecoveryPolicy
 from .registration import (
-    AVAILABLE_BUILTINS, BUILTIN_DRIVERS, CONTROL_REQUIRED, DriverConfig, copy_config, installation_hint,
+    AVAILABLE_BUILTINS, BUILTIN_DRIVERS, DriverConfig, configured_builtins, copy_config, installation_hint,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -19,6 +20,55 @@ _LOGGER = logging.getLogger(__name__)
 DriverFactory: TypeAlias = Callable[[DriverConfig], DeviceDriver]
 DriverValidator: TypeAlias = Callable[[DriverConfig], None]
 DriverDiscovery: TypeAlias = Callable[[float], Iterable[Mapping[str, Any]]]
+
+
+@dataclass(frozen=True, slots=True)
+class DriverOption:
+    """A public, scalar registration field. Values are supplied in DriverConfig.options."""
+
+    name: str
+    label: str
+    kind: str = "string"
+    required: bool = True
+    minimum: int | None = None
+    maximum: int | None = None
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.name, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", self.name):
+            raise ValueError("Expected a lowercase option name starting with a letter")
+        if not isinstance(self.label, str) or not self.label.strip():
+            raise ValueError("Expected a nonempty option label")
+        object.__setattr__(self, "label", self.label.strip())
+        if self.kind not in ("string", "integer", "boolean") or type(self.required) is not bool:
+            raise ValueError("Expected a string, integer or boolean option and a boolean required flag")
+        for limit in (self.minimum, self.maximum):
+            if limit is not None and (self.kind != "integer" or type(limit) is not int):
+                raise ValueError("Only integer options accept integer bounds")
+        if self.minimum is not None and self.maximum is not None and self.minimum > self.maximum:
+            raise ValueError("Option maximum must be at least the minimum")
+
+    def validate(self, values: Mapping[str, Any]) -> None:
+        if self.name not in values:
+            if self.required:
+                raise ValueError(f"Missing driver option: {self.name}")
+            return
+        value = values[self.name]
+        expected = {"string": str, "integer": int, "boolean": bool}[self.kind]
+        if type(value) is not expected or (self.kind == "string" and not value.strip()):
+            raise ValueError(f"Invalid {self.kind} option: {self.name}")
+        if ((self.minimum is not None and value < self.minimum)
+                or (self.maximum is not None and value > self.maximum)):
+            raise ValueError(f"Driver option out of range: {self.name}")
+
+
+@dataclass(frozen=True, slots=True)
+class DriverInfo:
+    """Public registration metadata, independent of devices and private callbacks."""
+
+    name: str
+    label: str
+    discoverable: bool
+    options: tuple[DriverOption, ...] | None
 
 
 def discovery_replies(name: str, scan: DriverDiscovery, timeout: float) -> Generator[Mapping[str, Any], None, None]:
@@ -50,22 +100,17 @@ class DriverRegistry:
         # A mapping such as {"h6870": False} would enable LAN discovery by its key.
         if isinstance(builtins, (Mapping, str, bytes, bytearray)):
             raise TypeError("Expected a collection of built-in driver names")
-        selected: set[str] = set()
-        for name in builtins:
-            if not isinstance(name, str) or name not in BUILTIN_DRIVERS:
-                raise ValueError(f"Unknown built-in driver: {name!r}")
-            if name not in AVAILABLE_BUILTINS:
-                raise ValueError(CONTROL_REQUIRED)
-            selected.add(name)
-        self._builtins = frozenset(selected)
+        self._builtins = frozenset(configured_builtins(list(builtins)))
         self._lock = threading.Lock()
         self._factories: dict[str, tuple[DriverFactory, DriverValidator | None]] = {}
         self._discoverers: dict[str, DriverDiscovery] = {}
         self._recovery: dict[str, RecoveryPolicy] = {}
+        self._info: dict[str, DriverInfo] = {}
 
     def register(
         self, name: str, factory: DriverFactory, *, validate: DriverValidator | None = None,
         discover: DriverDiscovery | None = None, recovery: RecoveryPolicy | None = None,
+        label: str | None = None, options: Iterable[DriverOption] | None = None,
     ) -> None:
         """Bind a new driver name. Validation must be side-effect free.
 
@@ -74,6 +119,8 @@ class DriverRegistry:
         Optional discovery takes a timeout in seconds and yields registrations
         for this driver. Optional recovery plans a single corrective write
         for an unconfirmed edit. Callbacks run synchronously on worker threads.
+        Declare options to validate a fixed set of public fields before the
+        custom validator. Omit options to retain unrestricted JSON objects.
         """
         if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name):
             raise ValueError("Expected a lowercase driver name starting with a letter")
@@ -83,12 +130,24 @@ class DriverRegistry:
             raise TypeError("Driver discovery must be callable")
         if recovery is not None and not callable(recovery):
             raise TypeError("Driver recovery policy must be callable")
+        if label is not None and (not isinstance(label, str) or not label.strip()):
+            raise ValueError("Expected a nonempty driver label")
+        label = label.strip() if label is not None else name
+        if isinstance(options, (Mapping, str, bytes, bytearray)):
+            raise TypeError("Expected a collection of DriverOption fields")
+        fields = None if options is None else tuple(options)
+        if fields is not None:
+            if not all(isinstance(field, DriverOption) for field in fields):
+                raise TypeError("Expected DriverOption fields")
+            if len({field.name for field in fields}) != len(fields):
+                raise ValueError("Duplicate driver option")
         with self._lock:
             if name in BUILTIN_DRIVERS:
                 raise ValueError(f"Built-in driver name is reserved: {name}")
             if name in self._factories:
                 raise ValueError(f"Driver already registered: {name}")
             self._factories[name] = (factory, validate)
+            self._info[name] = DriverInfo(name, label, discover is not None, fields)
             if discover is not None:
                 self._discoverers[name] = discover
             if recovery is not None:
@@ -119,41 +178,62 @@ class DriverRegistry:
         with self._lock:
             return isinstance(name, str) and (name in self._builtins or name in self._factories)
 
-    def _copy(self) -> DriverRegistry:
-        result = DriverRegistry(builtins=self._builtins)
+    def _copy(self, *, builtins: Iterable[str] | None = None) -> DriverRegistry:
+        result = DriverRegistry(builtins=self._builtins if builtins is None else builtins)
+        if not result.enabled_builtins <= self._builtins:
+            raise ValueError("builtin_drivers cannot enable a driver disabled by the host")
         with self._lock:
             result._factories = self._factories.copy()
             result._discoverers = self._discoverers.copy()
             result._recovery = self._recovery.copy()
+            result._info = self._info.copy()
+            for name in self._builtins - result.enabled_builtins:
+                result._factories.pop(name, None)
+                result._discoverers.pop(name, None)
+                result._info.pop(name, None)
         return result
+
+    def _descriptions(self) -> tuple[DriverInfo, ...]:
+        with self._lock:
+            names = sorted(self._info, key=lambda name: (name not in self._builtins, name))
+            return tuple(self._info[name] for name in names)
 
     def _bind_builtin(
         self, name: str, factory: DriverFactory, validate: DriverValidator,
-        *, discover: DriverDiscovery | None = None,
+        *, label: str | None = None, discover: DriverDiscovery | None = None,
     ) -> None:
         """Install a selected built-in on the engine's private registry copy."""
         if name not in self._builtins:
             raise ValueError(f"Disabled built-in driver: {name}")
         with self._lock:
             self._factories[name] = (factory, validate)
+            self._info[name] = DriverInfo(name, label or name, discover is not None, ())
             if discover is not None:
                 self._discoverers = {name: discover, **self._discoverers}
 
-    def _lookup(self, name: str) -> tuple[DriverFactory, DriverValidator | None]:
+    def _lookup(
+        self, name: str,
+    ) -> tuple[DriverFactory, DriverValidator | None, tuple[DriverOption, ...] | None]:
         with self._lock:
             if not isinstance(name, str) or name not in self._factories:
                 raise ValueError(f"Unknown device driver: {name!r}")
-            return self._factories[name]
+            factory, validate = self._factories[name]
+            return factory, validate, self._info[name].options
 
     def _validate(self, config: DriverConfig) -> None:
-        _, validate = self._lookup(config.driver)
+        _, validate, fields = self._lookup(config.driver)
+        if config.driver not in self._builtins and fields is not None:
+            if config.options.keys() - {field.name for field in fields}:
+                raise ValueError("Unknown driver option")
+            for field in fields:
+                field.validate(config.options)
         if validate is not None:
             validate(copy_config(config))
 
     def _create(self, config: DriverConfig, *, validated: bool = False) -> DeviceDriver:
         if not validated:
             self._validate(config)
-        factory, _ = self._lookup(config.driver)
+        factory, _, _ = self._lookup(config.driver)
         driver = factory(copy_config(config))
         # In particular, never let a missing driver select the legacy LAN default.
         if isinstance(driver, type) or not callable(getattr(driver, "close", None)):

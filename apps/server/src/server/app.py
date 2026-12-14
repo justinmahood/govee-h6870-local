@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+import errno
 import logging
 from pathlib import Path
 from uuid import uuid4
@@ -15,12 +16,12 @@ from .._async import drain
 from ..bridges import BridgeConfig, BridgeServices, DdpArtnetReceiver, SendspinVisualizerBridge, WledBridge
 from ..bridges.ha_speech import HomeAssistantSpeech, PlaybackError, SpeechUnavailable
 from ..engine import (
-    CalibrationConflictError, DeviceManager, EngineConfig, EngineNotRunningError, EngineRuntime,
+    CalibrationConflictError, DeviceManager, DriverRegistry, EngineConfig, EngineNotRunningError, EngineRuntime,
     GroupCommandError, RuntimeTarget, parse_cli_args, validate_device_entry,
 )
 from ..rendering.audio import SPEECH_MOODS
 from ..rendering.composer import STARTER_TEMPLATES, designer_schema_dict
-from .catalog import catalog_fields
+from .catalog import catalog_fields, driver_catalog
 from .ui import attach_ui
 from .websockets import attach_websockets
 
@@ -68,6 +69,13 @@ async def _json_object(request: web.Request, *, allow_empty: bool = False) -> di
     if not isinstance(body, dict):
         raise ValueError("JSON object expected")
     return body
+
+
+def _registration_error(message: str, exc: OSError) -> web.Response:
+    # Driver exception text can contain private registration options or file paths.
+    reason = errno.errorcode.get(exc.errno, type(exc).__name__) if isinstance(exc.errno, int) else type(exc).__name__
+    _LOGGER.warning("%s (%s)", message, reason)
+    return web.json_response({"error": message}, status=502)
 
 
 async def _inventory_response(target: RuntimeTarget, kind: str, *, created: bool = False) -> web.Response:
@@ -138,8 +146,10 @@ async def _delayed_disarm(target: RuntimeTarget, token: str, stopping: asyncio.E
 def create_app(
     options: EngineConfig | Mapping[str, Any] | None = None,
     data_dir: Path | None = None,
+    *,
+    drivers: DriverRegistry | None = None,
 ) -> web.Application:
-    """Build an aiohttp app. Its cleanup context owns the engine and configured bridges."""
+    """Build an app with a snapshot of the host's drivers. The app owns their lifecycle."""
     if isinstance(options, EngineConfig):
         cfg = options
         if data_dir is not None:
@@ -151,7 +161,7 @@ def create_app(
         if data_dir is not None:
             cfg = EngineConfig.from_mapping(cfg.to_dict(), data_dir=data_dir)
 
-    runtime = EngineRuntime(cfg.runtime_config())
+    runtime = EngineRuntime(cfg.runtime_config(), drivers=drivers)
     bridges = BridgeServices(runtime, BridgeConfig.from_engine_config(cfg))
     sendspin = bridges.sendspin
 
@@ -204,19 +214,31 @@ def create_app(
         catalog = await runtime.scene_catalog()
         return web.json_response({"scenes": catalog["scenes"]})
 
+    async def handle_drivers(_req: web.Request) -> web.Response:
+        return web.json_response({"drivers": driver_catalog(runtime)})
+
     async def handle_devices(_req: web.Request) -> web.Response:
         return web.json_response({"devices": await runtime.list_devices()})
 
-    async def handle_discover(_req: web.Request) -> web.Response:
-        return web.json_response({"devices": await runtime.discover()})
+    async def handle_discover(req: web.Request) -> web.Response:
+        try:
+            body = await _json_object(req, allow_empty=True)
+            if body.keys() - {"driver"} or ("driver" in body and not isinstance(body["driver"], str)):
+                raise ValueError("Expected an optional driver name")
+            devices = await runtime.discover(driver=body.get("driver"))
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except OSError as exc:
+            return _registration_error("Could not register discovered device", exc)
+        return web.json_response({"devices": devices})
 
     async def handle_add_device(req: web.Request) -> web.Response:
         try:
             body = await _json_object(req)
-            if body.get("driver") == "virtual":
-                body.setdefault("device_id", f"virtual_{uuid4().hex}")
-                target = await runtime.add_device(body)
-            else:
+            driver = body.get("driver", "h6870")
+            if driver == "h6870":
+                if not any(item.name == driver for item in runtime.drivers):
+                    raise ValueError(f"Unknown device driver: {driver!r}")
                 # The HTTP API identifies LAN devices by address. Its optional
                 # ID is a suggestion and cannot change a hardware identity.
                 _, address = validate_device_entry(body)
@@ -224,8 +246,14 @@ def create_app(
                     address, suggested_id=body.get("device_id"), name=body.get("name"),
                     sku=body.get("sku", "H6870"),
                 )
+            else:
+                if driver == "virtual":
+                    body.setdefault("device_id", f"virtual_{uuid4().hex}")
+                target = await runtime.add_device(body)
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
+        except OSError as exc:
+            return _registration_error("Could not open or save device", exc)
         return await _inventory_response(target, "device", created=True)
 
     async def handle_virtual_frame(req: web.Request) -> web.Response:
@@ -518,6 +546,7 @@ def create_app(
     app.add_routes(
         [
             web.get("/api/info", handle_info),
+            web.get("/api/drivers", handle_drivers),
             web.get("/api/scenes", handle_scenes),
             web.get("/api/presets", handle_presets_list),
             web.post("/api/presets", handle_presets_save),

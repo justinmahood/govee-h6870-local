@@ -1338,9 +1338,9 @@ class DeviceManager:
     ) -> None:
         self.options = options
         if drivers is not None and not isinstance(drivers, DriverRegistry):
-            raise TypeError("drivers must be a DriverRegistry")
+            raise TypeError("Use DriverRegistry from the same installation as EngineRuntime")
         registry = drivers if drivers is not None else DriverRegistry()
-        self._drivers, self.catalog = bind_builtin_drivers(registry)
+        self._drivers, self.catalog = bind_builtin_drivers(registry, builtins=options.get("builtin_drivers"))
         # Serialize creators independently from snapshots and unrelated edits.
         self._registration_lock = threading.RLock()
         self.data_dir = data_dir
