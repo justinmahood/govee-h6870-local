@@ -373,9 +373,13 @@ assert bundled_bridges._bindings.__all__ == standalone_bridges._bindings.__all__
 assert bundled_bridges._bindings.EngineRuntime is bundled_engine.EngineRuntime
 assert standalone_bridges._bindings.EngineRuntime is standalone_engine.EngineRuntime
 assert bundled_bridges.ddp.VERSION == bundled_bridges.sendspin.VERSION == govee_h6870.__version__
-for path in files(standalone_bridges).iterdir():
-    if path.is_file() and path.name not in {"__init__.py", "_bindings.py"}:
-        assert path.read_bytes() == files(bundled_bridges).joinpath(path.name).read_bytes(), path
+bridge_files = payload(files(standalone_bridges))
+app_bridge_files = payload(files(bundled_bridges))
+different_paths = app_bridge_files.keys() ^ bridge_files.keys()
+assert different_paths == {"ha_speech.py"}, different_paths
+assert "ha_speech.py" in app_bridge_files
+for path in bridge_files.keys() - {"__init__.py", "_bindings.py"}:
+    assert bridge_files[path] == app_bridge_files[path], path
 for api, foreign in ((bundled_engine, standalone_engine), (standalone_engine, bundled_engine)):
     for config in (foreign.RuntimeConfig(), foreign.EngineConfig()):
         try:
@@ -487,7 +491,7 @@ from importlib.resources import files
 import sys
 
 import govee_h6870 as app
-from govee_h6870 import bridges, devices, engine, outputs, protocol, rendering
+from govee_h6870 import bridges, devices, effects, engine, outputs, protocol, rendering
 from govee_h6870.effects import calibration
 from govee_h6870.engine import runtime
 
@@ -501,12 +505,14 @@ assert devices.DeviceCapabilities is engine.DeviceCapabilities
 assert outputs.VirtualDriver(5).pixel_count == 5
 assert calibration.triangulate_captures is app.triangulate_captures
 assert importlib.util.find_spec("govee_h6870.engine.server") is not None
-paths = list(app.__path__)
-assert len(paths) == len(set(paths)), paths
-if sys.argv[1] == "strict":
-    assert len(paths) == len(engine.__path__) == len(bridges.__path__) == 1, paths
-importlib.reload(app)
-assert list(app.__path__) == paths, app.__path__
+for package in (app, engine, effects, bridges):
+    paths = list(package.__path__)
+    assert len(paths) == len(set(paths)), (package, paths)
+    if sys.argv[1] == "strict":
+        assert len(paths) == 1, (package, paths)
+    importlib.reload(package)
+    assert list(package.__path__) == paths, (package, package.__path__)
+    assert "_extend_package" not in vars(package), package
 assert not {"_Path", "_here", "_project", "_module", "_src", "_add_checkout_package"} & set(dir(app))
 assert app.SceneCatalog is protocol.SceneCatalog
 assert len(app.SceneCatalog().scenes) == 161

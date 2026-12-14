@@ -19,6 +19,9 @@ dependencies = [
 server = ["aiohttp>=3.9,<4.0", "zeroconf>=0.131.0"]
 sendspin = ["aiosendspin>=13.0.0,<14.0"]
 
+[tool.setuptools]
+include-package-data = false
+
 [tool.setuptools.packages.find]
 where = ["src"]
 namespaces = false
