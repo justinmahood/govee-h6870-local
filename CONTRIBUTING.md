@@ -36,7 +36,7 @@ The standalone bridges build from `govee_h6870/bridges/`. The wheel substitutes 
 
 The standalone engine build starts at `govee_h6870/pyproject.toml`. Hatchling maps the shared sources into `govee_h6870_engine`. Keep the imports under `govee_h6870/standalone/` aligned with the engine's control and rendering dependencies. They re-export the installed types and functions. Keep all implementations in the shared sources.
 
-Hatchling's path remapping prevents editable installs of `./govee_h6870`. Use `python -m pip install ./govee_h6870/protocol ./govee_h6870/rendering ./govee_h6870` to test the standalone engine. The root application still supports `pip install -e ".[server]"`.
+Hatchling's path remapping prevents editable installs of `./govee_h6870` and `./govee_h6870/bridges`. Use `python -m pip install ./govee_h6870/protocol ./govee_h6870/rendering ./govee_h6870 ./govee_h6870/bridges` to test the standalone engine and bridges. The root application still supports `pip install -e ".[server]"`.
 
 ## Where changes belong
 

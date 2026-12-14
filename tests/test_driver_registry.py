@@ -1,7 +1,7 @@
 """Factory registration, configuration isolation and driver ownership."""
 
 from concurrent.futures import ThreadPoolExecutor
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 import unittest
 from unittest.mock import Mock, PropertyMock
 
@@ -37,13 +37,22 @@ class TestDriverRegistry(unittest.TestCase):
         for candidate in (registry, registry._copy()):
             self.assertIn("virtual", candidate)
             self.assertNotIn("h6870", candidate)
-            with self.assertRaises(ValueError):
+            with self.assertRaisesRegex(ValueError, "reserved: h6870"):
                 candidate.register("h6870", Mock())
         self.assertIn("h6870", self.registry)
-        with self.assertRaises(TypeError):
-            DriverRegistry(builtins="virtual")
-        with self.assertRaises(ValueError):
-            DriverRegistry(builtins=("mistyped",))
+
+    def test_selection_accepts_names_and_rejects_ambiguous_inputs(self):
+        names = (name for name in ("h6870", "h6870"))
+        registry = DriverRegistry(builtins=names)
+        self.assertEqual(registry.enabled_builtins, frozenset({"h6870"}))
+        self.assertNotIn("virtual", registry)
+        for bad in ("virtual", b"", bytearray(), bytearray(b"virtual"), {}, {"h6870": False},
+                    MappingProxyType({"h6870": False, "virtual": True})):
+            with self.subTest(bad=bad), self.assertRaisesRegex(TypeError, "collection of built-in"):
+                DriverRegistry(builtins=bad)
+        for bad in ("mistyped", 1, False, None, ["virtual"], {"h6870": False}):
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "Unknown built-in driver"):
+                DriverRegistry(builtins=("virtual", bad))
 
     def test_plain_name_collections_still_extend_builtins(self):
         names = {"panel"}

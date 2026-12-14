@@ -382,7 +382,12 @@ class EngineRuntime:
     """Own one inventory and its background work for a single async lifetime."""
 
     def __init__(self, config: RuntimeConfig | EngineConfig, *, drivers: DriverRegistry | None = None) -> None:
-        settings = config.runtime_config() if isinstance(config, EngineConfig) else config
+        if isinstance(config, EngineConfig):
+            settings = config.runtime_config()
+        elif isinstance(config, RuntimeConfig):
+            settings = config
+        else:
+            raise TypeError("Use RuntimeConfig or EngineConfig from the same installation as EngineRuntime")
         self.manager = DeviceManager(settings.to_dict(), settings.data_dir, drivers=drivers)
         self._presets = PresetService(self.manager)
         self._lifecycle = asyncio.Lock()

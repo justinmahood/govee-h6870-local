@@ -16,8 +16,11 @@ stream a double helix. Run `python -E -P examples/rgb_output.py` to register a
 custom driver and check the bytes it writes. Both examples use virtual or
 in-memory outputs.
 
-By default the engine includes both built-in drivers. To use only your own
-drivers, create `registry = DriverRegistry(builtins=())`, register your
+By default the engine includes both built-in drivers. Pass an iterable of
+enabled names to `builtins`. Mappings of names to flags are rejected.
+
+To use only your own drivers, create `registry = DriverRegistry(builtins=())`,
+register your
 factories and pass `drivers=registry` to the runtime. Use `builtins=("virtual",)`
 to keep virtual outputs as well. Discovery then runs only your own registered
 providers. Both choices skip the H6870 scene catalog. The engine returns

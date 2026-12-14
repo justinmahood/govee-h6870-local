@@ -1681,7 +1681,7 @@ class DeviceManager:
             return self._register_device(cfg, persist=True)
 
     def add_virtual_device(self, row: dict[str, Any], *, persist: bool = True) -> H6870Device:
-        return self._register_device(virtual_config(row), persist=persist)
+        return self._register_device(virtual_config(row, drivers=self._drivers), persist=persist)
 
     def _add_device(
         self,

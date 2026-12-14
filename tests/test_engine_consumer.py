@@ -49,6 +49,32 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                 "data_dir": str(self.config.data_dir), "auto_discover": False, "default_fps": 21, "max_fps": 32,
             })
 
+    def test_runtime_config_rejects_invalid_and_mutated_settings(self):
+        with self.assertRaises(TypeError):
+            engine.RuntimeConfig(21)
+        with self.assertRaisesRegex(TypeError, "same installation"):
+            engine.EngineRuntime(object())
+        for name, value in (("default_fps", True), ("max_fps", 30.5), ("auto_discover", "false"),
+                            ("data_dir", "tmp"), ("devices", ())):
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(TypeError, name):
+                    engine.RuntimeConfig(**{name: value})
+                config = engine.RuntimeConfig(data_dir=self.config.data_dir)
+                setattr(config, name, value)
+                with self.assertRaisesRegex(TypeError, name):
+                    engine.EngineRuntime(config)
+
+    async def test_runtime_config_controls_initial_and_maximum_frame_rate(self):
+        config = engine.RuntimeConfig(
+            data_dir=self.config.data_dir, auto_discover=False, devices=self.config.devices,
+            default_fps=21, max_fps=32,
+        )
+        async with engine.EngineRuntime(config) as runtime:
+            desk = runtime.devices["desk"]
+            self.assertEqual((await desk.snapshot())["stream_fps"], 21)
+            await desk.command({"stream_fps": 49})
+            self.assertEqual((await desk.snapshot())["stream_fps"], 32)
+
     async def test_inventory_subscription_and_restart(self):
         async with engine.EngineRuntime(self.config) as runtime:
             self.assertEqual((await runtime.scene_catalog())["scenes"], SceneCatalog().summary_list())
@@ -140,6 +166,31 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(list(restarted.devices), ["wall"])
                 self.assertEqual(len(created), 2)
                 self.assertEqual((await restarted.devices["wall"].snapshot())["driver"], "panel")
+
+    async def test_empty_registry_has_no_automatic_or_manual_discovery(self):
+        config = engine.RuntimeConfig(data_dir=self.config.data_dir, auto_discover=True)
+        with patch("socket.socket", side_effect=AssertionError("Unexpected LAN access")):
+            async with engine.EngineRuntime(config, drivers=engine.DriverRegistry(builtins=())) as runtime:
+                self.assertFalse(runtime.devices)
+                self.assertEqual(await runtime.discover(), [])
+                with self.assertRaisesRegex(ValueError, "No discovery service"):
+                    await runtime.discover(driver="h6870")
+
+    async def test_disabled_seed_is_rejected_before_factories_or_discovery(self):
+        registry = engine.DriverRegistry(builtins=())
+        create, scan = Mock(), Mock()
+        registry.register("panel", create, discover=scan)
+        for row in ({"ip": "192.0.2.1"}, self.config.devices[0]):
+            config = engine.RuntimeConfig(
+                data_dir=self.config.data_dir, auto_discover=True,
+                devices=[{"driver": "panel", "device_id": "wall"}, row],
+            )
+            with (self.subTest(row=row), patch("socket.socket", side_effect=AssertionError("Unexpected LAN access")),
+                  self.assertRaisesRegex(ValueError, "Unknown device driver")):
+                await engine.EngineRuntime(config, drivers=registry).start()
+        create.assert_not_called()
+        scan.assert_not_called()
+        self.assertFalse((self.config.data_dir / "devices.json").exists())
 
     async def test_disabled_builtin_in_saved_inventory_fails_before_factories(self):
         registry = engine.DriverRegistry(builtins=("virtual",))

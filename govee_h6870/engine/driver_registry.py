@@ -44,11 +44,15 @@ class DriverRegistry:
 
     def __init__(self, *, builtins: Iterable[str] = BUILTIN_DRIVERS) -> None:
         """Choose built-in drivers independently of application registrations and discovery."""
-        if isinstance(builtins, (str, bytes)):
+        # A mapping such as {"h6870": False} would enable LAN discovery by its key.
+        if isinstance(builtins, (Mapping, str, bytes, bytearray)):
             raise TypeError("Expected a collection of built-in driver names")
-        self._builtins = frozenset(builtins)
-        if not self._builtins <= BUILTIN_DRIVERS:
-            raise ValueError(f"Unknown built-in drivers: {self._builtins - BUILTIN_DRIVERS}")
+        selected: set[str] = set()
+        for name in builtins:
+            if not isinstance(name, str) or name not in BUILTIN_DRIVERS:
+                raise ValueError(f"Unknown built-in driver: {name!r}")
+            selected.add(name)
+        self._builtins = frozenset(selected)
         self._lock = threading.Lock()
         self._factories: dict[str, tuple[DriverFactory, DriverValidator | None]] = {}
         self._discoverers: dict[str, DriverDiscovery] = {}
@@ -71,7 +75,9 @@ class DriverRegistry:
         if discover is not None and not callable(discover):
             raise TypeError("Driver discovery must be callable")
         with self._lock:
-            if name in BUILTIN_DRIVERS or name in self._factories:
+            if name in BUILTIN_DRIVERS:
+                raise ValueError(f"Built-in driver name is reserved: {name}")
+            if name in self._factories:
                 raise ValueError(f"Driver already registered: {name}")
             self._factories[name] = (factory, validate)
             if discover is not None:

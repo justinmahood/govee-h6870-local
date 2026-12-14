@@ -11,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 from textwrap import dedent
+import tomllib
 import unittest
 from unittest.mock import Mock, patch
 
@@ -136,6 +137,41 @@ class TestPublicLibrarySurface(unittest.TestCase):
         self.assertEqual(imports, symbols)
         self.assertEqual(len(exports), 1)
         self.assertCountEqual(exports[0], symbols)
+
+    def test_shared_bridges_use_only_their_bindings_and_optional_dependencies(self) -> None:
+        root = PACKAGE / "bridges"
+        build = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["hatch"]["build"]
+        shared = {root / name.lstrip("/") for name in build["include"] if name.endswith(".py")}
+        allowed = {_module_name(path) for path in shared} | {"govee_h6870.bridges._bindings"}
+        required = set()
+        for path in sorted(shared):
+            tree = ast.parse(path.read_text(), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Name):
+                    self.assertNotEqual(node.id, "__import__")
+                if not isinstance(node, (ast.Import, ast.ImportFrom)):
+                    continue
+                for alias in node.names:
+                    with self.subTest(path=path.name, line=node.lineno, name=alias.name):
+                        self.assertNotEqual(alias.name, "*")
+                        if isinstance(node, ast.ImportFrom) and node.level:
+                            module, symbol = _relative_import("govee_h6870.bridges", node, alias.name)
+                            self.assertIn(module, allowed)
+                            if module == "govee_h6870.bridges._bindings":
+                                required.add(symbol)
+                        else:
+                            module = node.module if isinstance(node, ast.ImportFrom) else alias.name
+                            self.assertNotIn(module, {"importlib", "builtins"})
+                            self.assertIn(module.split(".")[0], sys.stdlib_module_names | {"aiohttp", "aiosendspin", "zeroconf"})
+
+        for path in (root / "_bindings.py", root / "standalone/_bindings.py"):
+            with self.subTest(bindings=path):
+                syntax = ast.parse(path.read_text(), filename=str(path))
+                exports = [ast.literal_eval(stmt.value) for stmt in syntax.body if isinstance(stmt, ast.Assign)
+                           and any(isinstance(t, ast.Name) and t.id == "__all__" for t in stmt.targets)]
+                self.assertEqual(len(exports), 1)
+                self.assertCountEqual(exports[0], required)
+        self.assertEqual((root / "standalone/LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
 
     def test_standalone_engine_license_matches_repository(self) -> None:
         self.assertEqual((PACKAGE / "standalone/LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
