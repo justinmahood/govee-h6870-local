@@ -127,15 +127,15 @@ To build a camera mapper outside the Web UI, use [fixed-angle captures](docs/ARC
 
 ### Add network inputs to an embedded engine
 
-The [standalone bridges](govee_h6870/bridges/README.md) add DDP, Art-Net, WLED and Sendspin without the application server or Home Assistant. Install them alongside the standalone engine from the repository root.
+The [standalone bridges](packages/bridges/README.md) add DDP, Art-Net, WLED and Sendspin without the application server or Home Assistant. Install them alongside the standalone engine from the repository root.
 
 ```bash
-python -m pip install ./packages/rendering ./packages/engine ./govee_h6870/bridges
+python -m pip install ./packages/rendering ./packages/engine ./packages/bridges
 ```
 
 From bridges 0.2 onward, this installation supports virtual and custom drivers. For Govee LAN devices, include `./packages/govee-h6870-control` and use `"./packages/engine[h6870]"` for the engine as shown above. The bundled application and Home Assistant add-on continue to include the driver.
 
-Use `BridgeServices(engine, BridgeConfig(ddp_port=4048))` from `govee_h6870_bridges` for DDP alone. A new `BridgeConfig()` leaves listeners disabled. Enter the service's `running()` context inside the engine context. See the [bridge example and optional dependencies](govee_h6870/bridges/README.md).
+Use `BridgeServices(engine, BridgeConfig(ddp_port=4048))` from `govee_h6870_bridges` for DDP alone. A new `BridgeConfig()` leaves listeners disabled. Enter the service's `running()` context inside the engine context. See the [bridge example and optional dependencies](packages/bridges/README.md).
 
 ### Connect another RGB output
 

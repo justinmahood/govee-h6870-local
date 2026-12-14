@@ -15,7 +15,7 @@ uv run --locked --all-packages ./scripts/check_packages.sh
 If your default interpreter is Python 3.11, select a newer one with
 `uv sync --locked --all-packages --python 3.12`.
 
-The workspace installs the application, engine, renderer and control library in editable mode.
+The workspace installs all five distributions in editable mode.
 The development group includes the server extra and test and build tools. The lock covers
 all extras, including Sendspin, which requires Python 3.12 or newer. Run `uv lock` after
 changing dependencies or workspace members and commit `uv.lock` alongside the change.
@@ -46,7 +46,7 @@ Run `python -m unittest discover -s tests -p 'test_control.py' -v` for offline p
 For packaging changes, build all five wheels from their source distributions and test them in fresh environments.
 
 ```bash
-python -m pip install build "setuptools>=77" wheel "hatchling>=1.27"
+python -m pip install build "setuptools>=77" wheel
 ./scripts/check_packages.sh
 ```
 
@@ -55,7 +55,7 @@ The script uses the same [application staging script](scripts/stage_bundle.sh) a
 To inspect the build context without deploying, run `./scripts/stage_bundle.sh DEST`
 with a new or empty destination directory outside the source trees.
 
-The standalone bridges build from `govee_h6870/bridges/`. The wheel substitutes `standalone/_bindings.py` for the application imports. Keep optional HTTP and Sendspin imports lazy and the Supervisor speech adapter in the bundle. `test_bridge_consumer.py` and `test_bridge_identity.py` exercise the bundled bridges and the standalone wheel, first without control and again with the engine's `h6870` extra. Keep the bridge bindings independent of control so these inputs work with third-party drivers.
+The standalone bridges build from `packages/bridges/`. The standalone `_bindings.py` imports the engine and rendering packages. The application keeps its own local bindings. Keep optional HTTP and Sendspin imports lazy and the Supervisor speech adapter in the bundle. `test_bridge_consumer.py` and `test_bridge_identity.py` exercise the bundled bridges and the standalone wheel, first without control and again with the engine's `h6870` extra. Keep the bridge bindings independent of control so these inputs work with third-party drivers.
 
 The engine builds from `packages/engine` with standard setuptools package discovery.
 Its `src/govee_h6870_engine` tree includes the runtime, drivers, solvers and lightweight
@@ -64,7 +64,7 @@ keeps the legacy server launcher and its own compatibility exports. Its
 [build command](setup.py) and [checkout imports](govee_h6870/_workspace.py) share a
 source map so they use the same runtime files.
 
-The bridges still need a wheel installation. In a fresh environment use `python -m pip install ./packages/rendering ./packages/engine ./govee_h6870/bridges` to test the standalone engine and bridges without control. The root application still supports `pip install -e ".[server]"`.
+In a fresh environment use `python -m pip install -e ./packages/rendering -e ./packages/engine -e ./packages/bridges` to test the standalone engine and bridges without control. The root application still supports `pip install -e ".[server]"`.
 
 ## Where changes belong
 

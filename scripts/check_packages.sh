@@ -13,8 +13,8 @@ cp examples/rgb_output.py examples/standalone_engine.py "$tmp/"
 cp -R "$tmp/bundle/packages/govee-h6870-control" "$tmp/control"
 cp -R "$tmp/bundle/packages/rendering" "$tmp/rendering"
 cp -R "$tmp/bundle/packages/engine" "$tmp/engine"
-cp -R "$tmp/bundle/govee_h6870/bridges" "$tmp/bridges"
-cmp LICENSE "$tmp/bridges/standalone/LICENSE"
+cp -R "$tmp/bundle/packages/bridges" "$tmp/bridges"
+cmp LICENSE "$tmp/bridges/LICENSE"
 cp tests/test_bridge_consumer.py tests/test_bridge_identity.py "$tmp/tests/"
 cp tests/test_control.py tests/test_rendering.py tests/test_outputs.py tests/test_headless.py tests/test_engine_consumer.py \
   tests/test_events.py tests/test_inventory.py tests/test_driver_registry.py tests/test_runtime_drivers.py \
@@ -203,13 +203,15 @@ for name in bridges.__all__:
     getattr(bridges, name)
 dist = distribution("govee-h6870-bridges")
 assert not dist.entry_points and bridges.ddp.VERSION == bridges.sendspin.VERSION == dist.version
-modules = {"__init__.py", "_host.py", "ddp.py", "identity.py", "services.py", "sendspin.py", "wled.py", "py.typed"}
+modules = {"__init__.py", "_api.py", "_bindings.py", "_host.py", "ddp.py", "identity.py", "services.py", "sendspin.py", "wled.py", "py.typed"}
 with tarfile.open(next(Path("bridges-dist").glob("*.tar.gz"))) as archive:
     sources = {Path(m.name).relative_to(Path(m.name).parts[0]).as_posix()
                for m in archive.getmembers() if m.isfile()}
-    assert sources == modules | {
-        "README.md", "pyproject.toml", "PKG-INFO", "standalone/LICENSE", "standalone/_bindings.py",
-    }, sources
+    package_files = {f"src/govee_h6870_bridges/{name}" for name in modules}
+    metadata = {"README.md", "pyproject.toml", "PKG-INFO", "LICENSE", "setup.cfg"}
+    assert {p for p in sources if not p.startswith("src/govee_h6870_bridges.egg-info/")} == (
+        package_files | metadata
+    ), sources
 installed = set()
 for path in dist.files:
     if path.parts[0] == f"govee_h6870_bridges-{dist.version}.dist-info":
@@ -217,7 +219,7 @@ for path in dist.files:
     assert path.parts[0] == "govee_h6870_bridges" and ".." not in path.parts, path
     if path.suffix != ".pyc":
         installed.add(path.relative_to(path.parts[0]).as_posix())
-assert installed == modules | {"_bindings.py"}, installed
+assert installed == modules, installed
 PY
 bridges-env/bin/python -I - <<'PY'
 from importlib.metadata import PackageNotFoundError
@@ -371,9 +373,13 @@ assert bundled_bridges._bindings.__all__ == standalone_bridges._bindings.__all__
 assert bundled_bridges._bindings.EngineRuntime is bundled_engine.EngineRuntime
 assert standalone_bridges._bindings.EngineRuntime is standalone_engine.EngineRuntime
 assert bundled_bridges.ddp.VERSION == bundled_bridges.sendspin.VERSION == govee_h6870.__version__
-for path in files(standalone_bridges).iterdir():
-    if path.is_file() and path.name != "_bindings.py":
-        assert path.read_bytes() == files(bundled_bridges).joinpath(path.name).read_bytes(), path
+bridge_files = payload(files(standalone_bridges))
+app_bridge_files = payload(files(bundled_bridges))
+different_paths = app_bridge_files.keys() ^ bridge_files.keys()
+assert different_paths == {"ha_speech.py"}, different_paths
+assert "ha_speech.py" in app_bridge_files
+for path in bridge_files.keys() - {"__init__.py", "_bindings.py"}:
+    assert bridge_files[path] == app_bridge_files[path], path
 for api, foreign in ((bundled_engine, standalone_engine), (standalone_engine, bundled_engine)):
     for config in (foreign.RuntimeConfig(), foreign.EngineConfig()):
         try:
@@ -480,16 +486,18 @@ from importlib.resources import files
 import sys
 
 import govee_h6870 as app
-from govee_h6870 import devices, effects, engine, outputs, protocol, rendering
+from govee_h6870 import bridges, devices, effects, engine, outputs, protocol, rendering
 from govee_h6870.effects import calibration
 from govee_h6870.engine import runtime
 
+assert bridges._bindings.EngineRuntime is engine.EngineRuntime
+assert importlib.util.find_spec("govee_h6870.bridges.ha_speech") is not None
 assert runtime.EngineRuntime is engine.EngineRuntime
 assert devices.DeviceCapabilities is engine.DeviceCapabilities
 assert outputs.VirtualDriver(5).pixel_count == 5
 assert calibration.triangulate_captures is app.triangulate_captures
 assert importlib.util.find_spec("govee_h6870.engine.server") is not None
-for package in (app, engine, effects):
+for package in (app, engine, effects, bridges):
     paths = list(package.__path__)
     assert len(paths) == len(set(paths)), (package, paths)
     if sys.argv[1] == "strict":

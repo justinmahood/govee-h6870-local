@@ -1,18 +1,9 @@
-"""External real-time input bridges (DDP/Art-Net, Music Assistant Sendspin, and WLED shim)."""
+"""Application bridges, including optional Home Assistant speech support."""
 
-from .ddp import DdpArtnetReceiver
-from .identity import BridgeIdentity
-from .sendspin import RENDER_FPS, SendspinVisualizerBridge
-from .services import BridgeConfig, BridgeServices
-from .wled import WledBridge, parse_wled_audiosync_v2
+from .._workspace import extend_package as _extend_package
 
-__all__ = [
-    "BridgeConfig",
-    "BridgeIdentity",
-    "BridgeServices",
-    "DdpArtnetReceiver",
-    "RENDER_FPS",
-    "SendspinVisualizerBridge",
-    "WledBridge",
-    "parse_wled_audiosync_v2",
-]
+_extend_package(__path__, __name__, __file__)
+del _extend_package
+
+from ._api import *
+from ._api import __all__ as __all__
