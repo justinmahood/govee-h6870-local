@@ -8,7 +8,7 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 mkdir "$tmp/tests"
-bash scripts/stage_bundle.sh "$tmp/bundle"
+bash scripts/stage_bundle.sh "$tmp/bundle" --addon
 cp examples/rgb_output.py examples/standalone_engine.py "$tmp/"
 cp -R "$tmp/bundle/packages/govee-h6870-control" "$tmp/control"
 cp -R "$tmp/bundle/packages/rendering" "$tmp/rendering"
@@ -304,8 +304,10 @@ for module in ("__main__", "app", "ui", "websockets", "catalog"):
     assert find_spec(f"govee_h6870.server.{module}") is not None, module
 assert "govee_h6870.server.app" not in sys.modules
 assert find_spec("govee_h6870.bridges.standalone") is None
+from govee_h6870.server import STATIC_DIR
 assert "aiohttp" not in sys.modules
 assets = files("govee_h6870.server").joinpath("static")
+assert STATIC_DIR == assets.resolve()
 source = Path("bundle/apps/server/src/server/static")
 asset_names = {p.name for p in source.iterdir() if p.suffix in {".html", ".css", ".js", ".svg"}}
 assert {"index.html", "styles.css", "light_commands.js", "app.js", "mapper_live.js"} <= asset_names
@@ -496,7 +498,7 @@ from importlib.resources import files
 import sys
 
 import govee_h6870 as app
-from govee_h6870 import bridges, devices, effects, engine, outputs, protocol, rendering
+from govee_h6870 import bridges, devices, effects, engine, outputs, protocol, rendering, server
 from govee_h6870.effects import calibration
 from govee_h6870.engine import runtime
 
@@ -510,6 +512,11 @@ assert devices.DeviceCapabilities is engine.DeviceCapabilities
 assert outputs.VirtualDriver(5).pixel_count == 5
 assert calibration.triangulate_captures is app.triangulate_captures
 assert importlib.util.find_spec("govee_h6870.engine.server") is not None
+assert "aiohttp" not in sys.modules
+for name in ("index.html", "styles.css", "light_commands.js", "app.js", "mapper_live.js"):
+    asset = server.STATIC_DIR / name
+    assert asset.is_file() and not asset.is_symlink(), asset
+    assert asset.read_bytes() == files(server).joinpath("static", name).read_bytes(), asset
 for package in (app, engine, effects, bridges):
     paths = list(package.__path__)
     assert len(paths) == len(set(paths)), (package, paths)

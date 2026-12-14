@@ -5,9 +5,8 @@ from pathlib import Path
 
 from aiohttp import web
 
-# Strict editable installs link each file. Follow the module link once so the
-# asset reader can still reject individual symlinks inside the real static dir.
-STATIC_DIR = Path(__file__).resolve().with_name("static")
+from . import STATIC_DIR
+
 _STATIC_MIME = {
     ".css": "text/css",
     ".js": "application/javascript",

@@ -13,13 +13,9 @@ REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 TMP_DIR="$(mktemp -d)"
 trap 'rm -rf "$TMP_DIR"' EXIT
 
-echo "[1/4] Staging add-on + core library (govee_h6870)..."
+echo "[1/4] Staging the server add-on and integration..."
 STAGE_ADDON="$TMP_DIR/addon"
-bash "$REPO_ROOT/scripts/stage_bundle.sh" "$STAGE_ADDON"
-cp "$REPO_ROOT/addon_h6870_engine/config.yaml" \
-   "$REPO_ROOT/addon_h6870_engine/build.yaml" \
-   "$REPO_ROOT/addon_h6870_engine/Dockerfile" \
-   "$STAGE_ADDON/"
+bash "$REPO_ROOT/scripts/stage_bundle.sh" "$STAGE_ADDON" --addon
 
 COPYFILE_DISABLE=1 tar -C "$STAGE_ADDON" -czf "$TMP_DIR/addon.tar.gz" .
 
