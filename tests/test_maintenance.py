@@ -14,7 +14,7 @@ from govee_h6870.engine.maintenance import maintain_devices
 class TestMaintenance(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
-        transport = self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
+        transport = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
         self.client = transport.return_value
         self.client.get_status.return_value = {"onOff": 1}
         self.manager = DeviceManager({}, Path(tmp))
@@ -43,7 +43,7 @@ class TestMaintenance(unittest.IsolatedAsyncioTestCase):
         self.assertIn(broken.id, logged.output[0])
 
     async def test_group_color_settles_after_two_partial_replies_without_rewriting(self):
-        with patch("govee_h6870.engine.device_manager.GoveeLanClient") as transport:
+        with patch("govee_h6870.engine.builtin_drivers.GoveeLanClient") as transport:
             second_client = transport.return_value
             second_client.get_status.return_value = {"onOff": 1}
             second = self.manager._add_device("192.0.2.2")

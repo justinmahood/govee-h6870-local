@@ -265,7 +265,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
     async def get_application(self):
         self._tmp = tempfile.TemporaryDirectory()
         self._data_dir = Path(self._tmp.name)
-        self._patcher = patch("govee_h6870.engine.device_manager.GoveeLanClient")
+        self._patcher = patch("govee_h6870.engine.builtin_drivers.GoveeLanClient")
         mock_cls = self._patcher.start()
         self._mock_clients: list[unittest.mock.MagicMock] = []
 

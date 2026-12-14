@@ -27,7 +27,7 @@ class TestCommandRecovery(unittest.IsolatedAsyncioTestCase):
         self.dev, self.client = self.add("192.0.2.1", WHITE)
 
     def add(self, ip, status):
-        with patch("govee_h6870.engine.device_manager.GoveeLanClient") as make:
+        with patch("govee_h6870.engine.builtin_drivers.GoveeLanClient") as make:
             client = make.return_value
             client.get_status.return_value = status
             dev = self.manager._add_device(ip)
@@ -85,7 +85,7 @@ class TestCommandRecovery(unittest.IsolatedAsyncioTestCase):
         engine = EngineRuntime(EngineConfig(data_dir=self.manager.data_dir, auto_discover=False))
         await engine.start()
         self.addAsyncCleanup(engine.stop)
-        with patch("govee_h6870.engine.device_manager.GoveeLanClient") as make:
+        with patch("govee_h6870.engine.builtin_drivers.GoveeLanClient") as make:
             client = make.return_value
             client.get_status.return_value = WHITE
             dev = engine.manager._add_device("192.0.2.3")

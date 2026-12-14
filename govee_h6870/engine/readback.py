@@ -68,7 +68,8 @@ class ReadbackState:
     """One device's observations and pending fields. The caller serializes mutations."""
 
     def __init__(self, capabilities: DeviceCapabilities) -> None:
-        self.reachable = not capabilities.status_readback
+        self.enabled = capabilities.status_readback
+        self.reachable = not self.enabled
         self.last_seen: str | None = None
         self.reported_state: dict[str, Any] = {}
         self.missed_polls = 0

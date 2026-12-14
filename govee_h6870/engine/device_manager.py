@@ -17,15 +17,16 @@ from typing import Any, Callable, Concatenate, ParamSpec, TypeVar
 from .._async import post_to_loop
 from ..devices import DeviceCapabilities, DeviceDriver
 from ..effects.calibration import triangulate_captures
-from ..outputs import H6870Driver, VirtualDriver, supports_h6870_calibration
-from ..protocol import GoveeLanClient, discover
+from ..outputs import VirtualDriver, supports_h6870_calibration
 from ..rendering import PALETTES, Frame, Point3D, RGB, check_frame_size, generate_cone_spiral, rotate_points_z
 from ..rendering.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
 from ..rendering.composer import ComposedEffectRenderer, EffectPreset
 from ..rendering.geometry import normalize_yaw_deg
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
-from .builtin_drivers import bind_builtin_drivers, builtin_recovery
+from .builtin_drivers import (
+    bind_builtin_drivers, builtin_name, builtin_recovery, open_h6870, readback_lock,
+)
 from .camera_map import CalibrationConflictError, camera_metadata, decode_camera_map
 from .commands import OnboardScenes, normalize_command
 from .config import atomic_write_json
@@ -45,9 +46,6 @@ from .streaming import StreamEvent, StreamRunner, StreamStatus
 
 _LOGGER = logging.getLogger(__name__)
 
-
-# Discovery and status replies arrive on the same fixed UDP port.
-_reply_lock = threading.Lock()
 
 _Owner = TypeVar("_Owner", bound="H6870Device | DeviceManager")
 _Params = ParamSpec("_Params")
@@ -107,12 +105,13 @@ class H6870Device:
         # Keep only registration-time fields. Name, address and geometry can change.
         self._driver_name = driver_config.driver if driver_config else None
         self._driver_options = driver_config.options if driver_config else {}
-        self._output: DeviceDriver = driver if driver is not None else H6870Driver(GoveeLanClient(ip))
+        self._output: DeviceDriver = driver if driver is not None else open_h6870(ip, reverse=reverse)
         if self._output.pixel_count != self.capabilities.pixel_count:
             raise ValueError("Driver frame size does not match device capabilities")
         self.reverse = reverse
-        self._request_readback = request_readback if self.capabilities.status_readback else None
         self._readback = ReadbackState(self.capabilities)
+        self._request_readback = request_readback if self._readback.enabled else None
+        self._readback_lock = readback_lock(self._output)
         self._recovery = recovery if recovery is not None else builtin_recovery(self.driver_type, self._output)
         self._pending_edit: RecoveryEdit | None = None
         self._command_check: RecoveryPlan | None = None
@@ -195,9 +194,7 @@ class H6870Device:
     def driver_type(self) -> str:
         if self._driver_name is not None:
             return self._driver_name
-        if isinstance(self._output, VirtualDriver):
-            return "virtual"
-        return "h6870" if isinstance(self._output, H6870Driver) else "custom"
+        return builtin_name(self._output)
 
     @serialized
     def virtual_frame(self) -> tuple[RGB, ...]:
@@ -314,14 +311,13 @@ class H6870Device:
         generation = self._readback_generation
         if expected_generation is not None and generation != expected_generation:
             return
-        # Waiting for a UDP reply must not stall frame delivery.
-        with _reply_lock:
+        # Serialize reads and address changes independently of frame delivery.
+        with self._readback_lock:
             with self._state_lock:
                 if self._closed or (not initial and self.mode == "mapper"):
                     return
                 if generation != self._readback_generation:
-                    # A discovery scan or another strand may have held the port
-                    # through the start of a newer command's settling window.
+                    # Another read may have held the lock through a newer edit.
                     if address_changed:
                         self._notify()
                     return
@@ -335,8 +331,8 @@ class H6870Device:
                     generation, reported, self, after_command=after_command, final_attempt=final_attempt,
                 )
                 if result.stale:
-                    # The shared reply lock means the new command hasn't polled
-                    # yet. Never publish a superseded reply or count it as a miss.
+                    # Reads are ordered per device. The next command cannot have
+                    # polled yet, so a late reply can still confirm its baseline.
                     current = self._command_check
                     if (generation + 1 == self._readback_generation and current is not None
                             and pending is not None and reported is not None):
@@ -376,7 +372,7 @@ class H6870Device:
                 return result.settled
 
     def _set_address(self, ip: str) -> None:
-        with _reply_lock, self._state_lock, self._io_lock:
+        with self._readback_lock, self._state_lock, self._io_lock:
             if self._closed:
                 return
             self._output.update_address(ip)
@@ -1316,14 +1312,6 @@ class H6870Device:
                 self._output.close()
 
 
-def _discover_lan(timeout: float) -> list[dict[str, Any]]:
-    # Discovery and status readback use the same UDP reply port. Release
-    # it before registration, which may itself need to probe the device.
-    with _reply_lock:
-        found = discover(timeout=timeout)
-    return [{"ip": d.ip, "device_id": d.device_id or None, "sku": d.sku or "H6870"} for d in found]
-
-
 class DeviceManager:
     """Manages one or more H6870 strands and broadcasts state changes to async listeners."""
 
@@ -1334,7 +1322,7 @@ class DeviceManager:
         if drivers is not None and not isinstance(drivers, DriverRegistry):
             raise TypeError("drivers must be a DriverRegistry")
         registry = drivers if drivers is not None else DriverRegistry()
-        self._drivers, self.catalog = bind_builtin_drivers(registry, lambda ip: GoveeLanClient(ip), _discover_lan)
+        self._drivers, self.catalog = bind_builtin_drivers(registry)
         # Serialize creators independently from snapshots and unrelated edits.
         self._registration_lock = threading.RLock()
         self.data_dir = data_dir

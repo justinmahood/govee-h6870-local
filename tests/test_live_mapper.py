@@ -318,7 +318,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
             self.controllers[ip] = _FakeClient(ip)
             return self.controllers[ip]
 
-        self._patch = patch("govee_h6870.engine.device_manager.GoveeLanClient", connect)
+        self._patch = patch("govee_h6870.engine.builtin_drivers.GoveeLanClient", connect)
         self._patch.start()
         opts = {
             "devices": [

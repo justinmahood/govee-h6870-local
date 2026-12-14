@@ -150,7 +150,7 @@ class TestComposerUnit(unittest.TestCase):
 class TestDesignerServerE2E(AioHTTPTestCase):
     async def get_application(self):
         self._tmpdir = tempfile.TemporaryDirectory()
-        self._patcher = patch("govee_h6870.engine.device_manager.GoveeLanClient")
+        self._patcher = patch("govee_h6870.engine.builtin_drivers.GoveeLanClient")
         mock_cls = self._patcher.start()
         mock_inst = mock_cls.return_value
         mock_inst.get_status.return_value = {

@@ -47,7 +47,7 @@ with patch.object(socket, "socket", side_effect=AssertionError("Unexpected socke
 
     def test_collision_ids_persist_and_null_seeds_preserve_identity(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        lan = self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
+        lan = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
         lan.return_value.get_status.return_value = {"onOff": 0}
         manager = DeviceManager({"auto_discover": False}, folder)
         self.addCleanup(manager.close_all)

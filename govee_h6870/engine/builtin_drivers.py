@@ -2,16 +2,44 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from _thread import LockType
+import threading
 from typing import Any
 
 from ..devices import DeviceDriver
 from ..outputs import H6870Driver, VirtualDriver
-from ..protocol import GoveeLanClient, SceneCatalog
-from .driver_registry import DriverDiscovery, DriverRegistry
+from ..protocol import GoveeLanClient, SceneCatalog, discover
+from .driver_registry import DriverRegistry
 from .h6870_recovery import plan_recovery
 from .recovery import RecoveryPolicy
 from .registration import DriverConfig, validate_device_entry
+
+
+# All H6870 clients and scans listen on the same fixed UDP port across engine instances.
+_reply_lock = threading.Lock()
+
+
+def readback_lock(driver: DeviceDriver) -> LockType:
+    """Order reads and address changes for one device or a shared transport."""
+    return _reply_lock if isinstance(driver, H6870Driver) else threading.Lock()
+
+
+def open_h6870(ip: str, *, reverse: bool) -> H6870Driver:
+    return H6870Driver(GoveeLanClient(ip), reverse=reverse)
+
+
+def _discover_lan(timeout: float) -> list[dict[str, Any]]:
+    # Discovery and status readback use the same UDP reply port. Release
+    # it before registration, which may itself need to probe the device.
+    with _reply_lock:
+        found = discover(timeout=timeout)
+    return [{"ip": d.ip, "device_id": d.device_id or None, "sku": d.sku or "H6870"} for d in found]
+
+
+def builtin_name(driver: DeviceDriver) -> str:
+    if isinstance(driver, VirtualDriver):
+        return "virtual"
+    return "h6870" if isinstance(driver, H6870Driver) else "custom"
 
 
 def builtin_recovery(name: str, driver: DeviceDriver) -> RecoveryPolicy | None:
@@ -59,11 +87,11 @@ def _validate_builtin(config: DriverConfig) -> None:
 
 
 def bind_builtin_drivers(
-    registry: DriverRegistry, client: Callable[[str], GoveeLanClient], discover: DriverDiscovery,
+    registry: DriverRegistry,
 ) -> tuple[DriverRegistry, SceneCatalog | _EmptyScenes]:
     """Preserve host registrations and load scenes only for an enabled provider."""
     def h6870(config: DriverConfig) -> DeviceDriver:
-        return H6870Driver(client(config.ip), reverse=config.reverse)
+        return open_h6870(config.ip, reverse=config.reverse)
 
     def virtual(config: DriverConfig) -> DeviceDriver:
         return VirtualDriver(config.options["pixel_count"], reverse=config.reverse)
@@ -72,6 +100,6 @@ def bind_builtin_drivers(
     if "virtual" in drivers:
         drivers._bind_builtin("virtual", virtual, _validate_builtin)
     if "h6870" in drivers:
-        drivers._bind_builtin("h6870", h6870, _validate_builtin, discover=discover)
+        drivers._bind_builtin("h6870", h6870, _validate_builtin, discover=_discover_lan)
         return drivers, SceneCatalog()
     return drivers, _EmptyScenes()

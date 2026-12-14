@@ -309,7 +309,7 @@ class TestRuntimeDesigner(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await self.desk.snapshot())["mode"], "color")
 
     async def test_designer_yields_to_live_camera_scan_then_resumes(self):
-        with patch("govee_h6870.engine.device_manager.GoveeLanClient") as client:
+        with patch("govee_h6870.engine.builtin_drivers.GoveeLanClient") as client:
             client.return_value.get_status.return_value = {"onOff": 1}
             strand = await self.engine.add_lan_address("192.0.2.1")
             async with self.engine.designer() as preview:

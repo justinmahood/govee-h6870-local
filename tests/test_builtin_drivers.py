@@ -22,7 +22,7 @@ class TestBuiltins(unittest.TestCase):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.manager = DeviceManager({"auto_discover": False}, self.folder)
         self.addCleanup(self.manager.close_all)
-        self.lan = self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
+        self.lan = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
         self.client = self.lan.return_value
         self.client.get_status.return_value = {"onOff": 0}
 
@@ -47,7 +47,7 @@ class TestBuiltins(unittest.TestCase):
         original = self.manager._add_device("192.0.2.7", hardware_id="AA:01")
         replies = [GoveeDevice(ip=ip, sku="H6870", device_id=hw) for ip, hw in
                    (("bad", "XX"), ("192.0.2.7", "BB:02"), ("192.0.2.8", ""))]
-        with (patch("govee_h6870.engine.device_manager.discover", return_value=replies),
+        with (patch("govee_h6870.engine.builtin_drivers.discover", return_value=replies),
               self.assertLogs("govee_h6870.engine.device_manager", level="WARNING")):
             self.manager.run_discovery()
         self.assertEqual(original.hardware_id, "AA:01")

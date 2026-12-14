@@ -13,7 +13,7 @@ from govee_h6870.engine.device_manager import DeviceManager
 class TestOwnership(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
-        transport = self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
+        transport = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
         self.client = transport.return_value
         self.client.get_status.return_value = {"onOff": 1}
         self.manager = DeviceManager({}, Path(directory))

@@ -146,7 +146,7 @@ class TestVirtualDriver(unittest.TestCase):
 
     def test_real_engine_stream_and_restore(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        lan = self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
+        lan = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
         driver = VirtualDriver(37)
         dev = H6870Device("demo", "", "Demo", SceneCatalog(), directory, Mock(), sku="virtual", driver=driver)
         self.addCleanup(dev.close)
@@ -187,7 +187,7 @@ class TestVirtualDriver(unittest.TestCase):
 class TestVirtualInventory(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.lan = self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
+        self.lan = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
         self.lan.return_value.get_status.return_value = {"onOff": 1}
         self.demo = {"driver": "virtual", "device_id": "demo", "pixel_count": 37}
 
@@ -320,7 +320,7 @@ class TestVirtualInventory(unittest.TestCase):
 class TestMixedGroup(unittest.TestCase):
     def setUp(self):
         self.enterContext(patch("govee_h6870.outputs.time.sleep"))
-        lan = self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
+        lan = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
         self.client = lan.return_value
         self.client.get_status.return_value = {"onOff": 1}
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
