@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <meta name="theme-color" content="#0d0e13" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <title>Light studio · Interactive preview</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <svg viewBox="0 0 36 32" width="36" height="32" aria-hidden="true">
+          <g fill="none" stroke-width="3.2" stroke-linecap="round" transform="skewX(-16)">
+            <path d="M8 17v6" stroke="#65ffdf" />
+            <path d="M14 9v16" stroke="#68ceff" />
+            <path d="M20 4v24" stroke="#938aff" />
+            <path d="M26 6v16" stroke="#c588ff" />
+            <path d="M32 9v6" stroke="#fa99d7" />
+          </g></svg
+        >Light studio
+      </div>
+      <div class="preview">Preview</div>
+      <button class="icon gear" aria-label="Settings" data-act="settings"></button>
+    </header>
+    <nav aria-label="Main"></nav>
+    <main id="main"></main>
+    <dialog id="sheet" aria-labelledby="sheet-title"></dialog>
+    <div role="status" id="toast"></div>
+    <script type="module" src="app.js"></script>
+  </body>
+</html>
