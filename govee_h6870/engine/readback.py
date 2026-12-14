@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Protocol
@@ -83,6 +84,10 @@ class ReadbackState:
             self._fields.clear()
         self._fields.update(fields)
 
+    def reset_misses(self) -> None:
+        """Start a new run of periodic probes without changing the last observation."""
+        self.missed_polls = 0
+
     def record(
         self, generation: int, reported: dict[str, Any] | None, target: CommandTarget, *,
         after_command: bool = False, final_attempt: bool = False,
@@ -94,10 +99,11 @@ class ReadbackState:
         changed = False
         if reported is not None:
             changed = not self.reachable or self.reported_state != reported
-            self.missed_polls = 0
+            self.reset_misses()
             self.reachable = True
             self.last_seen = datetime.now(timezone.utc).isoformat(timespec="seconds")
-            self.reported_state = reported
+            # Initial state adoption can reuse the caller's RGB list.
+            self.reported_state = deepcopy(reported)
         elif not after_command:
             self.missed_polls += 1
             if self.missed_polls >= 3 and self.reachable:
