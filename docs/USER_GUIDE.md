@@ -41,6 +41,18 @@ To copy a calibrated two-strand tree, choose the **group** as the source and sel
 
 Saved displays retain their positions when you change the original device or group. If a light disappears, use **Display order** to remove the missing output and add a replacement. Deleting a display frees its outputs and preserves the device, group and calibration. Live playback continues through the existing device and group controls.
 
+## Arrange a space
+
+Use **Spaces** or open `/#spaces` to see how independent displays work together. The preview runs in memory. It leaves any live effects, device connections and calibration maps alone.
+
+1. Choose **New space** and select at least two displays. For example, pick the tree you built in **Displays** and a porch lamp. If a device already contributes lights to a named display, you can find it under **Whole devices**. You can use either the whole device or the named displays that use its lights.
+2. Choose **Wave · 1 m/s** and tap **Play preview**. A four-second wave travels from left to right. Try this before naming or measuring anything. Displays start in a row. Automatic positions can shift when you change the selection.
+3. To arrange the scene, tap **Top view** and drag a numbered marker. For overlapping markers choose a display under **Move**. Positive X moves right, positive Y moves toward the front, and Z sets the height of the display’s base in meters. Switch to **3D** and drag to rotate the view.
+4. For a strip or tree, expand **Orientation and size**. Set the meters per local unit along each axis. A tree whose scan runs from 0 to 1 in Z needs scale Z of 2.1 for a height of 2.1 meters. **Reset position** restores automatic placement, orientation and size for that display.
+5. To keep the arrangement, enter a name and tap **Save space**. Select it again by name to reopen it. **Edit space** opens its membership and name controls. **Discard edits** restores the saved arrangement. Deleting a space leaves all its displays available.
+
+Each space stores its own placements. A display can belong to several spaces. If a display goes missing, remove it from the selection or repair it in **Displays**. If another browser has edited the shared catalog, reload before saving again. Use **Control** for live playback on devices and groups.
+
 ## Try a scene and a stream
 
 | Try this | What to expect |

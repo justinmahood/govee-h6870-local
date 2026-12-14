@@ -396,6 +396,8 @@
     if (tabName === 'mapper') loadCurrentMap();
     if (tabName === 'displays') displays.open(selectedId);
     else if (prevTab === 'displays') displays.stop();
+    if (tabName === 'spaces') spaces.open();
+    else if (prevTab === 'spaces') spaces.stop();
     if (tabName === 'designer') openDesigner();
     else if (prevTab === 'designer') closeDesigner();
   }
@@ -1626,6 +1628,9 @@
         renderUI();
       } else if (msg.type === 'displays_update') {
         displays.changed(msg.revision);
+        spaces.changed('display_revision', msg.revision);
+      } else if (msg.type === 'spaces_update') {
+        spaces.changed('revision', msg.revision);
       } else if (msg.type === 'groups_update' && Array.isArray(msg.groups)) {
         groups = msg.groups;
         if (isGroupSelected() && !groups.some(g => 'group:' + g.id === selectedId)) {
@@ -3157,9 +3162,11 @@
 
   // ---------- Boot ----------
   const displays = createDisplays({ api, relUrl });
+  const spaces = createSpaces({ relUrl });
   initQuickSwatches();
   if (location.hash === '#mapper') switchTab('mapper');
   if (location.hash === '#displays') switchTab('displays');
+  if (location.hash === '#spaces') switchTab('spaces');
 
   api('./api/scenes').then(r => {
     allScenes = r.scenes || [];
