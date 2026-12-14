@@ -53,11 +53,15 @@ class H6870BaseEntity(Entity):
     def device_info(self) -> DeviceInfo:
         d = self._dev
         hub_id = self._client.hub_identifier
+        driver = d.get("driver", "h6870")
+        metadata = (self._client.drivers or {}).get(driver, {})
+        label = "Govee H6870" if driver == "h6870" else metadata.get("label", driver)
+        model = d.get("sku") or ("H6870" if driver == "h6870" else label)
         kwargs: dict[str, Any] = {
             "identifiers": {(DOMAIN, self._device_id)},
-            "name": d.get("name", f"Govee H6870 ({self._device_id})"),
-            "manufacturer": "Govee H6870 Local" if d.get("driver") == "virtual" else "Govee",
-            "model": str(d.get("sku", "H6870")),
+            "name": d.get("name", f"{label} ({self._device_id})"),
+            "manufacturer": {"virtual": "Govee H6870 Local", "h6870": "Govee"}.get(driver),
+            "model": str(label if model == driver else model),
             "sw_version": self._client.version or None,
             "configuration_url": _public_configuration_url(self._client.base_url),
         }

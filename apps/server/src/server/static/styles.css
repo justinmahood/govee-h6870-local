@@ -288,7 +288,7 @@ html, body {
 
 /* ---------- Persistent Global Hardware Strip ---------- */
 
-#commandError {
+#commandError, #discoveryError {
   padding: 8px 12px;
   border: 1px solid var(--danger-border);
   border-radius: 8px;
@@ -476,7 +476,8 @@ html, body {
   margin-inline: auto;
 }
 
-#mapGrid[hidden], #scannerCard[hidden], .scan-hero[hidden], .tab[hidden], #btnUseCone[hidden] {
+#mapGrid[hidden], #scannerCard[hidden], .scan-hero[hidden], .tab[hidden], #btnUseCone[hidden],
+#btnDiscover[hidden], #btnScanDriver[hidden] {
   display: none;
 }
 

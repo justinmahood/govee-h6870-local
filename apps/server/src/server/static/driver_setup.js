@@ -58,6 +58,7 @@ function createDriverSetup({ post, registered }) {
     const driver = drivers.find(item => item.name === picker.value);
     inputs.replaceChildren();
     controls.disabled = pending || !driver;
+    byId('btnScanDriver').hidden = !driver?.discoverable || drivers.filter(d => d.discoverable).length < 2;
     status.textContent = driver ? '' : 'No device drivers are enabled on this server.';
     if (!driver) return;
     for (const field of driver.fields) fieldInput(field, false);
@@ -86,6 +87,12 @@ function createDriverSetup({ post, registered }) {
     if (key === signature) return;
     signature = key;
     drivers = next;
+    const providers = drivers.filter(d => d.discoverable);
+    const discover = byId('btnDiscover');
+    discover.hidden = !providers.length;
+    discover.title = 'Scan with ' + providers.map(d => d.label).join(', ');
+    discover.querySelector('span').textContent = providers.length === 1 && providers[0].name === 'h6870'
+      ? 'Discover LAN' : 'Discover devices';
     const previous = picker.value;
     picker.replaceChildren(...drivers.map(d => new Option(d.label, d.name)));
     if (drivers.some(d => d.name === previous)) picker.value = previous;
@@ -149,5 +156,9 @@ function createDriverSetup({ post, registered }) {
     }
   };
 
-  return { update, lookup: name => drivers.find(d => d.name === name) };
+  return {
+    update,
+    lookup: name => drivers.find(d => d.name === name),
+    get enabled() { return drivers.length > 0; },
+  };
 }

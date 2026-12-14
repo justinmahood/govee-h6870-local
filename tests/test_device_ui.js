@@ -25,6 +25,10 @@ function installTransport() {
   window.speechFailure = { available: false, error: 'Initial lookup failed' };
   window.fetch = async (url, options = {}) => {
     const reply = data => ({ ok: true, json: async () => data });
+    if (url.endsWith('/api/discover')) {
+      window.scanRequest = JSON.parse(options.body);
+      return reply(window.scanError ? { error: 'Scan failed' } : { devices: [window.device] });
+    }
     if (url.endsWith('/api/speech/options')) {
       if (window.pendingSpeech) return reply(await window.pendingSpeech);
       return reply(window.speechFailure || {
@@ -235,6 +239,32 @@ async function exerciseDrivers() {
           request.options.width === 7 && request.options.flip === false && !('address' in request.options),
           'Incorrectly typed driver options');
     check(byId('devSelect').value === 'wall' && !field('device_id').value, 'Device selection after submission');
+    check(byId('devSelect').textContent.includes(panel.label) && byId('solidDescription').textContent.includes('7 pixels'),
+          'Custom driver label or size missing');
+    check(byId('diagHw').textContent.includes(panel.label) && !byId('diagHw').querySelector('b') &&
+          !byId('diagHw').textContent.includes('H6870') && byId('diagHw').textContent.includes('Status source'),
+          'Custom driver diagnostics');
+    check(byId('whiteControls').hidden && byId('scannerCard').hidden && byId('virtualStrip').hidden,
+          'Write-only RGB panel offered unsupported controls');
+    device.capabilities.kelvin_range = [2435, 6375];
+    device.capabilities.status_readback = true;
+    device.reachable = false;
+    socket.emit({ type: 'device_update', device });
+    check(!byId('whiteControls').hidden && byId('rngKelvin').min === '2435' && byId('rngKelvin').max === '6375' &&
+          byId('rngKelvin').step === '1' && document.querySelector('[data-k="6500"]').disabled &&
+          byId('diagHw').textContent.includes('Unavailable'), 'Device capability change ignored');
+    check(!byId('btnDiscover').hidden && byId('btnScanDriver').hidden, 'Single-provider discovery');
+    socket.emit({ ...panelSnapshot, devices: [device], drivers: [panel, { ...panel, name: 'strip' }] });
+    check(!byId('btnScanDriver').hidden, 'Scoped discovery hidden');
+    window.scanError = true;
+    byId('btnScanDriver').click();
+    await tick();
+    check(scanRequest.driver === 'panel' && !byId('discoveryError').hidden && byId('devSelect').value === 'wall',
+          'Scoped discovery failure changed inventory');
+    window.scanError = false;
+    byId('btnDiscover').click();
+    await tick();
+    check(!Object.keys(scanRequest).length && byId('discoveryError').hidden, 'Global discovery retry');
     socket.emit({ ...panelSnapshot, drivers: [{ ...panel, name: 'strip', options: null }] });
     field('device_id').value = 'desk';
     field('options').value = '[]';
@@ -246,6 +276,8 @@ async function exerciseDrivers() {
     check(registrations[2].options.pins[0] === 4, 'Nested JSON options lost');
     socket.emit({ ...panelSnapshot, drivers: [] });
     check(!picker.options.length && byId('btnAddDevice').matches(':disabled'), 'Empty catalog had fallback drivers');
+    check(!byId('btnDiscover').getClientRects().length && byId('ownerLabel').textContent.includes('No device drivers'),
+          'Discovery offered for empty catalog');
     socket.emit({ type: 'snapshot', devices: [] });
     byId('txtAddIp').value = '192.0.2.1';
     byId('btnAddDevice').click();

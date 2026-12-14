@@ -9,7 +9,7 @@ The integration connects to the engine over HTTP and receives state updates over
 | `light` | Power, brightness, RGB, white temperature (2000–9000 K), and an effect picker with built-in streams, saved stream presets, and favorite scenes. |
 | `select` | Palette, full onboard scene catalog, music visualizer, and live sync priority. |
 | `number` | Effect Speed (0–100), Stream FPS (10–50 in Home Assistant), Sensitivity (10–300%), Smoothing (0–95%), and Sendspin Sync Offset (−500 to 2000 ms). The engine caps FPS at its configured maximum. |
-| `button` | Stop Effect, Discover LAN Devices, and Reconnect Sendspin. |
+| `button` | Stop Effect, Discover Devices (available when a driver supports discovery), and Reconnect Sendspin. |
 | `sensor` | Active Mode, Live Sync Status, DDP Stream FPS, and 3D Geometry Map. |
 
 A virtual light reports the engine's power, brightness and RGB values immediately. It has no white temperature or onboard scene selector. Group lights expose white temperature only when every strand supports a shared range. Streaming effects work on both virtual and physical lights.

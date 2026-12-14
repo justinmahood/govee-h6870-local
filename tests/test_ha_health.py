@@ -13,6 +13,33 @@ def device_info_field(entity, key):
 
 @unittest.skipUnless(find_spec("homeassistant"), "requires Home Assistant Core")
 class TestHomeAssistantHealth(unittest.TestCase):
+    def test_custom_driver_metadata_and_discovery_follow_reconnects(self):
+        from homeassistant.core import HomeAssistant
+        from custom_components.govee_h6870 import coordinator
+        from custom_components.govee_h6870.button import H6870DiscoverButton
+        from custom_components.govee_h6870.light import H6870Light
+
+        with patch.object(coordinator, "async_get_clientsession"):
+            client = coordinator.GoveeH6870Client(unittest.mock.Mock(spec=HomeAssistant), "http://localhost")
+        button = H6870DiscoverButton(client)
+        light = H6870Light(client, "wall")
+        panel = {"name": "panel", "label": "RGB panel", "discoverable": True}
+        wall = {"id": "wall", "driver": "panel", "sku": "panel", "capabilities": {"status_readback": False}}
+        snapshot = {"type": "snapshot", "devices": [wall], "drivers": [panel]}
+        client._handle_ws_message(snapshot)
+        self.assertTrue(button.available)
+        self.assertIsNone(device_info_field(light, "manufacturer"))
+        self.assertEqual(device_info_field(light, "model"), "RGB panel")
+        self.assertEqual(device_info_field(light, "name"), "RGB panel (wall)")
+        client._handle_ws_message({**snapshot, "drivers": [{**panel, "discoverable": False}]})
+        self.assertFalse(button.available)
+        client._handle_ws_message({"type": "snapshot", "drivers": [], "all_scenes": []})
+        self.assertFalse(button.available)
+        client._handle_ws_message({"type": "snapshot", "devices": [{"id": "wall"}]})
+        self.assertTrue(button.available)
+        self.assertEqual(device_info_field(light, "manufacturer"), "Govee")
+        self.assertEqual(device_info_field(light, "model"), "H6870")
+
     def test_light_tracks_snapshot_and_legacy_engine(self):
         from homeassistant.core import HomeAssistant
         from custom_components.govee_h6870 import coordinator
