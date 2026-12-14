@@ -20,7 +20,7 @@ class TestStaging(unittest.TestCase):
         script = repo / "scripts" / "stage_bundle.sh"
         script.parent.mkdir(parents=True)
         shutil.copy2(ROOT / "scripts" / script.name, script)
-        for name in ("pyproject.toml", "README.md", "LICENSE"):
+        for name in ("pyproject.toml", "setup.py", "README.md", "LICENSE"):
             (repo / name).touch()
         workspace = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["uv"]["workspace"]
         for member in workspace["members"]:

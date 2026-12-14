@@ -32,6 +32,7 @@ from govee_h6870.engine import (
 
 
 PACKAGE = ROOT / "govee_h6870"
+ENGINE = ROOT / "packages/engine/src/govee_h6870_engine"
 
 
 def _source_packages(root: Path, name: str = "govee_h6870") -> set[str]:
@@ -44,10 +45,11 @@ def _source_packages(root: Path, name: str = "govee_h6870") -> set[str]:
 
 def _engine_sources() -> set[Path]:
     """Sources shared with the standalone runtime, excluding the legacy launcher."""
-    sources = set((PACKAGE / "engine").rglob("*.py"))
-    sources.discard(PACKAGE / "engine/server.py")
-    sources.update(PACKAGE / name for name in (
-        "_async.py", "_legacy_calibration.py", "_installation.py", "_h6870_output.py",
+    sources = set((ENGINE / "engine").rglob("*.py"))
+    sources.discard(ENGINE / "engine/__init__.py")
+    sources.add(PACKAGE / "_installation.py")
+    sources.update(ENGINE / name for name in (
+        "_async.py", "_legacy_calibration.py", "_h6870_output.py",
         "devices.py", "outputs.py", "effects/calibration.py", "effects/mapper_sfm.py",
     ))
     return sources
@@ -55,6 +57,8 @@ def _engine_sources() -> set[Path]:
 
 def _module_name(source: Path) -> str:
     path = source.parent if source.name == "__init__.py" else source.with_suffix("")
+    if path.is_relative_to(ENGINE):
+        return ".".join(("govee_h6870", *path.relative_to(ENGINE).parts))
     return ".".join(path.relative_to(ROOT).parts)
 
 
@@ -86,8 +90,8 @@ class TestPublicLibrarySurface(unittest.TestCase):
     def test_engine_sources_use_only_headless_dependencies(self) -> None:
         shared = _engine_sources()
         # The bundle also executes effects/__init__.py and its compatibility imports.
-        effects = set((PACKAGE / "effects").rglob("*.py"))
-        allowed = {_module_name(p) for p in shared}
+        effects = set((PACKAGE / "effects").rglob("*.py")) | {PACKAGE / "_workspace.py"}
+        allowed = {_module_name(p) for p in shared} | {"govee_h6870.engine"}
         bundled = {_module_name(p) for p in effects}
         libraries = {
             "govee_h6870.protocol", "govee_h6870.rendering", "govee_h6870.rendering.audio",
@@ -98,7 +102,7 @@ class TestPublicLibrarySurface(unittest.TestCase):
         required = {module: set() for module in libraries}
         for source in sorted(shared | effects):
             dependencies = allowed if source in shared else allowed | bundled
-            package = ".".join(source.parent.relative_to(ROOT).parts)
+            package = _module_name(source.parent / "__init__.py")
             path = str(source.relative_to(ROOT))
             tree = ast.parse(source.read_text(encoding="utf-8"), filename=path)
             for node in ast.walk(tree):
@@ -113,20 +117,20 @@ class TestPublicLibrarySurface(unittest.TestCase):
                             module, symbol = _relative_import(package, node, alias.name)
                             self.assertIn(module, dependencies)
                             if source in {
-                                PACKAGE / "engine/driver_registry.py", PACKAGE / "engine/commands.py",
-                                PACKAGE / "engine/h6870_identity.py", PACKAGE / "engine/registration.py",
-                                PACKAGE / "engine/readback.py", PACKAGE / "engine/recovery.py",
-                                PACKAGE / "engine/groups.py", PACKAGE / "engine/designer.py",
-                                PACKAGE / "engine/camera_map.py", PACKAGE / "effects/calibration.py",
-                                PACKAGE / "effects/mapper_sfm.py", PACKAGE / "_legacy_calibration.py",
+                                ENGINE / "engine/driver_registry.py", ENGINE / "engine/commands.py",
+                                ENGINE / "engine/h6870_identity.py", ENGINE / "engine/registration.py",
+                                ENGINE / "engine/readback.py", ENGINE / "engine/recovery.py",
+                                ENGINE / "engine/groups.py", ENGINE / "engine/designer.py",
+                                ENGINE / "engine/camera_map.py", ENGINE / "effects/calibration.py",
+                                ENGINE / "effects/mapper_sfm.py", ENGINE / "_legacy_calibration.py",
                             }:
                                 self.assertNotIn(module, {"govee_h6870.outputs", "govee_h6870.protocol"})
                             if module == "govee_h6870._h6870_output":
-                                self.assertEqual(source, PACKAGE / "outputs.py")
+                                self.assertEqual(source, ENGINE / "outputs.py")
                             if module == "govee_h6870.engine.h6870_recovery":
-                                self.assertEqual(source, PACKAGE / "engine/builtin_drivers.py")
+                                self.assertEqual(source, ENGINE / "engine/builtin_drivers.py")
                             if source in shared and module == "govee_h6870.protocol":
-                                self.assertIn(source, {PACKAGE / "engine/builtin_drivers.py", PACKAGE / "_h6870_output.py"})
+                                self.assertIn(source, {ENGINE / "engine/builtin_drivers.py", ENGINE / "_h6870_output.py"})
                             if source in shared and module in libraries and symbol is not None:
                                 required[module].add(symbol)
                         else:
@@ -145,7 +149,7 @@ class TestPublicLibrarySurface(unittest.TestCase):
     def _check_standalone_adapter(self, module: str, symbols: set[str]) -> None:
         relative = module.removeprefix("govee_h6870.")
         provider = "govee_h6870_control" if relative == "protocol" else f"govee_h6870_{relative}"
-        path = (PACKAGE / "standalone/govee_h6870_engine").joinpath(*relative.split("."))
+        path = ENGINE.joinpath(*relative.split("."))
         path = path / "__init__.py" if path.is_dir() else path.with_suffix(".py")
 
         imports = set()
@@ -262,6 +266,20 @@ class TestPublicLibrarySurface(unittest.TestCase):
                 self.assertIsNotNone(spec.origin, module)
                 self.assertEqual(Path(spec.origin).resolve(), ROOT / directory / "__init__.py")
 
+    def test_checkout_uses_shared_engine_modules_and_local_application_adapters(self) -> None:
+        for module, path in (
+            ("engine.runtime", ENGINE / "engine/runtime.py"),
+            ("devices", ENGINE / "devices.py"),
+            ("effects.calibration", ENGINE / "effects/calibration.py"),
+            ("engine.server", PACKAGE / "engine/server.py"),
+            ("_installation", PACKAGE / "_installation.py"),
+        ):
+            with self.subTest(module=module):
+                spec = find_spec("govee_h6870." + module)
+                self.assertIsNotNone(spec)
+                self.assertIsNotNone(spec.origin)
+                self.assertEqual(Path(spec.origin).resolve(), path)
+
     def test_package_walk_stops_at_non_package_directories(self) -> None:
         root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         for folder in ("engine", "engine/sub", "standalone/adapter"):
@@ -282,11 +300,8 @@ class TestPublicLibrarySurface(unittest.TestCase):
 
         self.assertEqual(Path(lan.__file__).resolve().parent, ROOT / "packages/govee-h6870-control/src/protocol")
 
-    def test_standalone_engine_license_matches_repository(self) -> None:
-        self.assertEqual((PACKAGE / "standalone/LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
-
     def test_boundary_resolves_child_modules_even_when_aliased(self) -> None:
-        self.assertIn("govee_h6870.engine", {_module_name(p) for p in _engine_sources()})
+        self.assertIn("govee_h6870.engine._api", {_module_name(p) for p in _engine_sources()})
         for statement, expected in (
             ("from ..protocol import ble as radio", ("govee_h6870.protocol.ble", None)),
             ("from ..rendering import audio", ("govee_h6870.rendering.audio", None)),

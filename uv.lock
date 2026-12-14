@@ -14,6 +14,7 @@ supported-markers = [
 members = [
     "govee-h6870",
     "govee-h6870-control",
+    "govee-h6870-engine",
     "govee-h6870-rendering",
 ]
 
@@ -687,6 +688,26 @@ requires-dist = [
     { name = "cryptography", marker = "extra == 'ble'", specifier = ">=42.0" },
 ]
 provides-extras = ["ble"]
+
+[[package]]
+name = "govee-h6870-engine"
+version = "0.2.0"
+source = { editable = "packages/engine" }
+dependencies = [
+    { name = "govee-h6870-rendering" },
+]
+
+[package.optional-dependencies]
+h6870 = [
+    { name = "govee-h6870-control" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "govee-h6870-control", marker = "extra == 'h6870'", editable = "packages/govee-h6870-control" },
+    { name = "govee-h6870-rendering", editable = "packages/rendering" },
+]
+provides-extras = ["h6870"]
 
 [[package]]
 name = "govee-h6870-rendering"

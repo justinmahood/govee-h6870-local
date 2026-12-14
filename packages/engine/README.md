@@ -10,13 +10,13 @@ owns the event loop and any listeners.
 For virtual and custom drivers, install these two projects from the checkout.
 
 ```bash
-python -m pip install ./packages/rendering ./govee_h6870
+python -m pip install ./packages/rendering ./packages/engine
 ```
 
 For a Govee strand, include the control library and the `h6870` extra.
 
 ```bash
-python -m pip install ./packages/govee-h6870-control ./packages/rendering "./govee_h6870[h6870]"
+python -m pip install ./packages/govee-h6870-control ./packages/rendering "./packages/engine[h6870]"
 ```
 
 **Upgrading from 0.1** — Use `govee-h6870-engine[h6870]` in requirements

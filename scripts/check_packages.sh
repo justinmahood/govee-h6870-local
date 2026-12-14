@@ -12,7 +12,7 @@ bash scripts/stage_bundle.sh "$tmp/bundle"
 cp examples/rgb_output.py examples/standalone_engine.py "$tmp/"
 cp -R "$tmp/bundle/packages/govee-h6870-control" "$tmp/control"
 cp -R "$tmp/bundle/packages/rendering" "$tmp/rendering"
-cp -R "$tmp/bundle/govee_h6870" "$tmp/engine"
+cp -R "$tmp/bundle/packages/engine" "$tmp/engine"
 cp -R "$tmp/bundle/govee_h6870/bridges" "$tmp/bridges"
 cmp LICENSE "$tmp/bridges/standalone/LICENSE"
 cp tests/test_bridge_consumer.py tests/test_bridge_identity.py "$tmp/tests/"
@@ -162,11 +162,6 @@ with tarfile.open(next(Path("engine-dist").glob("*.tar.gz"))) as archive:
         if member.isdir():
             continue
         parts = Path(member.name).parts[1:]
-        # Hatchling strips this one source prefix when installing the adapters.
-        if parts in (("standalone", "README.md"), ("standalone", "LICENSE")):
-            continue
-        if parts[:2] == ("standalone", "govee_h6870_engine"):
-            parts = parts[1:]
         assert forbidden.isdisjoint(parts), member.name
 for path in dist.files:
     if path.parts[0] == f"govee_h6870_engine-{dist.version}.dist-info":
@@ -408,6 +403,8 @@ shared.update(Path(name) for name in (
     "_async.py", "_h6870_output.py", "_legacy_calibration.py", "devices.py", "outputs.py",
     "effects/calibration.py", "effects/mapper_sfm.py",
 ))
+# Each distribution has its own initializer. The public exports are checked above.
+shared.remove(Path("engine/__init__.py"))
 for path in shared:
     app_source = files(govee_h6870).joinpath(*path.parts)
     engine_source = files(standalone_engine).joinpath(*path.parts)
@@ -478,16 +475,24 @@ PY
   editable-env/bin/python -I -m pip install --no-index --no-deps --force-reinstall "$mode-dist"/*.whl
   editable-env/bin/python -I - "$mode" <<'PY'
 import importlib
+import importlib.util
 from importlib.resources import files
 import sys
 
 import govee_h6870 as app
-from govee_h6870 import protocol, rendering
+from govee_h6870 import devices, engine, outputs, protocol, rendering
+from govee_h6870.effects import calibration
+from govee_h6870.engine import runtime
 
+assert runtime.EngineRuntime is engine.EngineRuntime
+assert devices.DeviceCapabilities is engine.DeviceCapabilities
+assert outputs.VirtualDriver(5).pixel_count == 5
+assert calibration.triangulate_captures is app.triangulate_captures
+assert importlib.util.find_spec("govee_h6870.engine.server") is not None
 paths = list(app.__path__)
 assert len(paths) == len(set(paths)), paths
 if sys.argv[1] == "strict":
-    assert len(paths) == 1, paths
+    assert len(paths) == len(engine.__path__) == 1, paths
 importlib.reload(app)
 assert list(app.__path__) == paths, app.__path__
 assert not {"_Path", "_here", "_project", "_module", "_src", "_add_checkout_package"} & set(dir(app))

@@ -4,7 +4,7 @@ Use DDP, Art-Net, WLED AudioSync, the WLED HTTP API or Sendspin with the
 standalone engine in a Python 3.11+ host. Install from the repository root.
 
 ```bash
-python -m pip install ./packages/rendering ./govee_h6870 ./govee_h6870/bridges
+python -m pip install ./packages/rendering ./packages/engine ./govee_h6870/bridges
 ```
 
 **Upgrading from 0.1** — Bridges 0.2 requires engine 0.2. A fresh install
@@ -13,7 +13,7 @@ Govee LAN devices should declare `govee-h6870-engine[h6870]` explicitly.
 From a checkout, install all four projects together.
 
 ```bash
-python -m pip install ./packages/govee-h6870-control ./packages/rendering "./govee_h6870[h6870]" ./govee_h6870/bridges
+python -m pip install ./packages/govee-h6870-control ./packages/rendering "./packages/engine[h6870]" ./govee_h6870/bridges
 ```
 
 An existing control installation still enables H6870 discovery by default.

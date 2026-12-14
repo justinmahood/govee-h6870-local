@@ -82,14 +82,14 @@ See the [CLI scripts](cli) for animation, DDP, and BLE commands. The direct-cont
 
 ## Embed the engine in Python
 
-With Python 3.11 or later, you can install the [standalone engine](govee_h6870/standalone/README.md) with just the rendering library for virtual and custom drivers. This gives an application device management, effects, groups, calibration and live inputs without the web server, browser assets or network bridges.
+With Python 3.11 or later, you can install the [standalone engine](packages/engine/README.md) with just the rendering library for virtual and custom drivers. This gives an application device management, effects, groups, calibration and live inputs without the web server, browser assets or network bridges.
 
 ```bash
-python -m pip install ./packages/rendering ./govee_h6870
+python -m pip install ./packages/rendering ./packages/engine
 python examples/standalone_engine.py
 ```
 
-For Govee LAN control, use `govee-h6870-engine[h6870]` in your requirements. From a checkout, run `python -m pip install ./packages/govee-h6870-control ./packages/rendering "./govee_h6870[h6870]"`. The engine detects an existing control installation at import time. The full application and Home Assistant add-on continue to include it.
+For Govee LAN control, use `govee-h6870-engine[h6870]` in your requirements. From a checkout, run `python -m pip install ./packages/govee-h6870-control ./packages/rendering "./packages/engine[h6870]"`. The engine detects an existing control installation at import time. The full application and Home Assistant add-on continue to include it.
 
 The [standalone example](examples/standalone_engine.py) feeds a double helix into a virtual strand, then releases the input and checks that the manual color returns. For a minimal offline setup, use a fresh directory and disable discovery.
 
@@ -130,10 +130,10 @@ To build a camera mapper outside the Web UI, use [fixed-angle captures](docs/ARC
 The [standalone bridges](govee_h6870/bridges/README.md) add DDP, Art-Net, WLED and Sendspin without the application server or Home Assistant. Install them alongside the standalone engine from the repository root.
 
 ```bash
-python -m pip install ./packages/rendering ./govee_h6870 ./govee_h6870/bridges
+python -m pip install ./packages/rendering ./packages/engine ./govee_h6870/bridges
 ```
 
-From bridges 0.2 onward, this installation supports virtual and custom drivers. For Govee LAN devices, include `./packages/govee-h6870-control` and use `"./govee_h6870[h6870]"` for the engine as shown above. The bundled application and Home Assistant add-on continue to include the driver.
+From bridges 0.2 onward, this installation supports virtual and custom drivers. For Govee LAN devices, include `./packages/govee-h6870-control` and use `"./packages/engine[h6870]"` for the engine as shown above. The bundled application and Home Assistant add-on continue to include the driver.
 
 Use `BridgeServices(engine, BridgeConfig(ddp_port=4048))` from `govee_h6870_bridges` for DDP alone. A new `BridgeConfig()` leaves listeners disabled. Enter the service's `running()` context inside the engine context. See the [bridge example and optional dependencies](govee_h6870/bridges/README.md).
 

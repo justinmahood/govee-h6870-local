@@ -15,12 +15,11 @@ uv run --locked --all-packages ./scripts/check_packages.sh
 If your default interpreter is Python 3.11, select a newer one with
 `uv sync --locked --all-packages --python 3.12`.
 
-The workspace installs the application, rendering and control packages in editable mode.
+The workspace installs the application, engine, renderer and control library in editable mode.
 The development group includes the server extra and test and build tools. The lock covers
 all extras, including Sendspin, which requires Python 3.12 or newer. Run `uv lock` after
 changing dependencies or workspace members and commit `uv.lock` alongside the change.
-The engine and bridges still use build-time import adapters. The package checks build
-and test those wheels separately. Home Assistant Core tests run when Core is installed.
+The package checks also build and test all five wheels in isolated environments. Home Assistant Core tests run when Core is installed.
 
 For a pip-only installation, the application and libraries still support Python 3.11+
 without Sendspin. Install the server extras to run the tests with unittest.
@@ -58,22 +57,27 @@ with a new or empty destination directory outside the source trees.
 
 The standalone bridges build from `govee_h6870/bridges/`. The wheel substitutes `standalone/_bindings.py` for the application imports. Keep optional HTTP and Sendspin imports lazy and the Supervisor speech adapter in the bundle. `test_bridge_consumer.py` and `test_bridge_identity.py` exercise the bundled bridges and the standalone wheel, first without control and again with the engine's `h6870` extra. Keep the bridge bindings independent of control so these inputs work with third-party drivers.
 
-The standalone engine build starts at `govee_h6870/pyproject.toml`. Hatchling maps the shared sources into `govee_h6870_engine`. Keep the imports under `govee_h6870/standalone/` aligned with the engine's control and rendering dependencies. They re-export the installed types and functions. Keep all implementations in the shared sources.
+The engine builds from `packages/engine` with standard setuptools package discovery.
+Its `src/govee_h6870_engine` tree includes the runtime, drivers, solvers and lightweight
+imports of the standalone renderer and optional control package. The application
+keeps the legacy server launcher and its own compatibility exports. Its
+[build command](setup.py) and [checkout imports](govee_h6870/_workspace.py) share a
+source map so they use the same runtime files.
 
-Hatchling's path remapping prevents editable installs of `./govee_h6870` and `./govee_h6870/bridges`. In a fresh environment use `python -m pip install ./packages/rendering ./govee_h6870 ./govee_h6870/bridges` to test the standalone engine and bridges without control. The root application still supports `pip install -e ".[server]"`.
+The bridges still need a wheel installation. In a fresh environment use `python -m pip install ./packages/rendering ./packages/engine ./govee_h6870/bridges` to test the standalone engine and bridges without control. The root application still supports `pip install -e ".[server]"`.
 
 ## Where changes belong
 
 Each project under `packages/` owns its source tree. The root build maps that source
 into the self-contained application wheel. Keep its package list and directory mappings
-in sync with the checkout paths in `govee_h6870/__init__.py` so that CLI tools still
+in sync with the checkout paths in `govee_h6870/_workspace.py` so that CLI tools still
 work without an installation. Shared contract tests stay in `tests/` and run against
 the application and the individual wheels.
 
 - Keep device protocols, onboard scenes and physical pixel mapping in `packages/govee-h6870-control/src/protocol/`. Use relative imports within it and keep Bluetooth dependencies in `ble.py`.
 - Keep geometry, effects, audio features, preset rendering and logical frame interfaces in `packages/rendering/src/rendering/`. Use relative imports for its own modules. Derive frame length from the points. Keep its `colors.py` in sync with `protocol/colors.py`. Use `FrameOutput` for frame-only consumers.
-- Keep camera solvers in `govee_h6870/effects/` and the historical map format in `govee_h6870/_legacy_calibration.py`. Use the renderer directly for new effects. Audio acquisition belongs in bridges and preset persistence belongs in the engine.
-- Keep managed device contracts in `govee_h6870/devices.py` and the public output imports in `govee_h6870/outputs.py`. Keep the optional H6870 adapter in `govee_h6870/_h6870_output.py`. In `govee_h6870/engine/`, keep inventory validation in `registration.py`, application factory registration in `driver_registry.py` and built-in factories and catalog selection in `builtin_drivers.py`. Run `test_drivers.py`, `test_driver_registry.py` and `test_runtime_drivers.py` when changing controller sequencing, registration or lifecycle handling.
+- Keep camera solvers in `packages/engine/src/govee_h6870_engine/effects/` and the historical map format in `packages/engine/src/govee_h6870_engine/_legacy_calibration.py`. Use the renderer directly for new effects. Audio acquisition belongs in bridges and preset persistence belongs in the engine.
+- Keep managed device contracts in `packages/engine/src/govee_h6870_engine/devices.py` and the public output imports in `packages/engine/src/govee_h6870_engine/outputs.py`. Keep the optional H6870 adapter in `packages/engine/src/govee_h6870_engine/_h6870_output.py`. In `packages/engine/src/govee_h6870_engine/engine/`, keep inventory validation in `registration.py`, application factory registration in `driver_registry.py` and built-in factories and catalog selection in `builtin_drivers.py`. Run `test_drivers.py`, `test_driver_registry.py` and `test_runtime_drivers.py` when changing controller sequencing, registration or lifecycle handling.
 - Route server-mode frame sources through the device engine so bridges share the same arbitration policy.
 - Keep the aiohttp application, HTTP routes, WebSocket sessions and browser files in `govee_h6870/server/`. Use the public `govee_h6870.engine` exports. Keep `engine/server.py` as a compatibility entry point and keep server dependencies out of headless imports.
 - Keep Home Assistant imports in `custom_components/govee_h6870/`. The add-on runs the standalone engine.
