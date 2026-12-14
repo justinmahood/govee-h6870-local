@@ -6,13 +6,9 @@ cd "$(dirname "$0")/.."
 tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
-mkdir "$tmp/bundle" "$tmp/tests"
-cp pyproject.toml README.md LICENSE "$tmp/bundle/"
+mkdir "$tmp/tests"
+bash scripts/stage_bundle.sh "$tmp/bundle"
 cp examples/rgb_output.py examples/standalone_engine.py "$tmp/"
-# Stage the sources once so previous in-tree builds cannot affect any wheel.
-COPYFILE_DISABLE=1 tar --exclude='build' --exclude='dist' --exclude='*.egg-info' \
-  --exclude='__pycache__' --exclude='*.pyc' --exclude='.DS_Store' \
-  -cf - govee_h6870 | tar -xf - -C "$tmp/bundle"
 cp -R "$tmp/bundle/govee_h6870/protocol" "$tmp/control"
 cp -R "$tmp/bundle/govee_h6870/rendering" "$tmp/rendering"
 cp -R "$tmp/bundle/govee_h6870" "$tmp/engine"
@@ -358,6 +354,13 @@ assert standalone_rendering.PALETTES == bundled_rendering.PALETTES == standalone
 assert bundled_rendering.__all__ == standalone_rendering.__all__
 assert bundled.__all__ == standalone.__all__
 assert bundled.SceneCatalog().scenes == standalone.SceneCatalog().scenes
+
+def payload(module):
+    return {p.name: p.read_bytes() for p in files(module).iterdir() if p.is_file()}
+
+for library, packaged in ((standalone, bundled), (standalone_rendering, bundled_rendering)):
+    assert payload(library) == payload(packaged), library.__name__
+
 assert bundled_engine.__all__ == standalone_engine.__all__
 assert bundled_engine.EngineRuntime is not standalone_engine.EngineRuntime
 assert bundled_bridges.__all__ == standalone_bridges.__all__

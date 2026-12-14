@@ -2,7 +2,25 @@
 
 Develop each feature on a branch and merge it into `main` through a pull request.
 
-Use Python 3.11 or newer. From a checkout, install the server extras to run the test suite.
+## Development workspace
+
+From a checkout with uv and Python 3.12 or newer, run
+
+```bash
+uv sync --locked --all-packages
+uv run --locked --all-packages pytest
+uv run --locked --all-packages ./scripts/check_packages.sh
+```
+
+The workspace installs the application, rendering and control packages in editable mode.
+The development group includes the server extra and test and build tools. The lock covers
+all extras, including Sendspin, which requires Python 3.12 or newer. Run `uv lock` after
+changing dependencies or workspace members and commit `uv.lock` alongside the change.
+The engine and bridges still use build-time import adapters. The package checks build
+and test those wheels separately. Home Assistant Core tests run when Core is installed.
+
+For a pip-only installation, the application and libraries still support Python 3.11+
+without Sendspin. Install the server extras to run the tests with unittest.
 
 ```bash
 python3 -m venv .venv
@@ -30,7 +48,7 @@ python -m pip install build "setuptools>=77" wheel "hatchling>=1.27"
 ./scripts/check_packages.sh
 ```
 
-The script uses the current Python build tools and resolves dependencies from local wheels. It tests control and rendering separately and runs `test_engine_consumer.py` and the external RGB driver example against the standalone engine before and after installing its `h6870` extra, and against the application bundle. It checks for file collisions when all five distributions are installed together and runs the [standalone streaming example](examples/standalone_engine.py) in that environment too.
+The script uses the same [application staging script](scripts/stage_bundle.sh) as local Home Assistant deployment. It builds with the current Python tools and resolves dependencies from local wheels. It tests control and rendering separately and runs `test_engine_consumer.py` and the external RGB driver example against the standalone engine before and after installing its `h6870` extra, and against the application bundle. It checks for file collisions when all five distributions are installed together and runs the [standalone streaming example](examples/standalone_engine.py) in that environment too.
 
 The standalone bridges build from `govee_h6870/bridges/`. The wheel substitutes `standalone/_bindings.py` for the application imports. Keep optional HTTP and Sendspin imports lazy and the Supervisor speech adapter in the bundle. `test_bridge_consumer.py` and `test_bridge_identity.py` exercise the bundled bridges and the standalone wheel, first without control and again with the engine's `h6870` extra. Keep the bridge bindings independent of control so these inputs work with third-party drivers.
 

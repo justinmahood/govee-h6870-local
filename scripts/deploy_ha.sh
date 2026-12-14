@@ -14,19 +14,13 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 
 echo "[1/4] Staging add-on + core library (govee_h6870)..."
 STAGE_ADDON="$TMP_DIR/addon"
-mkdir -p "$STAGE_ADDON"
+bash "$REPO_ROOT/scripts/stage_bundle.sh" "$STAGE_ADDON"
 cp "$REPO_ROOT/addon_h6870_engine/config.yaml" \
    "$REPO_ROOT/addon_h6870_engine/build.yaml" \
    "$REPO_ROOT/addon_h6870_engine/Dockerfile" \
-   "$REPO_ROOT/pyproject.toml" \
-   "$REPO_ROOT/README.md" "$REPO_ROOT/LICENSE" \
    "$STAGE_ADDON/"
-cp -R "$REPO_ROOT/govee_h6870" "$STAGE_ADDON/govee_h6870"
 
-COPYFILE_DISABLE=1 tar -C "$STAGE_ADDON" \
-  --exclude='build' --exclude='dist' --exclude='*.egg-info' \
-  --exclude='__pycache__' --exclude='*.pyc' --exclude='.DS_Store' \
-  -czf "$TMP_DIR/addon.tar.gz" .
+COPYFILE_DISABLE=1 tar -C "$STAGE_ADDON" -czf "$TMP_DIR/addon.tar.gz" .
 
 COPYFILE_DISABLE=1 tar -C "$REPO_ROOT/custom_components/govee_h6870" \
   --exclude='__pycache__' --exclude='*.pyc' --exclude='.DS_Store' \
