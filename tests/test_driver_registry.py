@@ -17,6 +17,8 @@ class TestDriverRegistry(unittest.TestCase):
         self.config = DriverConfig("panel", "wall", "Wall", "RGB", options={"sizes": [7]})
 
     def test_registration_is_explicit_and_scoped(self):
+        with self.assertRaisesRegex(TypeError, "recovery"):
+            self.registry.register("panel", Mock(), recovery=42)
         for name in ("", "Panel", "vendor.module", "1panel", "a" * 65, "virtual", "h6870"):
             with self.subTest(name=name), self.assertRaises(ValueError):
                 self.registry.register(name, Mock())
@@ -29,6 +31,16 @@ class TestDriverRegistry(unittest.TestCase):
         for registry in (before, DriverRegistry()):
             with self.assertRaisesRegex(ValueError, "Unknown device driver"):
                 registry._validate(self.config)
+
+    def test_copies_isolate_recovery_registrations_in_both_directions(self):
+        policy = Mock()
+        self.registry.register("panel", Mock(), recovery=policy)
+        private = self.registry._copy()
+        self.assertIs(private._recovery_policy("panel"), policy)
+        self.registry.register("lamp", Mock(), recovery=Mock())
+        private.register("custom", Mock(), recovery=Mock())
+        self.assertIsNone(private._recovery_policy("lamp"))
+        self.assertIsNone(self.registry._recovery_policy("custom"))
 
     def test_builtin_selection_is_copied_and_disabled_names_stay_reserved(self):
         names = ["virtual"]

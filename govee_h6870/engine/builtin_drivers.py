@@ -9,7 +9,15 @@ from ..devices import DeviceDriver
 from ..outputs import H6870Driver, VirtualDriver
 from ..protocol import GoveeLanClient, SceneCatalog
 from .driver_registry import DriverDiscovery, DriverRegistry
+from .h6870_recovery import plan_recovery
+from .recovery import RecoveryPolicy
 from .registration import DriverConfig, validate_device_entry
+
+
+def builtin_recovery(name: str, driver: DeviceDriver) -> RecoveryPolicy | None:
+    if name == "h6870" and isinstance(driver, H6870Driver):
+        return plan_recovery
+    return None
 
 
 class _EmptyScenes:

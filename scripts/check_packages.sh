@@ -20,7 +20,7 @@ cp -R "$tmp/bundle/govee_h6870/bridges" "$tmp/bridges"
 cmp LICENSE "$tmp/bridges/standalone/LICENSE"
 cp tests/test_bridge_consumer.py "$tmp/tests/"
 cp tests/test_control.py tests/test_rendering.py tests/test_outputs.py tests/test_headless.py tests/test_engine_consumer.py \
-  tests/test_events.py tests/test_inventory.py tests/test_driver_registry.py tests/test_runtime_drivers.py \
+  tests/test_events.py tests/test_inventory.py tests/test_driver_registry.py tests/test_runtime_drivers.py tests/test_recovery_policy.py \
   tests/test_driver_discovery.py tests/test_runtime_presets.py tests/test_runtime_calibration.py \
   tests/test_live_calibration.py tests/test_runtime_designer.py tests/test_runtime_speech.py \
   tests/test_runtime_audio.py tests/test_runtime_pixels.py tests/test_runtime_controls.py "$tmp/tests/"
@@ -201,6 +201,7 @@ assert {"ControlSnapshot", "DeviceControl"} <= set(engine.__all__)
 assert {"CalibrationConflictError", "validate_device_entry"} <= set(engine.__all__)
 assert {"DesignerFrame", "DesignerSession", "SpeechActivation"} <= set(engine.__all__)
 assert {"DriverConfig", "DriverDiscovery", "DriverFactory", "DriverRegistry", "DriverValidator"} <= set(engine.__all__)
+assert {"RecoveryEdit", "RecoveryPlan", "RecoveryPolicy"} <= set(engine.__all__)
 assert {"DeviceCapabilities", "DeviceDriver", "Frame", "FrameOutput", "RGB", "check_frame_size"} <= set(engine.__all__)
 assert {"AudioState", "SPECTRUM_BINS"} <= set(engine.__all__)
 for name in engine.__all__:

@@ -107,6 +107,50 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(frame.pixels), 17)
                 self.assertIsInstance(frame.audio, AudioState)
 
+    async def test_recovery_is_opt_in_and_verifies_once_without_rearming(self):
+        class LevelCheck(engine.RecoveryPlan):
+            def observe(self, reported, *, command, final):
+                reported["rgb"][0] = 77
+                return reported.get("brightness") == 20
+
+            def retry(self, driver):
+                driver.set_brightness(self.edit.brightness)
+                return True
+
+        def plan(edit, previous):
+            previous["rgb"][0] = 88
+            return LevelCheck(edit, "brightness", edit.sent_at + 5)
+
+        policy = Mock(side_effect=plan)
+        registry = engine.DriverRegistry(builtins=())
+        drivers = {}
+        for name in ("panel", "plain"):
+            output = Mock(pixel_count=2, reverse=False, capabilities=engine.DeviceCapabilities(2, status_readback=True))
+            output.read_status.return_value = {"on": True, "brightness": 20, "rgb": [1, 2, 3], "kelvin": 0}
+            drivers[name] = output
+            registry.register(name, lambda cfg: drivers[cfg.driver], recovery=policy if name == "panel" else None)
+        config = engine.RuntimeConfig(data_dir=self.config.data_dir, auto_discover=False)
+        async with engine.EngineRuntime(config, drivers=registry) as runtime, asyncio.timeout(8):
+            for name in drivers:
+                device = await runtime.add_device({"driver": name, "device_id": name})
+                state = await device.command({"brightness": 50})
+                self.assertEqual(state["reported_state"]["rgb"], [1, 2, 3])
+            # One initial reply, three misses, then three verification misses only for the opted-in driver.
+            while drivers["panel"].read_status.call_count < 7 or drivers["plain"].read_status.call_count < 4:
+                await asyncio.sleep(0.01)
+            for name in drivers:
+                state = await runtime.devices[name].snapshot()
+                self.assertEqual(state["reported_state"]["rgb"], [1, 2, 3])
+        self.assertEqual(drivers["panel"].set_brightness.call_count, 2)
+        self.assertEqual(drivers["panel"].read_status.call_count, 7)
+        drivers["plain"].set_brightness.assert_called_once_with(50)
+        self.assertEqual(drivers["plain"].read_status.call_count, 4)
+        policy.assert_called_once()
+        edit = policy.call_args.args[0]
+        self.assertIsInstance(edit, engine.RecoveryEdit)
+        self.assertEqual(edit.command, {"brightness"})
+        self.assertEqual(edit.driver, "panel")
+
     async def test_discovered_driver_and_control_snapshot(self):
         registry = engine.DriverRegistry()
 
