@@ -128,7 +128,7 @@ class TestCameraMaps(unittest.TestCase):
         device = self.manager.devices[self.left]
         entered, proceed = threading.Event(), threading.Event()
 
-        def solve(captures, count):
+        def solve(captures, count, *, layouts):
             entered.set()
             self.assertTrue(proceed.wait(3))
             self.assertEqual(captures, [{"angle_deg": 15, "points": [{"index": 1}]}])

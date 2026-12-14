@@ -106,9 +106,9 @@ print(preview.last_frame[:3])
 
 [DeviceCapabilities](../govee_h6870/devices.py) describes the controls available to the engine. Strand and group snapshots include a `capabilities` object. The H6870 has 250 logical pixels (`pixel_count`), 243 raw calibration addresses (`calibration_pixel_count`), an inclusive `kelvin_range` of 2000–9000 K, `onboard_scenes` and `status_readback`. A zero calibration count or a null Kelvin range means that feature is unavailable. Power, brightness, RGB and logical frame writes are common to all strands.
 
-Drivers can declare the raw scan order with `DeviceCapabilities(60, calibration_layout=CalibrationLayout.one_to_one(60))`. A driver that lights LEDs 0 and 1 together and LED 2 separately uses `CalibrationLayout(3, ((0, 1), (2,)))`. The groups must cover every logical LED exactly once, before any user reversal. Omit the calibration count to derive it from this immutable mapping. An explicit count must match. To disable calibration, set the count to zero and clear the layout. Snapshots omit the mapping. A single member retains its layout in `DeviceCapabilities.combined()`. For multiple members the aggregate omits the layout and the engine consults each member separately. Drivers with a nonzero count implement both `prepare_calibration` and `write_calibration`. Count-only drivers retain the legacy 250/243 mapping for that exact pair of counts.
+Drivers can declare the raw scan order with `DeviceCapabilities(60, calibration_layout=CalibrationLayout.one_to_one(60))`. A driver that lights LEDs 0 and 1 together and LED 2 separately uses `CalibrationLayout(3, ((0, 1), (2,)))`. The groups must cover every logical LED exactly once, before any user reversal. Omit the calibration count to derive it from this immutable mapping. An explicit count must match. To disable calibration, set the count to zero and clear the layout. Snapshots omit the mapping. A single member retains its layout in `DeviceCapabilities.combined()`. For multiple members the aggregate omits the layout and the engine consults each member separately. Drivers with a nonzero count implement both `prepare_calibration` and `write_calibration`. Count-only drivers retain the legacy 250/243 mapping for that exact pair of counts. Other count-only configurations cannot start a scan or display patterns.
 
-Group snapshots sum pixel counts and report the shared temperature range and features of registered members. An empty group reports null capabilities. Live scans and fixed-angle solves require each strand to have the H6870 layout of 250 logical pixels and 243 calibration addresses. A group reports zero calibration addresses if any configured member is missing or incompatible.
+Group snapshots sum pixel counts and report the shared temperature range and features of registered members. An empty group reports null capabilities. Single-device scans use the declared layout. Group scans currently require each strand to have the H6870 layout. A group reports zero calibration addresses if any configured member is missing or incompatible.
 
 Explicit white and onboard scene requests fail before changing preferences, stopping streams or issuing writes when a target lacks the feature. When stopping an effect or powering back on, the engine clamps saved white settings to the current shared range. If there is no overlap it restores the saved RGB color. Speed and palette changes still update preferences when an onboard scene can no longer run. Streamed effects and presets remain available independently of onboard scenes.
 
@@ -225,6 +225,8 @@ A live scan on `/ws/mapper` binds beacon indices to the ordered strands present 
 The [camera map decoder](../govee_h6870/engine/camera_map.py) checks LED counts, positions, finite coordinates and observation counts before activation or file replacement. A joint map stores one block of 250 LEDs per strand in scan order. Reordering the group moves each block and its observation counts together in memory, including after a restart. The file keeps the original order.
 
 Changing membership clears pending fixed-angle captures. If a saved joint map has different or missing member IDs, the engine keeps the file and falls back to stacked geometry when joint mapping was selected. Restore the original strands and select **Joint Camera Map** to reuse their scan, or calibrate the new group.
+
+Both solvers check for outliers against nearby LEDs on the same strand. On sparse curves the median window can span a full turn. For custom layouts, if the filter would replace half or more of a strand, the solver keeps that strand’s original points. H6870-only solves keep their previous filtering behavior.
 
 A fixed-angle solve works from a snapshot of the captures. Replacing a capture, resetting the scan or changing the saved map during the solve invalidates its result. Start a new solve with the current captures.
 
@@ -367,7 +369,7 @@ Pass the angle in degrees, `u` from −1 at the left to 1 at the right and `v` f
 
 ### Calibrate from live video
 
-Use `async with target.live_calibration()` for a strand or group. The engine drives the beacons. The camera application decodes the images using the sequence in `scan.info["codebook"]` and supplies keyframes. For example, a camera that synchronizes on the green pulse can run this loop.
+Use `async with target.live_calibration()` for a strand or group. The engine drives the beacons. Live reconstruction requires at least six raw addresses and ten logical LEDs, with sufficient overlap across views. For strips with 10–19 logical LEDs, the solver accepts partially overlapping views with as few as six inliers, depending on length. Smaller devices can use fixed-angle captures. The camera application decodes the images using the sequence in `scan.info["codebook"]` and supplies keyframes. For example, a camera that synchronizes on the green pulse can run this loop.
 
 ```python
 async with target.live_calibration(slot_ms=185) as scan:

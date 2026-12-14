@@ -7,7 +7,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.engine import EngineConfig, EngineRuntime, LiveCalibrationSession
+from govee_h6870.engine import CalibrationLayout, DeviceCapabilities, EngineConfig, EngineRuntime, LiveCalibrationSession
 from govee_h6870.protocol import LED_COUNT, RAZER_COUNT
 
 SOLVER = "govee_h6870.engine.live_calibration.solve_sfm_keyframes"
@@ -39,11 +39,11 @@ class TestLiveCalibration(unittest.IsolatedAsyncioTestCase):
         self.group = await self.engine.create_group(name="Pair", member_ids=list(self.engine.devices))
 
     async def test_beacons_observations_preview_and_single_commit(self):
-        def solve(views, *, count, strand_count, fast_preview):
+        def solve(views, *, count, layouts, fast_preview):
             if fast_preview:
                 raise ValueError("Move the camera")
             self.assertIsNone(self.device._owner)
-            self.assertEqual(strand_count, 2)
+            self.assertEqual([layout.address_count for layout in layouts], [243, 243])
             self.assertEqual(views[0]["points"][0], {"index": 0, "u": 2, "v": -1, "conf": 1})
             return solved(count=count)
 
@@ -171,6 +171,66 @@ class TestLiveCalibration(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(self.device._closed)
                 self.assertEqual(released, [(True, False)])
         self.assertFalse(self.engine._scans)
+
+    async def test_too_few_addresses_or_logical_leds_never_arm(self):
+        for layout in (CalibrationLayout.one_to_one(9), CalibrationLayout(10, tuple((i, i + 5) for i in range(5)))):
+            caps = DeviceCapabilities(layout.pixel_count, calibration_layout=layout)
+            with (
+                self.subTest(layout=layout),
+                patch.object(self.device._output, "capabilities", caps),
+                patch.object(self.device._output, "prepare_calibration") as arm,
+                patch.object(self.device._output, "write_calibration") as write,
+            ):
+                with self.assertRaisesRegex(ValueError, "at least"):
+                    async with self.left.live_calibration():
+                        self.fail("scan started")
+                arm.assert_not_called()
+                write.assert_not_called()
+                self.assertIsNone(self.device._owner)
+
+    async def test_count_only_nonstandard_device_rejects_patterns_before_arming(self):
+        with (
+            patch.object(self.device._output, "capabilities", DeviceCapabilities(250, 100)),
+            patch.object(self.device._output, "prepare_calibration") as arm,
+            patch.object(self.device._output, "write_calibration") as write,
+        ):
+            self.assertEqual((await self.left.snapshot())["capabilities"]["calibration_pixel_count"], 0)
+            for mode in ("off", "single", "all"):
+                with self.assertRaisesRegex(ValueError, "layout"):
+                    await self.left.show_calibration_pattern(mode, arm=True)
+            with self.assertRaisesRegex(ValueError, "layout"):
+                self.device.mapper_show_colors([(0, 0, 0)] * 100, arm=True)
+            arm.assert_not_called()
+            write.assert_not_called()
+            self.assertIsNone(self.device._owner)
+
+    async def test_rewiring_stops_beacons_and_invalidates_live_and_fixed_solves(self):
+        old = self.device.calibration_layout()
+        rewired = CalibrationLayout(old.pixel_count, old.addresses[::-1])
+        replacement = DeviceCapabilities(old.pixel_count, calibration_layout=rewired)
+        driver = self.device._output
+        async with self.left.live_calibration() as scan:
+            await next_event(scan, "slot")
+            with patch.object(driver, "capabilities", replacement):
+                self.assertIn("layout changed", (await next_event(scan, "error"))["message"])
+        self.assertIsNone(self.device._owner)
+
+        def change_layout(*args, **kwargs):
+            driver.capabilities = replacement
+            return solved(count=old.pixel_count)
+
+        with patch.object(driver, "capabilities", driver.capabilities), patch(SOLVER, change_layout):
+            async with self.left.live_calibration() as scan:
+                with self.assertRaisesRegex(ValueError, "layout changed"):
+                    await scan.finish()
+        self.assertFalse(self.device.map_file.exists())
+        with (
+            patch.object(driver, "capabilities", driver.capabilities),
+            patch("govee_h6870.engine.device_manager.triangulate_captures", change_layout),
+            self.assertRaisesRegex(ValueError, "changed during solve"),
+        ):
+            await self.left.solve_calibration()
+        self.assertFalse(self.device.map_file.exists())
 
     async def test_start_rejects_unsupported_and_expired_registrations(self):
         virtual = await self.engine.add_device({"driver": "virtual", "device_id": "desk", "pixel_count": 12})

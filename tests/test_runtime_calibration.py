@@ -8,8 +8,37 @@ import unittest
 from unittest.mock import patch
 
 from govee_h6870.effects.calibration import triangulate_captures
-from govee_h6870.engine import EngineConfig, EngineRuntime
+from govee_h6870.engine import CalibrationLayout, EngineConfig, EngineRuntime
+from govee_h6870.engine.camera_map import decode_camera_map
 from govee_h6870.protocol import LED_COUNT, RAZER_COUNT
+
+
+class TestCalibrationGeometry(unittest.TestCase):
+    def test_interpolation_and_repair_do_not_cross_mixed_layouts(self):
+        layouts = (CalibrationLayout.one_to_one(3), CalibrationLayout(4, ((3, 2), (1,), (0,))))
+        first = {"index": 0, "u": 0, "v": 0}
+        second = {"index": 3, "u": 0.2, "v": 1}
+        capture = {"angle_deg": 0, "points": [first, second]}
+        result = triangulate_captures([capture], layouts=layouts)
+        self.assertEqual([p["observed_views"] for p in result["leds"]], [1, 0, 0, 0, 0, 1, 1])
+        self.assertEqual([p["z"] for p in result["leds"]], [0] * 3 + [1] * 4)
+        with self.assertRaisesRegex(ValueError, "every strand"):
+            triangulate_captures([{**capture, "points": [first]}], layouts=layouts)
+        with self.assertRaisesRegex(ValueError, "counts"):
+            triangulate_captures([capture], strand_count=1, layouts=layouts)
+
+    def test_edge_outlier_uses_only_its_own_strand_for_repair(self):
+        # The last LED on the first strand is a full unit above its neighbors.
+        # A median including the next four LEDs would leave it there.
+        layouts = [CalibrationLayout.one_to_one(3), CalibrationLayout(4, ((0, 1, 2, 3),))]
+        points = [{"index": i, "u": 0, "v": v} for i, v in enumerate([0, 0, 1, 1])]
+        result = triangulate_captures([{"angle_deg": 0, "points": points}], layouts=iter(layouts))
+        self.assertEqual(result["stats"]["outliers_repaired"], 1)
+        self.assertEqual([p["z"] for p in result["leds"]], [0] * 3 + [1] * 4)
+
+    def test_long_panel_is_one_logical_strand(self):
+        data = {"leds": [{"strand_index": 0, "x": 0, "y": 0, "z": 0}] * 300}
+        self.assertEqual(len(decode_camera_map(data, 300)[0]), 300)
 
 
 class TestRuntimeCalibration(unittest.IsolatedAsyncioTestCase):

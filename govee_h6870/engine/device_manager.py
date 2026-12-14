@@ -15,9 +15,9 @@ import time
 from typing import Any, Callable, Concatenate, ParamSpec, TypeVar
 
 from .._async import post_to_loop
-from ..devices import DeviceCapabilities, DeviceDriver
+from ..devices import CalibrationLayout, DeviceCapabilities, DeviceDriver
 from ..effects.calibration import triangulate_captures
-from ..outputs import VirtualDriver, supports_h6870_calibration
+from ..outputs import VirtualDriver, calibration_layout_for
 from ..rendering import PALETTES, Frame, Point3D, RGB, check_frame_size, generate_cone_spiral, rotate_points_z
 from ..rendering.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
 from ..rendering.composer import ComposedEffectRenderer, EffectPreset
@@ -411,13 +411,17 @@ class H6870Device:
     @serialized
     def to_dict(self) -> dict[str, Any]:
         mood = self.active_speech_mood()
+        caps = self.capabilities
+        controls = caps.to_dict()
+        if calibration_layout_for(caps) is None:
+            controls["calibration_pixel_count"] = 0
         return {
             "id": self.id,
             "name": self.name,
             "ip": self.ip,
             "sku": self.sku,
             "driver": self.driver_type,
-            "capabilities": self.capabilities.to_dict(),
+            "capabilities": controls,
             "reachable": self.reachable,
             "last_seen": self.last_seen,
             "reported_state": dict(self.reported_state),
@@ -1077,12 +1081,6 @@ class H6870Device:
         elif prev.get("rgb"):
             self.apply_command({"rgb": prev["rgb"]})
 
-    def _calibration_count(self) -> int:
-        count = self.capabilities.calibration_pixel_count
-        if not count:
-            raise CalibrationConflictError("This device does not support camera calibration")
-        return count
-
     @serialized
     def mapper_show_pattern(self, mode: str, k: int = 0, arm: bool = False,
                             source: str = "mapper", *, rearm: bool = False) -> None:
@@ -1091,7 +1089,7 @@ class H6870Device:
         if mode == "release":
             self.release_realtime_source(source)
             return
-        count = self._calibration_count()
+        count = self.calibration_layout().address_count
         if not arm and self._owner != source:
             raise CalibrationConflictError("Start a calibration session before sending patterns")
         if not self._arbiter.try_acquire(FrameSource("mapper", source, override="mapper"), ttl_s=5.0):
@@ -1135,7 +1133,7 @@ class H6870Device:
         """Display a raw controller frame during structured-light 3D calibration."""
         if self._closed:
             raise ValueError("Device has been removed")
-        count = self._calibration_count()
+        count = self.calibration_layout().address_count
         if not arm and self._owner != source:
             raise CalibrationConflictError("Start a calibration session before sending patterns")
         if not self._arbiter.try_acquire(FrameSource("mapper", source, override="mapper"), ttl_s=5.0):
@@ -1194,13 +1192,17 @@ class H6870Device:
         self._notify()
         return result
 
+    def calibration_layout(self) -> CalibrationLayout:
+        layout = calibration_layout_for(self.capabilities)
+        if layout is None:
+            raise CalibrationConflictError("Camera calibration requires a known address layout")
+        return layout
+
     def calibration_members(self) -> tuple[H6870Device, ...]:
         """Validate the layout before a camera solver or beacon session starts."""
         if self._closed:
             raise ValueError("Device has been removed")
-        self._calibration_count()
-        if not supports_h6870_calibration(self.capabilities):
-            raise CalibrationConflictError("Camera calibration requires H6870 calibration frames")
+        self.calibration_layout()
         return (self,)
 
     def mapper_solve(self) -> dict[str, Any]:
@@ -1208,10 +1210,10 @@ class H6870Device:
             self.calibration_members()
             revision = self._calibration_revision
             captures = list(self._captures)
-            count = self._output.pixel_count
-        result = triangulate_captures(captures, count)
+            layout = self.calibration_layout()
+        result = triangulate_captures(captures, layout.pixel_count, layouts=(layout,))
         with self._state_lock:
-            if revision != self._calibration_revision:
+            if revision != self._calibration_revision or layout != self.calibration_layout():
                 raise ValueError("Device calibration changed during solve. Start a new scan.")
             return self.mapper_save_result(result)
 

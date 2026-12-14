@@ -1,13 +1,76 @@
-"""Fixed-angle H6870 camera calibration in controller pixel order."""
+"""Camera scan geometry and fixed-angle calibration in raw address order."""
 
 from __future__ import annotations
 
 from collections import Counter
 import math
-from typing import Any
+from typing import Any, Iterable
 
-from ..protocol import LED_COUNT, RAZER_COUNT, razer_index_to_physical_250
+from ..devices import CalibrationLayout
+from ..outputs import H6870_LAYOUT
 from ..rendering import Point3D
+
+
+class CalibrationGeometry:
+    """Expand raw observations once per solve, keeping logical strand boundaries."""
+
+    def __init__(
+        self, layouts: Iterable[CalibrationLayout] | None, count: int | None, strand_count: int | None,
+    ) -> None:
+        if layouts is None:
+            # Compatibility for callers that only supply H6870 counts.
+            size = H6870_LAYOUT.pixel_count
+            if count is None:
+                count = size * (strand_count or 1)
+            strands = strand_count if strand_count is not None else max(1, round(count / size))
+            layouts = (H6870_LAYOUT,) * strands
+        else:
+            layouts = tuple(layouts)
+            total = sum(layout.pixel_count for layout in layouts)
+            if ((count is not None and count != total)
+                    or (strand_count is not None and strand_count != len(layouts))):
+                raise ValueError("Calibration layouts do not match the requested counts")
+            count = total
+        if not layouts or count < 1:
+            raise ValueError("Expected at least one calibration layout")
+        self.count = count
+        self.h6870 = all(layout == H6870_LAYOUT for layout in layouts)
+        self.addresses: list[tuple[int, ...]] = []
+        self.spans: list[tuple[int, int]] = []
+        self.strand_indices: list[int] = []
+        start = 0
+        for strand, layout in enumerate(layouts):
+            end = min(count, start + layout.pixel_count)
+            self.spans.append((start, end))
+            self.strand_indices.extend([strand] * (end - start))
+            self.addresses.extend(
+                tuple(start + i for i in group if start + i < count) for group in layout.addresses
+            )
+            start = end
+        if start < count:
+            raise ValueError("Too few strands for the requested LED count")
+
+    def repair_outliers(self, points: list[Point3D], threshold: float) -> int:
+        """Apply strand-local median repairs in place, using the original neighbors."""
+        repaired = 0
+        for start, end in self.spans:
+            candidates: list[tuple[int, Point3D]] = []
+            for i in range(start, end):
+                win = points[max(start, i - 4) : min(end, i + 5)]
+                mx = _median([p[0] for p in win])
+                my = _median([p[1] for p in win])
+                mz = _median([p[2] for p in win])
+                x, y, z = points[i]
+                if math.sqrt((x - mx) ** 2 + (y - my) ** 2 + (z - mz) ** 2) > threshold:
+                    candidates.append((i, (mx, my, mz)))
+            # On a sparsely sampled curve this window can span a whole turn.
+            # Require a majority of points to support the filter on new layouts.
+            if not self.h6870 and len(candidates) * 2 >= end - start:
+                continue
+            for i, point in candidates:
+                points[i] = point
+            repaired += len(candidates)
+        return repaired
 
 
 def _median(vals: list[float]) -> float:
@@ -17,14 +80,15 @@ def _median(vals: list[float]) -> float:
 
 def triangulate_captures(
     captures: list[dict[str, Any]],
-    count: int = LED_COUNT,
+    count: int | None = None,
     *,
     strand_count: int | None = None,
+    layouts: Iterable[CalibrationLayout] | None = None,
 ) -> dict[str, Any]:
     if not captures:
         raise ValueError("No captures available.")
-    strands = max(1, int(strand_count if strand_count is not None else max(1, round(count / LED_COUNT))))
-    total_razer = RAZER_COUNT * strands
+    geometry = CalibrationGeometry(layouts, count, strand_count)
+    count = geometry.count
     obs: dict[int, list[tuple[float, float, float]]] = {}
     for cap in captures:
         theta = math.radians(float(cap["angle_deg"]))
@@ -41,16 +105,11 @@ def triangulate_captures(
         u_med = _median([float(p["u"]) for p in clean_pts])
         for item in clean_pts:
             r_idx = int(item["index"])
-            if 0 <= r_idx < total_razer:
+            if 0 <= r_idx < len(geometry.addresses):
                 u = float(item["u"]) - u_med
                 v = float(item["v"])
-                strand_i = r_idx // RAZER_COUNT
-                local_r = r_idx % RAZER_COUNT
-                base_phys = strand_i * LED_COUNT
-                for phys_idx in razer_index_to_physical_250(local_r):
-                    target_idx = base_phys + phys_idx
-                    if 0 <= target_idx < count:
-                        obs.setdefault(target_idx, []).append((theta, u, v))
+                for target_idx in geometry.addresses[r_idx]:
+                    obs.setdefault(target_idx, []).append((theta, u, v))
     if not obs:
         raise ValueError("No valid LED observations found across captures.")
 
@@ -77,12 +136,21 @@ def triangulate_captures(
         raw_pts[idx] = (-u * math.sin(th) + 0.15 * math.cos(th), u * math.cos(th) + 0.15 * math.sin(th), z_est)
         single_view += 1
 
-    known = sorted(raw_pts.keys())
+    if geometry.h6870:
+        # Preserve the original canvas-wide interpolation for sparse H6870 scans.
+        known_by_strand = [sorted(raw_pts)] * len(geometry.spans)
+    else:
+        known_by_strand = [
+            [i for i in range(start, end) if i in raw_pts] for start, end in geometry.spans
+        ]
+        if not all(known_by_strand):
+            raise ValueError("Need observations on every strand to calibrate this group")
     pts: list[Point3D] = [(0.0, 0.0, 0.0)] * count
     for i in range(count):
         if i in raw_pts:
             pts[i] = raw_pts[i]
         else:
+            known = known_by_strand[geometry.strand_indices[i]]
             prev_i = max((k for k in known if k < i), default=None)
             next_i = min((k for k in known if k > i), default=None)
             if prev_i is not None and next_i is not None:
@@ -111,23 +179,15 @@ def triangulate_captures(
         for x, y, z in pts
     ]
 
-    outliers = 0
+    outliers = geometry.repair_outliers(norm, 0.40)
     final_leds = []
-    for i in range(count):
-        strand_start = (i // LED_COUNT) * LED_COUNT
-        strand_end = min(count, strand_start + LED_COUNT)
-        win = norm[max(strand_start, i - 4) : min(strand_end, i + 5)]
-        mx, my, mz = _median([p[0] for p in win]), _median([p[1] for p in win]), _median([p[2] for p in win])
-        x, y, z = norm[i]
-        if math.sqrt((x - mx) ** 2 + (y - my) ** 2 + (z - mz) ** 2) > 0.40:
-            x, y, z = mx, my, mz
-            outliers += 1
+    for i, (x, y, z) in enumerate(norm):
         final_leds.append(
             {"index": i, "x": round(x, 4), "y": round(y, 4), "z": round(z, 4), "observed_views": len(obs.get(i, []))}
         )
 
     return {
-        "sku": "H6870",
+        **({"sku": "H6870"} if geometry.h6870 else {}),
         "led_count": count,
         "captures_used": len(captures),
         "stats": {
