@@ -5,6 +5,29 @@ includes virtual outputs, custom drivers, groups, presets, mapping, events and
 live audio and RGB inputs. It requires only the rendering library. The host
 owns the event loop and any listeners.
 
+## Describe registration options
+
+An application can declare a display label and public fields when it registers a
+factory. For example, given a factory named `open_panel` and a registry named `drivers`,
+
+```python
+from govee_h6870_engine import DriverOption
+
+drivers.register("panel", open_panel, label="RGB panel", options=[
+    DriverOption("address", "Controller address"),
+    DriverOption("width", "Width", "integer", minimum=1, maximum=64),
+    DriverOption("serpentine", "Serpentine wiring", "boolean", required=False),
+])
+```
+
+The running engine exposes immutable `runtime.drivers` descriptions without
+calling factories or discovery providers. Each declared option accepts a
+nonblank string, integer or boolean. The engine rejects unknown fields,
+missing required fields and invalid values before calling the driver validator.
+Use `options=[]` for a driver with no settings. Omit the declaration for drivers
+that accept arbitrary JSON objects, including nested data. Keep private credentials
+in the host. Persisted options are plain text.
+
 ## Installation
 
 For virtual and custom drivers, install these two projects from the checkout.

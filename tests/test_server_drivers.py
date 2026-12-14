@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from govee_h6870.engine import DriverRegistry, EngineConfig
+from govee_h6870.engine import DriverOption, DriverRegistry, EngineConfig
 from govee_h6870.outputs import VirtualDriver
 from govee_h6870.server import KEY_RUNTIME, create_app
 
@@ -69,6 +69,47 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
 
     def client(self):
         return TestClient(TestServer(create_app(self.config, drivers=self.registry)))
+
+    async def test_catalog_matches_the_bound_registry_on_http_and_websocket(self):
+        scan = Mock(return_value=[])
+        factory = Mock()
+        self.registry.register("panel", factory, discover=scan, label="Wall panel", options=[
+            DriverOption("size", "Width", "integer", minimum=2, maximum=8),
+        ])
+        self.registry.register("strip", factory)
+        client = self.client()
+        self.registry.register("late", factory)
+        async with client:
+            drivers = (await (await client.get("/api/drivers")).json())["drivers"]
+            self.assertEqual([item["name"] for item in drivers], ["panel", "strip"])
+            panel, strip = drivers
+            self.assertTrue(panel["discoverable"])
+            self.assertEqual(panel["label"], "Wall panel")
+            self.assertEqual(panel["fields"][0]["name"], "device_id")
+            self.assertEqual(panel["options"], [{"name": "size", "label": "Width", "kind": "integer",
+                                                "minimum": 2, "maximum": 8, "required": True}])
+            self.assertIsNone(strip["options"])
+            self.assertFalse(strip["discoverable"])
+            self.assertEqual((await (await client.get("/api/info")).json())["drivers"], drivers)
+            async with client.ws_connect("/ws") as ws:
+                self.assertEqual((await ws.receive_json())["drivers"], drivers)
+            bad = await client.post("/api/devices", json={"driver": "panel", "device_id": "wall"})
+            self.assertEqual(bad.status, 400)
+            await client.app[KEY_RUNTIME].stop()
+            self.assertEqual((await client.get("/api/drivers")).status, 503)
+        scan.assert_not_called()
+        factory.assert_not_called()
+
+    async def test_empty_and_builtin_catalogs(self):
+        async with self.client() as client:
+            self.assertEqual(await (await client.get("/api/drivers")).json(), {"drivers": []})
+        self.registry = DriverRegistry()
+        async with self.client() as client:
+            lan, virtual = (await (await client.get("/api/drivers")).json())["drivers"]
+            self.assertEqual((lan["name"], lan["fields"][0]["name"], lan["discoverable"]), ("h6870", "ip", True))
+            size, = virtual["fields"]
+            self.assertEqual((virtual["name"], virtual["discoverable"], virtual["options"]), ("virtual", False, []))
+            self.assertEqual((size["name"], size["minimum"], size["maximum"]), ("pixel_count", 1, 4096))
 
     async def test_custom_add_validates_persists_and_reopens_without_exposing_options(self):
         def validate(config):

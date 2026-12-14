@@ -111,8 +111,8 @@ def bind_builtin_drivers(
 
     drivers = registry._copy()
     if "virtual" in drivers:
-        drivers._bind_builtin("virtual", virtual, _validate_builtin)
+        drivers._bind_builtin("virtual", virtual, _validate_builtin, label="Virtual RGB")
     if CONTROL_AVAILABLE and "h6870" in drivers:
-        drivers._bind_builtin("h6870", h6870, _validate_builtin, discover=_discover_lan)
+        drivers._bind_builtin("h6870", h6870, _validate_builtin, label="H6870 LAN", discover=_discover_lan)
         return drivers, SceneCatalog()
     return drivers, _EmptyScenes()

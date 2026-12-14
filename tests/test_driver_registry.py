@@ -6,7 +6,7 @@ import unittest
 from unittest.mock import Mock, PropertyMock
 
 from govee_h6870.devices import CalibrationLayout, DeviceCapabilities, DeviceDriver
-from govee_h6870.engine.driver_registry import DriverRegistry
+from govee_h6870.engine.driver_registry import DriverOption, DriverRegistry
 from govee_h6870.engine.registration import DriverConfig, validate_device_entry
 from govee_h6870.outputs import VirtualDriver
 
@@ -31,6 +31,20 @@ class TestDriverRegistry(unittest.TestCase):
         for registry in (before, DriverRegistry()):
             with self.assertRaisesRegex(ValueError, "Unknown device driver"):
                 registry._validate(self.config)
+
+    def test_invalid_option_contracts_do_not_register_the_driver(self):
+        for bad in ({"kind": "unknown"}, {"required": 1}, {"minimum": 0},
+                    {"kind": "integer", "maximum": True}, {"kind": "integer", "minimum": 2, "maximum": 1}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                DriverOption("size", "Size", **bad)
+        for name, label in (("__proto__", "Property"), ("bad.key", "Key"), ("size", " ")):
+            with self.assertRaises(ValueError):
+                DriverOption(name, label)
+        field = DriverOption("size", "Size")
+        for settings in ({"options": [field, field]}, {"label": ""}, {"options": ["size"]}, {"options": {}}):
+            with self.subTest(settings=settings), self.assertRaises((TypeError, ValueError)):
+                self.registry.register("panel", Mock(), **settings)
+        self.assertNotIn("panel", self.registry)
 
     def test_copies_isolate_recovery_registrations_in_both_directions(self):
         policy = Mock()

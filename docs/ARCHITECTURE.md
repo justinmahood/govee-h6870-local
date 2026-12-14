@@ -532,6 +532,7 @@ The HTTP server listens on TCP `8099` by default. Keep it reachable only from cl
 | --- | --- |
 | `GET /`, `GET /static/{filename}` | Web interface and assets |
 | `GET /api/info`, `GET /api/scenes` | Engine metadata, bridge status, and scene catalog |
+| `GET /api/drivers` | Describe enabled drivers, required registration fields and discovery support |
 | `GET /api/devices`, `POST /api/devices` | List strands or register a device using an enabled driver |
 | `GET /api/devices/{id}/frame` | Inspect the latest displayed RGB pixels of a virtual device |
 | `POST /api/discover` | Run one or all discovery providers and return the full device inventory |
@@ -555,6 +556,16 @@ Strands and groups [validate a command](../packages/engine/src/govee_h6870_engin
 Use `{"stop_effect": true}` to restore the last solid color or white temperature. The aliases `{"effect": "Off"}` and `{"scene": null}` do the same. A stop command can include a new RGB or Kelvin value to use instead. A group remembers its last solid mode across restarts.
 
 ### Device registration and discovery
+
+The `drivers` array in `GET /api/drivers`, `GET /api/info` and WebSocket snapshots
+describes the registry captured by this runtime. An empty array means no drivers
+are enabled. Each entry has a stable `name`, display `label`, a `discoverable` flag,
+top-level registration `fields` and nested `options`. Use `name` as the submitted
+`driver`. Fields include a name, label, kind, required flag and optional inclusive
+integer bounds (`minimum` and `maximum`). A null `options` permits a JSON object
+subject to the host's validator. An empty list means no driver options. Omit
+`options` for built-ins. The catalog contains no device settings or credentials.
+Device capabilities come from the registered output and can vary by device.
 
 For a host that registered a `panel` driver, post
 `{"driver":"panel","device_id":"wall","options":{"pins":[4]}}` to `/api/devices`.

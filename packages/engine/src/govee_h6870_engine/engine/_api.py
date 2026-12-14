@@ -9,7 +9,7 @@ from .camera_map import CalibrationConflictError
 from .config import EngineConfig, atomic_write_json, atomic_write_text, parse_cli_args
 from .designer import DesignerFrame, DesignerSession
 from .device_manager import DeviceManager, H6870Device, ManagedDevice
-from .driver_registry import DriverDiscovery, DriverFactory, DriverRegistry, DriverValidator
+from .driver_registry import DriverDiscovery, DriverFactory, DriverInfo, DriverOption, DriverRegistry, DriverValidator
 from .groups import GroupCommandError
 from .inputs import AudioInput, AudioSource, PixelInput, PixelTarget
 from .live_calibration import LiveCalibrationSession
@@ -39,6 +39,8 @@ __all__ = [
     "DriverConfig",
     "DriverDiscovery",
     "DriverFactory",
+    "DriverInfo",
+    "DriverOption",
     "DriverRegistry",
     "DriverValidator",
     "EngineConfig",

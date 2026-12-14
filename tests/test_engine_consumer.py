@@ -38,6 +38,43 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             devices=[{"driver": "virtual", "device_id": "desk", "pixel_count": 12}],
         )
 
+    async def test_registration_fields_are_immutable_and_checked_before_callbacks(self):
+        registry = engine.DriverRegistry()
+        fields = [
+            engine.DriverOption("port", "Panel port", "integer", minimum=1, maximum=4),
+            engine.DriverOption("address", "Address"),
+            engine.DriverOption("flip", "Flip", "boolean", required=False),
+        ]
+        create = Mock(return_value=VirtualDriver(4))
+        validate = Mock()
+        registry.register("panel", create, label="RGB panel", options=fields, validate=validate)
+        fields.clear()
+        runtime = engine.EngineRuntime(self.config, drivers=registry)
+        registry.register("late", Mock())
+        with self.assertRaises(engine.EngineNotRunningError):
+            _ = runtime.drivers
+        async with runtime:
+            self.assertEqual([d.name for d in runtime.drivers], [*sorted(registry.enabled_builtins), "panel"])
+            info = runtime.drivers[-1]
+            self.assertIsInstance(info, engine.DriverInfo)
+            self.assertEqual((info.label, info.discoverable), ("RGB panel", False))
+            self.assertEqual([f.name for f in info.options], ["port", "address", "flip"])
+            with self.assertRaises(AttributeError):
+                info.options[0].minimum = 0
+            base = {"driver": "panel", "device_id": "wall"}
+            valid = {"port": 4, "address": "left"}
+            for change in ({"port": 0}, {"port": 5}, {"port": True}, {"flip": 1},
+                           {"address": " "}, {"other": 3}, {"port": "1"}):
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    await runtime.add_device({**base, "options": {**valid, **change}})
+            with self.assertRaisesRegex(ValueError, "Missing driver option"):
+                await runtime.add_device(base)
+            create.assert_not_called()
+            validate.assert_not_called()
+            await runtime.add_device({**base, "options": valid})
+            validate.assert_called_once()
+            self.assertEqual(create.call_args.args[0].options, valid)
+
     async def test_default_drivers_follow_the_installation(self):
         registry = engine.DriverRegistry()
         lan = {"ip": "192.0.2.1"}

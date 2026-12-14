@@ -20,7 +20,7 @@ from ..engine import (
 )
 from ..rendering.audio import SPEECH_MOODS
 from ..rendering.composer import STARTER_TEMPLATES, designer_schema_dict
-from .catalog import catalog_fields
+from .catalog import catalog_fields, driver_catalog
 from .ui import attach_ui
 from .websockets import attach_websockets
 
@@ -205,6 +205,9 @@ def create_app(
     async def handle_scenes(_req: web.Request) -> web.Response:
         catalog = await runtime.scene_catalog()
         return web.json_response({"scenes": catalog["scenes"]})
+
+    async def handle_drivers(_req: web.Request) -> web.Response:
+        return web.json_response({"drivers": driver_catalog(runtime)})
 
     async def handle_devices(_req: web.Request) -> web.Response:
         return web.json_response({"devices": await runtime.list_devices()})
@@ -533,6 +536,7 @@ def create_app(
     app.add_routes(
         [
             web.get("/api/info", handle_info),
+            web.get("/api/drivers", handle_drivers),
             web.get("/api/scenes", handle_scenes),
             web.get("/api/presets", handle_presets_list),
             web.post("/api/presets", handle_presets_save),
