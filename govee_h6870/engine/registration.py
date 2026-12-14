@@ -58,15 +58,20 @@ def validate_device_metadata(row: dict[str, Any]) -> None:
 
 
 def validate_device_entry(
-    row: dict[str, Any], *, drivers: Container[str] = BUILTIN_DRIVERS,
+    row: dict[str, Any], *, drivers: Container[str] = (),
 ) -> tuple[str, str]:
-    """Validate against the available driver names and return the driver and stable inventory key."""
+    """Validate against a registry or a collection of additional driver names."""
     if not isinstance(row, dict):
         raise ValueError("Expected a device object")
     validate_device_metadata(row)
 
     driver = row.get("driver", "h6870")
-    if not isinstance(driver, str) or driver not in drivers:
+    if not isinstance(driver, str):
+        raise ValueError(f"Unknown device driver: {driver!r}")
+    # Plain containers have always listed extra drivers. Only a registry
+    # explicitly selects which built-ins are available.
+    allowed = getattr(drivers, "enabled_builtins", BUILTIN_DRIVERS) if driver in BUILTIN_DRIVERS else drivers
+    if driver not in allowed:
         raise ValueError(f"Unknown device driver: {driver!r}")
     device_id = row.get("device_id")
     if driver in BUILTIN_DRIVERS and "options" in row:
@@ -139,7 +144,7 @@ def _validate_options(value: Any) -> None:
 
 def plan_inventory(
     seeds: Iterable[dict[str, Any]], saved: Iterable[dict[str, Any]], registered: Iterable[str],
-    *, drivers: Container[str] = BUILTIN_DRIVERS,
+    *, drivers: Container[str] = (),
 ) -> list[DriverConfig]:
     """Merge by stable key, keep saved order and preflight IDs before any I/O."""
     configured: dict[tuple[str, str], dict[str, Any]] = {}

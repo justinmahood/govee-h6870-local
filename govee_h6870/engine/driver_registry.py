@@ -107,6 +107,11 @@ class DriverRegistry:
                 raise ValueError(f"No discovery service for driver {driver!r}")
             return {driver: self._discoverers[driver]}
 
+    @property
+    def enabled_builtins(self) -> frozenset[str]:
+        """Built-in names selected for discovery and registration."""
+        return self._builtins
+
     def __contains__(self, name: object) -> bool:
         """Report enabled built-ins and application registrations."""
         with self._lock:

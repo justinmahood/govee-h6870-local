@@ -7,7 +7,7 @@ from unittest.mock import Mock, PropertyMock
 
 from govee_h6870.devices import DeviceCapabilities, DeviceDriver
 from govee_h6870.engine.driver_registry import DriverRegistry
-from govee_h6870.engine.registration import DriverConfig
+from govee_h6870.engine.registration import DriverConfig, validate_device_entry
 from govee_h6870.outputs import VirtualDriver
 
 
@@ -44,6 +44,21 @@ class TestDriverRegistry(unittest.TestCase):
             DriverRegistry(builtins="virtual")
         with self.assertRaises(ValueError):
             DriverRegistry(builtins=("mistyped",))
+
+    def test_plain_name_collections_still_extend_builtins(self):
+        names = {"panel"}
+        lan = {"ip": "192.0.2.1"}
+        virtual = {"driver": "virtual", "device_id": "desk", "pixel_count": 7}
+        panel = {"driver": "panel", "device_id": "wall"}
+        self.assertEqual(validate_device_entry(lan, drivers=names), ("h6870", lan["ip"]))
+        self.assertEqual(validate_device_entry(virtual, drivers=names), ("virtual", "desk"))
+        self.assertEqual(validate_device_entry(panel, drivers=names), ("panel", "wall"))
+        registry = DriverRegistry(builtins=())
+        registry.register("panel", Mock())
+        self.assertEqual(validate_device_entry(panel, drivers=registry), ("panel", "wall"))
+        for row in (lan, virtual):
+            with self.assertRaisesRegex(ValueError, "Unknown device driver"):
+                validate_device_entry(row, drivers=registry)
 
     def test_validation_and_creation_get_separate_options(self):
         def validate(config):
