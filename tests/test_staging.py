@@ -26,6 +26,10 @@ class TestStaging(unittest.TestCase):
         for member in workspace["members"]:
             (repo / member).mkdir(parents=True)
             (repo / member / "pyproject.toml").touch()
+        server = Path("apps/server/src/server")
+        (repo / server / "static").mkdir(parents=True)
+        (repo / server / "app.py").touch()
+        (repo / server / "static/index.html").touch()
         nested = repo / "govee_h6870" / "nested"
         nested.mkdir(parents=True)
         (nested / "module.py").touch()
@@ -42,6 +46,8 @@ class TestStaging(unittest.TestCase):
         subprocess.run([script, dest], cwd=base, env=env, check=True)
         bundle = base / dest
         self.assertTrue((bundle / "setup.py").is_file())
+        self.assertTrue((bundle / server / "app.py").is_file())
+        self.assertTrue((bundle / server / "static/index.html").is_file())
         for member in workspace["members"]:
             with self.subTest(member=member):
                 self.assertTrue((bundle / member / "pyproject.toml").is_file())

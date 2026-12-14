@@ -249,6 +249,7 @@ bundle-env/bin/python -I - <<'PY'
 from importlib.metadata import distribution
 from importlib.resources import files
 from importlib.util import find_spec
+from pathlib import Path
 import sys
 from govee_h6870.rendering import VirtualOutput, generate_cone_spiral
 
@@ -304,9 +305,13 @@ for module in ("__main__", "app", "ui", "websockets", "catalog"):
 assert "govee_h6870.server.app" not in sys.modules
 assert find_spec("govee_h6870.bridges.standalone") is None
 assert "aiohttp" not in sys.modules
-assets = files("govee_h6870").joinpath("server", "static")
-for name in ("index.html", "styles.css", "light_commands.js", "app.js", "mapper_live.js"):
-    assert assets.joinpath(name).is_file(), name
+assets = files("govee_h6870.server").joinpath("static")
+source = Path("bundle/apps/server/src/server/static")
+asset_names = {p.name for p in source.iterdir() if p.suffix in {".html", ".css", ".js", ".svg"}}
+assert {"index.html", "styles.css", "light_commands.js", "app.js", "mapper_live.js"} <= asset_names
+assert {p.name for p in assets.iterdir()} == asset_names
+for name in asset_names:
+    assert assets.joinpath(name).read_bytes() == (source / name).read_bytes(), name
 assert not files(engine).joinpath("static").is_dir()
 assert find_spec("govee_h6870.engine.server") is not None
 scripts = distribution("govee-h6870").entry_points.select(group="console_scripts")

@@ -35,6 +35,7 @@ class TestStaticAndCatalog(unittest.TestCase):
         py_files = [
             ROOT / "setup.py",
             *ROOT.glob("govee_h6870/**/*.py"),
+            *ROOT.glob("apps/**/*.py"),
             *ROOT.glob("packages/*/src/**/*.py"),
             *ROOT.glob("custom_components/govee_h6870/*.py"),
             *ROOT.glob("cli/**/*.py"),

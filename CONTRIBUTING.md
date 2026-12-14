@@ -33,7 +33,7 @@ python -m unittest discover -s tests -v
 
 The HTTP and WebSocket tests open local sockets and mock the physical lights. To run only the standard-library tests, use `python -m unittest discover -s tests -p 'test_architecture.py' -v`. Install `.[server,sendspin]` for work on the Music Assistant bridge, or `.[all]` to include BLE support.
 
-Run `node --check govee_h6870/server/static/app.js` after editing the browser code. Run `node --test tests/test_*.js` for the client tests. The registration and preview test uses an isolated headless Chrome profile with simulated HTTP and WebSocket messages. Set `CHROME_BIN` to the browser executable if Chrome or Chromium is outside the default paths. The browser test skips when no executable is found.
+Run `node --check apps/server/src/server/static/app.js` after editing the browser code. Run `node --test tests/test_*.js` for the client tests. The registration and preview test uses an isolated headless Chrome profile with simulated HTTP and WebSocket messages. Set `CHROME_BIN` to the browser executable if Chrome or Chromium is outside the default paths. The browser test skips when no executable is found.
 
 If you change English entity or config-flow strings, update both `custom_components/govee_h6870/strings.json` and `custom_components/govee_h6870/translations/en.json`.
 
@@ -84,8 +84,8 @@ tests check for unintended name collisions. Shared contract tests stay in
 - Keep camera solvers in `packages/engine/src/govee_h6870_engine/effects/` and the historical map format in `packages/engine/src/govee_h6870_engine/_legacy_calibration.py`. Use the renderer directly for new effects. Audio acquisition belongs in bridges and preset persistence belongs in the engine.
 - Keep managed device contracts in `packages/engine/src/govee_h6870_engine/devices.py` and the public output imports in `packages/engine/src/govee_h6870_engine/outputs.py`. Keep the optional H6870 adapter in `packages/engine/src/govee_h6870_engine/_h6870_output.py`. In `packages/engine/src/govee_h6870_engine/engine/`, keep inventory validation in `registration.py`, application factory registration in `driver_registry.py` and built-in factories and catalog selection in `builtin_drivers.py`. Run `test_drivers.py`, `test_driver_registry.py` and `test_runtime_drivers.py` when changing controller sequencing, registration or lifecycle handling.
 - Route server-mode frame sources through the device engine so bridges share the same arbitration policy.
-- Keep the aiohttp application, HTTP routes, WebSocket sessions and browser files in `govee_h6870/server/`. Use the public `govee_h6870.engine` exports. Keep `engine/server.py` as a compatibility entry point and keep server dependencies out of headless imports.
-- Keep Home Assistant imports in `custom_components/govee_h6870/`. The add-on runs the standalone engine.
+- Keep the aiohttp application, HTTP routes, WebSocket sessions and browser files in `apps/server/src/server/`. Use the public `govee_h6870.engine` exports. Keep `govee_h6870/engine/server.py` as a compatibility entry point and keep server dependencies out of headless imports.
+- Keep Home Assistant imports in `custom_components/govee_h6870/`. The add-on runs the bundled server.
 - Use the existing JSON write helpers for persisted settings. The Web UI is served as HTML, CSS, and JavaScript without a build step.
 
 See [Architecture](docs/ARCHITECTURE.md) for the data flow and [Protocol notes](docs/PROTOCOL.md) for packet formats.

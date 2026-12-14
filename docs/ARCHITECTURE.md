@@ -54,7 +54,7 @@ All five wheels can coexist. Pair `govee_h6870_bridges` with `govee_h6870_engine
 
 ## Server application
 
-The bundled [server package](../govee_h6870/server/) owns the REST API, WebSocket sessions, browser assets and application lifecycle. Install the `server` extra and run `govee-h6870-server` or `python -m govee_h6870.server`. The add-on uses the same module. Existing callers can continue to use `python -m govee_h6870.engine.server` and the original Python imports. Both paths share one application factory and the same aiohttp application keys.
+The root distribution packages [apps/server/src/server](../apps/server/src/server/) as `govee_h6870.server`. It owns the REST API, WebSocket sessions, browser assets and application lifecycle. Install the `server` extra and run `govee-h6870-server` or `python -m govee_h6870.server`. The add-on uses the same module. Existing callers can continue to use `python -m govee_h6870.engine.server` and the original Python imports. Both paths share one application factory and the same aiohttp application keys.
 
 To serve just the browser files, import `attach_ui` from `govee_h6870.server.ui` and call `attach_ui(app)` on an aiohttp application. This registers `/` and `/static/{filename}` without loading the engine or bridges. The host must supply the REST and WebSocket endpoints for interactive controls.
 
@@ -497,7 +497,7 @@ If the host stops the runtime early, active audio loops exit on their next input
 
 The server uses aiohttp. Local animation loops and the DDP/Art-Net receiver run on worker threads. Sendspin and WLED AudioSync schedule audio snapshots on the event loop and hand rendering and delivery to the engine on worker threads. The Home Assistant add-on launches the server, and the HACS integration is a client of its REST and WebSocket APIs.
 
-The package has no mandatory dependencies. Install `[server]` for HTTP, WebSocket, and Virtual WLED discovery, `[sendspin]` for Music Assistant's Sendspin protocol, or `[ble]` for direct Bluetooth control. The browser assets are served from `govee_h6870/server/static/`.
+The package has no mandatory dependencies. Install `[server]` for HTTP, WebSocket, and Virtual WLED discovery, `[sendspin]` for Music Assistant's Sendspin protocol, or `[ble]` for direct Bluetooth control. The browser assets are served from `apps/server/src/server/static/`.
 
 | File under the data directory | Contents |
 | --- | --- |
@@ -596,7 +596,7 @@ Only the affected strand receives the extra packet. The engine never repeats the
 
 During direct DDP or Art-Net playback, a brightness-only edit has a separate, one-packet recovery rule. This includes a redundant `on: true` when power is already confirmed on and only brightness is sent. At least two command checks including the final one must show power on, the exact pre-edit brightness, and unchanged RGB and Kelvin. The same lease must remain active. Renewals keep its ID, but a stream restarting after expiry gets a new ID even before the next maintenance tick. A different level, a newer command, a released lease, a source change or shutdown cancels the correction. The five-second deadline and read-only verification after recovery also apply here. Recovery never rearms streaming or resends pixels. The engine waits for status on a maintenance worker without holding the strand's write lock.
 
-`/ws` consumes the [same state subscription](#subscribe-to-state-updates) as Python clients. The server sends a full `snapshot` on connect and again if the client falls behind. Each snapshot includes the current scene and preset lists and bridge status. Clients should replace their previous view when they receive a snapshot. The server serializes pushes and command replies on each connection. During shutdown it closes all three WebSocket endpoints before waiting for handlers to exit. Incremental events include `device_update`, `presets_update`, `sendspin_status`, and `wled_status`. Clients can send a `command` message with `device_id` and `data`, or a `group_command` with `group_id` and `data`. See [websockets.py](../govee_h6870/server/websockets.py) for payloads.
+`/ws` consumes the [same state subscription](#subscribe-to-state-updates) as Python clients. The server sends a full `snapshot` on connect and again if the client falls behind. Each snapshot includes the current scene and preset lists and bridge status. Clients should replace their previous view when they receive a snapshot. The server serializes pushes and command replies on each connection. During shutdown it closes all three WebSocket endpoints before waiting for handlers to exit. Incremental events include `device_update`, `presets_update`, `sendspin_status`, and `wled_status`. Clients can send a `command` message with `device_id` and `data`, or a `group_command` with `group_id` and `data`. See [websockets.py](../apps/server/src/server/websockets.py) for payloads.
 
 Standalone hosts can call `attach_websockets()` without installing the server middleware. All three routes return HTTP 503 with a JSON error if the engine has stopped or that host is shutting down. If shutdown overlaps the upgrade, the host closes the connection with code 1001 (Going Away). Each host closes only its own connections, so other hosts can continue using the shared engine.
 

@@ -7,6 +7,7 @@ from pathlib import Path
 PACKAGE_DIRS = {
     "govee_h6870.protocol": "packages/govee-h6870-control/src/protocol",
     "govee_h6870.rendering": "packages/rendering/src/rendering",
+    "govee_h6870.server": "apps/server/src/server",
 }
 
 # These directories provide additional modules alongside application-owned files.
