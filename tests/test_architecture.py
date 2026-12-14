@@ -187,25 +187,58 @@ class TestPublicLibrarySurface(unittest.TestCase):
                 self.assertCountEqual(exports[0], required)
         self.assertEqual((root / "standalone/LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
 
+    def _check_bridge_bindings(self, source: str, *, standalone: bool) -> None:
+        from govee_h6870 import engine
+
+        # Binding modules import named symbols so their origin can be checked
+        # without loading an optional wheel or executing a hardware adapter.
+        engine_module = "govee_h6870_engine" if standalone else "engine"
+        rendering_module = "govee_h6870_rendering" if standalone else "rendering"
+        for node in ast.walk(ast.parse(source)):
+            if isinstance(node, ast.Name):
+                self.assertNotEqual(node.id, "__import__")
+            if isinstance(node, ast.Attribute):
+                self.assertNotEqual(node.attr, "__import__")
+            self.assertNotIsInstance(node, ast.Import, "Use named imports in bridge bindings")
+            if not isinstance(node, ast.ImportFrom):
+                continue
+            self.assertEqual(node.level, 0 if standalone else 2, ast.unparse(node))
+            names = {alias.name for alias in node.names}
+            self.assertNotIn("*", names)
+            module = node.module or ""
+            if standalone and module == "importlib.metadata":
+                self.assertLessEqual(names, {"PackageNotFoundError", "version"})
+            elif not standalone and not module:
+                self.assertEqual(names, {"__version__"})
+            elif module == engine_module:
+                self.assertLessEqual(names, set(engine.__all__))
+            else:
+                self.assertTrue(module == rendering_module or module.startswith(rendering_module + "."), module)
+
     def test_bridge_bindings_do_not_import_hardware_control(self) -> None:
         root = PACKAGE / "bridges"
-        for path in (root / "_bindings.py", root / "standalone/_bindings.py"):
-            for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
-                if not isinstance(node, (ast.ImportFrom, ast.Import)):
-                    continue
-                for alias in node.names:
-                    with self.subTest(path=path, line=node.lineno):
-                        if isinstance(node, ast.ImportFrom) and node.level:
-                            module, symbol = _relative_import("govee_h6870.bridges", node, alias.name)
-                            if module == "govee_h6870":
-                                self.assertEqual(symbol, "__version__")
-                                continue
-                            self.assertIn(".".join(module.split(".")[:2]), {"govee_h6870.engine", "govee_h6870.rendering"})
-                        else:
-                            module = node.module if isinstance(node, ast.ImportFrom) else alias.name
-                            self.assertIn(module.split(".")[0], sys.stdlib_module_names | {
-                                "govee_h6870_engine", "govee_h6870_rendering",
-                            })
+        self._check_bridge_bindings((root / "_bindings.py").read_text(), standalone=False)
+        self._check_bridge_bindings((root / "standalone/_bindings.py").read_text(), standalone=True)
+
+    def test_bridge_binding_guard_rejects_indirect_and_cross_installation_imports(self) -> None:
+        for standalone, statements in (
+            (False, (
+                "from ..engine import server as api", "from .. import protocol",
+                "from ..engine.h6870_recovery import plan_recovery",
+                "from govee_h6870_engine import EngineRuntime", "from ..rendering import *",
+            )),
+            (True, (
+                "from ..engine import EngineRuntime", "from govee_h6870_engine import protocol",
+                "from govee_h6870_engine.protocol import GoveeLanClient",
+                "from govee_h6870_engine._h6870_output import H6870Driver",
+                "from govee_h6870_engine.engine.h6870_recovery import plan_recovery",
+                "from govee_h6870_rendering import *",
+            )),
+        ):
+            for statement in (*statements, "import builtins", "from importlib import import_module",
+                              "from builtins import __import__ as load", "__import__('govee_h6870_control')"):
+                with self.subTest(standalone=standalone, statement=statement), self.assertRaises(AssertionError):
+                    self._check_bridge_bindings(statement, standalone=standalone)
 
     def test_standalone_engine_license_matches_repository(self) -> None:
         self.assertEqual((PACKAGE / "standalone/LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())

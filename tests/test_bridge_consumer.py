@@ -46,6 +46,16 @@ class TestBridgeConsumer(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await wled._view()).effects, expected)
             self.assertEqual(wled.build_effects([]), expected)
 
+    async def test_default_wled_catalog_follows_installed_drivers(self):
+        config = RuntimeConfig(data_dir=self.config.data_dir, auto_discover=False)
+        async with EngineRuntime(config) as engine:
+            wled = bridges.WledBridge(engine)
+            favorites = (await engine.scene_catalog())["favorite_scenes"]
+            self.assertEqual(bool(favorites), "h6870" in DriverRegistry())
+            expected = ["Solid", *(await engine.preset_catalog())["stream_effects"], *favorites]
+            self.assertEqual((await wled._view()).effects, expected)
+            self.assertEqual(wled.build_effects(), expected)
+
     async def test_ddp_and_wled_follow_inventory_including_empty_transitions(self):
         self.enterContext(patch.object(bridges.wled, "primary_lan_ip", return_value=None))
         cfg = RuntimeConfig(data_dir=self.config.data_dir, auto_discover=False)
