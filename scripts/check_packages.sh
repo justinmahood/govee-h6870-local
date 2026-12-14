@@ -373,9 +373,13 @@ assert bundled_bridges._bindings.__all__ == standalone_bridges._bindings.__all__
 assert bundled_bridges._bindings.EngineRuntime is bundled_engine.EngineRuntime
 assert standalone_bridges._bindings.EngineRuntime is standalone_engine.EngineRuntime
 assert bundled_bridges.ddp.VERSION == bundled_bridges.sendspin.VERSION == govee_h6870.__version__
-for path in files(standalone_bridges).iterdir():
-    if path.is_file() and path.name not in {"__init__.py", "_bindings.py"}:
-        assert path.read_bytes() == files(bundled_bridges).joinpath(path.name).read_bytes(), path
+bridge_files = payload(files(standalone_bridges))
+app_bridge_files = payload(files(bundled_bridges))
+different_paths = app_bridge_files.keys() ^ bridge_files.keys()
+assert different_paths == {"ha_speech.py"}, different_paths
+assert "ha_speech.py" in app_bridge_files
+for path in bridge_files.keys() - {"__init__.py", "_bindings.py"}:
+    assert bridge_files[path] == app_bridge_files[path], path
 for api, foreign in ((bundled_engine, standalone_engine), (standalone_engine, bundled_engine)):
     for config in (foreign.RuntimeConfig(), foreign.EngineConfig()):
         try:

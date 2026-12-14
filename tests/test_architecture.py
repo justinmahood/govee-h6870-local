@@ -68,8 +68,13 @@ def _module_name(source: Path) -> str:
 def _relative_import(package: str, node: ast.ImportFrom, name: str) -> tuple[str, str | None]:
     """Distinguish an imported child module from an attribute on its parent."""
     target = resolve_name("." * node.level + (node.module or ""), package)
-    for root in govee_h6870.__path__:
-        child = Path(root).joinpath(*target.split(".")[1:], name)
+    parts = target.split(".")[1:]
+    roots = [Path(root).joinpath(*parts) for root in govee_h6870.__path__]
+    # The standalone bridge sources extend the bridges package, not the app root.
+    if parts[:1] == ["bridges"]:
+        roots.append(BRIDGES.joinpath(*parts[1:]))
+    for root in roots:
+        child = root / name
         if child.with_suffix(".py").is_file() or (child / "__init__.py").is_file():
             return f"{target}.{name}", None
     return target, name
@@ -173,6 +178,7 @@ class TestPublicLibrarySurface(unittest.TestCase):
         allowed = {_module_name(path) for path in shared} | {"govee_h6870.bridges._bindings"}
         required = set()
         for path in sorted(shared):
+            package = _module_name(path.parent / "__init__.py")
             tree = ast.parse(path.read_text(), filename=str(path))
             for node in ast.walk(tree):
                 if isinstance(node, ast.Name):
@@ -183,7 +189,7 @@ class TestPublicLibrarySurface(unittest.TestCase):
                     with self.subTest(path=path.name, line=node.lineno, name=alias.name):
                         self.assertNotEqual(alias.name, "*")
                         if isinstance(node, ast.ImportFrom) and node.level:
-                            module, symbol = _relative_import("govee_h6870.bridges", node, alias.name)
+                            module, symbol = _relative_import(package, node, alias.name)
                             self.assertIn(module, allowed)
                             if module == "govee_h6870.bridges._bindings":
                                 required.add(symbol)
@@ -305,16 +311,18 @@ class TestPublicLibrarySurface(unittest.TestCase):
 
     def test_boundary_resolves_child_modules_even_when_aliased(self) -> None:
         self.assertIn("govee_h6870.engine._api", {_module_name(p) for p in _engine_sources()})
-        for statement, expected in (
-            ("from ..protocol import ble as radio", ("govee_h6870.protocol.ble", None)),
-            ("from ..rendering import audio", ("govee_h6870.rendering.audio", None)),
-            ("from ..engine import server", ("govee_h6870.engine.server", None)),
-            ("from .. import bridges", ("govee_h6870.bridges", None)),
-            ("from ..protocol import LED_COUNT as count", ("govee_h6870.protocol", "LED_COUNT")),
+        for package, statement, expected in (
+            ("engine", "from ..protocol import ble as radio", ("govee_h6870.protocol.ble", None)),
+            ("engine", "from ..rendering import audio", ("govee_h6870.rendering.audio", None)),
+            ("engine", "from ..engine import server", ("govee_h6870.engine.server", None)),
+            ("engine", "from .. import bridges", ("govee_h6870.bridges", None)),
+            ("engine", "from ..protocol import LED_COUNT as count", ("govee_h6870.protocol", "LED_COUNT")),
+            ("bridges", "from . import ddp as receiver", ("govee_h6870.bridges.ddp", None)),
+            ("bridges", "from . import ha_speech", ("govee_h6870.bridges.ha_speech", None)),
         ):
             with self.subTest(statement=statement):
                 node = ast.parse(statement).body[0]
-                self.assertEqual(_relative_import("govee_h6870.engine", node, node.names[0].name), expected)
+                self.assertEqual(_relative_import(f"govee_h6870.{package}", node, node.names[0].name), expected)
 
     def test_cli_ddp_reverses_custom_frames_without_mutating_the_source(self) -> None:
         from cli.ddp_bridge import StrandOutput
