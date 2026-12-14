@@ -476,7 +476,7 @@ html, body {
   margin-inline: auto;
 }
 
-#mapGrid[hidden], #scannerCard[hidden], .tab[hidden], #btnUseCone[hidden], #txtAddIp[hidden] {
+#mapGrid[hidden], #scannerCard[hidden], .scan-hero[hidden], .tab[hidden], #btnUseCone[hidden], #txtAddIp[hidden] {
   display: none;
 }
 

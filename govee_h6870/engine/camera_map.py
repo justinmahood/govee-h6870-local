@@ -6,8 +6,10 @@ from copy import deepcopy
 import math
 from typing import Any, Sequence
 
-from ..protocol import LED_COUNT
+from ..devices import CalibrationLayout
+from ..outputs import H6870_LAYOUT
 from ..rendering import Point3D
+from ..rendering.geometry import pixel_spans
 
 
 _METADATA_KEYS = ("saved_at", "captures_used", "stats", "cameras", "method")
@@ -22,8 +24,58 @@ def camera_metadata(data: dict[str, Any]) -> dict[str, Any]:
     return {key: deepcopy(data.get(key)) for key in _METADATA_KEYS}
 
 
+def encode_layouts(layouts: Sequence[CalibrationLayout]) -> list[dict[str, Any]]:
+    """Keep the scan order on disk so even equal-size rewiring is detectable."""
+    return [
+        {"pixel_count": layout.pixel_count, "addresses": [list(group) for group in layout.addresses]}
+        for layout in layouts
+    ]
+
+
+def _map_blocks(
+    data: dict[str, Any], count: int, member_ids: Sequence[str] | None, layouts: Sequence[CalibrationLayout],
+) -> tuple[tuple[slice, ...], list[int]]:
+    """Return logical blocks in file order and their indices in the requested order."""
+    if member_ids is None:
+        ordered = list(layouts)
+        order = [0]
+    else:
+        saved = data.get("member_ids")
+        if (
+            not isinstance(saved, list)
+            or not all(isinstance(mid, str) for mid in saved)
+            or len(saved) != len(member_ids)
+            or len(layouts) != len(member_ids)
+            or not all(isinstance(mid, str) for mid in member_ids)
+            or len(set(saved)) != len(saved)
+            or set(saved) != set(member_ids)
+        ):
+            raise ValueError("Saved camera map does not match this group's members")
+        by_id = dict(zip(member_ids, layouts))
+        ordered = [by_id[mid] for mid in saved]
+        positions = {mid: i for i, mid in enumerate(saved)}
+        order = [positions[mid] for mid in member_ids]
+
+    if "calibration_layouts" in data:
+        raw = data["calibration_layouts"]
+        if not ordered or not isinstance(raw, list) or len(raw) != len(ordered):
+            raise ValueError("Invalid saved calibration layouts")
+        for item, expected in zip(raw, ordered):
+            if (not isinstance(item, dict) or not isinstance(item.get("addresses"), list)
+                    or CalibrationLayout(item.get("pixel_count"), item["addresses"]) != expected):
+                raise ValueError("Saved camera map does not match the calibration layout")
+    elif any(layout != H6870_LAYOUT for layout in ordered):
+        raise ValueError("Cannot verify a legacy map against this calibration layout")
+
+    sizes = tuple(layout.pixel_count for layout in ordered) or (count,)
+    if len(sizes) != len(order) or sum(sizes) != count:
+        raise ValueError("Camera map sizes do not match the device layout")
+    return pixel_spans(sizes), order
+
+
 def decode_camera_map(
-    data: dict[str, Any], count: int, *, member_ids: Sequence[str] | None = None
+    data: dict[str, Any], count: int, *, member_ids: Sequence[str] | None = None,
+    layouts: Sequence[CalibrationLayout] = (),
 ) -> tuple[list[Point3D], dict[str, Any]]:
     """Decode physical LED order, matching complete strand blocks by stable ID."""
     if not isinstance(data, dict):
@@ -33,10 +85,13 @@ def decode_camera_map(
     if type(size) is not int or size != count or count <= 0 or not isinstance(leds, list) or len(leds) != count:
         raise ValueError(f"Expected a camera map with {count} LEDs")
 
+    blocks, order = _map_blocks(data, count, member_ids, layouts)
     points: list[Point3D] = []
     views: list[int] = []
+    strand = 0
     for i, led in enumerate(leds):
-        strand = 0 if member_ids is None else i // LED_COUNT
+        if i == blocks[strand].stop:
+            strand += 1
         if not isinstance(led, dict):
             raise ValueError(f"Expected a camera map object at LED {i}")
         index, block = led.get("index", i), led.get("strand_index", strand)
@@ -56,24 +111,10 @@ def decode_camera_map(
         points.append(point)
         views.append(observed)
 
-    if member_ids is not None:
-        saved = data.get("member_ids")
-        if (
-            not isinstance(saved, list)
-            or not all(isinstance(mid, str) for mid in saved)
-            or len(saved) != len(member_ids)
-            or count != len(member_ids) * LED_COUNT
-            or not all(isinstance(mid, str) for mid in member_ids)
-            or len(set(saved)) != len(saved)
-            or len(set(member_ids)) != len(member_ids)
-            or set(saved) != set(member_ids)
-        ):
-            raise ValueError("Saved camera map does not match this group's members")
-        # Keep the original scan order on disk. Only the in-memory view follows edits.
-        if saved != list(member_ids):
-            blocks = {mid: slice(i * LED_COUNT, (i + 1) * LED_COUNT) for i, mid in enumerate(saved)}
-            points = [point for mid in member_ids for point in points[blocks[mid]]]
-            views = [n for mid in member_ids for n in views[blocks[mid]]]
+    # Validate in scan order first. Reorder only the in-memory view.
+    if order != list(range(len(blocks))):
+        points = [point for i in order for point in points[blocks[i]]]
+        views = [n for i in order for n in views[blocks[i]]]
 
     meta = camera_metadata(data)
     meta["observed_views"] = views

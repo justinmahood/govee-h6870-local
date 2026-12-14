@@ -10,7 +10,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
@@ -34,6 +34,8 @@ from govee_h6870.effects.spatial import (
     generate_cone_spiral,
     razer_index_to_physical_250,
 )
+from govee_h6870.engine import DriverRegistry, EngineRuntime, RuntimeConfig
+from govee_h6870.outputs import VirtualDriver
 from govee_h6870.server import KEY_MANAGER, KEY_RUNTIME, create_app
 
 
@@ -321,6 +323,36 @@ class _FakeClient:
 
     def send_razer_frame(self, leds) -> None:
         self.sent_frames.append(list(leds))
+
+
+class TestMixedLiveScan(unittest.IsolatedAsyncioTestCase):
+    async def test_reconstruct_and_save_a_paired_strand_and_a_short_strip(self):
+        panel = VirtualDriver(45)
+        panel._capabilities = DeviceCapabilities(45, calibration_layout=CalibrationLayout.one_to_one(45))
+        panel.prepare_calibration = Mock()
+        panel.write_calibration = Mock()
+        registry = DriverRegistry()
+        registry.register("panel", lambda cfg: panel)
+        config = RuntimeConfig(
+            auto_discover=False, data_dir=Path(self.enterContext(tempfile.TemporaryDirectory())),
+            devices=[{"ip": "192.0.2.10"}, {"device_id": "wall", "driver": "panel"}],
+        )
+        self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient", _FakeClient))
+        async with EngineRuntime(config, drivers=registry) as runtime:
+            target = await runtime.create_group(name="Mixed", member_ids=list(runtime.devices))
+            cone = generate_cone_spiral(LED_COUNT)
+            views = _simulate_corner_walk_keyframes(compose_unified_points([cone, cone], arrangement="interleaved"))
+            async with target.live_calibration() as scan:
+                self.assertEqual(scan.info["calibration_counts"], [243, 45])
+                for view in views:
+                    # Only the first 45 sampled locations of the second spiral exist on this strip.
+                    scan.submit_keyframe([p for p in view["points"] if p["index"] < 288], aspect=view["aspect"])
+                result = await scan.finish()
+            self.assertEqual(result["method"], "live_video_sfm")
+            self.assertNotIn("sku", result)
+            self.assertEqual([p["strand_index"] for p in result["leds"]], [0] * 250 + [1] * 45)
+            self.assertLess(result["stats"]["reproj_err_pct"], 1.5)
+            self.assertEqual((await target.map_info())["source"], "joint_camera")
 
 
 class TestLiveMapperWebSocket(AioHTTPTestCase):

@@ -116,6 +116,7 @@ class LiveCalibrationSession:
             "target_name": self._name,
             "led_count": self._led_count,
             "razer_count": self._codebook.count,
+            "calibration_counts": [layout.address_count for layout in self._layouts],
             "strand_count": len(self._members),
             "slot_ms": self._slot_ms,
             "codebook": self._codebook.to_client_dict(),

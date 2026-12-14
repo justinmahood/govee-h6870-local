@@ -7,7 +7,7 @@ from unittest.mock import MagicMock, Mock
 
 from govee_h6870.devices import CalibrationLayout, DeviceCapabilities
 from govee_h6870.outputs import (
-    H6870_CAPABILITIES, H6870_LAYOUT, H6870Driver, H6870Output, calibration_layout_for, supports_h6870_calibration,
+    H6870_CAPABILITIES, H6870_LAYOUT, H6870Driver, H6870Output, calibration_layout_for,
 )
 from govee_h6870.protocol import GoveeLanClient
 from govee_h6870.rendering import FrameOutput
@@ -65,9 +65,8 @@ class TestCalibrationLayout(unittest.TestCase):
         custom = DeviceCapabilities(250, calibration_layout=other)
         self.assertIs(calibration_layout_for(custom), other)
         self.assertIs(calibration_layout_for(DeviceCapabilities.combined([custom])), other)
-        self.assertTrue(supports_h6870_calibration(H6870_CAPABILITIES))
-        self.assertTrue(supports_h6870_calibration(DeviceCapabilities(250, 243)))
-        self.assertFalse(supports_h6870_calibration(custom))
+        self.assertIs(calibration_layout_for(H6870_CAPABILITIES), H6870_LAYOUT)
+        self.assertNotEqual(calibration_layout_for(custom), H6870_LAYOUT)
         driver = H6870Driver(Mock(spec=GoveeLanClient), reverse=True)
         self.assertIs(driver.capabilities.calibration_layout, H6870_LAYOUT)
         driver.reverse = False

@@ -32,10 +32,6 @@ def calibration_layout_for(capabilities: DeviceCapabilities) -> CalibrationLayou
     return None
 
 
-def supports_h6870_calibration(capabilities: DeviceCapabilities) -> bool:
-    return calibration_layout_for(capabilities) == H6870_LAYOUT
-
-
 class H6870Output:
     """Write logical frames to an already armed client. The caller owns the client."""
 
