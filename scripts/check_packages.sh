@@ -140,7 +140,7 @@ assert find_spec("govee_h6870_bridges.ha_speech") is None
 for name in bridges.__all__:
     getattr(bridges, name)
 dist = distribution("govee-h6870-bridges")
-assert not dist.entry_points and bridges.ddp.VERSION == dist.version
+assert not dist.entry_points and bridges.ddp.VERSION == bridges.sendspin.VERSION == dist.version
 modules = {"__init__.py", "_host.py", "ddp.py", "services.py", "sendspin.py", "wled.py", "py.typed"}
 with tarfile.open(next(Path("bridges-dist").glob("*.tar.gz"))) as archive:
     sources = {Path(m.name).relative_to(Path(m.name).parts[0]).as_posix()
@@ -156,6 +156,13 @@ for path in dist.files:
     if path.suffix != ".pyc":
         installed.add(path.relative_to(path.parts[0]).as_posix())
 assert installed == modules | {"_bindings.py"}, installed
+PY
+bridges-env/bin/python -I - <<'PY'
+from importlib.metadata import PackageNotFoundError
+from unittest.mock import patch
+with patch("importlib.metadata.version", side_effect=PackageNotFoundError("govee-h6870-bridges")):
+    import govee_h6870_bridges as bridges
+assert bridges.ddp.VERSION == bridges.sendspin.VERSION == "0+unknown"
 PY
 bridges-env/bin/python -I -m unittest discover -s tests -p test_bridge_consumer.py
 
@@ -214,6 +221,7 @@ assert find_spec("govee_h6870.server") is not None
 for module in ("__main__", "app", "ui", "websockets", "catalog"):
     assert find_spec(f"govee_h6870.server.{module}") is not None, module
 assert "govee_h6870.server.app" not in sys.modules
+assert find_spec("govee_h6870.bridges.standalone") is None
 assert "aiohttp" not in sys.modules
 assets = files("govee_h6870").joinpath("server", "static")
 for name in ("index.html", "styles.css", "light_commands.js", "app.js", "mapper_live.js"):
@@ -269,10 +277,18 @@ assert bundled_bridges.__all__ == standalone_bridges.__all__
 assert bundled_bridges._bindings.__all__ == standalone_bridges._bindings.__all__
 assert bundled_bridges._bindings.EngineRuntime is bundled_engine.EngineRuntime
 assert standalone_bridges._bindings.EngineRuntime is standalone_engine.EngineRuntime
-assert bundled_bridges.ddp.VERSION == govee_h6870.__version__
+assert bundled_bridges.ddp.VERSION == bundled_bridges.sendspin.VERSION == govee_h6870.__version__
 for path in files(standalone_bridges).iterdir():
     if path.is_file() and path.name != "_bindings.py":
         assert path.read_bytes() == files(bundled_bridges).joinpath(path.name).read_bytes(), path
+for api, foreign in ((bundled_engine, standalone_engine), (standalone_engine, bundled_engine)):
+    for config in (foreign.RuntimeConfig(), foreign.EngineConfig()):
+        try:
+            api.EngineRuntime(config)
+        except TypeError as exc:
+            assert "same installation" in str(exc)
+        else:
+            raise AssertionError("EngineRuntime accepted a foreign configuration")
 assert bundled_engine.AudioState is BundledAudio
 assert standalone_engine.AudioState is StandaloneAudio
 assert BundledAudio is not StandaloneAudio
@@ -298,17 +314,26 @@ for path in shared:
     engine_source = files(standalone_engine).joinpath(*path.parts)
     assert app_source.read_bytes() == engine_source.read_bytes(), path
 
-async def check_audio_type(api, foreign_audio, foreign_bridges):
+def reject_mixed_installation(factory, *args):
+    try:
+        factory(*args)
+    except TypeError as exc:
+        assert "same installation" in str(exc), exc
+    else:
+        raise AssertionError(f"{factory} accepted a foreign installation")
+
+async def check_installations(api, bridges, foreign_audio, foreign_bridges):
     with TemporaryDirectory() as directory:
         config = api.EngineConfig(data_dir=Path(directory), auto_discover=False)
         async with api.EngineRuntime(config) as runtime, runtime.audio_input() as audio:
             for host in (runtime, runtime.manager):
-                try:
-                    foreign_bridges.BridgeServices(host, foreign_bridges.BridgeConfig())
-                except TypeError as exc:
-                    assert "EngineRuntime" in str(exc), exc
-                else:
-                    raise AssertionError("Mixed bridge and runtime installations")
+                reject_mixed_installation(foreign_bridges.BridgeServices, host, foreign_bridges.BridgeConfig())
+                reject_mixed_installation(foreign_bridges.WledBridge, host)
+                reject_mixed_installation(foreign_bridges.DdpArtnetReceiver, host)
+                reject_mixed_installation(foreign_bridges.SendspinVisualizerBridge, host, "", "Test", Path(directory))
+                reject_mixed_installation(foreign_bridges._host.status_publisher, host, "wled")
+                reject_mixed_installation(bridges.BridgeServices, host, foreign_bridges.BridgeConfig())
+                reject_mixed_installation(bridges.BridgeServices, host, foreign_bridges._bindings.EngineConfig())
             try:
                 await audio.push(foreign_audio(playing=True))
             except ValueError as exc:
@@ -316,8 +341,8 @@ async def check_audio_type(api, foreign_audio, foreign_bridges):
             else:
                 raise AssertionError(f"{api.__name__} accepted the other engine's audio type")
 
-asyncio.run(check_audio_type(bundled_engine, StandaloneAudio, standalone_bridges))
-asyncio.run(check_audio_type(standalone_engine, BundledAudio, bundled_bridges))
+asyncio.run(check_installations(bundled_engine, bundled_bridges, StandaloneAudio, standalone_bridges))
+asyncio.run(check_installations(standalone_engine, standalone_bridges, BundledAudio, bundled_bridges))
 
 # Pass ordinary RGB tuples from the standalone renderer to both control encoders.
 points = standalone_rendering.generate_cone_spiral(standalone.LED_COUNT)

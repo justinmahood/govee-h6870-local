@@ -69,7 +69,7 @@ def _device_entries(raw: Any) -> list[dict[str, Any]]:
         return []
     if not isinstance(raw, (list, tuple)) or any(not isinstance(item, Mapping) for item in raw):
         raise ValueError("Expected a list of device objects")
-    return [dict(item) for item in raw]
+    return copy_config([dict(item) for item in raw])
 
 
 def _parse_bool(val: Any, default: bool) -> bool:

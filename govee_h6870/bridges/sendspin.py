@@ -15,13 +15,13 @@ import heapq
 import logging
 from pathlib import Path
 import time
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 from ._bindings import (
-    MUSIC_VISUALIZERS, RGB, SPECTRUM_BINS, AudioInput, AudioState, EngineNotRunningError,
+    MUSIC_VISUALIZERS, RGB, SPECTRUM_BINS, VERSION, AudioInput, AudioState, EngineNotRunningError,
     EngineRuntime, atomic_write_text, drain,
 )
-from ._host import status_publisher
+from ._host import resolve_runtime, status_publisher
 
 if TYPE_CHECKING:
     from aiosendspin.noise import Identity
@@ -111,8 +111,9 @@ class SendspinVisualizerBridge:
         enabled: bool = True,
         latency_ms: int = 0,
     ) -> None:
+        runtime = resolve_runtime(manager, "SendspinVisualizerBridge")
         self._publish = status_publisher(manager, "sendspin")
-        self.audio_input = None if isinstance(manager, EngineRuntime) else AudioInput(manager, "sendspin")
+        self.audio_input = None if runtime is not None else AudioInput(cast("DeviceManager", manager), "sendspin")
         self.url = url
         self.client_name = client_name
         self.data_dir = data_dir
@@ -400,7 +401,7 @@ class SendspinVisualizerBridge:
                     device_info=DeviceInfo(
                         product_name="Govee H6870 Tree",
                         manufacturer="Govee Local Engine",
-                        software_version="0.3.1",
+                        software_version=VERSION,
                     ),
                     visualizer_support=vis_support,
                     visualizer_state=vis_state,
