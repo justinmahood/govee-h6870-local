@@ -102,7 +102,10 @@ class TestPublicLibrarySurface(unittest.TestCase):
                         if isinstance(node, ast.ImportFrom) and node.level:
                             module, symbol = _relative_import(package, node, alias.name)
                             self.assertIn(module, dependencies)
-                            if source in {PACKAGE / "engine/driver_registry.py", PACKAGE / "engine/commands.py"}:
+                            if source in {
+                                PACKAGE / "engine/driver_registry.py", PACKAGE / "engine/commands.py",
+                                PACKAGE / "engine/readback.py",
+                            }:
                                 self.assertNotIn(module, {"govee_h6870.outputs", "govee_h6870.protocol"})
                             if source in shared and module in libraries and symbol is not None:
                                 required[module].add(symbol)
