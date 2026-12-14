@@ -691,7 +691,7 @@ provides-extras = ["ble"]
 [[package]]
 name = "govee-h6870-rendering"
 version = "0.1.0"
-source = { editable = "govee_h6870/rendering" }
+source = { editable = "packages/rendering" }
 
 [[package]]
 name = "hatchling"

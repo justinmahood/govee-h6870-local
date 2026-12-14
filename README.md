@@ -85,11 +85,11 @@ See the [CLI scripts](cli) for animation, DDP, and BLE commands. The direct-cont
 With Python 3.11 or later, you can install the [standalone engine](govee_h6870/standalone/README.md) with just the rendering library for virtual and custom drivers. This gives an application device management, effects, groups, calibration and live inputs without the web server, browser assets or network bridges.
 
 ```bash
-python -m pip install ./govee_h6870/rendering ./govee_h6870
+python -m pip install ./packages/rendering ./govee_h6870
 python examples/standalone_engine.py
 ```
 
-For Govee LAN control, use `govee-h6870-engine[h6870]` in your requirements. From a checkout, run `python -m pip install ./govee_h6870/protocol ./govee_h6870/rendering "./govee_h6870[h6870]"`. The engine detects an existing control installation at import time. The full application and Home Assistant add-on continue to include it.
+For Govee LAN control, use `govee-h6870-engine[h6870]` in your requirements. From a checkout, run `python -m pip install ./govee_h6870/protocol ./packages/rendering "./govee_h6870[h6870]"`. The engine detects an existing control installation at import time. The full application and Home Assistant add-on continue to include it.
 
 The [standalone example](examples/standalone_engine.py) feeds a double helix into a virtual strand, then releases the input and checks that the manual color returns. For a minimal offline setup, use a fresh directory and disable discovery.
 
@@ -130,7 +130,7 @@ To build a camera mapper outside the Web UI, use [fixed-angle captures](docs/ARC
 The [standalone bridges](govee_h6870/bridges/README.md) add DDP, Art-Net, WLED and Sendspin without the application server or Home Assistant. Install them alongside the standalone engine from the repository root.
 
 ```bash
-python -m pip install ./govee_h6870/rendering ./govee_h6870 ./govee_h6870/bridges
+python -m pip install ./packages/rendering ./govee_h6870 ./govee_h6870/bridges
 ```
 
 From bridges 0.2 onward, this installation supports virtual and custom drivers. For Govee LAN devices, include `./govee_h6870/protocol` and use `"./govee_h6870[h6870]"` for the engine as shown above. The bundled application and Home Assistant add-on continue to include the driver.
@@ -143,10 +143,10 @@ The [external driver example](examples/rgb_output.py) registers a five-pixel RGB
 
 ## Render without a controller
 
-Install the [standalone renderer](govee_h6870/rendering/README.md) from a checkout to use spatial effects, audio visualizers, Designer presets and xLights export in your own Python program. It runs on the standard library and accepts layouts of any positive size.
+Install the [standalone renderer](packages/rendering/README.md) from a checkout to use spatial effects, audio visualizers, Designer presets and xLights export in your own Python program. It runs on the standard library and accepts layouts of any positive size.
 
 ```bash
-python -m pip install ./govee_h6870/rendering
+python -m pip install ./packages/rendering
 ```
 
 Import `govee_h6870_rendering` in that installation. The full package includes the same code as `govee_h6870.rendering`. The [offline example](docs/ARCHITECTURE.md#rendering-and-outputs) renders a 37-pixel double helix into memory and shows how to supply your own output.

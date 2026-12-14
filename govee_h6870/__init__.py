@@ -1,6 +1,13 @@
 """Govee H6870 local control library, 3D/audio engine, and bridges."""
 
+from pathlib import Path as _Path
 from typing import TYPE_CHECKING
+
+# A checkout also supports direct CLI and python -S use. The application
+# wheel already has these modules in place via setuptools' package-dir.
+_here = _Path(__file__).resolve().parent
+if not (_here / "rendering" / "__init__.py").is_file():
+    __path__.append(str(_here.parent / "packages" / "rendering" / "src"))
 
 if TYPE_CHECKING:
     from .protocol import (

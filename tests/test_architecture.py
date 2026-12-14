@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
-from importlib.util import resolve_name
+from importlib.util import find_spec, resolve_name
 import json
 from pathlib import Path
 import subprocess
@@ -53,9 +53,10 @@ def _module_name(source: Path) -> str:
 def _relative_import(package: str, node: ast.ImportFrom, name: str) -> tuple[str, str | None]:
     """Distinguish an imported child module from an attribute on its parent."""
     target = resolve_name("." * node.level + (node.module or ""), package)
-    child = ROOT.joinpath(*target.split("."), name)
-    if child.with_suffix(".py").is_file() or child.is_dir():
-        return f"{target}.{name}", None
+    for root in govee_h6870.__path__:
+        child = Path(root).joinpath(*target.split(".")[1:], name)
+        if child.with_suffix(".py").is_file() or (child / "__init__.py").is_file():
+            return f"{target}.{name}", None
     return target, name
 
 
@@ -240,6 +241,16 @@ class TestPublicLibrarySurface(unittest.TestCase):
                 with self.subTest(standalone=standalone, statement=statement), self.assertRaises(AssertionError):
                     self._check_bridge_bindings(statement, standalone=standalone)
 
+    def test_bundle_includes_each_checkout_package_from_its_source(self) -> None:
+        build = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["setuptools"]
+        packages = {"govee_h6870"}
+        for root in govee_h6870.__path__:
+            packages.update(f"govee_h6870.{p.parent.name}" for p in Path(root).glob("*/__init__.py"))
+        self.assertEqual(packages, set(build["packages"]))
+        for module, directory in build["package-dir"].items():
+            with self.subTest(module=module):
+                self.assertEqual(Path(find_spec(module).origin).resolve(), ROOT / directory / "__init__.py")
+
     def test_standalone_engine_license_matches_repository(self) -> None:
         self.assertEqual((PACKAGE / "standalone/LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
 
@@ -247,6 +258,7 @@ class TestPublicLibrarySurface(unittest.TestCase):
         self.assertIn("govee_h6870.engine", {_module_name(p) for p in _engine_sources()})
         for statement, expected in (
             ("from ..protocol import ble as radio", ("govee_h6870.protocol.ble", None)),
+            ("from ..rendering import audio", ("govee_h6870.rendering.audio", None)),
             ("from ..engine import server", ("govee_h6870.engine.server", None)),
             ("from .. import bridges", ("govee_h6870.bridges", None)),
             ("from ..protocol import LED_COUNT as count", ("govee_h6870.protocol", "LED_COUNT")),

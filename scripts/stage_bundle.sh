@@ -7,4 +7,4 @@ dest="$(cd "$dest" && pwd)"
 cd "$(dirname "$0")/.."
 COPYFILE_DISABLE=1 tar --exclude='build' --exclude='dist' --exclude='*.egg-info' \
   --exclude='__pycache__' --exclude='*.pyc' --exclude='.DS_Store' --exclude='.env' \
-  -cf - pyproject.toml README.md LICENSE govee_h6870 | tar -xf - -C "$dest"
+  -cf - pyproject.toml README.md LICENSE govee_h6870 packages/rendering | tar -xf - -C "$dest"

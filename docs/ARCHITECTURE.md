@@ -41,7 +41,7 @@ The [control library](../govee_h6870/protocol/README.md) owns discovery, LAN and
 | Build directory | Distribution | Python import | Contents |
 | --- | --- | --- | --- |
 | `govee_h6870/protocol/` | `govee-h6870-control` | `govee_h6870_control` | Standalone device control |
-| `govee_h6870/rendering/` | `govee-h6870-rendering` | `govee_h6870_rendering` | Logical frames, effects, music, presets and xLights export |
+| `packages/rendering/` | `govee-h6870-rendering` | `govee_h6870_rendering` | Logical frames, effects, music, presets and xLights export |
 | `govee_h6870/` | `govee-h6870-engine` | `govee_h6870_engine` | Headless runtime, device drivers, groups, presets, calibration and live inputs |
 | `govee_h6870/bridges/` | `govee-h6870-bridges` | `govee_h6870_bridges` | DDP, Art-Net, WLED and Sendspin |
 | Repository root | `govee-h6870` | `govee_h6870` | Control, rendering, engine, bridges and Web UI |
@@ -77,7 +77,7 @@ web.run_app(create_app(config), host="127.0.0.1", port=8099)
 
 ## Rendering and outputs
 
-The [rendering package](../govee_h6870/rendering/README.md) defines geometry, effects and frame interfaces for arbitrary point counts. An ordered list of `(x, y, z)` points defines the layout. Effects produce one `(r, g, b)` tuple per point in the same order, with integer channels from 0 to 255. A frame can be a list or another sequence. A renderer built with `STREAM_EFFECTS` keeps its points across frames. Rebuild it when the point count changes. Empty point lists produce empty frames. Cone layouts and outputs require a positive integer pixel count. Music and preset renderers resize their buffers as the supplied points change.
+The [rendering package](../packages/rendering/README.md) defines geometry, effects and frame interfaces for arbitrary point counts. An ordered list of `(x, y, z)` points defines the layout. Effects produce one `(r, g, b)` tuple per point in the same order, with integer channels from 0 to 255. A frame can be a list or another sequence. A renderer built with `STREAM_EFFECTS` keeps its points across frames. Rebuild it when the point count changes. Empty point lists produce empty frames. Cone layouts and outputs require a positive integer pixel count. Music and preset renderers resize their buffers as the supplied points change.
 
 Use `govee_h6870.rendering.spatial` for spatial effects and xLights export. The older `govee_h6870.effects.spatial` module keeps its 250-point default, H6870 model name and camera calibration imports. The renderer and control library each carry a small copy of the built-in palettes so either can run alone. A parity test keeps the shipped names and RGB values in sync. The built-in `PALETTES` mappings and their tuples of colors are read-only. To customize a palette, copy it with `list(PALETTES["Aurora"])` and pass the edited colors through the palette callback or the scene encoder.
 
