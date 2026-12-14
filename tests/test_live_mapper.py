@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT))
 
 from aiohttp import WSCloseCode, WSMsgType, web
 from aiohttp.test_utils import AioHTTPTestCase
-from govee_h6870.devices import DeviceCapabilities
+from govee_h6870.devices import CalibrationLayout, DeviceCapabilities
 from govee_h6870.effects.mapper_sfm import (
     RB_COLORS,
     SYMBOL_COLORS,
@@ -263,6 +263,20 @@ class TestCornerTreeSfMSolver(unittest.TestCase):
             if med < best_med:
                 best_med = med
         self.assertLess(best_med, 0.06, f"Expected multi-view median 3D error < 0.06, got {best_med:.4f}")
+
+    def test_custom_layout_uses_raw_addresses_and_logical_strand_boundaries(self):
+        # Reuse the projection fixture, treating the sampled points as
+        # independently controllable pixels on two non-Govee strands.
+        views = _simulate_corner_walk_keyframes(generate_cone_spiral(LED_COUNT), num_views=5)
+        layouts = (CalibrationLayout.one_to_one(79), CalibrationLayout.one_to_one(164))
+        result = solve_sfm_keyframes(views, layouts=layouts, fast_preview=True)
+        self.assertNotIn("sku", result)
+        self.assertEqual(result["led_count"], 243)
+        self.assertEqual([p["strand_index"] for p in result["leds"]], [0] * 79 + [1] * 164)
+        self.assertGreater(result["stats"]["multi_view_leds"], 100)
+        self.assertLess(result["stats"]["reproj_err_pct"], 1.5)
+        with self.assertRaisesRegex(ValueError, "counts"):
+            solve_sfm_keyframes(views, count=250, layouts=layouts)
 
     def test_single_strand_fast_preview_and_insufficient_views(self) -> None:
         gt = generate_cone_spiral(LED_COUNT)
@@ -555,7 +569,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
         dev = self.app[KEY_MANAGER].ordered_devices()[0]
         entered, release = threading.Event(), threading.Event()
 
-        def solve(_views, *, count, strand_count, fast_preview):
+        def solve(_views, *, count, layouts, fast_preview):
             if fast_preview:
                 entered.set()
                 release.wait(8)
@@ -615,7 +629,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
         original = group.map_file.read_bytes()
         entered, release = threading.Event(), threading.Event()
 
-        def solve(_views, *, count, strand_count, fast_preview):
+        def solve(_views, *, count, layouts, fast_preview):
             entered.set()
             release.wait(8)
             return {"leds": [{"x": 7, "y": 8, "z": 9}] * count}

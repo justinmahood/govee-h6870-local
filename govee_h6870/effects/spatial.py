@@ -14,7 +14,8 @@ from ..rendering.spatial import (
     render_3d_face,
     scale_rgb,
 )
-from .calibration import LED_COUNT, RAZER_COUNT, razer_index_to_physical_250, triangulate_captures
+from ..protocol import LED_COUNT, RAZER_COUNT, razer_index_to_physical_250
+from .calibration import triangulate_captures
 
 __all__ = [
     "LED_COUNT", "PALETTES", "RAZER_COUNT", "RGB", "STREAM_EFFECTS", "EffectBuilder", "EffectRenderer", "Point3D",

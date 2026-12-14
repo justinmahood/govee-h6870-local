@@ -40,6 +40,33 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(caps.to_dict()["calibration_pixel_count"], 12)
         self.assertNotIn("calibration_layout", caps.to_dict())
 
+    async def test_registered_layout_drives_patterns_fixed_solver_and_live_beacons(self):
+        layout = engine.CalibrationLayout(13, ((12, 0),) + tuple((i,) for i in range(1, 12)))
+        output = VirtualDriver(layout.pixel_count)
+        output._capabilities = engine.DeviceCapabilities(layout.pixel_count, calibration_layout=layout)
+        output.prepare_calibration = Mock()
+        output.write_calibration = Mock()
+        registry = engine.DriverRegistry(builtins=())
+        registry.register("panel", lambda cfg: output)
+        config = engine.RuntimeConfig(data_dir=self.config.data_dir, auto_discover=False,
+                                      devices=[{"driver": "panel", "device_id": "wall"}])
+        async with engine.EngineRuntime(config, drivers=registry) as runtime:
+            target = runtime.devices["wall"]
+            await target.show_calibration_pattern("single", k=11, arm=True)
+            self.assertEqual(output.write_calibration.call_args.args[0], [(0, 0, 0)] * 11 + [(255, 255, 255)])
+            await target.show_calibration_pattern("release")
+            await target.add_calibration_capture(0, [{"index": 0, "u": 0.25, "v": 0.5}])
+            saved = await target.solve_calibration()
+            self.assertNotIn("sku", saved)
+            self.assertEqual([p["observed_views"] for p in saved["leds"]], [1] + [0] * 11 + [1])
+            output.write_calibration.reset_mock()
+            async with target.live_calibration() as scan:
+                self.assertEqual((scan.info["led_count"], scan.info["codebook"]["count"]), (13, 12))
+                async with asyncio.timeout(3):
+                    event = await anext(scan.events())
+                self.assertEqual(event["type"], "slot")
+                self.assertEqual(len(output.write_calibration.call_args.args[0]), 12)
+
     async def test_runtime_options_are_isolated_from_host_and_driver_settings(self):
         devices = [{"driver": "panel", "device_id": "panel", "options": {"pins": [4]}}]
         host = engine.EngineConfig(data_dir=self.config.data_dir, devices=devices, auto_discover=False,

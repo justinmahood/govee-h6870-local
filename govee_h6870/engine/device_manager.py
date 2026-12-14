@@ -15,9 +15,9 @@ import time
 from typing import Any, Callable, Concatenate, ParamSpec, TypeVar
 
 from .._async import post_to_loop
-from ..devices import DeviceCapabilities, DeviceDriver
+from ..devices import CalibrationLayout, DeviceCapabilities, DeviceDriver
 from ..effects.calibration import triangulate_captures
-from ..outputs import VirtualDriver, supports_h6870_calibration
+from ..outputs import VirtualDriver, calibration_layout_for
 from ..rendering import PALETTES, Frame, Point3D, RGB, check_frame_size, generate_cone_spiral, rotate_points_z
 from ..rendering.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
 from ..rendering.composer import ComposedEffectRenderer, EffectPreset
@@ -1194,13 +1194,17 @@ class H6870Device:
         self._notify()
         return result
 
+    def calibration_layout(self) -> CalibrationLayout:
+        layout = calibration_layout_for(self.capabilities)
+        if layout is None:
+            raise CalibrationConflictError("Camera calibration requires a known address layout")
+        return layout
+
     def calibration_members(self) -> tuple[H6870Device, ...]:
         """Validate the layout before a camera solver or beacon session starts."""
         if self._closed:
             raise ValueError("Device has been removed")
-        self._calibration_count()
-        if not supports_h6870_calibration(self.capabilities):
-            raise CalibrationConflictError("Camera calibration requires H6870 calibration frames")
+        self.calibration_layout()
         return (self,)
 
     def mapper_solve(self) -> dict[str, Any]:
@@ -1208,10 +1212,10 @@ class H6870Device:
             self.calibration_members()
             revision = self._calibration_revision
             captures = list(self._captures)
-            count = self._output.pixel_count
-        result = triangulate_captures(captures, count)
+            layout = self.calibration_layout()
+        result = triangulate_captures(captures, layout.pixel_count, layouts=(layout,))
         with self._state_lock:
-            if revision != self._calibration_revision:
+            if revision != self._calibration_revision or layout != self.calibration_layout():
                 raise ValueError("Device calibration changed during solve. Start a new scan.")
             return self.mapper_save_result(result)
 

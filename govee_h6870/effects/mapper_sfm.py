@@ -10,8 +10,9 @@ from __future__ import annotations
 import math
 from typing import Any, Sequence
 
-from ..protocol import LED_COUNT, RAZER_COUNT, razer_index_to_physical_250
+from ..devices import CalibrationLayout
 from ..rendering import Point3D, RGB
+from .calibration import CalibrationGeometry
 
 # High-contrast, camera-friendly pure primaries (slightly below 255 to reduce sensor core clipping)
 SYMBOL_COLORS: tuple[RGB, RGB, RGB] = (
@@ -424,16 +425,14 @@ def _median(vals: list[float]) -> float:
 
 def _expand_keyframes_to_physical(
     keyframes: list[dict[str, Any]],
-    count: int,
-    strand_count: int,
+    geometry: CalibrationGeometry,
 ) -> list[dict[int, tuple[float, float, float]]]:
-    """Convert raw keyframes with Razer indices into aspect-corrected isotropic coords per physical LED.
+    """Convert raw keyframes with raw addresses into aspect-corrected isotropic coords per physical LED.
 
-    Input observations have ``index`` (Razer index 0..243*strands-1), ``u`` in [-1, 1] (or [0,1]),
+    Input observations have ``index`` (raw address in scan order), ``u`` in [-1, 1] (or [0,1]),
     ``v`` in [0, 1] (bottom=0, top=1), optional ``conf`` in (0, 1].
     Output coords: ``u_iso`` in [-aspect, aspect], ``v_iso`` in [-1, 1] (+v = up), centered at (0,0).
     """
-    total_razer = RAZER_COUNT * strand_count
     cleaned_views: list[dict[int, tuple[float, float, float]]] = []
     for kf in keyframes:
         if not isinstance(kf, dict):
@@ -459,7 +458,7 @@ def _expand_keyframes_to_physical(
                 conf_raw = float(item.get("conf", 1.0))
             except (KeyError, TypeError, ValueError, OverflowError):
                 continue
-            if not (0 <= r_idx < total_razer):
+            if not (0 <= r_idx < len(geometry.addresses)):
                 continue
             if not (math.isfinite(u_raw) and math.isfinite(v_raw) and math.isfinite(conf_raw)):
                 continue
@@ -467,15 +466,10 @@ def _expand_keyframes_to_physical(
             u_iso = u_raw * aspect
             v_iso = 1.0 - 2.0 * v_raw
             conf = max(0.1, min(1.0, conf_raw))
-            strand_i = r_idx // RAZER_COUNT
-            local_r = r_idx % RAZER_COUNT
-            base_phys = strand_i * LED_COUNT
-            for phys_idx in razer_index_to_physical_250(local_r):
-                target = base_phys + phys_idx
-                if 0 <= target < count:
-                    prev = obs_map.get(target)
-                    if prev is None or conf >= prev[2]:
-                        obs_map[target] = (u_iso, v_iso, conf)
+            for target in geometry.addresses[r_idx]:
+                prev = obs_map.get(target)
+                if prev is None or conf >= prev[2]:
+                    obs_map[target] = (u_iso, v_iso, conf)
         if len(obs_map) >= 8:
             cleaned_views.append(obs_map)
     return cleaned_views
@@ -966,9 +960,10 @@ def _estimate_trunk_axis(pts: dict[int, list[float]]) -> tuple[float, float]:
 
 def solve_sfm_keyframes(
     keyframes: list[dict[str, Any]],
-    count: int = LED_COUNT,
+    count: int | None = None,
     *,
     strand_count: int | None = None,
+    layouts: Sequence[CalibrationLayout] | None = None,
     fast_preview: bool = False,
 ) -> dict[str, Any]:
     """Solve full 3D LED positions & camera trajectory from uncalibrated walk-around keyframes.
@@ -976,8 +971,9 @@ def solve_sfm_keyframes(
     Works for arbitrary handheld paths (including tight corner arcs < 120 deg) without
     requiring known camera angles.
     """
-    strands = max(1, int(strand_count if strand_count is not None else max(1, round(count / LED_COUNT))))
-    views = _expand_keyframes_to_physical(keyframes, count, strands)
+    geometry = CalibrationGeometry(layouts, count, strand_count)
+    count = geometry.count
+    views = _expand_keyframes_to_physical(keyframes, geometry)
     if len(views) < 2:
         raise ValueError("Need at least 2 keyframes with 8+ decoded LEDs to triangulate 3D geometry.")
 
@@ -1213,9 +1209,7 @@ def solve_sfm_keyframes(
         r_vals = sorted(math.hypot(p[0], p[1]) for p in aligned_pts.values())
         r_scale = max(1e-4, r_vals[int(len(r_vals) * 0.90)])
         jump_demote: set[int] = set()
-        for s_idx in range(strands):
-            s_start = s_idx * LED_COUNT
-            s_end = min(count, s_start + LED_COUNT)
+        for s_start, s_end in geometry.spans:
             known_s = sorted(k for k in aligned_pts if s_start <= k < s_end)
             if len(known_s) < 6:
                 continue
@@ -1252,10 +1246,12 @@ def solve_sfm_keyframes(
 
     # Estimate per-strand wrap rate (radians per LED) from closely-spaced multi-view pairs
     strand_dth_per_led: dict[int, float | None] = {}
-    for s_idx in range(strands):
-        s_start = s_idx * LED_COUNT
-        s_end = min(count, s_start + LED_COUNT)
+    anchors: list[list[int]] = []
+    for s_idx, (s_start, s_end) in enumerate(geometry.spans):
         known_s = sorted(k for k in multi_set if s_start <= k < s_end)
+        if not known_s and not geometry.h6870:
+            raise ValueError("Need multi-view observations on every strand to calibrate this group")
+        anchors.append(known_s or sorted(multi_set))
         rates: list[float] = []
         for a_i, b_i in zip(known_s, known_s[1:]):
             gap = b_i - a_i
@@ -1270,12 +1266,8 @@ def solve_sfm_keyframes(
 
     # Helper: strand-local cylindrical prior between nearest multi-view neighbors
     def _strand_prior(pid: int) -> list[float]:
-        s_idx = pid // LED_COUNT
-        s_start = s_idx * LED_COUNT
-        s_end = min(count, s_start + LED_COUNT)
-        known_s = sorted(k for k in multi_set if s_start <= k < s_end)
-        if not known_s:
-            known_s = sorted(multi_set)
+        s_idx = geometry.strand_indices[pid]
+        known_s = anchors[s_idx]
         prev_i = max((k for k in known_s if k < pid), default=None)
         next_i = min((k for k in known_s if k > pid), default=None)
         if prev_i is not None and next_i is not None:
@@ -1356,8 +1348,8 @@ def solve_sfm_keyframes(
     outliers = 0
     final_leds: list[dict[str, Any]] = []
     for i in range(count):
-        s_start = (i // LED_COUNT) * LED_COUNT
-        s_end = min(count, s_start + LED_COUNT)
+        s_idx = geometry.strand_indices[i]
+        s_start, s_end = geometry.spans[s_idx]
         win = norm[max(s_start, i - 4) : min(s_end, i + 5)]
         mx, my, mz = _median([p[0] for p in win]), _median([p[1] for p in win]), _median([p[2] for p in win])
         x, y, z = norm[i]
@@ -1367,7 +1359,7 @@ def solve_sfm_keyframes(
         final_leds.append(
             {
                 "index": i,
-                "strand_index": i // LED_COUNT,
+                "strand_index": s_idx,
                 "x": round(x, 4),
                 "y": round(y, 4),
                 "z": round(z, 4),
@@ -1379,7 +1371,7 @@ def solve_sfm_keyframes(
     med_reproj_pct = round((_median(inlier_errs) if inlier_errs else 0.0) * 50.0, 2)  # % of frame height
 
     return {
-        "sku": "H6870",
+        **({"sku": "H6870"} if geometry.h6870 else {}),
         "method": "live_video_sfm",
         "led_count": count,
         "captures_used": len(good_view_ids),

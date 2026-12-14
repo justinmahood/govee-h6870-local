@@ -36,7 +36,7 @@ def decode_camera_map(
     points: list[Point3D] = []
     views: list[int] = []
     for i, led in enumerate(leds):
-        strand = i // LED_COUNT
+        strand = 0 if member_ids is None else i // LED_COUNT
         if not isinstance(led, dict):
             raise ValueError(f"Expected a camera map object at LED {i}")
         index, block = led.get("index", i), led.get("strand_index", strand)

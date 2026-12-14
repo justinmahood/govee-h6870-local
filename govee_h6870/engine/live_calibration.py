@@ -11,8 +11,8 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from .._async import drain
+from ..devices import CalibrationLayout
 from ..effects.mapper_sfm import RedBlueCodebook, solve_sfm_keyframes
-from ..protocol import LED_COUNT, RAZER_COUNT
 from ..rendering import RGB
 from .device_manager import H6870Device
 from .groups import StrandGroup
@@ -64,12 +64,14 @@ class LiveCalibrationSession:
 
     def __init__(
         self, target: RuntimeTarget, name: str, members: tuple[H6870Device, ...],
-        revision: int, codebook: RedBlueCodebook, slot_ms: float,
+        revision: int, layouts: tuple[CalibrationLayout, ...], codebook: RedBlueCodebook, slot_ms: float,
     ) -> None:
         self._target = target
         self._name = name
         self._members = members
         self._revision = revision
+        self._layouts = layouts
+        self._led_count = sum(layout.pixel_count for layout in layouts)
         self._codebook = codebook
         self._slot_ms = _interval(slot_ms, minimum=120, default=185)
         self._loop = asyncio.get_running_loop()
@@ -89,15 +91,19 @@ class LiveCalibrationSession:
     async def _start(cls, target: RuntimeTarget, slot_ms: float) -> LiveCalibrationSession:
         def prepare(
             current: H6870Device | StrandGroup,
-        ) -> tuple[str, tuple[H6870Device, ...], int, RedBlueCodebook]:
+        ) -> tuple[str, tuple[H6870Device, ...], int, tuple[CalibrationLayout, ...], RedBlueCodebook]:
             members = current.calibration_members()
-            book = RedBlueCodebook(len(members) * RAZER_COUNT)
-            return current.name, members, current._calibration_revision, book
+            layouts = tuple(d.calibration_layout() for d in members)
+            addresses = sum(layout.address_count for layout in layouts)
+            if addresses < 6 or sum(layout.pixel_count for layout in layouts) < 10:
+                raise ValueError("Live calibration requires at least 6 scan addresses and 10 logical LEDs")
+            book = RedBlueCodebook(addresses)
+            return current.name, members, current._calibration_revision, layouts, book
 
-        name, members, revision, book = await target._run(prepare)
+        name, members, revision, layouts, book = await target._run(prepare)
         # Shutdown may have started while the worker was building the codebook.
         target._engine.require_running()
-        return cls(target, name, members, revision, book, slot_ms)
+        return cls(target, name, members, revision, layouts, book, slot_ms)
 
     @property
     def active(self) -> bool:
@@ -108,7 +114,7 @@ class LiveCalibrationSession:
         """Return a detached description of the beacon sequence for the camera."""
         return {
             "target_name": self._name,
-            "led_count": len(self._members) * LED_COUNT,
+            "led_count": self._led_count,
             "razer_count": self._codebook.count,
             "strand_count": len(self._members),
             "slot_ms": self._slot_ms,
@@ -178,8 +184,8 @@ class LiveCalibrationSession:
         # Solving is pure CPU work on a snapshot. Cancelling the await drops
         # its result even if the worker is already running.
         return await asyncio.to_thread(
-            solve_sfm_keyframes, list(self._keyframes), count=len(self._members) * LED_COUNT,
-            strand_count=len(self._members), fast_preview=preview,
+            solve_sfm_keyframes, list(self._keyframes), count=self._led_count,
+            layouts=self._layouts, fast_preview=preview,
         )
 
     async def _run_preview(self) -> None:
@@ -197,8 +203,13 @@ class LiveCalibrationSession:
             if version == self._keyframe_version:
                 return
 
+    def _check_layouts(self) -> None:
+        if tuple(d.calibration_layout() for d in self._members) != self._layouts:
+            raise ValueError("Calibration layout changed during the scan. Start a new scan.")
+
     async def _write(self, frame: list[RGB], *, arm: bool = False, rearm: bool = False) -> None:
         def write(current: H6870Device | StrandGroup) -> None:
+            self._check_layouts()
             if isinstance(current, StrandGroup):
                 current.mapper_show_colors(
                     frame, arm=arm, source=self._source, rearm=rearm, expected_members=self._members,
@@ -317,6 +328,7 @@ class LiveCalibrationSession:
         def commit(current: H6870Device | StrandGroup) -> dict[str, Any]:
             if isinstance(current, StrandGroup):
                 current.calibration_members(self._members)
+            self._check_layouts()
             if current._calibration_revision != self._revision:
                 raise ValueError("Calibration changed during the scan. Start a new scan.")
             if isinstance(current, StrandGroup):

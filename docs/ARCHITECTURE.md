@@ -108,7 +108,7 @@ print(preview.last_frame[:3])
 
 Drivers can declare the raw scan order with `DeviceCapabilities(60, calibration_layout=CalibrationLayout.one_to_one(60))`. A driver that lights LEDs 0 and 1 together and LED 2 separately uses `CalibrationLayout(3, ((0, 1), (2,)))`. The groups must cover every logical LED exactly once, before any user reversal. The engine derives the calibration count from this immutable mapping and keeps the mapping out of snapshots. Drivers with a nonzero count implement both `prepare_calibration` and `write_calibration`. Count-only drivers retain the legacy 250/243 mapping for that exact pair of counts.
 
-Group snapshots sum pixel counts and report the shared temperature range and features of registered members. An empty group reports null capabilities. Live scans and fixed-angle solves require each strand to have the H6870 layout of 250 logical pixels and 243 calibration addresses. A group reports zero calibration addresses if any configured member is missing or incompatible.
+Group snapshots sum pixel counts and report the shared temperature range and features of registered members. An empty group reports null capabilities. Single-device scans use the declared layout. Group scans currently require each strand to have the H6870 layout. A group reports zero calibration addresses if any configured member is missing or incompatible.
 
 Explicit white and onboard scene requests fail before changing preferences, stopping streams or issuing writes when a target lacks the feature. When stopping an effect or powering back on, the engine clamps saved white settings to the current shared range. If there is no overlap it restores the saved RGB color. Speed and palette changes still update preferences when an onboard scene can no longer run. Streamed effects and presets remain available independently of onboard scenes.
 
@@ -367,7 +367,7 @@ Pass the angle in degrees, `u` from −1 at the left to 1 at the right and `v` f
 
 ### Calibrate from live video
 
-Use `async with target.live_calibration()` for a strand or group. The engine drives the beacons. The camera application decodes the images using the sequence in `scan.info["codebook"]` and supplies keyframes. For example, a camera that synchronizes on the green pulse can run this loop.
+Use `async with target.live_calibration()` for a strand or group. The engine drives the beacons. Live reconstruction requires at least six raw addresses and ten logical LEDs, with sufficient overlap across views. Smaller devices can use fixed-angle captures. The camera application decodes the images using the sequence in `scan.info["codebook"]` and supplies keyframes. For example, a camera that synchronizes on the green pulse can run this loop.
 
 ```python
 async with target.live_calibration(slot_ms=185) as scan:
