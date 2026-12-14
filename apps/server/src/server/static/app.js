@@ -135,6 +135,15 @@
     return `${driver?.label || d.sku || d.driver} · ${capabilities(d).pixel_count} pixels`;
   }
 
+  function layoutLabel(d) {
+    switch (d?.display_type) {
+      case 'point': return 'Point light';
+      case 'strip': return 'Strip';
+      case 'area': return 'Spatial area';
+      default: return '';
+    }
+  }
+
   function setupHint() {
     if (!driverSetup.enabled) return 'No device drivers are enabled.';
     return $('btnDiscover').hidden ? 'Add a device in 3D Map & Setup.' : 'Discover devices or add one in 3D Map & Setup.';
@@ -463,7 +472,7 @@
       ...(d.sku && d.sku !== d.driver && d.sku !== driverLabel ? [['Model / SKU', d.sku]] : []),
       ...(d.ip ? [['LAN Address', !d.driver || d.driver === 'h6870' ? `${d.ip}:4003` : d.ip]] : []),
       ['LEDs', countLabel],
-      ['3D Geometry', d.has_camera_map ? 'Calibrated Camera 3D' : 'Parametric Cone Spiral'],
+      ['3D Geometry', d.has_camera_map ? 'Calibrated Camera 3D' : layoutLabel(d) || 'Parametric Cone Spiral'],
       ...(caps.status_readback ? [
         ['Controller', d.reachable === undefined ? 'Unknown' : d.reachable ? 'Reachable' : 'Unavailable'],
         ['Last status reply', d.last_seen ? new Date(d.last_seen).toLocaleString() : 'None'],
@@ -563,7 +572,7 @@
   function renderStrandManagement(force = false) {
     const box = $('strandMgmtList');
     if (!box) return;
-    const sig = devices.map(d => `${d.id}:${d.name}:${deviceLabel(d)}:${capabilities(d).pixel_count}:${d.reverse}:${d.turns}:${d.top_down}:${d.id === selectedId}`).join('|') || setupHint();
+    const sig = devices.map(d => `${d.id}:${d.name}:${deviceLabel(d)}:${d.display_type}:${capabilities(d).pixel_count}:${d.reverse}:${d.turns}:${d.top_down}:${d.id === selectedId}`).join('|') || setupHint();
     if (!force && sig === _lastMgmtSig) {
       return;
     }
@@ -593,6 +602,7 @@
             <input type="checkbox" class="sm-rev" ${dev.reverse ? 'checked' : ''} />
             <span>Reverse</span>
           </label>
+          ${layoutLabel(dev) ? `<span class="hex-tag">${layoutLabel(dev)}</span>` : `
           <label class="check-pill" title="Parametric cone wraps top-down instead of bottom-up">
             <input type="checkbox" class="sm-topdown" ${dev.top_down ? 'checked' : ''} />
             <span>Top-Down</span>
@@ -600,7 +610,7 @@
           <label class="row" style="gap:4px;font-size:0.78rem;color:var(--text-secondary)" title="Cone spiral wrap turns">
             <span>Turns</span>
             <input type="number" class="sm-turns" min="1" max="40" step="0.5" value="${esc(dev.turns ?? 11)}" style="width:62px" />
-          </label>
+          </label>`}
           <button type="button" class="sec mini-btn sm-save">Save</button>
           <button type="button" class="sec mini-btn icon-btn sm-up" ${idx === 0 ? 'disabled' : ''} title="Move earlier (lower DDP/WLED segment)">&uarr;</button>
           <button type="button" class="sec mini-btn icon-btn sm-dn" ${idx === devices.length - 1 ? 'disabled' : ''} title="Move later (higher DDP/WLED segment)">&darr;</button>
@@ -614,10 +624,13 @@
       row.querySelector('.sm-save').onclick = async () => {
         const name = row.querySelector('.sm-name').value.trim();
         const reverse = row.querySelector('.sm-rev').checked;
-        const top_down = row.querySelector('.sm-topdown').checked;
-        const turns = parseFloat(row.querySelector('.sm-turns').value) || 11;
+        const changes = { name, reverse };
+        if (row.querySelector('.sm-turns')) {
+          changes.top_down = row.querySelector('.sm-topdown').checked;
+          changes.turns = parseFloat(row.querySelector('.sm-turns').value) || 11;
+        }
         try {
-          const res = await api(`./api/devices/${encodeURIComponent(did)}`, { name, reverse, top_down, turns }, 'PATCH');
+          const res = await api(`./api/devices/${encodeURIComponent(did)}`, changes, 'PATCH');
           if (res.error) { $('addDevStatus').textContent = res.error; return; }
           if (res.devices) devices = res.devices;
           $('addDevStatus').textContent = `Updated ${res.device ? res.device.name : did}.`;
@@ -886,6 +899,7 @@
     }
     liveControls.hidden = tripodOnly;
     $('btnUseCone').hidden = !canScan;
+    $('btnUseCone').textContent = layoutLabel(d) ? 'Restore driver layout' : 'Revert to Cone Spiral';
     if (!canScan && video.srcObject) {
       if (isCapturing) captureAborted = true;
       video.srcObject.getTracks().forEach(track => track.stop());
@@ -986,7 +1000,7 @@
     };
     const mapBadgeText = d.kind === 'unified_group'
       ? `${d.led_count || 0} LEDs · ${isCamMap ? 'Joint 3D' : (arrShort[d.arrangement] || 'Unified')}`
-      : (isCamMap ? 'Camera 3D' : 'Cone 3D');
+      : (isCamMap ? 'Camera 3D' : layoutLabel(d) || 'Cone 3D');
     $('pillMapText').textContent = mapBadgeText;
     $('pillMap').className = 'pill-btn' + (isCamMap || d.kind === 'unified_group' ? ' live' : '');
     $('pillMapDot').className = 'dot' + (isCamMap || d.kind === 'unified_group' ? ' ok' : '');
@@ -1650,7 +1664,7 @@
   // Refresh both views on the actual selection change, whichever event caused it.
   function syncMapTarget(d) {
     const key = d ? JSON.stringify([targetApiBase(d), capabilities(d).pixel_count,
-      d.member_ids, d.arrangement, d.offsets, d.turns, d.top_down, d.has_camera_map, d.has_joint_camera_map]) : '';
+      d.member_ids, d.arrangement, d.offsets, d.display_type, d.turns, d.top_down, d.has_camera_map, d.has_joint_camera_map]) : '';
     if (key === mapTarget) return false;
     mapTarget = key;
     ++mapRequest;
@@ -1754,6 +1768,12 @@
       $('mapMetaBox').innerHTML =
         `<strong>${esc(title)} Map</strong> (${m.led_count} LEDs · ${m.captures_used || '?'} views · ${esc(when)})<br>` +
         `2+ views: <strong>${st.multi_view_leds ?? '?'}</strong> · 1 view: <strong>${st.single_view_leds ?? '?'}</strong> · Wrapped: <strong>${st.interpolated_leds ?? '?'}</strong>${sfmExtra}${esc(pend)}`;
+    } else if (m.source === 'driver') {
+      $('mapSourceBadge').textContent = layoutLabel(m) || 'Driver layout';
+      $('mapSourceBadge').style.color = '';
+      $('mapSourceBadge').style.borderColor = '';
+      $('mapMetaBox').className = 'info-box';
+      $('mapMetaBox').textContent = `${m.led_count} positions supplied by the driver.${pend}`;
     } else {
       $('mapSourceBadge').textContent = 'Ideal Cone Spiral';
       $('mapSourceBadge').style.color = '';
@@ -1811,7 +1831,9 @@
     ctx.beginPath();
     proj.forEach((p, idx) => {
       const sameStrand = idx > 0 && (p.strand_index === undefined || p.strand_index === proj[idx - 1].strand_index);
-      if (idx === 0 || !sameStrand) ctx.moveTo(p.sx, p.sy); else ctx.lineTo(p.sx, p.sy);
+      const type = currentMapData.member_display_types?.[p.strand_index] || currentMapData.display_type;
+      if (!sameStrand || type === 'area' || type === 'point') ctx.moveTo(p.sx, p.sy);
+      else ctx.lineTo(p.sx, p.sy);
     });
     ctx.stroke();
 
@@ -2378,7 +2400,7 @@
     const d = currentDev();
     if (!d) return;
     await api(`${targetApiBase(d)}/mapper/reset`, { clear_saved: true });
-    mlog(d.kind === 'unified_group' ? 'Cleared joint camera map; reverted to composed layout.' : 'Reverted to parametric cone spiral.');
+    mlog(d.kind === 'unified_group' ? 'Restored composed layout.' : 'Restored default layout.');
     loadCurrentMap();
   };
 

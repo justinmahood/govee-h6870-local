@@ -18,11 +18,13 @@ class TestHomeAssistantHealth(unittest.TestCase):
         from custom_components.govee_h6870 import coordinator
         from custom_components.govee_h6870.button import H6870DiscoverButton
         from custom_components.govee_h6870.light import H6870Light
+        from custom_components.govee_h6870.sensor import H6870GeometryMapSensor
 
         with patch.object(coordinator, "async_get_clientsession"):
             client = coordinator.GoveeH6870Client(unittest.mock.Mock(spec=HomeAssistant), "http://localhost")
         button = H6870DiscoverButton(client)
         light = H6870Light(client, "wall")
+        geometry = H6870GeometryMapSensor(client, "wall")
         panel = {"name": "panel", "label": "RGB panel", "discoverable": True}
         wall = {"id": "wall", "driver": "panel", "sku": "panel", "capabilities": {"status_readback": False}}
         snapshot = {"type": "snapshot", "devices": [wall], "drivers": [panel]}
@@ -31,6 +33,11 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertIsNone(device_info_field(light, "manufacturer"))
         self.assertEqual(device_info_field(light, "model"), "RGB panel")
         self.assertEqual(device_info_field(light, "name"), "RGB panel (wall)")
+        self.assertEqual(geometry.native_value, "cone")
+        client._handle_ws_message({"type": "device_update", "device": {**wall, "display_type": "area"}})
+        self.assertEqual(geometry.native_value, "driver")
+        client._handle_ws_message({"type": "device_update", "device": {**wall, "has_camera_map": True}})
+        self.assertEqual(geometry.native_value, "camera")
         client._handle_ws_message({**snapshot, "drivers": [{**panel, "discoverable": False}]})
         self.assertFalse(button.available)
         for empty in ([], None):

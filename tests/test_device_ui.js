@@ -252,6 +252,10 @@ async function exerciseDrivers() {
           'Custom driver diagnostics');
     check(byId('whiteControls').hidden && byId('scannerCard').hidden && byId('virtualStrip').hidden,
           'Write-only RGB panel offered unsupported controls');
+    device.display_type = 'area';
+    socket.emit({ type: 'device_update', device });
+    check(byId('pillMapText').textContent === 'Spatial area' && !document.querySelector('.sm-turns') &&
+          !document.querySelector('.sm-topdown'), 'Room layout offered cone controls');
     device.capabilities.kelvin_range = [2435, 6375];
     device.capabilities.status_readback = true;
     device.reachable = false;

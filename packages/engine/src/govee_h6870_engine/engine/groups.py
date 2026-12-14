@@ -1207,6 +1207,7 @@ class StrandGroup:
             "source": "joint_camera" if (self.arrangement == "joint_camera_map" and self.has_joint_camera_map) else self.arrangement,
             "has_joint_camera_map": self.has_joint_camera_map,
             "member_ids": list(self.member_ids),
+            "member_display_types": [d.display_type for d in devs],
             "strand_count": len(devs),
             "led_count": len(leds),
             "razer_count": self._calibration_size(devs, len(self.member_ids)),

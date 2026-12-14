@@ -61,7 +61,8 @@
         "name": "3D Geometry Map",
         "state": {
           "cone": "Cone Spiral",
-          "camera": "Camera 3D Map"
+          "camera": "Camera 3D Map",
+          "driver": "Driver layout"
         }
       }
     },
