@@ -39,7 +39,7 @@ def _engine_sources() -> set[Path]:
     sources = set((PACKAGE / "engine").rglob("*.py"))
     sources.discard(PACKAGE / "engine/server.py")
     sources.update(PACKAGE / name for name in (
-        "_async.py", "devices.py", "outputs.py", "effects/calibration.py", "effects/mapper_sfm.py",
+        "_async.py", "_legacy_calibration.py", "devices.py", "outputs.py", "effects/calibration.py", "effects/mapper_sfm.py",
     ))
     return sources
 
@@ -106,6 +106,9 @@ class TestPublicLibrarySurface(unittest.TestCase):
                                 PACKAGE / "engine/driver_registry.py", PACKAGE / "engine/commands.py",
                                 PACKAGE / "engine/h6870_identity.py", PACKAGE / "engine/registration.py",
                                 PACKAGE / "engine/readback.py", PACKAGE / "engine/recovery.py",
+                                PACKAGE / "engine/groups.py", PACKAGE / "engine/designer.py",
+                                PACKAGE / "engine/camera_map.py", PACKAGE / "effects/calibration.py",
+                                PACKAGE / "effects/mapper_sfm.py", PACKAGE / "_legacy_calibration.py",
                             }:
                                 self.assertNotIn(module, {"govee_h6870.outputs", "govee_h6870.protocol"})
                             if source in {PACKAGE / "engine/device_manager.py", PACKAGE / "engine/maintenance.py"}:
@@ -119,8 +122,8 @@ class TestPublicLibrarySurface(unittest.TestCase):
                             self.assertIn(module.split(".")[0], sys.stdlib_module_names)
 
         # Keep deferred and type-only imports in sync with the standalone adapters too.
-        # The 0.1.0 protocol adapter also exported PALETTES to callers.
-        required["govee_h6870.protocol"].add("PALETTES")
+        # Preserve the public exports of the 0.1.0 protocol adapter.
+        required["govee_h6870.protocol"].update({"PALETTES", "RAZER_COUNT", "razer_index_to_physical_250"})
         for module, symbols in required.items():
             with self.subTest(adapter=module):
                 self._check_standalone_adapter(module, symbols)

@@ -15,9 +15,10 @@ import time
 from typing import Any, Callable, Concatenate, ParamSpec, TypeVar
 
 from .._async import post_to_loop
+from .._legacy_calibration import calibration_layout_for
 from ..devices import CalibrationLayout, DeviceCapabilities, DeviceDriver
 from ..effects.calibration import triangulate_captures
-from ..outputs import VirtualDriver, calibration_layout_for
+from ..outputs import VirtualDriver
 from ..rendering import PALETTES, Frame, Point3D, RGB, check_frame_size, generate_cone_spiral, rotate_points_z
 from ..rendering.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
 from ..rendering.composer import ComposedEffectRenderer, EffectPreset

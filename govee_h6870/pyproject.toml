@@ -28,6 +28,7 @@ exclude = ["/engine/server.py"]
 
 [tool.hatch.build.targets.sdist.force-include]
 "_async.py" = "_async.py"
+"_legacy_calibration.py" = "_legacy_calibration.py"
 "devices.py" = "devices.py"
 "outputs.py" = "outputs.py"
 "py.typed" = "py.typed"
@@ -39,6 +40,7 @@ exclude = ["/engine/server.py"]
 
 [tool.hatch.build.targets.wheel.force-include]
 "_async.py" = "govee_h6870_engine/_async.py"
+"_legacy_calibration.py" = "govee_h6870_engine/_legacy_calibration.py"
 "devices.py" = "govee_h6870_engine/devices.py"
 "outputs.py" = "govee_h6870_engine/outputs.py"
 "py.typed" = "govee_h6870_engine/py.typed"

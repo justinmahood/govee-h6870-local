@@ -168,11 +168,34 @@ class TestCommands(unittest.TestCase):
                 self.assertEqual(client.mock_calls, [])
 
     def test_missing_members_report_skips_and_no_capabilities(self):
+        self.group.apply_command({"kelvin": 4100})
+        self.group.apply_command({"on": False})
         self.group.member_ids = ["gone1", "gone2"]
-        self.assertIsNone(self.group.to_dict()["capabilities"])
-        with self.assertRaises(GroupCommandError) as error:
-            self.group.apply_command({"kelvin": 3100})
-        self.assertEqual(error.exception.members, {"skipped": ["gone1", "gone2"], "failed": [], "succeeded": []})
+        before = self.group.to_dict()
+        self.assertIsNone(before["capabilities"])
+        self.assertEqual(self.group.to_storage_dict()["state"]["last_solid_mode"], "white")
+        with self.assertRaisesRegex(ValueError, "integer for kelvin"):
+            self.group.apply_command({"kelvin": "invalid"})
+        for cmd in ({"kelvin": 3100}, {"scene": "Classic Christmas"}, {"on": True}, {"stop_effect": True}):
+            with self.subTest(cmd=cmd):
+                with self.assertRaises(GroupCommandError) as error:
+                    self.group.apply_command(cmd)
+                self.assertEqual(error.exception.members, {
+                    "skipped": ["gone1", "gone2"], "failed": [], "succeeded": [],
+                })
+                self.assertEqual(self.group.to_dict(), before)
+
+    def test_missing_scene_members_keep_preferences_without_attempting_an_upload(self):
+        scene = next(item for item in self.manager.catalog.scenes if item["customizable"])
+        self.group.apply_command({"scene": scene["label"]})
+        self.group.member_ids = ["gone"]
+        with patch.object(self.group, "_dispatch_command") as dispatch:
+            self.group.apply_command({"speed": 72})
+            self.group.apply_command({"palette": "Aurora"})
+            dispatch.assert_not_called()
+        state = self.group.to_storage_dict()["state"]
+        self.assertEqual((state["mode"], state["effect"]), ("scene", scene["label"]))
+        self.assertEqual((state["speed"], state["palette"]), (72, "Aurora"))
 
     def test_single_strand_restores_only_supported_modes(self):
         dev, client = self.left, self.clients[0]

@@ -314,7 +314,7 @@ shared = runtime_sources("govee-h6870") - {Path("engine/server.py")}
 standalone_sources = runtime_sources("govee-h6870-engine")
 assert shared == standalone_sources, shared ^ standalone_sources
 shared.update(Path(name) for name in (
-    "_async.py", "devices.py", "outputs.py", "effects/calibration.py", "effects/mapper_sfm.py",
+    "_async.py", "_legacy_calibration.py", "devices.py", "outputs.py", "effects/calibration.py", "effects/mapper_sfm.py",
 ))
 for path in shared:
     app_source = files(govee_h6870).joinpath(*path.parts)

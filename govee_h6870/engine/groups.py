@@ -11,9 +11,9 @@ import threading
 import time
 from typing import TYPE_CHECKING, Any, Callable
 
+from .._legacy_calibration import calibration_layout_for
 from ..devices import DeviceCapabilities
 from ..effects.calibration import triangulate_captures
-from ..outputs import H6870_CAPABILITIES, calibration_layout_for
 from ..rendering import PALETTES, Point3D, RGB
 from ..rendering.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
 from ..rendering.composer import ComposedEffectRenderer, EffectPreset
@@ -54,6 +54,21 @@ def _saved_int(raw: Any, default: int, minimum: int, maximum: int) -> int:
         return max(minimum, min(maximum, int(raw)))
     except (TypeError, ValueError, OverflowError):
         return default
+
+
+def _saved_kelvin(raw: Any) -> int:
+    """Ignore unset or corrupt values before applying the members' white range."""
+    default = 2700
+    if isinstance(raw, bool):
+        return default
+    # Above the safe integer range even enormous floats pass is_integer().
+    if isinstance(raw, float) and (not raw.is_integer() or abs(raw) >= 2**53):
+        return default
+    try:
+        value = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return value if value > 0 else default
 
 
 def _saved_rgb(raw: Any) -> list[int] | None:
@@ -222,9 +237,11 @@ class StrandGroup:
         self.brightness = _saved_int(st.get("brightness"), 100, 1, 100)
         self.rgb = _saved_rgb(st.get("rgb")) or [255, 180, 100]
         caps = self._control_capabilities(self.members())
-        bounds = caps.kelvin_range or H6870_CAPABILITIES.kelvin_range
-        assert bounds is not None  # The H6870 fallback always supports white.
-        self.kelvin = _saved_int(st.get("kelvin"), caps.clamp_kelvin(2700) or 2700, *bounds)
+        # Keep the saved preference when the current members lack a shared
+        # white range. A later membership change can make it usable again.
+        self.kelvin = _saved_kelvin(st.get("kelvin"))
+        if caps is not None:
+            self.kelvin = caps.clamp_kelvin(self.kelvin) or self.kelvin
         self._restore_mode((self.on, self.mode, self.effect), caps)
         self._manual_state = (self.on, self.mode, self.effect)
         self.speed = _saved_int(st.get("speed"), 50, 0, 100)
@@ -282,9 +299,8 @@ class StrandGroup:
         return [d for mid in self.member_ids if (d := self._manager.devices.get(mid)) is not None]
 
     @staticmethod
-    def _control_capabilities(devs: list[ManagedDevice]) -> DeviceCapabilities:
-        # With every member missing, still validate before reporting skipped IDs.
-        return DeviceCapabilities.combined([d.capabilities for d in devs]) or H6870_CAPABILITIES
+    def _control_capabilities(devs: list[ManagedDevice]) -> DeviceCapabilities | None:
+        return DeviceCapabilities.combined([d.capabilities for d in devs])
 
     def _restore_mode(
         self, state: tuple[bool, str, str], caps: DeviceCapabilities | None = None,
@@ -295,6 +311,8 @@ class StrandGroup:
             self.mode, self.effect = "off", ""
             return
         caps = caps or self._control_capabilities(self.members())
+        if caps is None:
+            return
         if self.mode == "white":
             kelvin = caps.clamp_kelvin(self.kelvin)
             if kelvin is None:
@@ -607,7 +625,7 @@ class StrandGroup:
                 # where every member starts with its own default color.
                 payload = {"on": True, "brightness": brightness}
                 kelvin = cmd.get("kelvin")
-                if kelvin is None and "rgb" not in cmd and self._last_solid_mode == "white":
+                if capabilities is not None and kelvin is None and "rgb" not in cmd and self._last_solid_mode == "white":
                     kelvin = capabilities.clamp_kelvin(self.kelvin)
                 if kelvin is not None:
                     payload["kelvin"] = kelvin
@@ -620,7 +638,7 @@ class StrandGroup:
                 mode = self._last_solid_mode if self.mode == "off" else self.mode
                 next_state = (True, mode, self.effect)
             elif (
-                capabilities.onboard_scenes and self.mode == "scene" and self.effect
+                capabilities is not None and capabilities.onboard_scenes and self.mode == "scene" and self.effect
                 and {"speed", "palette", "custom_colors"}.intersection(cmd)
             ):
                 scene = self.catalog.find(self.effect)

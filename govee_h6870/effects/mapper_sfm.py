@@ -1252,7 +1252,7 @@ def solve_sfm_keyframes(
     anchors: list[list[int]] = []
     for s_idx, (s_start, s_end) in enumerate(geometry.spans):
         known_s = sorted(k for k in multi_set if s_start <= k < s_end)
-        if not known_s and not geometry.h6870:
+        if not known_s and not geometry.legacy:
             raise ValueError("Need multi-view observations on every strand to calibrate this group")
         anchors.append(known_s or sorted(multi_set))
         rates: list[float] = []
@@ -1365,7 +1365,7 @@ def solve_sfm_keyframes(
     med_reproj_pct = round((_median(inlier_errs) if inlier_errs else 0.0) * 50.0, 2)  # % of frame height
 
     return {
-        **({"sku": "H6870"} if geometry.h6870 else {}),
+        **geometry.metadata,
         "method": "live_video_sfm",
         "led_count": count,
         "captures_used": len(good_view_ids),
