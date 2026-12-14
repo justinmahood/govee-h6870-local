@@ -6,6 +6,7 @@
 #   ./scripts/deploy_ha.sh                        # defaults to root@homeassistant.local
 #   ./scripts/deploy_ha.sh root@<HA_IP>
 set -euo pipefail
+unset CDPATH
 
 HA_HOST="${1:-root@homeassistant.local}"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"

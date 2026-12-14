@@ -1,10 +1,21 @@
 #!/usr/bin/env bash
 # Stage the same self-contained application for add-on and distribution builds.
 set -euo pipefail
+unset CDPATH
 dest="${1:?Pass the destination directory}"
-mkdir -p "$dest"
-dest="$(cd "$dest" && pwd)"
-cd "$(dirname "$0")/.."
+[[ "$dest" == /* ]] || dest="./$dest"
+mkdir -p -- "$dest"
+dest="$(cd -- "$dest" && pwd -P)"
+shopt -s dotglob nullglob
+entries=("$dest"/*)
+if (( ${#entries[@]} )); then
+  echo "Staging directory must be empty: $dest" >&2
+  exit 1
+fi
+cd -- "$(dirname "$0")/.."
 COPYFILE_DISABLE=1 tar --exclude='build' --exclude='dist' --exclude='*.egg-info' \
-  --exclude='__pycache__' --exclude='*.pyc' --exclude='.DS_Store' --exclude='.env' \
+  --exclude='__pycache__' --exclude='*.py[cod]' --exclude='.DS_Store' \
+  --exclude='.venv*' --exclude='.pytest_cache' --exclude='.ledfx-config' \
+  --exclude='.env' --exclude='.env.*' --exclude='*.pem' --exclude='*.key' \
+  --exclude='captures_2d.json' --exclude='tree_map_3d_raw.json' \
   -cf - pyproject.toml README.md LICENSE govee_h6870 packages/rendering | tar -xf - -C "$dest"
