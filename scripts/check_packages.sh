@@ -462,4 +462,40 @@ assert standalone.build_razer_frame(mapped) == bundled.build_razer_frame(bundled
 PY
 bundle-env/bin/python -I rgb_output.py
 bundle-env/bin/python -I standalone_engine.py
+
+# Exercise the application from outside its source tree. Strict editable
+# installs link the bundled modules into a separate tree beside __init__.py.
+python -m venv editable-env
+for mode in default strict; do
+  python - "$mode" <<'PY'
+from build import ProjectBuilder
+import sys
+
+mode = sys.argv[1]
+settings = {"editable_mode": "strict"} if mode == "strict" else {}
+ProjectBuilder("bundle").build("editable", f"{mode}-dist", config_settings=settings)
+PY
+  editable-env/bin/python -I -m pip install --no-index --no-deps --force-reinstall "$mode-dist"/*.whl
+  editable-env/bin/python -I - "$mode" <<'PY'
+import importlib
+from importlib.resources import files
+import sys
+
+import govee_h6870 as app
+from govee_h6870 import protocol, rendering
+
+paths = list(app.__path__)
+assert len(paths) == len(set(paths)), paths
+if sys.argv[1] == "strict":
+    assert len(paths) == 1, paths
+importlib.reload(app)
+assert list(app.__path__) == paths, app.__path__
+assert not {"_Path", "_here", "_project", "_module", "_src", "_add_checkout_package"} & set(dir(app))
+assert app.SceneCatalog is protocol.SceneCatalog
+assert len(app.SceneCatalog().scenes) == 161
+assert app.Point3D is rendering.Point3D
+for library in (protocol, rendering):
+    assert files(library).joinpath("py.typed").is_file()
+PY
+done
 echo "Verified control, rendering, engine and bridges with and without H6870, and the application bundle."

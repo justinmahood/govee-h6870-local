@@ -34,6 +34,14 @@ from govee_h6870.engine import (
 PACKAGE = ROOT / "govee_h6870"
 
 
+def _source_packages(root: Path, name: str = "govee_h6870") -> set[str]:
+    """Follow regular packages only. Build adapters live under non-package directories."""
+    packages = {name}
+    for init in root.glob("*/__init__.py"):
+        packages.update(_source_packages(init.parent, f"{name}.{init.parent.name}"))
+    return packages
+
+
 def _engine_sources() -> set[Path]:
     """Sources shared with the standalone runtime, excluding the legacy launcher."""
     sources = set((PACKAGE / "engine").rglob("*.py"))
@@ -243,13 +251,31 @@ class TestPublicLibrarySurface(unittest.TestCase):
 
     def test_bundle_includes_each_checkout_package_from_its_source(self) -> None:
         build = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["setuptools"]
-        packages = {"govee_h6870"}
+        packages = set()
         for root in govee_h6870.__path__:
-            packages.update(f"govee_h6870.{p.parent.name}" for p in Path(root).glob("*/__init__.py"))
+            packages.update(_source_packages(Path(root)))
         self.assertEqual(packages, set(build["packages"]))
         for module, directory in build["package-dir"].items():
             with self.subTest(module=module):
-                self.assertEqual(Path(find_spec(module).origin).resolve(), ROOT / directory / "__init__.py")
+                spec = find_spec(module)
+                self.assertIsNotNone(spec, module)
+                self.assertIsNotNone(spec.origin, module)
+                self.assertEqual(Path(spec.origin).resolve(), ROOT / directory / "__init__.py")
+
+    def test_package_walk_stops_at_non_package_directories(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for folder in ("engine", "engine/sub", "standalone/adapter"):
+            (root / folder).mkdir(parents=True)
+            (root / folder / "__init__.py").touch()
+        self.assertEqual(_source_packages(root), {
+            "govee_h6870", "govee_h6870.engine", "govee_h6870.engine.sub",
+        })
+
+    def test_workspace_licenses_match_repository(self) -> None:
+        workspace = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["uv"]["workspace"]
+        for member in workspace["members"]:
+            with self.subTest(member=member):
+                self.assertEqual((ROOT / member / "LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
 
     def test_standalone_engine_license_matches_repository(self) -> None:
         self.assertEqual((PACKAGE / "standalone/LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
