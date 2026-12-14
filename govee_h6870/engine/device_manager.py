@@ -6,7 +6,6 @@ import asyncio
 from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timezone
 from functools import wraps
 import json
 import logging
@@ -35,6 +34,7 @@ from .events import EventBuffer
 from .groups import GroupEdit, StrandGroup
 from .pacing import FramePacer
 from .presets import PresetStore
+from .readback import ReadbackState, read_status
 from .registration import (
     DriverConfig, copy_config, physical_config, plan_inventory, slugify_id as slugify_id,
     validate_device_entry as validate_device_entry, validate_device_metadata, virtual_config,
@@ -93,31 +93,6 @@ class _CommandCheck:
         if command:
             self.misses += 1
         return True
-
-
-def _validated_status(raw: dict[str, Any]) -> dict[str, Any]:
-    """Check the whole driver observation before publishing any of it."""
-    if not isinstance(raw, dict) or not isinstance(raw.get("on"), bool):
-        raise ValueError("Expected a boolean power state")
-    reported = {"on": raw["on"]}
-    if "brightness" in raw:
-        brightness = raw["brightness"]
-        if type(brightness) is not int or not 1 <= brightness <= 100:
-            raise ValueError("Expected brightness between 1 and 100")
-        reported["brightness"] = brightness
-    if "kelvin" in raw:
-        kelvin = raw["kelvin"]
-        if type(kelvin) is not int or kelvin < 0:
-            raise ValueError("Expected a nonnegative white temperature")
-        reported["kelvin"] = kelvin
-    if "rgb" in raw:
-        rgb = raw["rgb"]
-        if not isinstance(rgb, (tuple, list)) or len(rgb) != 3 or any(
-            type(c) is not int or not 0 <= c <= 255 for c in rgb
-        ):
-            raise ValueError("Expected three RGB channels between 0 and 255")
-        reported["rgb"] = list(rgb)
-    return reported
 
 
 _Owner = TypeVar("_Owner", bound="H6870Device | DeviceManager")
@@ -182,8 +157,7 @@ class H6870Device:
             raise ValueError("Driver frame size does not match device capabilities")
         self.reverse = reverse
         self._request_readback = request_readback if self.capabilities.status_readback else None
-        self._readback_generation = 0
-        self._readback_fields: set[str] = set()
+        self._readback = ReadbackState(self.capabilities)
         self._pending_solid: _PendingSolid | None = None
         self._command_check: _CommandCheck | None = None
         self._state_lock = threading.RLock()
@@ -239,11 +213,6 @@ class H6870Device:
         self.front_yaw_deg: int = 0
         self.points_3d: list[Point3D] = self._load_points_3d()
 
-        # Sync initial state from device if reachable
-        self.reachable = not self.capabilities.status_readback
-        self.last_seen: str | None = None
-        self.reported_state: dict[str, Any] = {}
-        self._missed_polls = 0
         self._settings_file = data_dir / f"settings_{device_id}.json"
         if self._settings_file.is_file():
             try:
@@ -314,11 +283,26 @@ class H6870Device:
         self._map_meta = {}
         return generate_cone_spiral(self._output.pixel_count, turns=self.turns, top_down=self.top_down)
 
+    @property
+    def reachable(self) -> bool:
+        return self._readback.reachable
+
+    @property
+    def last_seen(self) -> str | None:
+        return self._readback.last_seen
+
+    @property
+    def reported_state(self) -> dict[str, Any]:
+        return self._readback.reported_state
+
+    @property
+    def _readback_generation(self) -> int:
+        return self._readback.generation
+
     def _queue_readback(self, *fields: str, confirm_solid: bool = False) -> None:
         if not self.capabilities.status_readback:
             return
-        # Even a standalone device with no scheduler must supersede old reads.
-        self._readback_generation += 1
+        self._readback.queue(*fields, on=self.on)
         self._command_check = None
         self._pending_solid = None
         if confirm_solid and self.driver_type == "h6870" and self.sku.upper() == "H6870":
@@ -329,10 +313,6 @@ class H6870Device:
                 "rgb": [0, 0, 0] if white else list(self.rgb),
             }
             self._pending_solid = _PendingSolid(target, self.hardware_id, time.monotonic() + _RECOVERY_WINDOW)
-        # Coalesce a burst of edits without retrying unrelated external changes.
-        if not self.on and "on" in fields:
-            self._readback_fields.clear()
-        self._readback_fields.update(fields)
         if self._request_readback:
             self._request_readback(self)
 
@@ -364,23 +344,6 @@ class H6870Device:
         # Verify the extra packet without arming another recovery.
         self._queue_readback(check.field, confirm_solid=check.field == "solid")
 
-    def _matches_command(self, reported: dict[str, Any]) -> bool:
-        # Only power is mandatory. White replies can carry placeholder RGB,
-        # and a scene or live source has no single expected solid color.
-        fields = self._readback_fields
-        if "on" in fields and reported["on"] != self.on:
-            return False
-        if "brightness" in fields and reported.get("brightness", self.brightness) != self.brightness:
-            return False
-        if "solid" not in fields:
-            return True
-        if self.mode == "white":
-            return reported.get("kelvin", self.kelvin) == self.kelvin
-        if self.mode == "color":
-            white = self.capabilities.kelvin_range is not None and reported.get("kelvin", 0) != 0
-            return not white and reported.get("rgb", self.rgb) == self.rgb
-        return True
-
     def poll_status_once(
         self, *, initial: bool = False, after_command: bool = False, address_changed: bool = False,
         final_attempt: bool = False, expected_generation: int | None = None,
@@ -403,15 +366,15 @@ class H6870Device:
                         self._notify()
                     return
                 pending = self._pending_solid if after_command else None
-            try:
-                reported = _validated_status(self._output.read_status())
-            except (OSError, ValueError, TypeError, KeyError, OverflowError):
-                reported = None
+            reported = read_status(self._output)
 
             with self._state_lock:
                 if self._closed:
                     return
-                if generation != self._readback_generation:
+                result = self._readback.record(
+                    generation, reported, self, after_command=after_command, final_attempt=final_attempt,
+                )
+                if result.stale:
                     # The shared reply lock means the new command hasn't polled
                     # yet. Never publish a superseded reply or count it as a miss.
                     current = self._command_check
@@ -422,24 +385,12 @@ class H6870Device:
                         self._notify()
                     return
                 if reported is None:
-                    if after_command:
-                        if final_attempt:
-                            self._command_check = None
-                            self._pending_solid = None
-                            self._readback_fields.clear()
-                        return False
-                    self._missed_polls += 1
-                    if self._missed_polls >= 3 and self.reachable:
-                        self.reachable = False
+                    if after_command and final_attempt:
+                        self._command_check = None
+                        self._pending_solid = None
+                    if result.changed or (address_changed and not after_command):
                         self._notify()
-                    elif address_changed:
-                        self._notify()
-                    return
-                changed = not self.reachable or self.reported_state != reported
-                self._missed_polls = 0
-                self.reachable = True
-                self.last_seen = datetime.now(timezone.utc).isoformat(timespec="seconds")
-                self.reported_state = reported
+                    return result.settled
                 if self._command_check is not None and not self._command_check.observe(
                     reported, self.brightness, command=after_command, final=final_attempt,
                 ):
@@ -455,16 +406,13 @@ class H6870Device:
                         self.kelvin = white
                     self._pre_off_mode = self._last_solid_mode
                     self.mode = self._last_solid_mode if self.on else "off"
-                elif changed or address_changed:
+                elif result.changed or address_changed:
                     self._notify()
-                if after_command:
-                    settled = self._matches_command(reported)
-                    if settled:
-                        self._command_check = None
-                    if settled or final_attempt:
-                        self._pending_solid = None
-                        self._readback_fields.clear()
-                    return settled
+                if result.settled:
+                    self._command_check = None
+                if after_command and (result.settled or final_attempt):
+                    self._pending_solid = None
+                return result.settled
 
     def _set_address(self, ip: str) -> None:
         with _reply_lock, self._state_lock, self._io_lock:
@@ -474,7 +422,7 @@ class H6870Device:
             self._command_check = None
             self._pending_solid = None
             self.ip = ip
-            self._missed_polls = 0
+            self._readback.reset_misses()
 
     def update_address(self, ip: str) -> None:
         self._set_address(ip)

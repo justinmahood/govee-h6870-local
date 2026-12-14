@@ -110,7 +110,7 @@ class TestStrandHealth(unittest.TestCase):
 
     def test_idle_poll_refreshes_timestamp_without_event(self):
         dev = self.manager._add_device("192.0.2.7")
-        dev.last_seen = "previous reply"
+        dev._readback.last_seen = "previous reply"
         with patch.object(dev, "_on_change") as notify:
             dev.poll_status_once()
             self.assertNotEqual(dev.last_seen, "previous reply")
@@ -145,7 +145,7 @@ class TestStrandHealth(unittest.TestCase):
                 dev.poll_status_once(after_command=after_command, address_changed=address_changed)
                 self.client.get_status.assert_not_called()
                 self.assertEqual(changed.call_count, 1 + int(address_changed))
-                self.assertEqual(dev._missed_polls, 0)
+                self.assertEqual(dev._readback.missed_polls, 0)
 
     def test_scheduled_reply_superseded_by_partial_write_does_not_change_health(self):
         dev = self.manager._add_device("192.0.2.7")
@@ -164,7 +164,7 @@ class TestStrandHealth(unittest.TestCase):
                 dev.poll_status_once(address_changed=True)
                 self.assertEqual(changed.call_count, 2)
                 self.assertEqual(dev.brightness, 21)
-                self.assertEqual(dev._missed_polls, 0)
+                self.assertEqual(dev._readback.missed_polls, 0)
                 self.assertIs(dev.reported_state, previous)
 
     def test_readbacks_follow_fields_in_the_burst_and_forget_completed_edits(self):

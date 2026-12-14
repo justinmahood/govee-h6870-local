@@ -558,6 +558,8 @@ Successful members keep their changes. After a partial strand write the engine p
 
 ### State updates
 
+[ReadbackState](../govee_h6870/engine/readback.py) tracks each device’s observations, consecutive misses and outstanding command fields. The engine reads and validates a driver reply outside the device state and write locks, then checks the command generation under the state lock before committing it. Only the initial read seeds the requested lighting state.
+
 Each device snapshot includes `reported_state` (last valid driver reply), `last_seen` (UTC timestamp), and `reachable`. The top-level power, color, and mode fields describe engine state. A background worker probes strands in sequence and waits 15 seconds between passes. Idle polls refresh the timestamp in REST snapshots. WebSocket clients receive a health update when reachability or the reported state changes. Three consecutive scheduled misses mark a previously reachable strand offline. The engine retains its last reply and continues polling.
 
 The engine checks each strand about 200 ms after its latest command. A controller can report the new brightness while still reporting the previous power or color. If the reply is missing, malformed or disagrees with the expected state, the engine checks again after 350 ms and, if needed, once more after 750 ms. The engine compares the fields written in the current burst of commands, using only the fields the driver supports and reports. A brightness edit alone can therefore succeed even if another app changed the color.
