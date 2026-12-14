@@ -18,4 +18,5 @@ COPYFILE_DISABLE=1 tar --exclude='build' --exclude='dist' --exclude='*.egg-info'
   --exclude='.venv*' --exclude='.pytest_cache' --exclude='.ledfx-config' \
   --exclude='.env' --exclude='.env.*' --exclude='*.pem' --exclude='*.key' \
   --exclude='captures_2d.json' --exclude='tree_map_3d_raw.json' \
-  -cf - pyproject.toml README.md LICENSE govee_h6870 packages/rendering | tar -xf - -C "$dest"
+  -cf - pyproject.toml README.md LICENSE govee_h6870 \
+  packages/rendering packages/govee-h6870-control | tar -xf - -C "$dest"

@@ -277,6 +277,11 @@ class TestPublicLibrarySurface(unittest.TestCase):
             with self.subTest(member=member):
                 self.assertEqual((ROOT / member / "LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
 
+    def test_checkout_lan_source_matches_dotenv_lookup(self) -> None:
+        from govee_h6870.protocol import lan
+
+        self.assertEqual(Path(lan.__file__).resolve().parent, ROOT / "packages/govee-h6870-control/src/protocol")
+
     def test_standalone_engine_license_matches_repository(self) -> None:
         self.assertEqual((PACKAGE / "standalone/LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
 

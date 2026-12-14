@@ -17,6 +17,7 @@ def _add_checkout_package(module: str, project: str) -> None:
 
 
 _add_checkout_package("rendering", "rendering")
+_add_checkout_package("protocol", "govee-h6870-control")
 del _add_checkout_package
 
 if TYPE_CHECKING:

@@ -15,10 +15,10 @@ dependencies = []
 [project.optional-dependencies]
 ble = ["bleak>=0.22", "cryptography>=42.0"]
 
-# Build this directory on its own, with a distinct import path from the engine bundle.
+# The application bundles the same sources as govee_h6870.protocol.
 [tool.setuptools]
 packages = ["govee_h6870_control"]
-package-dir = {govee_h6870_control = "."}
+package-dir = {govee_h6870_control = "src/protocol"}
 include-package-data = false
 
 [tool.setuptools.package-data]

@@ -42,7 +42,7 @@ dev = [
 environments = ["python_version >= '3.12'"]
 
 [tool.uv.workspace]
-members = ["packages/rendering", "govee_h6870/protocol"]
+members = ["packages/rendering", "packages/govee-h6870-control"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -61,8 +61,10 @@ packages = [
 ]
 
 [tool.setuptools.package-dir]
+"govee_h6870.protocol" = "packages/govee-h6870-control/src/protocol"
 "govee_h6870.rendering" = "packages/rendering/src/rendering"
 
 [tool.setuptools.package-data]
-govee_h6870 = ["py.typed", "protocol/py.typed", "bridges/py.typed", "protocol/scenes_h6870_raw.json", "server/static/*"]
+govee_h6870 = ["py.typed", "bridges/py.typed", "server/static/*"]
+"govee_h6870.protocol" = ["py.typed", "scenes_h6870_raw.json"]
 "govee_h6870.rendering" = ["py.typed"]

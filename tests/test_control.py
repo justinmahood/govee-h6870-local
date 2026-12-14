@@ -1,8 +1,11 @@
 """Offline control tests for both the checkout and the installed standalone wheel."""
 
 import base64
+from importlib import import_module
 from importlib.util import find_spec
 import json
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -79,6 +82,65 @@ class TestScenes(unittest.TestCase):
 
 
 class TestStrandControl(unittest.TestCase):
+    def _checkout(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        project = root / "packages" / "govee-h6870-control"
+        source = project / "src" / "protocol" / "lan.py"
+        source.parent.mkdir(parents=True)
+        for folder in (root, project):
+            (folder / "pyproject.toml").touch()
+        return root, source
+
+    def test_checkout_dotenv_from_outside_repo_and_local_override(self):
+        lan = import_module(f"{control.__name__}.lan")
+        root, source = self._checkout()
+        cwd = root / "elsewhere"
+        cwd.mkdir()
+        (root / ".env").write_text("TEST_IP=192.0.2.1\n")
+        with (
+            patch.object(lan, "__file__", str(source)),
+            patch.object(Path, "cwd", return_value=cwd),
+            patch.dict(lan.os.environ, {}, clear=True),
+            patch.object(lan, "discover", side_effect=AssertionError("unexpected discovery")),
+        ):
+            self.assertEqual(control.resolve_device_ip(env_var="TEST_IP"), "192.0.2.1")
+            (cwd / ".env").write_text("TEST_IP=192.0.2.2\n")
+            self.assertEqual(control.resolve_device_ip(env_var="TEST_IP"), "192.0.2.2")
+
+    def test_checkout_dotenv_is_read_only_once_for_an_absent_key(self):
+        lan = import_module(f"{control.__name__}.lan")
+        root, source = self._checkout()
+        (root / ".env").touch()
+        with (
+            patch.object(lan, "__file__", str(source)),
+            patch.object(Path, "cwd", return_value=root),
+            patch.object(Path, "read_text", return_value="OTHER_KEY=1") as read,
+        ):
+            self.assertEqual(lan._read_dotenv_var("TEST_IP"), "")
+            read.assert_called_once()
+
+    def test_installed_control_does_not_read_unrelated_parent_dotenv(self):
+        lan = import_module(f"{control.__name__}.lan")
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        venv = root / "work" / "venv"
+        site = venv / "site-packages"
+        # Both layouts must look like projects except for the checkout path itself.
+        for name, project, parent in (
+            ("govee_h6870_control", venv, root),
+            ("govee_h6870/protocol", site, root / "work"),
+        ):
+            source = site / name / "lan.py"
+            source.parent.mkdir(parents=True)
+            (project / "pyproject.toml").touch()
+            (parent / "pyproject.toml").touch()
+            (parent / ".env").write_text("TEST_IP=192.0.2.3\n")
+            with (
+                self.subTest(name=name),
+                patch.object(lan, "__file__", str(source)),
+                patch.object(Path, "cwd", return_value=site),
+            ):
+                self.assertEqual(lan._read_dotenv_var("TEST_IP"), "")
+
     def test_mapping_covers_each_physical_led_once(self) -> None:
         frame = [(i, 0, 249 - i) for i in range(control.LED_COUNT)]
         pixels = control.map_250_to_243(frame)

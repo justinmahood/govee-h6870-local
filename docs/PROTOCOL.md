@@ -23,7 +23,7 @@ Enable **LAN Control** once in the Govee Home app (**Device Settings -> LAN Cont
 
 ## 2. Real-Time Per-LED Streaming (`razer` over UDP `4003`)
 
-The [LAN client](../govee_h6870/protocol/lan.py) sends the binary frame as Base64 inside this JSON envelope.
+The [LAN client](../packages/govee-h6870-control/src/protocol/lan.py) sends the binary frame as Base64 inside this JSON envelope.
 
 ```json
 {"msg":{"cmd":"razer","data":{"pt":"<base64>"}}}
@@ -58,17 +58,17 @@ At `count = 243` (`rem = 7`):
 | `4..239` (236 entries) | `8..243` (236 LEDs) | 1:1 individual LEDs |
 | `240..242` (3 entries) | `244..249` (6 LEDs) | 3 pairs (2 LEDs per entry) |
 
-[`map_250_to_243()`](../govee_h6870/protocol/layout.py) averages each edge pair when converting a 250-LED frame down to the 243-entry `razer` packet.
+[`map_250_to_243()`](../packages/govee-h6870-control/src/protocol/layout.py) averages each edge pair when converting a 250-LED frame down to the 243-entry `razer` packet.
 
 ## 3. Built-in Scenes & Custom Onboard Synthesis (`ptReal` over UDP `4003`)
 
-`ptReal` carries 20-byte scene frames over LAN UDP `4003`. The first 19 bytes contain the command and any zero padding. The last byte is their XOR. See the [scene encoder](../govee_h6870/protocol/catalog.py).
+`ptReal` carries 20-byte scene frames over LAN UDP `4003`. The first 19 bytes contain the command and any zero padding. The last byte is their XOR. See the [scene encoder](../packages/govee-h6870-control/src/protocol/catalog.py).
 
 ```json
 {"msg":{"cmd":"ptReal","data":{"command":["<base64_20B_frame>", ...]}}}
 ```
 
-The [bundled catalog](../govee_h6870/protocol/scenes_h6870_raw.json) contains 161 scenes from the [Govee H6870 SKU catalog](https://app2.govee.com/appsku/v1/light-effect-libraries?sku=H6870).
+The [bundled catalog](../packages/govee-h6870-control/src/protocol/scenes_h6870_raw.json) contains 161 scenes from the [Govee H6870 SKU catalog](https://app2.govee.com/appsku/v1/light-effect-libraries?sku=H6870).
 
 | `sceneType` | Count | Packet Format |
 | --- | --- | --- |
@@ -86,9 +86,9 @@ Single-layer `type=5` payloads (such as *Christmas Stripe B*, *Rainbow B*, and *
 
 The scene encoder can replace the speed and RGB palette and update the payload length. After activation, the controller runs the scene without a host frame stream.
 
-## 4. Encrypted Direct BLE GATT (`govee_h6870/protocol/ble.py`)
+## 4. Encrypted Direct BLE GATT (`packages/govee-h6870-control/src/protocol/ble.py`)
 
-Direct BLE control and capture decryption are implemented in `govee_h6870/protocol/ble.py` (optional `[ble]` extra: `bleak`, `cryptography`).
+Direct BLE control and capture decryption are implemented in `packages/govee-h6870-control/src/protocol/ble.py` (optional `[ble]` extra: `bleak`, `cryptography`).
 
 - **GATT Service:** `00010203-0405-0607-0809-0a0b0c0d1910`
   - **Write characteristic:** `00010203-0405-0607-0809-0a0b0c0d2b11`
