@@ -1,0 +1,56 @@
+# Philips Hue Bridge
+
+[Documentation](README.md) / Philips Hue
+
+This experimental driver makes **one existing Entertainment area** a display in the standalone server. Use the color bulbs and compatible strips already in the area. Pairing and discovery leave the area definition and lights untouched. The first light command or live input changes the lights.
+
+## How many pixels do I have?
+
+Each Entertainment channel supplies one position and receives one RGB value. A bulb usually occupies one point. A strip can supply several if the bridge exposes separate segments. For instance, two single-channel bulbs and a three-channel strip form a five-pixel area. Use the reported count when sending external frames.
+
+The [engine](ARCHITECTURE.md#managed-devices) uses those positions for effects and previews. You can group the whole area with a virtual display or an H6870 tree. The area remains a single device for power, brightness and static color. For a static command, each physical light gets one update, including a strip with multiple channels. A failure partway through the command can leave some lights updated.
+
+## Pair once
+
+1. Follow the [standalone installation](STANDALONE.md#install-from-a-checkout). With the virtual environment active, run `python -m pip install ".[server,hue]"` in the checkout.
+2. Find your bridge's IPv4 address in the Hue app or your router. Use a trusted network and verify the address. Pairing trusts the first certificate it sees.
+3. Press the bridge link button. Run these commands with your bridge IP in place of the example.
+
+```sh
+python -m govee_h6870.hue_control pair 192.0.2.10
+python -m govee_h6870.hue_control list
+```
+
+The second command lists area UUIDs, names, channel counts and stream status. Keep your existing test area. If the list is empty, create an Entertainment area in the Hue app. Stop any Hue Sync session before testing.
+
+The default pairing file is `~/.config/govee-h6870/hue-pairing.json`. It contains keys that can control the bridge. Keep it private and outside the repository. Use a dedicated key for each controller. To choose another location, put `--file PATH` before both subcommands. The client refuses to overwrite a pairing file or send saved credentials after a certificate change.
+
+## Start a Hue-only test
+
+Use a fresh data directory to keep the test separate from other installations. In a POSIX shell, clear existing device overrides and paste an actual area UUID from the list.
+
+```sh
+unset H6870_IP GOVEE_H6870_IP
+export H6870_HUE_PAIRING_FILE="$HOME/.config/govee-h6870/hue-pairing.json"
+export H6870_HUE_AREA_ID="replace-with-the-area-uuid"
+govee-h6870-server --host 127.0.0.1 --config ./hue-test/options.json \
+  --data-dir ./hue-test --builtin-drivers none --no-sendspin --no-wled \
+  --ddp-port 0 --artnet-port 0
+```
+
+Open [the local UI](http://127.0.0.1:8099). The area should appear under its Hue name after startup discovery. If you disabled startup discovery, use **Discover devices** or send `POST /api/discover` with `{"driver":"hue_area"}`. The server reads the selected area from the paired bridge. HTTP clients cannot supply another address, key or area.
+
+1. Check the point count and positions under **3D Map & Setup**.
+2. Set a low brightness and a solid color. Confirm that only the selected lights respond.
+3. Start a slow animation, then stop it. Verify the solid color returns, power off, and check that `list` reports the area idle.
+
+To mix devices, omit `--builtin-drivers none` and use the same two environment variables. Enable external inputs only when you're ready to let them drive the lights. For embedding, pass an application `DriverRegistry`, a paired `HueBridge` and the area UUID to [`register_hue_area`](../govee_h6870/hue.py) before constructing the runtime.
+
+## Behavior and limits
+
+- Static commands use local HTTPS. Animations and live input use [Hue Entertainment](https://developers.meethue.com/new-hue-api/) over DTLS. An active session reuses the sender for subsequent frames. The driver checks for a busy bridge before starting and checks the active application before sending a stop command.
+- Position or membership changes require a server restart. Saved devices need their original driver configuration and a reachable bridge on startup. To switch areas, remove the old device before changing the environment variables or use a fresh data directory.
+- A certificate mismatch requires verifying the device and pairing again to a new file. If the bridge IP changes, verify its new address and update only the `host` in your private file. Keep the pinned fingerprint.
+- The UI reports the engine's requested state. There is no aggregate bulb readback, white-temperature control, camera calibration or Hue scene selection in this driver. Supervisor app pairing and individual bulb registration are outside this first version.
+
+[Standalone client library](../packages/hue-control/README.md) · [Engine API](API.md) · [Live inputs](USER_GUIDE.md#choose-a-live-input)
