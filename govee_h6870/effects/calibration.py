@@ -6,8 +6,8 @@ from collections import Counter
 import math
 from typing import Any, Iterable
 
+from .._legacy_calibration import LEGACY_LAYOUT, LEGACY_SKU
 from ..devices import CalibrationLayout
-from ..outputs import H6870_LAYOUT
 from ..rendering import Point3D
 
 
@@ -19,11 +19,11 @@ class CalibrationGeometry:
     ) -> None:
         if layouts is None:
             # Compatibility for callers that only supply H6870 counts.
-            size = H6870_LAYOUT.pixel_count
+            size = LEGACY_LAYOUT.pixel_count
             if count is None:
                 count = size * (strand_count or 1)
             strands = strand_count if strand_count is not None else max(1, round(count / size))
-            layouts = (H6870_LAYOUT,) * strands
+            layouts = (LEGACY_LAYOUT,) * strands
         else:
             layouts = tuple(layouts)
             total = sum(layout.pixel_count for layout in layouts)
@@ -34,7 +34,8 @@ class CalibrationGeometry:
         if not layouts or count < 1:
             raise ValueError("Expected at least one calibration layout")
         self.count = count
-        self.h6870 = all(layout == H6870_LAYOUT for layout in layouts)
+        self.legacy = all(layout == LEGACY_LAYOUT for layout in layouts)
+        self.metadata = {"sku": LEGACY_SKU} if self.legacy else {}
         self.addresses: list[tuple[int, ...]] = []
         self.spans: list[tuple[int, int]] = []
         self.strand_indices: list[int] = []
@@ -65,7 +66,7 @@ class CalibrationGeometry:
                     candidates.append((i, (mx, my, mz)))
             # On a sparsely sampled curve this window can span a whole turn.
             # Require a majority of points to support the filter on new layouts.
-            if not self.h6870 and len(candidates) * 2 >= end - start:
+            if not self.legacy and len(candidates) * 2 >= end - start:
                 continue
             for i, point in candidates:
                 points[i] = point
@@ -136,7 +137,7 @@ def triangulate_captures(
         raw_pts[idx] = (-u * math.sin(th) + 0.15 * math.cos(th), u * math.cos(th) + 0.15 * math.sin(th), z_est)
         single_view += 1
 
-    if geometry.h6870:
+    if geometry.legacy:
         # Preserve the original canvas-wide interpolation for sparse H6870 scans.
         known_by_strand = [sorted(raw_pts)] * len(geometry.spans)
     else:
@@ -187,7 +188,7 @@ def triangulate_captures(
         )
 
     return {
-        **({"sku": "H6870"} if geometry.h6870 else {}),
+        **geometry.metadata,
         "led_count": count,
         "captures_used": len(captures),
         "stats": {

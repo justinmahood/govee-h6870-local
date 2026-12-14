@@ -9,7 +9,7 @@ from govee_h6870.devices import CalibrationLayout, DeviceCapabilities
 from govee_h6870.outputs import (
     H6870_CAPABILITIES, H6870_LAYOUT, H6870Driver, H6870Output, calibration_layout_for,
 )
-from govee_h6870.protocol import GoveeLanClient
+from govee_h6870.protocol import GoveeLanClient, RAZER_COUNT, razer_index_to_physical_250
 from govee_h6870.rendering import FrameOutput
 
 
@@ -57,6 +57,9 @@ class TestCalibrationLayout(unittest.TestCase):
     def test_hardware_layout_and_legacy_fallback(self):
         self.assertIs(H6870Output.capabilities.calibration_layout, H6870_LAYOUT)
         self.assertEqual(H6870_LAYOUT.address_count, 243)
+        self.assertEqual(H6870_LAYOUT.addresses, tuple(
+            tuple(razer_index_to_physical_250(i)) for i in range(RAZER_COUNT)
+        ))
         self.assertEqual(H6870_LAYOUT.addresses[:5], ((0, 1), (2, 3), (4, 5), (6, 7), (8,)))
         self.assertEqual(H6870_LAYOUT.addresses[-4:], ((243,), (244, 245), (246, 247), (248, 249)))
         self.assertIs(calibration_layout_for(DeviceCapabilities(250, 243)), H6870_LAYOUT)

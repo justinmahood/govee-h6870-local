@@ -6,8 +6,8 @@ from copy import deepcopy
 import math
 from typing import Any, Sequence
 
+from .._legacy_calibration import LEGACY_LAYOUT
 from ..devices import CalibrationLayout
-from ..outputs import H6870_LAYOUT
 from ..rendering import Point3D
 from ..rendering.geometry import pixel_spans
 
@@ -64,7 +64,7 @@ def _map_blocks(
             if (not isinstance(item, dict) or not isinstance(item.get("addresses"), list)
                     or CalibrationLayout(item.get("pixel_count"), item["addresses"]) != expected):
                 raise ValueError("Saved camera map does not match the calibration layout")
-    elif any(layout != H6870_LAYOUT for layout in ordered):
+    elif any(layout != LEGACY_LAYOUT for layout in ordered):
         raise ValueError("Cannot verify a legacy map against this calibration layout")
 
     sizes = tuple(layout.pixel_count for layout in ordered) or (count,)

@@ -4,16 +4,12 @@ import threading
 import time
 from typing import Any
 
-from .devices import CalibrationLayout, DeviceCapabilities
-from .protocol import (
-    LED_COUNT, RAZER_COUNT, GoveeLanClient, build_scene_frames, map_250_to_243, razer_index_to_physical_250,
-)
+from ._legacy_calibration import LEGACY_LAYOUT as H6870_LAYOUT, calibration_layout_for as calibration_layout_for
+from .devices import DeviceCapabilities
+from .protocol import LED_COUNT, GoveeLanClient, build_scene_frames, map_250_to_243
 from .rendering import Frame, RGB, VirtualOutput, check_frame_size
 
 
-H6870_LAYOUT = CalibrationLayout(
-    LED_COUNT, tuple(tuple(razer_index_to_physical_250(i)) for i in range(RAZER_COUNT))
-)
 H6870_CAPABILITIES = DeviceCapabilities(
     pixel_count=LED_COUNT,
     calibration_layout=H6870_LAYOUT,
@@ -21,15 +17,6 @@ H6870_CAPABILITIES = DeviceCapabilities(
     onboard_scenes=True,
     status_readback=True,
 )
-
-
-def calibration_layout_for(capabilities: DeviceCapabilities) -> CalibrationLayout | None:
-    """Preserve the original count-only H6870 contract for existing drivers."""
-    if capabilities.calibration_layout is not None:
-        return capabilities.calibration_layout
-    if capabilities.pixel_count == LED_COUNT and capabilities.calibration_pixel_count == RAZER_COUNT:
-        return H6870_LAYOUT
-    return None
 
 
 class H6870Output:

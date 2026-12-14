@@ -170,6 +170,8 @@ class TestCommands(unittest.TestCase):
     def test_missing_members_report_skips_and_no_capabilities(self):
         self.group.member_ids = ["gone1", "gone2"]
         self.assertIsNone(self.group.to_dict()["capabilities"])
+        with self.assertRaisesRegex(ValueError, "integer for kelvin"):
+            self.group.apply_command({"kelvin": "invalid"})
         with self.assertRaises(GroupCommandError) as error:
             self.group.apply_command({"kelvin": 3100})
         self.assertEqual(error.exception.members, {"skipped": ["gone1", "gone2"], "failed": [], "succeeded": []})

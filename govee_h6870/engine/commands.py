@@ -67,7 +67,7 @@ def _custom_color(value: Any) -> list[int]:
 
 def normalize_command(
     raw: dict[str, Any], *, catalog: OnboardScenes, presets: PresetStore, sync_source: str,
-    capabilities: DeviceCapabilities,
+    capabilities: DeviceCapabilities | None,
 ) -> dict[str, Any]:
     """Return a fresh command with a resolved scene record or a stream name.
 
@@ -86,7 +86,11 @@ def normalize_command(
         if key in cmd:
             cmd[key] = max(lo, min(hi, _integer(cmd[key], key)))
     if "kelvin" in cmd:
-        kelvin = capabilities.clamp_kelvin(_integer(cmd["kelvin"], "kelvin"))
+        # A group with no registered members still validates command syntax
+        # before reporting the skipped IDs. There is no range to clamp to.
+        kelvin = _integer(cmd["kelvin"], "kelvin")
+        if capabilities is not None:
+            kelvin = capabilities.clamp_kelvin(kelvin)
         if kelvin is None:
             raise ValueError("This target does not support white temperature")
         cmd["kelvin"] = kelvin
@@ -128,7 +132,7 @@ def normalize_command(
                 sync_source = cmd["sync_source"] = "off"
 
     _resolve_effect(cmd, catalog, presets)
-    if "scene" in cmd and not capabilities.onboard_scenes:
+    if "scene" in cmd and capabilities is not None and not capabilities.onboard_scenes:
         raise ValueError("This target does not support onboard scenes")
     if sum(key in cmd for key in ("effect", "scene", "kelvin", "rgb")) > 1:
         raise ValueError("Choose a single effect, scene, white temperature or RGB color")

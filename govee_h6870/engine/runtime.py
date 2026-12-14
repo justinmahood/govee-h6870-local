@@ -17,7 +17,7 @@ from ..devices import DeviceCapabilities
 from ..rendering import RGB
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 from .config import EngineConfig
-from .designer import DesignerSession, LiveAudio
+from .designer import DEFAULT_PREVIEW_PIXELS, DesignerSession, LiveAudio
 from .device_manager import DeviceManager, ManagedDevice
 from .driver_registry import DriverRegistry
 from .groups import VALID_ARRANGEMENTS, StrandGroup
@@ -552,10 +552,12 @@ class EngineRuntime:
                 self._pixels = None
 
     @asynccontextmanager
-    async def designer(self, *, live_audio: LiveAudio | None = None) -> AsyncIterator[DesignerSession]:
-        """Open an independent preview. Optional live audio is sampled on the runtime loop."""
+    async def designer(
+        self, *, live_audio: LiveAudio | None = None, preview_pixels: int = DEFAULT_PREVIEW_PIXELS,
+    ) -> AsyncIterator[DesignerSession]:
+        """Set the untargeted preview size. A selected device or group supplies its own geometry."""
         self.require_running()
-        preview = DesignerSession(self, live_audio)
+        preview = DesignerSession(self, live_audio, preview_pixels=preview_pixels)
         self._previews.add(preview)
         try:
             yield preview

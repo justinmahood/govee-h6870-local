@@ -13,7 +13,6 @@ from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
 from .._async import drain
-from ..protocol import LED_COUNT
 from ..rendering import Point3D, RGB, generate_cone_spiral
 from ..rendering.audio_features import AudioState
 from ..rendering.composer import STARTER_TEMPLATES, ComposedEffectRenderer, EffectPreset, SyntheticAudioGenerator
@@ -24,6 +23,7 @@ if TYPE_CHECKING:
     from .runtime import EngineRuntime, RuntimeTarget
 
 _LOGGER = logging.getLogger(__name__)
+DEFAULT_PREVIEW_PIXELS = 250
 LiveAudio = Callable[[], tuple[str, AudioState]]
 
 
@@ -103,14 +103,16 @@ def _geometry(target: ManagedDevice | StrandGroup) -> tuple[list[Point3D], list[
 class DesignerSession:
     """One preview with its own renderer, audio generator and optional output lease."""
 
-    def __init__(self, engine: EngineRuntime, live_audio: LiveAudio | None) -> None:
+    def __init__(
+        self, engine: EngineRuntime, live_audio: LiveAudio | None, *, preview_pixels: int = DEFAULT_PREVIEW_PIXELS,
+    ) -> None:
         if live_audio is not None and (not callable(live_audio) or inspect.iscoroutinefunction(live_audio)):
             raise ValueError("Expected a synchronous live_audio callback")
         self._engine = engine
         self._live_audio = live_audio
         self._synth = SyntheticAudioGenerator()
         self._renderer = ComposedEffectRenderer(EffectPreset.from_dict(STARTER_TEMPLATES[0]))
-        self._fallback = generate_cone_spiral(LED_COUNT)
+        self._fallback = generate_cone_spiral(preview_pixels)
         self._settings = _Settings()
         self._source = f"designer:{uuid4()}"
         self._members: tuple[ManagedDevice, ...] = ()
