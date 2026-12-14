@@ -66,6 +66,16 @@ class TestDriverDiscovery(unittest.IsolatedAsyncioTestCase):
             client.assert_not_called()
         self.lan.assert_not_called()
 
+    async def test_lan_only_registry_rejects_virtual_before_validating_fields(self):
+        self.config.auto_discover = True
+        async with EngineRuntime(self.config, drivers=DriverRegistry(builtins=("h6870",))) as runtime:
+            self.lan.assert_called_once_with(timeout=2.5)
+            for entry in ({"device_id": "desk"}, {"device_id": "desk", "pixel_count": 5}):
+                with self.subTest(entry=entry), self.assertRaisesRegex(ValueError, "Unknown device driver.*virtual"):
+                    runtime.manager.add_virtual_device(entry)
+            self.assertFalse(runtime.devices)
+        self.assertFalse((self.folder / "devices.json").exists())
+
     async def test_startup_isolates_provider_io_errors_and_copies_registry(self):
         self.config.auto_discover = True
         self.lan.side_effect = OSError("offline")

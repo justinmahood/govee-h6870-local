@@ -206,12 +206,12 @@ def plan_inventory(
     return plan
 
 
-def virtual_config(row: dict[str, Any]) -> DriverConfig:
+def virtual_config(row: dict[str, Any], *, drivers: Container[str] = ()) -> DriverConfig:
     if not isinstance(row, dict):
         raise ValueError("Expected a device object")
     if row.get("driver", "virtual") != "virtual":
         raise ValueError("Expected a virtual device")
-    _, device_id = validate_device_entry({"driver": "virtual", **row})
+    _, device_id = validate_device_entry({"driver": "virtual", **row}, drivers=drivers)
     return _fixed_config("virtual", device_id, row)
 
 
