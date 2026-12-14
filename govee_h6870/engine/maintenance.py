@@ -5,7 +5,9 @@ from __future__ import annotations
 from _thread import LockType
 import asyncio
 from collections.abc import AsyncIterator, Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from contextvars import copy_context
 import logging
 import math
 
@@ -16,6 +18,8 @@ _LOGGER = logging.getLogger(__name__)
 
 # Release the read lock between attempts so peers can confirm their own commands.
 _READBACK_RETRY_DELAYS = (0.35, 0.75)
+# Slow transports must leave the host's default executor available for commands and lease expiry.
+_READBACK_WORKERS = 4
 
 
 @asynccontextmanager
@@ -39,6 +43,7 @@ async def maintain_devices(
     stopped = asyncio.Event()
     wake = asyncio.Event()
     pending: dict[H6870Device, tuple[float, int, int]] = {}
+    reads = ThreadPoolExecutor(max_workers=_READBACK_WORKERS, thread_name_prefix="strand-readback")
 
     def enqueue(device: H6870Device, generation: int) -> None:
         if not stopped.is_set() and generation == device._readback_generation:
@@ -60,11 +65,18 @@ async def maintain_devices(
             return not stopped.is_set()
         return False
 
-    async def visit(device: H6870Device, action: Callable[[H6870Device], bool | None]) -> bool | None:
-        if stopped.is_set() or manager.devices.get(device.id) is not device:
-            return None
+    async def visit(
+        device: H6870Device, action: Callable[[H6870Device], bool | None], *,
+        executor: ThreadPoolExecutor | None = None,
+    ) -> bool | None:
+        def run_if_current() -> bool | None:
+            # A read may have waited for a worker through removal or shutdown.
+            if stopped.is_set() or manager.devices.get(device.id) is not device:
+                return None
+            return action(device)
+
         try:
-            return await asyncio.to_thread(action, device)
+            return await loop.run_in_executor(executor, copy_context().run, run_if_current)
         except Exception:
             _LOGGER.exception("Device maintenance failed for %s", device.id)
             return None
@@ -80,7 +92,7 @@ async def maintain_devices(
         for device in devices:
             if stopped.is_set():
                 return
-            await visit(device, lambda dev: dev.poll_status_once())
+            await visit(device, lambda dev: dev.poll_status_once(), executor=reads)
 
     async def poll_status() -> None:
         while await delay(status_interval):
@@ -118,15 +130,16 @@ async def maintain_devices(
 
     busy: set[LockType] = set()
 
-    async def probe(device: H6870Device, attempt: int, generation: int) -> None:
+    async def probe(device: H6870Device, lock: LockType, attempt: int, generation: int) -> None:
         try:
             last = attempt == len(_READBACK_RETRY_DELAYS)
-            settled = await visit(device, lambda dev: check_command(dev, generation, last))
+            settled = await visit(device, lambda dev: check_command(dev, generation, last), executor=reads)
             # A write during I/O owns a fresh deadline and retry budget.
-            if settled is False and device not in pending and not last:
+            if (settled is False and not last and not stopped.is_set() and device not in pending
+                    and generation == device._readback_generation):
                 pending[device] = (loop.time() + _READBACK_RETRY_DELAYS[attempt], attempt + 1, generation)
         finally:
-            busy.remove(device._readback_lock)
+            busy.remove(lock)
             wake.set()
 
     async def read_after_commands() -> None:
@@ -149,8 +162,9 @@ async def maintain_devices(
                         pass
                     continue
                 del pending[device]
-                busy.add(device._readback_lock)
-                workers.create_task(probe(device, attempt, generation))
+                lock = device._readback_lock
+                busy.add(lock)
+                workers.create_task(probe(device, lock, attempt, generation))
 
     manager.request_readback = request_readback
     tasks = (
@@ -171,5 +185,6 @@ async def maintain_devices(
             for task in tasks:
                 task.result()
         finally:
+            reads.shutdown()
             if manager.request_readback is request_readback:
                 manager.request_readback = None
