@@ -154,7 +154,14 @@ Both callbacks are synchronous and receive separate copies of a resolved `Driver
 
 Custom entries use the same stable ID rules as virtual strands. Supply `driver` and `device_id`, plus optional `name`, `reverse`, `turns`, `top_down` and a JSON `options` object. Keep credentials in the application. Options are stored in plain text in `devices.json` and excluded from state snapshots. Supply the registry again when reopening that directory. An unknown driver stops startup without rewriting the saved inventory.
 
-Use `RuntimeConfig.devices` for startup or `await engine.add_device(entry)` for a running engine. The latter persists the device and returns a `RuntimeTarget`. Like a command, a cancelled registration can still complete. The standalone HTTP server uses the built-in registry.
+Use `RuntimeConfig.devices` for startup or `await engine.add_device(entry)` for a running engine. The latter persists the device and returns a `RuntimeTarget`. Like a command, a cancelled registration can still complete.
+
+Python hosts can pass the same registry to `create_app(config, drivers=registry)` from
+`govee_h6870.server`. Use the bundled `govee_h6870.engine.DriverRegistry`. The server
+takes a snapshot when the app is created, starts the configured devices and discovery
+providers with the runtime, and closes the devices on shutdown. Pass the registry
+again on restart. Omitting it keeps the built-in defaults. Only register drivers
+that are safe for clients of this server to operate.
 
 The [RGB stream example](../examples/rgb_output.py) implements a write-only driver outside the engine package. Each frame contains one red, green and blue byte per pixel in display order, with no header. The driver validates each channel and keeps the unscaled pixels from the last successful write and flush. A partial write can leave the receiving controller between frames. A real transport needs a way to restore frame alignment before resuming. Its factory uses `BytesIO` for an offline demonstration. To use a controller, open a suitable transport in the factory and adapt the frame encoding to that controller. Package checks run the example with the standalone engine, with the base application wheel and with both installed. When both are present, the example selects the bundled engine.
 

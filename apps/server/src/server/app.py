@@ -15,7 +15,7 @@ from .._async import drain
 from ..bridges import BridgeConfig, BridgeServices, DdpArtnetReceiver, SendspinVisualizerBridge, WledBridge
 from ..bridges.ha_speech import HomeAssistantSpeech, PlaybackError, SpeechUnavailable
 from ..engine import (
-    CalibrationConflictError, DeviceManager, EngineConfig, EngineNotRunningError, EngineRuntime,
+    CalibrationConflictError, DeviceManager, DriverRegistry, EngineConfig, EngineNotRunningError, EngineRuntime,
     GroupCommandError, RuntimeTarget, parse_cli_args, validate_device_entry,
 )
 from ..rendering.audio import SPEECH_MOODS
@@ -138,8 +138,10 @@ async def _delayed_disarm(target: RuntimeTarget, token: str, stopping: asyncio.E
 def create_app(
     options: EngineConfig | Mapping[str, Any] | None = None,
     data_dir: Path | None = None,
+    *,
+    drivers: DriverRegistry | None = None,
 ) -> web.Application:
-    """Build an aiohttp app. Its cleanup context owns the engine and configured bridges."""
+    """Build an app with a snapshot of the host's drivers. The app owns their lifecycle."""
     if isinstance(options, EngineConfig):
         cfg = options
         if data_dir is not None:
@@ -151,7 +153,7 @@ def create_app(
         if data_dir is not None:
             cfg = EngineConfig.from_mapping(cfg.to_dict(), data_dir=data_dir)
 
-    runtime = EngineRuntime(cfg.runtime_config())
+    runtime = EngineRuntime(cfg.runtime_config(), drivers=drivers)
     bridges = BridgeServices(runtime, BridgeConfig.from_engine_config(cfg))
     sendspin = bridges.sendspin
 
