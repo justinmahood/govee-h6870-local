@@ -24,6 +24,18 @@ AVAILABLE_BUILTINS = BUILTIN_DRIVERS if CONTROL_AVAILABLE else frozenset({"virtu
 CONTROL_REQUIRED = "Install govee-h6870-engine[h6870] to enable the H6870 driver"
 
 
+def configured_builtins(value: Any) -> list[str]:
+    """Validate an explicit allowlist. An empty list disables every built-in."""
+    if not isinstance(value, (list, tuple)):
+        raise TypeError("builtin_drivers must be a list of built-in driver names")
+    for name in value:
+        if not isinstance(name, str) or name not in BUILTIN_DRIVERS:
+            raise ValueError(f"Unknown built-in driver: {name!r}")
+        if name not in AVAILABLE_BUILTINS:
+            raise ValueError(CONTROL_REQUIRED)
+    return list(dict.fromkeys(value))
+
+
 def installation_hint(name: str) -> str:
     """Only suggest installation when a built-in is missing from this environment."""
     return f". {CONTROL_REQUIRED}" if name == "h6870" and not CONTROL_AVAILABLE else ""

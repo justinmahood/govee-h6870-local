@@ -1,5 +1,6 @@
 """Application driver boundaries through the real HTTP and WebSocket handlers."""
 
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -7,9 +8,9 @@ from unittest.mock import Mock, patch
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from govee_h6870.engine import DriverOption, DriverRegistry, EngineConfig
+from govee_h6870.engine import DriverOption, DriverRegistry, EngineConfig, parse_cli_args
 from govee_h6870.outputs import VirtualDriver
-from govee_h6870.server import KEY_RUNTIME, create_app
+from govee_h6870.server import KEY_OPTIONS, KEY_RUNTIME, create_app
 
 
 class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
@@ -69,6 +70,59 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
 
     def client(self):
         return TestClient(TestServer(create_app(self.config, drivers=self.registry)))
+
+    def test_builtin_selection_precedence_and_invalid_values(self):
+        path = self.config.data_dir / "options.json"
+        path.write_text(json.dumps({"builtin_drivers": ["virtual"]}))
+        args = ["--config", str(path)]
+        env = {"H6870_BUILTIN_DRIVERS": "h6870, virtual"}
+        self.assertEqual(parse_cli_args(args, env={}).builtin_drivers, ["virtual"])
+        self.assertEqual(parse_cli_args(args, env=env).builtin_drivers, ["h6870", "virtual"])
+        self.assertEqual(parse_cli_args([*args, "--builtin-drivers", "none"], env=env).builtin_drivers, [])
+        self.assertEqual(parse_cli_args([*args, "--builtin-drivers", "h6870"], env=env).builtin_drivers, ["h6870"])
+        for bad in ("virtual", None, {}, [False], ["panel"], ["virtual", "unknown"]):
+            with self.subTest(bad=bad), self.assertRaises((TypeError, ValueError)):
+                EngineConfig.from_mapping({"builtin_drivers": bad})
+        with self.assertRaisesRegex(ValueError, "Unknown built-in"):
+            parse_cli_args(args, env={"H6870_BUILTIN_DRIVERS": "unknown"})
+        with self.assertRaisesRegex(ValueError, "Unknown built-in"):
+            parse_cli_args([*args, "--builtin-drivers", "virtual,"], env=env)
+
+    async def test_virtual_only_install_does_not_scan_and_protects_saved_inventory(self):
+        raw = {**self.config.to_dict(), "auto_discover": True, "builtin_drivers": ["virtual"]}
+        app = create_app(raw)
+        raw["builtin_drivers"].clear()
+        self.assertEqual(app[KEY_OPTIONS]["builtin_drivers"], ["virtual"])
+        async with TestClient(TestServer(app)) as client:
+            info = await (await client.get("/api/info")).json()
+            self.assertEqual([d["name"] for d in info["drivers"]], ["virtual"])
+            self.assertEqual(info["scene_count"], 0)
+            self.assertEqual((await client.post("/api/devices", json={"ip": "192.0.2.1"})).status, 400)
+            self.assertEqual((await client.post("/api/discover", json={"driver": "h6870"})).status, 400)
+            self.assertEqual(await (await client.post("/api/discover")).json(), {"devices": []})
+            demo = {"driver": "virtual", "pixel_count": 3}
+            self.assertEqual((await client.post("/api/devices", json=demo)).status, 200)
+        inventory = self.config.data_dir / "devices.json"
+        saved = inventory.read_bytes()
+        with self.assertRaisesRegex(ValueError, "Unknown device driver"):
+            await create_app(raw)[KEY_RUNTIME].start()
+        self.assertEqual(inventory.read_bytes(), saved)
+        self.scan.assert_not_called()
+        self.lan.assert_not_called()
+
+    async def test_config_can_only_narrow_the_host_registry(self):
+        self.registry = DriverRegistry(builtins=["virtual"])
+        self.registry.register("panel", lambda cfg: VirtualDriver(4))
+        self.config.builtin_drivers = ["h6870"]
+        with self.assertRaisesRegex(ValueError, "disabled by the host"):
+            create_app(self.config, drivers=self.registry)
+        self.config.builtin_drivers = []
+        async with self.client() as client:
+            info = await (await client.get("/api/info")).json()
+            self.assertEqual([d["name"] for d in info["drivers"]], ["panel"])
+            response = await client.post("/api/devices", json={"driver": "panel", "device_id": "wall"})
+            self.assertEqual(response.status, 200)
+        self.assertIn("virtual", self.registry)
 
     async def test_catalog_matches_the_bound_registry_on_http_and_websocket(self):
         scan = Mock(return_value=[])
@@ -178,3 +232,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status, 502)
                 self.assertNotIn("private", await response.text())
             self.assertEqual(await (await client.get("/api/devices")).json(), {"devices": []})
+
+
+if __name__ == "__main__":
+    unittest.main()

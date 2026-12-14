@@ -10,6 +10,6 @@ run=("$runtime" run --pull=never --rm --network=none)
 "${run[@]}" --entrypoint govee-h6870-server "$image" --help >/dev/null
 # Stream only the test files. A checkout mounted into the container could
 # accidentally satisfy an import or asset missing from the installed wheel.
-for suite in tests/test_server_entrypoints.py tests/test_server_ui.py; do
+for suite in tests/test_server_entrypoints.py tests/test_server_ui.py tests/test_server_drivers.py; do
   "${run[@]}" -i --entrypoint python3 "$image" -I - < "$suite"
 done

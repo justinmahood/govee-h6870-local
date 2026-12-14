@@ -11,7 +11,7 @@ from pathlib import Path
 import tempfile
 from typing import Any, Mapping, Sequence
 
-from .registration import copy_config
+from .registration import configured_builtins, copy_config
 from .runtime_config import RuntimeConfig, default_data_dir
 
 _LOGGER = logging.getLogger(__name__)
@@ -72,6 +72,11 @@ def _device_entries(raw: Any) -> list[dict[str, Any]]:
     return copy_config([dict(item) for item in raw])
 
 
+def _driver_names(text: str) -> list[str]:
+    """Parse the CLI and environment form. Validate names after applying precedence."""
+    return [] if text.strip() == "none" else [part.strip() for part in text.split(",")]
+
+
 def _parse_bool(val: Any, default: bool) -> bool:
     if isinstance(val, bool):
         return val
@@ -109,12 +114,14 @@ class EngineConfig:
 
     data_dir: Path = field(default_factory=default_data_dir)
     devices: list[dict[str, Any]] = field(default_factory=list)
+    builtin_drivers: list[str] | None = None
 
     def runtime_config(self) -> RuntimeConfig:
         """Take a snapshot without HTTP, bridge or pairing settings."""
         return RuntimeConfig(
             default_fps=self.default_fps, max_fps=self.max_fps, auto_discover=self.auto_discover,
             data_dir=self.data_dir, devices=copy_config(self.devices),
+            builtin_drivers=self.builtin_drivers,
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -137,6 +144,7 @@ class EngineConfig:
             "wled_audiosync_port": self.wled_audiosync_port,
             "data_dir": str(self.data_dir),
             "devices": copy_config(self.devices),
+            **({"builtin_drivers": configured_builtins(self.builtin_drivers)} if self.builtin_drivers is not None else {}),
         }
 
     @classmethod
@@ -166,6 +174,7 @@ class EngineConfig:
             wled_audiosync_port=int(raw.get("wled_audiosync_port", base.wled_audiosync_port)),
             data_dir=resolved_dir,
             devices=merged_devices,
+            builtin_drivers=configured_builtins(raw["builtin_drivers"]) if "builtin_drivers" in raw else None,
         )
 
     @classmethod
@@ -201,6 +210,7 @@ class EngineConfig:
             "H6870_DEFAULT_FPS": ("default_fps", int),
             "H6870_MAX_FPS": ("max_fps", int),
             "H6870_AUTO_DISCOVER": ("auto_discover", lambda v: _parse_bool(v, True)),
+            "H6870_BUILTIN_DRIVERS": ("builtin_drivers", _driver_names),
             "H6870_SENDSPIN_ENABLED": ("sendspin_enabled", lambda v: _parse_bool(v, True)),
             "H6870_SENDSPIN_URL": ("sendspin_url", str),
             "H6870_SENDSPIN_NAME": ("sendspin_name", str),
@@ -256,7 +266,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     p.add_argument("--host", dest="api_host", help="HTTP/WS bind host (default: 0.0.0.0)")
     p.add_argument("--port", dest="api_port", type=int, help="HTTP/WS API & Web UI port (default: 8099)")
     p.add_argument("--ip", dest="extra_ips", action="append", metavar="IP", help="Seed H6870 LAN IP (repeatable)")
-    p.add_argument("--no-discover", dest="auto_discover", action="store_false", default=None, help="Disable LAN UDP discovery at startup")
+    p.add_argument("--builtin-drivers", type=_driver_names, metavar="NAMES",
+                   help="Comma-separated built-ins (h6870,virtual) or none. Default: all installed")
+    p.add_argument("--no-discover", dest="auto_discover", action="store_false", default=None, help="Disable discovery at startup")
     p.add_argument("--ddp-port", type=int, help="DDP UDP port, 0 to disable (default: 4048)")
     p.add_argument("--artnet-port", type=int, help="Art-Net UDP port, 0 to disable (default: 6454)")
     p.add_argument("--default-fps", type=int, help="Default stream FPS (default: 30)")

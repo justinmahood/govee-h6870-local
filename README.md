@@ -29,6 +29,11 @@ Open [localhost:8099](http://localhost:8099). If discovery fails, add the strand
 
 The same options work with `python -m govee_h6870.server`. To host the [aiohttp application](docs/ARCHITECTURE.md#server-application) yourself, import `create_app` from `govee_h6870.server`. The previous `govee_h6870.engine.server` module still works for existing launch scripts and imports.
 
+For a virtual-only server, use a fresh data directory and add `--builtin-drivers virtual`
+to the command above. This disables Govee LAN registration, discovery and the
+onboard catalog. The bridges have their own settings. See
+[driver selection](docs/ARCHITECTURE.md#select-built-in-drivers) for other configurations.
+
 Virtual WLED keeps its MAC in `wled_identity.json` across strand changes. If you already paired a client, [save the previous MAC before upgrading](docs/ARCHITECTURE.md#virtual-wled) to avoid rediscovery.
 
 Keep engine and bridge ports on a trusted network. The engine's direct HTTP and WebSocket listeners have no built-in authentication, including when the Home Assistant sidebar uses Ingress.

@@ -476,7 +476,7 @@ The bridge owns the current status. Hosts that include it in a UI should read it
 
 ## Runtime and storage
 
-Use `RuntimeConfig` for embedding. It contains the data directory, device entries, discovery flag and default and maximum frame rates. The runtime snapshots nested driver settings when constructed. The server still reads the flat `EngineConfig` from the CLI, environment and add-on options. Existing calls to `EngineRuntime(config)` with that type select the same five fields as `config.runtime_config()`. The full options snapshot is available at `app[KEY_OPTIONS]`. The manager receives only runtime settings.
+Use `RuntimeConfig` for embedding. It contains the data directory, device entries, optional built-in driver selection, discovery flag and default and maximum frame rates. The runtime snapshots nested driver settings when constructed. The server still reads the flat `EngineConfig` from the CLI, environment and add-on options. Existing calls to `EngineRuntime(config)` with that type select the same fields as `config.runtime_config()`. The full options snapshot is available at `app[KEY_OPTIONS]`. The manager receives only runtime settings.
 
 [`EngineRuntime`](../packages/engine/src/govee_h6870_engine/engine/runtime.py) owns one device manager for a single async lifetime. Startup attaches the event loop, initializes devices and groups in a worker, then starts [maintenance](../packages/engine/src/govee_h6870_engine/engine/maintenance.py). Independent tasks check leases every 250 ms, poll status every 15 seconds and read back each strand 200 ms after its latest command. Shutdown drains pending I/O, closes groups before their devices and detaches the loop. A cancelled startup waits for the initialization worker and closes any partially registered inventory.
 
@@ -523,6 +523,30 @@ The write helpers flush a temporary file and replace the destination. Discovery 
 Groups save the last manual setting (off, color, white or onboard scene) and preferences such as speed and brightness. Local animations, speech, music and other live sessions only run in memory. Startup reads the saved settings without replaying commands. An explicit group power-on restores its saved solid color or white temperature across the members. Older files that recorded temporary activity start idle. A brightness change leaves a running animation's clock intact. Removing a strand rebuilds a running group for the remaining members and drops the group when its last member is removed.
 
 Configuration is applied in order from built-in defaults to options file, environment variables, and command-line flags. Select the JSON options file with `--config` or `H6870_OPTIONS_FILE`. The default path is `/data/options.json`. Supply `--ip`, `H6870_IP`, or `GOVEE_H6870_IP` to seed device addresses.
+
+### Select built-in drivers
+
+By default the runtime enables all installed built-ins allowed by its host.
+Select a subset with `builtin_drivers` in the JSON options, add-on settings,
+`EngineConfig` or `RuntimeConfig`. The CLI and environment accept comma-separated
+names or `none`. For example, these three settings are equivalent.
+
+| Source | Virtual devices only |
+| --- | --- |
+| JSON | `{"builtin_drivers":["virtual"]}` |
+| Environment | `H6870_BUILTIN_DRIVERS=virtual` |
+| CLI | `--builtin-drivers virtual` |
+
+An empty list disables all built-ins. A host can still register application
+drivers. Configuration cannot load Python code or enable a driver excluded
+by the host registry. Unknown or unavailable names fail validation. If configured
+or saved devices require a disabled driver, startup stops before opening hardware
+or changing the inventory. Re-enable the driver or use a separate data directory.
+
+With only virtual devices enabled, the server skips Govee LAN discovery and
+has no onboard scenes. Rendered effects and presets remain available.
+`--no-discover` only skips automatic discovery. It leaves manual discovery
+and driver availability unchanged. Network bridge settings are independent.
 
 ## API
 

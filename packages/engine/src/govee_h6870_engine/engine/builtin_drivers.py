@@ -100,7 +100,7 @@ def _validate_builtin(config: DriverConfig) -> None:
 
 
 def bind_builtin_drivers(
-    registry: DriverRegistry,
+    registry: DriverRegistry, *, builtins: list[str] | None = None,
 ) -> tuple[DriverRegistry, OnboardScenes]:
     """Preserve host registrations and load scenes only for an enabled provider."""
     def h6870(config: DriverConfig) -> DeviceDriver:
@@ -109,7 +109,7 @@ def bind_builtin_drivers(
     def virtual(config: DriverConfig) -> DeviceDriver:
         return VirtualDriver(config.options["pixel_count"], reverse=config.reverse)
 
-    drivers = registry._copy()
+    drivers = registry._copy(builtins=builtins)
     if "virtual" in drivers:
         drivers._bind_builtin("virtual", virtual, _validate_builtin, label="Virtual RGB")
     if CONTROL_AVAILABLE and "h6870" in drivers:

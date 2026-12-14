@@ -96,6 +96,10 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             engine.validate_device_entry(lan)
         with self.assertRaisesRegex(ValueError, hint):
             engine.validate_device_entry(lan, drivers=names)
+        with self.assertRaisesRegex(ValueError, hint):
+            engine.RuntimeConfig(builtin_drivers=["h6870"])
+        with self.assertRaisesRegex(ValueError, hint):
+            engine.EngineConfig.from_mapping({"builtin_drivers": ["h6870"]})
 
         for row in (lan, {"driver": "h6870", **lan}):
             seeded = engine.RuntimeConfig(data_dir=self.config.data_dir, devices=[*self.config.devices, row])

@@ -12,7 +12,7 @@ from typing import Any, TypeAlias
 from ..devices import DeviceCapabilities, DeviceDriver
 from .recovery import RecoveryPolicy
 from .registration import (
-    AVAILABLE_BUILTINS, BUILTIN_DRIVERS, CONTROL_REQUIRED, DriverConfig, copy_config, installation_hint,
+    AVAILABLE_BUILTINS, BUILTIN_DRIVERS, DriverConfig, configured_builtins, copy_config, installation_hint,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -99,14 +99,7 @@ class DriverRegistry:
         # A mapping such as {"h6870": False} would enable LAN discovery by its key.
         if isinstance(builtins, (Mapping, str, bytes, bytearray)):
             raise TypeError("Expected a collection of built-in driver names")
-        selected: set[str] = set()
-        for name in builtins:
-            if not isinstance(name, str) or name not in BUILTIN_DRIVERS:
-                raise ValueError(f"Unknown built-in driver: {name!r}")
-            if name not in AVAILABLE_BUILTINS:
-                raise ValueError(CONTROL_REQUIRED)
-            selected.add(name)
-        self._builtins = frozenset(selected)
+        self._builtins = frozenset(configured_builtins(list(builtins)))
         self._lock = threading.Lock()
         self._factories: dict[str, tuple[DriverFactory, DriverValidator | None]] = {}
         self._discoverers: dict[str, DriverDiscovery] = {}
@@ -183,13 +176,19 @@ class DriverRegistry:
         with self._lock:
             return isinstance(name, str) and (name in self._builtins or name in self._factories)
 
-    def _copy(self) -> DriverRegistry:
-        result = DriverRegistry(builtins=self._builtins)
+    def _copy(self, *, builtins: list[str] | None = None) -> DriverRegistry:
+        result = DriverRegistry(builtins=self._builtins if builtins is None else builtins)
+        if not result.enabled_builtins <= self._builtins:
+            raise ValueError("builtin_drivers cannot enable a driver disabled by the host")
         with self._lock:
             result._factories = self._factories.copy()
             result._discoverers = self._discoverers.copy()
             result._recovery = self._recovery.copy()
             result._info = self._info.copy()
+            for name in self._builtins - result.enabled_builtins:
+                result._factories.pop(name, None)
+                result._discoverers.pop(name, None)
+                result._info.pop(name, None)
         return result
 
     def _descriptions(self) -> tuple[DriverInfo, ...]:

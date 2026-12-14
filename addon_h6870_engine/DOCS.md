@@ -1,6 +1,6 @@
 # Govee H6870 Local Engine add-on
 
-This add-on runs the engine and Web UI. Enable **LAN Control** in Govee Home before starting the add-on. The engine must be able to reach the strand over the LAN.
+This add-on runs the engine and Web UI. To use a Govee strand, enable **LAN Control** in Govee Home and make sure the engine can reach the strand over the LAN.
 
 Start the add-on and select **Open Web UI**. Enable **Show in sidebar** to open it from **H6870 Tree**. For camera capture on a phone, use an HTTPS Home Assistant URL. Switch **Live Sync Priority** to **Off (Manual)** while capturing so automatic live inputs stay out of the way.
 
@@ -18,6 +18,7 @@ Set these options on the add-on's **Configuration** tab.
 | `default_fps` | int (`5..50`) | `30` | Default real-time streaming frame rate for new strands. |
 | `max_fps` | int (`10..50`) | `50` | Cap on the frame rate sent to the strand. |
 | `auto_discover` | bool | `true` | Run LAN UDP discovery (`4001/4002`) at startup. |
+| `builtin_drivers` | list | `[h6870, virtual]` | Enable these device types for startup, registration and discovery. |
 | `sendspin_enabled` | bool | `true` | Enable the Music Assistant Sendspin visualizer client. |
 | `sendspin_url` | string | `ws://localhost:8927/sendspin` | Music Assistant Sendspin WebSocket URL. |
 | `sendspin_name` | string | `Christmas Tree Lights` | Display name shown in Music Assistant when paired. |
@@ -30,7 +31,7 @@ Set these options on the add-on's **Configuration** tab.
 
 ### Virtual device
 
-To preview a strand without hardware, choose **Virtual RGB** under **3D Map & Setup**, then inspect the output under **Control**. To configure it here instead, supply a stable lowercase ID and 1–4096 pixels. Omit the IP address. Set `auto_discover: false` to skip LAN discovery.
+To preview a strand without hardware, choose **Virtual RGB** under **3D Map & Setup**, then inspect the output under **Control**. To configure it here instead, supply a stable lowercase ID and 1–4096 pixels. Omit the IP address. Set `auto_discover: false` to skip startup discovery. Set `builtin_drivers: [virtual]` to disable the Govee driver entirely. If a saved or configured device needs a disabled driver, startup stops and preserves the inventory. Re-enable that driver to resume.
 
 ~~~yaml
 devices:
