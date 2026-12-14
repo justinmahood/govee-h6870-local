@@ -18,5 +18,5 @@ COPYFILE_DISABLE=1 tar --exclude='build' --exclude='dist' --exclude='*.egg-info'
   --exclude='.venv*' --exclude='.pytest_cache' --exclude='.ledfx-config' \
   --exclude='.env' --exclude='.env.*' --exclude='*.pem' --exclude='*.key' \
   --exclude='captures_2d.json' --exclude='tree_map_3d_raw.json' \
-  -cf - pyproject.toml setup.py README.md LICENSE govee_h6870 \
+  -cf - pyproject.toml setup.py README.md LICENSE govee_h6870 apps/server/src/server \
   packages/rendering packages/govee-h6870-control packages/engine packages/bridges | tar -xf - -C "$dest"
