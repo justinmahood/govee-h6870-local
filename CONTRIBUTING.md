@@ -12,6 +12,9 @@ uv run --locked --all-packages pytest
 uv run --locked --all-packages ./scripts/check_packages.sh
 ```
 
+If your default interpreter is Python 3.11, select a newer one with
+`uv sync --locked --all-packages --python 3.12`.
+
 The workspace installs the application, rendering and control packages in editable mode.
 The development group includes the server extra and test and build tools. The lock covers
 all extras, including Sendspin, which requires Python 3.12 or newer. Run `uv lock` after
@@ -49,6 +52,9 @@ python -m pip install build "setuptools>=77" wheel "hatchling>=1.27"
 ```
 
 The script uses the same [application staging script](scripts/stage_bundle.sh) as local Home Assistant deployment. It builds with the current Python tools and resolves dependencies from local wheels. It tests control and rendering separately and runs `test_engine_consumer.py` and the external RGB driver example against the standalone engine before and after installing its `h6870` extra, and against the application bundle. It checks for file collisions when all five distributions are installed together and runs the [standalone streaming example](examples/standalone_engine.py) in that environment too.
+
+To inspect the build context without deploying, run `./scripts/stage_bundle.sh DEST`
+with a new or empty destination directory outside the source trees.
 
 The standalone bridges build from `govee_h6870/bridges/`. The wheel substitutes `standalone/_bindings.py` for the application imports. Keep optional HTTP and Sendspin imports lazy and the Supervisor speech adapter in the bundle. `test_bridge_consumer.py` and `test_bridge_identity.py` exercise the bundled bridges and the standalone wheel, first without control and again with the engine's `h6870` extra. Keep the bridge bindings independent of control so these inputs work with third-party drivers.
 

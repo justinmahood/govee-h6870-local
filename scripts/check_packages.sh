@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Build each wheel from its sdist, then test the installs away from the checkout.
 set -euo pipefail
+unset CDPATH
 export PIP_NO_CACHE_DIR=1
 cd "$(dirname "$0")/.."
 tmp="$(mktemp -d)"
@@ -355,11 +356,18 @@ assert bundled_rendering.__all__ == standalone_rendering.__all__
 assert bundled.__all__ == standalone.__all__
 assert bundled.SceneCatalog().scenes == standalone.SceneCatalog().scenes
 
-def payload(module):
-    return {p.name: p.read_bytes() for p in files(module).iterdir() if p.is_file()}
+def payload(root, prefix=""):
+    result = {}
+    for entry in root.iterdir():
+        path = prefix + entry.name
+        if entry.is_file():
+            result[path] = entry.read_bytes()
+        elif entry.name != "__pycache__":
+            result.update(payload(entry, path + "/"))
+    return result
 
 for library, packaged in ((standalone, bundled), (standalone_rendering, bundled_rendering)):
-    assert payload(library) == payload(packaged), library.__name__
+    assert payload(files(library)) == payload(files(packaged)), library.__name__
 
 assert bundled_engine.__all__ == standalone_engine.__all__
 assert bundled_engine.EngineRuntime is not standalone_engine.EngineRuntime
@@ -454,4 +462,40 @@ assert standalone.build_razer_frame(mapped) == bundled.build_razer_frame(bundled
 PY
 bundle-env/bin/python -I rgb_output.py
 bundle-env/bin/python -I standalone_engine.py
+
+# Exercise the application from outside its source tree. Strict editable
+# installs link the bundled modules into a separate tree beside __init__.py.
+python -m venv editable-env
+for mode in default strict; do
+  python - "$mode" <<'PY'
+from build import ProjectBuilder
+import sys
+
+mode = sys.argv[1]
+settings = {"editable_mode": "strict"} if mode == "strict" else {}
+ProjectBuilder("bundle").build("editable", f"{mode}-dist", config_settings=settings)
+PY
+  editable-env/bin/python -I -m pip install --no-index --no-deps --force-reinstall "$mode-dist"/*.whl
+  editable-env/bin/python -I - "$mode" <<'PY'
+import importlib
+from importlib.resources import files
+import sys
+
+import govee_h6870 as app
+from govee_h6870 import protocol, rendering
+
+paths = list(app.__path__)
+assert len(paths) == len(set(paths)), paths
+if sys.argv[1] == "strict":
+    assert len(paths) == 1, paths
+importlib.reload(app)
+assert list(app.__path__) == paths, app.__path__
+assert not {"_Path", "_here", "_project", "_module", "_src", "_add_checkout_package"} & set(dir(app))
+assert app.SceneCatalog is protocol.SceneCatalog
+assert len(app.SceneCatalog().scenes) == 161
+assert app.Point3D is rendering.Point3D
+for library in (protocol, rendering):
+    assert files(library).joinpath("py.typed").is_file()
+PY
+done
 echo "Verified control, rendering, engine and bridges with and without H6870, and the application bundle."

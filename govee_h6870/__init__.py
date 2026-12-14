@@ -1,16 +1,24 @@
 """Govee H6870 local control library, 3D/audio engine, and bridges."""
 
-from pathlib import Path as _Path
 from typing import TYPE_CHECKING
 
-# A checkout also supports direct CLI and python -S use. The application
-# wheel already has these modules in place via setuptools' package-dir.
-_here = _Path(__file__).resolve().parent
-for _module, _project in (("rendering", "rendering"), ("protocol", "govee-h6870-control")):
-    if not (_here / _module / "__init__.py").is_file():
-        _src = _here.parent / "packages" / _project / "src"
-        if (_src / _module / "__init__.py").is_file():
-            __path__.append(str(_src))
+
+def _add_checkout_package(module: str, project: str) -> None:
+    """Support direct CLI and python -S use from a source checkout."""
+    from pathlib import Path
+
+    # Check the installed tree first, before following strict editable symlinks.
+    here = Path(__file__).absolute()
+    if (here.parent / module / "__init__.py").is_file():
+        return
+    src = here.resolve().parents[1] / "packages" / project / "src"
+    if (src / module / "__init__.py").is_file() and str(src) not in __path__:
+        __path__.append(str(src))
+
+
+_add_checkout_package("rendering", "rendering")
+_add_checkout_package("protocol", "govee-h6870-control")
+del _add_checkout_package
 
 if TYPE_CHECKING:
     from .protocol import (
