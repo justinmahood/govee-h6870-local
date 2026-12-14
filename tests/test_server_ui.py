@@ -2,6 +2,7 @@
 
 from pathlib import Path
 import tempfile
+import unittest
 from unittest.mock import patch
 
 from aiohttp import web
@@ -60,3 +61,7 @@ class TestServerUI(AioHTTPTestCase):
             for filename in ("..%2Foutside.js", "..%5Coutside.js", "link.js", "nested%2Fchild.js"):
                 with self.subTest(filename=filename):
                     self.assertEqual((await self.client.get(f"/static/{filename}")).status, 404)
+
+
+if __name__ == "__main__":
+    unittest.main()

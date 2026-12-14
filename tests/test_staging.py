@@ -14,6 +14,19 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @unittest.skipUnless(os.name == "posix", "the deployment scripts require a POSIX host")
 class TestStaging(unittest.TestCase):
+    def test_addon_uses_local_server_and_excludes_checkout_tools(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        dest = base / "local add-on"
+        script = ROOT / "scripts/stage_bundle.sh"
+        subprocess.run([script, dest, "--addon"], cwd=base, check=True)
+        for name in ("Dockerfile", "build.yaml", "config.yaml"):
+            self.assertEqual((dest / name).read_bytes(), (ROOT / "addon_h6870_engine" / name).read_bytes())
+        for path in ("apps/cli", "cli", "tests", "exports", "custom_components", ".env", ".git"):
+            self.assertFalse((dest / path).exists(), path)
+        server = dest / "apps/server/src/server"
+        for path in ("__main__.py", "app.py", "static/index.html", "static/app.js"):
+            self.assertTrue((server / path).is_file(), path)
+
     def test_stage_clean_sources_once(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory()))
         repo = base / "source"
@@ -45,6 +58,7 @@ class TestStaging(unittest.TestCase):
         env = dict(os.environ, CDPATH=str(decoy))
         subprocess.run([script, dest], cwd=base, env=env, check=True)
         bundle = base / dest
+        self.assertFalse((bundle / "Dockerfile").exists())
         self.assertTrue((bundle / "setup.py").is_file())
         self.assertTrue((bundle / server / "app.py").is_file())
         self.assertTrue((bundle / server / "static/index.html").is_file())
