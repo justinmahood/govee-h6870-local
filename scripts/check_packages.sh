@@ -16,6 +16,9 @@ COPYFILE_DISABLE=1 tar --exclude='build' --exclude='dist' --exclude='*.egg-info'
 cp -R "$tmp/bundle/govee_h6870/protocol" "$tmp/control"
 cp -R "$tmp/bundle/govee_h6870/rendering" "$tmp/rendering"
 cp -R "$tmp/bundle/govee_h6870" "$tmp/engine"
+cp -R "$tmp/bundle/govee_h6870/bridges" "$tmp/bridges"
+cmp LICENSE "$tmp/bridges/standalone/LICENSE"
+cp tests/test_bridge_consumer.py "$tmp/tests/"
 cp tests/test_control.py tests/test_rendering.py tests/test_outputs.py tests/test_headless.py tests/test_engine_consumer.py \
   tests/test_events.py tests/test_inventory.py tests/test_driver_registry.py tests/test_runtime_drivers.py \
   tests/test_driver_discovery.py tests/test_runtime_presets.py tests/test_runtime_calibration.py \
@@ -23,13 +26,15 @@ cp tests/test_control.py tests/test_rendering.py tests/test_outputs.py tests/tes
   tests/test_runtime_audio.py tests/test_runtime_pixels.py tests/test_runtime_controls.py "$tmp/tests/"
 cd "$tmp"
 
-for name in control rendering engine bundle; do
+for name in control rendering engine bridges bundle; do
   python -m build --no-isolation --outdir "$name-dist" "$name"
   python -m venv "$name-env"
-  # Only the standalone engine depends on other distributions.
+  # Resolve the standalone dependency graph entirely from local builds.
   install_args=(--no-deps)
   if [[ "$name" == engine ]]; then
     install_args=(--find-links control-dist --find-links rendering-dist)
+  elif [[ "$name" == bridges ]]; then
+    install_args=(--find-links control-dist --find-links rendering-dist --find-links engine-dist)
   fi
   "$name-env/bin/python" -I -m pip install --no-index "${install_args[@]}" "$name-dist"/*.whl
   "$name-env/bin/python" -I -m pip check
@@ -81,6 +86,7 @@ from govee_h6870_rendering import FrameOutput
 from govee_h6870_rendering.audio_features import AudioState
 
 assert find_spec("govee_h6870") is None
+assert find_spec("govee_h6870_bridges") is None
 for optional in ("aiohttp", "homeassistant", "aiosendspin", "zeroconf", "bleak"):
     assert find_spec(optional) is None, optional
 for module in ("bridges", "server", "engine.server"):
@@ -117,6 +123,48 @@ PY
 engine-env/bin/python -I -m unittest discover -s tests -p test_engine_consumer.py
 engine-env/bin/python -I rgb_output.py
 engine-env/bin/python -I standalone_engine.py
+
+bridges-env/bin/python -I - <<'PY'
+from importlib.metadata import distribution
+from importlib.util import find_spec
+from pathlib import Path
+import tarfile
+import govee_h6870_bridges as bridges
+import govee_h6870_engine as engine
+
+for name in ("govee_h6870", "aiohttp", "homeassistant", "zeroconf", "aiosendspin", "bleak"):
+    assert find_spec(name) is None, name
+assert bridges._bindings.EngineRuntime is engine.EngineRuntime
+assert bridges._bindings.AudioState is engine.AudioState
+assert find_spec("govee_h6870_bridges.ha_speech") is None
+for name in bridges.__all__:
+    getattr(bridges, name)
+dist = distribution("govee-h6870-bridges")
+assert not dist.entry_points and bridges.ddp.VERSION == bridges.sendspin.VERSION == dist.version
+modules = {"__init__.py", "_host.py", "ddp.py", "services.py", "sendspin.py", "wled.py", "py.typed"}
+with tarfile.open(next(Path("bridges-dist").glob("*.tar.gz"))) as archive:
+    sources = {Path(m.name).relative_to(Path(m.name).parts[0]).as_posix()
+               for m in archive.getmembers() if m.isfile()}
+    assert sources == modules | {
+        "README.md", "pyproject.toml", "PKG-INFO", "standalone/LICENSE", "standalone/_bindings.py",
+    }, sources
+installed = set()
+for path in dist.files:
+    if path.parts[0] == f"govee_h6870_bridges-{dist.version}.dist-info":
+        continue
+    assert path.parts[0] == "govee_h6870_bridges" and ".." not in path.parts, path
+    if path.suffix != ".pyc":
+        installed.add(path.relative_to(path.parts[0]).as_posix())
+assert installed == modules | {"_bindings.py"}, installed
+PY
+bridges-env/bin/python -I - <<'PY'
+from importlib.metadata import PackageNotFoundError
+from unittest.mock import patch
+with patch("importlib.metadata.version", side_effect=PackageNotFoundError("govee-h6870-bridges")):
+    import govee_h6870_bridges as bridges
+assert bridges.ddp.VERSION == bridges.sendspin.VERSION == "0+unknown"
+PY
+bridges-env/bin/python -I -m unittest discover -s tests -p test_bridge_consumer.py
 
 bundle-env/bin/python -I - <<'PY'
 from importlib.metadata import distribution
@@ -158,6 +206,7 @@ assert issubclass(GroupCommandError, OSError)
 assert find_spec("govee_h6870_control") is None
 assert find_spec("govee_h6870_rendering") is None
 assert find_spec("govee_h6870_engine") is None
+assert find_spec("govee_h6870_bridges") is None
 assert find_spec("govee_h6870.standalone") is None
 for module in ("govee_h6870.engine.server", "govee_h6870.server", "govee_h6870.bridges",
                "govee_h6870.protocol.ble", "aiohttp", "homeassistant", "aiosendspin", "zeroconf"):
@@ -172,6 +221,7 @@ assert find_spec("govee_h6870.server") is not None
 for module in ("__main__", "app", "ui", "websockets", "catalog"):
     assert find_spec(f"govee_h6870.server.{module}") is not None, module
 assert "govee_h6870.server.app" not in sys.modules
+assert find_spec("govee_h6870.bridges.standalone") is None
 assert "aiohttp" not in sys.modules
 assets = files("govee_h6870").joinpath("server", "static")
 for name in ("index.html", "styles.css", "light_commands.js", "app.js", "mapper_live.js"):
@@ -185,7 +235,8 @@ bundle-env/bin/python -I -m unittest discover -s tests
 # This application must work outside the checkout using only the installed base wheel.
 bundle-env/bin/python -I rgb_output.py
 
-bundle-env/bin/python -I -m pip install --no-index --find-links control-dist --find-links rendering-dist engine-dist/*.whl
+bundle-env/bin/python -I -m pip install --no-index --find-links control-dist --find-links rendering-dist \
+  --find-links engine-dist bridges-dist/*.whl
 bundle-env/bin/python -I -m pip check
 bundle-env/bin/python -I - <<'PY'
 import asyncio
@@ -196,6 +247,8 @@ from pathlib import Path
 from runpy import run_path
 from tempfile import TemporaryDirectory
 import govee_h6870
+from govee_h6870 import bridges as bundled_bridges
+import govee_h6870_bridges as standalone_bridges
 import govee_h6870.protocol as bundled
 import govee_h6870_control as standalone
 from govee_h6870 import engine as bundled_engine
@@ -207,10 +260,11 @@ import govee_h6870_rendering as standalone_rendering
 from govee_h6870_rendering.audio_features import AudioState as StandaloneAudio
 from govee_h6870_rendering.spatial import STREAM_EFFECTS
 
-distributions = ("govee-h6870", "govee-h6870-control", "govee-h6870-rendering", "govee-h6870-engine")
+distributions = ("govee-h6870", "govee-h6870-control", "govee-h6870-rendering", "govee-h6870-engine", "govee-h6870-bridges")
 for a, b in combinations(distributions, 2):
     assert set(distribution_files(a)).isdisjoint(distribution_files(b)), (a, b)
-for package in (govee_h6870, bundled, standalone, bundled_rendering, standalone_rendering, bundled_engine, standalone_engine):
+for package in (govee_h6870, bundled, standalone, bundled_rendering, standalone_rendering, bundled_engine,
+                standalone_engine, bundled_bridges, standalone_bridges):
     for name in ("pyproject.toml", "README.md", "LICENSE"):
         assert not files(package).joinpath(name).is_file(), (package.__name__, name)
 assert standalone_rendering.PALETTES == bundled_rendering.PALETTES == standalone.PALETTES == bundled.PALETTES
@@ -219,6 +273,14 @@ assert bundled.__all__ == standalone.__all__
 assert bundled.SceneCatalog().scenes == standalone.SceneCatalog().scenes
 assert bundled_engine.__all__ == standalone_engine.__all__
 assert bundled_engine.EngineRuntime is not standalone_engine.EngineRuntime
+assert bundled_bridges.__all__ == standalone_bridges.__all__
+assert bundled_bridges._bindings.__all__ == standalone_bridges._bindings.__all__
+assert bundled_bridges._bindings.EngineRuntime is bundled_engine.EngineRuntime
+assert standalone_bridges._bindings.EngineRuntime is standalone_engine.EngineRuntime
+assert bundled_bridges.ddp.VERSION == bundled_bridges.sendspin.VERSION == govee_h6870.__version__
+for path in files(standalone_bridges).iterdir():
+    if path.is_file() and path.name != "_bindings.py":
+        assert path.read_bytes() == files(bundled_bridges).joinpath(path.name).read_bytes(), path
 for api, foreign in ((bundled_engine, standalone_engine), (standalone_engine, bundled_engine)):
     for config in (foreign.RuntimeConfig(), foreign.EngineConfig()):
         try:
@@ -252,10 +314,26 @@ for path in shared:
     engine_source = files(standalone_engine).joinpath(*path.parts)
     assert app_source.read_bytes() == engine_source.read_bytes(), path
 
-async def check_audio_type(api, foreign_audio):
+def reject_mixed_installation(factory, *args):
+    try:
+        factory(*args)
+    except TypeError as exc:
+        assert "same installation" in str(exc), exc
+    else:
+        raise AssertionError(f"{factory} accepted a foreign installation")
+
+async def check_installations(api, bridges, foreign_audio, foreign_bridges):
     with TemporaryDirectory() as directory:
         config = api.EngineConfig(data_dir=Path(directory), auto_discover=False)
         async with api.EngineRuntime(config) as runtime, runtime.audio_input() as audio:
+            for host in (runtime, runtime.manager):
+                reject_mixed_installation(foreign_bridges.BridgeServices, host, foreign_bridges.BridgeConfig())
+                reject_mixed_installation(foreign_bridges.WledBridge, host)
+                reject_mixed_installation(foreign_bridges.DdpArtnetReceiver, host)
+                reject_mixed_installation(foreign_bridges.SendspinVisualizerBridge, host, "", "Test", Path(directory))
+                reject_mixed_installation(foreign_bridges._host.status_publisher, host, "wled")
+                reject_mixed_installation(bridges.BridgeServices, host, foreign_bridges.BridgeConfig())
+                reject_mixed_installation(bridges.BridgeServices, host, foreign_bridges._bindings.EngineConfig())
             try:
                 await audio.push(foreign_audio(playing=True))
             except ValueError as exc:
@@ -263,8 +341,8 @@ async def check_audio_type(api, foreign_audio):
             else:
                 raise AssertionError(f"{api.__name__} accepted the other engine's audio type")
 
-asyncio.run(check_audio_type(bundled_engine, StandaloneAudio))
-asyncio.run(check_audio_type(standalone_engine, BundledAudio))
+asyncio.run(check_installations(bundled_engine, bundled_bridges, StandaloneAudio, standalone_bridges))
+asyncio.run(check_installations(standalone_engine, standalone_bridges, BundledAudio, bundled_bridges))
 
 # Pass ordinary RGB tuples from the standalone renderer to both control encoders.
 points = standalone_rendering.generate_cone_spiral(standalone.LED_COUNT)
@@ -276,4 +354,4 @@ assert standalone.build_razer_frame(mapped) == bundled.build_razer_frame(bundled
 PY
 bundle-env/bin/python -I rgb_output.py
 bundle-env/bin/python -I standalone_engine.py
-echo "Verified control, rendering, headless engine and application bundle separately and together."
+echo "Verified control, rendering, headless engine, bridges and application bundle separately and together."

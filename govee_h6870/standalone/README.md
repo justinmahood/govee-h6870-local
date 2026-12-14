@@ -42,7 +42,8 @@ async def main():
 asyncio.run(main())
 ```
 
-For the HTTP server, network bridges and browser UI, install the full
+For network inputs, install `govee-h6870-bridges` alongside the standalone engine.
+For the HTTP server and browser UI, install the full
 `govee-h6870[server]` distribution and use its `govee_h6870.engine` API.
 Keep engine classes and their input types together within one installation.
 See the [architecture and API guide](https://github.com/justinmahood/govee-h6870-local/blob/main/docs/ARCHITECTURE.md)

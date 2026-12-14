@@ -1,13 +1,24 @@
 """Adapt the public runtime and standalone manager constructors for bridge hosts."""
 
 from collections.abc import Callable
-from typing import Any
+from typing import Any, cast
 
-from ..engine import DeviceManager, EngineRuntime
+from ._bindings import DeviceManager, EngineRuntime
+
+
+def resolve_runtime(host: EngineRuntime | DeviceManager, owner: str) -> EngineRuntime | None:
+    """Only a local standalone manager can bypass the runtime input reservations."""
+    if isinstance(host, EngineRuntime):
+        return host
+    if isinstance(host, DeviceManager):
+        return None
+    raise TypeError(f"Use EngineRuntime or DeviceManager from the same installation as {owner}")
 
 
 def status_publisher(host: EngineRuntime | DeviceManager, name: str) -> Callable[[dict[str, Any]], None]:
     """Keep the legacy event envelope for standalone managers."""
-    if isinstance(host, EngineRuntime):
-        return lambda status: host.publish_bridge_status(name, status)
-    return lambda status: host.broadcast(f"{name}_status", {name: status})
+    runtime = resolve_runtime(host, "status_publisher")
+    if runtime is not None:
+        return lambda status: runtime.publish_bridge_status(name, status)
+    manager = cast(DeviceManager, host)
+    return lambda status: manager.broadcast(f"{name}_status", {name: status})

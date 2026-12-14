@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+from importlib.util import find_spec
 import json
 from pathlib import Path
 import socket
@@ -14,9 +15,14 @@ from unittest.mock import patch
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from govee_h6870.bridges import BridgeConfig, BridgeServices
-from govee_h6870.engine import DriverRegistry, EngineRuntime, RuntimeConfig
-from govee_h6870.outputs import VirtualDriver
+if find_spec("govee_h6870") is None:
+    from govee_h6870_bridges import BridgeConfig, BridgeServices, ddp
+    from govee_h6870_engine import DriverRegistry, EngineRuntime, RuntimeConfig
+    from govee_h6870_engine.outputs import VirtualDriver
+else:
+    from govee_h6870.bridges import BridgeConfig, BridgeServices, ddp
+    from govee_h6870.engine import DriverRegistry, EngineRuntime, RuntimeConfig
+    from govee_h6870.outputs import VirtualDriver
 
 
 class TimedDriver(VirtualDriver):
@@ -74,7 +80,7 @@ async def measure(fps, seconds, loaded):
             app = web.Application()
             services.attach_routes(app)
             # Keep the real packet receiver and HTTP routes confined to loopback.
-            with patch("govee_h6870.bridges.ddp._make_udp_socket", return_value=receiver):
+            with patch.object(ddp, "_make_udp_socket", return_value=receiver):
                 async with services.running(), TestClient(TestServer(app)) as client:
                     start = time.monotonic() + 0.1
                     count = fps * seconds

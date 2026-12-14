@@ -123,6 +123,16 @@ Applications can [supply live audio features](docs/ARCHITECTURE.md#supply-live-a
 
 To build a camera mapper outside the Web UI, use [fixed-angle captures](docs/ARCHITECTURE.md#calibrate-from-fixed-camera-angles) or [live video](docs/ARCHITECTURE.md#calibrate-from-live-video). Your application supplies detected pixel positions. The engine controls the lights, reconstructs the layout and saves the map.
 
+### Add network inputs to an embedded engine
+
+The [standalone bridges](govee_h6870/bridges/README.md) add DDP, Art-Net, WLED and Sendspin without the application server or Home Assistant. Install them alongside the standalone engine from the repository root.
+
+```bash
+python -m pip install ./govee_h6870/protocol ./govee_h6870/rendering ./govee_h6870 ./govee_h6870/bridges
+```
+
+Use `BridgeServices(engine, BridgeConfig(ddp_port=4048))` from `govee_h6870_bridges` for DDP alone. A new `BridgeConfig()` leaves listeners disabled. Enter the service's `running()` context inside the engine context. See the [bridge example and optional dependencies](govee_h6870/bridges/README.md).
+
 ### Connect another RGB output
 
 The [external driver example](examples/rgb_output.py) registers a five-pixel RGB strip through the public [driver registry](docs/ARCHITECTURE.md#register-an-application-driver). Run `python -E -P examples/rgb_output.py` with either wheel installed. It uses the bundled engine if both are installed. It writes to an in-memory binary stream and checks the exact pixel bytes after dimming.
