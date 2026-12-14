@@ -32,6 +32,16 @@ class TestDriverRegistry(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unknown device driver"):
                 registry._validate(self.config)
 
+    def test_copies_isolate_recovery_registrations_in_both_directions(self):
+        policy = Mock()
+        self.registry.register("panel", Mock(), recovery=policy)
+        private = self.registry._copy()
+        self.assertIs(private._recovery_policy("panel"), policy)
+        self.registry.register("lamp", Mock(), recovery=Mock())
+        private.register("custom", Mock(), recovery=Mock())
+        self.assertIsNone(private._recovery_policy("lamp"))
+        self.assertIsNone(self.registry._recovery_policy("custom"))
+
     def test_builtin_selection_is_copied_and_disabled_names_stay_reserved(self):
         names = ["virtual"]
         registry = DriverRegistry(builtins=names)

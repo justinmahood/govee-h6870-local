@@ -35,7 +35,7 @@ from .groups import GroupEdit, StrandGroup
 from .pacing import FramePacer
 from .presets import PresetStore
 from .readback import ReadbackState, read_status
-from .recovery import RecoveryEdit, RecoveryPlan, RecoveryPolicy, observe_reply, plan_edit
+from .recovery import RecoveryEdit, RecoveryPlan, RecoveryPolicy, observe_reply, plan_edit, valid_deadline
 from .registration import (
     DriverConfig, copy_config, physical_config, plan_inventory, slugify_id as slugify_id,
     validate_device_entry as validate_device_entry, validate_device_metadata, virtual_config,
@@ -293,7 +293,8 @@ class H6870Device:
                 or self.brightness != edit.brightness or tuple(self.rgb) != edit.rgb or self.kelvin != edit.kelvin):
             return
         with self._io_lock:
-            if time.monotonic() > check.deadline or not active():
+            deadline = getattr(check, "deadline", None)
+            if not valid_deadline(deadline) or time.monotonic() > deadline or not active():
                 return
             if edit.owner is not None and (
                 edit.lease_id is None or self._arbiter.active_lease_id(edit.owner) != edit.lease_id
@@ -956,8 +957,10 @@ class H6870Device:
         if now < self.next_frame_time(source):
             return True
         # A new stream can reuse the same owner before the expiry timer runs.
-        if self._command_check is not None and not self._arbiter.has_lease(request, now=now):
+        if ((self._command_check is not None or self._pending_edit is not None)
+                and not self._arbiter.has_lease(request, now=now)):
             self._command_check = None
+            self._pending_edit = None
         # Serialized from eligibility through acquisition. Failed writes must
         # not refresh the previous lease or strand a new owner without a lease.
         self._take_owner(source)

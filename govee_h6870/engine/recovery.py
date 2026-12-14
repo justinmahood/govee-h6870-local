@@ -59,6 +59,11 @@ class RecoveryPlan(ABC):
 RecoveryPolicy: TypeAlias = Callable[[RecoveryEdit, dict[str, Any]], RecoveryPlan | None]
 
 
+def valid_deadline(value: object) -> bool:
+    """Check mutable policy deadlines both at planning and immediately before dispatch."""
+    return type(value) is int or (type(value) is float and math.isfinite(value))
+
+
 def plan_edit(policy: RecoveryPolicy, edit: RecoveryEdit, previous: dict[str, Any]) -> RecoveryPlan | None:
     """A broken optional policy must not fail an already delivered command."""
     try:
@@ -67,7 +72,7 @@ def plan_edit(policy: RecoveryPolicy, edit: RecoveryEdit, previous: dict[str, An
             return None
         if (not isinstance(plan, RecoveryPlan) or plan.edit is not edit
                 or plan.field not in ("solid", "brightness") or plan.field not in edit.fields
-                or not math.isfinite(plan.deadline)):
+                or not valid_deadline(plan.deadline)):
             raise ValueError("Expected a bounded recovery plan for a field of the current edit")
         return plan
     except Exception:
@@ -80,11 +85,20 @@ def observe_reply(
     prior: RecoveryEdit | None = None,
 ) -> bool:
     """Isolate policy errors and mutations from published observations."""
+    edit = None
     try:
+        edit = plan.edit
+        field = plan.field
         if prior is not None:
-            plan.confirm_previous(prior, reported)
-            return True
-        return plan.observe(deepcopy(reported), command=command, final=final)
+            # A read can already be in flight when a live source restarts.
+            if prior.owner != edit.owner or (
+                prior.owner is not None and (prior.lease_id is None or prior.lease_id != edit.lease_id)
+            ):
+                return True
+            plan.confirm_previous(prior, deepcopy(reported))
+        elif not plan.observe(deepcopy(reported), command=command, final=final):
+            return False
+        return plan.edit is edit and plan.field == field
     except Exception:
-        _LOGGER.exception("Could not assess command recovery for %s", plan.edit.driver)
+        _LOGGER.exception("Could not assess command recovery for %s", getattr(edit, "driver", "unknown"))
         return False
