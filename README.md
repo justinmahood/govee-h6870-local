@@ -130,8 +130,10 @@ To build a camera mapper outside the Web UI, use [fixed-angle captures](docs/ARC
 The [standalone bridges](govee_h6870/bridges/README.md) add DDP, Art-Net, WLED and Sendspin without the application server or Home Assistant. Install them alongside the standalone engine from the repository root.
 
 ```bash
-python -m pip install ./govee_h6870/protocol ./govee_h6870/rendering ./govee_h6870 ./govee_h6870/bridges
+python -m pip install ./govee_h6870/rendering ./govee_h6870 ./govee_h6870/bridges
 ```
+
+From bridges 0.2 onward, this installation supports virtual and custom drivers. For Govee LAN devices, include `./govee_h6870/protocol` and use `"./govee_h6870[h6870]"` for the engine as shown above. The bundled application and Home Assistant add-on continue to include the driver.
 
 Use `BridgeServices(engine, BridgeConfig(ddp_port=4048))` from `govee_h6870_bridges` for DDP alone. A new `BridgeConfig()` leaves listeners disabled. Enter the service's `running()` context inside the engine context. See the [bridge example and optional dependencies](govee_h6870/bridges/README.md).
 

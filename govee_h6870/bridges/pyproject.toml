@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "govee-h6870-bridges"
-version = "0.1.2"
+version = "0.2.0"
 description = "DDP, Art-Net, WLED and Sendspin inputs for the standalone lighting engine"
 readme = "README.md"
 license = "MIT"
@@ -12,7 +12,6 @@ license-files = ["standalone/LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
     "govee-h6870-engine>=0.2.0,<0.3",
-    "govee-h6870-control>=0.1.0,<0.2",
     "govee-h6870-rendering>=0.1.0,<0.2",
 ]
 

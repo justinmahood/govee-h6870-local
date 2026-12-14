@@ -36,7 +36,8 @@ for name in control rendering engine bridges bundle; do
     # Deliberately omit the control wheel so a hard dependency fails here.
     install_args=(--find-links rendering-dist)
   elif [[ "$name" == bridges ]]; then
-    install_args=(--find-links control-dist --find-links rendering-dist --find-links engine-dist)
+    # No physical driver should be needed for network inputs either.
+    install_args=(--find-links rendering-dist --find-links engine-dist)
   fi
   "$name-env/bin/python" -I -m pip install --no-index "${install_args[@]}" "$name-dist"/*.whl
   "$name-env/bin/python" -I -m pip check
@@ -200,8 +201,9 @@ import tarfile
 import govee_h6870_bridges as bridges
 import govee_h6870_engine as engine
 
-for name in ("govee_h6870", "aiohttp", "homeassistant", "zeroconf", "aiosendspin", "bleak"):
+for name in ("govee_h6870", "govee_h6870_control", "aiohttp", "homeassistant", "zeroconf", "aiosendspin", "bleak"):
     assert find_spec(name) is None, name
+assert engine.DriverRegistry().enabled_builtins == {"virtual"}
 assert bridges._bindings.EngineRuntime is engine.EngineRuntime
 assert bridges._bindings.AudioState is engine.AudioState
 assert find_spec("govee_h6870_bridges.ha_speech") is None
@@ -231,6 +233,21 @@ from unittest.mock import patch
 with patch("importlib.metadata.version", side_effect=PackageNotFoundError("govee-h6870-bridges")):
     import govee_h6870_bridges as bridges
 assert bridges.ddp.VERSION == bridges.sendspin.VERSION == "0+unknown"
+PY
+bridges-env/bin/python -I -m unittest discover -s tests -p 'test_bridge_*.py'
+
+# Adding LAN support must preserve the same bridge contracts.
+bridges-env/bin/python -I -m pip install --no-index --find-links engine-dist --find-links control-dist \
+  --find-links rendering-dist 'govee-h6870-engine[h6870]'
+bridges-env/bin/python -I -m pip check
+bridges-env/bin/python -I - <<'PY'
+from importlib.util import find_spec
+import govee_h6870_bridges as bridges
+import govee_h6870_engine as engine
+
+assert find_spec("govee_h6870") is None
+assert engine.DriverRegistry().enabled_builtins == {"virtual", "h6870"}
+assert bridges._bindings.EngineRuntime is engine.EngineRuntime
 PY
 bridges-env/bin/python -I -m unittest discover -s tests -p 'test_bridge_*.py'
 
@@ -306,7 +323,7 @@ bundle-env/bin/python -I -m unittest discover -s tests
 bundle-env/bin/python -I rgb_output.py
 
 bundle-env/bin/python -I -m pip install --no-index --find-links control-dist --find-links rendering-dist \
-  --find-links engine-dist bridges-dist/*.whl
+  --find-links engine-dist bridges-dist/*.whl 'govee-h6870-engine[h6870]'
 bundle-env/bin/python -I -m pip check
 bundle-env/bin/python -I - <<'PY'
 import asyncio
@@ -434,4 +451,4 @@ assert standalone.build_razer_frame(mapped) == bundled.build_razer_frame(bundled
 PY
 bundle-env/bin/python -I rgb_output.py
 bundle-env/bin/python -I standalone_engine.py
-echo "Verified control, rendering, engine with and without H6870, bridges and the application bundle."
+echo "Verified control, rendering, engine and bridges with and without H6870, and the application bundle."
