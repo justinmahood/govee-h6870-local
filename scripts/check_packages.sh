@@ -553,6 +553,9 @@ assert app_protocol.SceneCatalog is not control.SceneCatalog
 assert app_bridges._bindings.EngineRuntime is app_engine.EngineRuntime
 assert bridges._bindings.EngineRuntime is engine.EngineRuntime
 assert engine.EngineRuntime is not app_engine.EngineRuntime
+assert app_bridges._bindings.AudioState is app_engine.AudioState
+assert bridges._bindings.AudioState is engine.AudioState
+assert app_engine.AudioState is not engine.AudioState
 PY
 done
 echo "Verified control, rendering, engine and bridges with and without H6870, and the application bundle."

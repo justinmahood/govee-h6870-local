@@ -22,8 +22,9 @@ class BundleModules(build_py):
         # Match checkout lookup order. Local modules and complete subpackages
         # take precedence over the standalone project's import adapters.
         local = {name for _, name, _ in modules}
+        packages = self.packages or ()
         for path in sorted(source.glob("*.py")):
-            if path.stem not in local and f"{package}.{path.stem}" not in self.packages:
+            if path.stem not in local and f"{package}.{path.stem}" not in packages:
                 modules.append((package, path.stem, str(path)))
         return modules
 

@@ -2,7 +2,8 @@
 
 from pathlib import Path
 
-# These directories provide entire application subpackages.
+# Each entry is a direct child of govee_h6870. Its directory must match
+# the child's name because checkout imports search the directory's parent.
 PACKAGE_DIRS = {
     "govee_h6870.protocol": "packages/govee-h6870-control/src/protocol",
     "govee_h6870.rendering": "packages/rendering/src/rendering",
@@ -20,8 +21,8 @@ SHARED_MODULES = {
 
 def extend_package(paths: list[str], name: str) -> None:
     """Mirror the wheel's import order when running from the source tree."""
-    # Wheels and strict editable installs already have the shared modules.
-    # Check before resolving symlinks into a strict install's source tree.
+    # A sibling devices.py marks a complete install for all four packages.
+    # Check before following strict editable symlinks back into the checkout.
     if Path(__file__).with_name("devices.py").is_file():
         return
 

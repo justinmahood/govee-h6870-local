@@ -264,13 +264,17 @@ class TestPublicLibrarySurface(unittest.TestCase):
         packages = set()
         for root in govee_h6870.__path__:
             packages.update(_source_packages(Path(root)))
+        # Some sources extend only a subpackage, such as the shared bridges.
+        for package, directory in govee_h6870._workspace.SHARED_MODULES.items():
+            packages.update(_source_packages(ROOT / directory, package))
         self.assertEqual(packages, set(build["packages"]))
         for module, directory in govee_h6870._workspace.PACKAGE_DIRS.items():
             with self.subTest(module=module):
+                self.assertEqual(module, f"govee_h6870.{Path(directory).name}")
                 spec = find_spec(module)
                 self.assertIsNotNone(spec, module)
                 self.assertIsNotNone(spec.origin, module)
-                self.assertEqual(Path(spec.origin).resolve(), ROOT / directory / "__init__.py")
+                self.assertEqual(Path(spec.origin).resolve(), (ROOT / directory / "__init__.py").resolve())
 
     def test_checkout_uses_shared_modules_and_local_application_adapters(self) -> None:
         for module, path in (
@@ -287,7 +291,7 @@ class TestPublicLibrarySurface(unittest.TestCase):
                 spec = find_spec("govee_h6870." + module)
                 self.assertIsNotNone(spec)
                 self.assertIsNotNone(spec.origin)
-                self.assertEqual(Path(spec.origin).resolve(), path)
+                self.assertEqual(Path(spec.origin).resolve(), path.resolve())
 
     def test_only_application_adapters_shadow_shared_modules(self) -> None:
         from govee_h6870._workspace import SHARED_MODULES
@@ -301,7 +305,7 @@ class TestPublicLibrarySurface(unittest.TestCase):
                 spec = find_spec(name)
                 self.assertIsNotNone(spec, name)
                 self.assertIsNotNone(spec.origin, name)
-                if Path(spec.origin).resolve() != path:
+                if Path(spec.origin).resolve() != path.resolve():
                     shadowed.add(name)
         self.assertEqual(shadowed, {
             "govee_h6870._installation", "govee_h6870.protocol", "govee_h6870.bridges._bindings",
