@@ -21,7 +21,7 @@ To restrict a host to virtual and custom drivers, pass
 `drivers=DriverRegistry(builtins=("virtual",))` to `EngineRuntime`.
 
 Use `"./packages/bridges[server]"` for WLED HTTP and mDNS support, or
-`"./packages/bridges[sendspin]"` for Music Assistant. DDP, Art-Net and
+`"./packages/bridges[sendspin]"` for Music Assistant (Python 3.12+). DDP, Art-Net and
 AudioSync need no extras. The Home Assistant speech adapter stays in the app.
 
 This example opens only a DDP listener on UDP port 4048 for ten seconds.

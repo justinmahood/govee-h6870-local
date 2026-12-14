@@ -5,29 +5,6 @@ includes virtual outputs, custom drivers, groups, presets, mapping, events and
 live audio and RGB inputs. It requires only the rendering library. The host
 owns the event loop and any listeners.
 
-## Describe registration options
-
-An application can declare a display label and public fields when it registers a
-factory. For example, given a factory named `open_panel` and a registry named `drivers`,
-
-```python
-from govee_h6870_engine import DriverOption
-
-drivers.register("panel", open_panel, label="RGB panel", options=[
-    DriverOption("address", "Controller address"),
-    DriverOption("width", "Width", "integer", minimum=1, maximum=64),
-    DriverOption("serpentine", "Serpentine wiring", "boolean", required=False),
-])
-```
-
-The running engine exposes immutable `runtime.drivers` descriptions without
-calling factories or discovery providers. Each declared option accepts a
-nonblank string, integer or boolean. The engine rejects unknown fields,
-missing required fields and invalid values before calling the driver validator.
-Use `options=[]` for a driver with no settings. Omit the declaration for drivers
-that accept arbitrary JSON objects, including nested data. Keep private credentials
-in the host. Persisted options are plain text.
-
 ## Installation
 
 For virtual and custom drivers, install these two projects from the checkout.
@@ -54,26 +31,7 @@ stream a double helix. Run `python -E -P examples/rgb_output.py` to register a
 custom driver and check the bytes it writes. Both examples use virtual or
 in-memory outputs.
 
-## Driver selection
-
-`DriverRegistry().enabled_builtins` lists the defaults for this installation.
-The virtual driver is always available. The engine also enables `h6870` when
-it finds the control library. Without it, a request for that driver or a saved
-LAN device fails with an installation hint before startup opens any devices
-or rewrites the inventory. Pass an iterable of enabled names to `builtins`.
-Mappings of names to flags are rejected.
-
-Use `RuntimeConfig(builtin_drivers=["virtual"])` to narrow the built-ins
-for one runtime, or `builtin_drivers=[]` for application drivers only.
-Omitting the setting keeps the host registry's selection. A runtime cannot
-enable a built-in excluded by the host or change the host's registry.
-
-To use only your own drivers, create `registry = DriverRegistry(builtins=())`,
-register your factories and pass `drivers=registry` to the runtime.
-Use `builtins=("virtual",)` to keep virtual outputs as well. Discovery then
-runs only your own registered providers. Both choices skip the H6870
-scene catalog. The engine returns empty onboard scenes and favorites while
-retaining rendered effects and palettes.
+## Run a virtual strand
 
 This minimal example uses a temporary directory for settings.
 
@@ -101,6 +59,63 @@ async def main():
 asyncio.run(main())
 ```
 
+## Driver selection
+
+`DriverRegistry().enabled_builtins` lists the defaults for this installation.
+The virtual driver is always available. The engine also enables `h6870` when
+it finds the control library. Without it, a request for that driver or a saved
+LAN device fails with an installation hint before startup opens any devices
+or rewrites the inventory. Pass an iterable of enabled names to `builtins`.
+Mappings of names to flags are rejected.
+
+Use `RuntimeConfig(builtin_drivers=["virtual"])` to narrow the built-ins
+for one runtime, or `builtin_drivers=[]` for application drivers only.
+Omitting the setting keeps the host registry's selection. A runtime cannot
+enable a built-in excluded by the host or change the host's registry.
+
+To use only your own drivers, create `registry = DriverRegistry(builtins=())`,
+register your factories and pass `drivers=registry` to the runtime.
+Use `builtins=("virtual",)` to keep virtual outputs as well. Discovery then
+runs only your own registered providers. Both choices skip the H6870
+scene catalog. The engine returns empty onboard scenes and favorites while
+retaining rendered effects and palettes.
+
+## Describe registration options
+
+A host can declare public fields when registering a factory. This example
+uses an in-memory driver so you can test the registration without hardware.
+
+```python
+from govee_h6870_engine import DriverOption, DriverRegistry
+from govee_h6870_engine.outputs import VirtualDriver
+
+
+def open_panel(config):
+    return VirtualDriver(config.options["width"], reverse=config.reverse)
+
+
+drivers = DriverRegistry(builtins=())
+drivers.register(
+    "panel", open_panel, label="RGB panel",
+    options=[DriverOption("width", "Panel width", "integer", minimum=1, maximum=256)],
+)
+```
+
+Pass `drivers=drivers` to `EngineRuntime` with a fresh data directory and
+`devices=[{"driver":"panel","device_id":"wall","options":{"width":64}}]`
+in `RuntimeConfig`. To use this example with a browser, follow the
+[server walkthrough](https://github.com/justinmahood/govee-h6870-local/blob/main/apps/server/README.md#register-a-custom-driver).
+
+The running engine exposes immutable `runtime.drivers` descriptions without
+calling factories or discovery providers. Each declared option accepts a
+nonblank string, integer or boolean. The engine rejects unknown fields,
+missing required fields and invalid values before calling the driver validator.
+Use `options=[]` for a driver with no settings. Omit the declaration for drivers
+that accept arbitrary JSON objects, including nested data. Keep private credentials
+in the host. Persisted options are plain text.
+
+## Camera support
+
 A driver that supports camera scans can declare its address order with
 `DeviceCapabilities(60, calibration_layout=CalibrationLayout.one_to_one(60))`.
 Import both types from `govee_h6870_engine`. Implement `prepare_calibration`
@@ -109,11 +124,13 @@ LEDs, supply one tuple of logical indices per address. For example,
 `CalibrationLayout(3, ((0, 1), (2,)))` describes two addresses lighting three LEDs.
 Groups can combine different layouts and lengths.
 
+## Network inputs and HTTP
+
 For network inputs, install `govee-h6870-bridges` alongside the standalone engine.
 Starting with bridges 0.2, virtual and custom outputs need only the engine,
 renderer and bridges. Keep the engine's `h6870` extra for Govee LAN devices.
 For the HTTP server and browser UI, install the full
 `govee-h6870[server]` distribution and use its `govee_h6870.engine` API.
 Keep engine classes and their input types together within one installation.
-See the [architecture and API guide](https://github.com/justinmahood/govee-h6870-local/blob/main/docs/ARCHITECTURE.md)
+See the [Python guide](https://github.com/justinmahood/govee-h6870-local/blob/main/docs/PYTHON.md)
 for more examples.
