@@ -82,8 +82,8 @@ LEDs, supply one tuple of logical indices per address. For example,
 Groups can combine different layouts and lengths.
 
 For network inputs, install `govee-h6870-bridges` alongside the standalone engine.
-The current bridges still install the control library. Select your built-ins
-explicitly to keep Govee discovery disabled in that environment.
+Starting with bridges 0.2, virtual and custom outputs need only the engine,
+renderer and bridges. Keep the engine's `h6870` extra for Govee LAN devices.
 For the HTTP server and browser UI, install the full
 `govee-h6870[server]` distribution and use its `govee_h6870.engine` API.
 Keep engine classes and their input types together within one installation.

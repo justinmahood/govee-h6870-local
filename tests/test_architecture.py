@@ -187,6 +187,26 @@ class TestPublicLibrarySurface(unittest.TestCase):
                 self.assertCountEqual(exports[0], required)
         self.assertEqual((root / "standalone/LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
 
+    def test_bridge_bindings_do_not_import_hardware_control(self) -> None:
+        root = PACKAGE / "bridges"
+        for path in (root / "_bindings.py", root / "standalone/_bindings.py"):
+            for node in ast.walk(ast.parse(path.read_text(), filename=str(path))):
+                if not isinstance(node, (ast.ImportFrom, ast.Import)):
+                    continue
+                for alias in node.names:
+                    with self.subTest(path=path, line=node.lineno):
+                        if isinstance(node, ast.ImportFrom) and node.level:
+                            module, symbol = _relative_import("govee_h6870.bridges", node, alias.name)
+                            if module == "govee_h6870":
+                                self.assertEqual(symbol, "__version__")
+                                continue
+                            self.assertIn(".".join(module.split(".")[:2]), {"govee_h6870.engine", "govee_h6870.rendering"})
+                        else:
+                            module = node.module if isinstance(node, ast.ImportFrom) else alias.name
+                            self.assertIn(module.split(".")[0], sys.stdlib_module_names | {
+                                "govee_h6870_engine", "govee_h6870_rendering",
+                            })
+
     def test_standalone_engine_license_matches_repository(self) -> None:
         self.assertEqual((PACKAGE / "standalone/LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
 

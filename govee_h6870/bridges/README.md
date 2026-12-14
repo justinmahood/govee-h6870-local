@@ -4,12 +4,21 @@ Use DDP, Art-Net, WLED AudioSync, the WLED HTTP API or Sendspin with the
 standalone engine in a Python 3.11+ host. Install from the repository root.
 
 ```bash
-python -m pip install ./govee_h6870/protocol ./govee_h6870/rendering ./govee_h6870 ./govee_h6870/bridges
+python -m pip install ./govee_h6870/rendering ./govee_h6870 ./govee_h6870/bridges
 ```
 
-The bridges require engine 0.2 and currently install the control library,
-which enables the H6870 driver by default. Pass `DriverRegistry(builtins=("virtual",))`
-to the runtime as `drivers` for virtual and custom drivers only.
+**Upgrading from 0.1** — Bridges 0.2 requires engine 0.2. A fresh install
+includes the renderer and engine for virtual and custom outputs. Hosts using
+Govee LAN devices should declare `govee-h6870-engine[h6870]` explicitly.
+From a checkout, install all four projects together.
+
+```bash
+python -m pip install ./govee_h6870/protocol ./govee_h6870/rendering "./govee_h6870[h6870]" ./govee_h6870/bridges
+```
+
+An existing control installation still enables H6870 discovery by default.
+To restrict a host to virtual and custom drivers, pass
+`drivers=DriverRegistry(builtins=("virtual",))` to `EngineRuntime`.
 
 Use `"./govee_h6870/bridges[server]"` for WLED HTTP and mDNS support, or
 `"./govee_h6870/bridges[sendspin]"` for Music Assistant. DDP, Art-Net and
