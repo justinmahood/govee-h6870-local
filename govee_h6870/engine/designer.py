@@ -17,7 +17,7 @@ from ..protocol import LED_COUNT
 from ..rendering import Point3D, RGB, generate_cone_spiral
 from ..rendering.audio_features import AudioState
 from ..rendering.composer import STARTER_TEMPLATES, ComposedEffectRenderer, EffectPreset, SyntheticAudioGenerator
-from .device_manager import H6870Device
+from .device_manager import ManagedDevice
 from .groups import GroupLayout, StrandGroup
 
 if TYPE_CHECKING:
@@ -93,7 +93,7 @@ def _parse_changes(engine: EngineRuntime, values: Mapping[str, Any]) -> tuple[di
     return changes, preset
 
 
-def _geometry(target: H6870Device | StrandGroup) -> tuple[list[Point3D], list[RGB], GroupLayout | None]:
+def _geometry(target: ManagedDevice | StrandGroup) -> tuple[list[Point3D], list[RGB], GroupLayout | None]:
     if isinstance(target, StrandGroup):
         layout = target.layout_snapshot()
         return layout.render_points(target.front_yaw_deg), target.active_palette_rgb(), layout
@@ -113,7 +113,7 @@ class DesignerSession:
         self._fallback = generate_cone_spiral(LED_COUNT)
         self._settings = _Settings()
         self._source = f"designer:{uuid4()}"
-        self._members: tuple[H6870Device, ...] = ()
+        self._members: tuple[ManagedDevice, ...] = ()
         self._lock = asyncio.Lock()
         self._resumed = asyncio.Event()
         self._resumed.set()
@@ -155,7 +155,7 @@ class DesignerSession:
         self._check_open()
         self._synth.tap_downbeat()
 
-    def _release(self, keep: tuple[H6870Device, ...] = ()) -> None:
+    def _release(self, keep: tuple[ManagedDevice, ...] = ()) -> None:
         # A group can be edited or deleted after dispatch. Release the exact
         # recipients, even if their IDs now point at different registrations.
         previous, self._members = self._members, keep
@@ -186,7 +186,7 @@ class DesignerSession:
         if layout is not None and layout.devices:
             pixels = layout.to_physical_frame(pixels)
 
-        def deliver(target: H6870Device | StrandGroup) -> bool:
+        def deliver(target: ManagedDevice | StrandGroup) -> bool:
             if isinstance(target, StrandGroup):
                 assert layout is not None
                 if layout.devices != target.members():

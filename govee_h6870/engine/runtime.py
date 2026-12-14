@@ -18,7 +18,7 @@ from ..rendering import RGB
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 from .config import EngineConfig
 from .designer import DesignerSession, LiveAudio
-from .device_manager import DeviceManager, H6870Device
+from .device_manager import DeviceManager, ManagedDevice
 from .driver_registry import DriverRegistry
 from .groups import VALID_ARRANGEMENTS, StrandGroup
 from .inputs import AudioInput, AudioSource, PixelInput
@@ -140,7 +140,7 @@ class EngineNotRunningError(RuntimeError):
 class RuntimeTarget:
     """A handle to one device or group for the lifetime of its registration."""
 
-    def __init__(self, engine: EngineRuntime, target: H6870Device | StrandGroup) -> None:
+    def __init__(self, engine: EngineRuntime, target: ManagedDevice | StrandGroup) -> None:
         self._engine = engine
         self._target = target
 
@@ -159,21 +159,21 @@ class RuntimeTarget:
     @property
     def is_virtual(self) -> bool:
         """Driver kind is fixed at registration, even when a write is pending."""
-        return isinstance(self._target, H6870Device) and self._target.driver_type == "virtual"
+        return isinstance(self._target, ManagedDevice) and self._target.driver_type == "virtual"
 
     def _check_registered(self, manager: DeviceManager) -> None:
         targets = manager.groups if isinstance(self._target, StrandGroup) else manager.devices
         if self._target._closed or targets.get(self.id) is not self._target:
             raise KeyError(self.id)
 
-    def _locked(self, action: Callable[[H6870Device | StrandGroup], _T]) -> _T:
+    def _locked(self, action: Callable[[ManagedDevice | StrandGroup], _T]) -> _T:
         # Close takes this same lock. Never take the inventory lock here:
         # removal holds it while waiting to close the target.
         with self._target._state_lock:
             self._check_registered(self._engine.manager)
             return action(self._target)
 
-    async def _run(self, action: Callable[[H6870Device | StrandGroup], _T]) -> _T:
+    async def _run(self, action: Callable[[ManagedDevice | StrandGroup], _T]) -> _T:
         return await self._engine._call(lambda: self._locked(action))
 
     async def _with_inventory(self, action: Callable[[DeviceManager], _T]) -> _T:
@@ -245,7 +245,7 @@ class RuntimeTarget:
             raise ValueError("Expected a speech mood string")
         ttl = _finite_number(ttl_s, "ttl_s")
 
-        def arm(target: H6870Device | StrandGroup) -> SpeechActivation:
+        def arm(target: ManagedDevice | StrandGroup) -> SpeechActivation:
             # _run checks registration and holds the state lock through both
             # reads, so a concurrent announcement cannot substitute its token.
             state = target.arm_speech(mood, ttl)
@@ -281,7 +281,7 @@ class RuntimeTarget:
             raise ValueError("Expected a boolean arm, integer k and nonempty session")
         source = "mapper:" + session
 
-        def show(target: H6870Device | StrandGroup) -> None:
+        def show(target: ManagedDevice | StrandGroup) -> None:
             if mode == "single":
                 if isinstance(target, StrandGroup):
                     count = sum(d.capabilities.calibration_pixel_count for d in target.calibration_members())
@@ -321,7 +321,7 @@ class RuntimeTarget:
         if type(clear_saved) is not bool:
             raise ValueError("Expected a boolean clear_saved")
 
-        def reset(target: H6870Device | StrandGroup) -> None:
+        def reset(target: ManagedDevice | StrandGroup) -> None:
             if clear_saved:
                 target.mapper_clear_saved()
             target.mapper_reset()
@@ -370,7 +370,7 @@ class RuntimeTarget:
 
     async def virtual_frame(self) -> tuple[RGB, ...]:
         """Read displayed pixels from a virtual device in display order."""
-        def read(target: H6870Device | StrandGroup) -> tuple[RGB, ...]:
+        def read(target: ManagedDevice | StrandGroup) -> tuple[RGB, ...]:
             if isinstance(target, StrandGroup):
                 raise ValueError("Read frames from individual virtual devices")
             return target.virtual_frame()
@@ -431,7 +431,7 @@ class EngineRuntime:
         return MappingProxyType({group.id: RuntimeTarget(self, group) for group in self.manager.ordered_groups()})
 
     def _snapshot(self, *, devices: bool = True, groups: bool = True) -> EngineSnapshot:
-        def state(target: H6870Device | StrandGroup) -> dict[str, Any]:
+        def state(target: ManagedDevice | StrandGroup) -> dict[str, Any]:
             with target._state_lock:
                 return deepcopy(target.to_dict())
 
@@ -449,7 +449,7 @@ class EngineRuntime:
 
     async def control_snapshot(self) -> ControlSnapshot:
         """Capture one inventory order and bind controls without polling drivers."""
-        def capture(device: H6870Device) -> DeviceControl:
+        def capture(device: ManagedDevice) -> DeviceControl:
             with device._state_lock:
                 r, g, b = device.rgb
                 return DeviceControl(

@@ -1,4 +1,4 @@
-"""Multi-strand Govee H6870 controller, 30-50 FPS stream engine, and mode arbitrator."""
+"""Managed strands, real-time streaming and source arbitration."""
 
 from __future__ import annotations
 
@@ -38,7 +38,8 @@ from .presets import PresetStore
 from .readback import ReadbackState, read_status
 from .recovery import RecoveryEdit, RecoveryPlan, RecoveryPolicy, observe_reply, plan_edit, valid_deadline
 from .registration import (
-    DriverConfig, copy_config, physical_config, plan_inventory, slugify_id as slugify_id,
+    DriverConfig, discovery_registration, inventory_entry, lan_registration, match_registration,
+    plan_inventory, slugify_id as slugify_id,
     validate_device_entry as validate_device_entry, validate_device_metadata, virtual_config,
 )
 from .speech import SpeechOverride, new_speech_override, speech_mood
@@ -47,7 +48,7 @@ from .streaming import StreamEvent, StreamRunner, StreamStatus
 _LOGGER = logging.getLogger(__name__)
 
 
-_Owner = TypeVar("_Owner", bound="H6870Device | DeviceManager")
+_Owner = TypeVar("_Owner", bound="ManagedDevice | DeviceManager")
 _Params = ParamSpec("_Params")
 _Result = TypeVar("_Result")
 
@@ -63,8 +64,8 @@ def serialized(
     return locked
 
 
-class H6870Device:
-    """Authoritative state machine & streaming worker for one Govee H6870 strand."""
+class ManagedDevice:
+    """State machine and streaming worker for one managed driver."""
 
     def __init__(
         self,
@@ -73,7 +74,7 @@ class H6870Device:
         name: str,
         catalog: OnboardScenes,
         data_dir: Path,
-        on_change: Callable[[H6870Device], None],
+        on_change: Callable[[ManagedDevice], None],
         sku: str = "H6870",
         reverse: bool = False,
         turns: float = 11.0,
@@ -81,7 +82,7 @@ class H6870Device:
         default_fps: int = 30,
         max_fps: int = 50,
         preset_store: PresetStore | None = None,
-        request_readback: Callable[[H6870Device], None] | None = None,
+        request_readback: Callable[[ManagedDevice], None] | None = None,
         *,
         driver: DeviceDriver | None = None,
         driver_config: DriverConfig | None = None,
@@ -1205,7 +1206,7 @@ class H6870Device:
             raise CalibrationConflictError("Camera calibration requires a known address layout")
         return layout
 
-    def calibration_members(self) -> tuple[H6870Device, ...]:
+    def calibration_members(self) -> tuple[ManagedDevice, ...]:
         """Validate the layout before a camera solver or beacon session starts."""
         if self._closed:
             raise ValueError("Device has been removed")
@@ -1324,8 +1325,12 @@ class H6870Device:
                 self._output.close()
 
 
+# Preserve direct construction and isinstance checks for existing applications.
+H6870Device = ManagedDevice
+
+
 class DeviceManager:
-    """Manages one or more H6870 strands and broadcasts state changes to async listeners."""
+    """Manages device registrations and broadcasts state changes to async listeners."""
 
     def __init__(
         self, options: dict[str, Any], data_dir: Path, *, drivers: DriverRegistry | None = None,
@@ -1340,12 +1345,12 @@ class DeviceManager:
         self.data_dir = data_dir
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.preset_store = PresetStore(self.data_dir)
-        self.devices: dict[str, H6870Device] = {}
+        self.devices: dict[str, ManagedDevice] = {}
         self.groups: dict[str, StrandGroup] = {}
         self._state_lock = threading.RLock()  # Serialize device & group registration.
         self._groups_io_lock = threading.Lock()  # Serialize groups.json persistence across threads.
-        self.request_readback: Callable[[H6870Device], None] | None = None
-        self._inventory: tuple[H6870Device, ...] = ()
+        self.request_readback: Callable[[ManagedDevice], None] | None = None
+        self._inventory: tuple[ManagedDevice, ...] = ()
         self._group_order: tuple[StrandGroup, ...] = ()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
@@ -1366,7 +1371,7 @@ class DeviceManager:
         for stream in streams:
             stream.close()
 
-    def _schedule_readback(self, device: H6870Device) -> None:
+    def _schedule_readback(self, device: ManagedDevice) -> None:
         # Devices may be registered before maintenance starts or outlive it.
         callback = self.request_readback
         if callback is not None:
@@ -1414,7 +1419,7 @@ class DeviceManager:
 
         post_to_loop(loop, _put)
 
-    def _broadcast_device(self, dev: H6870Device) -> None:
+    def _broadcast_device(self, dev: ManagedDevice) -> None:
         if self.devices.get(dev.id) is not dev:
             return
         self.broadcast("device_update", {"device": dev.to_dict()})
@@ -1495,7 +1500,7 @@ class DeviceManager:
                 return label[:-len(preset_name)] + DEFAULT_VISUALIZER
             return label
 
-        targets: list[H6870Device | StrandGroup] = [*self.ordered_devices(), *self.ordered_groups()]
+        targets: list[ManagedDevice | StrandGroup] = [*self.ordered_devices(), *self.ordered_groups()]
         for target in targets:
             # Wait for a command that already resolved the deleted preset.
             # Never hold the store lock while waiting for a controller.
@@ -1535,42 +1540,25 @@ class DeviceManager:
     def _devices_file(self) -> Path:
         return self.data_dir / "devices.json"
 
-    def _save_inventory(self, devices: tuple[H6870Device, ...], *,
-                        updated: H6870Device | None = None, **changes: Any) -> None:
+    def _save_inventory(self, devices: tuple[ManagedDevice, ...], *,
+                        updated: ManagedDevice | None = None, **changes: Any) -> None:
         rows = []
         for dev in devices:
-            row = {
-                "device_id": dev.id, "name": dev.name,
-                "reverse": dev.reverse, "turns": dev.turns, "top_down": dev.top_down,
-            }
-            if dev.driver_type == "virtual":
-                row.update(driver="virtual", pixel_count=dev.capabilities.pixel_count)
-            elif dev.driver_type == "h6870":
-                row.update(ip=dev.ip, hardware_id=dev.hardware_id, sku=dev.sku)
-            else:
-                row.update(driver=dev.driver_type, options=dev._driver_options)
+            row = inventory_entry(dev)
             if dev is updated:
                 row.update(changes)
             rows.append(row)
         atomic_write_json(self._devices_file(), rows)
 
-    def add_device(self, row: dict[str, Any]) -> H6870Device:
+    def add_device(self, row: dict[str, Any]) -> ManagedDevice:
         """Register one configuration using the same preflight as startup."""
         with self._registration_lock:
             with self._state_lock:
                 inventory = self._inventory
             cfg, = plan_inventory([row], [], (d.id for d in inventory), drivers=self._drivers)
-            if cfg.driver == "h6870" and row.get("device_id") is not None:
-                # An explicit ID requests a new registration. Never substitute
-                # another handle or update its address behind the caller's back.
-                for device in inventory:
-                    if device.driver_type == "h6870" and (
-                        device.ip == cfg.ip or (cfg.hardware_id and device.hardware_id == cfg.hardware_id)
-                    ):
-                        raise ValueError(f"LAN device already registered as {device.id}")
-            return self._register_device(cfg, persist=True)
+            return self._register_device(cfg, persist=True, require_new=row.get("device_id") is not None)
 
-    def add_virtual_device(self, row: dict[str, Any], *, persist: bool = True) -> H6870Device:
+    def add_virtual_device(self, row: dict[str, Any], *, persist: bool = True) -> ManagedDevice:
         return self._register_device(virtual_config(row, drivers=self._drivers), persist=persist)
 
     def _add_device(
@@ -1584,44 +1572,32 @@ class DeviceManager:
         top_down: bool = False,
         persist: bool = True,
         hardware_id: str | None = None,
-    ) -> H6870Device:
+    ) -> ManagedDevice:
         with self._registration_lock:
-            _, address = validate_device_entry({
+            with self._state_lock:
+                devices = self.devices.copy()
+            cfg = lan_registration({
                 "ip": ip, "device_id": device_id, "hardware_id": hardware_id, "sku": sku,
                 "name": name, "reverse": reverse, "turns": turns, "top_down": top_down,
-            }, drivers=self._drivers)
-            cfg = physical_config(
-                address, device_id, name, sku, self.devices,
-                reverse=reverse, turns=turns, top_down=top_down, hardware_id=hardware_id,
-            )
+            }, devices, drivers=self._drivers)
             return self._register_device(cfg, persist=persist)
 
-    def _existing_lan_device(self, cfg: DriverConfig, *, persist: bool) -> H6870Device | None:
-        # An address can be reused after a DHCP lease expires. Only adopt it
-        # when the stored and discovered identities are compatible.
-        lan = [d for d in self._inventory if d.driver_type == "h6870"]
-        by_id = next((d for d in lan if cfg.hardware_id and d.hardware_id == cfg.hardware_id), None)
-        by_ip = next((d for d in lan if cfg.ip and d.ip == cfg.ip), None)
-        if by_ip is not None and cfg.hardware_id and by_ip is not by_id:
-            if by_id is not None or by_ip.hardware_id is not None:
-                raise ValueError(f"Conflicting hardware identity at {cfg.ip}")
-            if persist:
-                self._save_inventory(self._inventory, updated=by_ip, hardware_id=cfg.hardware_id)
-            by_ip.hardware_id = cfg.hardware_id
-        return by_id or by_ip
-
     def _register_device(
-        self, cfg: DriverConfig, *, persist: bool, prevalidated: bool = False,
-    ) -> H6870Device:
+        self, cfg: DriverConfig, *, persist: bool, prevalidated: bool = False, require_new: bool = False,
+    ) -> ManagedDevice:
         with self._registration_lock:
             if not prevalidated:
                 self._drivers._validate(cfg)
             with self._state_lock:
-                existing = self._existing_lan_device(cfg, persist=persist) if cfg.driver == "h6870" else None
+                existing = match_registration(cfg, self._inventory, require_new=require_new)
                 if existing is None and cfg.device_id in self.devices:
                     raise ValueError(f"Device ID already registered: {cfg.device_id}")
                 if existing is not None:
                     if existing.ip == cfg.ip:
+                        if cfg.hardware_id and existing.hardware_id is None:
+                            if persist:
+                                self._save_inventory(self._inventory, updated=existing, hardware_id=cfg.hardware_id)
+                            existing.hardware_id = cfg.hardware_id
                         return existing
                     if persist:
                         self._save_inventory(self._inventory, updated=existing, ip=cfg.ip)
@@ -1631,12 +1607,12 @@ class DeviceManager:
                 return existing
             return self._open_device(cfg, persist=persist)
 
-    def _open_device(self, cfg: DriverConfig, *, persist: bool) -> H6870Device:
+    def _open_device(self, cfg: DriverConfig, *, persist: bool) -> ManagedDevice:
         # The registration lock reserves the ID. Open and probe the driver
         # without holding the inventory lock, then publish the completed device.
         driver = self._drivers._create(cfg, validated=True)
         try:
-            dev = H6870Device(
+            dev = ManagedDevice(
                 driver=driver,
                 driver_config=cfg,
                 recovery=self._drivers._recovery_policy(cfg.driver),
@@ -1702,7 +1678,7 @@ class DeviceManager:
     @serialized
     def reorder_devices(self, device_ids: list[str]) -> list[dict[str, Any]]:
         by_id = {d.id: d for d in self._inventory}
-        reordered: list[H6870Device] = []
+        reordered: list[ManagedDevice] = []
         seen: set[str] = set()
         for raw_id in device_ids:
             sid = str(raw_id)
@@ -1965,25 +1941,12 @@ class DeviceManager:
         return self.list_devices()
 
     def _accept_discovery(self, driver: str, reply: Mapping[str, Any]) -> None:
-        if not isinstance(reply, Mapping) or reply.get("driver", driver) != driver:
-            raise ValueError(f"Expected a {driver} registration")
-        row = copy_config(dict(reply))
-        if driver == "h6870":
-            sku = row["sku"]
-            if not isinstance(sku, str) or (not sku.upper().startswith("H687") and self.devices):
-                return
-            identity = row["device_id"]
-            self._add_device(ip=row["ip"], device_id=identity, hardware_id=identity, sku=sku)
-            return
-
-        row["driver"] = driver
-        _, key = validate_device_entry(row, drivers=self._drivers)
         with self._registration_lock:
             with self._state_lock:
-                existing = self.devices.get(key)
-                if existing is not None and existing.driver_type == driver:
-                    return  # Retain the user's settings across repeated scans.
-            self.add_device(row)
+                devices = self.devices.copy()
+            cfg = discovery_registration(driver, reply, devices, drivers=self._drivers)
+            if cfg is not None:
+                self._register_device(cfg, persist=True)
 
     def run_discovery(self, timeout: float = 2.5, *, driver: str | None = None) -> list[dict[str, Any]]:
         return self._scan_devices(self._drivers._discovery_services(driver, timeout), timeout)
@@ -1998,7 +1961,7 @@ class DeviceManager:
                         _LOGGER.warning("Skipping invalid %s discovery reply: %s", name, exc)
         return self.list_devices()
 
-    def ordered_devices(self) -> list[H6870Device]:
+    def ordered_devices(self) -> list[ManagedDevice]:
         return list(self._inventory)
 
     def list_devices(self) -> list[dict[str, Any]]:

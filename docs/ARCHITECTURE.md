@@ -8,7 +8,7 @@ flowchart LR
     API --> Runtime["EngineRuntime"]
     API --> Speech["Optional Home Assistant speech adapter"]
     Speech --> HA["Supervisor API"]
-    Runtime --> Engine["DeviceManager and H6870Device"]
+    Runtime --> Engine["DeviceManager and ManagedDevice"]
     Music["Sendspin and WLED AudioSync"] -->|Audio inputs| Runtime
     Pixels["DDP and Art-Net"] -->|Pixel input| Runtime
     WLED["WLED controls"] -->|Snapshots and commands| Runtime
@@ -118,7 +118,7 @@ An H6870 can accept power and brightness while ignoring a solid color sent too s
 
 The driver tracks the last power command separately from subsequent status replies. During startup, an early off reply followed by an on reply preserves the original wake deadline. If the last reply still says off, the next solid color command allows a full 450 ms for startup. An explicit power-off clears the old deadline. The driver then waits for an off observation or a new power command before trusting an on reply for timing. Replies from polls that began before a newer power command or address change cannot update this timing state.
 
-A caller can pass a driver to `H6870Device(..., driver=driver)` without opening a LAN socket. Its frame size must match its capabilities. The strand sets the driver's reversal flag from its configuration, serializes writes, and closes the driver on shutdown. A status read can overlap writes or shutdown. The engine discards late replies and treats malformed observations as missed polls. Solid colors, white and onboard scenes must leave frame mode and turn power on. The [driver tests](../tests/test_drivers.py) exercise this path with a 37-pixel in-memory output.
+All drivers share the same `ManagedDevice` state machine. The public `H6870Device` name remains an alias of this class for existing constructors and type checks. The [LAN identity rules](../govee_h6870/engine/h6870_identity.py) handle address validation, ID allocation and conflict detection before the manager commits inventory changes. A caller can pass a driver to `ManagedDevice(..., driver=driver)` without opening a LAN socket. Its frame size must match its capabilities. The strand sets the driver's reversal flag from its configuration, serializes writes, and closes the driver on shutdown. A status read can overlap writes or shutdown. The engine discards late replies and treats malformed observations as missed polls. Solid colors, white and onboard scenes must leave frame mode and turn power on. The [driver tests](../tests/test_drivers.py) exercise this path with a 37-pixel in-memory output.
 
 [VirtualDriver](../govee_h6870/outputs.py) is a managed RGB strand. It starts off, has no network address and retains only the latest logical frame. Its `last_frame` property shows the displayed colors after reversal and brightness scaling. Power-off displays black. Reading the frame does not open a socket or poll the device.
 
@@ -182,7 +182,7 @@ Return an iterable of registration objects, even for a single result. The engine
 
 ## Device state and frame sources
 
-`DeviceManager` holds the strand registry and publishes updates to WebSocket subscribers. Each `H6870Device` holds the engine's view of the strand and shares one driver and I/O lock across local streams, live sources and manual commands. On registration it tries to read device status when supported. A strand without readback is available immediately. It starts in the off state until activated, tracks subsequent power changes locally and leaves `last_seen` unset and `reported_state` empty. Later state changes generally reflect what the engine has sent to the controller.
+`DeviceManager` holds the strand registry and publishes updates to WebSocket subscribers. Each `ManagedDevice` holds the engine's view of the strand and shares one driver and I/O lock across local streams, live sources and manual commands. On registration it tries to read device status when supported. A strand without readback is available immediately. It starts in the off state until activated, tracks subsequent power changes locally and leaves `last_seen` unset and `reported_state` empty. Later state changes generally reflect what the engine has sent to the controller.
 
 An onboard scene is uploaded and activated with `ptReal`. The controller then runs the effect. For streamed effects, the engine renders one RGB value per logical pixel. The H6870 driver maps its 250 colors to 243 addressable entries and sends `razer` frames. The default target is 30 FPS. The strand setting allows 5 FPS up to the configured maximum, which defaults to 50 FPS. Groups accept 10–50 FPS. Actual throughput depends on the host and workload.
 

@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
-from collections.abc import Container, Iterable
+from collections.abc import Container, Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass, field
-import ipaddress
 import json
 import re
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
+
+from .h6870_identity import (
+    match_lan_device, resolve_identity, slugify_id as slugify_id, validate_address, validate_identities,
+)
+
+if TYPE_CHECKING:
+    from .device_manager import ManagedDevice
 
 _T = TypeVar("_T")
 BUILTIN_DRIVERS = frozenset({"h6870", "virtual"})
@@ -40,10 +46,6 @@ class DriverConfig:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "options", copy_config(self.options))
-
-
-def slugify_id(raw: str) -> str:
-    return "".join(ch.lower() if ch.isalnum() else "_" for ch in raw).strip("_")
 
 
 def validate_device_metadata(row: dict[str, Any]) -> None:
@@ -93,41 +95,7 @@ def validate_device_entry(
         if type(count) is not int or not 1 <= count <= 4096:
             raise ValueError("Virtual pixel_count must be an integer from 1 to 4096")
         return "virtual", device_id
-    if "pixel_count" in row:
-        raise ValueError("Only virtual devices accept pixel_count")
-    for key in ("device_id", "hardware_id", "sku"):
-        value = row.get(key)
-        if key not in row or (value is None and key != "sku"):
-            continue
-        if not isinstance(value, str) or not value.strip():
-            raise ValueError(f"Expected a nonempty {key}")
-    if device_id is not None and (
-        not device_id.isascii() or not device_id.isprintable()
-        or not slugify_id(device_id) or slugify_id(device_id).startswith("group_")
-    ):
-        raise ValueError("Invalid or reserved device_id")
-    ip = row.get("ip")
-    if not isinstance(ip, str) or not ip.strip():
-        raise ValueError("ip is required for an H6870 device")
-    addr = ipaddress.IPv4Address(ip.strip())
-    if addr.is_multicast or addr.is_unspecified or addr.is_reserved:
-        raise ValueError(f"Invalid IPv4 address: {ip!r}")
-    return "h6870", str(addr)
-
-
-def _physical_identity(ip: str, device_id: str | None, used: Container[str]) -> tuple[str, str]:
-    """Use the same ID allocation during inventory validation and registration."""
-    raw = (device_id or ip).replace(":", "").replace(".", "")
-    suffix = slugify_id(raw)[-4:].strip("_") or slugify_id(ip.replace(".", ""))[-4:]
-    stem = slugify_id(device_id or f"h6870_{suffix}")
-    candidate = stem
-    if candidate in used:
-        candidate = f"{stem}_{suffix}"
-        index = 2
-        while candidate in used:
-            candidate = f"{stem}_{suffix}_{index}"
-            index += 1
-    return candidate, suffix
+    return driver, validate_address(row)
 
 
 def _validate_options(value: Any) -> None:
@@ -165,19 +133,7 @@ def plan_inventory(
         entries.append(entry)
     entries.extend(configured.values())
 
-    addresses: set[str] = set()
-    hardware_ids: set[str] = set()
-    for entry in entries:
-        if entry.get("driver", "h6870") == "h6870":
-            address = entry["ip"].strip()
-            if address in addresses:
-                raise ValueError(f"Duplicate physical IP: {address}")
-            addresses.add(address)
-            hardware_id = entry.get("hardware_id")
-            if hardware_id is not None:
-                if hardware_id in hardware_ids:
-                    raise ValueError(f"Duplicate hardware ID: {hardware_id}")
-                hardware_ids.add(hardware_id)
+    validate_identities(entries)
 
     # Check the entire merged inventory before constructing any LAN client.
     # Resolve physical IDs first so virtual collisions fail in either order.
@@ -232,8 +188,73 @@ def physical_config(
     ip: str, device_id: str | None, name: str | None, sku: str, used: Container[str], *,
     reverse: bool, turns: float, top_down: bool, hardware_id: str | None,
 ) -> DriverConfig:
-    resolved, suffix = _physical_identity(ip, device_id, used)
+    resolved, suffix = resolve_identity(ip, device_id, used)
     return DriverConfig(
         "h6870", resolved, (name or f"Govee {sku} ({suffix.upper()})").strip()[:80], sku,
         reverse=reverse, turns=turns, top_down=top_down, ip=ip, hardware_id=hardware_id,
     )
+
+
+def inventory_entry(device: ManagedDevice) -> dict[str, Any]:
+    """Serialize a registration in the same format accepted by plan_inventory."""
+    row: dict[str, Any] = {
+        "device_id": device.id, "name": device.name,
+        "reverse": device.reverse, "turns": device.turns, "top_down": device.top_down,
+    }
+    if device.driver_type == "virtual":
+        row.update(driver="virtual", pixel_count=device.capabilities.pixel_count)
+    elif device.driver_type == "h6870":
+        # Rows predating driver selection have no driver field.
+        row.update(ip=device.ip, hardware_id=device.hardware_id, sku=device.sku)
+    else:
+        row.update(driver=device.driver_type, options=device._driver_options)
+    return row
+
+
+def match_registration(
+    cfg: DriverConfig, inventory: Iterable[ManagedDevice], *, require_new: bool,
+) -> ManagedDevice | None:
+    """Only LAN registrations support identifying an existing device by address."""
+    if cfg.driver != "h6870":
+        return None
+    return match_lan_device(cfg, inventory, require_new=require_new)
+
+
+def lan_registration(
+    row: dict[str, Any], used: Container[str], *, drivers: Container[str],
+) -> DriverConfig:
+    """Legacy LAN adds and discovery treat device_id as a suggested name."""
+    driver, address = validate_device_entry(row, drivers=drivers)
+    if driver != "h6870":
+        raise ValueError("Expected an H6870 device")
+    return physical_config(
+        address, row.get("device_id"), row.get("name"), row.get("sku", "H6870"), used,
+        reverse=row.get("reverse", False), turns=row.get("turns", 11.0),
+        top_down=row.get("top_down", False), hardware_id=row.get("hardware_id"),
+    )
+
+
+def discovery_registration(
+    driver: str, reply: Mapping[str, Any], devices: Mapping[str, ManagedDevice], *, drivers: Container[str],
+) -> DriverConfig | None:
+    """Resolve discovery against a stable inventory without opening any drivers."""
+    if not isinstance(reply, Mapping) or reply.get("driver", driver) != driver:
+        raise ValueError(f"Expected a {driver} registration")
+    row = copy_config(dict(reply))
+    if driver == "h6870":
+        sku = row.get("sku")
+        if not isinstance(sku, str) or (not sku.upper().startswith("H687") and devices):
+            return None
+        identity = row.get("device_id")
+        return lan_registration(
+            {"ip": row.get("ip"), "sku": sku, "device_id": identity, "hardware_id": identity},
+            devices, drivers=drivers,
+        )
+
+    row["driver"] = driver
+    _, key = validate_device_entry(row, drivers=drivers)
+    existing = devices.get(key)
+    if existing is not None and existing.driver_type == driver:
+        return None  # Preserve settings when a provider returns the same device.
+    cfg, = plan_inventory([row], [], devices, drivers=drivers)
+    return cfg

@@ -33,6 +33,11 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             devices=[{"driver": "virtual", "device_id": "desk", "pixel_count": 12}],
         )
 
+    async def test_managed_device_preserves_the_legacy_class_identity(self):
+        self.assertIs(engine.H6870Device, engine.ManagedDevice)
+        async with engine.EngineRuntime(self.config) as runtime:
+            self.assertIs(type(runtime.manager.devices["desk"]), engine.ManagedDevice)
+
     def test_calibration_contract_is_available_to_external_drivers(self):
         layout = engine.CalibrationLayout.one_to_one(12)
         caps = engine.DeviceCapabilities(12, calibration_layout=layout)
