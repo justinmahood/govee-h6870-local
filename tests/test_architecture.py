@@ -112,6 +112,10 @@ class TestPublicLibrarySurface(unittest.TestCase):
                                 PACKAGE / "effects/mapper_sfm.py", PACKAGE / "_legacy_calibration.py",
                             }:
                                 self.assertNotIn(module, {"govee_h6870.outputs", "govee_h6870.protocol"})
+                            if module == "govee_h6870._h6870_output":
+                                self.assertEqual(source, PACKAGE / "outputs.py")
+                            if module == "govee_h6870.engine.h6870_recovery":
+                                self.assertEqual(source, PACKAGE / "engine/builtin_drivers.py")
                             if source in shared and module == "govee_h6870.protocol":
                                 self.assertIn(source, {PACKAGE / "engine/builtin_drivers.py", PACKAGE / "_h6870_output.py"})
                             if source in shared and module in libraries and symbol is not None:

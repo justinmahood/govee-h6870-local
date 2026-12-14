@@ -79,12 +79,14 @@ engine-env/bin/python -I - <<'PY'
 from importlib.util import find_spec
 import sys
 import govee_h6870_engine as engine
-from govee_h6870_engine.outputs import VirtualDriver
+from govee_h6870_engine import outputs
 
 for name in ("govee_h6870", "govee_h6870_control", "govee_h6870_bridges"):
     assert find_spec(name) is None, name
 assert engine.DriverRegistry().enabled_builtins == {"virtual"}
-assert VirtualDriver(7).pixel_count == 7
+assert {"H6870Device", "ManagedDevice"} <= set(engine.__all__)
+assert outputs.VirtualDriver(7).pixel_count == 7
+assert not hasattr(outputs, "H6870Driver")
 for name in engine.__all__:
     getattr(engine, name)
 for name in ("protocol", "_h6870_output", "engine.h6870_recovery"):
@@ -93,6 +95,24 @@ PY
 engine-env/bin/python -I -m unittest discover -s tests -p test_engine_consumer.py
 engine-env/bin/python -I rgb_output.py
 engine-env/bin/python -I standalone_engine.py
+
+# A leftover namespace directory must not prevent a virtual-only startup.
+engine-env/bin/python -I - <<'PY'
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as tmp:
+    Path(tmp, "govee_h6870_control").mkdir()
+    sys.path.insert(0, tmp)
+    import govee_h6870_engine as engine
+    from govee_h6870_engine import outputs
+
+    assert engine.DriverRegistry().enabled_builtins == {"virtual"}
+    assert not hasattr(outputs, "H6870Driver")
+    assert "govee_h6870_control" not in sys.modules
+    assert outputs.VirtualDriver(7).pixel_count == 7
+PY
 
 # A broken installed library must not be mistaken for an absent one.
 engine-env/bin/python -I - <<'PY'
@@ -123,7 +143,7 @@ from pathlib import Path
 import tarfile
 import govee_h6870_control as control
 import govee_h6870_engine as engine
-from govee_h6870_engine import protocol
+from govee_h6870_engine import outputs, protocol
 import govee_h6870_rendering as rendering
 from govee_h6870_rendering import FrameOutput
 from govee_h6870_rendering.audio_features import AudioState
@@ -161,6 +181,7 @@ assert engine.AudioState is AudioState
 assert engine.FrameOutput is FrameOutput
 assert engine.rendering.PALETTES is rendering.PALETTES
 assert engine.DriverRegistry().enabled_builtins == {"virtual", "h6870"}
+assert hasattr(outputs, "H6870Driver")
 assert protocol.GoveeLanClient is control.GoveeLanClient
 assert protocol.PALETTES is control.PALETTES
 assert protocol.SceneCatalog is control.SceneCatalog

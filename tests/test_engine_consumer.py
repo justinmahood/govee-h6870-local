@@ -12,7 +12,8 @@ from xml.etree import ElementTree
 
 if find_spec("govee_h6870") is None:
     import govee_h6870_engine as engine
-    if find_spec("govee_h6870_control") is None:
+    control_spec = find_spec("govee_h6870_control")
+    if control_spec is None or control_spec.origin is None:
         SceneCatalog = None
     else:
         from govee_h6870_control import SceneCatalog
@@ -39,19 +40,33 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
 
     async def test_default_drivers_follow_the_installation(self):
         registry = engine.DriverRegistry()
+        lan = {"ip": "192.0.2.1"}
+        names = {"h6870", "panel"}
         if SceneCatalog is not None:
             self.assertEqual(registry.enabled_builtins, {"virtual", "h6870"})
-            self.assertEqual(engine.validate_device_entry({"ip": "192.0.2.1"}), ("h6870", "192.0.2.1"))
+            self.assertEqual(engine.validate_device_entry(lan), ("h6870", lan["ip"]))
+            self.assertEqual(engine.validate_device_entry(lan, drivers=names), ("h6870", lan["ip"]))
             return
 
         self.assertEqual(registry.enabled_builtins, {"virtual"})
         with self.assertRaisesRegex(ValueError, "reserved"):
             registry.register("h6870", Mock())
         hint = r"govee-h6870-engine\[h6870\]"
+        for builtins in (("h6870",), ("virtual", "h6870")):
+            with self.subTest(builtins=builtins), self.assertRaisesRegex(ValueError, hint):
+                engine.DriverRegistry(builtins=builtins)
         with self.assertRaisesRegex(ValueError, hint):
-            engine.DriverRegistry(builtins=("h6870",))
+            engine.validate_device_entry(lan)
         with self.assertRaisesRegex(ValueError, hint):
-            engine.validate_device_entry({"ip": "192.0.2.1"})
+            engine.validate_device_entry(lan, drivers=names)
+
+        for row in (lan, {"driver": "h6870", **lan}):
+            seeded = engine.RuntimeConfig(data_dir=self.config.data_dir, devices=[*self.config.devices, row])
+            with (self.subTest(row=row), patch("socket.socket", side_effect=AssertionError("Unexpected LAN access")),
+                  self.assertRaisesRegex(ValueError, hint)):
+                await engine.EngineRuntime(seeded).start()
+            self.assertFalse((seeded.data_dir / "devices.json").exists())
+
         self.config.auto_discover = True
         with patch("socket.socket", side_effect=AssertionError("Unexpected LAN access")):
             async with engine.EngineRuntime(self.config) as runtime:
@@ -364,8 +379,10 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             async with engine.EngineRuntime(config, drivers=engine.DriverRegistry(builtins=())) as runtime:
                 self.assertFalse(runtime.devices)
                 self.assertEqual(await runtime.discover(), [])
-                with self.assertRaisesRegex(ValueError, "No discovery service"):
+                with self.assertRaisesRegex(ValueError, "No discovery service") as error:
                     await runtime.discover(driver="h6870")
+                if SceneCatalog is not None:
+                    self.assertNotIn("govee-h6870-engine[h6870]", str(error.exception))
 
     async def test_disabled_seed_is_rejected_before_factories_or_discovery(self):
         registry = engine.DriverRegistry(builtins=())
@@ -391,8 +408,10 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
         original = '[{"driver": "panel", "device_id": "wall"}, {"ip": "192.0.2.1"}]'
         inventory.write_text(original)
         with (patch("socket.socket", side_effect=AssertionError("Unexpected LAN access")),
-              self.assertRaisesRegex(ValueError, "Unknown device driver.*h6870")):
+              self.assertRaisesRegex(ValueError, "Unknown device driver.*h6870") as error):
             await engine.EngineRuntime(self.config, drivers=registry).start()
+        if SceneCatalog is not None:
+            self.assertNotIn("govee-h6870-engine[h6870]", str(error.exception))
         create.assert_not_called()
         self.assertEqual(inventory.read_text(), original)
 

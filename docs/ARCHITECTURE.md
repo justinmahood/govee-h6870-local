@@ -100,7 +100,7 @@ assert preview.last_frame is not None
 print(preview.last_frame[:3])
 ```
 
-`VirtualOutput` retains only the latest frame in memory. [H6870Output](../govee_h6870/outputs.py) takes an already armed LAN client. It reverses the logical colors when configured, then uses the control library's mapping to pair the correct LEDs at each end. The managed driver reuses this mapping for logical frames. Camera calibration addresses the 243 controller pixels directly and bypasses both reversal and pairing.
+`VirtualOutput` retains only the latest frame in memory. [H6870Output](../govee_h6870/_h6870_output.py) takes an already armed LAN client. It reverses the logical colors when configured, then uses the control library's mapping to pair the correct LEDs at each end. The managed driver reuses this mapping for logical frames. Camera calibration addresses the 243 controller pixels directly and bypasses both reversal and pairing.
 
 ## Managed devices
 
@@ -142,7 +142,7 @@ An embedded application can supply a `DriverRegistry` to `EngineRuntime`. Import
 
 Select the drivers the host supports when constructing its registry. Use `DriverRegistry(builtins=("virtual",))` for virtual and application drivers or `DriverRegistry(builtins=())` for application drivers alone. With `h6870` disabled, automatic and manual discovery still run registered providers but never scan for Govee devices. LAN registration is unavailable. Disabled names remain reserved. The engine rejects a disabled driver in the initial or saved inventory before opening any drivers. Supply the registry on every restart.
 
-In the standalone engine, the [installation adapter](../govee_h6870/standalone/govee_h6870_engine/_installation.py) checks for the control package when Python first imports the engine. A missing package leaves the virtual driver available. An import error inside an installed package propagates. A saved or configured LAN entry without control fails preflight with an installation hint. The bundled application uses its own copy of control regardless of which standalone wheels are installed.
+In the standalone engine, the [installation adapter](../govee_h6870/standalone/govee_h6870_engine/_installation.py) checks for the control package when Python first imports the engine. A missing package or an empty namespace directory left after uninstall leaves the virtual driver available. An import error inside an installed package propagates. A saved or configured LAN entry without control fails preflight with an installation hint. The bundled application uses its own copy of control regardless of which standalone wheels are installed.
 
 The engine binds built-in factories and the onboard scene catalog together in `engine/builtin_drivers.py`. H6870 currently supplies the only onboard catalog. Disabling it skips loading that catalog and returns empty scenes and favorites. This selection is independent of the current device inventory. Rendered effects, presets and palettes remain available.
 
