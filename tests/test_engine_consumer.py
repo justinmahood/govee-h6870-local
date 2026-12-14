@@ -51,6 +51,102 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             with self.subTest(kind=kind, points=points), self.assertRaises(ValueError):
                 engine.DisplayLayout(kind, points)
 
+    def test_display_bindings_are_immutable_distinct_and_complete(self):
+        points = [(0, 0, 0.5)] * 2
+        ids, labels = ["a", "b"], ["Desk", "Desk"]
+        layout = engine.DisplayLayout("area", points, ids, labels)
+        ids.clear()
+        labels.clear()
+        self.assertEqual(layout.output_ids, ("a", "b"))
+        self.assertEqual(layout.labels, ("Desk", "Desk"))
+        for bad in (["a"], ["a", "a"], ["a", None], ["a", " "], "ab"):
+            with self.subTest(ids=bad), self.assertRaises(ValueError):
+                engine.DisplayLayout("area", points, bad)
+
+    async def test_engine_positions_follow_outputs_across_reverse_restart_and_replacement(self):
+        registry = engine.DriverRegistry()
+        ids = ["a", "b"]
+        defaults = [(0, 0, 0.5)] * 2
+        registry.register("fixture", lambda cfg: VirtualDriver(
+            2, display_layout=engine.DisplayLayout("area", defaults, ids, ids)))
+        self.config.devices.append({"driver": "fixture", "device_id": "room"})
+        async with engine.EngineRuntime(self.config, drivers=registry) as runtime:
+            target = runtime.devices["room"]
+            revision = (await target.map_info())["placement"]["revision"]
+            for invalid in ([], [[0, 0, 1]], [[0, 0, 1], [1.1, 0, 1]], [None, None],
+                            [[0, True, 0], [0, 1, 0]], [[0, 0, float("nan")]] * 2):
+                with self.subTest(points=invalid), self.assertRaises(ValueError):
+                    await target.set_layout(invalid, revision=revision)
+            with self.assertRaises(ValueError):
+                await runtime.devices["desk"].set_layout(defaults, revision=revision)
+            positions = [[-1, 0, 1], [1, 0, 0]]
+            saved = await target.set_layout(positions, revision=revision)
+            positions[0][0] = 0
+            self.assertEqual(saved["source"], "engine")
+            self.assertEqual(saved["leds"][0]["x"], -1)
+            with self.assertRaises(engine.LayoutConflictError):
+                await target.set_layout(None, revision=revision)
+            await target.reset_calibration(clear_saved=True)
+            await target.update_config({"reverse": True})
+            rev = await target.map_info()
+            self.assertEqual(rev["source"], "engine")
+            self.assertEqual(rev["leds"][0]["x"], 1)
+            self.assertEqual(rev["placement"]["labels"], ["b", "a"])
+            with self.assertRaises(engine.LayoutConflictError):
+                await target.set_layout(None, revision=saved["placement"]["revision"])
+            await target.set_layout([[0.8, 0, 0], [-1, 0, 1]], revision=rev["placement"]["revision"])
+            await target.update_config({"reverse": False})
+        self.config.devices.clear()
+        ids.reverse()
+        async with engine.EngineRuntime(self.config, drivers=registry) as runtime:
+            target = runtime.devices["room"]
+            info = await target.map_info()
+            self.assertEqual([p["x"] for p in info["leds"]], [0.8, -1])
+            self.assertFalse(info["placement"]["stale"])
+            with self.assertRaises(engine.LayoutConflictError):
+                await target.set_layout(None, revision=rev["placement"]["revision"])
+        ids[0] = "replacement"
+        async with engine.EngineRuntime(self.config, drivers=registry) as runtime:
+            target = runtime.devices["room"]
+            info = await target.map_info()
+            self.assertEqual(info["source"], "driver")
+            self.assertTrue(info["placement"]["stale"])
+            rev = info["placement"]["revision"]
+            with self.assertRaises(engine.LayoutConflictError):
+                await target.set_layout(defaults, revision=rev)
+            restored = await target.set_layout(None, revision=rev)
+            self.assertFalse(restored["placement"]["stale"])
+            self.assertFalse((self.config.data_dir / "layout_room.json").exists())
+
+    async def test_running_device_and_group_pick_up_placement_without_restarting(self):
+        registry = engine.DriverRegistry()
+        output = VirtualDriver(1, display_layout=engine.DisplayLayout("point", [(0, 0, 0.5)], ["bulb"]))
+        registry.register("lamp", lambda cfg: output)
+        self.config.devices.append({"driver": "lamp", "device_id": "lamp"})
+        renderers = []
+
+        def build(points, *_):
+            renderers.append(points)
+            return lambda t: [(round(z * 200), 0, 0) for _, _, z in points]
+
+        async def wait_for_red(value):
+            async with asyncio.timeout(3):
+                while output.last_frame[0][0] != value:
+                    await asyncio.sleep(0.01)
+
+        with patch.dict(STREAM_EFFECTS, {"3D: Placement test": build}):
+            async with engine.EngineRuntime(self.config, drivers=registry) as runtime:
+                lamp = runtime.devices["lamp"]
+                room = await runtime.create_group(name="Room", member_ids=["lamp", "desk"])
+                for i, (target, start, end, height) in enumerate(((lamp, 100, 180, 0.9), (room, 90, 20, 0.2))):
+                    await target.command({"effect": "3D: Placement test"})
+                    await wait_for_red(start)
+                    rev = (await lamp.map_info())["placement"]["revision"]
+                    await lamp.set_layout([[0, 0, height]], revision=rev)
+                    await wait_for_red(end)
+                    self.assertEqual(len(renderers), i + 1)
+                    await target.command({"stop_effect": True})
+
     async def test_display_geometry_survives_edits_restart_and_group_composition(self):
         registry = engine.DriverRegistry()
         layouts = {

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 from uuid import UUID
 
 from .engine import DeviceCapabilities, DisplayLayout, DriverConfig, DriverRegistry, Frame, RGB
@@ -22,8 +24,19 @@ class HueAreaDriver:
         self.pixel_count = len(area.channels)
         # Hue positions are centered on the room. Engine height starts at zero.
         points = tuple((x, y, (z + 1) / 2) for x, y, z in (ch.position for ch in area.channels))
+        ids: tuple[str, ...] = ()
+        labels: tuple[str, ...] = ()
+        # Channel numbers route frames, but can be reassigned when an area
+        # changes. Only offer editing if every segment has an unambiguous ID.
+        members = [ch.members for ch in area.channels]
+        if all(members) and len(set(members)) == len(members):
+            ids = tuple(hashlib.sha256(json.dumps(group).encode()).hexdigest() for group in members)
+            try:
+                labels = bridge.channel_labels(area)
+            except (OSError, AttributeError, KeyError, TypeError):
+                labels = tuple(f"Channel {ch.id}" for ch in area.channels)
         self.capabilities = DeviceCapabilities(
-            self.pixel_count, display_layout=DisplayLayout("area", points),
+            self.pixel_count, display_layout=DisplayLayout("area", points, output_ids=ids, labels=labels),
         )
 
     def _check_open(self) -> None:

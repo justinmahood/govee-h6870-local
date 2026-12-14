@@ -19,7 +19,7 @@ from ..bridges import BridgeConfig, BridgeServices, DdpArtnetReceiver, SendspinV
 from ..bridges.ha_speech import HomeAssistantSpeech, PlaybackError, SpeechUnavailable
 from ..engine import (
     CalibrationConflictError, DeviceManager, DriverRegistry, EngineConfig, EngineNotRunningError, EngineRuntime,
-    GroupCommandError, RuntimeTarget, parse_cli_args, validate_device_entry,
+    GroupCommandError, LayoutConflictError, RuntimeTarget, parse_cli_args, validate_device_entry,
 )
 from ..rendering.audio import SPEECH_MOODS
 from ..rendering.composer import STARTER_TEMPLATES, designer_schema_dict
@@ -381,6 +381,23 @@ def create_app(
     async def handle_device_map(req: web.Request) -> web.Response:
         return await _target_map(req, "device")
 
+    async def handle_device_layout(req: web.Request) -> web.Response:
+        try:
+            target = runtime.devices[req.match_info["id"]]
+            body = await _json_object(req)
+            if body.keys() != {"revision", "points"}:
+                raise ValueError("Expected revision and points. Use null points to restore driver positions.")
+            layout = await target.set_layout(body["points"], revision=body["revision"])
+            return web.json_response(layout)
+        except KeyError:
+            return web.json_response({"error": "Device not found"}, status=404)
+        except LayoutConflictError as exc:
+            return web.json_response({"error": str(exc)}, status=409)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except OSError:
+            return web.json_response({"error": "Could not save the device layout"}, status=500)
+
     async def handle_mapper(req: web.Request) -> web.Response:
         group = req.match_info["kind"] == "groups"
         operation = req.match_info["operation"]
@@ -577,6 +594,7 @@ def create_app(
             web.get("/api/devices/{id}/frame", handle_virtual_frame),
             web.post("/api/devices/{id}/command", handle_command),
             web.get("/api/devices/{id}/map", handle_device_map),
+            web.put("/api/devices/{id}/layout", handle_device_layout),
             web.get("/api/devices/{id}/xmodel", handle_xmodel),
         ]
     )

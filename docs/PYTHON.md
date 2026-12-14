@@ -158,6 +158,19 @@ xml = await room.export_xmodel()
 
 Save `xml` as a UTF-8 `.xmodel` file to import the layout into xLights. The exporter snapshots the original coordinates and name before building the XML, replacing characters that XML 1.0 disallows with the Unicode replacement character. Each call reads the target independently, so an edit between calls can change the exported layout.
 
+For a device with editable positions, use its current revision and the full point list in map order. The following example moves the first output on a compatible device.
+
+```python
+layout = await target.map_info()
+edit = layout.get("placement")
+if edit and not edit["stale"]:
+    points = [[led[k] for k in "xyz"] for led in layout["leds"]]
+    points[0] = [-0.5, 0.25, 0.75]
+    saved = await target.set_layout(points, revision=edit["revision"])
+```
+
+Use `await target.set_layout(None, revision=saved["placement"]["revision"])` to restore defaults. On `LayoutConflictError`, inspect the latest map before retrying. See [display geometry](API.md#display-geometry).
+
 ## Calibrate from fixed camera angles
 
 Use a device or group that supports calibration and provide a `detect()` callback for the camera. Virtual devices cannot display calibration patterns. For each angle, use a unique session ID when addressing the raw controller pixels. Use the same ID through release. On groups the indices continue across strands in member order. Group snapshots and live scan descriptions expose the raw counts as `calibration_counts`. A 12-pixel one-to-one strip followed by an H6870 gives `[12, 243]`. The H6870 starts at raw address 12, which lights logical LEDs 12 and 13. The combined map has 262 LEDs and the legacy `razer_count` field reports 255 scan addresses. For groups with custom layouts, capture each strand to give the solver local points for interpolation. Live reconstruction needs multi-view points on each such strand. The camera application supplies normalized image coordinates for visible pixels.

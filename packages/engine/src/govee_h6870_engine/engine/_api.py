@@ -13,6 +13,7 @@ from .driver_registry import DriverDiscovery, DriverFactory, DriverInfo, DriverO
 from .groups import GroupCommandError
 from .inputs import AudioInput, AudioSource, PixelInput, PixelTarget
 from .live_calibration import LiveCalibrationSession
+from .placement import LayoutConflictError
 from .presets import PresetCatalog, PresetChange, PresetStore
 from .recovery import RecoveryEdit, RecoveryPlan, RecoveryPolicy
 from .registration import DriverConfig, validate_device_entry
@@ -55,6 +56,7 @@ __all__ = [
     "GroupCommandError",
     "H6870Device",
     "LiveCalibrationSession",
+    "LayoutConflictError",
     "ManagedDevice",
     "PixelInput",
     "PixelTarget",

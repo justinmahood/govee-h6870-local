@@ -60,10 +60,12 @@ class CalibrationLayout:
 
 @dataclass(frozen=True, slots=True)
 class DisplayLayout:
-    """Driver-provided points in logical frame order, independent of scan addresses."""
+    """Default points in output order. Stable output IDs opt into engine placement."""
 
     kind: Literal["point", "strip", "area"]
     points: tuple[Point3D, ...]
+    output_ids: tuple[str, ...] = ()
+    labels: tuple[str, ...] = ()
 
     def __post_init__(self) -> None:
         if self.kind not in ("point", "strip", "area"):
@@ -82,6 +84,15 @@ class DisplayLayout:
                 raise ValueError("Expected x and y in [-1, 1] and z in [0, 1]")
             points.append((float(x), float(y), float(z)))
         object.__setattr__(self, "points", tuple(points))
+        for field in ("output_ids", "labels"):
+            values = getattr(self, field)
+            if not isinstance(values, (list, tuple)) or (values and len(values) != len(points)):
+                raise ValueError(f"Expected {field} in point order")
+            if any(not isinstance(v, str) or not v.strip() or len(v) > 256 for v in values):
+                raise ValueError(f"Expected nonempty {field} up to 256 characters")
+            object.__setattr__(self, field, tuple(values))
+        if len(set(self.output_ids)) != len(self.output_ids):
+            raise ValueError("Expected distinct display output IDs")
 
 
 class _Unset:

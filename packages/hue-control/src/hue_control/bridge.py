@@ -99,6 +99,7 @@ def pair(host: str) -> Pairing:
 class Channel:
     id: int
     position: tuple[float, float, float]
+    members: tuple[tuple[str, int], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -115,6 +116,18 @@ def _id(value: str) -> str:
     return str(UUID(value))
 
 
+def _members(channel: dict) -> tuple[tuple[str, int], ...]:
+    """A segment follows its service through channel renumbering and position edits."""
+    members = []
+    for member in channel.get("members") or ():
+        service = member["service"]
+        index = member.get("index")
+        if service["rtype"] != "entertainment" or type(index) is not int or index < 0:
+            return ()
+        members.append((_id(service["rid"]), index))
+    return tuple(sorted(members))
+
+
 def _parse_area(raw: dict, service_lights: dict[str, str]) -> Area:
     channels = []
     ids = set()
@@ -124,7 +137,7 @@ def _parse_area(raw: dict, service_lights: dict[str, str]) -> Area:
         if (type(number) is not int or not 0 <= number <= 255 or number in ids
                 or any(type(v) not in (float, int) or not math.isfinite(v) or abs(v) > 1 for v in point)):
             raise ValueError
-        channels.append(Channel(number, point))
+        channels.append(Channel(number, point, _members(ch)))
         ids.add(number)
     if raw.get("light_services"):
         lights = [_id(ref["rid"]) for ref in raw["light_services"] if ref["rtype"] == "light"]
@@ -180,6 +193,22 @@ class HueBridge:
                     raise HueError("Hue Entertainment area has no usable lights")
                 return area
         raise HueError("Hue Entertainment area not found")
+
+    def channel_labels(self, area: Area) -> tuple[str, ...]:
+        """Look up fixture names once at registration. Channel numbers distinguish segments."""
+        names = {}
+        for device in self._resource("device"):
+            name = (device.get("metadata") or {}).get("name")
+            if isinstance(name, str) and name.strip():
+                for service in device.get("services", []):
+                    if service.get("rtype") == "entertainment":
+                        names[service["rid"]] = name.strip()[:80]
+        labels = []
+        for ch in area.channels:
+            fixtures = dict.fromkeys(names[rid] for rid, _ in ch.members if rid in names)
+            label = " + ".join(fixtures)[:220]
+            labels.append(f"{label} · Channel {ch.id}" if label else f"Channel {ch.id}")
+        return tuple(labels)
 
     def _check_idle(self, area: Area, *, streaming: bool = False) -> None:
         current = self.area(area.id, require_idle_bridge=streaming)

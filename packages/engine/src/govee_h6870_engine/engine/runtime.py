@@ -270,6 +270,15 @@ class RuntimeTarget:
         """Read a detached layout in physical LED order, including calibration metadata."""
         return await self._run(lambda target: target.get_map_info())
 
+    async def set_layout(self, points: list | tuple | None, *, revision: str) -> dict[str, Any]:
+        """Save positions in map order. Pass None to restore driver defaults."""
+        if not isinstance(revision, str) or not revision:
+            raise ValueError("Expected a layout revision from the device map")
+        if isinstance(self._target, StrandGroup):
+            raise ValueError("Edit the positions on the individual device")
+        snapshot = copy_config(points)
+        return await self._run(lambda target: target.set_layout(revision, snapshot))
+
     async def show_calibration_pattern(
         self, mode: str, *, k: int = 0, arm: bool = False, session: str = "default",
     ) -> None:
