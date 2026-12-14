@@ -69,16 +69,16 @@ with GoveeLanClient("192.168.1.50") as client:
     client.send_pt_real(build_scene_frames(scene))
 ```
 
-The full `govee-h6870` package still provides these functions through `from govee_h6870 import ...` alongside the renderers. Existing users can keep their installation. The CLI scripts run directly from a checkout.
+The full `govee-h6870` package still provides these functions through `from govee_h6870 import ...` alongside the renderers. Existing users can keep their installation. The CLI scripts run directly from a checkout. Existing `python3 cli/…` commands still work.
 
 ```bash
-python3 cli/probes/probe_lan.py discover
-python3 cli/scenes.py list --category Festival
-python3 cli/scenes.py --ip 192.168.1.50 play "Classic Christmas"
-python3 cli/tree_3d.py export-xlights --out ./tree.xmodel
+python3 apps/cli/probes/probe_lan.py discover
+python3 apps/cli/scenes.py list --category Festival
+python3 apps/cli/scenes.py --ip 192.168.1.50 play "Classic Christmas"
+python3 apps/cli/tree_3d.py export-xlights --out ./tree.xmodel
 ```
 
-See the [CLI scripts](cli) for animation, DDP, and BLE commands. The direct-control scripts send commands to the strand themselves. Stop any engine stream to that strand before using them.
+See the [CLI scripts](apps/cli/) for animation, DDP, and BLE commands. The direct-control scripts send commands to the strand themselves. Stop any engine stream to that strand before using them.
 
 ## Embed the engine in Python
 

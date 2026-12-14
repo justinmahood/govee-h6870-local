@@ -1,22 +1,8 @@
 #!/usr/bin/env python3
-"""Standalone CLI entrypoint for encrypted Govee H6870 BLE control & capture decryption."""
-
-from __future__ import annotations
+"""Compatibility launcher for apps/cli/ble.py."""
 
 from pathlib import Path
-import sys
-
-sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
-
-try:
-    from govee_h6870.protocol.ble import main
-except ImportError as exc:
-    print(
-        f"Missing optional BLE dependency ({exc.name}). Install with:\n"
-        "  pip install -e '.[ble]'",
-        file=sys.stderr,
-    )
-    sys.exit(1)
+from runpy import run_path
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    run_path(str(Path(__file__).resolve().parents[1] / "apps/cli/ble.py"), run_name="__main__")

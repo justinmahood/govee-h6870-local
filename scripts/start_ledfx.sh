@@ -7,9 +7,9 @@ REPO_ROOT="$(cd "$DIR/.." && pwd)"
 IP="${1:-}"
 
 if [[ -n "$IP" ]]; then
-  python3 "$REPO_ROOT/cli/ddp_bridge.py" --ip "$IP" &
+  python3 "$REPO_ROOT/apps/cli/ddp_bridge.py" --ip "$IP" &
 else
-  python3 "$REPO_ROOT/cli/ddp_bridge.py" &
+  python3 "$REPO_ROOT/apps/cli/ddp_bridge.py" &
 fi
 BRIDGE_PID=$!
 
