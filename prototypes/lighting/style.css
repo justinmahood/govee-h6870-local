@@ -437,7 +437,7 @@ small {
 .bar output {
   text-shadow: 0 1px 4px #231b49;
 }
-input[type='range'],
+.bar input[type='range'],
 .paint input {
   position: absolute;
   inset: 0;
@@ -715,7 +715,7 @@ h2 {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 10px;
 }
-.pair button,
+.pair :where(button),
 .pairs button,
 .wide {
   min-height: 46px;
@@ -1085,4 +1085,265 @@ nav a[aria-current] svg {
     transition: none !important;
     animation: none !important;
   }
+}
+
+/* Music shares the room preview, with the transport always within reach. */
+.route {
+  max-width: 65%;
+  min-height: 42px;
+  padding: 8px 12px;
+  gap: 8px;
+  background: #20212c;
+  color: #e3dfff;
+  border-radius: 30px;
+}
+.route span,
+.metadata > *,
+.audio-source span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.music-work .visual,
+.music-work .menu {
+  min-width: 0;
+}
+.music-work .stage:not(.expanded) {
+  border-radius: 22px 22px 0 0;
+}
+.music-work .stage:not(.expanded):after {
+  box-shadow: none;
+}
+.equalizer {
+  position: absolute;
+  bottom: 14px;
+  right: 15px;
+  width: 24%;
+  height: 36px;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  pointer-events: none;
+  max-width: 132px;
+}
+.equalizer i {
+  height: 100%;
+  flex: 1;
+  border-radius: 4px;
+  transform-origin: bottom;
+  transform: scaleY(var(--level));
+  background: hsl(calc(168 + var(--band) * 10) 89% 74%);
+  opacity: 0.88;
+}
+.record {
+  padding: 13px 15px 7px;
+  background: linear-gradient(145deg, #24233c, #1d1c2b);
+  border-radius: 0 0 22px 22px;
+}
+.record.compact {
+  margin: 13px 0;
+  border-radius: 17px;
+  padding: 10px 12px;
+}
+.song,
+.timeline,
+.audio-source,
+.chips {
+  display: flex;
+  align-items: center;
+}
+.song .icon {
+  flex-shrink: 0;
+  width: 40px;
+}
+.song .icon:last-child:not(.listen) {
+  margin-right: -8px;
+}
+.cover {
+  height: 49px;
+  width: 49px;
+  flex-shrink: 0;
+  object-fit: cover;
+  border-radius: 11px;
+  margin-right: 12px;
+}
+.metadata {
+  display: block;
+  flex: 1;
+  text-align: left;
+  min-width: 0;
+  border-radius: 0;
+}
+.metadata strong {
+  font-size: 16px;
+  display: block;
+}
+.metadata small {
+  color: #bbb8d0;
+  font-size: 12px;
+}
+.listen.primary {
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
+  border-radius: 50%;
+}
+.listen svg,
+[data-act='next'] svg {
+  width: 19px;
+  height: 19px;
+  fill: currentColor;
+}
+[data-act='mute'] svg {
+  width: 19px;
+}
+.timeline {
+  gap: 10px;
+  width: 100%;
+  font-size: 11px;
+  color: #c1bed6;
+  font-variant-numeric: tabular-nums;
+  margin-top: 4px;
+}
+#seek {
+  appearance: none;
+  -webkit-appearance: none;
+  min-width: 0;
+  flex: 1;
+  margin: 0;
+  height: 28px;
+  cursor: pointer;
+  background: linear-gradient(90deg, #c4baff var(--played), #ffffff26 var(--played)) center / 100% 4px no-repeat;
+}
+#seek::-webkit-slider-thumb {
+  appearance: none;
+  -webkit-appearance: none;
+  background: #e2ddff;
+  height: 11px;
+  width: 11px;
+  border-radius: 50%;
+}
+#seek::-moz-range-thumb {
+  background: #e2ddff;
+  height: 11px;
+  width: 11px;
+  border: none;
+  border-radius: 50%;
+}
+.audio-source {
+  display: flex;
+  width: 100%;
+  padding: 4px 2px;
+  gap: 8px;
+  color: #cac2f4;
+  min-height: 45px;
+  font-size: 13px;
+}
+.audio-source span {
+  min-width: 0;
+}
+.viz .tile {
+  aspect-ratio: 1.34;
+}
+.viz .art span {
+  font-size: 12px;
+  left: 9px;
+}
+.viz .art:after {
+  background: linear-gradient(#0a0b2111, #09071a29 33%, #07071edb);
+}
+.album {
+  background: #1b1c25;
+  padding: 9px 13px;
+  margin-top: 15px;
+  border-radius: 15px;
+}
+.album .switch {
+  margin-left: auto;
+}
+.chips i {
+  width: 15px;
+  height: 15px;
+  box-shadow: 0 0 0 1.6px #1b1c25;
+  border-radius: 50%;
+  margin-right: -3px;
+}
+.music-work .menu > .section:first-child {
+  margin-top: 4px;
+}
+@media (max-width: 360px) {
+  .song .icon:not(.listen) {
+    width: 33px;
+  }
+  .song .cover {
+    width: 39px;
+    height: 41px;
+    margin-right: 8px;
+  }
+  .metadata strong {
+    font-size: 14px;
+  }
+  .metadata small,
+  .viz .art span {
+    font-size: 11px;
+  }
+  .music-work .record {
+    padding-inline: 12px;
+  }
+  nav a {
+    font-size: 10px;
+  }
+}
+@media (min-width: 900px) {
+  .music-work .menu > .section:first-child {
+    margin-top: 0;
+  }
+  .record {
+    padding: 18px 21px 9px;
+  }
+  .cover {
+    width: 56px;
+    height: 56px;
+  }
+  .song .icon {
+    width: 48px;
+  }
+  .song .listen.primary {
+    height: 48px;
+  }
+  .timeline {
+    margin-top: 9px;
+  }
+  .audio-source {
+    font-size: 14px;
+  }
+  .viz .art span {
+    font-size: 14px;
+  }
+}
+@media (min-width: 900px) and (max-width: 1080px) {
+  nav {
+    gap: 13px;
+  }
+  nav a {
+    gap: 5px;
+    font-size: 13px;
+  }
+  nav svg {
+    width: 17px;
+  }
+}
+.monitor {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  color: var(--muted);
+  font-size: 14px;
+}
+.monitor .equalizer {
+  position: static;
+  height: 35px;
+  width: 50%;
+  max-width: none;
+  gap: 5px;
 }

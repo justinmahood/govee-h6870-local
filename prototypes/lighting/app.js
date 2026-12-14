@@ -1,6 +1,7 @@
 import { icon } from './icons.js';
 import { looks, colors, artwork, sampler, clamp } from './looks.js';
 import { Room, defaults, example, initialTree, syntheticTree } from './room.js';
+import { PreviewPlayer, musicDefaults, modes, tracks, musicSampler, visualizerArt } from './music.js';
 
 const $ = (s) => document.querySelector(s);
 const main = $('main'),
@@ -16,6 +17,7 @@ const store = 'lighting-preview-v1';
 const copy = (v) => JSON.parse(JSON.stringify(v));
 const pages = {
   control: 'Control',
+  music: 'Music',
   spaces: 'Spaces',
   displays: 'Displays',
   designer: 'Designer',
@@ -36,6 +38,7 @@ function fresh() {
   return {
     tree: defaultsForLight(),
     hue: defaultsForLight(),
+    music: musicDefaults(),
     names: { room: 'Living room', tree: 'Tree', hue: 'Hue lights' },
     layout: { tree: [...initialTree], hue: copy(example) },
     favorites: ['look0', 'look2', 'look5'],
@@ -46,8 +49,17 @@ function fresh() {
 let state = fresh();
 try {
   const data = JSON.parse(localStorage.getItem(store));
-  if (data?.layout?.hue?.length === 10 && data?.tree?.look) state = data;
+  if (data?.layout?.hue?.length === 10 && data?.tree?.look) {
+    state = data;
+    state.music = { ...musicDefaults(), ...state.music };
+  }
 } catch {}
+const player = new PreviewPlayer();
+let musicTarget = 'room',
+  loadingFile = false;
+const followsMusic = (k) => player.playing && (musicTarget === 'room' || k === musicTarget);
+const sourceName = () =>
+  ({ sendspin: 'Music Assistant', wled: 'WLED AudioSync', file: 'Local file' })[player.source];
 function persist() {
   try {
     localStorage.setItem(store, JSON.stringify(state));
@@ -168,6 +180,10 @@ function slider(id, title, v, min, max, unit = '', symbol = '', step = 1) {
 }
 function paintArt() {
   for (const c of document.querySelectorAll('[data-art]')) {
+    if (c.dataset.art.startsWith('viz-')) {
+      visualizerArt(c, c.dataset.art.slice(4));
+      continue;
+    }
     const look = allLooks().find((l) => l.id === c.dataset.art);
     if (!look) continue;
     if (!artCache.has(look.id)) {
@@ -215,18 +231,323 @@ function stageHTML() {
     (floor ? '' : svgButton('reset-camera', 'Reset view', 'reset')) +
     svgButton('expand', expanded ? 'Close full view' : 'Full view', expanded ? 'shrink' : 'expand') +
     '</div>' +
+    (page === 'music' ? spectrum() : '') +
     '<div class="stage-foot">' +
     (floor ? 'Drag a marker to move it' : icon('orbit', 15) + ' Drag to rotate') +
     '</div>' +
     (expanded
       ? '<div class="stage-title">' +
-        label(page === 'displays' ? display : page === 'spaces' ? 'room' : target) +
+        label(
+          page === 'music' ? musicTarget : page === 'displays' ? display : page === 'spaces' ? 'room' : target,
+        ) +
         '</div>'
       : '') +
     '</div>'
   );
 }
+function clock(seconds) {
+  return Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0');
+}
+function transport() {
+  return svgButton(
+    'listen',
+    player.playing ? 'Pause audio' : 'Play audio',
+    player.playing ? 'pause' : 'play',
+    'listen primary',
+  );
+}
+function songCard(compact = false) {
+  const { name, bpm, art } = player.track;
+  const nameText = esc(name);
+  const sub = player.source === 'file' ? 'On this device' : bpm + ' BPM · Demo loop';
+  return `<div class="record ${compact ? 'compact' : ''}">
+    <div class="song">
+    <canvas class="cover" data-art="${art}" aria-hidden="true"></canvas>
+    <button class="metadata" data-act="${compact ? 'open-music' : 'sources'}">
+      <strong>${nameText}</strong>
+      <small>${compact ? label(musicTarget) + ' · ' + modes[state.music.mode] : sub}</small>
+    </button>
+    ${compact ? '' : svgButton('mute', player.muted ? 'Unmute audio' : 'Mute audio', player.muted ? 'muted' : 'volume')}
+    ${transport()}
+    ${compact || player.source === 'file' ? '' : svgButton('next', 'Next demo track', 'next')}
+    </div>
+    ${
+      compact
+        ? ''
+        : `<label class="timeline"><span id="elapsed">${clock(player.time)}</span>
+      <input type="range" id="seek" aria-label="Playback position" value="${player.time}" min="0" step=".01" max="${player.duration}" style="--played:${(100 * player.time) / player.duration}%">
+      <span>${clock(player.duration)}</span></label>`
+    }
+  </div>`;
+}
+function spectrum() {
+  return (
+    '<div class="equalizer" aria-hidden="true">' +
+    Array.from({ length: 16 }, (_, i) => `<i style="--level:.1;--band:${i}"></i>`).join('') +
+    '</div>'
+  );
+}
+function updatePlayer(audio) {
+  const seek = $('#seek');
+  if (seek && !seeking) {
+    seek.value = player.time;
+    seek.style.setProperty('--played', (100 * player.time) / player.duration + '%');
+    $('#elapsed').textContent = clock(player.time);
+  }
+  if (!state.still) {
+    const bars = document.querySelectorAll('.equalizer i');
+    bars.forEach((el, i) => el.style.setProperty('--level', 0.1 + audio.bins[i % 16] * 0.9));
+  }
+}
+function music() {
+  const s = state.music;
+  const route = `<button class="route" data-act="routes">${icon('spaces', 17)}<span>${label(musicTarget)}</span>${icon('down', 16)}</button>`;
+  const source =
+    sourceName() +
+    (player.source === 'sendspin'
+      ? ' · Sendspin demo'
+      : player.source === 'wled'
+        ? ' · Demo'
+        : ' · Private playback');
+  const visualizers = Object.entries(modes)
+    .map(([key, name]) => {
+      const art =
+        key === 'pulse'
+          ? player.track.art
+          : key === 'look'
+            ? state[musicTarget === 'hue' ? 'hue' : 'tree'].look.id
+            : 'viz-' + key;
+      const selected = key === s.mode;
+      return `<div class="tile ${selected ? 'selected' : ''}">
+      <button data-act="visualizer" data-id="${key}" class="art" aria-pressed="${selected}">
+        <canvas data-art="${art.startsWith('viz-') || allLooks().some((l) => l.id === art) ? art : 'look5'}"></canvas>
+        <span>${name}</span></button>
+      ${selected ? '<i class="picked">' + icon('check', 12) + '</i>' : ''}</div>`;
+    })
+    .join('');
+  const response = {
+    scroll: 'Waves of sound travel upward from the floor.',
+    spectrum: 'Sixteen frequency bands spread across the room.',
+    ripples: 'Bass hits send ripples up through the lights.',
+    vu: 'Bass and volume raise the light level from the floor.',
+    pulse: 'Bass, mids and highs brighten different heights.',
+    look: 'Follows the full mix by default. Choose a band or turn response off in Designer.',
+  };
+  const keys = musicTarget === 'room' ? ['tree', 'hue'] : [musicTarget];
+  const off = keys.filter((k) => !state[k].on);
+  return (
+    heading('Music', '', '', route) +
+    `<div class="work music-work"><div class="visual">
+      ${stageHTML()}
+      ${songCard()}
+      <button class="audio-source" data-act="sources">${icon('audio', 19)}<span>${source}</span>${icon('down', 17)}</button>
+      ${off.length ? `<button class="wide" data-act="wake">Turn on ${off.map(label).join(' and ')}</button>` : ''}
+      ${state.still ? '<button class="wide" data-act="settings">Motion reduced · Preview settings</button>' : ''}
+    </div><div class="menu">
+      ${section('Visualizer', '<button data-act="tuning" class="text">' + icon('control', 17) + ' Tune</button>')}
+      <div class="gallery viz">${visualizers}</div>
+      <p class="note">${response[s.mode]}</p>
+      ${s.mode === 'look' ? '<button class="wide" data-act="music-designer">Edit audio response</button>' : ''}
+      ${
+        player.source === 'sendspin' && s.mode !== 'look'
+          ? `<button class="row album" data-act="album" aria-pressed="${s.album}">
+         <span class="chips">${looks
+           .find((l) => l.id === player.track.art)
+           .colors.map((c) => `<i style="background:${c}"></i>`)
+           .join('')}</span>Album colors<i class="switch"></i></button>`
+          : ''
+      }
+      <p class="note">Playback stays on this device. The bridge inputs are simulated.</p>
+    </div></div>`
+  );
+}
+
+function sources() {
+  modal(
+    'Audio source',
+    option(
+      'source',
+      'sendspin',
+      'music',
+      'Music Assistant',
+      'Sendspin demo · Clock and album colors',
+      player.source === 'sendspin',
+    ) +
+      option(
+        'source',
+        'wled',
+        'audio',
+        'WLED AudioSync',
+        'Demo · Audio bands without album art',
+        player.source === 'wled',
+      ) +
+      option(
+        'file',
+        'local',
+        'file',
+        'Choose an audio file',
+        'Play a file from this device',
+        player.source === 'file',
+      ) +
+      '<p class="note">Demo loops play here only. Files are decoded in this browser and never uploaded. Choose a short track up to 24 MB.</p>',
+  );
+}
+function tuning() {
+  const s = state.music;
+  modal(
+    'Tune response',
+    `<div class="monitor"><span>Input levels</span>${spectrum()}</div><div class="ranges">
+    ${slider('sensitivity', 'Sensitivity', s.sensitivity, 10, 300, '%', '', 5)}
+    ${slider('smoothing', 'Smoothing', s.smoothing, 0, 95, '%', '', 5)}
+    ${player.source === 'sendspin' ? slider('offset', 'Sync offset', s.offset, -500, 2000, ' ms', '', 25) : ''}
+    </div>
+    <p class="note">Higher sensitivity brings out quieter sounds. Smoothing gives each hit a longer fade.</p>
+    ${player.source === 'sendspin' ? '<p class="note">Negative offset makes the lights react earlier. Positive offset delays them.</p>' : ''}
+    <div class="pair actions"><button data-act="neutral">Reset tuning</button><button class="primary" data-act="close">Done</button></div>`,
+  );
+}
+function audioDesigner() {
+  const response = draft.look.response || 'off';
+  return (
+    section('Audio response', transport()) +
+    buttons(
+      [
+        ['off', 'Off'],
+        ['level', 'Mix'],
+        ['bass', 'Bass'],
+        ['mids', 'Mids'],
+        ['highs', 'Highs'],
+      ],
+      response,
+      'response',
+    ) +
+    '<p class="note">Choose a band and press play to try it. Saved looks use this setting in Music under My look.</p>'
+  );
+}
+const filePicker = $('#audio-file');
+filePicker.onchange = async () => {
+  const [file] = filePicker.files;
+  if (!file) return;
+  filePicker.value = '';
+  sheet.close();
+  if (file.size > 24 * 1024 * 1024) return notify('Choose a shorter track under 24 MB');
+  loadingFile = true;
+  notify('Opening audio on this device…');
+  try {
+    await player.open(file);
+    if (loadingFile) notify('Audio file ready');
+  } catch {
+    notify('Could not open the file. Try an MP3 or WAV.');
+  } finally {
+    loadingFile = false;
+    refresh();
+  }
+};
+let seeking = false;
+async function audioAction(task) {
+  try {
+    await task();
+  } catch {
+    player.pause();
+    notify('Playback unavailable. Try again in Safari or Chrome.');
+  }
+  refresh();
+}
+function routeLook(look) {
+  if (look.response && look.response !== 'off') {
+    state.music.mode = 'look';
+    musicTarget = target;
+    return;
+  }
+  if (!player.playing) return;
+  if (target === 'room' || target === musicTarget) player.pause();
+  else if (musicTarget === 'room') musicTarget = target === 'tree' ? 'hue' : 'tree';
+}
+const musicActions = {
+  'open-music': () => go('music'),
+  'music-designer'() {
+    target = musicTarget;
+    go('designer');
+  },
+  sources,
+  tuning,
+  source(id) {
+    loadingFile = false;
+    player.select(id, id === 'wled' ? 1 : 0);
+    sheet.close();
+    refresh();
+  },
+  file() {
+    sheet.close();
+    filePicker.click();
+  },
+  routes() {
+    modal(
+      'Sync music to',
+      targets
+        .map((k, i) =>
+          option('route', k, ['spaces', 'tree', 'devices'][i], label(k), totalLabel(k), musicTarget === k),
+        )
+        .join(''),
+    );
+  },
+  route(k) {
+    musicTarget = k;
+    sheet.close();
+    refresh();
+  },
+  wake() {
+    for (const k of ['tree', 'hue'])
+      if (musicTarget === 'room' || musicTarget === k) {
+        state[k].on = true;
+        state[k].brightness ||= 82;
+      }
+    persist();
+    refresh();
+  },
+  listen() {
+    if (loadingFile) return notify('Opening audio…');
+    $('#toast').classList.remove('visible');
+    if (page === 'designer' && !player.playing) musicTarget = target;
+    player.offset = state.music.offset;
+    audioAction(() => (player.playing ? player.pause() : player.play()));
+  },
+  next() {
+    if (loadingFile) return;
+    const resume = player.playing;
+    player.select(player.source, (player.index + 1) % tracks.length);
+    audioAction(() => resume && player.play());
+  },
+  mute() {
+    player.volume(!player.muted);
+    refresh();
+  },
+  visualizer(id) {
+    state.music.mode = id;
+    persist();
+    refresh();
+  },
+  album() {
+    state.music.album = !state.music.album;
+    persist();
+    refresh();
+  },
+  neutral() {
+    const { sensitivity, smoothing, offset } = musicDefaults();
+    Object.assign(state.music, { sensitivity, smoothing, offset });
+    player.align(offset);
+    persist();
+    tuning();
+    dirty = true;
+  },
+  response(id) {
+    draft.look.response = id;
+    refresh();
+  },
+};
+
 function nowPlaying() {
+  if (player.playing) return songCard(true);
   const d = current(),
     look = d.look,
     solid = look.id === 'solid',
@@ -511,6 +832,7 @@ function designer() {
       .join('') +
     '</div>' +
     '<p class="note">Tap a swatch to change its color. Adjustments stay in the preview until you apply them.</p>' +
+    audioDesigner() +
     '<div class="pair actions"><button data-act="revert">Revert</button><button data-act="apply" class="primary">Apply look</button></div></div></div>'
   );
 }
@@ -563,7 +885,8 @@ function equipment() {
   );
 }
 function refresh() {
-  main.innerHTML = { control, spaces, displays, designer, devices: equipment }[page]();
+  seeking = false;
+  main.innerHTML = { control, music, spaces, displays, designer, devices: equipment }[page]();
   $('.viewer').append(canvas);
   canvas.setAttribute(
     'aria-label',
@@ -652,6 +975,7 @@ function setLight(changes) {
   dirty = true;
 }
 function setLook(look) {
+  routeLook(look);
   setLight({ look, on: true, paused: false, speed: look.speed ?? 55, reverse: look.reverse ?? false });
   for (const k of chosen()) times[k] = 0;
 }
@@ -723,6 +1047,7 @@ function usePositions(v) {
   notify(v === example ? 'Example positions loaded' : 'Bridge positions loaded');
 }
 const actions = {
+  ...musicActions,
   close: () => sheet.close(),
   settings,
   still() {
@@ -741,6 +1066,10 @@ const actions = {
   clear() {
     clearTimeout(toastTimer);
     $('#toast').classList.remove('visible');
+    player.select('sendspin');
+    player.volume(false);
+    musicTarget = 'room';
+    loadingFile = false;
     state = fresh();
     priorLayout = null;
     selected = 0;
@@ -897,7 +1226,7 @@ const actions = {
   },
   apply() {
     setLook(designValue());
-    go('control');
+    go(draft.look.response && draft.look.response !== 'off' ? 'music' : 'control');
   },
   'save-look': () =>
     nameSheet('Save look', 'My look ' + (state.saved.length + 1), 'confirm-save', 'Save and apply'),
@@ -915,7 +1244,7 @@ const actions = {
     panel = 'saved';
     sheet.close();
     go('control');
-    notify('Look saved in this browser');
+    notify(look.response && look.response !== 'off' ? 'Saved to My look in Music' : 'Look saved in this browser');
   },
 };
 document.addEventListener('click', (event) => {
@@ -941,6 +1270,12 @@ document.addEventListener('keydown', (event) => {
 let adjusting = null;
 document.addEventListener('input', ({ target: input }) => {
   const { id, unit } = input.dataset;
+  if (input.id === 'seek') {
+    seeking = true;
+    input.style.setProperty('--played', (100 * input.value) / player.duration + '%');
+    $('#elapsed').textContent = clock(input.valueAsNumber);
+    return;
+  }
   if (!id) return;
   if (input.type === 'color') {
     if (id === 'solid') setLook(colorLook(input.value));
@@ -957,9 +1292,12 @@ document.addEventListener('input', ({ target: input }) => {
       bar.classList.toggle('edge', nearLabel(value));
       setLight({ brightness: value, on: value > 0 });
       $('.power').setAttribute('aria-pressed', String(value > 0));
-      $('.now').outerHTML = nowPlaying();
+      if ($('.now')) $('.now').outerHTML = nowPlaying();
     } else if (id === 'speed') draft.speed = value;
-    else {
+    else if (['sensitivity', 'smoothing', 'offset'].includes(id)) {
+      state.music[id] = value;
+      persist();
+    } else {
       if (adjusting !== input) layoutChange();
       adjusting = input;
       lamp()['xyz'.indexOf(id)] = value;
@@ -970,6 +1308,11 @@ document.addEventListener('input', ({ target: input }) => {
   dirty = true;
 });
 document.addEventListener('change', ({ target: input }) => {
+  if (input.id === 'seek') {
+    seeking = false;
+    audioAction(() => player.seek(input.valueAsNumber));
+  }
+  if (input.dataset.id === 'offset') player.align(state.music.offset);
   if (input.dataset.id === 'solid') refresh();
   if (input === adjusting) {
     adjusting = null;
@@ -1039,6 +1382,8 @@ function frame(now) {
   last = now;
   const lights = {},
     scope = page === 'displays' ? display : 'room';
+  const audio = player.playing ? player.read(state.music) : null;
+  if (audio && page === 'music') updatePlayer(audio);
   let animate = false;
   for (const k of ['tree', 'hue']) {
     const audition = page === 'designer' && chosen().includes(k);
@@ -1048,7 +1393,14 @@ function frame(now) {
       times[k] += dt * (0.12 + d.speed * 0.017) * (d.reverse ? -1 : 1);
       if (scope === 'room' || scope === k) animate = true;
     }
-    lights[k] = { look: d.look, brightness };
+    const responsive = audition ? d.look.response && d.look.response !== 'off' : followsMusic(k);
+    const mode = audition ? 'look' : state.music.mode;
+    if (audio && responsive && brightness && !state.still && !(mode === 'look' && d.look.response === 'off')) {
+      const album = mode !== 'look' && player.source === 'sendspin' && state.music.album;
+      const palette = album ? looks.find((l) => l.id === player.track.art) : d.look;
+      lights[k] = musicSampler(mode, palette, times[k], brightness, audio);
+      animate = true;
+    } else lights[k] = sampler(d.look, times[k], brightness);
   }
   if (!dirty && !animate) return;
   room.render({
@@ -1056,16 +1408,22 @@ function frame(now) {
     plan: page === 'spaces' && plan,
     layout: state.layout,
     selection: selected,
-    focus: page === 'control' || page === 'designer' ? target : 'room',
+    focus: page === 'music' ? musicTarget : page === 'control' || page === 'designer' ? target : 'room',
     markers: page === 'spaces',
     highlight,
-    sample: (k) => sampler(lights[k].look, times[k], lights[k].brightness),
+    sample: (k) => lights[k],
   });
   dirty = false;
 }
 new ResizeObserver(() => {
   dirty = true;
 }).observe(canvas);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden && player.playing) {
+    player.pause();
+    refresh();
+  }
+});
 window.addEventListener('hashchange', navigate);
 navigate();
 requestAnimationFrame(frame);
