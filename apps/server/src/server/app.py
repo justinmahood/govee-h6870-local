@@ -209,16 +209,23 @@ def create_app(
     async def handle_devices(_req: web.Request) -> web.Response:
         return web.json_response({"devices": await runtime.list_devices()})
 
-    async def handle_discover(_req: web.Request) -> web.Response:
-        return web.json_response({"devices": await runtime.discover()})
+    async def handle_discover(req: web.Request) -> web.Response:
+        try:
+            body = await _json_object(req, allow_empty=True)
+            if body.keys() - {"driver"} or ("driver" in body and not isinstance(body["driver"], str)):
+                raise ValueError("Expected an optional driver name")
+            devices = await runtime.discover(driver=body.get("driver"))
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except OSError:
+            return web.json_response({"error": "Could not register discovered device"}, status=502)
+        return web.json_response({"devices": devices})
 
     async def handle_add_device(req: web.Request) -> web.Response:
         try:
             body = await _json_object(req)
-            if body.get("driver") == "virtual":
-                body.setdefault("device_id", f"virtual_{uuid4().hex}")
-                target = await runtime.add_device(body)
-            else:
+            driver = body.get("driver", "h6870")
+            if driver == "h6870":
                 # The HTTP API identifies LAN devices by address. Its optional
                 # ID is a suggestion and cannot change a hardware identity.
                 _, address = validate_device_entry(body)
@@ -226,8 +233,14 @@ def create_app(
                     address, suggested_id=body.get("device_id"), name=body.get("name"),
                     sku=body.get("sku", "H6870"),
                 )
+            else:
+                if driver == "virtual":
+                    body.setdefault("device_id", f"virtual_{uuid4().hex}")
+                target = await runtime.add_device(body)
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
+        except OSError:
+            return web.json_response({"error": "Could not open or save device"}, status=502)
         return await _inventory_response(target, "device", created=True)
 
     async def handle_virtual_frame(req: web.Request) -> web.Response:
