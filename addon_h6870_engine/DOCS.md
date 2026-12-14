@@ -1,10 +1,10 @@
 # Govee H6870 Local Engine add-on
 
-This add-on runs the engine and Web UI. To use a Govee strand, enable **LAN Control** in Govee Home and make sure the engine can reach the strand over the LAN.
+This Home Assistant app (formerly an add-on) runs the engine and Web UI. Use one engine per strand. To use a Govee strand, enable **LAN Control** in Govee Home and make sure the engine can reach the strand over the LAN.
 
-Start the add-on and select **Open Web UI**. Enable **Show in sidebar** to open it from **H6870 Tree**. For camera capture on a phone, use an HTTPS Home Assistant URL. Switch **Live Sync Priority** to **Off (Manual)** while capturing so automatic live inputs stay out of the way.
+Start the add-on and select **Open Web UI**. Enable **Show in sidebar** to open it from **H6870 Tree**. For camera capture on a phone, use an HTTPS Home Assistant URL. In **Control → Music & External Sync**, switch each strand to **Off (Manual)** while capturing so automatic live inputs stay out of the way.
 
-Install the separate HACS integration if you want Home Assistant entities and actions. Restart Home Assistant Core, add **Govee H6870 Local** under **Settings → Devices & services**, and enter `http://localhost:8099` for an engine on the same host. Use the engine's LAN address and port for a remote install.
+Install the [separate HACS integration](https://github.com/justinmahood/govee-h6870-local/blob/main/docs/HOME_ASSISTANT.md#install-the-integration) if you want Home Assistant entities and actions. Restart Home Assistant Core, add **Govee H6870 Local** under **Settings → Devices & services**, and enter `http://localhost:8099` for an engine on the same host. Use the engine's LAN address and port for a remote install.
 
 ## Configuration Options
 
@@ -12,7 +12,7 @@ Set these options on the add-on's **Configuration** tab.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `api_port` | port | `8099` | HTTP/WebSocket API and Ingress Web UI port. |
+| `api_port` | port | `8099` | HTTP/WebSocket API. Keep 8099 for **Open Web UI** because Ingress uses a fixed port. |
 | `ddp_port` | int (`0..65535`) | `4048` | DDP pixel receiver UDP port (`0` to disable). |
 | `artnet_port` | int (`0..65535`) | `6454` | Art-Net DMX/pixel receiver UDP port (`0` to disable). |
 | `default_fps` | int (`5..50`) | `30` | Default real-time streaming frame rate for new strands. |
@@ -27,7 +27,7 @@ Set these options on the add-on's **Configuration** tab.
 | `wled_port` | int (`0..65535`) | `80` | Dedicated Virtual WLED HTTP port (`0` shares `api_port`). |
 | `wled_mdns` | bool | `true` | Advertise the Virtual WLED service over mDNS for compatible clients. |
 | `wled_audiosync_port` | int (`0..65535`) | `11988` | WLED AudioReactive V2 UDP port (`0` to disable). |
-| `devices` | list | `[]` | Optional static device list (recommended if another Govee integration binds UDP `4002`). |
+| `devices` | list | `[]` | Optional list of devices to load at startup. |
 
 ### Virtual device
 
@@ -43,7 +43,7 @@ devices:
 
 ### Static devices example
 
-Use a static IP if discovery misses your strand. If UDP `4002` conflicts with another LAN integration, set `auto_discover: false` to skip discovery at startup.
+Use a static IP if discovery misses your strand. Set `auto_discover: false` to skip startup discovery. Status replies still use UDP `4002`. Check for other processes using that port if the strand stays unavailable.
 
 ```yaml
 devices:
@@ -72,7 +72,7 @@ If another service on your host already occupies TCP port `80`, set `wled_port: 
 
 ## Music Assistant and external sync
 
-Choose a mode under **Live Sync Priority** in the **Control** tab.
+Choose a mode under **Control → Music & External Sync** for each strand. Home Assistant calls this setting **Live Sync Priority**. Explicit commands through the API still work in every mode.
 
 | Mode | Behavior |
 | --- | --- |

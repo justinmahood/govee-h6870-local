@@ -2,7 +2,7 @@
 
 Render RGB frames for any ordered collection of 3D points. The package runs on Python 3.11 or later using only the standard library. It includes spatial effects, audio visualizers, layered presets, geometry helpers and xLights export. It opens no sockets and requires no controller.
 
-Install from this directory with `python -m pip install .`. In the full engine distribution, replace `govee_h6870_rendering` in the examples with `govee_h6870.rendering`.
+Install from this directory with `python -m pip install .`. In the bundled `govee-h6870` application, replace `govee_h6870_rendering` in the examples with `govee_h6870.rendering`.
 
 ## Preview a spatial effect
 

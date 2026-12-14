@@ -1,5 +1,7 @@
 # Govee H6870 Local Protocol Reference
 
+[Documentation](README.md) / H6870 protocol
+
 The hardware observations below come from a 250-LED Govee H6870 with Wi-Fi hardware/firmware `1.04.02 / 1.03.08` and BLE hardware/firmware `3.06.01 / 1.01.15`.
 
 ## 1. Local LAN UDP (`4001` / `4002` / `4003`)
@@ -17,7 +19,7 @@ Enable **LAN Control** once in the Govee Home app (**Device Settings -> LAN Cont
 | Command | Payload | Behavior |
 | --- | --- | --- |
 | `turn` | `{"msg":{"cmd":"turn","data":{"value":1}}}` | Power on (`1`) or off (`0`). |
-| `brightness` | `{"msg":{"cmd":"brightness","data":{"value":1..100}}}` | Sets controller brightness, including during `razer` streaming. |
+| `brightness` | `{"msg":{"cmd":"brightness","data":{"value":50}}}` | Sets controller brightness (1–100), including during `razer` streaming. |
 | `colorwc` | `{"msg":{"cmd":"colorwc","data":{"color":{"r":0,"g":0,"b":0},"colorTemInKelvin":2700}}}` | Sets solid RGB when `colorTemInKelvin == 0`, or drives the dedicated RGBWIC white diode mix when `colorTemInKelvin > 0` (`2000-9000K`). |
 | `devStatus` | `{"msg":{"cmd":"devStatus","data":{}}}` | Requests current power, brightness, RGB, and Kelvin status (replied on UDP `4002`). |
 
@@ -50,7 +52,7 @@ The engine uses 243 entries. Its frame rate cap defaults to 50 FPS. Sustained th
 
 For entry counts from 125 through 243, the observed layout pairs physical LEDs at both ends and assigns the middle entries one LED each. With `rem = 250 - count`, the front has `ceil(rem / 2)` pairs and the tail has `floor(rem / 2)` pairs.
 
-At `count = 243` (`rem = 7`):
+The engine uses the following mapping at `count = 243` (`rem = 7`).
 
 | `razer` Index Range | Physical LED Range | Mapping |
 | --- | --- | --- |
@@ -65,7 +67,7 @@ At `count = 243` (`rem = 7`):
 `ptReal` carries 20-byte scene frames over LAN UDP `4003`. The first 19 bytes contain the command and any zero padding. The last byte is their XOR. See the [scene encoder](../packages/govee-h6870-control/src/protocol/catalog.py).
 
 ```json
-{"msg":{"cmd":"ptReal","data":{"command":["<base64_20B_frame>", ...]}}}
+{"msg":{"cmd":"ptReal","data":{"command":["<base64_20B_frame>"]}}}
 ```
 
 The [bundled catalog](../packages/govee-h6870-control/src/protocol/scenes_h6870_raw.json) contains 161 scenes from the [Govee H6870 SKU catalog](https://app2.govee.com/appsku/v1/light-effect-libraries?sku=H6870).

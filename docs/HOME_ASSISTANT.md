@@ -1,6 +1,37 @@
-# Home Assistant integration
+# Home Assistant setup and automations
 
-The integration connects to the engine over HTTP and receives state updates over WebSocket. See the [README](../README.md#run-with-home-assistant) for installation. If you move the same engine to a new address, use **Reconfigure** on the integration entry to update its URL.
+[Documentation](README.md) / Home Assistant
+
+The engine controls the lights and serves the Web UI. The integration adds entities and actions to Home Assistant. It uses HTTP for commands and WebSockets for updates. If the engine is already running, skip to [installing the integration](#install-the-integration).
+
+## Install the engine
+
+### Home Assistant OS
+
+1. [Add the repository](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjustinmahood%2Fgovee-h6870-local) to the app store. To add it manually, open **Settings → Apps**, open the app store and choose **⋮ → Repositories**. Older versions call [apps](https://www.home-assistant.io/docs/apps-and-integrations/) add-ons.
+2. Paste `https://github.com/justinmahood/govee-h6870-local` if adding manually. Install **Govee H6870 Local Engine**. Review the [app options and ports](../addon_h6870_engine/DOCS.md) and leave the API on 8099 for Ingress.
+3. Select **Start**, then **Open Web UI**. [Connect a strand](USER_GUIDE.md#connect-an-h6870) or [create a virtual device](../addon_h6870_engine/DOCS.md#virtual-device). Confirm you can set a solid color in the Web UI before proceeding.
+
+### Home Assistant Container or a separate host
+
+Run the [standalone server](STANDALONE.md) on a host that can reach your lights. Allow Home Assistant to reach its [LAN address](STANDALONE.md#connect-from-another-host). You can skip the integration if the Web UI is all you need.
+
+## Install the integration
+
+1. With HACS installed, [open the repository in HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=justinmahood&repository=govee-h6870-local&category=integration). Alternatively, open HACS, select **⋮ → Custom repositories**, paste `https://github.com/justinmahood/govee-h6870-local` and choose **Integration** as the [repository type](https://www.hacs.xyz/docs/faq/custom_repositories/).
+2. [Download](https://www.hacs.xyz/docs/use/download/download/) **Govee H6870 Local** in HACS and restart Home Assistant Core.
+3. [Add the integration](https://my.home-assistant.io/redirect/config_flow_start/?domain=govee_h6870) or open **Settings → Devices & services → Add integration** and search for **Govee H6870 Local**.
+
+### Choose the engine URL
+
+Enter the base URL that **Home Assistant Core** can reach. The strand IP, the Ingress page in your browser and paths like `/api` don't belong in this field.
+
+| Where the engine runs | Example URL |
+| --- | --- |
+| Home Assistant OS app on the same host | `http://localhost:8099` |
+| A different computer, or outside Core's container network | `http://192.168.1.20:8099` using the engine host's LAN address |
+
+Inside an isolated container, `localhost` refers to that container. If the same engine moves, use **Reconfigure** on the integration entry. Test the new light entity by changing brightness and check that the Web UI updates.
 
 ## Entities
 
@@ -12,15 +43,17 @@ The integration connects to the engine over HTTP and receives state updates over
 | `button` | Stop Effect, Discover Devices (available when a driver supports discovery), and Reconnect Sendspin. |
 | `sensor` | Active Mode, Live Sync Status, DDP Stream FPS, and 3D Geometry Map. |
 
-A virtual light reports the engine's power, brightness and RGB values immediately. It has no white temperature or onboard scene selector. Group lights expose white temperature only when every strand supports a shared range. Streaming effects work on both virtual and physical lights.
+Drivers without status readback report the engine’s requested state. A virtual light reports the engine's power, brightness and RGB values immediately. It has no white temperature or onboard scene selector. Group lights expose white temperature only when every strand supports a shared range. Streaming effects work on both virtual and physical lights.
 
 On an H6870, the light's effect picker includes favorite onboard scenes. Use **Built-in Scene (All 161)** to browse the full catalog. **Stop Effect** returns the strand to its last solid RGB or white setting. Select **Off (Manual)** under **Live Sync Priority** on a strand to block automatic music, including group music, and external pixel senders. The group setting only controls unified music for that group. Explicit speech and calibration still work.
 
 The H6870 light shows power, brightness, RGB, and white temperature from the strand's last LAN status reply. A change made in the Govee app appears after the next successful poll. After a light command, the engine requests a fresh reading. The light's `last_seen` attribute shows the latest reply timestamp delivered to Home Assistant. Idle polls refresh the timestamp in the engine's REST API without sending entity updates. Its `engine_mode`, `engine_power`, and `engine_brightness_pct` attributes show what the engine requested. The Active Mode sensor also reports the engine's mode.
 
-A physical strand starts unavailable until it replies. After three consecutive missed polls its entities become unavailable, and the next reply brings them back. Live Sync Priority, the engine diagnostics sensors, discovery, and Sendspin bridge controls remain available while Home Assistant is connected to the engine and the strand is listed. Live Sync Priority survives engine restarts.
+An H6870 starts unavailable until it replies. After three consecutive missed polls its entities become unavailable, and the next reply brings them back. Live Sync Priority, the engine diagnostics sensors, discovery, and Sendspin bridge controls remain available while Home Assistant is connected to the engine and the strand is listed. Live Sync Priority survives engine restarts.
 
 ## Actions
+
+Use **Developer tools → Actions** to test a single action before adding it to an automation. Replace the sample entity IDs with your own.
 
 | Action | Use |
 | --- | --- |
@@ -30,7 +63,9 @@ A physical strand starts unavailable until it replies. After three consecutive m
 | `govee_h6870.speak` | Play a TTS announcement on a speaker and arm the selected lights for Sendspin speech animation. |
 | `govee_h6870.discover` | Start discovery on all configured engines. |
 
-For Talking Tree, choose a speaker or Music Assistant sync group whose audio reaches the engine through Sendspin. The Home Assistant action can play speech even when the engine runs outside the add-on. The add-on’s **Talk** controls use the [Supervisor adapter](ARCHITECTURE.md#speech-controls) to list speakers and voices. Refresh keeps valid speaker and voice selections and preserves unsaved mood and chime changes.
+### Talking Tree
+
+[Pair the engine with Music Assistant](../addon_h6870_engine/DOCS.md#sendspin), then choose a speaker or Music Assistant sync group whose audio reaches the engine through Sendspin. The Home Assistant action can play speech even when the engine runs outside the add-on. The add-on’s **Talk** controls use the [Supervisor adapter](API.md#speech-controls) to list speakers and voices. Refresh keeps valid speaker and voice selections and preserves unsaved mood and chime changes.
 
 ```yaml
 action: govee_h6870.speak
@@ -42,6 +77,8 @@ data:
   tts_entity_id: tts.example
   mood: cheerful
 ```
+
+### Scenes and targets
 
 The scene and stop actions support `entity_id`, `device_id`, `area_id`, and `label_id` targets. Omit the target to stop effects everywhere or play a scene on every compatible strand, including H6870 members of mixed groups. Area and label targets skip unsupported devices and groups while retaining compatible members in the selected area or label. Explicitly targeting an RGB-only strand or mixed group for a scene returns an error before sending commands.
 
@@ -64,4 +101,6 @@ data:
   colors: ["#0080FF", "#FF00C0", "#FFFFFF"]
 ```
 
-If no integration appears after installing it through HACS, restart Home Assistant Core and reopen **Settings → Devices & services → Add integration**. For missing strands, see [Add-on configuration](../addon_h6870_engine/DOCS.md#static-devices-example).
+## Troubleshooting
+
+If no integration appears after installing it through HACS, restart Home Assistant Core and reopen **Settings → Devices & services → Add integration**. For missing strands, connection problems or unexpected colors, see [Troubleshooting](TROUBLESHOOTING.md).

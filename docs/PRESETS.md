@@ -1,8 +1,18 @@
 # Designer and preset reference
 
+[Documentation](README.md) / Designer
+
 Open **Designer** to build an effect from layers, preview it with synthetic or live audio, and import or export it as JSON. Use `stream` to add the preset to the effect picker, `music` to add it to the music visualizer picker, or `both` to put it in both. Saved presets are stored in `<data_dir>/custom_effects.json`.
 
-Start with a template or a single layer. For example, use `wave` for moving bands, then add a `sparkles` layer and bind its density to the highs. Leave **Send Live to Tree** off while previewing in the browser without changing the strand.
+## Try a starter template
+
+1. Choose a strand or group and open **Designer**. Keep **Send Live to Tree** off to preview changes without driving the lights.
+2. Choose **Northern Lights Sweep**. Toggle its sparkle layer off and on, then adjust its opacity to see how it changes the layers below. Try the front, side and top views on the **Live 3D Stage**.
+3. To try music without a speaker, choose **Cozy Holiday Beats** and switch the **Audio Test Bench** between **Beat Loop** and **Heavy Bass Drop**. Use **Manual Sliders** to isolate one audio input.
+4. Give the preset a unique name and choose its category. **Save Preset** stores it. **Save & Apply** also starts a stream for a stream or dual-purpose preset. For a music-only preset it selects the visualizer, which needs [live audio](USER_GUIDE.md#choose-a-live-input).
+5. To share a preset, use **Export** to copy the JSON. On the other engine, choose **Import**, paste it, review the preview and save it.
+
+To audition edits on the lights before saving, power on the target and enable **Send Live to Tree**. Turn that option off again to release the output.
 
 ## Preset Schema
 
@@ -272,7 +282,7 @@ Choose a template in Designer to see how its layers and modulators are configure
 
 ### Live Preview WebSocket (`WS /ws/designer`)
 
-The Designer connects to `/ws/designer` and receives packed RGB frames at a target of 25 FPS. Each frame has three bytes per pixel in physical member order, or 750 bytes for one H6870. Every third frame is followed by a JSON meter update. Python applications can use the [same preview session](ARCHITECTURE.md#preview-a-preset-in-python) directly.
+The Designer connects to `/ws/designer` and receives packed RGB frames at a target of 25 FPS. Each frame has three bytes per pixel in physical member order, or 750 bytes for one H6870. Every third frame is followed by a JSON meter update. Python applications can use the [same preview session](PYTHON.md#preview-a-preset-in-python) directly.
 
 ```json
 {
@@ -305,4 +315,4 @@ Include a `preset` object to replace the preview's preset. Audio modes are `beat
 
 On connection the first available strand supplies the layout. Select a strand with `device_id` or a group with `group_id`. The older `"device_id": "group:room"` form also works. Invalid settings return an `error` message and leave the previous configuration intact.
 
-With `send_to_tree: true`, Designer sends frames to the selected strand or group and takes priority over automatic sync sources. Switching targets, pausing, disabling output or closing the socket releases the previous output. If a selected target is off, missing or removed, the server sends `tree_output` with `enabled: false`. The preview continues. Select an available target and enable output again to send frames. See [source arbitration](ARCHITECTURE.md#device-state-and-frame-sources) for how live inputs interact.
+With `send_to_tree: true`, Designer sends frames to the selected strand or group and takes priority over automatic sync sources. Switching targets, pausing, disabling output or closing the socket releases the previous output. If a selected target is off, missing or removed, the server sends `tree_output` with `enabled: false`. The preview continues. Select an available target and enable output again to send frames. See [source arbitration](ARCHITECTURE.md#live-input-priority) for how live inputs interact.

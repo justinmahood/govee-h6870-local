@@ -1,0 +1,173 @@
+# REST and WebSocket API
+
+[Documentation](README.md) / API
+
+The HTTP server listens on TCP `8099` by default. Keep it reachable only from clients you trust. The direct listener accepts commands without authentication.
+
+## Try the API without hardware
+
+Start the [virtual Desk server](STANDALONE.md#try-a-virtual-tree) with `demo.json`. In another terminal, run the following in a POSIX shell. Inspect the available drivers, set a solid color and read the displayed pixels.
+
+```bash
+base=http://127.0.0.1:8099
+curl -fsS "$base/api/drivers"
+curl -fsS "$base/api/devices"
+curl -fsS "$base/api/devices/desk/command" -H 'Content-Type: application/json' \
+  -d '{"on":true,"brightness":50,"rgb":[20,40,60]}'
+curl -fsS "$base/api/devices/desk/frame"
+```
+
+The last response has `id` set to `desk` and 37 entries in `pixels`. Each is `[10,20,30]` at 50% brightness. Start a stream, watch it in the UI, then stop it to restore the solid color.
+
+```bash
+curl -fsS "$base/api/devices/desk/command" -H 'Content-Type: application/json' \
+  -d '{"effect":"3D: Double Helix"}'
+sleep 5
+curl -fsS "$base/api/devices/desk/command" -H 'Content-Type: application/json' \
+  -d '{"stop_effect":true}'
+```
+
+## Routes
+
+Use `Content-Type: application/json` for JSON bodies. Replace `{id}` with the identifier returned by the engine. Where several alternatives appear in braces, choose one path segment.
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /`, `GET /static/{filename}` | Web interface and assets |
+| `GET /api/info`, `GET /api/scenes` | Engine metadata, bridge status, and scene catalog |
+| `GET /api/drivers` | Describe enabled drivers, required registration fields and discovery support |
+| `GET /api/devices`, `POST /api/devices` | List strands or register a device using an enabled driver |
+| `PATCH /api/devices/{id}`, `DELETE /api/devices/{id}` | Edit settings or remove a device |
+| `POST /api/devices/reorder` | Set the leading device order for segments and pixel inputs |
+| `GET /api/groups`, `POST /api/groups` | List or create unified canvases |
+| `PATCH /api/groups/{id}`, `DELETE /api/groups/{id}` | Edit a group or remove it while keeping its devices |
+| `GET /api/devices/{id}/frame` | Inspect the latest displayed RGB pixels of a virtual device |
+| `POST /api/discover` | Run one or all discovery providers and return the full device inventory |
+| `POST /api/devices/{id}/command` | Set power, brightness, RGB, white temperature, scene, effect, palette, speed, or sync settings |
+| `POST /api/groups/{id}/command` | Apply the same command to a unified canvas |
+| `GET /api/devices/{id}/map`, `GET /api/devices/{id}/xmodel` | Read the geometry or download an xLights model |
+| `GET /api/groups/{id}/map`, `GET /api/groups/{id}/xmodel` | Read the [group layout](PYTHON.md#inspect-a-layout-and-export-it-to-xlights) or download a unified xLights model |
+| `POST /api/{devices,groups}/{id}/mapper/{pattern,capture,reset,solve}` | Run [fixed-angle calibration](PYTHON.md#calibrate-from-fixed-camera-angles) on a strand or group |
+| `POST /api/{devices,groups}/{id}/speech/arm` | Arm a speech visualizer or release it by token |
+| `GET /api/speech/options`, `POST /api/speech/say` | Look up Home Assistant voices and speakers or play an announcement |
+| `GET /api/sendspin`, `POST /api/sendspin` | Read bridge status, change latency, or reconnect |
+| `GET /api/presets`, `POST /api/presets`, `DELETE /api/presets/{id}` | List, save, or delete user presets |
+| `WS /ws` | Initial snapshot, update events, and device commands |
+| `WS /ws/designer` | Designer controls, RGB preview, and meters |
+| `WS /ws/mapper` | [Live camera calibration](PYTHON.md#calibrate-from-live-video), preview, and map capture |
+
+For WLED compatibility routes see [Virtual WLED](ARCHITECTURE.md#virtual-wled). For preview messages and preset fields see the [Designer API](PRESETS.md#designer-api).
+
+### Live mapping
+
+The browser sends `start` with a `device_id` or `group_id` on `/ws/mapper`. The server replies with `started` and the codebook before forwarding timing and preview events. Send `keyframe` for each decoded view, `set_speed` to change the slot interval and `finish` to solve and save. A new `start` or `cancel` releases the previous scan before acknowledging the request. The [runtime session](../packages/engine/src/govee_h6870_engine/engine/live_calibration.py) owns the beacon timing, lease and map checks for both the WebSocket and embedded Python clients.
+
+## Light commands
+
+Send the same command body to a device or a group. Check the target's `capabilities` before exposing white temperature or onboard scenes.
+
+| Field | Value |
+| --- | --- |
+| `on`, `stop_effect` | Boolean |
+| `brightness`, `speed` | Integer percentages, 1–100 and 0–100 respectively |
+| `rgb`, `kelvin` | Three RGB channels or a supported white temperature in kelvin |
+| `effect`, `scene` | Use the names from `/api/info` or the scene catalog |
+| `palette`, `custom_colors` | Palette name or array of RGB triples or hex colors |
+| `stream_fps`, `front_yaw_deg` | Integer frame rate subject to the configured cap, or rotation in degrees |
+| `sync_source` | `sendspin`, `wled_ddp` or `off` for [live input priority](USER_GUIDE.md#choose-a-live-input) |
+| `music_visualizer`, `music_sensitivity`, `music_smoothing` | Visualizer name, sensitivity (10–300) and smoothing (0–95) |
+
+For compatibility, `ddp_enabled` and `music_sync_enabled` also accept booleans. A supplied `sync_source` takes precedence over both.
+
+Strands and groups [validate a command](../packages/engine/src/govee_h6870_engine/engine/commands.py) before changing settings, stopping streams or writing to controllers. Send a JSON object with at most one of `effect`, `scene`, `rgb` and `kelvin`. The engine rejects unknown fields, unknown effects, conflicting actions and malformed colors with HTTP 400 or a WebSocket `error`. Brightness, speed and other slider values retain their range limits. RGB channels must be integers from 0 to 255. A custom palette accepts up to 15 RGB triples or six-digit hex strings. An explicit `scene` selects an onboard scene. Use `effect` for a stream, custom preset or onboard scene. Non-numeric yaw values are rejected, except that booleans and non-finite values retain the legacy reset to zero.
+
+Use `{"stop_effect": true}` to restore the last solid color or white temperature. The aliases `{"effect": "Off"}` and `{"scene": null}` do the same. A stop command can include a new RGB or Kelvin value to use instead. A group remembers its last solid mode across restarts.
+
+## Device registration and discovery
+
+The `drivers` array in `GET /api/drivers`, `GET /api/info` and WebSocket snapshots
+describes the registry captured by this runtime. An empty array means no drivers
+are enabled. Each entry has a stable `name`, display `label`, a `discoverable` flag,
+top-level registration `fields` and nested `options`. Use `name` as the submitted
+`driver`. Fields include a name, label, kind, required flag and optional inclusive
+integer bounds (`minimum` and `maximum`). A null `options` permits a JSON object
+subject to the host's validator. An empty list means no driver options. Omit
+`options` for built-ins. The catalog contains no device settings or credentials.
+Device capabilities come from the registered output and can vary by device.
+
+For a host running the [panel driver example](../apps/server/README.md#register-a-custom-driver), post
+`{"driver":"panel","device_id":"wall","options":{"width":64}}` to `/api/devices`.
+The engine validates and persists the entry just as it does at startup. Use a
+stable ID for application drivers. For virtual devices the server generates an ID when omitted.
+For an H6870, post `{"ip":"192.168.1.50"}` with the actual strand address.
+A matching address reuses the existing device and a supplied ID is a suggestion. The response includes `device` and `devices`. Driver options stay out
+of snapshots. Use public error messages in validators and keep secrets in the host.
+
+For a discoverable driver, post its name (for example `{"driver":"h6870"}`) to `/api/discover` to scan just that provider, or send
+an empty body or `{}` to scan all enabled providers. An unsupported provider
+returns HTTP 400 without scanning. The response includes the complete inventory,
+including previously registered devices.
+
+## Inventory and groups
+
+With the virtual demo running, send these requests once in order. Device and group registrations persist in the [data directory](ARCHITECTURE.md#runtime-and-storage).
+
+| Request | JSON body |
+| --- | --- |
+| `POST /api/devices` | `{"driver":"virtual","device_id":"shelf","pixel_count":12}` |
+| `PATCH /api/devices/shelf` | `{"name":"Shelf","reverse":true}` |
+| `POST /api/devices/reorder` | `{"device_ids":["desk","shelf"]}` |
+| `POST /api/groups` | `{"id":"room","name":"Room","member_ids":["desk","shelf"],"arrangement":"interleaved"}` |
+
+Use the returned `group.id` for subsequent requests. If it is `room`, send `{"effect":"3D: Double Helix"}` to `POST /api/groups/room/command` to animate 49 pixels. Send `{"stop_effect":true}` to the same endpoint to stop.
+
+Deleting a group keeps the strands. Deleting a device removes it from groups and drops groups left empty. Devices listed in startup configuration return on the next launch. See [editable settings](PYTHON.md#devices-and-groups).
+
+## Sendspin
+
+`BridgeServices.status()` returns the current public `sendspin` and `wled` objects. The HTTP host uses these for `/api/info` and every WebSocket snapshot. Between snapshots the bridges publish `sendspin_status` and `wled_status` changes, including stream timeouts and changes to WLED listeners. Pairing tokens are available only through the dedicated `GET /api/sendspin` response.
+
+`POST /api/sendspin` accepts a JSON object with optional integer `latency_ms` and boolean `reconnect` fields. The bridge clamps latency to −500 through 2000 ms. Invalid input returns HTTP 400 before applying either change. A stopped runtime returns HTTP 503.
+
+## Speech controls
+
+Post `{"mood": "santa", "ttl_s": 25}` to a device or group speech endpoint. An empty body uses the defaults. The response contains `device` or `group`, the supported `moods` and the opaque `token` from the [runtime](PYTHON.md#arm-the-speech-visualizer). Send `{"disarm": true, "token": "..."}` to release just that announcement. Disarming returns a null token. The speech controls work without Home Assistant.
+
+The HTTP host starts the [Home Assistant speech adapter](../govee_h6870/bridges/ha_speech.py) with one shared HTTP session. It reads Supervisor credentials and local preferences off the event loop. The headless engine has no dependency on the adapter. `GET /api/speech/options` returns `available`, `media_players`, `tts_entities`, `moods` and `prefs`. A failed entity lookup includes an `error` and reports `available: false`. A host without credentials returns empty choices and reports speech playback as unavailable.
+
+`POST /api/speech/say` accepts a message of up to 800 characters. Supply `media_player_entity_id` and `tts_entity_id` on first use. The optional `announcement_volume` (0–100) applies only to a Music Assistant announcement. The adapter saves the speaker, voice, mood and `use_pre_announce` setting. Use a boolean for the chime setting. A missing or null value keeps the saved choice. Messages, volume and credentials stay out of the preferences file.
+
+For `/api/speech/say`, use a device ID or `group:<id>` as `target_id`. A bare group ID takes precedence over a device ID for compatibility. An unknown explicit target returns HTTP 404 before playback. An empty selection uses the first group, then the first device, or plays audio alone if the inventory is empty. After Music Assistant finishes, the server allows 1.2 seconds of trailing audio before releasing the matching override. The `tts.speak` fallback leaves it active until expiry.
+
+The speech adapter uses `tts.speak` when the TTS service supplies no audio URL or the URL or Music Assistant request returns HTTP 400 or 404. A timeout, lost connection, redirect, permission failure or server error returns HTTP 502 to the caller. Check whether the speaker already played the announcement before trying again.
+
+## Command delivery
+
+After validation, a controller write can still fail. A strand I/O failure or incomplete group command returns HTTP 502. A group error includes an `error` message and a `members` object. WebSocket clients receive the same member lists with `type` set to `error`, a `message` and the `group_id`.
+
+```json
+{
+  "error": "Failed on top. Skipped middle",
+  "members": {"succeeded": ["bottom"], "failed": ["top"], "skipped": ["middle"]}
+}
+```
+
+The lists follow group order. A completed member command counts as `succeeded`, an exception or timeout as `failed`, and a missing or closed member as `skipped`. A timeout can leave a write in progress. UDP sends have no delivery acknowledgement. Consult `reported_state` for the latest readback.
+
+Successful members keep their changes. After a partial strand write the engine publishes the completed changes and schedules a readback. The browser restores controls from the latest snapshot on rejection and keeps errors scoped to the selected target. If all members fail or are skipped, the engine does not start a replacement stream or adopt the requested lighting mode. Group preferences such as speed and palette can still change. Stream frame failures after startup use the [stream diagnostics](ARCHITECTURE.md#stream-failures).
+
+A missing target returns HTTP 404. During shutdown the server can return HTTP 503 even if a write already completed. Refresh the inventory before retrying. For a physical strand, compare `last_seen` and `reported_state` with the requested settings. See [readback and recovery](ARCHITECTURE.md#state-updates).
+
+## WebSocket events
+
+Connect to `ws://127.0.0.1:8099/ws` for the virtual demo. After the initial snapshot, send a JSON text message to change brightness.
+
+```json
+{"type":"command","device_id":"desk","data":{"brightness":47}}
+```
+
+Watch for state updates or an `error` message. There is no separate success acknowledgement. Send `{"type":"ping"}` for a `pong` reply.
+
+`/ws` consumes the [same state subscription](PYTHON.md#subscribe-to-state-updates) as Python clients. The server sends a full `snapshot` on connect and again if the client falls behind. Each snapshot includes the current scene and preset lists and bridge status. Clients should replace their previous view when they receive a snapshot. The server serializes pushes and command replies on each connection. During shutdown it closes all three WebSocket endpoints before waiting for handlers to exit. Incremental events include `device_update`, `presets_update`, `sendspin_status`, and `wled_status`. Clients can send a `command` message with `device_id` and `data`, or a `group_command` with `group_id` and `data`. See [websockets.py](../apps/server/src/server/websockets.py) for payloads.
+
+Standalone hosts can call `attach_websockets()` without installing the server middleware. All three routes return HTTP 503 with a JSON error if the engine has stopped or that host is shutting down. If shutdown overlaps the upgrade, the host closes the connection with code 1001 (Going Away). Each host closes only its own connections, so other hosts can continue using the shared engine.
