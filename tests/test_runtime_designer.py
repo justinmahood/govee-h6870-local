@@ -58,14 +58,19 @@ class TestRuntimeDesigner(unittest.IsolatedAsyncioTestCase):
             await preview.configure({})
 
     async def test_preview_size_applies_only_without_target_geometry(self):
+        group = await self.engine.create_group(name="Pair", member_ids=["desk", "wall"])
         async with self.engine.designer(preview_pixels=37) as preview:
             frames = preview.frames()
             self.assertEqual(len((await anext(frames)).pixels), 37)
             await preview.configure({"target": self.wall})
             self.assertEqual(len((await anext(frames)).pixels), 3)
+            await preview.configure({"target": group})
+            self.assertEqual(len((await anext(frames)).pixels), 5)
             await preview.configure({"target": None})
             self.assertEqual(len((await anext(frames)).pixels), 37)
-        for size in (0, True, 2.5):
+        async with self.engine.designer(preview_pixels=1) as preview:
+            self.assertEqual(len((await anext(preview.frames())).pixels), 1)
+        for size in (0, -1, True, False, None, 2.5):
             with self.subTest(size=size), self.assertRaisesRegex(ValueError, "positive integer"):
                 async with self.engine.designer(preview_pixels=size):
                     self.fail("Invalid preview size accepted")

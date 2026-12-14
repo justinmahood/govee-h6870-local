@@ -70,6 +70,27 @@ class TestGroupRuntime(unittest.TestCase):
             restored.apply_command({"on": True})
             self.assertEqual((restored.mode, restored.kelvin), ("white", 1600))
 
+    def test_saved_kelvin_without_a_shared_range_preserves_valid_preferences_only(self):
+        self.manager.close_all()
+        cases = [(1600, 1600), (12000, 12000), ("12500", 12500), (9800.0, 9800)]
+        cases.extend((value, 2700) for value in (
+            0, -500, True, "bad", None, 3200.5, float("inf"), float("nan"), 1e308,
+        ))
+        rows = [
+            {"id": f"{kind}_{i}", "member_ids": members, "state": {"kelvin": value}}
+            for kind, members in (("rgb", self.ids), ("empty", ["gone"]))
+            for i, (value, _) in enumerate(cases)
+        ]
+        self.file.write_text(json.dumps(rows))
+        with patch.object(H6870Output, "capabilities", DeviceCapabilities(250)):
+            groups = self.start().groups
+            for kind in ("rgb", "empty"):
+                for i, (value, expected) in enumerate(cases):
+                    with self.subTest(kind=kind, value=value):
+                        group = groups[f"{kind}_{i}"]
+                        self.assertEqual(group.kelvin, expected)
+                        self.assertEqual(group.to_storage_dict()["state"]["kelvin"], expected)
+
     def test_reload_uses_registered_members_temperature_limits(self):
         caps = DeviceCapabilities(250, kelvin_range=(1800, 5000))
         with patch.object(H6870Output, "capabilities", caps):
