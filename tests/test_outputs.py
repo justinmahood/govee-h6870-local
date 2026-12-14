@@ -1,10 +1,14 @@
 """Contracts for device capabilities and the bundled hardware output adapter."""
 
+from dataclasses import replace
+from types import MappingProxyType
 import unittest
 from unittest.mock import MagicMock, Mock
 
 from govee_h6870.devices import CalibrationLayout, DeviceCapabilities
-from govee_h6870.outputs import H6870_LAYOUT, H6870Output, calibration_layout_for
+from govee_h6870.outputs import (
+    H6870_CAPABILITIES, H6870_LAYOUT, H6870Driver, H6870Output, calibration_layout_for, supports_h6870_calibration,
+)
 from govee_h6870.protocol import GoveeLanClient
 from govee_h6870.rendering import FrameOutput
 
@@ -29,6 +33,27 @@ class TestCalibrationLayout(unittest.TestCase):
             with self.subTest(groups=groups), self.assertRaises(ValueError):
                 CalibrationLayout(2, groups)
 
+    def test_rejects_unordered_mappings_and_binary_input_at_both_levels(self):
+        for container in (set, frozenset, dict.fromkeys, lambda seq: MappingProxyType(dict.fromkeys(seq))):
+            for addresses in (container(((0,), (1,))), [container((0, 1))]):
+                with self.subTest(addresses=addresses), self.assertRaises(ValueError):
+                    CalibrationLayout(2, addresses)
+        for raw in ("01", bytes([0, 1]), bytearray([0, 1]), memoryview(bytes([0, 1]))):
+            for addresses in (raw, [raw]):
+                with self.subTest(addresses=addresses), self.assertRaises(ValueError):
+                    CalibrationLayout(2, addresses)
+
+    def test_rejects_duplicates_before_consuming_the_rest_of_an_iterator(self):
+        def repeated(value):
+            yield value
+            yield value
+            self.fail("Read past an invalid address")
+
+        for addresses in (repeated((0,)), [repeated(0)]):
+            with self.assertRaises(ValueError):
+                CalibrationLayout(1, addresses)
+        self.assertEqual(CalibrationLayout(2, iter([iter([1]), iter([0])])).addresses, ((1,), (0,)))
+
     def test_hardware_layout_and_legacy_fallback(self):
         self.assertIs(H6870Output.capabilities.calibration_layout, H6870_LAYOUT)
         self.assertEqual(H6870_LAYOUT.address_count, 243)
@@ -37,10 +62,39 @@ class TestCalibrationLayout(unittest.TestCase):
         self.assertIs(calibration_layout_for(DeviceCapabilities(250, 243)), H6870_LAYOUT)
         self.assertIsNone(calibration_layout_for(DeviceCapabilities(10, 10)))
         other = CalibrationLayout(250, H6870_LAYOUT.addresses[::-1])
-        self.assertIs(calibration_layout_for(DeviceCapabilities(250, calibration_layout=other)), other)
+        custom = DeviceCapabilities(250, calibration_layout=other)
+        self.assertIs(calibration_layout_for(custom), other)
+        self.assertIs(calibration_layout_for(DeviceCapabilities.combined([custom])), other)
+        self.assertTrue(supports_h6870_calibration(H6870_CAPABILITIES))
+        self.assertTrue(supports_h6870_calibration(DeviceCapabilities(250, 243)))
+        self.assertFalse(supports_h6870_calibration(custom))
+        driver = H6870Driver(Mock(spec=GoveeLanClient), reverse=True)
+        self.assertIs(driver.capabilities.calibration_layout, H6870_LAYOUT)
+        driver.reverse = False
+        self.assertIs(driver.capabilities.calibration_layout, H6870_LAYOUT)
 
 
 class TestDeviceCapabilities(unittest.TestCase):
+    def test_only_an_omitted_count_is_inferred(self):
+        layout = CalibrationLayout.one_to_one(3)
+        self.assertEqual(DeviceCapabilities(3).calibration_pixel_count, 0)
+        self.assertEqual(DeviceCapabilities(3, calibration_layout=layout),
+                         DeviceCapabilities(3, 3, calibration_layout=layout))
+        for count in (0, None, False, 3.0):
+            with self.subTest(count=count), self.assertRaises(ValueError):
+                DeviceCapabilities(3, count, calibration_layout=layout)
+        with self.assertRaises(ValueError):
+            replace(H6870_CAPABILITIES, calibration_pixel_count=0)
+        disabled = replace(H6870_CAPABILITIES, calibration_pixel_count=0, calibration_layout=None)
+        self.assertEqual(disabled.calibration_pixel_count, 0)
+        self.assertIsNone(calibration_layout_for(disabled))
+
+    def test_combined_layout_is_only_available_for_one_member(self):
+        self.assertIs(DeviceCapabilities.combined([H6870_CAPABILITIES]), H6870_CAPABILITIES)
+        pair = DeviceCapabilities.combined([H6870_CAPABILITIES, H6870_CAPABILITIES])
+        self.assertIsNone(pair.calibration_layout)
+        self.assertEqual(pair.calibration_pixel_count, 486)
+
     def test_invalid_counts_ranges_and_flags(self):
         for fields in ({"pixel_count": 0}, {"pixel_count": True}, {"calibration_pixel_count": -1},
                        {"calibration_pixel_count": True}, {"kelvin_range": (True, 5000)},
