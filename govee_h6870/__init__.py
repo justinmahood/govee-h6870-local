@@ -2,6 +2,23 @@
 
 from typing import TYPE_CHECKING
 
+
+def _add_checkout_package(module: str, project: str) -> None:
+    """Support direct CLI and python -S use from a source checkout."""
+    from pathlib import Path
+
+    # Check the installed tree first, before following strict editable symlinks.
+    here = Path(__file__).absolute()
+    if (here.parent / module / "__init__.py").is_file():
+        return
+    src = here.resolve().parents[1] / "packages" / project / "src"
+    if (src / module / "__init__.py").is_file() and str(src) not in __path__:
+        __path__.append(str(src))
+
+
+_add_checkout_package("rendering", "rendering")
+del _add_checkout_package
+
 if TYPE_CHECKING:
     from .protocol import (
         GoveeDevice,

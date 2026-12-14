@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
-from importlib.util import resolve_name
+from importlib.util import find_spec, resolve_name
 import json
 from pathlib import Path
 import subprocess
@@ -34,6 +34,14 @@ from govee_h6870.engine import (
 PACKAGE = ROOT / "govee_h6870"
 
 
+def _source_packages(root: Path, name: str = "govee_h6870") -> set[str]:
+    """Follow regular packages only. Build adapters live under non-package directories."""
+    packages = {name}
+    for init in root.glob("*/__init__.py"):
+        packages.update(_source_packages(init.parent, f"{name}.{init.parent.name}"))
+    return packages
+
+
 def _engine_sources() -> set[Path]:
     """Sources shared with the standalone runtime, excluding the legacy launcher."""
     sources = set((PACKAGE / "engine").rglob("*.py"))
@@ -53,9 +61,10 @@ def _module_name(source: Path) -> str:
 def _relative_import(package: str, node: ast.ImportFrom, name: str) -> tuple[str, str | None]:
     """Distinguish an imported child module from an attribute on its parent."""
     target = resolve_name("." * node.level + (node.module or ""), package)
-    child = ROOT.joinpath(*target.split("."), name)
-    if child.with_suffix(".py").is_file() or child.is_dir():
-        return f"{target}.{name}", None
+    for root in govee_h6870.__path__:
+        child = Path(root).joinpath(*target.split(".")[1:], name)
+        if child.with_suffix(".py").is_file() or (child / "__init__.py").is_file():
+            return f"{target}.{name}", None
     return target, name
 
 
@@ -240,6 +249,34 @@ class TestPublicLibrarySurface(unittest.TestCase):
                 with self.subTest(standalone=standalone, statement=statement), self.assertRaises(AssertionError):
                     self._check_bridge_bindings(statement, standalone=standalone)
 
+    def test_bundle_includes_each_checkout_package_from_its_source(self) -> None:
+        build = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["setuptools"]
+        packages = set()
+        for root in govee_h6870.__path__:
+            packages.update(_source_packages(Path(root)))
+        self.assertEqual(packages, set(build["packages"]))
+        for module, directory in build["package-dir"].items():
+            with self.subTest(module=module):
+                spec = find_spec(module)
+                self.assertIsNotNone(spec, module)
+                self.assertIsNotNone(spec.origin, module)
+                self.assertEqual(Path(spec.origin).resolve(), ROOT / directory / "__init__.py")
+
+    def test_package_walk_stops_at_non_package_directories(self) -> None:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for folder in ("engine", "engine/sub", "standalone/adapter"):
+            (root / folder).mkdir(parents=True)
+            (root / folder / "__init__.py").touch()
+        self.assertEqual(_source_packages(root), {
+            "govee_h6870", "govee_h6870.engine", "govee_h6870.engine.sub",
+        })
+
+    def test_workspace_licenses_match_repository(self) -> None:
+        workspace = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["uv"]["workspace"]
+        for member in workspace["members"]:
+            with self.subTest(member=member):
+                self.assertEqual((ROOT / member / "LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
+
     def test_standalone_engine_license_matches_repository(self) -> None:
         self.assertEqual((PACKAGE / "standalone/LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
 
@@ -247,6 +284,7 @@ class TestPublicLibrarySurface(unittest.TestCase):
         self.assertIn("govee_h6870.engine", {_module_name(p) for p in _engine_sources()})
         for statement, expected in (
             ("from ..protocol import ble as radio", ("govee_h6870.protocol.ble", None)),
+            ("from ..rendering import audio", ("govee_h6870.rendering.audio", None)),
             ("from ..engine import server", ("govee_h6870.engine.server", None)),
             ("from .. import bridges", ("govee_h6870.bridges", None)),
             ("from ..protocol import LED_COUNT as count", ("govee_h6870.protocol", "LED_COUNT")),

@@ -33,9 +33,10 @@ from govee_h6870.protocol.lan import map_250_to_243
 class TestStaticAndCatalog(unittest.TestCase):
     def test_all_python_files_compile(self) -> None:
         py_files = [
-            *ROOT.rglob("govee_h6870/**/*.py"),
+            *ROOT.glob("govee_h6870/**/*.py"),
+            *ROOT.glob("packages/*/src/**/*.py"),
             *ROOT.glob("custom_components/govee_h6870/*.py"),
-            *ROOT.rglob("cli/**/*.py"),
+            *ROOT.glob("cli/**/*.py"),
         ]
         py_files = [f for f in py_files if "__pycache__" not in f.parts]
         self.assertGreaterEqual(len(py_files), 24)
