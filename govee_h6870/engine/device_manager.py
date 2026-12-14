@@ -27,7 +27,7 @@ from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
 from .builtin_drivers import (
     bind_builtin_drivers, builtin_name, builtin_recovery, open_h6870, readback_lock,
 )
-from .camera_map import CalibrationConflictError, camera_metadata, decode_camera_map
+from .camera_map import CalibrationConflictError, camera_metadata, decode_camera_map, encode_layouts
 from .commands import OnboardScenes, normalize_command
 from .config import atomic_write_json
 from .driver_registry import DriverDiscovery, DriverRegistry, close_after_failure, discovery_replies
@@ -227,7 +227,10 @@ class H6870Device:
         if self.map_file.is_file():
             try:
                 data = json.loads(self.map_file.read_text(encoding="utf-8"))
-                points, self._map_meta = decode_camera_map(data, self._output.pixel_count)
+                layout = calibration_layout_for(self.capabilities)
+                points, self._map_meta = decode_camera_map(
+                    data, self._output.pixel_count, layouts=(layout,) if layout else (),
+                )
                 self.has_camera_map = True
                 return points
             except Exception as exc:
@@ -1184,7 +1187,11 @@ class H6870Device:
         if self._closed:
             raise ValueError("Device has been removed")
         result = {**result, "saved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
-        points, meta = decode_camera_map(result, self._output.pixel_count)
+        layout = calibration_layout_for(self.capabilities)
+        layouts = (layout,) if layout else ()
+        if layouts:
+            result.setdefault("calibration_layouts", encode_layouts(layouts))
+        points, meta = decode_camera_map(result, self._output.pixel_count, layouts=layouts)
         atomic_write_json(self.map_file, result)
         self._calibration_revision += 1
         self.points_3d, self._map_meta = points, meta

@@ -53,6 +53,14 @@ async def main():
 asyncio.run(main())
 ```
 
+A driver that supports camera scans can declare its address order with
+`DeviceCapabilities(60, calibration_layout=CalibrationLayout.one_to_one(60))`.
+Import both types from `govee_h6870_engine`. Implement `prepare_calibration`
+and `write_calibration` to display raw scan frames before reversal. For paired
+LEDs, supply one tuple of logical indices per address. For example,
+`CalibrationLayout(3, ((0, 1), (2,)))` describes two addresses lighting three LEDs.
+Groups can combine different layouts and lengths.
+
 For network inputs, install `govee-h6870-bridges` alongside the standalone engine.
 For the HTTP server and browser UI, install the full
 `govee-h6870[server]` distribution and use its `govee_h6870.engine` API.

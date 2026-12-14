@@ -18,6 +18,19 @@
    *    as its 3D coordinates lock in.
    */
 
+  // The raw scan addresses can have different boundaries from the logical LEDs.
+  window.calibrationSpans = function calibrationSpans(target, total) {
+    const strands = target.strand_count || 1;
+    // Older servers only offered equal-length H6870 groups.
+    const counts = target.calibration_counts || Array(strands).fill(total / strands);
+    let start = 0;
+    return counts.map(count => {
+      const span = { start, end: start + count };
+      start = span.end;
+      return span;
+    });
+  };
+
   function buildDecoder(cb) {
     const slots = cb.slots;
     const words = cb.codewords || [];
@@ -345,6 +358,7 @@
     let decoder = null;
     let totalSlots = 15;
     let totalRazer = 243;
+    let strandEnds = [];
     let curBurst = -1;
     let curSlot = -1;
     let curSlotMs = 185;
@@ -686,7 +700,7 @@
       }
 
       const decoded = Array.from(bestByIndex.values());
-      if (decoded.length >= 8) {
+      if (decoded.length >= Math.min(8, totalRazer)) {
         totalKeyframes++;
         lastKeyframeSentAt = now;
         flowAccumX = 0;
@@ -707,7 +721,7 @@
     }
 
     function computeProgressInfo(visibleLeds) {
-      const targetLocked = Math.max(40, Math.round(totalRazer * 0.50));
+      const targetLocked = Math.min(totalRazer, Math.max(40, Math.round(totalRazer * 0.50)));
       const locked = Math.max(
         latestMultiView,
         Array.from(ledViews.values()).filter(v => v >= 2).length
@@ -721,7 +735,7 @@
       if (curSlot < 0) {
         label = 'Starting tree lights…';
         phase = 'arming';
-      } else if (visibleLeds < 8 && seenAny === 0) {
+      } else if (visibleLeds < Math.min(8, totalRazer) && seenAny === 0) {
         label = 'Point camera at your tree';
         phase = 'aim';
       } else if (totalKeyframes < 1) {
@@ -769,7 +783,7 @@
         lctx.beginPath();
         const maxJump2 = (w * 0.14) * (w * 0.14);
         for (const [id, tr] of visibleById) {
-          const strandEnd = (Math.floor(id / 243) + 1) * 243;
+          const strandEnd = strandEnds[id];
           for (let step = 1; step <= 3 && id + step < strandEnd; step++) {
             const nxt = visibleById.get(id + step);
             if (nxt) {
@@ -922,7 +936,7 @@
         clockOffsetMs = null;
         calibratedLagMs = 135;
         curSlotMs = Number(getSlotMs?.()) || 185;
-        totalRazer = target.razer_count || 243;
+        totalRazer = target.capabilities?.calibration_pixel_count || target.razer_count || 243;
 
         onStateChange?.({ running: true, keyframes: 0, ready: false });
         onProgress?.(computeProgressInfo(0));
@@ -945,6 +959,10 @@
             decoder = buildDecoder(msg.codebook);
             totalSlots = msg.codebook.total_frames;
             totalRazer = msg.razer_count || totalRazer;
+            strandEnds = new Array(totalRazer);
+            for (const { start, end } of window.calibrationSpans(msg, totalRazer)) {
+              strandEnds.fill(end, start, end);
+            }
             curSlotMs = msg.slot_ms || curSlotMs;
             tickVideo();
           } else if (msg.type === 'slot') {

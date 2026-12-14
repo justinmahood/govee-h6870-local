@@ -56,6 +56,16 @@ class TestCameraMaps(unittest.TestCase):
                 self.assertEqual((led["index"], led["strand_index"]), (i, i // LED_COUNT))
         self.assertEqual(self.group.map_file.read_bytes(), self.original)
 
+    def test_legacy_joint_map_without_layouts_survives_reorder(self):
+        legacy = json.loads(self.original)
+        del legacy["calibration_layouts"]
+        self.group.map_file.write_text(json.dumps(legacy))
+        self.manager.update_group(self.gid, {"member_ids": [self.right, self.left]})
+        restored = self._start().groups[self.gid].get_map_info()
+        self.assertEqual(restored["source"], "joint_camera")
+        self.assertEqual([led["observed_views"] for led in restored["leds"]], [4] * 250 + [3] * 250)
+        self.assertEqual(json.loads(self.group.map_file.read_text()), legacy)
+
     def test_replacement_preserves_file_and_discards_pending_captures(self):
         self.group.mapper_add_capture(0, [{"index": 1}])
         self.manager.update_group(self.gid, {"member_ids": [self.left, self.spare]})

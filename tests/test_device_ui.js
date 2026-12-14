@@ -100,6 +100,18 @@ async function exerciseControls() {
     socket.emit({ type: 'snapshot', devices: [device] });
     check(strip.hidden && !tab('scenes').hidden && !byId('scannerCard').hidden &&
           !byId('whiteControls').hidden && byId('rngKelvin').max === '9000', 'Legacy H6870 controls');
+    const mixed = window.calibrationSpans({ strand_count: 3, calibration_counts: [7, 243, 4] }, 254);
+    check(mixed.map(s => s.start).join() === '0,7,250' &&
+          mixed.map(s => s.end).join() === '7,250,254', 'Mixed calibration boundaries');
+    const legacy = window.calibrationSpans({ strand_count: 2 }, 486);
+    check(legacy[0].end === 243 && legacy[1].start === 243, 'Legacy scan boundaries');
+    device.capabilities = { pixel_count: 5, calibration_pixel_count: 5 };
+    socket.emit({ type: 'snapshot', devices: [device] });
+    check(!byId('scannerCard').hidden && !byId('btnLiveStart').getClientRects().length &&
+          byId('btnLiveStart').closest('.scan-hero').hidden, 'Small strips support fixed scans only');
+    delete device.capabilities;
+    socket.emit({ type: 'snapshot', devices: [device] });
+    check(!byId('btnLiveStart').closest('.scan-hero').hidden, 'Live scan restored');
     const speaker = byId('selTalkSpeaker');
     const voice = byId('selTalkTts');
     const refresh = byId('btnTalkRefresh');

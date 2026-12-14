@@ -441,7 +441,7 @@
     const isGrp = d && d.kind === 'unified_group';
     const caps = capabilities(d);
     const countLabel = `${caps.pixel_count ?? 0} logical` +
-      (caps.calibration_pixel_count ? ` (${caps.calibration_pixel_count} Razer)` : '');
+      (caps.calibration_pixel_count ? ` (${caps.calibration_pixel_count} scan addresses)` : '');
     const hwRows = d ? (isGrp ? [
       ['Unified Canvas', d.name],
       ['Arrangement', arrNames[d.arrangement] || d.arrangement],
@@ -868,6 +868,7 @@
     $('mapGrid').hidden = !caps.pixel_count;
     $('mapGrid').classList.toggle('without-scanner', !canScan);
     $('scannerCard').hidden = !canScan;
+    $('btnLiveStart').closest('.scan-hero').hidden = caps.calibration_pixel_count < 6 || caps.pixel_count < 10;
     $('btnUseCone').hidden = !canScan;
     if (!canScan && video.srcObject) {
       if (isCapturing) captureAborted = true;
@@ -1679,7 +1680,7 @@
   function updateCaptureBtnLabel() {
     const d = currentDev();
     const totalRazer = capabilities(d).calibration_pixel_count || 0;
-    const estSec = Math.round((totalRazer * 0.145) / 5) * 5;
+    const estSec = Math.max(1, Math.round(totalRazer * 0.145));
     if (!isCapturing) {
       $('btnCapture').textContent = `Capture Angle (~${estSec}s)`;
     }
@@ -2301,7 +2302,8 @@
     const base = targetApiBase(d);
     const totalRazer = capabilities(d).calibration_pixel_count;
     const strandCount = d.strand_count || 1;
-    const perStrand = totalRazer / strandCount;
+    const spans = window.calibrationSpans(d, totalRazer);
+    let strand = 0;
     $('prog').max = totalRazer;
     $('prog').value = 0;
     $('lblProg').textContent = `0 / ${totalRazer}`;
@@ -2323,8 +2325,9 @@
       const pts = [];
       for (let i = 0; i < totalRazer; i++) {
         if (captureAborted) throw new Error('Cancelled by user.');
-        if (strandCount > 1 && i % perStrand === 0) {
-          mlog(`Scanning strand ${Math.floor(i / perStrand) + 1} of ${strandCount} (frames ${i + 1}–${Math.min(totalRazer, i + perStrand)})...`);
+        if (strandCount > 1 && i === spans[strand]?.start) {
+          mlog(`Scanning strand ${strand + 1} of ${strandCount} (frames ${i + 1}–${spans[strand].end})...`);
+          strand++;
         }
         await mapperRequest('pattern', { mode: 'single', k: i, session });
         await sleep(115);

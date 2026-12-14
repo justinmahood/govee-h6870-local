@@ -1,4 +1,4 @@
-"""Unified multi-strand 3D canvases and joint H6870 camera calibration."""
+"""Unified multi-strand 3D canvases and joint camera calibration."""
 
 from __future__ import annotations
 
@@ -13,8 +13,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from ..devices import DeviceCapabilities
 from ..effects.calibration import triangulate_captures
-from ..outputs import H6870_CAPABILITIES, supports_h6870_calibration
-from ..protocol import LED_COUNT, RAZER_COUNT
+from ..outputs import H6870_CAPABILITIES, calibration_layout_for
 from ..rendering import PALETTES, Point3D, RGB
 from ..rendering.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
 from ..rendering.composer import ComposedEffectRenderer, EffectPreset
@@ -28,7 +27,7 @@ from ..rendering.geometry import (
 )
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 from .arbiter import SYNC_POLICIES, FrameSource
-from .camera_map import CalibrationConflictError, camera_metadata, decode_camera_map
+from .camera_map import CalibrationConflictError, camera_metadata, decode_camera_map, encode_layouts
 from .commands import MAX_CUSTOM_COLORS, OnboardScenes, normalize_command
 from .config import atomic_write_json
 from .pacing import FramePacer
@@ -259,14 +258,15 @@ class StrandGroup:
 
     def _read_joint_map(self, ids: list[str]) -> tuple[list[Point3D] | None, dict[str, Any]]:
         if ids and self.map_file.is_file():
-            if any((d := self._manager.devices.get(mid)) is None or not supports_h6870_calibration(d.capabilities)
-                   for mid in ids):
+            devs = [d for mid in ids if (d := self._manager.devices.get(mid)) is not None]
+            if not self._calibration_size(devs, len(ids)):
                 return None, {}
             try:
                 data = json.loads(self.map_file.read_text(encoding="utf-8"))
                 if not isinstance(data, dict) or data.get("group_id", self.id) != self.id:
                     raise ValueError("Camera map belongs to a different group")
-                return decode_camera_map(data, len(ids) * LED_COUNT, member_ids=ids)
+                layouts = tuple(d.calibration_layout() for d in devs)
+                return decode_camera_map(data, sum(_sizes(devs)), member_ids=ids, layouts=layouts)
             except (OSError, ValueError) as exc:
                 _LOGGER.warning("Ignoring joint 3D map %s: %s", self.map_file, exc)
         return None, {}
@@ -938,14 +938,14 @@ class StrandGroup:
                 )
                 return
             if mode == "single":
-                total_r = len(devs) * RAZER_COUNT
-                if not (0 <= k < total_r):
-                    raise ValueError(f"k={k} out of range (0..{total_r - 1})")
-                target_idx = k // RAZER_COUNT
-                local_k = k % RAZER_COUNT
+                spans = pixel_spans(tuple(d.calibration_layout().address_count for d in devs))
+                if not 0 <= k < spans[-1].stop:
+                    raise ValueError(f"k={k} out of range (0..{spans[-1].stop - 1})")
 
                 def _show(idx: int, d: H6870Device) -> None:
-                    if idx == target_idx:
+                    span = spans[idx]
+                    if span.start <= k < span.stop:
+                        local_k = k - span.start
                         d.mapper_show_pattern(
                             "single",
                             k=local_k,
@@ -974,12 +974,14 @@ class StrandGroup:
         rearm: bool = False,
         expected_members: tuple[H6870Device, ...] | None = None,
     ) -> None:
-        """Display an arbitrary N*243-LED Razer frame across the original scan members."""
+        """Split a beacon frame in raw address order across the original members."""
         devs = list(self.calibration_members(expected_members))
+        spans = pixel_spans(tuple(d.calibration_layout().address_count for d in devs))
+        if len(leds_total) != spans[-1].stop:
+            raise ValueError(f"Expected {spans[-1].stop} calibration addresses")
 
         def _send(idx: int, d: H6870Device) -> None:
-            chunk = leds_total[idx * RAZER_COUNT : (idx + 1) * RAZER_COUNT]
-            d.mapper_show_colors(chunk, arm=arm, source=source, rearm=rearm)
+            d.mapper_show_colors(leds_total[spans[idx]], arm=arm, source=source, rearm=rearm)
 
         try:
             self._dispatch_parallel(devs, _send, raise_errors=True)
@@ -1002,9 +1004,9 @@ class StrandGroup:
 
     @staticmethod
     def _calibration_size(devs: list[H6870Device], expected: int) -> int:
-        if len(devs) != expected or any(not supports_h6870_calibration(d.capabilities) for d in devs):
+        if len(devs) != expected or any(calibration_layout_for(d.capabilities) is None for d in devs):
             return 0
-        return len(devs) * RAZER_COUNT
+        return sum(d.capabilities.calibration_pixel_count for d in devs)
 
     def calibration_members(
         self, expected: tuple[H6870Device, ...] | None = None
@@ -1016,8 +1018,8 @@ class StrandGroup:
             members = tuple(self.members())
             if not members or len(members) != len(self.member_ids):
                 raise CalibrationConflictError("All group members must be registered to calibrate")
-            if any(not supports_h6870_calibration(d.capabilities) for d in members):
-                raise CalibrationConflictError("Group calibration requires H6870 calibration frames")
+            for device in members:
+                device.calibration_layout()
             if expected is not None and members != expected:
                 raise ValueError("Group membership or order changed during calibration. Start a new scan.")
             return members
@@ -1038,7 +1040,10 @@ class StrandGroup:
                 "arrangement": "joint_camera_map",
                 "saved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
             }
-            points, meta = decode_camera_map(result, len(ids) * LED_COUNT, member_ids=ids)
+            layouts = tuple(d.calibration_layout() for d in members)
+            result.setdefault("calibration_layouts", encode_layouts(layouts))
+            count = sum(layout.pixel_count for layout in layouts)
+            points, meta = decode_camera_map(result, count, member_ids=ids, layouts=layouts)
             atomic_write_json(self.map_file, result)
             with self._geometry_lock:
                 self._set_joint_map(points, meta)
@@ -1053,9 +1058,10 @@ class StrandGroup:
             revision = self._calibration_revision
             # Captures are replaced by angle, never edited in place.
             captures = list(self._captures)
-        result = triangulate_captures(captures, count=len(devs) * LED_COUNT, strand_count=len(devs))
+            layouts = tuple(d.calibration_layout() for d in devs)
+        result = triangulate_captures(captures, count=sum(layout.pixel_count for layout in layouts), layouts=layouts)
         with self._state_lock:
-            if revision != self._calibration_revision:
+            if revision != self._calibration_revision or layouts != tuple(d.calibration_layout() for d in devs):
                 raise ValueError("Group calibration changed during solve. Start a new scan.")
             return self.mapper_save_result(result, expected_members=devs)
 
@@ -1254,6 +1260,7 @@ class StrandGroup:
             "strand_count": len(devs),
             "led_count": capabilities.pixel_count if capabilities else 0,
             "razer_count": calibration_size,
+            "calibration_counts": [d.capabilities.calibration_pixel_count for d in devs] if calibration_size else [],
             "arrangement": arrangement,
             "offsets": offsets,
             "has_joint_camera_map": calibrated,
