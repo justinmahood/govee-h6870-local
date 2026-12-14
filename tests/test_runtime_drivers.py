@@ -92,7 +92,7 @@ class TestRuntimeDrivers(unittest.IsolatedAsyncioTestCase):
             {"options": {"sizes": [float("nan")]}}, {"options": {"sizes": (3, 2)}},
             {"options": {"sizes": [1], 2: "value"}},
         ]
-        with patch("govee_h6870.engine.device_manager.GoveeLanClient") as client:
+        with patch("govee_h6870.engine.builtin_drivers.GoveeLanClient") as client:
             for fields in invalid:
                 self.config.devices = [
                     {"ip": "192.0.2.1"}, {**self.entry, "device_id": "valid"}, {**self.entry, **fields},
@@ -192,7 +192,7 @@ class TestRuntimeDrivers(unittest.IsolatedAsyncioTestCase):
 
     async def test_explicit_lan_identity_cannot_rebind_or_move_an_existing_strand(self):
         entry = {"ip": "192.0.2.1", "hardware_id": "aa", "device_id": "tree"}
-        with patch("govee_h6870.engine.device_manager.GoveeLanClient") as lan:
+        with patch("govee_h6870.engine.builtin_drivers.GoveeLanClient") as lan:
             lan.return_value.get_status.return_value = {"onOff": 1}
             async with EngineRuntime(self.config) as engine:
                 await engine.add_device(entry)

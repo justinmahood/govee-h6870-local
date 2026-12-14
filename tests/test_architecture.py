@@ -107,6 +107,8 @@ class TestPublicLibrarySurface(unittest.TestCase):
                                 PACKAGE / "engine/readback.py", PACKAGE / "engine/recovery.py",
                             }:
                                 self.assertNotIn(module, {"govee_h6870.outputs", "govee_h6870.protocol"})
+                            if source in {PACKAGE / "engine/device_manager.py", PACKAGE / "engine/maintenance.py"}:
+                                self.assertNotEqual(module, "govee_h6870.protocol")
                             if source in shared and module in libraries and symbol is not None:
                                 required[module].add(symbol)
                         else:
@@ -561,7 +563,7 @@ class TestFrameArbiterAndDeviceArbitration(unittest.TestCase):
         self.assertFalse(arb.try_acquire("ddp", ttl_s=2.0, now=t + 0.4))
 
     def test_device_manager_decoupled_arbitration_and_generic_broadcast(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp, patch("govee_h6870.engine.device_manager.GoveeLanClient") as mock_cls:
+        with tempfile.TemporaryDirectory() as tmp, patch("govee_h6870.engine.builtin_drivers.GoveeLanClient") as mock_cls:
             mock_inst = mock_cls.return_value
             mock_inst.get_status.return_value = {"onOff": 1, "brightness": 80, "color": {"r": 255, "g": 100, "b": 40}}
 

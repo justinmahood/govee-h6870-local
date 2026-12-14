@@ -177,7 +177,7 @@ class TestServerMaintenance(unittest.IsolatedAsyncioTestCase):
         from govee_h6870.server import KEY_MANAGER
 
         tmp = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
+        self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
         app = create_app({
             "auto_discover": False, "ddp_port": 0, "artnet_port": 0,
             "sendspin_enabled": False, "wled_enabled": False,
@@ -220,7 +220,7 @@ class TestServerMaintenance(unittest.IsolatedAsyncioTestCase):
 class TestAddonServerAPI(AioHTTPTestCase):
     async def get_application(self):
         self._tmpdir = tempfile.TemporaryDirectory()
-        self._patcher = patch("govee_h6870.engine.device_manager.GoveeLanClient")
+        self._patcher = patch("govee_h6870.engine.builtin_drivers.GoveeLanClient")
         mock_cls = self._patcher.start()
         mock_inst = mock_cls.return_value
         mock_inst.get_status.return_value = {

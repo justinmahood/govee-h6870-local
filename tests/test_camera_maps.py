@@ -25,7 +25,7 @@ def solved_map(strands=2):
 class TestCameraMaps(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        client = self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
+        client = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
         client.return_value.get_status.return_value = {"onOff": 1}
         self.manager = self._start()
         self.left, self.right, self.spare = [

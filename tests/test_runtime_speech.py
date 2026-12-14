@@ -112,7 +112,7 @@ class TestRuntimeSpeech(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(raw._speech_override)
 
     async def test_calibration_preempts_speech_and_expiry_restores_custom_music(self):
-        lan = self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
+        lan = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
         lan.return_value.get_status.return_value = {"onOff": 1}
         target = await self.engine.add_lan_address("192.0.2.1")
         await self.engine.save_preset({"name": "Wave", "category": "music", "layers": [{"generator": "wave"}]})

@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from govee_h6870.engine import DriverRegistry, EngineConfig, EngineRuntime
-from govee_h6870.engine.device_manager import _reply_lock
+from govee_h6870.engine.builtin_drivers import _reply_lock
 from govee_h6870.outputs import VirtualDriver
 from govee_h6870.protocol.lan import GoveeDevice
 
@@ -19,7 +19,7 @@ class TestDriverDiscovery(unittest.IsolatedAsyncioTestCase):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.config = EngineConfig(data_dir=self.folder, auto_discover=False)
         self.registry = DriverRegistry()
-        self.lan = self.enterContext(patch("govee_h6870.engine.device_manager.discover", return_value=[]))
+        self.lan = self.enterContext(patch("govee_h6870.engine.builtin_drivers.discover", return_value=[]))
         self.entry = {"device_id": "wall", "options": {"size": 4}}
         self.create = Mock(side_effect=lambda cfg: VirtualDriver(cfg.options["size"]))
 
@@ -56,7 +56,7 @@ class TestDriverDiscovery(unittest.IsolatedAsyncioTestCase):
         self.registry = DriverRegistry(builtins=["virtual"])
         self.config.auto_discover = True
         self.config.devices = [{"driver": "virtual", "device_id": "desk", "pixel_count": 3}]
-        with patch("govee_h6870.engine.device_manager.GoveeLanClient") as client:
+        with patch("govee_h6870.engine.builtin_drivers.GoveeLanClient") as client:
             async with self.runtime(lambda _: [self.entry]) as engine:
                 self.assertEqual(list(engine.devices), ["desk", "wall"])
                 group = await engine.create_group(name="Pair", member_ids=["wall", "desk"])
@@ -139,7 +139,7 @@ class TestDriverDiscovery(unittest.IsolatedAsyncioTestCase):
             return [self.entry]
 
         self.lan.side_effect = scan_lan
-        with patch("govee_h6870.engine.device_manager.GoveeLanClient") as client:
+        with patch("govee_h6870.engine.builtin_drivers.GoveeLanClient") as client:
             client.return_value.get_status.return_value = {"onOff": 1, "brightness": 55}
             async with self.runtime(scan_panel) as engine:
                 first, = await engine.discover(driver="h6870")

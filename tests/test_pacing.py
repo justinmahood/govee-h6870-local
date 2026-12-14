@@ -172,7 +172,7 @@ class TestFramePacer(unittest.TestCase):
 class TestStreamWorkers(unittest.TestCase):
     def setUp(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())
-        clients = self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
+        clients = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
         self.clients = [Mock(), Mock()]
         for client in self.clients:
             client.get_status.return_value = {"onOff": 1}

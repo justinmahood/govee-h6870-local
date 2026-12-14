@@ -363,7 +363,7 @@ class TestH6870Driver(unittest.TestCase):
 class TestInjectedDriver(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.lan = self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
+        self.lan = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
         self.preview = VirtualOutput(37)
         self.driver = Mock(spec=DeviceDriver)
         self.driver.pixel_count = self.preview.pixel_count

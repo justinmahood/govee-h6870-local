@@ -27,7 +27,7 @@ async def next_event(scan, kind):
 
 class TestLiveCalibration(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        client = self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
+        client = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
         client.return_value.get_status.return_value = {"onOff": 0}
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.engine = await self.enterAsyncContext(EngineRuntime(EngineConfig(

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+from _thread import LockType
 import asyncio
 from collections.abc import AsyncIterator, Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from contextvars import copy_context
 import logging
 import math
 
@@ -13,9 +16,10 @@ from .device_manager import DeviceManager, H6870Device
 
 _LOGGER = logging.getLogger(__name__)
 
-# Delay after each unsatisfactory reply. Leave the shared reply port free
-# between attempts so other strands can confirm their own commands.
+# Release the read lock between attempts so peers can confirm their own commands.
 _READBACK_RETRY_DELAYS = (0.35, 0.75)
+# Slow transports must leave the host's default executor available for commands and lease expiry.
+_READBACK_WORKERS = 4
 
 
 @asynccontextmanager
@@ -39,6 +43,7 @@ async def maintain_devices(
     stopped = asyncio.Event()
     wake = asyncio.Event()
     pending: dict[H6870Device, tuple[float, int, int]] = {}
+    reads = ThreadPoolExecutor(max_workers=_READBACK_WORKERS, thread_name_prefix="strand-readback")
 
     def enqueue(device: H6870Device, generation: int) -> None:
         if not stopped.is_set() and generation == device._readback_generation:
@@ -60,21 +65,46 @@ async def maintain_devices(
             return not stopped.is_set()
         return False
 
-    async def visit(device: H6870Device, action: Callable[[H6870Device], bool | None]) -> bool | None:
-        if stopped.is_set() or manager.devices.get(device.id) is not device:
-            return None
+    async def visit(
+        device: H6870Device, action: Callable[[H6870Device], bool | None], *,
+        executor: ThreadPoolExecutor | None = None,
+    ) -> bool | None:
+        def run_if_current() -> bool | None:
+            # A read may have waited for a worker through removal or shutdown.
+            if stopped.is_set() or manager.devices.get(device.id) is not device:
+                return None
+            return action(device)
+
         try:
-            return await asyncio.to_thread(action, device)
+            return await loop.run_in_executor(executor, copy_context().run, run_if_current)
         except Exception:
             _LOGGER.exception("Device maintenance failed for %s", device.id)
             return None
 
-    async def periodic(seconds: float, action: Callable[[H6870Device], bool | None]) -> None:
-        while await delay(seconds):
+    async def expire_leases() -> None:
+        while await delay(lease_interval):
             for device in manager.ordered_devices():
                 if stopped.is_set():
                     return
-                await visit(device, action)
+                await visit(device, lambda dev: dev.expire_source())
+
+    async def poll_in_order(devices: list[H6870Device]) -> None:
+        for device in devices:
+            if stopped.is_set():
+                return
+            await visit(device, lambda dev: dev.poll_status_once(), executor=reads)
+
+    async def poll_status() -> None:
+        while await delay(status_interval):
+            # Keep inventory order on each shared transport without allocating
+            # a worker thread for every device waiting for the same lock.
+            groups: dict[LockType, list[H6870Device]] = {}
+            for device in manager.ordered_devices():
+                if device._readback.enabled:
+                    groups.setdefault(device._readback_lock, []).append(device)
+            async with asyncio.TaskGroup() as workers:
+                for devices in groups.values():
+                    workers.create_task(poll_in_order(devices))
 
     async def expire_group_speech() -> None:
         # Groups can be armed even if Sendspin never delivers a frame.
@@ -98,33 +128,48 @@ async def maintain_devices(
             )
         return settled
 
-    async def read_after_commands() -> None:
-        while not stopped.is_set():
-            wake.clear()
-            if not pending:
-                await wake.wait()
-                continue
-            device = min(pending, key=pending.__getitem__)
-            deadline, attempt, generation = pending[device]
-            remaining = deadline - loop.time()
-            if remaining > 0:
-                # A fresh command can be due before an existing retry.
-                try:
-                    await asyncio.wait_for(wake.wait(), remaining)
-                except TimeoutError:
-                    pass
-                continue
-            del pending[device]
+    busy: set[LockType] = set()
+
+    async def probe(device: H6870Device, lock: LockType, attempt: int, generation: int) -> None:
+        try:
             last = attempt == len(_READBACK_RETRY_DELAYS)
-            settled = await visit(device, lambda dev: check_command(dev, generation, last))
+            settled = await visit(device, lambda dev: check_command(dev, generation, last), executor=reads)
             # A write during I/O owns a fresh deadline and retry budget.
-            if settled is False and device not in pending and not last:
+            if (settled is False and not last and not stopped.is_set() and device not in pending
+                    and generation == device._readback_generation):
                 pending[device] = (loop.time() + _READBACK_RETRY_DELAYS[attempt], attempt + 1, generation)
+        finally:
+            busy.remove(lock)
+            wake.set()
+
+    async def read_after_commands() -> None:
+        async with asyncio.TaskGroup() as workers:
+            while not stopped.is_set():
+                wake.clear()
+                # At most one outstanding command probe per read lock. A busy
+                # transport must not hide earlier deadlines on another one.
+                ready = (dev for dev in pending if dev._readback_lock not in busy)
+                device = min(ready, key=pending.__getitem__, default=None)
+                if device is None:
+                    await wake.wait()
+                    continue
+                deadline, attempt, generation = pending[device]
+                remaining = deadline - loop.time()
+                if remaining > 0:
+                    try:
+                        await asyncio.wait_for(wake.wait(), remaining)
+                    except TimeoutError:
+                        pass
+                    continue
+                del pending[device]
+                lock = device._readback_lock
+                busy.add(lock)
+                workers.create_task(probe(device, lock, attempt, generation))
 
     manager.request_readback = request_readback
     tasks = (
-        asyncio.create_task(periodic(lease_interval, lambda dev: dev.expire_source()), name="strand-leases"),
-        asyncio.create_task(periodic(status_interval, lambda dev: dev.poll_status_once()), name="strand-status"),
+        asyncio.create_task(expire_leases(), name="strand-leases"),
+        asyncio.create_task(poll_status(), name="strand-status"),
         asyncio.create_task(expire_group_speech(), name="group-speech"),
         asyncio.create_task(read_after_commands(), name="strand-command-readback"),
     )
@@ -140,5 +185,6 @@ async def maintain_devices(
             for task in tasks:
                 task.result()
         finally:
+            reads.shutdown()
             if manager.request_readback is request_readback:
                 manager.request_readback = None

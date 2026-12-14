@@ -52,7 +52,7 @@ class TestSourcePolicy(unittest.TestCase):
 class TestMusicRouting(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        clients = self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
+        clients = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
         self.enterContext(patch("govee_h6870.outputs.time.sleep"))
         self.clients = [Mock(), Mock(), Mock()]
         for client in self.clients:

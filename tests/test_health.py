@@ -15,7 +15,7 @@ from govee_h6870.protocol.lan import GoveeDevice
 class TestStrandHealth(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.transport = self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
+        self.transport = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
         self.client = self.transport.return_value
         self.client.get_status.return_value = {"onOff": 1, "brightness": 67}
         self.options = {"auto_discover": False}
@@ -65,7 +65,7 @@ class TestStrandHealth(unittest.TestCase):
         old, = manager.ordered_devices()
         for ip in (old.ip, "192.0.2.9"):
             found = GoveeDevice(ip=ip, sku="H6870", device_id="AA:01")
-            with patch("govee_h6870.engine.device_manager.discover", return_value=[found]):
+            with patch("govee_h6870.engine.builtin_drivers.discover", return_value=[found]):
                 manager.run_discovery()
         self.assertTrue(old.reachable)
         self.assertEqual(self.client.get_status.call_count, 2)
@@ -137,7 +137,7 @@ class TestStrandHealth(unittest.TestCase):
         for after_command, address_changed in ((False, False), (True, False), (False, True)):
             with (
                 self.subTest(after_command=after_command, address_changed=address_changed),
-                patch("govee_h6870.engine.device_manager._reply_lock") as port,
+                patch.object(dev, "_readback_lock") as port,
                 patch.object(dev, "_on_change") as changed,
             ):
                 # A write completes while this reader waits for another strand.

@@ -124,7 +124,7 @@ class TestServerShutdown(AioHTTPTestCase):
 
     async def test_mapper_on_capable_device_and_group(self):
         engine = self.app[KEY_RUNTIME]
-        client = self.enterContext(patch("govee_h6870.engine.device_manager.GoveeLanClient"))
+        client = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
         client.return_value.get_status.return_value = {"onOff": 0}
         strand = await engine.add_lan_address("192.0.2.1")
         group = await engine.create_group(name="Room", member_ids=[strand.id])
@@ -296,7 +296,7 @@ class TestServerShutdown(AioHTTPTestCase):
 
     async def test_discover_uses_runtime_and_keeps_the_full_inventory(self):
         engine = self.app[KEY_RUNTIME]
-        with patch("govee_h6870.engine.device_manager.discover", return_value=[]) as scan:
+        with patch("govee_h6870.engine.builtin_drivers.discover", return_value=[]) as scan:
             response = await self.client.post("/api/discover")
             self.assertEqual(await response.json(), {"devices": await engine.list_devices()})
             scan.assert_called_once_with(timeout=2.5)
