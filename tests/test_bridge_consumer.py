@@ -56,26 +56,74 @@ class TestBridgeConsumer(unittest.IsolatedAsyncioTestCase):
             self.assertIs(bridges._bindings.PALETTES, PALETTES)
             self.assertEqual(wled.build_palettes(), list(PALETTES))
 
-            async def check_sizes(*sizes):
-                sock = Mock()
-                query = struct.pack("!BBBBIH", 0x42, 0, 0, 250, 0, 0)
-                await asyncio.to_thread(rx._handle_ddp, query, ("127.0.0.1", 4048), sock)
-                status = json.loads(sock.sendto.call_args.args[0][10:])["status"]
+            async def check_inventory(*sizes):
+                total = sum(sizes) or 250
+                for dest, key in ((250, "config"), (251, "status")):
+                    sock = Mock()
+                    query = struct.pack("!BBBBIH", 0x42, 0, 0, dest, 0, 0)
+                    await asyncio.to_thread(rx._handle_ddp, query, ("127.0.0.1", 4048), sock)
+                    packet = sock.sendto.call_args.args[0]
+                    self.assertEqual(packet[3], dest)
+                    self.assertEqual(json.loads(packet[10:])[key]["num_leds"], total)
                 view = await wled._view()
-                self.assertEqual(status["num_leds"], sum(sizes))
-                self.assertEqual(wled._info(view)["leds"]["count"], sum(sizes))
-                self.assertEqual(wled._cfg(view)["hw"]["led"]["total"], sum(sizes))
-                self.assertEqual([s["len"] for s in wled._state(view)["seg"]], list(sizes))
+                leds = wled._info(view)["leds"]
+                self.assertEqual((leds["count"], leds["maxseg"]), (total, max(1, len(sizes))))
+                self.assertEqual(leds["seglc"], [1] * len(sizes) or [5])
+                self.assertEqual(leds["cct"], not sizes)
+                self.assertEqual(wled._cfg(view)["hw"]["led"]["total"], total)
+                segments = wled._state(view)["seg"]
+                self.assertEqual(
+                    [(s["id"], s["start"], s["stop"], s["len"]) for s in segments],
+                    [(i, sum(sizes[:i]), sum(sizes[:i]) + n, n) for i, n in enumerate(sizes or (250,))],
+                )
 
             async with services.running():
-                await check_sizes(250)
+                await check_inventory()
                 desk = await engine.add_device(self.config.devices[0])
                 panel = await engine.add_device({"driver": "virtual", "device_id": "panel", "pixel_count": 37})
-                await check_sizes(2, 37)
+                await check_inventory(2, 37)
+                palette = list(PALETTES).index("Aurora")
+                await wled._apply({"seg": {"id": 1, "pal": palette}})
+                self.assertEqual((await panel.snapshot())["palette"], "Aurora")
+                self.assertEqual(wled._state(await wled._view())["seg"][1]["pal"], palette)
                 await desk.remove()
-                await check_sizes(37)
+                await check_inventory(37)
                 await panel.remove()
-                await check_sizes(250)
+                await check_inventory()
+
+    async def test_manager_pixel_updates_across_empty_inventory(self):
+        cfg = RuntimeConfig(data_dir=self.config.data_dir, auto_discover=False)
+        async with EngineRuntime(cfg) as engine:
+            rx = bridges.DdpArtnetReceiver(engine.manager)
+            wled = bridges.WledBridge(engine.manager)
+            addr, sock = ("127.0.0.1", 4048), Mock()
+
+            def deliver(protocol, data):
+                if protocol == "ddp":
+                    header = struct.pack("!BBBBIH", 0x41, 0, 1, 1, 0, len(data))
+                    rx._handle_ddp(header + data, addr, sock)
+                else:
+                    header = b"Art-Net\0\0P\0\x0e\0\0\0\0" + struct.pack("!H", len(data))
+                    rx._handle_artnet(header + data)
+                    rx._handle_artnet(b"Art-Net\0\0R\0\x0e\0\0")
+
+            for protocol in ("ddp", "artnet"):
+                with self.subTest(protocol=protocol):
+                    await asyncio.to_thread(deliver, protocol, b"\xff" * 18)
+                    desk = await engine.add_device(self.config.devices[0])
+                    bar = await engine.add_device({"driver": "virtual", "device_id": "bar", "pixel_count": 4})
+                    await desk.command({"on": True, "brightness": 100})
+                    await bar.command({"on": True, "brightness": 100})
+                    self.assertEqual([s["len"] for s in wled.build_state()["seg"]], [2, 4])
+                    await asyncio.to_thread(deliver, protocol, bytes(range(12)))
+                    self.assertEqual(await desk.virtual_frame(), ((0, 1, 2), (3, 4, 5)))
+                    self.assertEqual(await bar.virtual_frame(), ((6, 7, 8), (9, 10, 11), (0, 0, 0), (0, 0, 0)))
+                    await desk.remove()
+                    await bar.remove()
+                    with patch.object(rx.pixel_input, "push_from_thread") as write:
+                        await asyncio.to_thread(deliver, protocol, b"")
+                        write.assert_not_called()
+                    self.assertEqual(wled.build_state()["seg"][0]["len"], 250)
 
     async def test_pixel_delivery_and_wled_control(self):
         drivers = DriverRegistry(builtins=("virtual",))

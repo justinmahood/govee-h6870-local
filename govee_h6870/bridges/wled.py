@@ -53,7 +53,7 @@ def primary_lan_ip() -> str | None:
             with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe:
                 probe.connect((target, 80))
                 ip = probe.getsockname()[0]
-            if ip and not ip.startswith(("127.", "172.30.")):
+            if ip and not ip.startswith(("0.", "127.", "172.30.")):
                 return ip
         except OSError:
             continue
@@ -833,7 +833,7 @@ class WledBridge:
             local_ip = await asyncio.to_thread(primary_lan_ip)
             if not local_ip:
                 return
-            devices = (await self._view()).devices
+            devices = () if self._identity else (await self._view()).devices
             mac = self._controller_mac()
             name = self._controller_name(devices)
             svc_name = f"wled-{mac[-6:]}._wled._tcp.local."

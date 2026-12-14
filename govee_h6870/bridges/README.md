@@ -68,11 +68,13 @@ config = BridgeConfig(
 ```
 
 DDP reports the manufacturer and model. Sendspin uses them in its device
-information and keeps the separately configured `sendspin_name`. WLED uses
+information. Set `sendspin_name` separately for the name shown in Music Assistant.
+It defaults to `Christmas Tree Lights` even with a custom identity. WLED uses
 the model as its product and the name for the controller, leaving real segment
 names intact. Its mDNS hostname adds the last six MAC digits to the prefix.
 Use a host label of at most 56 ASCII letters, digits and internal hyphens.
-The other fields accept nonblank printable text up to 128 UTF-8 bytes each.
+The other fields accept nonblank printable text up to 128 UTF-8 bytes each,
+without leading or trailing whitespace.
 
 Omit `identity` to retain the existing Govee metadata and WLED naming by the
 first registered device. Changing these labels preserves the saved WLED MAC
