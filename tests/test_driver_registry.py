@@ -89,7 +89,7 @@ class TestDriverRegistry(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Disabled built-in driver: virtual"):
             private._bind_builtin("virtual", factory, validate)
         private._bind_builtin("h6870", factory, validate, discover=scan_lan)
-        self.assertEqual(private._lookup("h6870"), (factory, validate))
+        self.assertEqual(private._lookup("h6870"), (factory, validate, ()))
         services = private._discovery_services(None, 1)
         self.assertEqual(list(services.items()), [("h6870", scan_lan), ("panel", scan_panel)])
         self.assertEqual(registry._discovery_services(None, 1), {"panel": scan_panel})

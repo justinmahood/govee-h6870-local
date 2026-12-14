@@ -246,7 +246,7 @@ class GoveeH6870Client:
             if msg.get("palettes"):
                 self.palettes = list(msg["palettes"])
             if "all_scenes" in msg:
-                self.all_scenes = list(msg["all_scenes"])
+                self.all_scenes = list(msg.get("all_scenes") or [])
             if msg.get("stream_effects"):
                 self.stream_effects = list(msg["stream_effects"])
             if msg.get("music_visualizers"):

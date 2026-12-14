@@ -38,6 +38,7 @@ class DriverOption:
             raise ValueError("Expected a lowercase option name starting with a letter")
         if not isinstance(self.label, str) or not self.label.strip():
             raise ValueError("Expected a nonempty option label")
+        object.__setattr__(self, "label", self.label.strip())
         if self.kind not in ("string", "integer", "boolean") or type(self.required) is not bool:
             raise ValueError("Expected a string, integer or boolean option and a boolean required flag")
         for limit in (self.minimum, self.maximum):
@@ -131,6 +132,7 @@ class DriverRegistry:
             raise TypeError("Driver recovery policy must be callable")
         if label is not None and (not isinstance(label, str) or not label.strip()):
             raise ValueError("Expected a nonempty driver label")
+        label = label.strip() if label is not None else name
         if isinstance(options, (Mapping, str, bytes, bytearray)):
             raise TypeError("Expected a collection of DriverOption fields")
         fields = None if options is None else tuple(options)
@@ -145,7 +147,7 @@ class DriverRegistry:
             if name in self._factories:
                 raise ValueError(f"Driver already registered: {name}")
             self._factories[name] = (factory, validate)
-            self._info[name] = DriverInfo(name, label or name, discover is not None, fields)
+            self._info[name] = DriverInfo(name, label, discover is not None, fields)
             if discover is not None:
                 self._discoverers[name] = discover
             if recovery is not None:
@@ -176,7 +178,7 @@ class DriverRegistry:
         with self._lock:
             return isinstance(name, str) and (name in self._builtins or name in self._factories)
 
-    def _copy(self, *, builtins: list[str] | None = None) -> DriverRegistry:
+    def _copy(self, *, builtins: Iterable[str] | None = None) -> DriverRegistry:
         result = DriverRegistry(builtins=self._builtins if builtins is None else builtins)
         if not result.enabled_builtins <= self._builtins:
             raise ValueError("builtin_drivers cannot enable a driver disabled by the host")
@@ -209,28 +211,29 @@ class DriverRegistry:
             if discover is not None:
                 self._discoverers = {name: discover, **self._discoverers}
 
-    def _lookup(self, name: str) -> tuple[DriverFactory, DriverValidator | None]:
+    def _lookup(
+        self, name: str,
+    ) -> tuple[DriverFactory, DriverValidator | None, tuple[DriverOption, ...] | None]:
         with self._lock:
             if not isinstance(name, str) or name not in self._factories:
                 raise ValueError(f"Unknown device driver: {name!r}")
-            return self._factories[name]
+            factory, validate = self._factories[name]
+            return factory, validate, self._info[name].options
 
     def _validate(self, config: DriverConfig) -> None:
-        _, validate = self._lookup(config.driver)
-        if config.driver not in self._builtins:
-            fields = self._info[config.driver].options
-            if fields is not None:
-                if config.options.keys() - {field.name for field in fields}:
-                    raise ValueError("Unknown driver option")
-                for field in fields:
-                    field.validate(config.options)
+        _, validate, fields = self._lookup(config.driver)
+        if config.driver not in self._builtins and fields is not None:
+            if config.options.keys() - {field.name for field in fields}:
+                raise ValueError("Unknown driver option")
+            for field in fields:
+                field.validate(config.options)
         if validate is not None:
             validate(copy_config(config))
 
     def _create(self, config: DriverConfig, *, validated: bool = False) -> DeviceDriver:
         if not validated:
             self._validate(config)
-        factory, _ = self._lookup(config.driver)
+        factory, _, _ = self._lookup(config.driver)
         driver = factory(copy_config(config))
         # In particular, never let a missing driver select the legacy LAN default.
         if isinstance(driver, type) or not callable(getattr(driver, "close", None)):

@@ -14,7 +14,7 @@ const chrome = process.env.CHROME_BIN || [
 ].find(file => fs.existsSync(file));
 
 // Run the shipped DOM and scripts with deterministic WebSocket vs HTTP ordering.
-function installTransport() {
+function installTransport(failInfo) {
   window.WebSocket = class {
     constructor() { window.socket = this; }
     emit(msg) { this.onmessage({ data: JSON.stringify(msg) }); }
@@ -25,6 +25,9 @@ function installTransport() {
   window.speechFailure = { available: false, error: 'Initial lookup failed' };
   window.fetch = async (url, options = {}) => {
     const reply = data => ({ ok: true, json: async () => data });
+    if (failInfo && url.endsWith('/api/info')) {
+      return { ok: false, status: 503, json: async () => ({ error: 'The engine is not running' }) };
+    }
     if (url.endsWith('/api/discover')) {
       window.scanRequest = JSON.parse(options.body);
       return reply(window.scanError ? { error: 'Scan failed' } : { devices: [window.device] });
@@ -99,10 +102,13 @@ async function exerciseControls() {
     await tick();
     const strip = byId('virtualStrip');
     check(!strip.hidden && strip.width === 37, 'Initial preview');
+    device.sku = 'Virtual RGB';
     device.capabilities.pixel_count = 12;
     socket.emit({ type: 'snapshot', devices: [device] });
     await tick();
     check(!strip.hidden && strip.width === 12 && mapRequests.at(-1) === 12, 'Preview after resize');
+    check(byId('diagHw').textContent.includes('Virtual RGB') && !byId('diagHw').textContent.includes('Model / SKU'),
+          'Redundant virtual model in diagnostics');
     window.device = { id: 'tree', name: 'Tree', ip: '192.0.2.1', mode: 'off' };
     socket.emit({ type: 'snapshot', devices: [device] });
     check(strip.hidden && !tab('scenes').hidden && !byId('scannerCard').hidden &&
@@ -254,7 +260,15 @@ async function exerciseDrivers() {
           byId('rngKelvin').step === '1' && document.querySelector('[data-k="6500"]').disabled &&
           byId('diagHw').textContent.includes('Unavailable'), 'Device capability change ignored');
     check(!byId('btnDiscover').hidden && byId('btnScanDriver').hidden, 'Single-provider discovery');
-    socket.emit({ ...panelSnapshot, devices: [device], drivers: [panel, { ...panel, name: 'strip' }] });
+    const local = {
+      ...panel, name: 'local', label: 'Local', discoverable: false,
+      options: [
+        { name: 'offset', label: 'Offset', kind: 'integer', required: true, minimum: 0 },
+        { name: 'invert', label: 'Invert', kind: 'boolean', required: false },
+        { name: 'address', label: 'Address', kind: 'string', required: true },
+      ],
+    };
+    socket.emit({ ...panelSnapshot, devices: [device], drivers: [panel, { ...panel, name: 'strip' }, local] });
     check(!byId('btnScanDriver').hidden, 'Scoped discovery hidden');
     window.scanError = true;
     byId('btnScanDriver').click();
@@ -265,15 +279,35 @@ async function exerciseDrivers() {
     byId('btnDiscover').click();
     await tick();
     check(!Object.keys(scanRequest).length && byId('discoveryError').hidden, 'Global discovery retry');
+    field('options.width').value = 7;
+    picker.value = 'local';
+    picker.dispatchEvent(new Event('change'));
+    check(byId('btnScanDriver').hidden && !field('options.width'), 'Driver switch kept scan or stale fields');
+    field('device_id').value = 'lamp';
+    field('options.offset').value = 0;
+    field('options.address').value = ' ';
+    check(!field('options.address').checkValidity() && field('options.address').title, 'Missing string validation');
+    field('options.address').value = 'left';
+    byId('btnAddDevice').click();
+    await tick();
+    const lamp = registrations.at(-1);
+    check(lamp.driver === 'local' && lamp.options.offset === 0 && !('invert' in lamp.options) &&
+          !('width' in lamp.options), 'Lost zero, sent blank boolean or retained previous driver settings');
+    picker.value = 'panel';
+    picker.dispatchEvent(new Event('change'));
+    check(!byId('btnScanDriver').hidden && !field('options.width').value, 'Switch back to discoverable driver');
     socket.emit({ ...panelSnapshot, drivers: [{ ...panel, name: 'strip', options: null }] });
     field('device_id').value = 'desk';
+    field('options').value = '{"pins":';
+    byId('btnAddDevice').click();
+    check(registrations.length === 3 && byId('addDevStatus').textContent, 'Malformed JSON accepted');
     field('options').value = '[]';
     byId('btnAddDevice').click();
-    check(registrations.length === 2 && byId('addDevStatus').textContent.includes('object'), 'Invalid JSON accepted');
+    check(registrations.length === 3 && byId('addDevStatus').textContent.includes('object'), 'JSON array accepted');
     field('options').value = '{"pins":[4]}';
     byId('btnAddDevice').click();
     await tick();
-    check(registrations[2].options.pins[0] === 4, 'Nested JSON options lost');
+    check(registrations.at(-1).options.pins[0] === 4, 'Nested JSON options lost');
     socket.emit({ ...panelSnapshot, drivers: [] });
     check(!picker.options.length && byId('btnAddDevice').matches(':disabled'), 'Empty catalog had fallback drivers');
     check(!byId('btnDiscover').getClientRects().length && byId('ownerLabel').textContent.includes('No device drivers'),
@@ -282,11 +316,23 @@ async function exerciseDrivers() {
     byId('txtAddIp').value = '192.0.2.1';
     byId('btnAddDevice').click();
     await tick();
-    check(JSON.stringify(registrations[3]) === '{"ip":"192.0.2.1"}', 'Legacy LAN registration changed');
+    check(JSON.stringify(registrations.at(-1)) === '{"ip":"192.0.2.1"}', 'Legacy LAN registration changed');
     document.body.dataset.result = 'pass';
   } catch (error) {
     document.body.dataset.result = String(error);
   }
+}
+
+async function exerciseFailedBoot() {
+  const text = id => document.getElementById(id).textContent;
+  await new Promise(resolve => setTimeout(resolve, 10));
+  if (!text('addDevStatus').includes('Loading') ||
+      ['ownerLabel', 'strandMgmtList'].some(id => text(id).includes('No device drivers'))) {
+    document.body.dataset.result = 'Failed HTTP boot reported an empty catalog';
+    return;
+  }
+  socket.emit({ type: 'snapshot', devices: [], drivers: [] });
+  document.body.dataset.result = text('ownerLabel').includes('No device drivers') ? 'pass' : 'Snapshot ignored';
 }
 
 const browser = { skip: !chrome && 'Set CHROME_BIN to run the headless browser check' };
@@ -294,14 +340,16 @@ test('registration, deletion, reconnect, legacy controls and speech refresh in t
      browser, t => runBrowser(t, exerciseControls));
 test('driver catalog, typed registration fields, validation and legacy fallback',
      browser, t => runBrowser(t, exerciseDrivers));
+test('failed boot waits for the WebSocket driver catalog',
+     browser, t => runBrowser(t, exerciseFailedBoot, true));
 
-function runBrowser(t, exercise) {
+function runBrowser(t, exercise, failInfo = false) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h6870-ui-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
   const assets = path.resolve(__dirname, '../apps/server/src/server/static');
   fs.cpSync(assets, path.join(dir, 'static'), { recursive: true });
   const html = fs.readFileSync(path.join(assets, 'index.html'), 'utf8')
-    .replace('<body>', '<body><script>(' + installTransport + ')()</script>')
+    .replace('<body>', '<body><script>(' + installTransport + ')(' + failInfo + ')</script>')
     .replace('</body>', '<script>(' + exercise + ')()</script></body>');
   const page = path.join(dir, 'test.html');
   fs.writeFileSync(page, html);

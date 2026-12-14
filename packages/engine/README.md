@@ -68,6 +68,11 @@ LAN device fails with an installation hint before startup opens any devices
 or rewrites the inventory. Pass an iterable of enabled names to `builtins`.
 Mappings of names to flags are rejected.
 
+Use `RuntimeConfig(builtin_drivers=["virtual"])` to narrow the built-ins
+for one runtime, or `builtin_drivers=[]` for application drivers only.
+Omitting the setting keeps the host registry's selection. A runtime cannot
+enable a built-in excluded by the host or change the host's registry.
+
 To use only your own drivers, create `registry = DriverRegistry(builtins=())`,
 register your factories and pass `drivers=registry` to the runtime.
 Use `builtins=("virtual",)` to keep virtual outputs as well. Discovery then

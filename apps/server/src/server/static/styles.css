@@ -671,6 +671,7 @@ button:active:not(:disabled) {
 
 button:focus-visible,
 input:focus-visible,
+#driverControls textarea:focus-visible,
 select:focus-visible {
   outline: 2px solid var(--border-focus);
   outline-offset: 1px;
@@ -803,6 +804,7 @@ select {
 
 input[type="text"]:hover,
 input[type="number"]:hover,
+#driverControls textarea:hover,
 select:hover {
   border-color: var(--border-strong);
 }
