@@ -102,6 +102,8 @@ class TestPublicLibrarySurface(unittest.TestCase):
                         if isinstance(node, ast.ImportFrom) and node.level:
                             module, symbol = _relative_import(package, node, alias.name)
                             self.assertIn(module, dependencies)
+                            if source in {PACKAGE / "engine/driver_registry.py", PACKAGE / "engine/commands.py"}:
+                                self.assertNotIn(module, {"govee_h6870.outputs", "govee_h6870.protocol"})
                             if source in shared and module in libraries and symbol is not None:
                                 required[module].add(symbol)
                         else:
@@ -111,6 +113,8 @@ class TestPublicLibrarySurface(unittest.TestCase):
                             self.assertIn(module.split(".")[0], sys.stdlib_module_names)
 
         # Keep deferred and type-only imports in sync with the standalone adapters too.
+        # The 0.1.0 protocol adapter also exported PALETTES to callers.
+        required["govee_h6870.protocol"].add("PALETTES")
         for module, symbols in required.items():
             with self.subTest(adapter=module):
                 self._check_standalone_adapter(module, symbols)

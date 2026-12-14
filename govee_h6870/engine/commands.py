@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Protocol
 
 from ..devices import DeviceCapabilities
-from ..protocol import PALETTES, SceneCatalog
+from ..rendering import PALETTES
 from ..rendering.audio import MUSIC_VISUALIZERS
 from ..rendering.geometry import normalize_yaw_deg
 from ..rendering.spatial import STREAM_EFFECTS
@@ -26,6 +26,16 @@ _FIELDS = _FLAGS | set(_LIMITS) | {
     "kelvin", "stream_fps", "front_yaw_deg", "rgb", "custom_colors", "palette",
     "sync_source", "music_visualizer", "effect", "scene",
 }
+
+
+class OnboardScenes(Protocol):
+    """Scene lookups used by commands, controls and inventory snapshots."""
+
+    def find(self, query: str | int) -> dict[str, Any] | None: ...
+
+    def favorite_labels(self) -> list[str]: ...
+
+    def summary_list(self) -> list[dict[str, Any]]: ...
 
 
 def _integer(value: Any, field: str) -> int:
@@ -56,7 +66,7 @@ def _custom_color(value: Any) -> list[int]:
 
 
 def normalize_command(
-    raw: dict[str, Any], *, catalog: SceneCatalog, presets: PresetStore, sync_source: str,
+    raw: dict[str, Any], *, catalog: OnboardScenes, presets: PresetStore, sync_source: str,
     capabilities: DeviceCapabilities,
 ) -> dict[str, Any]:
     """Return a fresh command with a resolved scene record or a stream name.
@@ -125,7 +135,7 @@ def normalize_command(
     return cmd
 
 
-def _resolve_effect(cmd: dict[str, Any], catalog: SceneCatalog, presets: PresetStore) -> None:
+def _resolve_effect(cmd: dict[str, Any], catalog: OnboardScenes, presets: PresetStore) -> None:
     if not cmd.get("stop_effect"):
         cmd.pop("stop_effect", None)
     if "effect" not in cmd and "scene" not in cmd:

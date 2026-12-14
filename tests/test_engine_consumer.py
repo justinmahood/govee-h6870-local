@@ -2,6 +2,7 @@
 
 import asyncio
 from importlib.util import find_spec
+import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -138,10 +139,17 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
 
         registry.register("panel", create, discover=scan)
         config = engine.RuntimeConfig(data_dir=self.config.data_dir)
-        with patch("socket.socket", side_effect=AssertionError("Unexpected LAN access")):
+        with (
+            patch("socket.socket", side_effect=AssertionError("Unexpected LAN access")),
+            patch.object(SceneCatalog, "_load", side_effect=AssertionError("Unexpected H6870 catalog")),
+        ):
             async with engine.EngineRuntime(config, drivers=registry) as runtime:
                 scan.assert_called_once()
                 self.assertEqual(list(runtime.devices), ["wall"])
+                self.assertEqual(await runtime.scene_catalog(), {"scenes": [], "favorite_scenes": []})
+                self.assertEqual((await runtime.control_snapshot()).favorite_scenes, ())
+                with self.assertRaisesRegex(ValueError, "Unknown scene"):
+                    await runtime.devices["wall"].command({"scene": "Classic Christmas"})
                 await runtime.discover()
                 self.assertEqual(scan.call_count, 2)
                 self.assertEqual(len(created), 1)
@@ -159,6 +167,65 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(list(restarted.devices), ["wall"])
                 self.assertEqual(len(created), 2)
                 self.assertEqual((await restarted.devices["wall"].snapshot())["driver"], "panel")
+
+    async def test_scene_capable_panels_restart_without_the_catalog_provider(self):
+        panels = []
+
+        def create(_config):
+            panel = VirtualDriver(7)
+            panel._capabilities = engine.DeviceCapabilities(7, onboard_scenes=True)
+            panel.play_scene = Mock()
+            panels.append(panel)
+            return panel
+
+        config = engine.RuntimeConfig(
+            data_dir=self.config.data_dir, auto_discover=False,
+            devices=[{"driver": "panel", "device_id": name} for name in ("left", "right")],
+        )
+        registry = engine.DriverRegistry(builtins=("h6870",))
+        registry.register("panel", create)
+        async with engine.EngineRuntime(config, drivers=registry) as runtime:
+            group = await runtime.create_group(name="Pair", member_ids=["left", "right"])
+            await group.command({"scene": "Classic Christmas"})
+        saved, = json.loads((config.data_dir / "groups.json").read_text())
+        self.assertEqual(saved["state"]["mode"], "scene")
+        for panel in panels:
+            panel.play_scene.assert_called_once()
+
+        panels.clear()
+        registry = engine.DriverRegistry(builtins=())
+        registry.register("panel", create)
+        with patch.object(SceneCatalog, "_load", side_effect=AssertionError("Unexpected H6870 catalog")):
+            async with engine.EngineRuntime(config, drivers=registry) as runtime:
+                self.assertEqual(runtime.manager.catalog.scenes, [])
+                self.assertEqual(runtime.manager.catalog.all_labels(), [])
+                self.assertEqual((await runtime.scene_catalog())["scenes"], [])
+                restored = runtime.groups[group.id]
+                state = await restored.snapshot()
+                self.assertEqual((state["on"], state["mode"], state["effect"]), (False, "off", ""))
+                for target in (runtime.devices["left"], restored):
+                    state = await target.snapshot()
+                    self.assertTrue(state["capabilities"]["onboard_scenes"])
+                    self.assertEqual(state["effects"], state["stream_effects"])
+                    with self.assertRaisesRegex(ValueError, "Unknown scene"):
+                        await target.command({"scene": saved["state"]["effect"]})
+        self.assertEqual(len(panels), 2)
+        for panel in panels:
+            panel.play_scene.assert_not_called()
+
+    async def test_rendered_preset_and_palette_still_drive_frames_without_h6870(self):
+        drivers = engine.DriverRegistry(builtins=("virtual",))
+        async with engine.EngineRuntime(self.config, drivers=drivers) as runtime:
+            await runtime.save_preset({"name": "Evening Wave", "layers": [{"generator": "wave"}]})
+            desk = runtime.devices["desk"]
+            await desk.command({"effect": "Evening Wave", "palette": "Aurora", "brightness": 100})
+            async with asyncio.timeout(3):
+                while not any(any(rgb) for rgb in await desk.virtual_frame()):
+                    await asyncio.sleep(0.01)
+            state = await desk.snapshot()
+            self.assertEqual((state["mode"], state["effect"], state["palette"]),
+                             ("stream", "Evening Wave", "Aurora"))
+            await desk.command({"stop_effect": True})
 
     async def test_empty_registry_has_no_automatic_or_manual_discovery(self):
         config = engine.RuntimeConfig(data_dir=self.config.data_dir, auto_discover=True)

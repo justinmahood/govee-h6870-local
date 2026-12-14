@@ -82,6 +82,7 @@ import tarfile
 import govee_h6870_control as control
 import govee_h6870_engine as engine
 from govee_h6870_engine import protocol
+import govee_h6870_rendering as rendering
 from govee_h6870_rendering import FrameOutput
 from govee_h6870_rendering.audio_features import AudioState
 
@@ -115,7 +116,9 @@ for path in dist.files:
     assert path.suffix in (".py", ".pyc") or path.name == "py.typed", path
 assert engine.AudioState is AudioState
 assert engine.FrameOutput is FrameOutput
+assert engine.rendering.PALETTES is rendering.PALETTES
 assert protocol.GoveeLanClient is control.GoveeLanClient
+assert protocol.PALETTES is control.PALETTES
 assert protocol.SceneCatalog is control.SceneCatalog
 for name in engine.__all__:
     getattr(engine, name)

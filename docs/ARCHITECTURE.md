@@ -140,6 +140,10 @@ An embedded application can supply a `DriverRegistry` to `EngineRuntime`. Import
 
 Select the drivers the host supports when constructing its registry. Use `DriverRegistry(builtins=("virtual",))` for virtual and application drivers or `DriverRegistry(builtins=())` for application drivers alone. With `h6870` disabled, automatic and manual discovery still run registered providers but never scan for Govee devices. LAN registration is unavailable. Disabled names remain reserved. The engine rejects a disabled driver in the initial or saved inventory before opening any drivers. Supply the registry on every restart.
 
+The engine binds built-in factories and the onboard scene catalog together in `engine/builtin_drivers.py`. H6870 currently supplies the only onboard catalog. Disabling it skips loading that catalog and returns empty scenes and favorites. This selection is independent of the current device inventory. Rendered effects, presets and palettes remain available.
+
+For offline validation, pass the same registry to `validate_device_entry(row, drivers=registry)` to honor its built-in selection. Passing a plain collection of custom driver names continues to include both built-ins.
+
 Both callbacks are synchronous and receive separate copies of a resolved `DriverConfig`. Keep `validate(config)` free of I/O and raise `ValueError` for invalid options. Validation is optional. At startup the engine validates the entire inventory before opening any drivers. The factory `create(config)` returns a new [DeviceDriver](../govee_h6870/devices.py) per strand. If creation fails, the factory must release any resources it opened. After a successful return the engine owns the output, including cleanup if registration fails. Use the device's capabilities to declare its size and optional features.
 
 Custom entries use the same stable ID rules as virtual strands. Supply `driver` and `device_id`, plus optional `name`, `reverse`, `turns`, `top_down` and a JSON `options` object. Keep credentials in the application. Options are stored in plain text in `devices.json` and excluded from state snapshots. Supply the registry again when reopening that directory. An unknown driver stops startup without rewriting the saved inventory.
@@ -378,7 +382,7 @@ If the camera adds views while a preview is computing, the next preview uses the
 
 Use `await engine.scene_catalog()` to get a `SceneCatalogSnapshot` containing `scenes` in catalog order and `favorite_scenes` as a list of labels. Each scene includes its display label, name, category, numeric code, type and whether it can be customized. The runtime returns independent copies and keeps the encoded controller payloads private.
 
-The catalog describes the bundled H6870 scenes. Check `(await target.snapshot())["capabilities"]["onboard_scenes"]` on a device before sending a scene command. A group needs support on every member, and an empty group has no capabilities.
+The catalog describes the bundled H6870 scenes. Before offering a scene, check both `(await target.snapshot())["capabilities"]["onboard_scenes"]` and the available entries in `(await engine.scene_catalog())["scenes"]`. A custom driver can support scene playback even when the host has disabled the only catalog provider. In that case the catalog is empty and the engine rejects scene requests. A group needs support on every member, and an empty group has no capabilities. If a saved group scene is unavailable at restart, the group starts off without replaying the scene.
 
 ### Manage custom presets
 
