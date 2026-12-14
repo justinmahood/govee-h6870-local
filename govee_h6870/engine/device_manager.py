@@ -1575,10 +1575,12 @@ class DeviceManager:
         hardware_id: str | None = None,
     ) -> ManagedDevice:
         with self._registration_lock:
+            with self._state_lock:
+                devices = self.devices.copy()
             cfg = lan_registration({
                 "ip": ip, "device_id": device_id, "hardware_id": hardware_id, "sku": sku,
                 "name": name, "reverse": reverse, "turns": turns, "top_down": top_down,
-            }, self.devices, drivers=self._drivers)
+            }, devices, drivers=self._drivers)
             return self._register_device(cfg, persist=persist)
 
     def _register_device(
