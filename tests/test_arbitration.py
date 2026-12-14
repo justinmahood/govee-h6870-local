@@ -53,7 +53,7 @@ class TestMusicRouting(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         clients = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
-        self.enterContext(patch("govee_h6870.outputs.time.sleep"))
+        self.enterContext(patch("govee_h6870._h6870_output.time.sleep"))
         self.clients = [Mock(), Mock(), Mock()]
         for client in self.clients:
             client.get_status.return_value = {"onOff": 1}

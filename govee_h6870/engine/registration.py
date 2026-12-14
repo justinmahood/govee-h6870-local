@@ -9,6 +9,7 @@ import json
 import re
 from typing import TYPE_CHECKING, Any, TypeVar
 
+from .._installation import CONTROL_AVAILABLE
 from .h6870_identity import (
     match_lan_device, resolve_identity, slugify_id as slugify_id, validate_address, validate_identities,
 )
@@ -17,7 +18,15 @@ if TYPE_CHECKING:
     from .device_manager import ManagedDevice
 
 _T = TypeVar("_T")
+# Both names stay reserved, including in virtual-only installations.
 BUILTIN_DRIVERS = frozenset({"h6870", "virtual"})
+AVAILABLE_BUILTINS = BUILTIN_DRIVERS if CONTROL_AVAILABLE else frozenset({"virtual"})
+CONTROL_REQUIRED = "Install govee-h6870-engine[h6870] to enable the H6870 driver"
+
+
+def installation_hint(name: str) -> str:
+    """Only suggest installation when a built-in is missing from this environment."""
+    return f". {CONTROL_REQUIRED}" if name == "h6870" and not CONTROL_AVAILABLE else ""
 
 
 def copy_config(value: _T) -> _T:
@@ -72,9 +81,9 @@ def validate_device_entry(
         raise ValueError(f"Unknown device driver: {driver!r}")
     # Plain containers have always listed extra drivers. Only a registry
     # explicitly selects which built-ins are available.
-    allowed = getattr(drivers, "enabled_builtins", BUILTIN_DRIVERS) if driver in BUILTIN_DRIVERS else drivers
+    allowed = getattr(drivers, "enabled_builtins", AVAILABLE_BUILTINS) if driver in BUILTIN_DRIVERS else drivers
     if driver not in allowed:
-        raise ValueError(f"Unknown device driver: {driver!r}")
+        raise ValueError(f"Unknown device driver: {driver!r}{installation_hint(driver)}")
     device_id = row.get("device_id")
     if driver in BUILTIN_DRIVERS and "options" in row:
         raise ValueError("Only application drivers accept options")

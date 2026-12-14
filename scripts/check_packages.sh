@@ -33,7 +33,8 @@ for name in control rendering engine bridges bundle; do
   # Resolve the standalone dependency graph entirely from local builds.
   install_args=(--no-deps)
   if [[ "$name" == engine ]]; then
-    install_args=(--find-links control-dist --find-links rendering-dist)
+    # Deliberately omit the control wheel so a hard dependency fails here.
+    install_args=(--find-links rendering-dist)
   elif [[ "$name" == bridges ]]; then
     install_args=(--find-links control-dist --find-links rendering-dist --find-links engine-dist)
   fi
@@ -75,6 +76,66 @@ PY
 rendering-env/bin/python -I -m unittest discover -s tests -p test_rendering.py
 
 engine-env/bin/python -I - <<'PY'
+from importlib.util import find_spec
+import sys
+import govee_h6870_engine as engine
+from govee_h6870_engine import outputs
+
+for name in ("govee_h6870", "govee_h6870_control", "govee_h6870_bridges"):
+    assert find_spec(name) is None, name
+assert engine.DriverRegistry().enabled_builtins == {"virtual"}
+assert {"H6870Device", "ManagedDevice"} <= set(engine.__all__)
+assert outputs.VirtualDriver(7).pixel_count == 7
+assert not hasattr(outputs, "H6870Driver")
+for name in engine.__all__:
+    getattr(engine, name)
+for name in ("protocol", "_h6870_output", "engine.h6870_recovery"):
+    assert f"govee_h6870_engine.{name}" not in sys.modules
+PY
+engine-env/bin/python -I -m unittest discover -s tests -p test_engine_consumer.py
+engine-env/bin/python -I rgb_output.py
+engine-env/bin/python -I standalone_engine.py
+
+# A leftover namespace directory must not prevent a virtual-only startup.
+engine-env/bin/python -I - <<'PY'
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as tmp:
+    Path(tmp, "govee_h6870_control").mkdir()
+    sys.path.insert(0, tmp)
+    import govee_h6870_engine as engine
+    from govee_h6870_engine import outputs
+
+    assert engine.DriverRegistry().enabled_builtins == {"virtual"}
+    assert not hasattr(outputs, "H6870Driver")
+    assert "govee_h6870_control" not in sys.modules
+    assert outputs.VirtualDriver(7).pixel_count == 7
+PY
+
+# A broken installed library must not be mistaken for an absent one.
+engine-env/bin/python -I - <<'PY'
+from pathlib import Path
+import sys
+from tempfile import TemporaryDirectory
+
+with TemporaryDirectory() as tmp:
+    Path(tmp, "govee_h6870_control.py").write_text("import missing_control_dependency\n")
+    sys.path.insert(0, tmp)
+    try:
+        import govee_h6870_engine
+    except ModuleNotFoundError as exc:
+        assert exc.name == "missing_control_dependency", exc
+    else:
+        raise AssertionError("Suppressed an import error inside the control library")
+PY
+
+# Exercise the supported upgrade path and require pip to resolve the extra.
+engine-env/bin/python -I -m pip install --no-index --find-links engine-dist --find-links control-dist \
+  --find-links rendering-dist 'govee-h6870-engine[h6870]'
+engine-env/bin/python -I -m pip check
+engine-env/bin/python -I - <<'PY'
 from importlib.metadata import distribution
 from importlib.resources import files
 from importlib.util import find_spec
@@ -82,7 +143,7 @@ from pathlib import Path
 import tarfile
 import govee_h6870_control as control
 import govee_h6870_engine as engine
-from govee_h6870_engine import protocol
+from govee_h6870_engine import outputs, protocol
 import govee_h6870_rendering as rendering
 from govee_h6870_rendering import FrameOutput
 from govee_h6870_rendering.audio_features import AudioState
@@ -119,6 +180,8 @@ assert {"H6870Device", "ManagedDevice"} <= set(engine.__all__)
 assert engine.AudioState is AudioState
 assert engine.FrameOutput is FrameOutput
 assert engine.rendering.PALETTES is rendering.PALETTES
+assert engine.DriverRegistry().enabled_builtins == {"virtual", "h6870"}
+assert hasattr(outputs, "H6870Driver")
 assert protocol.GoveeLanClient is control.GoveeLanClient
 assert protocol.PALETTES is control.PALETTES
 assert protocol.SceneCatalog is control.SceneCatalog
@@ -314,7 +377,8 @@ shared = runtime_sources("govee-h6870") - {Path("engine/server.py")}
 standalone_sources = runtime_sources("govee-h6870-engine")
 assert shared == standalone_sources, shared ^ standalone_sources
 shared.update(Path(name) for name in (
-    "_async.py", "_legacy_calibration.py", "devices.py", "outputs.py", "effects/calibration.py", "effects/mapper_sfm.py",
+    "_async.py", "_h6870_output.py", "_legacy_calibration.py", "devices.py", "outputs.py",
+    "effects/calibration.py", "effects/mapper_sfm.py",
 ))
 for path in shared:
     app_source = files(govee_h6870).joinpath(*path.parts)
@@ -361,4 +425,4 @@ assert standalone.build_razer_frame(mapped) == bundled.build_razer_frame(bundled
 PY
 bundle-env/bin/python -I rgb_output.py
 bundle-env/bin/python -I standalone_engine.py
-echo "Verified control, rendering, headless engine, bridges and application bundle separately and together."
+echo "Verified control, rendering, engine with and without H6870, bridges and the application bundle."

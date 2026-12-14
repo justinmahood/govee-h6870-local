@@ -39,7 +39,8 @@ def _engine_sources() -> set[Path]:
     sources = set((PACKAGE / "engine").rglob("*.py"))
     sources.discard(PACKAGE / "engine/server.py")
     sources.update(PACKAGE / name for name in (
-        "_async.py", "_legacy_calibration.py", "devices.py", "outputs.py", "effects/calibration.py", "effects/mapper_sfm.py",
+        "_async.py", "_legacy_calibration.py", "_installation.py", "_h6870_output.py",
+        "devices.py", "outputs.py", "effects/calibration.py", "effects/mapper_sfm.py",
     ))
     return sources
 
@@ -111,8 +112,12 @@ class TestPublicLibrarySurface(unittest.TestCase):
                                 PACKAGE / "effects/mapper_sfm.py", PACKAGE / "_legacy_calibration.py",
                             }:
                                 self.assertNotIn(module, {"govee_h6870.outputs", "govee_h6870.protocol"})
-                            if source in {PACKAGE / "engine/device_manager.py", PACKAGE / "engine/maintenance.py"}:
-                                self.assertNotEqual(module, "govee_h6870.protocol")
+                            if module == "govee_h6870._h6870_output":
+                                self.assertEqual(source, PACKAGE / "outputs.py")
+                            if module == "govee_h6870.engine.h6870_recovery":
+                                self.assertEqual(source, PACKAGE / "engine/builtin_drivers.py")
+                            if source in shared and module == "govee_h6870.protocol":
+                                self.assertIn(source, {PACKAGE / "engine/builtin_drivers.py", PACKAGE / "_h6870_output.py"})
                             if source in shared and module in libraries and symbol is not None:
                                 required[module].add(symbol)
                         else:

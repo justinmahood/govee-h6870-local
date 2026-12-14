@@ -20,7 +20,7 @@ OLD_COLOR = dict(WHITE, brightness=20)
 class TestCommandRecovery(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch("govee_h6870.outputs.time.sleep"))
+        self.enterContext(patch("govee_h6870._h6870_output.time.sleep"))
         self.enterContext(patch("govee_h6870.engine.maintenance._READBACK_RETRY_DELAYS", (0, 0)))
         self.manager = DeviceManager({}, Path(tmp))
         self.addCleanup(self.manager.close_all)
