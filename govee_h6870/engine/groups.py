@@ -47,14 +47,28 @@ def _clamp(v: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, v))
 
 
-def _saved_int(raw: Any, default: int, minimum: int, maximum: int | None) -> int:
+def _saved_int(raw: Any, default: int, minimum: int, maximum: int) -> int:
     if isinstance(raw, bool):
         return default
     try:
-        value = max(minimum, int(raw))
-        return min(maximum, value) if maximum is not None else value
+        return max(minimum, min(maximum, int(raw)))
     except (TypeError, ValueError, OverflowError):
         return default
+
+
+def _saved_kelvin(raw: Any) -> int:
+    """Ignore unset or corrupt values before applying the members' white range."""
+    default = 2700
+    if isinstance(raw, bool):
+        return default
+    # Above the safe integer range even enormous floats pass is_integer().
+    if isinstance(raw, float) and (not raw.is_integer() or abs(raw) >= 2**53):
+        return default
+    try:
+        value = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        return default
+    return value if value > 0 else default
 
 
 def _saved_rgb(raw: Any) -> list[int] | None:
@@ -225,7 +239,7 @@ class StrandGroup:
         caps = self._control_capabilities(self.members())
         # Keep the saved preference when the current members lack a shared
         # white range. A later membership change can make it usable again.
-        self.kelvin = _saved_int(st.get("kelvin"), 2700, 1, None)
+        self.kelvin = _saved_kelvin(st.get("kelvin"))
         if caps is not None:
             self.kelvin = caps.clamp_kelvin(self.kelvin) or self.kelvin
         self._restore_mode((self.on, self.mode, self.effect), caps)

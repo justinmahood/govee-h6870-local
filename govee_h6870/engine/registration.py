@@ -233,7 +233,9 @@ def lan_registration(
     row: dict[str, Any], used: Container[str], *, drivers: Container[str],
 ) -> DriverConfig:
     """Legacy LAN adds and discovery treat device_id as a suggested name."""
-    _, address = validate_device_entry(row, drivers=drivers)
+    driver, address = validate_device_entry(row, drivers=drivers)
+    if driver != "h6870":
+        raise ValueError("Expected an H6870 device")
     return physical_config(
         address, row.get("device_id"), row.get("name"), row.get("sku", "H6870"), used,
         reverse=row.get("reverse", False), turns=row.get("turns", 11.0),

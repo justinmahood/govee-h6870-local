@@ -555,7 +555,11 @@ class EngineRuntime:
     async def designer(
         self, *, live_audio: LiveAudio | None = None, preview_pixels: int = DEFAULT_PREVIEW_PIXELS,
     ) -> AsyncIterator[DesignerSession]:
-        """Set the untargeted preview size. A selected device or group supplies its own geometry."""
+        """Set the untargeted preview size. A selected device or group supplies its own geometry.
+
+        Hosts accepting untrusted input should cap preview_pixels before opening
+        a session. The session allocates one point per requested preview pixel.
+        """
         self.require_running()
         preview = DesignerSession(self, live_audio, preview_pixels=preview_pixels)
         self._previews.add(preview)

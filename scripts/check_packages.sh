@@ -156,6 +156,7 @@ for path in dist.files:
     assert path.parts[0] == "govee_h6870_engine" and ".." not in path.parts, path
     assert forbidden.isdisjoint(path.parts), path
     assert path.suffix in (".py", ".pyc") or path.name == "py.typed", path
+assert {"H6870Device", "ManagedDevice"} <= set(engine.__all__)
 assert engine.AudioState is AudioState
 assert engine.FrameOutput is FrameOutput
 assert engine.rendering.PALETTES is rendering.PALETTES
@@ -236,6 +237,7 @@ from govee_h6870.scenes.catalog import SceneCatalog as LegacyCatalog
 
 assert {"EngineConfig", "RuntimeConfig", "EngineRuntime", "EngineSnapshot", "RuntimeTarget", "GroupCommandError"} <= set(engine.__all__)
 assert "EngineNotRunningError" in engine.__all__
+assert {"H6870Device", "ManagedDevice"} <= set(engine.__all__)
 assert {"PresetCatalog", "PresetChange", "SceneCatalogSnapshot"} <= set(engine.__all__)
 assert "LiveCalibrationSession" in engine.__all__
 assert {"AudioInput", "AudioSource"} <= set(engine.__all__)

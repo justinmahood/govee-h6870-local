@@ -105,6 +105,7 @@ class TestPublicLibrarySurface(unittest.TestCase):
                             self.assertIn(module, dependencies)
                             if source in {
                                 PACKAGE / "engine/driver_registry.py", PACKAGE / "engine/commands.py",
+                                PACKAGE / "engine/h6870_identity.py", PACKAGE / "engine/registration.py",
                                 PACKAGE / "engine/readback.py", PACKAGE / "engine/recovery.py",
                                 PACKAGE / "engine/groups.py", PACKAGE / "engine/designer.py",
                                 PACKAGE / "engine/camera_map.py", PACKAGE / "effects/calibration.py",
