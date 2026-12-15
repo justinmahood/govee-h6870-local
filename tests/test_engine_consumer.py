@@ -112,6 +112,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
         async with engine.EngineRuntime(self.config) as runtime:
             device = runtime.display_target("device:desk")
             self.assertEqual(device, runtime.devices["desk"])
+            by_local_id = runtime.manager.groups
             # A device and an assembly can share the same local ID.
             legacy = await runtime.create_group(group_id="desk", name="Tree", member_ids=["desk"])
             key = legacy.display_id
@@ -119,6 +120,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(tree, legacy)
             self.assertNotEqual(tree, device)
             self.assertEqual(list(runtime.manager.displays), [key])
+            self.assertIs(by_local_id["desk"], runtime.manager.displays[key])
             self.assertEqual((await tree.map_info())["member_ids"], ["desk"])
             await tree.command({"rgb": [12, 34, 56]})
             self.assertEqual((await device.snapshot())["rgb"], [12, 34, 56])
@@ -127,6 +129,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                     runtime.display_target(bad)
             await legacy.remove()
             self.assertFalse(runtime.manager.displays)
+            self.assertFalse(by_local_id)
             replacement = await runtime.create_group(group_id="desk", name="Other", member_ids=["desk"])
             self.assertEqual(replacement.display_id, key)
             with self.assertRaises(KeyError):
