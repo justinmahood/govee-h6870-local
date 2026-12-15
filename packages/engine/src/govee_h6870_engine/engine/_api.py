@@ -23,7 +23,7 @@ from .runtime import (
     RuntimeTarget, SceneCatalogSnapshot,
 )
 from .runtime_config import RuntimeConfig
-from .spaces import SpacePlan
+from .spaces import PlaybackPlan, SpacePlan
 from .speech import SpeechActivation
 
 __all__ = [
@@ -63,6 +63,7 @@ __all__ = [
     "ManagedDevice",
     "PixelInput",
     "PixelTarget",
+    "PlaybackPlan",
     "PresetCatalog",
     "PresetChange",
     "PresetStore",

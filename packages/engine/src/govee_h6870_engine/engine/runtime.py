@@ -30,7 +30,7 @@ from .playback import SpacePlayback
 from .presets import PresetCatalog, PresetChange, PresetService
 from .registration import copy_config, validate_device_metadata
 from .runtime_config import RuntimeConfig
-from .spaces import WAVE, SpacePlan, SpaceStore
+from .spaces import WAVE, DisplaySelection, PlaybackPlan, SpacePlan, SpaceStore
 from .speech import SpeechActivation
 from .target_audio import MusicTargets, TargetAudioInput
 
@@ -628,6 +628,18 @@ class EngineRuntime:
         ids = copy_config(display_ids)
         return await self._call(lambda: self._displays.compile(ids))
 
+    async def compile_display(self, display_id: str, *, revision: str | None = None) -> PlaybackPlan:
+        """Build an effect or music preview for one display without opening an output."""
+        return await self._call(lambda: self._spaces.compile(DisplaySelection(display_id), revision))
+
+    async def start_display(
+        self, display_id: str, *, revision: str, effect: str = WAVE, speed_mps: float | None = None,
+        blackout_unselected: bool = False, audio_source: str | None = None, origin_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Start one display using its display catalog revision and the shared playback session."""
+        return await self._start_playback(DisplaySelection(display_id), revision, effect, speed_mps,
+                                          blackout_unselected, audio_source, origin_id)
+
     async def music_catalog(self) -> dict[str, Any]:
         """Return logical audio targets and their physical eligibility."""
         return await self._call(self._spaces.music_catalog)
@@ -690,23 +702,35 @@ class EngineRuntime:
         """Start one engine-owned playback session using the preview's exact routing."""
         self.require_running()
         snapshot = copy_config(dict(selection)) if isinstance(selection, Mapping) else selection
+        return await self._start_playback(snapshot, revision, effect, speed_mps, blackout_unselected,
+                                          audio_source, origin_id)
+
+    async def _start_playback(
+        self, selection: DisplaySelection | str | dict, revision: str, effect: str, speed_mps: float | None,
+        blackout_unselected: bool, audio_source: str | None, origin_id: str | None,
+    ) -> dict[str, Any]:
+        self.require_running()
         key = f"space:{uuid4().hex}"
         try:
             return await self._call(lambda: self._playback.start(
-                key, snapshot, revision, effect, speed_mps, blackout_unselected, audio_source, origin_id,
+                key, selection, revision, effect, speed_mps, blackout_unselected, audio_source, origin_id,
             ))
         except asyncio.CancelledError:
             await drain(asyncio.to_thread(self._playback.close, only=key))
             raise
 
-    async def space_playback(self) -> dict[str, Any]:
+    async def playback_status(self) -> dict[str, Any]:
         """Read the most recent session, including asynchronous delivery failures."""
         self.require_running()
         return self._playback.status()
 
-    async def stop_space(self, session_id: str) -> dict[str, Any]:
+    async def stop_playback(self, session_id: str) -> dict[str, Any]:
         """Stop only this session and wait for all owned outputs to be released."""
         return await self._call(lambda: self._playback.stop(session_id))
+
+    # Existing space clients share the same session and cancellation checks.
+    space_playback = playback_status
+    stop_space = stop_playback
 
     async def preset_catalog(self) -> PresetCatalog:
         """Read the custom presets and available stream and music names together."""

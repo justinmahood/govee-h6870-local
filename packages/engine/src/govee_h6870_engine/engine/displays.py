@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from ..rendering import Frame, Point3D, RGB
+from ..rendering.audio import SpatialMusicRenderer
 from ..rendering.geometry import interleave
 from ..rendering.spatial import STREAM_EFFECTS, EffectRenderer
 from .config import atomic_write_json
@@ -22,6 +23,7 @@ from .placement import LayoutConflictError
 if TYPE_CHECKING:
     from .device_manager import DeviceManager, ManagedDevice
 
+WAVE = "Wave · 1 m/s"
 PREVIEW_FPS = 15
 PREVIEW_EFFECTS = ("3D: Spin", "3D: Rings", "Stream: Rainbow")
 
@@ -244,7 +246,9 @@ class DisplayStore:
                  for row in rows]
         return {"revision": revision, "items": _items(devices, groups, saved),
                 "devices": devices, "groups": groups, "displays": saved,
-                "preview_effects": list(PREVIEW_EFFECTS), "preview_fps": PREVIEW_FPS}
+                "preview_effects": list(PREVIEW_EFFECTS), "preview_fps": PREVIEW_FPS,
+                "playback_effects": [WAVE, *PREVIEW_EFFECTS], "wave_effect": WAVE,
+                "music_effects": list(SpatialMusicRenderer.EFFECTS), "pulse_effect": SpatialMusicRenderer.PULSE}
 
     @contextmanager
     def snapshot(self) -> Iterator[dict]:

@@ -14,7 +14,7 @@ from .arbiter import FrameSource
 from .device_manager import ManagedDevice
 from .pacing import FramePacer
 from .placement import LayoutConflictError
-from .spaces import WAVE, SpacePlan, SpaceStore
+from .spaces import WAVE, DisplaySelection, PlaybackPlan, SpaceStore
 from .streaming import StreamEvent, StreamRunner
 
 _AUDIO_TIMEOUT = 2.5
@@ -87,7 +87,7 @@ class _Output:
 
 
 class _Session:
-    def __init__(self, spaces: SpaceStore, source: FrameSource, plan: SpacePlan, outputs: list[_Output],
+    def __init__(self, spaces: SpaceStore, source: FrameSource, plan: PlaybackPlan, outputs: list[_Output],
                  effect: str, speed_mps: float | None, render: EffectRenderer | SpatialMusicRenderer,
                  origin_id: str | None) -> None:
         self._manager = spaces.displays.manager
@@ -333,11 +333,11 @@ class SpacePlayback:
         if self._session and not self._session.done.is_set():
             raise LayoutConflictError("Stop the current playback first")
 
-    def start(self, key: str, selection: str | dict, revision: str, effect: str,
+    def start(self, key: str, selection: DisplaySelection | str | dict, revision: str, effect: str,
               speed_mps: float | None, blackout_unselected: bool, audio_source: str | None,
               origin_id: str | None) -> dict:
         if not isinstance(revision, str) or not revision:
-            raise ValueError("Provide the space catalog revision")
+            raise ValueError("Provide the catalog revision")
         if type(blackout_unselected) is not bool:
             raise ValueError("Expected a boolean for blackout_unselected")
         with self._lock:

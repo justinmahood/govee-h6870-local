@@ -11,7 +11,7 @@ from .._async import drain
 from ..rendering.audio_features import AudioState
 from .inputs import _sample
 from .playback import SpacePlayback
-from .spaces import SpaceStore
+from .spaces import DisplaySelection, SpaceStore
 
 
 class MusicTargets:
@@ -81,8 +81,9 @@ class TargetAudioInput:
         current = next((r for r in catalog["targets"] if r["id"] == self.key), None)
         if not current or current["signature"] != self.signature:
             raise ValueError("Display or space changed")
-        selection = self.key.removeprefix("space:") if self.space else {"display_ids": [self.key]}
-        self.player.start("target:" + uuid4().hex, selection, catalog["revision"], self.effect,
+        selection = self.key.removeprefix("space:") if self.space else DisplaySelection(self.key)
+        revision = catalog["revision" if self.space else "display_revision"]
+        self.player.start("target:" + uuid4().hex, selection, revision, self.effect,
                           self.speed, False, "sendspin", self.origin)
 
     def status(self) -> dict[str, Any]:

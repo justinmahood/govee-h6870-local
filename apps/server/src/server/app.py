@@ -322,6 +322,9 @@ def create_app(
     # Only one clip uses a worker at a time, independently of live output.
     preview_slot = asyncio.Semaphore(1)
 
+    def audio_sources() -> list[str]:
+        return ["sendspin"] if sendspin.enabled and sendspin.url else []
+
     async def handle_displays(req: web.Request) -> web.Response:
         try:
             if req.method in ("GET", "HEAD"):
@@ -333,7 +336,7 @@ def create_app(
                         clip = await drain(asyncio.to_thread(plan.preview, req.query.get("effect", "")))
                     return web.Response(body=clip, content_type="application/octet-stream",
                                         headers={"Cache-Control": "no-store"})
-                return web.json_response(await runtime.display_catalog())
+                return web.json_response({**await runtime.display_catalog(), "audio_sources": audio_sources()})
             body = await _json_object(req)
             revision = body.pop("revision", None)
             if req.method == "DELETE":
@@ -342,9 +345,10 @@ def create_app(
                 result = await runtime.delete_display(req.match_info["id"], revision=revision)
             else:
                 result = await runtime.save_display(body, revision=revision, display_id=req.match_info.get("id"))
-            return web.json_response(result, status=201 if req.method == "POST" else 200)
+            return web.json_response({**result, "audio_sources": audio_sources()},
+                                     status=201 if req.method == "POST" else 200)
         except KeyError:
-            return web.json_response({"error": "Saved display not found"}, status=404)
+            return web.json_response({"error": "Display not found"}, status=404)
         except LayoutConflictError as exc:
             return web.json_response({"error": str(exc)}, status=409)
         except ValueError as exc:
@@ -352,68 +356,86 @@ def create_app(
         except OSError:
             return web.json_response({"error": "Could not read or save the display catalog"}, status=500)
 
-    async def handle_spaces(req: web.Request) -> web.Response:
-        playback = req.match_info.route.name == "space-playback"
+    async def handle_playback(req: web.Request) -> web.Response:
+        """One session and one validation path for a display or a selection."""
         uncached = {"Cache-Control": "no-store"}
-        audio_sources = ["sendspin"] if sendspin.enabled and sendspin.url else []
+        display_id = req.match_info.get("id")
+        playback = req.match_info.route.name in ("space-playback", "display-playback")
         try:
             if req.method in ("GET", "HEAD"):
-                if playback:
-                    return web.json_response(await runtime.space_playback(), headers=uncached)
-                return web.json_response({**await runtime.space_catalog(), "audio_sources": audio_sources})
+                return web.json_response(await runtime.playback_status(), headers=uncached)
             body = await _json_object(req)
-            if playback and req.method == "DELETE":
+            if req.method == "DELETE":
                 if body.keys() != {"session_id"}:
                     raise ValueError("Expected only the playback session ID")
-                return web.json_response(await runtime.stop_space(body["session_id"]), headers=uncached)
+                return web.json_response(await runtime.stop_playback(body["session_id"]), headers=uncached)
             revision = body.pop("revision", None)
-            if playback or req.match_info.route.name == "space-preview":
-                if not revision:
-                    raise ValueError("Provide the space catalog revision")
-                effect = body.pop("effect", None)
-                if playback and not isinstance(effect, str):
-                    raise ValueError("Choose an effect for playback")
-                if "speed_mps" in body and (not effect or body["speed_mps"] is None):
-                    raise ValueError("Specify a numeric speed with a wave or pulse")
-                speed = body.pop("speed_mps", None)
-                origin = None
-                if "origin_id" in body:
-                    origin = body.pop("origin_id")
-                    if not effect or not isinstance(origin, str):
-                        raise ValueError("Specify a pulse effect and an origin display ID")
-                audio_source = None
-                if playback and "audio_source" in body:
-                    audio_source = body.pop("audio_source")
-                    if audio_source != "sendspin":
-                        raise ValueError("Choose Sendspin for spatial music playback")
-                    if audio_source not in audio_sources:
-                        raise LayoutConflictError("Enable Sendspin and configure its server URL first")
-                blackout = body.pop("blackout_unselected", False) if playback else False
+            if not isinstance(revision, str) or not revision:
+                raise ValueError("Provide the catalog revision")
+            effect = body.pop("effect", None)
+            if playback and not isinstance(effect, str):
+                raise ValueError("Choose an effect for playback")
+            if "speed_mps" in body and (not effect or body["speed_mps"] is None):
+                raise ValueError("Specify a numeric speed with a wave or pulse")
+            speed = body.pop("speed_mps", None)
+            origin = None
+            if "origin_id" in body:
+                origin = body.pop("origin_id")
+                if not effect or not isinstance(origin, str):
+                    raise ValueError("Specify a pulse effect and an origin display ID")
+            audio_source = None
+            if playback and "audio_source" in body:
+                audio_source = body.pop("audio_source")
+                if audio_source != "sendspin":
+                    raise ValueError("Choose Sendspin for spatial music playback")
+                if audio_source not in audio_sources():
+                    raise LayoutConflictError("Enable Sendspin and configure its server URL first")
+            blackout = body.pop("blackout_unselected", False) if playback else False
+            if display_id is not None:
+                if body:
+                    raise ValueError("Use only the display in the URL and playback settings")
+                selection = display_id
+                compile_plan, start = runtime.compile_display, runtime.start_display
+            else:
                 selection = body
                 if "space_id" in body:
                     if len(body) != 1 or not isinstance(body["space_id"], str):
                         raise ValueError("Choose a saved space or a temporary selection")
                     selection = body["space_id"]
-                if playback:
-                    session = await runtime.start_space(
-                        selection, revision=revision, effect=effect, speed_mps=speed, origin_id=origin,
-                        audio_source=audio_source, blackout_unselected=blackout,
-                    )
-                    return web.json_response(session, status=202, headers=uncached)
-                async with preview_slot:
-                    plan = await runtime.compile_space(selection, revision=revision)
-                    if effect is None:
-                        return web.json_response(plan.layout())
-                    clip = await drain(asyncio.to_thread(plan.preview, effect, speed_mps=speed, origin_id=origin))
-                return web.Response(body=clip, content_type="application/octet-stream",
-                                    headers=uncached)
+                compile_plan, start = runtime.compile_space, runtime.start_space
+            if playback:
+                session = await start(selection, revision=revision, effect=effect, speed_mps=speed,
+                                      origin_id=origin, audio_source=audio_source, blackout_unselected=blackout)
+                return web.json_response(session, status=202, headers=uncached)
+            async with preview_slot:
+                plan = await compile_plan(selection, revision=revision)
+                if effect is None:
+                    return web.json_response(plan.layout(), headers=uncached)
+                clip = await drain(asyncio.to_thread(plan.preview, effect, speed_mps=speed, origin_id=origin))
+            return web.Response(body=clip, content_type="application/octet-stream", headers=uncached)
+        except KeyError:
+            error = "Display not found" if display_id is not None else "Saved space not found"
+            return web.json_response({"error": error}, status=404)
+        except LayoutConflictError as exc:
+            return web.json_response({"error": str(exc)}, status=409)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except OSError:
+            return web.json_response({"error": "Could not read the playback layout"}, status=500)
+
+    async def handle_spaces(req: web.Request) -> web.Response:
+        try:
+            if req.method in ("GET", "HEAD"):
+                return web.json_response({**await runtime.space_catalog(), "audio_sources": audio_sources()})
+            body = await _json_object(req)
+            revision = body.pop("revision", None)
             if req.method == "DELETE":
                 if body:
                     raise ValueError("Expected only the space catalog revision")
                 result = await runtime.delete_space(req.match_info["id"], revision=revision)
             else:
                 result = await runtime.save_space(body, revision=revision, space_id=req.match_info.get("id"))
-            return web.json_response({**result, "audio_sources": audio_sources},
+            return web.json_response({**result, "audio_sources": audio_sources()},
                                      status=201 if req.method == "POST" else 200)
         except KeyError:
             return web.json_response({"error": "Saved space not found"}, status=404)
@@ -701,15 +723,19 @@ def create_app(
             web.delete("/api/devices/{id}", handle_edit_device),
             web.get("/api/displays", handle_displays),
             web.get("/api/displays/{id}/preview", handle_displays),
+            web.post("/api/displays/{id}/preview", handle_playback, name="display-preview"),
+            web.post("/api/displays/{id}/playback", handle_playback, name="display-playback"),
+            web.get("/api/playback", handle_playback),
+            web.delete("/api/playback", handle_playback),
             web.post("/api/displays", handle_displays),
             web.put("/api/displays/{id}", handle_displays),
             web.delete("/api/displays/{id}", handle_displays),
             web.get("/api/spaces", handle_spaces),
             web.post("/api/spaces", handle_spaces),
-            web.post("/api/spaces/preview", handle_spaces, name="space-preview"),
-            web.get("/api/spaces/playback", handle_spaces, name="space-playback"),
-            web.post("/api/spaces/playback", handle_spaces, name="space-playback"),
-            web.delete("/api/spaces/playback", handle_spaces, name="space-playback"),
+            web.post("/api/spaces/preview", handle_playback, name="space-preview"),
+            web.get("/api/spaces/playback", handle_playback, name="space-playback"),
+            web.post("/api/spaces/playback", handle_playback, name="space-playback"),
+            web.delete("/api/spaces/playback", handle_playback, name="space-playback"),
             web.put("/api/spaces/{id}", handle_spaces),
             web.delete("/api/spaces/{id}", handle_spaces),
             web.get("/api/groups", handle_groups),

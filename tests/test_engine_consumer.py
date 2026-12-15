@@ -281,6 +281,53 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.01)
         return result
 
+    async def test_device_group_and_saved_display_share_a_plan_and_one_session(self):
+        self.config.devices.append({"driver": "virtual", "device_id": "other", "pixel_count": 3})
+        async with engine.EngineRuntime(self.config) as runtime:
+            group = await runtime.create_group(name="Tree", member_ids=["desk", "other"])
+            catalog = await runtime.display_catalog()
+            source, = catalog["groups"]
+            saved = await runtime.save_display({k: source[k] for k in ("name", "kind", "points", "outputs")},
+                                               revision=catalog["revision"])
+            revision = saved["revision"]
+            with self.assertRaises(engine.LayoutConflictError):
+                await runtime.start_display(source["id"], revision=catalog["revision"])
+            with self.assertRaises(KeyError):
+                await runtime.compile_display("missing")
+            for item in saved["items"]:
+                key = item["id"]
+                plan = await runtime.compile_display(key, revision=revision)
+                self.assertIsInstance(plan, engine.PlaybackPlan)
+                self.assertEqual(plan.revision, revision)
+                draft = await runtime.compile_space({"display_ids": [key]})
+                self.assertEqual((plan.routes, plan.points), (draft.routes, draft.points))
+                for effect in saved["playback_effects"] + saved["music_effects"]:
+                    self.assertEqual(plan.preview(effect), draft.preview(effect))
+                live = await runtime.start_display(key, revision=revision, effect="3D: Spin")
+                await self.wait_playback(runtime, "playing")
+                self.assertEqual((await runtime.playback_status())["display_ids"], [key])
+                with self.assertRaises(engine.LayoutConflictError):
+                    await runtime.start_space({"display_ids": [key]}, revision=draft.revision)
+                await runtime.stop_playback(live["session_id"])
+            self.assertFalse((self.config.data_dir / "spaces.json").exists())
+            await group.remove()
+            with self.assertRaises(engine.LayoutConflictError):
+                await runtime.compile_display(saved["display_id"], revision=revision)
+
+    async def test_one_display_accepts_music_without_a_space_catalog(self):
+        async with engine.EngineRuntime(self.config) as runtime:
+            catalog = await runtime.display_catalog()
+            key = catalog["items"][0]["id"]
+            (self.config.data_dir / "spaces.json").write_text("broken")
+            async with runtime.audio_input() as audio:
+                live = await runtime.start_display(key, revision=catalog["revision"],
+                                                   effect="Bass Pulse", audio_source="sendspin")
+                self.assertEqual(live["state"], "waiting")
+                await audio.push(AudioState(playing=True, bass=1))
+                playing = await self.wait_playback(runtime, "playing")
+                self.assertEqual(playing["origin_id"], key)
+                await runtime.stop_playback(live["session_id"])
+
     async def test_single_display_plays_only_after_explicit_partial_output_consent(self):
         async with engine.EngineRuntime(self.config) as runtime:
             displays = await runtime.display_catalog()

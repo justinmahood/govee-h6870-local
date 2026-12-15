@@ -123,7 +123,17 @@ Use `point` for one sample, `strip` for an ordered path and `cloud` for a collec
 
 Replace with `PUT /api/displays/{id}` using the same fields. Delete with `DELETE /api/displays/{id}` and a JSON body containing just `revision`. Success returns the refreshed catalog plus `display_id`. A `displays_update` WebSocket event carries the new revision. Refresh before retrying a stale edit (409). Invalid, overlapping or unresolved bindings return 400. Missing saved IDs return 404.
 
-`GET /api/displays/{id}/preview?revision=…&effect=…` renders four seconds of the selected effect. URL-encode the name and use the current catalog revision. The response is packed RGB bytes in display order, three bytes per sample per frame. No output session opens. Use [coordinated playback](#coordinated-playback) to play a logical display live.
+`GET /api/displays/{id}/preview?revision=…&effect=…` renders four seconds of the selected effect. URL-encode the name and use the current catalog revision. The response is packed RGB bytes in display order, three bytes per sample per frame. No output session opens. This original endpoint uses `preview_effects` and local editor coordinates.
+
+### Play one display
+
+Choose an ID from `GET /api/displays` → `items`. Use the display catalog's `revision` for both preview and live requests. A display can play independently of any saved space.
+
+- `POST /api/displays/{id}/preview` with only `revision` returns the layout and output coverage. Add an `effect` from `playback_effects` or `music_effects` for a four-second RGB clip using the same placement as live playback.
+- `POST /api/displays/{id}/playback` with `revision` and `effect` starts live playback (202). For music include `"audio_source":"sendspin"` when listed in `audio_sources`. The same speed, pulse origin and partial-output consent rules apply as in [coordinated playback](#coordinated-playback). The URL supplies the entire selection.
+- `GET /api/playback` reports the current manual session. `DELETE /api/playback` with only its `session_id` releases it. These routes and the existing space playback routes operate on the same session. The WebSocket event is still `space_playback_update`.
+
+An unknown display returns 404. A stale display revision or competing playback returns 409. Space-only edits do not invalidate the display revision.
 
 ## Spaces
 

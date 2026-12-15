@@ -193,6 +193,28 @@ plan.scatter([(255, 0, 0), (0, 0, 255)], frames)
 
 Use `save_display(values, revision=..., display_id=...)` to replace a saved definition or `delete_display(display_id, revision=...)` to remove it. Read the [display catalog](API.md#logical-displays) again after a conflict. A plan is an immutable snapshot and keeps no device handles.
 
+## Play one display
+
+Pick a primary display with complete output coverage. A live group and a saved layout work the same way as a single controller. The display revision covers its layout independently of saved spaces.
+
+```python
+import asyncio
+
+catalog = await engine.display_catalog()
+display = next(d for d in catalog["items"] if d["primary"] and d["complete"])
+key = display["id"]
+plan = await engine.compile_display(key, revision=catalog["revision"])
+clip = plan.preview("3D: Rings")
+session = await engine.start_display(key, revision=plan.revision, effect="3D: Rings")
+try:
+    await asyncio.sleep(10)
+    print(await engine.playback_status())
+finally:
+    await engine.stop_playback(session["session_id"])
+```
+
+Use `effect="Bass Pulse", audio_source="sendspin"` to arm music playback instead. A `PlaybackPlan` uses the same transforms, effect, preview and routing code for a display or a space. The name `SpacePlan` remains available. Keep using `compile_displays` to access raw local coordinates for editing.
+
 ## Save a space
 
 With two registered virtual displays, save a named selection without measuring anything.

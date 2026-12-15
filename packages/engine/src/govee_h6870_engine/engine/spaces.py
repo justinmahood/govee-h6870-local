@@ -1,4 +1,4 @@
-"""Optional named selections of automatic and user-defined displays."""
+"""Compile a display, temporary selection or saved space into one playback plan."""
 
 from __future__ import annotations
 
@@ -14,16 +14,25 @@ from ..rendering.geometry import SpaceTransform
 from ..rendering.spatial import EffectRenderer, traveling_wave
 from .config import atomic_write_json
 from .displays import (
-    PREVIEW_EFFECTS, PREVIEW_FPS, DisplayPlan, DisplayStore, catalog_digest, compile_plan, preview_clip,
+    WAVE, DisplayPlan, DisplayStore, catalog_digest, compile_plan, preview_clip,
     display_definitions, resolve_displays,
 )
 from .placement import LayoutConflictError
 
-WAVE = "Wave · 1 m/s"
+
+@dataclass(frozen=True, slots=True)
+class DisplaySelection:
+    """Keep display IDs distinct from saved space IDs, even for equal UUIDs."""
+
+    id: str
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.id, str) or not self.id:
+            raise ValueError("Choose a display")
 
 
 @dataclass(frozen=True, slots=True)
-class SpacePlan(DisplayPlan):
+class PlaybackPlan(DisplayPlan):
     """Shared meter coordinates with the exact same route order as the source displays."""
 
     transforms: tuple[SpaceTransform, ...]
@@ -67,6 +76,10 @@ class SpacePlan(DisplayPlan):
         return preview_clip(self.renderer(effect, speed_mps=speed_mps))
 
 
+# Preserve the public type used by existing space clients.
+SpacePlan = PlaybackPlan
+
+
 def _transform(value: dict) -> SpaceTransform:
     if (not isinstance(value, dict) or "position" not in value
             or value.keys() - {"position", "rotation", "scale"}):
@@ -92,7 +105,10 @@ def _compile(catalog: dict, row: dict, revision: str) -> SpacePlan:
         plan = compile_plan(catalog, row["display_ids"])
     except KeyError as exc:
         raise ValueError("A display is unavailable. Replace or remove it.") from exc
-    placements = row["placements"]
+    return _place(plan, row["placements"], revision)
+
+
+def _place(plan: DisplayPlan, placements: dict, revision: str) -> PlaybackPlan:
     points, transforms = [], []
     for i, (key, span) in enumerate(plan.spans):
         if key in placements:
@@ -103,7 +119,7 @@ def _compile(catalog: dict, row: dict, revision: str) -> SpacePlan:
             transform = SpaceTransform((x, 0, 1 if span.stop - span.start == 1 else 0))
         transforms.append(transform)
         points.extend(transform.place(plan.points[span]))
-    return SpacePlan(revision, tuple(points), plan.spans, plan.routes, tuple(transforms))
+    return PlaybackPlan(revision, tuple(points), plan.spans, plan.routes, tuple(transforms))
 
 
 def _definition(raw: dict) -> dict:
@@ -156,8 +172,9 @@ class SpaceStore:
 
     def _catalog(self, catalog: dict, rows: list[dict]) -> dict:
         return {"revision": self._revision(catalog, rows), "display_revision": catalog["revision"],
-                "preview_effects": [WAVE, *PREVIEW_EFFECTS], "wave_effect": WAVE, "preview_fps": PREVIEW_FPS,
-                "music_effects": list(SpatialMusicRenderer.EFFECTS), "pulse_effect": SpatialMusicRenderer.PULSE,
+                "preview_effects": catalog["playback_effects"], "wave_effect": WAVE,
+                "preview_fps": catalog["preview_fps"], "music_effects": catalog["music_effects"],
+                "pulse_effect": catalog["pulse_effect"],
                 "displays": catalog["items"], "spaces": [_status(catalog, row) for row in rows]}
 
     def catalog(self) -> dict:
@@ -203,7 +220,8 @@ class SpaceStore:
                     append(item, kind, item["primary"])
         for space in spaces:
             append(space, "space", True)
-        return {"targets": targets, "revision": revision, "effects": list(SpatialMusicRenderer.EFFECTS)}
+        return {"targets": targets, "revision": revision, "display_revision": catalog["revision"],
+                "effects": list(SpatialMusicRenderer.EFFECTS)}
 
     def _check(self, catalog: dict, rows: list[dict], revision: str) -> None:
         if not isinstance(revision, str) or not revision:
@@ -211,7 +229,14 @@ class SpaceStore:
         if revision != self._revision(catalog, rows):
             raise LayoutConflictError("Spaces or displays changed. Reload before continuing.")
 
-    def compile(self, selection: str | dict, revision: str | None) -> SpacePlan:
+    def compile(self, selection: DisplaySelection | str | dict, revision: str | None) -> PlaybackPlan:
+        if isinstance(selection, DisplaySelection):
+            # A display depends only on its own catalog, even if a saved
+            # space was changed or its file is unavailable.
+            catalog = self.displays.catalog()
+            if revision is not None and revision != catalog["revision"]:
+                raise LayoutConflictError("Displays or outputs changed. Reload before continuing.")
+            return _place(compile_plan(catalog, [selection.id]), {}, catalog["revision"])
         with self.displays.snapshot() as catalog:
             rows = self._read()
             if revision is not None:
