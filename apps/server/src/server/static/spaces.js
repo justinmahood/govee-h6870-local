@@ -91,7 +91,8 @@ function createSpaces({ relUrl }) {
       body: body && JSON.stringify(body),
     });
     if (!response.ok) {
-      const error = new Error((await response.json()).error || 'Request failed');
+      const payload = await response.json().catch(() => ({}));
+      const error = new Error(payload?.error || (response.status ? `Request failed (HTTP ${response.status})` : 'Request failed'));
       error.conflict = response.status === 409;
       throw error;
     }
@@ -149,13 +150,16 @@ function createSpaces({ relUrl }) {
     el('Live').classList.toggle('active', active && !liveError && !offline);
   }
 
-  async function refreshPlayback() {
+  async function refreshPlayback(keepError = false) {
     clearTimeout(poll);
     if (!visible() || liveAction) return;
     const version = ++readVersion;
     try {
       const result = await request('/playback', 'GET');
       if (version !== readVersion) return;
+      if (!keepError && (session?.session_id !== result.session_id || session?.state !== result.state)) {
+        liveError = '';
+      }
       session = result;
       offline = false;
     } catch {
@@ -165,7 +169,7 @@ function createSpaces({ relUrl }) {
     if (initialEffect && session && ready) controls();
     else liveControls();
     // Recover a missed transition even if the WebSocket disconnected during startup.
-    if (visible()) poll = setTimeout(refreshPlayback, ['starting', 'stopping'].includes(session?.state) ? 750 : 5000);
+    if (visible()) poll = setTimeout(() => refreshPlayback(), ['starting', 'stopping'].includes(session?.state) ? 750 : 5000);
   }
 
   async function changePlayback(method, body) {
@@ -183,7 +187,7 @@ function createSpaces({ relUrl }) {
       liveAction = null;
       liveControls();
       // Another client or a fast worker can move past the response during a request.
-      refreshPlayback();
+      refreshPlayback(!!liveError);
     }
   }
 

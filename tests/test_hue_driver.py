@@ -394,6 +394,47 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
         self.bridge.stop.assert_not_called()
         self.sender.send_colors.assert_not_called()
 
+    async def test_mixed_startup_rollback_restores_fast_device_without_touching_refused_hue(self):
+        self.config.auto_discover = True
+        self.config.devices = [{"driver": "virtual", "device_id": "tree", "pixel_count": 2}]
+        drivers = DriverRegistry()
+        register_hue_area(drivers, self.bridge, AREA.id)
+        waiting, fail = threading.Event(), threading.Event()
+
+        def refuse_area(_area):
+            waiting.set()
+            if not fail.wait(3):
+                raise TimeoutError()
+            raise OSError("another controller is active")
+
+        self.bridge.start.side_effect = refuse_area
+        app = create_app(self.config, drivers=drivers)
+        async with TestClient(TestServer(app)):
+            engine = app[KEY_RUNTIME]
+            tree = engine.devices["tree"]
+            await tree.command({"rgb": [10, 20, 30], "brightness": 100})
+            before = await tree.virtual_frame()
+            revision = (await engine.space_catalog())["revision"]
+            started = await engine.start_space(
+                {"display_ids": ["device:tree", "device:" + DEVICE_ID]}, revision=revision,
+            )
+            try:
+                async with asyncio.timeout(3):
+                    while not (waiting.is_set() and (await engine.space_playback())["frames"]["tree"] >= 1):
+                        await asyncio.sleep(0.01)
+            finally:
+                fail.set()
+            async with asyncio.timeout(3):
+                while (status := await engine.space_playback())["state"] != "failed":
+                    await asyncio.sleep(0.01)
+            self.assertEqual(status["session_id"], started["session_id"])
+            self.assertEqual(await tree.virtual_frame(), before)
+            self.assertFalse(any(d.has_lease(started["session_id"]) for d in engine.manager.ordered_devices()))
+        self.bridge.start.assert_called_once_with(AREA)
+        self.bridge.set_lights.assert_not_called()
+        self.bridge.stop.assert_not_called()
+        self.sender.send_colors.assert_not_called()
+
     async def test_engine_uses_channel_count_and_restores_solid_after_live_input(self):
         self.config.auto_discover = True
         self.config.devices = [{"driver": "virtual", "device_id": "tree", "pixel_count": 37}]

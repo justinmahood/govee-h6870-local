@@ -131,7 +131,8 @@ class _Session:
                 # Only retry established streams. A first failure may be a busy bridge.
                 if output.frames:
                     raise
-                self._cancel(f"Could not start playback on {device.name}")
+                if not pacer.stopped:
+                    self._cancel(f"Could not start playback on {device.name}")
                 return None
             if delivered is None:
                 if not pacer.stopped:

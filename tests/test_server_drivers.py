@@ -201,6 +201,9 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                                for name in ("path", "arch")]
         url = "/api/spaces/playback"
         async with self.client() as client:
+            named = [route.name for route in client.app.router.routes() if route.name is not None]
+            self.assertEqual(len(named), len(set(named)))
+            self.assertEqual((await client.head(url)).status, 200)
             catalog = await (await client.get("/api/spaces")).json()
             self.assertEqual(await (await client.get(url)).json(), {"state": "idle"})
             ids = [d["id"] for d in catalog["displays"]]

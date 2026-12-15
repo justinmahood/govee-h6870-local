@@ -7,7 +7,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.engine import EngineRuntime, RuntimeConfig, SpacePlan
+from govee_h6870.engine import EngineRuntime, LayoutConflictError, RuntimeConfig, SpacePlan, StreamUnavailableError
 
 
 class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
@@ -118,3 +118,133 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
                 await task
             self.assertEqual((await self.runtime.space_playback())["state"], "stopped")
             self.assertEqual(await self.left.virtual_frame(), ((0, 0, 0),))
+
+    async def test_explicit_stop_during_first_frame_io_error_finishes_stopped(self):
+        left, right = self.outputs
+        await self.left.command({"rgb": [10, 20, 30], "brightness": 100})
+        before = await self.left.virtual_frame()
+        waiting, abort = threading.Event(), threading.Event()
+
+        def fail_on_abort(_brightness):
+            waiting.set()
+            if not abort.wait(3):
+                raise TimeoutError()
+            raise OSError("connection aborted")
+
+        with patch.object(right, "ensure_stream", side_effect=fail_on_abort):
+            started = await self.start()
+            try:
+                await self.wait_for(lambda s: waiting.is_set() and s["frames"]["left"] >= 1)
+                stop_task = asyncio.create_task(self.runtime.stop_space(started["session_id"]))
+                await self.wait_for(lambda s: s["state"] == "stopping")
+            finally:
+                abort.set()
+            stopped = await stop_task
+        self.assertEqual(stopped["state"], "stopped")
+        self.assertIsNone(stopped["error"])
+        self.assertEqual((await self.runtime.space_playback())["state"], "stopped")
+        self.assertEqual(left.last_frame, before)
+        self.assertEqual(right.last_frame, ((0, 0, 0),))
+        self.assertFalse(any(d.has_lease(started["session_id"]) for d in self.runtime.manager.ordered_devices()))
+
+    async def test_stream_unavailable_rollback_restores_started_output_without_touching_unavailable_output(self):
+        left, right = self.outputs
+        await self.left.command({"rgb": [10, 20, 30], "brightness": 100})
+        before = await self.left.virtual_frame()
+        waiting, fail = threading.Event(), threading.Event()
+
+        def refuse(_brightness):
+            waiting.set()
+            if not fail.wait(3):
+                raise TimeoutError()
+            raise StreamUnavailableError("busy elsewhere")
+
+        with (patch.object(right, "ensure_stream", side_effect=refuse),
+              patch.object(right, "stop_stream", wraps=right.stop_stream) as stop_stream,
+              patch.object(right, "set_power", wraps=right.set_power) as set_power,
+              patch.object(right, "set_rgb", wraps=right.set_rgb) as set_rgb,
+              patch.object(right, "write_frame", wraps=right.write_frame) as write_frame):
+            started = await self.start()
+            try:
+                await self.wait_for(lambda s: waiting.is_set() and s["frames"]["left"] >= 1)
+            finally:
+                fail.set()
+            status = await self.wait_for(lambda s: s["state"] == "failed")
+        self.assertEqual(left.last_frame, before)
+        stop_stream.assert_not_called()
+        set_power.assert_not_called()
+        set_rgb.assert_not_called()
+        write_frame.assert_not_called()
+        self.assertFalse(any(d.has_lease(started["session_id"]) for d in self.runtime.manager.ordered_devices()))
+        self.assertEqual(status["session_id"], started["session_id"])
+
+    async def test_mid_playback_reverse_and_removal_cancel_and_restore_active_session(self):
+        left, right = self.outputs
+        await self.left.command({"rgb": [10, 20, 30], "brightness": 100})
+        await self.right.command({"rgb": [40, 50, 60], "brightness": 100})
+        left_before = await self.left.virtual_frame()
+        right_before = await self.right.virtual_frame()
+
+        first = await self.start()
+        await self.wait_for(lambda s: s["state"] == "playing")
+        await self.right.update_config({"reverse": True})
+        status = await self.wait_for(lambda s: s["state"] == "failed")
+        self.assertIn("Control changed", status["error"])
+        self.assertEqual(left.last_frame, left_before)
+        self.assertEqual(right.last_frame, right_before)
+        self.assertFalse(any(d.has_lease(first["session_id"]) for d in self.runtime.manager.ordered_devices()))
+
+        self.revision = (await self.runtime.space_catalog())["revision"]
+        second = await self.start()
+        await self.wait_for(lambda s: s["state"] == "playing")
+        await self.right.remove()
+        status = await self.wait_for(lambda s: s["state"] == "failed")
+        self.assertIn("Control changed", status["error"])
+        self.assertEqual(left.last_frame, left_before)
+        self.assertNotIn("right", self.runtime.manager.devices)
+        self.assertFalse(self.runtime.manager.devices["left"].has_lease(second["session_id"]))
+
+    async def test_restore_error_during_worker_cleanup_still_completes_session(self):
+        left, right = self.outputs
+        await self.left.command({"rgb": [10, 20, 30], "brightness": 100})
+        await self.right.command({"rgb": [40, 50, 60], "brightness": 100})
+        left_before = await self.left.virtual_frame()
+
+        started = await self.start()
+        await self.wait_for(lambda s: s["state"] == "playing")
+        with patch.object(right, "set_rgb", side_effect=OSError("private restore failure")):
+            async with asyncio.timeout(4):
+                stopped = await self.runtime.stop_space(started["session_id"])
+        self.assertEqual(stopped["state"], "failed")
+        self.assertIn("Could not restore", stopped["error"])
+        self.assertNotIn("private restore failure", str(stopped))
+        self.assertEqual(left.last_frame, left_before)
+        self.assertFalse(any(d.has_lease(started["session_id"]) for d in self.runtime.manager.ordered_devices()))
+
+        follow_up = await self.start()
+        await self.wait_for(lambda s: s["state"] == "playing")
+        ended = await self.runtime.stop_space(follow_up["session_id"])
+        self.assertEqual(ended["state"], "stopped")
+
+    async def test_concurrent_start_space_allows_only_one_winner_without_leaking_streams(self):
+        compile_plan = self.runtime._spaces.compile
+        barrier = threading.Barrier(2, timeout=3)
+
+        def synchronized_compile(*args):
+            barrier.wait()
+            return compile_plan(*args)
+
+        with patch.object(self.runtime._spaces, "compile", side_effect=synchronized_compile):
+            results = await asyncio.gather(self.start(), self.start(), return_exceptions=True)
+        conflicts = [r for r in results if isinstance(r, LayoutConflictError)]
+        winners = [r for r in results if isinstance(r, dict)]
+        self.assertEqual(len(conflicts), 1)
+        self.assertEqual(len(winners), 1)
+        winner = winners[0]
+        active = await self.wait_for(lambda s: s["state"] == "playing")
+        self.assertEqual(active["session_id"], winner["session_id"])
+        stopped = await self.runtime.stop_space(winner["session_id"])
+        self.assertEqual(stopped["state"], "stopped")
+        self.assertFalse(any(d.has_lease(winner["session_id"]) for d in self.runtime.manager.ordered_devices()))
+        for output in self.outputs:
+            self.assertEqual(output.last_frame, ((0, 0, 0),))

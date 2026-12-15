@@ -616,7 +616,7 @@ async function exerciseSpaces() {
         { id: 'lamp', name: 'Lamp', count: 1, conflicts: [] },
         { id: 'device:a', automatic: true, name: 'Strand', count: 2, conflicts: ['tree'] },
       ] };
-    let written, played, unblock, delay;
+    let written, played, unblock, delay, playbackFailure = null;
     let live = { state: 'idle' }, started, stopped;
     window.fetch = async (url, options = {}) => {
       if (!url.includes('/api/spaces')) return fetch(url, options);
@@ -624,6 +624,17 @@ async function exerciseSpaces() {
       const reply = data => ({ ok: true, json: async () => structuredClone(data) });
       if (url.endsWith('/playback')) {
         if (options.method === 'POST') {
+          if (playbackFailure) {
+            const failure = playbackFailure;
+            playbackFailure = null;
+            return {
+              ok: false, status: failure.status,
+              json: async () => {
+                if (failure.nonJson) throw new SyntaxError("Unexpected token '<'");
+                return { error: failure.error };
+              },
+            };
+          }
           started = body;
           live = { ...body, session_id: 'session-1', state: 'playing' };
         } else if (options.method === 'DELETE') {
@@ -707,6 +718,21 @@ async function exerciseSpaces() {
     check(el('Live').textContent === live.error && el('Start').disabled, 'Missed takeover or retained consent');
     boxes()[1].click();
     await tick();
+    playbackFailure = { status: 502, nonJson: true };
+    el('Start').click();
+    await tick();
+    check(el('Live').textContent.includes('HTTP 502') && !el('Live').textContent.includes('SyntaxError'),
+          'Non-JSON 502 error leaked SyntaxError or lost HTTP status');
+    live = { state: 'playing', session_id: 'other-tab', effect: 'Wave', display_ids: ['tree', 'lamp'] };
+    playbackFailure = { status: 409, error: 'Stop the current playback first' };
+    el('Start').click();
+    await tick();
+    check(el('Live').textContent.includes('Stop the current playback first') && !el('Stop').hidden,
+          '409 playback conflict banner missing');
+    live = { state: 'stopped', session_id: 'other-tab' };
+    socket.emit({ type: 'space_playback_update' });
+    await tick();
+    check(el('Live').hidden && !el('Live').textContent, 'Stale 409 conflict banner lingered after stop');
     el('Top').click();
     check(el('Top').getAttribute('aria-pressed') === 'true', 'No top view');
     input('Name', 'Front yard');

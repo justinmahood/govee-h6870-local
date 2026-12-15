@@ -360,8 +360,8 @@ def create_app(
             _LOGGER.warning("Display catalog %s failed (%s)", req.method, _os_error_reason(exc))
             return web.json_response({"error": "Could not read or save the display catalog"}, status=500)
 
-    async def handle_spaces(req: web.Request) -> web.Response:
-        playback = req.match_info.route.name == "space-playback"
+    async def _handle_spaces(req: web.Request, *, mode: str = "") -> web.Response:
+        playback = mode == "playback"
         uncached = {"Cache-Control": "no-store"}
         try:
             if req.method in ("GET", "HEAD"):
@@ -374,7 +374,7 @@ def create_app(
                     raise ValueError("Expected only the playback session ID")
                 return web.json_response(await runtime.stop_space(body["session_id"]), headers=uncached)
             revision = body.pop("revision", None)
-            if playback or req.match_info.route.name == "space-preview":
+            if playback or mode == "preview":
                 if not revision:
                     raise ValueError("Provide the space catalog revision")
                 effect = body.pop("effect", None)
@@ -415,6 +415,15 @@ def create_app(
             return web.json_response({"error": str(exc)}, status=400)
         except OSError:
             return web.json_response({"error": "Could not read or save the space catalog"}, status=500)
+
+    async def handle_spaces(req: web.Request) -> web.Response:
+        return await _handle_spaces(req)
+
+    async def handle_space_preview(req: web.Request) -> web.Response:
+        return await _handle_spaces(req, mode="preview")
+
+    async def handle_space_playback(req: web.Request) -> web.Response:
+        return await _handle_spaces(req, mode="playback")
 
     async def handle_groups(_req: web.Request) -> web.Response:
         return web.json_response({"groups": await runtime.list_groups()})
@@ -680,10 +689,10 @@ def create_app(
             web.delete("/api/displays/{id}", handle_displays),
             web.get("/api/spaces", handle_spaces),
             web.post("/api/spaces", handle_spaces),
-            web.post("/api/spaces/preview", handle_spaces, name="space-preview"),
-            web.get("/api/spaces/playback", handle_spaces, name="space-playback"),
-            web.post("/api/spaces/playback", handle_spaces, name="space-playback"),
-            web.delete("/api/spaces/playback", handle_spaces, name="space-playback"),
+            web.post("/api/spaces/preview", handle_space_preview),
+            web.get("/api/spaces/playback", handle_space_playback),
+            web.post("/api/spaces/playback", handle_space_playback),
+            web.delete("/api/spaces/playback", handle_space_playback),
             web.put("/api/spaces/{id}", handle_spaces),
             web.delete("/api/spaces/{id}", handle_spaces),
             web.get("/api/groups", handle_groups),
