@@ -1470,6 +1470,24 @@ class ManagedDevice:
 H6870Device = ManagedDevice
 
 
+class _LegacyGroups(Mapping[str, ManagedDisplay]):
+    """Translate local IDs on access, even when a client retained the view."""
+
+    def __init__(self, displays: dict[str, ManagedDisplay]) -> None:
+        self._displays = displays
+
+    def __getitem__(self, key: str) -> ManagedDisplay:
+        if not isinstance(key, str):
+            raise KeyError(key)
+        return self._displays["group:" + key]
+
+    def __iter__(self) -> Iterator[str]:
+        return (display.id for display in tuple(self._displays.values()))
+
+    def __len__(self) -> int:
+        return len(self._displays)
+
+
 class DeviceManager:
     """Manages device registrations and broadcasts state changes to async listeners."""
 
@@ -1488,6 +1506,7 @@ class DeviceManager:
         self.preset_store = PresetStore(self.data_dir)
         self.devices: dict[str, ManagedDevice] = {}
         self.displays: dict[str, ManagedDisplay] = {}
+        self.groups: Mapping[str, ManagedDisplay] = _LegacyGroups(self.displays)
         self._state_lock = threading.RLock()  # Serialize device and display registration.
         self._display_io_lock = threading.Lock()  # Serialize groups.json persistence across threads.
         self.request_readback: Callable[[ManagedDevice], None] | None = None
@@ -2014,10 +2033,6 @@ class DeviceManager:
         return list(self._display_order)
 
     # Compatibility views use local IDs. No parallel registrations or workers.
-    @property
-    def groups(self) -> dict[str, ManagedDisplay]:
-        return {d.id: d for d in self._display_order}
-
     ordered_groups = ordered_displays
     push_music_audio_groups = push_display_audio
 
