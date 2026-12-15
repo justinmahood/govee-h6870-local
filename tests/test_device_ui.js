@@ -959,7 +959,7 @@ function homeTransport(editDisplays = false) {
     const json = data => ({ ok: true, json: async () => data });
     if (url.endsWith('/devices')) return json({ devices });
     if (editDisplays && url.endsWith('/displays') && !body) return json({
-      revision: 'v4', items: [tree, lamp], devices: [
+      revision: 'v4', items: window.missingTree ? [lamp] : [tree, lamp], devices: [
         'a', 'b', 'c', 'd', 'e', ...Array.from({length: 20}, (_, i) => 'strip' + i),
       ].map(id => ({
         name: id === 'b' ? '<strong>Strand</strong>' : id, device_id: id,
@@ -971,7 +971,7 @@ function homeTransport(editDisplays = false) {
       placement: { labels: ['Left', 'Right'], revision: 'layout1', stale: false, fixture_scan: true },
     });
     if (url.endsWith('/spaces')) return json({
-      displays: [lamp, half, tree], spaces, revision: 'spaces', display_revision: 'display',
+      displays: window.missingTree ? [lamp, half] : [lamp, half, tree], spaces, revision: 'spaces', display_revision: 'display',
       preview_effects: ['Wave', '3D: Spin', '3D: Rings', 'Stream: Rainbow', '3D: Double Helix', '3D: Snow'],
       music_effects: ['Bass Pulse', 'Album Pulse', '3D Candy Spin'],
       palettes: {Default: [], Aurora: [[12, 34, 56], [78, 90, 123]]}, max_custom_colors: 15,
@@ -1003,6 +1003,7 @@ function homeTransport(editDisplays = false) {
     if (body) writes.push({ url, body, method: options.method });
     if (editDisplays && url.includes('/displays')) {
       if (window.conflict) return {ok: false, status: 409, json: async () => ({error: 'Layout changed'})};
+      if (window.missingTree) return {ok: false, status: 404, json: async () => ({error: 'Display not found'})};
       return json({display_id: tree.id, revision: 'saved'});
     }
     if (url.endsWith('/devices/a/layout')) return json({ placement: { revision: 'layout2' } });
@@ -1880,7 +1881,8 @@ async function exerciseDisplaySetup() {
     window.conflict = true;
     save.click();
     await wait(() => !el('reloadDisplay').hidden);
-    check(el('displayFields').disabled && writes[1].method === 'POST' &&
+    check(el('displayFields').disabled && !el('displayPixels').hidden && !el('displayPixels').inert &&
+      !el('displayEditor').classList.contains('saving') && writes[1].method === 'POST' &&
       writes[1].body.assembly.device_ids.join() === 'a,c' && writes[1].body.assembly.arrangement === 'interleaved',
       'Stale assembly not blocked');
     window.conflict = false;
@@ -1908,6 +1910,15 @@ async function exerciseDisplaySetup() {
       writes[3].body.revision === 'v4' && writes.every(w => w.url.startsWith('./api/displays')),
       'Expected only display writes');
 
+    // Opening a display removed elsewhere hides Reload and refreshes Setup.
+    window.missingTree = true;
+    tree().click();
+    await wait(() => !tree() && el('displayMessage').textContent.includes('no longer available'));
+    check(el('displayEditor').open && el('reloadDisplay').hidden && el('displayFields').hidden,
+      'Missing display offered a dead-end reload');
+    el('closeDisplay').click();
+    window.missingTree = false;
+
     // Automatic spacing can exceed the bounds for a manually entered offset.
     el('combineLights').click();
     await wait(ready);
@@ -1931,6 +1942,35 @@ async function exerciseDisplaySetup() {
     const wide = writes[4].body.assembly;
     check(wide.device_ids.length === 20 && Object.keys(wide.offsets).join() === 'strip1' &&
       wide.offsets.strip1[0] === -17, 'Automatic offsets became manual overrides');
+
+    // Flipping back from joint_camera_map on invalid custom offset refreshes automatic X values.
+    await wait(() => tree());
+    tree().click();
+    await wait(ready);
+    order.value = 'side_by_side';
+    order.dispatchEvent(new Event('change'));
+    const customX = el('assemblyOffsets').querySelectorAll('input')[0];
+    customX.value = 21;
+    customX.dispatchEvent(new Event('input'));
+    order.value = 'joint_camera_map';
+    order.dispatchEvent(new Event('change'));
+    check(el('assemblyOffsets').querySelectorAll('input')[3].value === '0', 'Expected zeroed automatic X under scan');
+    save.click();
+    check(ready() && order.value === 'side_by_side' && !el('assemblyOffsets').hidden && el('assemblyOffsets').open &&
+      el('assemblyOffsets').querySelectorAll('input')[3].value === '1.1' && writes.length === 5,
+      'Validation flip from scan did not refresh automatic X coordinates');
+
+    // A 404 on save hides Reload and removes the deleted display from Setup.
+    const fixedX = el('assemblyOffsets').querySelectorAll('input')[0];
+    fixedX.value = 0.5;
+    fixedX.dispatchEvent(new Event('input'));
+    window.missingTree = true;
+    save.click();
+    await wait(() => !tree() && el('displayMessage').textContent.includes('Display not found'));
+    check(el('displayEditor').open && el('displayFields').disabled && el('reloadDisplay').hidden &&
+      el('mapAssembly').hidden && !el('displayEditor').classList.contains('saving'),
+      '404 on save left dead-end reload or stale link');
+    el('closeDisplay').click();
     document.body.dataset.result = 'pass';
   } catch (error) {
     document.body.dataset.result = String(error);
