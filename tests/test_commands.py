@@ -392,7 +392,7 @@ class TestCommands(unittest.TestCase):
 
     def test_group_skipped_closed_or_missing_members(self):
         self.left.close()
-        self.group.member_ids.append("missing")
+        self.group.commit_edit(self.group.plan_edit([*self.group.member_ids, "missing"]))
         with self.assertRaises(GroupCommandError) as caught:
             self.group.apply_command({"on": False})
         self.assertEqual(caught.exception.members, {
