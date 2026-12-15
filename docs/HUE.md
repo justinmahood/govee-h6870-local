@@ -2,7 +2,7 @@
 
 [Documentation](README.md) / Philips Hue
 
-This experimental driver makes **one existing Entertainment area** a display in the standalone server. Use the color bulbs and compatible strips already in the area. Pairing and discovery leave the area definition and lights untouched. The first light command or live input changes the lights.
+This experimental driver makes **one existing Entertainment area** a display in the Home Assistant app or standalone server. Use the color bulbs and compatible strips already in the area. Pairing and discovery leave the area definition and lights untouched. The first light command or live input changes the lights.
 
 ## How many pixels do I have?
 
@@ -24,6 +24,19 @@ python -m govee_h6870.hue_control list
 The second command lists area UUIDs, names, channel counts and stream status. Keep your existing test area. If the list is empty, create an Entertainment area in the Hue app. Stop any Hue Sync session before testing.
 
 The default pairing file is `~/.config/govee-h6870/hue-pairing.json`. It contains keys that can control the bridge. Keep it private and outside the repository. Use a dedicated key for each controller. To choose another location, put `--file PATH` before both subcommands. The client refuses to overwrite a pairing file or send saved credentials after a certificate change.
+
+## Home Assistant app
+
+Wavefront Engine 0.3.5 includes Hue streaming. If the app already has a pairing under `/data/hue`, upgrade normally. The app reuses that pairing and area. No button press or import is required.
+
+For a new pairing, run [Pair once](#pair-once) on a trusted computer on the same LAN. Stop the Wavefront app before transferring the files. Leave the bridge and area out of the app options.
+
+1. In the app's configuration share, find the folder ending in `_govee_h6870_engine` under `addon_configs`. The local install uses `local_govee_h6870_engine`. Create a private directory named `.hue-provision` inside it.
+2. Copy the pairing file into that directory as `hue-pairing.json`. Create a plain text file named `area-id` beside it containing just the Entertainment area UUID printed by `list`.
+3. Start Wavefront. It reads the two files from the read-only mount at `/config/.hue-provision` and saves a private copy under `/data/hue`. Look for the area in **Setup**. If automatic discovery is off, run discovery from **Setup → Devices & maps**.
+4. Once the area appears, remove the transfer directory from the configuration share. Keep the original pairing and any backups private. Restarting the app now uses only the saved copy.
+
+If either transfer file is missing or invalid, the log warns that setup was skipped. Correct both files and restart. A later transfer cannot overwrite a saved pairing. If the saved files are damaged, restore the app backup before starting again.
 
 ## Start a Hue-only test
 
@@ -55,6 +68,6 @@ To mix devices, omit `--builtin-drivers none` and use the same two environment v
 - After saving **Light positions**, restart any manually started display or space session to use the new layout. Direct device streams pick up saved positions immediately. Restart the server to import changes made in the Hue app. The engine matches saved positions by service and segment, so a channel number or name change alone preserves them. Choose **Restore defaults** to use the imported positions again. If the Bridge supplies ambiguous or missing output identities, the map is read-only.
 - Saved devices need their original driver configuration and a reachable bridge on startup. To switch areas, remove the old device before changing the environment variables or use a fresh data directory.
 - A certificate mismatch requires verifying the device and pairing again to a new file. If the bridge IP changes, verify its new address and update only the `host` in your private file. Keep the pinned fingerprint.
-- The UI reports the engine's requested state. There is no aggregate bulb readback, white-temperature control, camera calibration or Hue scene selection in this driver. Supervisor app pairing and individual bulb registration are outside this first version.
+- The UI reports the engine's requested state. The driver does not yet support aggregate bulb readback, white-temperature control, Hue scene selection or individual bulb registration.
 
 [Standalone client library](../packages/hue-control/README.md) · [Engine API](API.md) · [Live inputs](USER_GUIDE.md#choose-a-live-input)

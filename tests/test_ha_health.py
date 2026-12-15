@@ -199,9 +199,12 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertEqual(glight.extra_state_attributes["led_count"], 500)
         self.assertEqual(device_info_field(glight, "manufacturer"), "Wavefront")
         self.assertEqual(device_info_field(glight, "via_device"), client.hub_identifier)
-        client._handle_ws_message({"type": "groups_update", "groups": [{**grp, "name": ""}]})
-        self.assertEqual(device_info_field(glight, "name"), "Group (grp_tree)")
+        for name in ("", None):
+            with self.subTest(name=name):
+                client._handle_ws_message({"type": "groups_update", "groups": [{**grp, "name": name}]})
+                self.assertEqual(device_info_field(glight, "name"), "Group (grp_tree)")
         client._handle_ws_message({"type": "groups_update", "groups": [grp]})
+        self.assertEqual(device_info_field(glight, "name"), "Twin Trees")
 
         # Synthetic group music labels must be treated as external effects so turn_on won't HTTP 400
         from custom_components.govee_h6870.light import _EXTERNAL_EFFECT_PREFIXES

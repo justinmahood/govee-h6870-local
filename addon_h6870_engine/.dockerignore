@@ -1,0 +1,8 @@
+.hue-provision
+**/.hue-provision
+**/hue-pairing.json
+**/__pycache__
+**/.env
+**/.env.*
+**/*.pem
+**/*.key

@@ -2,6 +2,14 @@
 
 Develop each feature on a branch and merge it into `main` through a pull request.
 
+## Release checks
+
+For an application release, use the same version in `pyproject.toml`, `govee_h6870/__init__.py`, `addon_h6870_engine/config.yaml` and `custom_components/govee_h6870/manifest.json`. Refresh `uv.lock` with `uv lock`. The five libraries in `packages/` have independent versions.
+
+[Release checks](.github/workflows/release-checks.yml) run on pull requests and pushes to main. They check the version, server and browser tests, isolated installs of all six distributions, the installed app image and the integration against Home Assistant Core. The Core job fails if the suite is empty or skips a test. Running it separately keeps Core's pinned dependencies out of the server environment. The workflow does not publish packages or deploy to a host.
+
+For the app image, a staged checkout supplies the source. Supervisor's app-only build fetches the archive at `GOVEE_H6870_REF` (default `main`). Both builds check that the installed server version matches the app manifest. Use a commit SHA for `GOVEE_H6870_REF` when reproducing an archived release.
+
 ## Development workspace
 
 From a checkout with uv and Python 3.12 or newer, run

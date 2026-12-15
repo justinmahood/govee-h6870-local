@@ -6,6 +6,10 @@ Start the add-on and select **Open Web UI**. Enable **Show in sidebar** to open 
 
 Install the [separate HACS integration](https://github.com/justinmahood/govee-h6870-local/blob/main/docs/HOME_ASSISTANT.md#install-the-integration) if you want Home Assistant entities and actions. Restart Home Assistant Core, add **Wavefront** under **Settings → Devices & services**, and enter `http://localhost:8099` for an engine on the same host. Use the engine's LAN address and port for a remote install.
 
+## Philips Hue
+
+The app includes experimental streaming for one existing Entertainment area. [Pair your Bridge and import the area](https://github.com/justinmahood/govee-h6870-local/blob/main/docs/HUE.md#home-assistant-app) using the app configuration share. Keep keys out of the options below. If your app already has a pairing in its private data, the upgrade reuses it automatically.
+
 ## Configuration Options
 
 Set these options on the add-on's **Configuration** tab.
