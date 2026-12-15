@@ -15,6 +15,26 @@ if TYPE_CHECKING:
 VALID_ARRANGEMENTS = ("stacked", "interleaved", "side_by_side", "joint_camera_map")
 
 
+def validate_assembly_fields(values: dict[str, Any]) -> None:
+    if values.keys() - {"name", "member_ids", "arrangement", "offsets"}:
+        raise ValueError("Expected name, member_ids, arrangement or offsets")
+    if "name" in values and (not isinstance(values["name"], str) or not values["name"].strip()):
+        raise ValueError("Display name is required")
+    if "member_ids" in values:
+        members = values["member_ids"]
+        if not isinstance(members, list) or not members or not all(isinstance(m, str) for m in members):
+            raise ValueError("Expected a nonempty list of device IDs")
+    if "arrangement" in values and values["arrangement"] not in VALID_ARRANGEMENTS:
+        raise ValueError(f"Expected one of {VALID_ARRANGEMENTS}")
+    offsets = values.get("offsets", {})
+    if not isinstance(offsets, dict) or any(
+        not isinstance(key, str) or not isinstance(coords, list) or len(coords) != 3
+        or not all(type(n) in (float, int) and -20 <= n <= 20 for n in coords)
+        for key, coords in offsets.items()
+    ):
+        raise ValueError("Each offset needs three coordinates between -20 and 20")
+
+
 def _clamp(v: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, v))
 

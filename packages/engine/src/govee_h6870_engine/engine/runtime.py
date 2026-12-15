@@ -23,9 +23,9 @@ from .commands import display_command
 from .config import EngineConfig
 from .designer import DEFAULT_PREVIEW_PIXELS, DesignerSession, LiveAudio
 from .device_manager import DeviceManager, ManagedDevice
+from .display_assembly import validate_assembly_fields
 from .displays import DisplayPlan, DisplayStore
 from .driver_registry import DriverInfo, DriverRegistry
-from .display_assembly import VALID_ARRANGEMENTS
 from .groups import GroupCommandError, StrandGroup
 from .inputs import AudioInput, AudioSource, PixelInput
 from .live_calibration import FixtureScan, LiveCalibrationSession, read_replay
@@ -74,26 +74,6 @@ def _finite_number(value: Any, field: str) -> float:
     except OverflowError:
         pass
     raise ValueError(f"Expected a finite number for {field}")
-
-
-def _validate_group_fields(values: dict[str, Any]) -> None:
-    if values.keys() - {"name", "member_ids", "arrangement", "offsets"}:
-        raise ValueError("Expected name, member_ids, arrangement or offsets")
-    if "name" in values and (not isinstance(values["name"], str) or not values["name"].strip()):
-        raise ValueError("Group name is required")
-    if "member_ids" in values:
-        members = values["member_ids"]
-        if not isinstance(members, list) or not members or not all(isinstance(m, str) for m in members):
-            raise ValueError("Expected a nonempty list of device IDs")
-    if "arrangement" in values and values["arrangement"] not in VALID_ARRANGEMENTS:
-        raise ValueError(f"Expected one of {VALID_ARRANGEMENTS}")
-    offsets = values.get("offsets", {})
-    if not isinstance(offsets, dict) or any(
-        not isinstance(key, str) or not isinstance(coords, list) or len(coords) != 3
-        or not all(type(n) in (float, int) and -20 <= n <= 20 for n in coords)
-        for key, coords in offsets.items()
-    ):
-        raise ValueError("Each offset needs three coordinates between -20 and 20")
 
 
 class EngineSnapshot(TypedDict):
@@ -206,7 +186,7 @@ class RuntimeTarget:
         values = copy_config(dict(changes))
         group = isinstance(self._target, StrandGroup)
         if group:
-            _validate_group_fields(values)
+            validate_assembly_fields(values)
         else:
             if values.keys() - {"name", "reverse", "turns", "top_down"} or values.get("name", "") is None:
                 raise ValueError("Expected name, reverse, turns or top_down")
@@ -641,7 +621,7 @@ class EngineRuntime:
     async def save_display(
         self, values: Mapping[str, Any], *, revision: str, display_id: str | None = None,
     ) -> dict[str, Any]:
-        """Create a display or replace one by ID without changing the source devices."""
+        """Create or replace a point layout or a display built from whole devices."""
         self.require_running()
         if not isinstance(values, Mapping):
             raise ValueError("Expected a display object")
@@ -649,7 +629,7 @@ class EngineRuntime:
         return await self._call(lambda: self._displays.edit(revision, display_id, snapshot))
 
     async def delete_display(self, display_id: str, *, revision: str) -> dict[str, Any]:
-        """Delete a saved display, preserving device and group layouts."""
+        """Delete a named display, preserving the physical devices and other layouts."""
         return await self._call(lambda: self._displays.edit(revision, display_id, None))
 
     async def compile_displays(self, display_ids: list[str]) -> DisplayPlan:
@@ -930,7 +910,7 @@ class EngineRuntime:
     ) -> RuntimeTarget:
         """Persist a group and return its command handle."""
         self.require_running()
-        _validate_group_fields({
+        validate_assembly_fields({
             "name": name, "member_ids": member_ids, "arrangement": arrangement,
             "offsets": {} if offsets is None else offsets,
         })

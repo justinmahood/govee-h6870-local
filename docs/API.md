@@ -142,6 +142,20 @@ Replace with `PUT /api/displays/{id}` using the same fields. Delete with `DELETE
 
 `GET /api/displays/{id}/preview?revision=…&effect=…` renders four seconds of the selected effect. URL-encode the name and use the current catalog revision. The response is packed RGB bytes in display order, three bytes per sample per frame. No output session opens. This original endpoint uses `preview_effects` and local editor coordinates.
 
+### Build a display from whole devices
+
+To keep a tree connected to its live strand layouts and joint camera map, send the following fields to `POST /api/displays`. Use the ordered device IDs from the catalog. Each member needs stable outputs.
+
+```json
+{"revision":"catalog-revision","name":"Tree","assembly":{"device_ids":["lower","upper"],"arrangement":"stacked"}}
+```
+
+The response includes `display_id`. Look up that ID in `items` to read its `assembly` and `has_joint_camera_map`. Existing multi-strand groups already have these fields. Edit them in place with `PUT /api/displays/{id}`. Send the name, revision and assembly with the complete ordered membership. Omitted arrangement and offsets preserve existing choices on edit. For new displays the defaults are `stacked` and no explicit offsets. Each entry in `offsets` maps a selected device ID to three numbers from −20 to 20. Send an empty object to clear offsets.
+
+Choose `stacked`, `interleaved`, or `side_by_side`. Use `joint_camera_map` only with the original ordered devices of a scanned display. Choose another arrangement before changing that order. Keep fixed point layouts separate from whole-device displays.
+
+Treat IDs as opaque, including existing `group:` prefixes. The group endpoints remain compatible views of the same registrations. Deleting a whole-device display removes its group registration too. It leaves the physical devices and independently saved layouts in place. Spaces referencing a deleted ID require repair.
+
 ### Play one display
 
 Choose an ID from `GET /api/displays` → `items`. Use the display catalog's `revision` for both preview and live requests. A display can play independently of any saved space.
