@@ -13,6 +13,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import DOMAIN
+from .displays import control_endpoint, device_display_id, display_event, inventory, legacy_display
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -36,8 +37,8 @@ class GoveeH6870Client:
         self.connected: bool = False
         self.version: str = ""
         self.drivers: dict[str, dict[str, Any]] | None = None
-        self.devices: dict[str, dict[str, Any]] = {}
-        self.groups: dict[str, dict[str, Any]] = {}
+        self.displays: dict[str, dict[str, Any]] = {}
+        self._live_api = False
         self.palettes: list[str] = []
         self.all_scenes: list[str] = []
         self.stream_effects: list[str] = []
@@ -47,8 +48,7 @@ class GoveeH6870Client:
         self.wled: dict[str, Any] = {}
 
         self._listeners: set[Callable[[], None]] = set()
-        self._new_device_listeners: set[Callable[[dict[str, Any]], None]] = set()
-        self._new_group_listeners: set[Callable[[dict[str, Any]], None]] = set()
+        self._new_display_listeners: set[Callable[[dict[str, Any]], None]] = set()
         self._ws_task: asyncio.Task[None] | None = None
         self._stopping = False
 
@@ -71,33 +71,49 @@ class GoveeH6870Client:
         self._listeners.add(cb)
         return lambda: self._listeners.discard(cb)
 
+    def add_new_display_listener(self, cb: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
+        self._new_display_listeners.add(cb)
+        return lambda: self._new_display_listeners.discard(cb)
+
+    # Compatibility views for the entity platforms until they use full IDs.
+    def _local_rows(self, kind: str) -> dict[str, dict[str, Any]]:
+        return {d["local_id"]: {**d, "id": d["local_id"]} for d in self.displays.values() if d["kind"] == kind}
+
+    @property
+    def devices(self) -> dict[str, dict[str, Any]]:
+        return self._local_rows("device")
+
+    @property
+    def groups(self) -> dict[str, dict[str, Any]]:
+        return self._local_rows("assembly")
+
     def add_new_device_listener(self, cb: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
-        self._new_device_listeners.add(cb)
-        return lambda: self._new_device_listeners.discard(cb)
+        return self.add_new_display_listener(lambda d: cb({**d, "id": d["local_id"]}) if d["kind"] == "device" else None)
 
     def add_new_group_listener(self, cb: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
-        self._new_group_listeners.add(cb)
-        return lambda: self._new_group_listeners.discard(cb)
+        return self.add_new_display_listener(lambda d: cb({**d, "id": d["local_id"]}) if d["kind"] == "assembly" else None)
 
     def _notify_all(self) -> None:
         for cb in list(self._listeners):
             cb()
 
-    def _upsert_device(self, dev: dict[str, Any]) -> None:
-        dev_id = dev["id"]
-        is_new = dev_id not in self.devices
-        self.devices[dev_id] = dev
-        if is_new:
-            for cb in list(self._new_device_listeners):
-                cb(dev)
+    def _update_displays(self, rows: list[dict[str, Any]], *, replace: str | None = None) -> None:
+        """Publish the complete change before notifying platforms of new displays."""
+        incoming = {row["id"]: row for row in rows}
+        added = [row for key, row in incoming.items() if key not in self.displays]
+        if replace == "all":
+            self.displays = incoming
+        else:
+            if replace is not None:
+                self.displays = {k: d for k, d in self.displays.items() if d["kind"] != replace}
+            self.displays.update(incoming)
+        for display in added:
+            for cb in list(self._new_display_listeners):
+                cb(display)
 
-    def _upsert_group(self, grp: dict[str, Any]) -> None:
-        grp_id = grp["id"]
-        is_new = grp_id not in self.groups
-        self.groups[grp_id] = grp
-        if is_new:
-            for cb in list(self._new_group_listeners):
-                cb(grp)
+    def _sync_inventory(self, snapshot: dict[str, Any]) -> None:
+        self._live_api = "live_displays" in snapshot
+        self._update_displays(inventory(snapshot), replace="all")
 
     async def _async_post_json(
         self,
@@ -134,9 +150,9 @@ class GoveeH6870Client:
             ) from exc
 
     async def async_fetch_initial(self) -> dict[str, Any]:
-        """Fetch /api/info and /api/scenes on setup to populate initial devices before WS connects."""
+        """Fetch /api/info and /api/scenes on setup to populate initial displays before WS connects."""
         async with self.session.get(
-            f"{self.base_url}/api/info",
+            f"{self.base_url}/api/info?inventory=displays",
             timeout=aiohttp.ClientTimeout(total=10),
         ) as resp:
             resp.raise_for_status()
@@ -150,10 +166,7 @@ class GoveeH6870Client:
         self.custom_presets = list(info.get("custom_presets", []))
         self.sendspin = dict(info.get("sendspin") or {})
         self.wled = dict(info.get("wled") or {})
-        for dev in info.get("devices", []):
-            self.devices[dev["id"]] = dev
-        for grp in info.get("groups", []):
-            self.groups[grp["id"]] = grp
+        self._sync_inventory(info)
 
         async with self.session.get(
             f"{self.base_url}/api/scenes",
@@ -184,7 +197,7 @@ class GoveeH6870Client:
             self._ws_task = None
 
     async def _ws_loop(self) -> None:
-        ws_url = self.base_url.replace("http://", "ws://").replace("https://", "wss://") + "/ws"
+        ws_url = self.base_url.replace("http://", "ws://").replace("https://", "wss://") + "/ws?inventory=displays"
         backoff = 2.0
         while not self._stopping:
             try:
@@ -207,37 +220,8 @@ class GoveeH6870Client:
             await asyncio.sleep(backoff)
             backoff = min(30.0, backoff * 1.5)
 
-    def _sync_device_list(self, devices: list[dict[str, Any]]) -> None:
-        prev_ids = set(self.devices)
-        rebuilt: dict[str, dict[str, Any]] = {}
-        new_devs: list[dict[str, Any]] = []
-        for dev in devices:
-            if isinstance(dev, dict) and "id" in dev:
-                dev_id = dev["id"]
-                rebuilt[dev_id] = dev
-                if dev_id not in prev_ids:
-                    new_devs.append(dev)
-        self.devices = rebuilt
-        for dev in new_devs:
-            for cb in list(self._new_device_listeners):
-                cb(dev)
-
-    def _sync_group_list(self, groups: list[dict[str, Any]]) -> None:
-        prev_ids = set(self.groups)
-        rebuilt: dict[str, dict[str, Any]] = {}
-        new_grps: list[dict[str, Any]] = []
-        for grp in groups:
-            if isinstance(grp, dict) and "id" in grp:
-                gid = grp["id"]
-                rebuilt[gid] = grp
-                if gid not in prev_ids:
-                    new_grps.append(grp)
-        self.groups = rebuilt
-        for grp in new_grps:
-            for cb in list(self._new_group_listeners):
-                cb(grp)
-
     def _handle_ws_message(self, msg: dict[str, Any]) -> None:
+        msg = display_event(msg)
         mtype = msg.get("type")
         if mtype == "snapshot":
             self.connected = True
@@ -257,18 +241,13 @@ class GoveeH6870Client:
                 self.sendspin = dict(msg["sendspin"])
             if msg.get("wled"):
                 self.wled = dict(msg["wled"])
-            self._sync_device_list(list(msg.get("devices") or []))
-            if "groups" in msg:
-                self._sync_group_list(list(msg.get("groups") or []))
+            self._sync_inventory(msg)
             self._notify_all()
-        elif mtype == "devices_update" and "devices" in msg:
-            self._sync_device_list(list(msg.get("devices") or []))
+        elif mtype == "live_displays_update":
+            self._update_displays(msg["live_displays"], replace=msg["scope"])
             self._notify_all()
-        elif mtype == "groups_update" and "groups" in msg:
-            self._sync_group_list(list(msg.get("groups") or []))
-            self._notify_all()
-        elif mtype == "group_update" and "group" in msg:
-            self._upsert_group(msg["group"])
+        elif mtype == "live_display_update":
+            self._update_displays([msg["display"]])
             self._notify_all()
         elif mtype == "sendspin_status" and "sendspin" in msg:
             self.sendspin = dict(msg["sendspin"])
@@ -283,7 +262,7 @@ class GoveeH6870Client:
                 self.music_visualizers = list(msg["music_visualizers"] or [])
             if "presets" in msg:
                 self.custom_presets = list(msg["presets"] or [])
-            for dev in (*self.devices.values(), *self.groups.values()):
+            for dev in self.displays.values():
                 if self.stream_effects:
                     old_streams = set(dev.get("stream_effects") or [])
                     favorites = [e for e in (dev.get("effects") or []) if e not in old_streams]
@@ -292,32 +271,39 @@ class GoveeH6870Client:
                 if self.music_visualizers:
                     dev["music_visualizers"] = list(self.music_visualizers)
             self._notify_all()
-        elif mtype == "device_update" and "device" in msg:
-            self._upsert_device(msg["device"])
+
+    async def _async_control(
+        self, display_id: str, operation: str, payload: dict[str, Any],
+    ) -> dict[str, Any]:
+        original = self.displays.get(display_id)
+        if original is None:
+            raise HomeAssistantError(f"Unknown Wavefront display {display_id}")
+        path, field = control_endpoint(original, operation, live_api=self._live_api)
+        data = await self._async_post_json(path, payload)
+        # A newer push, removal or re-registration wins over a late HTTP response.
+        row = data.get(field)
+        if row and self.displays.get(display_id) is original:
+            if field != "display":
+                row = legacy_display(row, original["kind"])
+            if row["id"] != display_id:
+                raise HomeAssistantError(f"Unexpected Wavefront display response for {display_id}")
+            self._update_displays([row])
             self._notify_all()
+        return data
+
+    async def async_send_display_command(self, display_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return await self._async_control(display_id, "command", payload)
 
     async def async_send_command(self, device_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        data = await self._async_post_json(f"/api/devices/{device_id}/command", payload)
-        dev = data.get("device")
-        if dev:
-            self._upsert_device(dev)
-            self._notify_all()
-        return data
+        return await self.async_send_display_command(device_display_id(device_id), payload)
 
     async def async_send_group_command(self, group_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        data = await self._async_post_json(f"/api/groups/{group_id}/command", payload)
-        grp = data.get("group")
-        if grp:
-            self._upsert_group(grp)
-            self._notify_all()
-        return data
+        return await self.async_send_display_command("group:" + group_id, payload)
 
     async def async_discover(self) -> list[dict[str, Any]]:
         data = await self._async_post_json("/api/discover", {}, timeout_s=15.0)
         found = list(data.get("devices", []))
-        for dev in found:
-            if isinstance(dev, dict) and "id" in dev:
-                self._upsert_device(dev)
+        self._update_displays(inventory({"devices": found}))
         self._notify_all()
         return found
 
@@ -337,26 +323,17 @@ class GoveeH6870Client:
 
     async def async_arm_speech(
         self,
-        target_id: str,
+        display_id: str,
         *,
-        is_group: bool = False,
         mood: str = "cheerful",
         ttl_s: float = 25.0,
         disarm: bool = False,
         token: str | None = None,
     ) -> dict[str, Any]:
-        path = f"/api/groups/{target_id}/speech/arm" if is_group else f"/api/devices/{target_id}/speech/arm"
         if disarm:
             payload: dict[str, Any] = {"disarm": True}
             if token is not None:
                 payload["token"] = token
         else:
             payload = {"mood": mood, "ttl_s": float(ttl_s)}
-        data = await self._async_post_json(path, payload)
-        if is_group and data.get("group"):
-            self._upsert_group(data["group"])
-            self._notify_all()
-        elif not is_group and data.get("device"):
-            self._upsert_device(data["device"])
-            self._notify_all()
-        return data
+        return await self._async_control(display_id, "speech/arm", payload)
