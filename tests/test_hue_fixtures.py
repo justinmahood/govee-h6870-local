@@ -161,6 +161,72 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
             self.bridge.stop.assert_called_once_with(AREA, "ours")
             self.assertEqual({c.args[0].id for c in self.bridge.set_light.call_args_list}, {DESK.id, SHELF.id})
 
+    async def test_independent_animations_survive_refused_expansion_and_peer_stop(self):
+        single = replace(AREA, channels=AREA.channels[1:], light_ids=(DESK.id,))
+        self.bridge.areas.return_value = (single, AREA)
+        self.bridge.start.side_effect = ["ours", hue.HueError("capacity"), "ours", "ours", "ours"]
+        app = self.app()
+        async with TestClient(TestServer(app)):
+            engine = app[KEY_RUNTIME]
+            catalog = await engine.display_catalog()
+            ids = {d["name"]: d["id"] for d in catalog["devices"]}
+
+            async def start(name, effect):
+                row = await engine.start_display(ids[name], revision=catalog["revision"], effect=effect)
+                return row["session_id"]
+
+            async def until(condition):
+                async with asyncio.timeout(4):
+                    while not condition(status := await engine.playback_status()):
+                        await asyncio.sleep(.01)
+                return status
+
+            desk = await start("Desk", "3D: Gyroid")
+            await until(lambda s: s["state"] == "playing")
+            refused = await start("Shelf", "Stream: Rainbow")
+            active = await until(lambda s: s["recent"] and s["recent"][0]["session_id"] == refused)
+            self.assertEqual(active["recent"][0]["state"], "failed")
+            self.assertEqual(active["session_id"], desk)
+            self.bridge.set_light.assert_not_called()
+            delivered = self.sender.send_colors.call_count
+            await until(lambda s: self.sender.send_colors.call_count > delivered)
+            self.assertEqual([c[0] for c in self.sender.send_colors.call_args.args[0]], [9])
+
+            shelf = await start("Shelf", "Stream: Rainbow")
+            together = await until(lambda s: len(s["sessions"]) == 2 and
+                                   all(r["state"] == "playing" for r in s["sessions"]))
+            self.assertEqual([r["session_id"] for r in together["sessions"]], [desk, shelf])
+            # A driver can accept its first sample just before the shared batch flushes.
+            await until(lambda s: len(self.sender.send_colors.call_args.args[0]) == 2)
+            self.assertEqual([c[0] for c in self.sender.send_colors.call_args.args[0]], [3, 9])
+            await engine.stop_playback(shelf)
+            self.bridge.set_light.assert_called_once_with(SHELF, on=False)
+            delivered = self.sender.send_colors.call_count
+            remaining = await until(lambda s: self.sender.send_colors.call_count > delivered)
+            self.assertEqual(remaining["session_id"], desk)
+            self.assertEqual(remaining["state"], "playing")
+            self.assertEqual([c[0] for c in self.sender.send_colors.call_args.args[0]], [9])
+            await engine.stop_playback(desk)
+            self.assertEqual([c.args[0] for c in self.bridge.set_light.call_args_list], [SHELF, DESK])
+
+    async def test_restore_writes_brightness_once_when_another_fixture_disconnected(self):
+        app = self.app()
+        async with TestClient(TestServer(app)):
+            engine = app[KEY_RUNTIME]
+            for device in engine.devices.values():
+                await device.command({"rgb": [112, 144, 206]})
+            self.bridge.set_light.reset_mock()
+            row = await engine.start_space({"display_ids": ["device:" + key for key in engine.devices]},
+                                           revision=(await engine.space_catalog())["revision"])
+            async with asyncio.timeout(4):
+                while (await engine.playback_status())["state"] != "playing":
+                    await asyncio.sleep(.01)
+            stopped = await engine.stop_playback(row["session_id"])
+            self.assertEqual(stopped["state"], "stopped")
+            self.assertEqual(self.bridge.set_light.call_count, 2)
+            self.assertTrue(all(c.kwargs.keys() == {"on", "brightness", "xy"}
+                                for c in self.bridge.set_light.call_args_list))
+
     async def test_external_stream_refusal_does_not_send_restore_commands(self):
         self.bridge.areas.return_value = (replace(AREA, active=True, owner="someone-else"),)
         app = self.app()

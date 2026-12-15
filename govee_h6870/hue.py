@@ -38,7 +38,10 @@ class _HueDriver:
 
     def set_brightness(self, brightness: int) -> None:
         self._check_open()
-        if not self._stream.connected:
+        # A peer leaving can disconnect the shared transport before this
+        # fixture closes. Its final RGB restore already includes brightness.
+        streaming = self._stream.joined if isinstance(self._stream, FixtureStream) else self._stream.connected
+        if not streaming:
             self._set_lights(brightness=min(100.0, max(0.1, brightness * self._solid_value)))
         self._brightness = brightness
 
