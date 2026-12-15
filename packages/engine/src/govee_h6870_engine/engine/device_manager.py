@@ -127,6 +127,7 @@ class ManagedDevice:
         self._stream_status = StreamStatus()
         self._hw_brightness_dimmed: bool = False
         self._closed: bool = False
+        self._driver_close_started = False
 
         # Authoritative state exposed to Home Assistant & Ingress UI
         # A write-only device is available immediately, but its first power-on
@@ -1442,15 +1443,23 @@ class ManagedDevice:
                 self._start_stream(self.effect)
         return self.to_dict()
 
-    @serialized
-    def close(self) -> None:
+    def _retire(self) -> None:
+        """Reject queued work under the state lock before draining display workers."""
         if self._closed:
             return
         self._closed = True
+        self._stream_pacer.stop()
         self._pending_edit = None
         self._command_check = None
         self._speech_override = None
         self._clear_owner()
+
+    @serialized
+    def close(self) -> None:
+        if self._driver_close_started:
+            return
+        self._driver_close_started = True
+        self._retire()
         thread = self._stream_thread
         try:
             self._stop_stream()
@@ -2088,10 +2097,19 @@ class DeviceManager:
                 self._inventory = new_inv
                 for display in dropped:
                     del self.displays[display.display_id]
-                try:
-                    dev.close()
-                except OSError as exc:
-                    _LOGGER.warning("Could not close removed strand %s: %s", dev.id, exc)
+                dev._retire()
+            # A previous frame can still be waiting for the device lock to
+            # check pacing. Drain it before a potentially slow driver close.
+            try:
+                for display in (*edits, *dropped):
+                    display._stop_stream()
+            finally:
+                # Preserve the exclusive close boundary for calibration commits.
+                with dev._state_lock:
+                    try:
+                        dev.close()
+                    except OSError as exc:
+                        _LOGGER.warning("Could not close removed strand %s: %s", dev.id, exc)
             for display in dropped:
                 display.close()
             for display, edit in edits.items():

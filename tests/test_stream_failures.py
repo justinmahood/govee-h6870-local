@@ -172,22 +172,43 @@ class TestStreamFailures(unittest.TestCase):
             self.assertNotEqual(dev.mode, "stream")
 
     def test_member_structural_exit_during_slow_close_is_silent(self):
-        frame = threading.Event()
+        frame, waiting, resume = threading.Event(), threading.Event(), threading.Event()
         self.clients[1].razer_colors.side_effect = lambda *_: frame.set()
-        self.group.apply_command({"effect": EFFECT})
-        self.assertTrue(frame.wait(2))
-        worker = self.group._stream_thread
-        close = self.left.close
+        deadline, commit, close = self.left.next_frame_time, self.group.commit_edit, self.left.close
+
+        def pending_deadline(source):
+            # Freeze the display worker after delivery, just before its last
+            # read of the removed device's lock-protected pacing information.
+            if threading.current_thread() is self.group._stream_thread:
+                waiting.set()
+                if not resume.wait(4):
+                    raise AssertionError("Removal did not commit")
+            return deadline(source)
+
+        def committed(edit):
+            commit(edit)
+            resume.set()
 
         def delayed():
-            worker.join(2)
+            self.assertTrue(self.left._closed)
             self.assertFalse(worker.is_alive())
             self.assertEqual(self.group.mode, "stream")
             frame.clear()
             close()
 
-        with patch.object(self.left, "close", delayed):
-            self.manager.remove_device(self.left.id)
+        with (patch.object(self.left, "next_frame_time", pending_deadline),
+              patch.object(self.group, "commit_edit", committed),
+              patch.object(self.left, "close", delayed),
+              patch.object(self.left._output, "close", wraps=self.left._output.close) as close_driver):
+            try:
+                self.group.apply_command({"effect": EFFECT})
+                self.assertTrue(waiting.wait(2))
+                worker = self.group._stream_thread
+                self.manager.remove_device(self.left.id)
+                close()
+                close_driver.assert_called_once_with()
+            finally:
+                resume.set()
         self.assertTrue(frame.wait(2))
         self.assertIsNot(self.group._stream_thread, worker)
         self.assertEqual(self.group.effect, EFFECT)
