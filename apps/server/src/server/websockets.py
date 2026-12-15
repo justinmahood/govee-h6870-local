@@ -221,17 +221,23 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
                         continue
                     operation = payload.get("type")
                     try:
-                        if operation in ("start", "start_fixtures"):
+                        if operation in ("start", "start_fixtures", "start_space_scan"):
                             await current.aclose()
                             scan = None
                             gid = str(payload.get("group_id") or "")
                             did = str(payload.get("device_id") or "")
                             if not gid and did.startswith("group:"):
                                 gid = did[6:]
-                            target = runtime.groups[gid] if gid else runtime.devices[did]
                             slot_ms = payload.get("slot_ms", 185)
-                            context = (target.fixture_scan(revision=payload.get("revision"), slot_ms=slot_ms)
-                                       if operation == "start_fixtures" else target.live_calibration(slot_ms=slot_ms))
+                            if operation == "start_space_scan":
+                                context = runtime.space_scan(
+                                    payload.get("space_id"), revision=payload.get("revision"),
+                                    reference=payload.get("reference"), height_m=payload.get("height_m"), slot_ms=slot_ms,
+                                )
+                            else:
+                                target = runtime.groups[gid] if gid else runtime.devices[did]
+                                context = (target.fixture_scan(revision=payload.get("revision"), slot_ms=slot_ms)
+                                           if operation == "start_fixtures" else target.live_calibration(slot_ms=slot_ms))
                             scan = await current.enter_async_context(context)
                             await send({"type": "started", **scan.info})
                             sender = asyncio.create_task(relay(scan), name="live-mapper-events")

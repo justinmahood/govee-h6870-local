@@ -1307,13 +1307,19 @@ class ManagedDevice:
     @serialized
     def fixture_beacon(self, frame: list[RGB], revision: str, source: str, *, arm: bool) -> None:
         self.fixture_outputs(revision)
+        self.scan_beacon(frame, source, arm=arm)
+
+    @serialized
+    def scan_beacon(self, frame: list[RGB], source: str, *, arm: bool) -> None:
+        if self._closed:
+            raise LayoutConflictError("Device removed during scan")
         if arm:
             if self._owner is not None or self.mode == "stream":
                 raise LayoutConflictError("Pause playback before scanning the lights")
         elif self._owner != source or not self._arbiter.has_lease(source):
             raise LayoutConflictError("Light control changed. Start a new scan.")
         request = FrameSource("mapper", source, override="mapper")
-        # Area drivers stream logical frames. Keep one connection for the entire
+        # Stream ordinary logical frames. Keep one connection for the entire
         # scan and reduce beacon intensity without changing the user's brightness.
         colors = [tuple(v // 2 for v in rgb) for rgb in frame]
         if not self._push_live_frame(lambda: colors, request, "mapper", "", 5, allow_when_off=True):

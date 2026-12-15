@@ -274,6 +274,38 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
         self.bridge.channel_labels.return_value = tuple(f"Light {i}" for i in range(10))
         return self.mixed_app()
 
+    async def test_joint_survey_shares_one_clock_and_respects_paired_outputs_and_reversal(self):
+        from test_reconstruction import FIXTURES
+        app, lan = self.scan_app()
+        async with TestClient(TestServer(app)) as client:
+            engine = app[KEY_RUNTIME]
+            hue = engine.devices[DEVICE_ID]
+            revision = (await hue.map_info())["placement"]["revision"]
+            await hue.set_layout([[x, y, z / 2] for x, y, z in FIXTURES], revision=revision)
+            tree = "device:tree"
+            row = await engine.save_space({"display_ids": [tree, "device:" + DEVICE_ID], "name": "Test"},
+                                          revision=(await engine.space_catalog())["revision"])
+            async with client.ws_connect("/ws/mapper") as ws:
+                await ws.send_json(dict(type="start_space_scan", space_id=row["space_id"],
+                                        revision=row["revision"], reference=tree, height_m=2.1))
+                opening = await ws.receive_json()
+                self.assertEqual(opening["calibration_counts"], [243, 10])
+                codes = opening["codebook"]["codewords"]
+                self.assertEqual(len(codes), 253)
+                async with asyncio.timeout(5):
+                    while (event := await ws.receive_json())["type"] != "slot" or event["slot"] != 1:
+                        self.assertNotEqual(event["type"], "error", event)
+                    sent = self.sender.send_colors.call_args.args[0]
+                    self.assertEqual([int(b > r) for _, r, _, b in sent], [int(w[0]) for w in codes[243:][::-1]])
+                    tree_frame = lan.razer_colors.call_args.args[0]
+                    self.assertEqual([int(b > r) for r, _, b in tree_frame], [int(w[0]) for w in codes[:243]])
+                    await ws.send_json({"type": "cancel"})
+                    while (await ws.receive_json())["type"] != "cancelled":
+                        pass
+            self.bridge.stop.assert_called_once()
+            lan.razer_arm.assert_called_with(False)
+            self.assertEqual((await engine.space_catalog())["revision"], row["revision"])
+
     async def test_scanned_area_is_a_draft_with_replay_and_revision_checked_save(self):
         from test_reconstruction import camera_walk
         from scripts.replay_mapper import replay

@@ -52,6 +52,7 @@ def _engine_sources() -> set[Path]:
     sources.update(ENGINE / name for name in (
         "_async.py", "_legacy_calibration.py", "_h6870_output.py",
         "effects/beacons.py", "effects/reconstruction.py", "effects/fixtures.py",
+        "effects/registration.py",
         "devices.py", "outputs.py", "effects/calibration.py", "effects/mapper_sfm.py",
     ))
     return sources
@@ -133,6 +134,7 @@ class TestPublicLibrarySurface(unittest.TestCase):
                                 ENGINE / "engine/camera_map.py", ENGINE / "effects/calibration.py",
                                 ENGINE / "effects/mapper_sfm.py", ENGINE / "_legacy_calibration.py",
                                 ENGINE / "effects/beacons.py", ENGINE / "effects/reconstruction.py", ENGINE / "effects/fixtures.py",
+                                ENGINE / "effects/registration.py", ENGINE / "engine/survey.py",
                             }:
                                 self.assertNotIn(module, {"govee_h6870.outputs", "govee_h6870.protocol"})
                             if module == "govee_h6870._h6870_output":

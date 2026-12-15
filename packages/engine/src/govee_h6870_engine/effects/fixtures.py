@@ -52,6 +52,13 @@ def solve_fixture_keyframes(
     """Propose local points in logical frame order. Missing positions stay unknown."""
     if type(count) is not int or not MIN_FIXTURES <= count <= MAX_FIXTURES:
         raise ValueError(f"Standalone capture supports {MIN_FIXTURES} to {MAX_FIXTURES} channels")
+    return measure_channels(frames, count, fast_preview=fast_preview)
+
+
+def measure_channels(
+    frames: list[dict[str, Any]], count: int, *, fast_preview: bool = False,
+) -> dict[str, Any]:
+    """Estimate a shared relative point cloud for a fixture or a whole installation."""
     views = []
     for frame in frames:
         # Sparse highlights have few neighboring tracks to disprove incorrect

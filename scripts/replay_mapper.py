@@ -13,12 +13,15 @@ from govee_h6870._legacy_calibration import LEGACY_LAYOUT
 from govee_h6870.devices import CalibrationLayout
 from govee_h6870.effects.calibration import CalibrationGeometry
 from govee_h6870.effects.mapper_sfm import CameraPathError, _check_camera_path, _solve_linear, solve_sfm_keyframes
+from govee_h6870.engine.survey import replay_survey
 from govee_h6870.engine.camera_map import encode_layouts
 from govee_h6870.engine.live_calibration import decode_replay, replay_fixtures
 
 
 def replay(scan: dict[str, Any]) -> dict[str, Any]:
     """Use the production solver and the exact ordered layouts from capture time."""
+    if scan.get("format") == "space_scan_v1":
+        return replay_survey(scan)
     if scan.get("format") == "fixture_scan_v1":
         return replay_fixtures(scan)
     layouts, frames = decode_replay(scan)

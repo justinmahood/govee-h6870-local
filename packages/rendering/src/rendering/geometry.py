@@ -20,7 +20,13 @@ class SpaceTransform:
     rotation: Point3D = (0.0, 0.0, 0.0)
     scale: Point3D = (1.0, 1.0, 1.0)
 
+    # Legacy tree scans store depth away from the camera. Area scans and
+    # the map editor use positive Y toward the viewer.
+    mirror_depth: bool = False
+
     def __post_init__(self) -> None:
+        if type(self.mirror_depth) is not bool:
+            raise ValueError("Expected a Boolean depth reflection")
         for field in ("position", "rotation", "scale"):
             raw = getattr(self, field)
             if (not isinstance(raw, (tuple, list)) or len(raw) != 3
@@ -41,6 +47,8 @@ class SpaceTransform:
         ox, oy = min(xs) / 2 + max(xs) / 2, min(ys) / 2 + max(ys) / 2
         oz = min(zs)
         sx, sy, sz = self.scale
+        if self.mirror_depth:
+            sy = -sy
         dx, dy, dz = self.position
         rx, ry, rz = (math.radians(angle % 360) for angle in self.rotation)
         cx, cy, cz = math.cos(rx), math.cos(ry), math.cos(rz)

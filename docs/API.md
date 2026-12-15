@@ -67,6 +67,8 @@ For an editable area such as Hue, check `placement.fixture_scan` and `placement.
 
 The draft includes the original `revision`, `captures_used` and `channels` in logical order. Each row has an index, accepted view count, ray angle in degrees, median reprojection error as a percentage of image height and either a local XYZ `point` or a null point with a reason. Keep previous positions for unresolved channels. After review use the [layout endpoint](#display-geometry) with the exact original revision. A new scan, cancel or disconnect releases the previous session. A manual command takes priority.
 
+For a saved space send `{"type":"start_space_scan","space_id":"…","revision":"…","reference":"group:tree","height_m":2.1}`. Use the space catalog revision and one member display ID. Measure its vertical span from the lowest to the highest light. The scan requires idle, complete outputs with distinct local positions. All members flash together. Finish returns a draft with `placements`, `quality` per display, `space_id` and the original revision. Preview and save with the ordinary space endpoints. Only placements change. Download the last observation set with `GET /api/spaces/{id}/scan`. Its `space_scan_v1` models use anonymous indices in membership order.
+
 The browser sends `start` with a `device_id` or `group_id` on `/ws/mapper`. The server replies with `started` and the codebook before forwarding timing and preview events. Send `keyframe` for each decoded view, `set_speed` to change the slot interval and `finish` to solve and save. A new `start` or `cancel` releases the previous scan before acknowledging the request. The [runtime session](../packages/engine/src/govee_h6870_engine/engine/live_calibration.py) owns the beacon timing, lease and map checks for both the WebSocket and embedded Python clients.
 
 A `preview_status` with `reason: "camera_path"` warns about a sudden change in camera position. A later `preview_3d` clears the warning. A rejected final solve leaves the active map unchanged.
@@ -167,7 +169,7 @@ Replace with `PUT /api/spaces/{id}` using the same fields. Delete with `DELETE /
 
 ### Place and preview displays
 
-Add an optional `placements` object to a space. Keys are selected display IDs. Each entry requires `position` in meters. Optional `rotation` defaults to zero degrees and `scale` to one meter per local unit on each axis. Each triple uses X, Y, Z order. A membership edit that omits `placements` keeps existing placements for retained displays. Supply `{}` to clear all placements or send the complete desired set of overrides.
+Add an optional `placements` object to a space. Keys are selected display IDs. Each entry requires `position` in meters. Optional `mirror_depth` reverses the local Y axis before rotation to reconcile opposite camera depth conventions. Preserve it when editing a scanned placement. Optional `rotation` defaults to zero degrees and `scale` to one meter per local unit on each axis. Each triple uses X, Y, Z order. A membership edit that omits `placements` keeps existing placements for retained displays. Supply `{}` to clear all placements or send the complete desired set of overrides.
 
 `POST /api/spaces/preview` is read-only. Supply the current revision plus either `space_id` or an unsaved selection like this one.
 

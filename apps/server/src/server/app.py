@@ -468,6 +468,17 @@ def create_app(
         except OSError:
             return web.json_response({"error": "Could not read the playback layout"}, status=500)
 
+    async def handle_space_replay(req: web.Request) -> web.Response:
+        try:
+            replay = await runtime.space_scan_replay(req.match_info["id"])
+        except KeyError:
+            return web.json_response({"error": "No saved scan for this space"}, status=404)
+        except (ValueError, OSError):
+            return web.json_response({"error": "Could not read this space scan"}, status=409)
+        return web.json_response(replay, headers={
+            "Content-Disposition": 'attachment; filename="space-scan.json"', "Cache-Control": "no-store",
+        })
+
     async def handle_spaces(req: web.Request) -> web.Response:
         try:
             if req.method in ("GET", "HEAD"):
@@ -801,6 +812,7 @@ def create_app(
             web.post("/api/spaces/playback", handle_playback, name="space-playback"),
             web.delete("/api/spaces/playback", handle_playback, name="space-playback"),
             web.post("/api/spaces/{id}/command", handle_selection_command, name="space-command"),
+            web.get("/api/spaces/{id}/scan", handle_space_replay),
             web.put("/api/spaces/{id}", handle_spaces),
             web.delete("/api/spaces/{id}", handle_spaces),
             web.get("/api/groups", handle_groups),

@@ -36,6 +36,7 @@ from .registration import copy_config, validate_device_metadata
 from .runtime_config import RuntimeConfig
 from .spaces import WAVE, DisplaySelection, PlaybackPlan, SpacePlan, SpaceStore
 from .speech import SpeechActivation
+from .survey import SpaceSurvey, read_survey
 from .target_audio import MusicTargets, TargetAudioInput
 
 _T = TypeVar("_T")
@@ -398,26 +399,15 @@ class RuntimeTarget:
     async def live_calibration(self, *, slot_ms: float = 185) -> AsyncIterator[LiveCalibrationSession]:
         """Start a live camera scan. Leaving the context releases the original strands."""
         scan = await LiveCalibrationSession._start(self, slot_ms)
-        async with self._track_scan(scan):
+        async with self._engine._track_scan(scan):
             yield scan
 
     @asynccontextmanager
     async def fixture_scan(self, *, revision: str, slot_ms: float = 185) -> AsyncIterator[FixtureScan]:
         """Scan an editable area. Finish returns a draft for review, never a layout edit."""
         scan = await FixtureScan.start(self, revision, slot_ms)
-        async with self._track_scan(scan):
+        async with self._engine._track_scan(scan):
             yield scan
-
-    @asynccontextmanager
-    async def _track_scan(self, scan: LiveCalibrationSession) -> AsyncIterator[None]:
-        self._engine._scans.add(scan)
-        try:
-            yield
-        finally:
-            try:
-                await scan.cancel()
-            finally:
-                self._engine._scans.discard(scan)
 
     async def virtual_frame(self) -> tuple[RGB, ...]:
         """Read displayed pixels from a virtual device in display order."""
@@ -788,6 +778,30 @@ class EngineRuntime:
         self.require_running()
         snapshot = copy_config(dict(selection)) if isinstance(selection, Mapping) else selection
         return await self._call(lambda: self._spaces.compile(snapshot, revision))
+
+    @asynccontextmanager
+    async def _track_scan(self, scan: LiveCalibrationSession) -> AsyncIterator[None]:
+        self._scans.add(scan)
+        try:
+            yield
+        finally:
+            try:
+                await scan.cancel()
+            finally:
+                self._scans.discard(scan)
+
+    @asynccontextmanager
+    async def space_scan(
+        self, space_id: str, *, revision: str, reference: str, height_m: float, slot_ms: float = 185,
+    ) -> AsyncIterator[SpaceSurvey]:
+        """Flash all members and estimate their placements. Finish only returns a draft."""
+        scan = await SpaceSurvey.open(self, space_id, revision, reference, height_m, slot_ms)
+        async with self._track_scan(scan):
+            yield scan
+
+    async def space_scan_replay(self, space_id: str) -> dict:
+        """Download the latest survey independently of the saved placements."""
+        return await read_survey(self, space_id)
 
     async def start_space(
         self, selection: str | Mapping[str, Any], *, revision: str, effect: str = WAVE,
