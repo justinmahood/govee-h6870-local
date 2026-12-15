@@ -61,8 +61,9 @@ class StreamRunner:
             reason = f"FrameDeliveryError: {FrameDeliveryError(failed)}" if new_failures else None
             self._update("running", error=reason, members=failed)
 
-    def run(self, step: Callable[[float], float | None]) -> None:
-        """A step returns the next output deadline, or None to finish normally."""
+    def run(self, step: Callable[[float], float | None], *,
+            retry_delays: tuple[float, ...] = (0.05, 0.10)) -> None:
+        """Retry consecutive I/O failures on fresh frames until the delay budget runs out."""
         deadline = 0.0
         failures = 0
         while (elapsed := self.pacer.wait_for_frame(not_before=deadline)) is not None:
@@ -70,13 +71,13 @@ class StreamRunner:
                 next_time = step(elapsed)
             except Exception as exc:
                 failures += 1
-                terminal = not isinstance(exc, OSError) or failures >= 3
+                terminal = not isinstance(exc, OSError) or failures > len(retry_delays)
                 members = exc.members if isinstance(exc, FrameDeliveryError) else ()
                 self._update("failed" if terminal else "running", error=f"{type(exc).__name__}: {exc}", members=members)
                 if terminal:
                     return
                 # Retry I/O on a fresh frame, retaining interruptible waits.
-                deadline = self.pacer.now() + 0.05 * failures
+                deadline = self.pacer.now() + retry_delays[failures - 1]
                 continue
             if next_time is None:
                 self._update("ended")

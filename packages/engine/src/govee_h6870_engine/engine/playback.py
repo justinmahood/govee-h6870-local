@@ -6,6 +6,7 @@ from dataclasses import dataclass
 import threading
 import time
 
+from ..devices import StreamUnavailableError
 from ..rendering import Frame
 from ..rendering.audio import AudioState, SpatialMusicRenderer
 from ..rendering.spatial import EffectRenderer
@@ -17,6 +18,9 @@ from .spaces import WAVE, SpacePlan, SpaceStore
 from .streaming import StreamEvent, StreamRunner
 
 _AUDIO_TIMEOUT = 2.5
+# 1.35 s total backoff leaves headroom within a 2.5 s output lease. Each
+# attempt must still pass the normal ownership and input freshness checks.
+_MUSIC_RETRY_DELAYS = (0.05, 0.10, 0.20, 0.40, 0.60)
 
 
 class _Timeline:
@@ -78,6 +82,8 @@ class _Output:
     slots: list[int | None]
     frames: int = 0
     active: bool = False
+    first_frame_ms: int | None = None
+    delivery_errors: int = 0
 
 
 class _Session:
@@ -92,6 +98,7 @@ class _Session:
         self.done = threading.Event()
         self._paused = threading.Event()
         self._last_audio = 0.0
+        self._launched_at = 0.0
         self._remaining = 0
         self._state = "starting"
         self._error: str | None = None
@@ -132,7 +139,9 @@ class _Session:
                     "audio_source": self.source.kind if self.source.coordinated else None,
                     "origin_id": self._origin_id,
                     "speed_mps": self._speed, "error": self._error,
-                    "frames": {o.device.id: o.frames for o in self._outputs}}
+                    "frames": {o.device.id: o.frames for o in self._outputs},
+                    "first_frame_ms": {o.device.id: o.first_frame_ms for o in self._outputs},
+                    "delivery_errors": {o.device.id: o.delivery_errors for o in self._outputs}}
 
     def _publish(self, state: str) -> None:
         self._state = state
@@ -173,11 +182,13 @@ class _Session:
     def _launch(self) -> dict:
         with self._lock:
             self._paused.clear()
+            self._launched_at = time.monotonic()
             self._remaining = len(self._outputs)
             for output in self._outputs:
                 if output.pacer.stopped:
                     output.pacer = FramePacer(output.device.stream_fps)
                 output.active = False
+                output.first_frame_ms = None
             self._publish("starting")
             for i, output in enumerate(self._outputs):
                 try:
@@ -258,11 +269,15 @@ class _Session:
                 delivered = device.push_playback_frame(
                     sample, self.source, self._label, output.revision, first=not output.active, pacer=pacer,
                 )
-            except OSError:
-                # Only retry established streams. A first failure may be a busy bridge.
-                if output.active:
+            except OSError as exc:
+                with self._lock:
+                    output.delivery_errors += 1
+                # A first failure may be a busy bridge. An explicit refusal
+                # to reopen a lost stream also ends the session immediately.
+                if output.active and not isinstance(exc, StreamUnavailableError):
                     raise
-                self._cancel(f"Could not start playback on {device.name}")
+                action = "resume" if output.active else "start"
+                self._cancel(f"Could not {action} playback on {device.name}")
                 return None
             if delivered is None:
                 if not pacer.stopped:
@@ -272,13 +287,19 @@ class _Session:
             pacer.fps = device.stream_fps
             with self._lock:
                 output.frames += 1
-                output.active = True
+                if not output.active:
+                    output.first_frame_ms = round((time.monotonic() - self._launched_at) * 1000)
+                    output.active = True
                 if self._state == "starting" and all(o.active for o in self._outputs):
                     self._publish("playing")
             return deadline
 
         try:
-            StreamRunner(pacer, self._lock, report).run(step)
+            runner = StreamRunner(pacer, self._lock, report)
+            if self.source.coordinated:
+                runner.run(step, retry_delays=_MUSIC_RETRY_DELAYS)
+            else:
+                runner.run(step)
         finally:
             try:
                 with device._state_lock:

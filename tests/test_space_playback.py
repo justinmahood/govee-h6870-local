@@ -7,7 +7,9 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.engine import AudioState, EngineRuntime, LayoutConflictError, RuntimeConfig, SpacePlan
+from govee_h6870.engine import (
+    AudioState, EngineRuntime, LayoutConflictError, RuntimeConfig, SpacePlan, StreamUnavailableError,
+)
 
 
 class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
@@ -118,7 +120,8 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
                     await self.wait_for(lambda s: self.outputs[0].last_frame[0][2] > 0)
                 finally:
                     resume.set()
-                await self.wait_for(lambda s: s["state"] == "playing")
+                playing = await self.wait_for(lambda s: s["state"] == "playing")
+                self.assertEqual(playing["first_frame_ms"], {"left": 0, "right": 500})
                 self.assertEqual(self.outputs[1].last_frame, ((255, 0, 0),))
                 clock.monotonic.return_value = 13.0
                 await self.wait_for(lambda s: s["state"] == "waiting")
@@ -205,6 +208,70 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(left.last_frame, right.last_frame)
                 self.assertEqual(left.last_frame, ((0, 0, 0),))
                 self.assertFalse(any(d.has_lease(status["session_id"]) for d in self.runtime.manager.ordered_devices()))
+
+    async def test_music_delivery_recovers_with_current_audio_while_peer_keeps_playing(self):
+        right = self.outputs[1]
+        original = right.write_frame
+        recovered = []
+
+        def intermittent(frame):
+            if write.call_count <= 3:
+                raise OSError("private")
+            recovered.append(frame)
+            original(frame)
+
+        armed = await self.arm()
+        self.assertEqual(armed["first_frame_ms"], {"left": None, "right": None})
+        async with self.runtime.audio_input() as audio:
+            await audio.push(AudioState(playing=True, album_colors=[(255, 0, 0)]))
+            playing = await self.wait_for(lambda s: s["state"] == "playing")
+            self.assertTrue(all(ms >= 0 for ms in playing["first_frame_ms"].values()))
+            with patch.object(right, "write_frame", side_effect=intermittent) as write:
+                await self.wait_for(lambda s: s["delivery_errors"]["right"] >= 1)
+                await audio.push(AudioState(playing=True, loudness=1, album_colors=[(0, 255, 0)]))
+                done = await self.wait_for(lambda s: bool(recovered))
+            self.assertEqual(done["state"], "playing")
+            self.assertEqual(done["session_id"], armed["session_id"])
+            self.assertEqual(done["first_frame_ms"], playing["first_frame_ms"])
+            self.assertEqual(done["delivery_errors"], {"left": 0, "right": 3})
+            self.assertGreater(done["frames"]["left"], done["frames"]["right"])
+            r, g, b = recovered[0][0]
+            self.assertGreater(g, r)
+            self.assertNotIn("private", str(done))
+
+    async def test_music_retry_budget_is_bounded_and_explicit_refusal_is_terminal(self):
+        for error, attempts in ((OSError, 6), (StreamUnavailableError, 1)):
+            with self.subTest(error=error):
+                await self.arm()
+                async with self.runtime.audio_input() as audio:
+                    await audio.push(AudioState(playing=True))
+                    await self.wait_for(lambda s: s["state"] == "playing")
+                    with patch.object(self.outputs[1], "ensure_stream", side_effect=error("private")) as start:
+                        failed = await self.wait_for(lambda s: s["state"] == "failed")
+                        self.assertEqual(start.call_count, attempts)
+                    self.assertEqual(failed["delivery_errors"]["right"], attempts)
+                    self.assertNotIn("private", str(failed))
+                    self.assertTrue(all(d._owner is None for d in self.runtime.manager.ordered_devices()))
+
+    async def test_manual_off_during_music_retries_prevents_reacquisition(self):
+        await self.arm()
+        async with self.runtime.audio_input() as audio:
+            await audio.push(AudioState(playing=True))
+            await self.wait_for(lambda s: s["state"] == "playing")
+            with patch.object(self.outputs[1], "write_frame", side_effect=OSError()) as write:
+                await self.wait_for(lambda s: s["delivery_errors"]["right"] >= 3)
+                await self.right.command({"on": False})
+                calls = write.call_count
+                await self.wait_for(lambda s: s["state"] == "failed")
+                left, right = self.runtime.manager.ordered_devices()
+                self.assertIsNone(left._owner)
+                self.assertIsNone(right._owner)
+                # The original whole-engine input resumes on eligible devices.
+                await audio.push(AudioState(playing=True))
+                self.assertEqual(write.call_count, calls)
+            self.assertEqual(left._owner, "sendspin")
+            self.assertIsNone(right._owner)
+            self.assertFalse(right.on)
 
     async def test_lost_output_never_reclaims_or_overwrites_a_new_owner(self):
         await self.start()

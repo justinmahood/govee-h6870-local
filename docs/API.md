@@ -175,6 +175,8 @@ The wave name is the catalog identifier. The example overrides the default speed
 
 Start returns 202 with a `session_id`. Read `GET /api/spaces/playback` on reconnect and listen for `space_playback_update` WebSocket events on transitions. Status is `idle` before the first session. A session progresses from `starting` to `playing` once every device has received a frame, then through `stopping` to `stopped` or `failed`. Check `error` for a failure and `frames` for delivery counts keyed by device. The session keeps its original placement until stopped, even if the space is edited or deleted.
 
+Space playback and each active Music Assistant destination report two more maps keyed by device ID. `first_frame_ms` measures from the latest worker launch to the first frame accepted by the driver, or is `null` until then. It excludes time waiting for audio and cannot measure when a lamp visibly changes. `delivery_errors` counts I/O failures across the session, including recovered attempts. A failed attempt adds no frame.
+
 Send `DELETE /api/spaces/playback` with `{"session_id":"space:…"}` to stop the session and wait for cleanup. A browser disconnect leaves playback running. Stop needs no catalog revision. An incorrect session ID, competing start, stale catalog or busy device returns 409. Invalid input returns 400 and a missing saved space returns 404. Driver failures after acceptance appear in session status. See [playback behavior](SPATIAL.md#placement-in-a-space) for takeover and restoration behavior.
 
 ### Sendspin playback

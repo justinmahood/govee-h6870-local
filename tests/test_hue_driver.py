@@ -16,7 +16,7 @@ from uuid import UUID
 from aiohttp.test_utils import TestClient, TestServer
 
 from govee_h6870 import hue_control
-from govee_h6870.engine import DriverRegistry, EngineConfig
+from govee_h6870.engine import AudioState, DriverRegistry, EngineConfig
 from govee_h6870.hue import HueAreaDriver, register_hue_area
 from govee_h6870.protocol import map_250_to_243
 from govee_h6870.server import KEY_OPTIONS, KEY_RUNTIME, KEY_SENDSPIN, create_app, main
@@ -366,6 +366,47 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await result.json())["state"], "stopped")
             self.bridge.stop.assert_called_once_with(AREA, "our-app")
             lan.razer_arm.assert_called_with(False)
+
+    async def test_named_space_keeps_tree_running_through_hue_sender_loss(self):
+        app, _ = self.mixed_app()
+        async with TestClient(TestServer(app)):
+            engine = app[KEY_RUNTIME]
+            await engine.devices[DEVICE_ID].command({"sync_source": "sendspin_targets"})
+            result = await engine.save_space(dict(name="Test", display_ids=["device:tree", "device:" + DEVICE_ID]),
+                                             revision=(await engine.space_catalog())["revision"])
+            async with engine.target_audio_input("space:" + result["space_id"]) as channel:
+                await channel.push(AudioState(playing=True, bass=1))
+                async with asyncio.timeout(3):
+                    while channel.status()["state"] == "starting":
+                        await asyncio.sleep(.01)
+                before = channel.status()
+                self.assertEqual(before["state"], "playing", before)
+                # Simulate the SDK sender exiting, then transient packet errors
+                # on the replacement transport. Only the area should reconnect.
+                replacement = Mock(is_connected=True)
+
+                def intermittent(_commands):
+                    if replacement.send_colors.call_count <= 3:
+                        raise OSError("private")
+
+                replacement.send_colors.side_effect = intermittent
+                self.sdk.HueDtlsStreamer.return_value = replacement
+                self.sender.is_connected = False
+                async with asyncio.timeout(2):
+                    while (replacement.send_colors.call_count < 4
+                           or channel.status()["frames"][DEVICE_ID] <= before["frames"][DEVICE_ID]):
+                        await asyncio.sleep(.01)
+                after = channel.status()
+                self.assertEqual(after["session_id"], before["session_id"])
+                self.assertEqual(after["state"], "playing")
+                self.assertEqual(after["delivery_errors"], {"tree": 0, DEVICE_ID: 3})
+                self.assertGreater(after["frames"]["tree"], before["frames"]["tree"] + 1)
+                self.assertGreater(after["frames"][DEVICE_ID], before["frames"][DEVICE_ID])
+                self.assertEqual(self.bridge.start.call_count, 2)
+                self.sender.disconnect.assert_called_once()
+                replacement.connect.assert_called_once()
+                self.assertNotIn("private", str(after))
+            replacement.disconnect.assert_called_once()
 
     async def test_refused_area_does_not_receive_any_restore_commands(self):
         self.config.auto_discover = True
