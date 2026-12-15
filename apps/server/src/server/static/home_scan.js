@@ -4,6 +4,7 @@
 function createFixtureCapture(editor, showDraft) {
   const el = name => document.getElementById('scan' + name);
   const panel = el('Panel'), video = el('Video'), result = el('Result');
+  const areaInstructions = el('Instructions').textContent;
   let target, camera, mapper, generation = 0, finishing = false, draft;
 
   function release() {
@@ -14,13 +15,14 @@ function createFixtureCapture(editor, showDraft) {
     camera = null;
     video.srcObject = null;
     panel.hidden = true;
-    el('Tools').hidden = !target;
+    el('Tools').hidden = !target || target.space;
     el('Feed').hidden = true;
     finishing = false;
   }
 
   function cancel(message = '') {
     release();
+    if (target?.space) return target.cancel(message);
     result.textContent = message;
     if (target) el('Open').focus();
   }
@@ -31,9 +33,15 @@ function createFixtureCapture(editor, showDraft) {
   window.addEventListener('pagehide', suspend);
   document.addEventListener('visibilitychange', () => { if (document.hidden) suspend(); });
 
-  el('Open').onclick = async () => {
+  el('Open').onclick = openCamera;
+  async function openCamera() {
     if (!target || !panel.hidden || editor.dirty || editor.saving) return;
     const token = ++generation;
+    const overlay = el('Overlay');
+    overlay.getContext('2d').clearRect(0, 0, overlay.width, overlay.height);
+    el('Instructions').textContent = target.space ?
+      'All displays will flash together. Keep them in frame and move slowly sideways with the phone level.' : areaInstructions;
+    el('Finish').textContent = target.space ? 'Review placements' : 'Review positions';
     panel.hidden = false;
     el('Tools').hidden = true;
     el('Help').hidden = false;
@@ -67,7 +75,7 @@ function createFixtureCapture(editor, showDraft) {
     } catch {
       if (token === generation) cancel('Camera unavailable. Check camera permission and open Home over HTTPS.');
     }
-  };
+  }
 
   el('Start').onclick = () => {
     if (!target || !camera || mapper) return;
@@ -86,11 +94,14 @@ function createFixtureCapture(editor, showDraft) {
         if (token !== generation) return;
         if (info.phase === 'error') {
           message = info.label;
-          el('Replay').hidden = !finishing;
+          if (finishing && target.space) target.offerReplay();
+          else el('Replay').hidden = !finishing;
         }
         if (finishing) return;
         el('Progress').textContent = info.label;
-        el('Detail').textContent = (info.keyframes || 0) + ' views · Move slowly and keep the phone level';
+        const views = info.keyframes || 0;
+        const hint = info.ready ? 'Review now or capture more angles' : 'Move slowly and keep the phone level';
+        el('Detail').textContent = views ? views + (views === 1 ? ' view' : ' views') + ' · ' + hint : '';
         el('Finish').disabled = !info.ready;
       },
       onStateChange(state) {
@@ -98,6 +109,12 @@ function createFixtureCapture(editor, showDraft) {
       },
       onDraft(map) {
         if (token !== generation) return;
+        if (target.space) {
+          mapper = null;
+          release();
+          target.review(map);
+          return;
+        }
         if (!editor.useDraft(map)) {
           message = 'Layout changed. Open the latest layout and rescan.';
           return;
@@ -122,6 +139,10 @@ function createFixtureCapture(editor, showDraft) {
 
   return {
     get active() { return !panel.hidden; },
+    openSpace(options) {
+      target = { ...options, space: true };
+      openCamera();
+    },
     configure(map, device, base) {
       target = device && map.placement.fixture_scan && !map.placement.stale && editor.preview ?
         { id: device.id, name: device.name, revision: map.placement.revision, razer_count: map.leds.length } : null;

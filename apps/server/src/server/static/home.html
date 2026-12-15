@@ -11,6 +11,7 @@
   <script defer src="./static/position_editor.js"></script>
   <script defer src="./static/mapper_live.js"></script>
   <script defer src="./static/home_scan.js"></script>
+  <script defer src="./static/home_survey.js"></script>
   <script defer src="./static/home_layout.js"></script>
   <script defer src="./static/home.js"></script>
 </head>
@@ -90,7 +91,7 @@
       <p id="scanProgress" role="status"></p>
       <div id="scanHelp">
         <h3>Capture the light positions</h3>
-        <p>Frame eight or more lights at different depths and heights. Keep the phone level and move slowly from one side to the other.</p>
+        <p id="scanInstructions">Frame eight or more lights at different depths and heights. Keep the phone level and move slowly from one side to the other.</p>
         <p>The scan flashes red, green and blue for up to two minutes. Pause playback first. Camera images stay on this phone.</p>
       </div>
       <div class="placement-row">
@@ -105,6 +106,35 @@
       <small id="scanResult" role="status"></small>
       <a id="scanReplay" download="area-scan.json" hidden>Download scan</a>
     </div>
+    <section id="surveyPanel" hidden aria-label="Place displays">
+      <div id="surveySetup">
+        <p id="surveyIntro"></p>
+        <form id="surveyForm">
+          <label for="surveyReference">Reference display</label>
+          <select id="surveyReference" required></select>
+          <label for="surveyHeight">Light height in meters</label>
+          <input id="surveyHeight" aria-describedby="surveyHelp" type="number" required min="0.01"
+                 max="1000" step="any" inputmode="decimal" placeholder="e.g. 2.1">
+          <small id="surveyHelp">Measure from the lowest light to the highest light on this display. This sets the scale for the whole space.</small>
+          <button id="surveyOpen">Open camera</button>
+        </form>
+      </div>
+      <div id="surveyReview" hidden>
+        <div id="surveyStage">
+          <canvas id="surveyCanvas" tabindex="0" aria-label="Proposed layout. Drag or use arrow keys to rotate."></canvas>
+          <button id="surveyReset">Reset view</button>
+        </div>
+        <small>Drag to rotate. Distances are measured from the base of the reference display to each display’s base.</small>
+        <div id="surveyMatches"></div>
+        <small>A smaller fit error means a closer match to the scan. Saving replaces placements in this space only.</small>
+      </div>
+      <p id="surveyStatus" role="status"></p>
+      <a id="surveyReplay" download="space-scan.json" hidden>Download scan</a>
+      <div class="placement-row" id="surveyActions" hidden>
+        <button id="surveyDiscard">Discard</button>
+        <button id="surveySave" disabled>Save placements</button>
+      </div>
+    </section>
     <fieldset id="positionEditor" hidden>
       <div class="placement-row">
         <select id="positionLight" aria-label="Light to position"></select>

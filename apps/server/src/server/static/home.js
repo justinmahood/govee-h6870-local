@@ -294,7 +294,8 @@ function showLevel(value) {
     const count = devices.filter(d => d.on).length;
     const partial = layout.outputs.some(o => o.selected !== o.total);
     const unavailable = !online || stale || changing || partial || devices.length !== layout.outputs.length;
-    placement.sync(selected.source === 'device' && devices.length === 1 ? devices[0] : null, unavailable);
+    placement.sync(selected.source === 'device' && devices.length === 1 ? devices[0] : null, unavailable,
+      selected.space ? { space: selected, layout, revision: catalog.revision, choices } : null);
     const row = target();
     const music = mode === 'music';
     const state = status.playback;

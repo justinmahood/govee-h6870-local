@@ -989,6 +989,13 @@
         ws = new WebSocket(relWsUrl('./ws/mapper'));
         ws.onopen = () => {
           if (!running || !ws) return;
+          if (fixtures && target.space) {
+            ws.send(JSON.stringify({
+              type: 'start_space_scan', space_id: target.id, revision: target.revision,
+              reference: target.reference, height_m: target.height_m, slot_ms: curSlotMs,
+            }));
+            return;
+          }
           const isGrp = target.kind === 'unified_group';
           ws.send(JSON.stringify({
             type: fixtures ? 'start_fixtures' : 'start',

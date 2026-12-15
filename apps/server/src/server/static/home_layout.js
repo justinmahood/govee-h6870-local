@@ -11,6 +11,9 @@ function createHomeLayout(api, saved) {
   let device, base, revision, identifying = false, loading = false, generation = 0;
   const capture = createFixtureCapture(editor, () => view(true));
 
+  let spaceInfo;
+  const survey = createSpaceSurvey({ api, capture, saved, close });
+
   function redraw() {
     const points = editor.preview;
     capture.update(identifying || !points || el('X').disabled || editor.dirty);
@@ -58,18 +61,26 @@ function createHomeLayout(api, saved) {
   }
 
   function close() {
-    if (identifying || editor.saving) return;
+    if (identifying || editor.saving || survey.saving) return;
+    if (survey.dirty && !window.confirm('Discard these proposed placements?')) return;
     if (editor.dirty && !window.confirm('Discard unsaved light positions?')) return;
     ++generation;
     capture.clear();
+    survey.clear();
     editor.select(null);
     dialog.close();
   }
 
   el('Open').onclick = () => {
-    base = 'devices/' + encodeURIComponent(device.id);
     el('Count').textContent = '';
+    el('Close').disabled = false;
+    document.getElementById('layoutTitle').textContent = spaceInfo ? 'Scan space' : 'Light positions';
+    el('Loading').hidden = true;
+    if (spaceInfo) survey.setup(spaceInfo);
     dialog.showModal();
+    dialog.scrollTop = 0;
+    if (spaceInfo) return;
+    base = 'devices/' + encodeURIComponent(device.id);
     view(false);
     el('Camera').click();
     refresh();
@@ -77,7 +88,7 @@ function createHomeLayout(api, saved) {
   el('Close').onclick = close;
   dialog.oncancel = event => { event.preventDefault(); close(); };
   window.addEventListener('beforeunload', event => {
-    if (!editor.dirty && !editor.saving && !identifying && !capture.active) return;
+    if (!editor.dirty && !editor.saving && !identifying && !capture.active && !survey.dirty && !survey.saving) return;
     event.preventDefault();
     event.returnValue = true;
   });
@@ -104,11 +115,13 @@ function createHomeLayout(api, saved) {
   };
 
   return {
-    sync(current, disabled = false) {
+    sync(current, disabled = false, space = null) {
+      spaceInfo = space;
       device = current;
-      el('Open').hidden = !device?.layout_revision;
+      el('Open').textContent = space ? 'Scan space' : 'Layout';
+      el('Open').hidden = !space && !device?.layout_revision;
       el('Open').disabled = disabled;
-      if (dialog.open && !loading && !identifying && !editor.saving &&
+      if (dialog.open && !survey.active && !loading && !identifying && !editor.saving &&
           (!device || device.layout_revision !== revision)) {
         capture.clear();
         refresh();

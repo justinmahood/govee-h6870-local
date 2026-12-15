@@ -195,14 +195,14 @@ dialog button[aria-pressed=true] { box-shadow: inset 0 0 0 1.5px var(--accent); 
   #tiles.effects .tile { height: clamp(106px, 14vh, 150px) }
 }
 /* Light placement */
-#positionOpen { margin-left: auto; min-height: 42px; padding-inline: 12px; color: var(--accent); font-size: .86rem }
+#positionOpen { flex-shrink: 0; margin-left: auto; min-height: 42px; padding-inline: 12px; color: var(--accent); font-size: .86rem }
 #layoutDialog { max-height: 95dvh }
 #positionCount { color: var(--muted); margin-right: auto; font-size: .82rem }
 #positionEditor { border: 0; min-width: 0; padding: 0; margin: 0 }
 #positionEditor small, #positionEditor label { font-size: .78rem; color: var(--muted) }
 #positionEditor small { text-align: center }
 #positionEditor button { min-height: 40px; padding: 0 10px; border-radius: 12px; flex: 1 }
-#positionLight, .coordinates input {
+#positionLight, .coordinates input, #surveyReference {
   background: #10111a; border: 1px solid #ffffff20; color: inherit;
   border-radius: 12px; min-height: 42px; font-size: 1rem; padding: 6px 8px; min-width: 0;
 }
@@ -225,9 +225,9 @@ dialog button[aria-pressed=true] { box-shadow: inset 0 0 0 1.5px var(--accent); 
   border-radius: 50%; color: #fff; font-size: .75rem; cursor: grab;
 }
 .position-dot.active { background: #ffcf7d; color: #342809; border-color: #ffe9bd; box-shadow: 0 0 18px #ffbe6666; z-index: 1 }
-#positionSpace { position: relative; background: #0e0f19; border-radius: 14px; overflow: hidden }
-#positionCanvas { display: block; width: 100%; height: min(38dvh, 365px); touch-action: none; cursor: grab }
-#positionCamera { position: absolute; bottom: 8px; right: 8px }
+#positionSpace, #surveyStage { position: relative; background: #0e0f19; border-radius: 14px; overflow: hidden }
+#positionCanvas, #surveyCanvas { display: block; width: 100%; height: min(38dvh, 365px); touch-action: none; cursor: grab }
+#positionCamera, #surveyReset { position: absolute; bottom: 8px; right: 8px }
 #positionHint { margin: 8px 0 3px }
 #positionEditor #positionHeight { flex: 1; min-width: 0; padding: 0; cursor: pointer }
 .coordinates label { display: grid; gap: 4px; flex: 1; min-width: 0 }
@@ -242,12 +242,12 @@ dialog button[aria-pressed=true] { box-shadow: inset 0 0 0 1.5px var(--accent); 
   font-weight: 600; font-size: .67rem; pointer-events: none;
 }
 /* Guided area scan */
-#scanPanel:not([hidden]) ~ #positionEditor { display: none }
+#scanPanel:not([hidden]) ~ :is(#positionEditor, #surveyPanel) { display: none }
 #scanTools { margin-bottom: 14px }
-#scanTools button, #scanPanel button { min-height: 44px; padding: 0 14px }
-#scanOpen, #scanStart, #scanFinish { background: var(--accent); color: #19142d; flex: 1 }
+#scanTools button, #scanPanel button, #surveyPanel button { min-height: 44px; padding: 0 14px }
+#scanOpen, #scanStart, #scanFinish, #surveyOpen, #surveySave { background: var(--accent); color: #19142d; flex: 1 }
 #scanOpen { width: 100%; font-size: .94rem }
-#positionEditor .placement-row:has(#positionSave) {
+#positionEditor .placement-row:has(#positionSave), #surveyActions {
   position: sticky; bottom: -20px; z-index: 1; padding: 10px 0 max(14px, env(safe-area-inset-bottom));
   background: #181923; box-shadow: 0 -6px 16px #181923;
 }
@@ -261,3 +261,17 @@ dialog button[aria-pressed=true] { box-shadow: inset 0 0 0 1.5px var(--accent); 
 #scanHelp h3 { font-size: 1rem; color: inherit }
 #scanHelp p { margin: 8px 0 16px }
 #scanDetail { text-align: center }
+/* Space placements */
+#surveyIntro { margin-top: 0 }
+#surveyForm label { font-size: .92rem; margin-top: 18px; font-weight: 600 }
+#surveyReference, #surveyHeight { margin: 6px 0; width: 100% }
+#surveyOpen { width: 100%; margin-top: 18px }
+#surveyStatus:empty { display: none }
+#surveyStatus { color: #ffc69d }
+#surveyReplay { display: inline-block; margin-top: 12px; font-size: .84rem }
+#surveyPanel #surveyReset { min-height: 36px; font-size: .8rem }
+#surveyStage { margin-bottom: 8px }
+#surveyMatches { margin: 14px 0 }
+#surveyMatches div { padding: 10px 0; border-top: 1px solid #ffffff1c; overflow-wrap: anywhere }
+#surveyMatches strong { font-size: .96rem }
+#surveyActions { margin: 8px 0 0 }

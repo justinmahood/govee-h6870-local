@@ -823,13 +823,24 @@ function homeTransport() {
       wave_effect: 'Wave', pulse_effect: 'Bass Pulse', preview_fps: 1,
     });
     if (url.endsWith('/preview')) {
-      if (body.effect) return { ok: true, arrayBuffer: async () => new ArrayBuffer(12) };
+      if (body.effect) return { ok: true, arrayBuffer: async () => new ArrayBuffer(body.space_id ? 120 : 12) };
       const layout = { points: [[0,0,0]], outputs: [{ device_id: 'a', selected: 1, total: url.includes('half') ? 2 : 1 }] };
       if (url.includes('lamp') && !window.finishOldSelection) {
         return new Promise(resolve => { window.finishOldSelection = () => resolve(json(layout)); });
       }
       if (body.space_id === 'test' && body.revision === 'spaces') {
         layout.outputs.push({ device_id: 'b', selected: 1, total: 1 });
+      }
+      if (body.space_id || body.placements) {
+        if (body.placements) {
+          window.proposed = body;
+          if (window.delaySurvey) await new Promise(resolve => { window.releasePreview = resolve; });
+        }
+        layout.points = Array.from({length: 10}, (_, i) => [i, 0, i]);
+        if (window.coincident) layout.points.fill([1, 2, 0], 5);
+        layout.members = [tree, lamp].map(({id}, index) => ({
+          id, count: 5, start: index * 5, position: body.placements?.[id].position || [0, 0, 0],
+        }));
       }
       return json(layout);
     }
@@ -922,7 +933,7 @@ async function exerciseHome() {
     await ready();
     expect(writes[3].method === 'PUT' && writes[3].body.revision === 'music' &&
       writes[3].body.origin_id === 'device:lamp' && writes[3].body.id === 'space:test', 'named destination');
-    expect(el('positionOpen').hidden, 'space offered device layout');
+    expect(el('positionOpen').textContent === 'Scan space', 'space scan unavailable');
     choose('device:lamp');
     await ready();
     expect(!el('positionOpen').hidden, 'missing device layout');
@@ -982,6 +993,68 @@ async function exerciseHome() {
     const position = writes.pop();
     expect(position.method === 'PUT' && position.body.points[1][2] === 0.8 &&
       el('choose').value === 'device:lamp', 'save lost revision or selection');
+    window.coincident = true;
+    choose('space:test');
+    await ready();
+    el('positionOpen').click();
+    expect(el('surveyForm').hidden && el('surveyIntro').textContent.includes('Wall'), 'missing local layout warning');
+    el('positionClose').click();
+    window.coincident = false;
+    choose('space:test');
+    await ready();
+    const survey = async (delay = false) => {
+      window.delaySurvey = delay;
+      el('positionOpen').click();
+      expect(!el('surveyForm').hidden && el('positionEditor').hidden, 'wrong survey editor');
+      expect(!el('surveyHeight').checkValidity(), 'space accepted missing scale');
+      el('surveyHeight').value = '2.1';
+      el('surveyOpen').click();
+      await wait(() => !el('scanStart').disabled);
+      el('scanStart').click();
+      socket.onopen();
+      const start = frames.at(-1);
+      expect(start.type === 'start_space_scan' && start.space_id === 'test' && start.revision === 'spaces' &&
+        start.reference === 'group:tree' && start.height_m === 2.1, 'wrong space calibration');
+      socket.emit({type: 'preview_3d', map: {stats: {measured: 10}}});
+      el('scanFinish').click();
+      socket.emit({type: 'draft', map: {
+        revision: 'spaces', space_id: 'test', placements: {
+          'group:tree': {position: [0, 0, 0], mirror_depth: true}, 'device:lamp': {position: [2.3, 0, 0]},
+        }, quality: {
+          'group:tree': {matched: 5, median_error_m: .01}, 'device:lamp': {matched: 5, median_error_m: .02},
+        },
+      }});
+      if (delay) return;
+      await wait(() => !el('surveyReview').hidden && !el('surveySave').disabled);
+      expect(writes.length === 4 && proposed.placements['group:tree'].mirror_depth &&
+        el('surveyMatches').textContent.includes('2.30 m'), 'space preview wrote to hardware or lost placement');
+    };
+    await survey();
+    el('surveyDiscard').click();
+    expect(!el('layoutDialog').open && stopped === 3 && writes.length === 4, 'discard leaked camera or saved');
+    await survey(true);
+    el('positionClose').click();
+    el('positionOpen').click();
+    releasePreview();
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(el('surveyReview').hidden && el('surveySave').disabled, 'late preview became a new draft');
+    el('positionClose').click();
+    await survey();
+    el('surveySave').click();
+    await wait(() => !el('layoutDialog').open);
+    await ready();
+    const save = writes.pop();
+    expect(save.method === 'PUT' && save.url === './api/spaces/test' && save.body.revision === 'spaces' &&
+      save.body.name === 'Test' && save.body.display_ids.join() === 'group:tree,device:lamp' &&
+      save.body.placements['group:tree'].mirror_depth && el('choose').value === 'space:test', 'space save');
+    await survey();
+    window.stale = true;
+    el('surveySave').click();
+    await wait(() => el('surveyStatus').textContent.includes('Layout changed'));
+    expect(el('layoutDialog').open && el('surveySave').disabled, 'stale draft still writable');
+    writes.pop();
+    window.stale = false;
+    el('surveyDiscard').click();
     choose('half');
     await wait(() => el('feedback').textContent.includes('Preview only'));
     expect(el('action').disabled && el('power').disabled && el('level').disabled, 'partial device');

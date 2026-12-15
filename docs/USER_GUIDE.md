@@ -43,6 +43,18 @@ From **Home**, choose an area such as a Hue Entertainment area. Open **Layout �
 
 The engine restores its last known light state, which may differ from settings made in the Hue app. Leaving the page stops an active scan. This scan measures relative positions within an area. It does not establish the distance to another display.
 
+## Scan displays together
+
+Use a space scan to measure the relative placement of upright displays. Map the tree and area individually first. If you saved a copy of a tree, check that it has the map you want. It keeps its own geometry when the original is rescanned.
+
+1. Save a space in **Playback** with every light on the devices you want to include. Pause effects and music. Open **Home** over HTTPS, choose the space, then tap **Scan space**.
+2. Pick a tall reference display. Enter the vertical distance in meters from its lowest light to its highest. The bottom center becomes the origin. A wrong measurement changes all distances and the speed of meter-based effects.
+3. Tap **Open camera**. Frame the displays together, then tap **Start light scan**. Every member flashes red, green and blue for up to two minutes. Keep the phone level and walk slowly sideways. Show the top and bottom of the reference. Keep at least four lights on each multi-light display visible in overlapping views.
+4. Tap **Review placements**. Rotate the preview and check the spacing. The median fit error measures how closely the existing display shape matches the observed lights. A low error alone cannot verify the height you entered. Use **Download scan** for offline replay.
+5. **Save placements** updates this space only. Each display keeps its own map and channel order. **Discard** leaves the saved placements alone. For manual adjustments, open **Playback**.
+
+A scan supports 8–900 independently controlled channels across all displays, with at least eight well-observed lights at different heights and depths. A single light can be placed as a point. A larger display needs at least four distinct positions. If a strip appears as one glow, or the camera cannot see enough lights together, use the manual space controls.
+
 ## Place individual lights
 
 Select a display with identifiable outputs, such as a [Hue Entertainment area](HUE.md). Choose **Layout** beside its name on Home. The same positions are available under **3D Map & Setup → Light positions** at `/#mapper`. Camera-calibrated devices keep their existing scan controls.

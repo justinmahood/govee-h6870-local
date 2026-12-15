@@ -44,7 +44,7 @@ class TestServerUI(AioHTTPTestCase):
         html = await page.text()
         self.assertIn('href="./#playback"', html)
         for name in ("home.css", "home.js", "home_stage.js", "home_library.js", "position_editor.js",
-                     "mapper_live.js", "home_scan.js", "home_layout.js"):
+                     "mapper_live.js", "home_scan.js", "home_survey.js", "home_layout.js"):
             self.assertIn(f"./static/{name}", html)
             response = await self.client.get("/static/" + name)
             self.assertEqual(await response.read(), (STATIC_DIR / name).read_bytes())
