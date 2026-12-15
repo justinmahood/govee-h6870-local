@@ -23,7 +23,7 @@ function createDisplays({ api, relUrl, openPlayback }) {
 
   function previewId() {
     if (dirty || stale) return '';
-    return current || (template()?.device_id ? source.value : '');
+    return current || template()?.id || '';
   }
 
   function draw() {
@@ -71,7 +71,7 @@ function createDisplays({ api, relUrl, openPlayback }) {
     else if (dirty) message('Unsaved changes');
     else if (!catalog?.devices.length) message('Add a device in 3D Map & Setup to get started.');
     else if (current) message('Saved in this engine.');
-    else message('Choose a name and at least one light to save a display.');
+    else if (template()) message('This display follows its source layout. Choose lights to create a separate copy.');
   }
 
   function select(index) {
@@ -102,6 +102,7 @@ function createDisplays({ api, relUrl, openPlayback }) {
 
   function edit() {
     stop();
+    if (!current) library.value = '';
     dirty = true;
   }
 
@@ -146,7 +147,10 @@ function createDisplays({ api, relUrl, openPlayback }) {
 
   function openDisplay(id) {
     const row = catalog.displays.find(d => d.id === id);
-    current = library.value = row?.id || '';
+    const automatic = sources.find(d => d.id === id);
+    current = row?.id || '';
+    library.value = current || automatic?.id || '';
+    if (automatic) source.value = automatic.id;
     name.value = row?.name || '';
     kind.value = row?.kind || 'cloud';
     samples = row ? row.outputs.map((key, i) => ({ key, point: [...row.points[i]] })) : [];
@@ -160,7 +164,7 @@ function createDisplays({ api, relUrl, openPlayback }) {
       g.outputs.every((key, i) => key === samples[i].key));
     const first = match || catalog.devices.find(d => d.outputs.includes(samples[0]?.key));
     if (first) source.value = first.id;
-    else if (!row && !template()?.outputs.some(k => !owners.has(k))) {
+    else if (!automatic && !row && !template()?.outputs.some(k => !owners.has(k))) {
       const free = catalog.devices.find(d => d.outputs.some(k => !owners.has(k)));
       if (free) source.value = free.id;
     }
@@ -180,11 +184,14 @@ function createDisplays({ api, relUrl, openPlayback }) {
     source.replaceChildren(...sources.map(s => new Option(
       (s.device_id ? '' : 'Group · ') + s.name + ' (' + s.points.length + ')', s.id)));
     if (sources.some(s => s.id === lastSource)) source.value = lastSource;
-    library.replaceChildren(new Option('Unsaved display', ''), ...catalog.displays.map(
+    library.replaceChildren(new Option('New display', ''),
+      ...catalog.groups.map(g => new Option(g.name + ' · Live group', g.id)),
+      ...catalog.devices.map(d => new Option(d.name + ' · Device', d.id)),
+      ...catalog.displays.map(
       d => new Option(d.name + ' (' + d.outputs.length + ')' + (d.missing.length ? ' · Missing' : ''), d.id)));
     el('Effect').replaceChildren(...catalog.preview_effects.map(effect => new Option(effect, effect)));
     if (catalog.preview_effects.includes(lastEffect)) el('Effect').value = lastEffect;
-    openDisplay(id);
+    openDisplay(preferred || id);
   }
 
   async function request(method, preferred) {
@@ -204,7 +211,7 @@ function createDisplays({ api, relUrl, openPlayback }) {
       const result = await api(path, body, method);
       if (result.error) throw new Error(result.error);
       busy = false;
-      load(result, read ? current : deleting ? '' : result.display_id, preferred);
+      load(result, read ? library.value : deleting ? '' : result.display_id, preferred);
       if (deleting) message('Display deleted. Source layouts are unchanged.');
     } catch (err) {
       busy = false;
@@ -218,13 +225,13 @@ function createDisplays({ api, relUrl, openPlayback }) {
   }
 
   library.onchange = () => {
-    if (!discardOK()) library.value = current;
-    else if (stale) { current = library.value; request('GET'); }
+    if (!discardOK()) library.value = current || (dirty ? '' : source.value);
+    else if (stale) request('GET');
     else openDisplay(library.value);
   };
   el('New').onclick = () => {
     if (!discardOK()) return;
-    if (stale) { current = ''; request('GET'); }
+    if (stale) { library.value = ''; request('GET'); }
     else openDisplay('');
     name.focus();
   };
@@ -234,7 +241,10 @@ function createDisplays({ api, relUrl, openPlayback }) {
     if (window.confirm('Delete this saved display and discard its edits? Source layouts stay unchanged.')) request('DELETE');
   };
   el('Save').onclick = () => request(current ? 'PUT' : 'POST');
-  source.onchange = renderSource;
+  source.onchange = () => {
+    if (!dirty && !current) library.value = source.value;
+    renderSource();
+  };
   el('Clear').onclick = () => { edit(); samples = []; renderSelection(); };
   el('All').onclick = () => {
     const indices = [];

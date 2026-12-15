@@ -297,10 +297,10 @@ function createSpaces({ relUrl }) {
       tick.disabled = !tick.checked && (!!d.missing || overlap);
       const note = document.createElement('small');
       note.textContent = d.missing ? 'Unavailable' : overlap ? 'Shares lights' :
-        (d.automatic ? 'Whole device · ' : '') + d.count + (d.count === 1 ? ' light' : ' lights');
+        (d.id.startsWith('group:') ? 'Live group · ' : d.automatic ? 'Whole device · ' : '') + d.count + (d.count === 1 ? ' light' : ' lights');
       label.append(tick, document.createTextNode(d.name), note);
       // Keep the individual strands behind the tree out of the primary list.
-      if (d.automatic && d.conflicts.length) {
+      if (d.id.startsWith('device:') && d.conflicts.length) {
         extra.append(label);
         if (tick.checked) extra.open = true;
       } else list.append(label);

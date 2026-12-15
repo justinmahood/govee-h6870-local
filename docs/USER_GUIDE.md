@@ -37,7 +37,7 @@ Open **Displays** or add `/#displays` to the server URL. A display is a set of l
 3. Choose a sample under **Display order**. Change its local coordinates or move it earlier or later in the path. Drag the preview to rotate. A multiplier beside a dot means several lights share its position.
 4. Choose **Save display**, select an effect and press **Play preview**. The engine renders a four-second clip. **Spin** follows the angle around the center, **Rings** uses height and **Rainbow** follows output order.
 
-To copy a calibrated two-strand tree, choose the **group** as the source and select **Add available**. This copies the joint scan. Adding the strands separately uses their individual maps instead. For Hue, select individual Entertainment channels to build several displays within one area.
+A group such as **MEGATREE** is already a display. Select it in **Displays** or **Spaces** to use its current joint map and member order. To make an independent copy of a calibrated two-strand tree, choose the **group** as the source and select **Add available**. This copies the joint scan. Adding the strands separately uses their individual maps instead. For Hue, select individual Entertainment channels to build several displays within one area.
 
 Saved displays retain their positions when you change the original device or group. If a light disappears, use **Display order** to remove the missing output and add a replacement. Deleting a display frees its outputs and preserves the device, group and calibration. To play a saved display on its own, select it in **Spaces**.
 

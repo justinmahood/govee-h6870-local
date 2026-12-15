@@ -245,7 +245,7 @@ class DisplayStore:
 def resolve_displays(catalog: dict, ids: list[str]) -> list[dict]:
     if not isinstance(ids, list) or not ids or not all(isinstance(k, str) and k for k in ids):
         raise ValueError("Select at least one display")
-    choices = {d["id"]: d for d in catalog["devices"] + catalog["displays"]}
+    choices = {d["id"]: d for d in catalog["devices"] + catalog["groups"] + catalog["displays"]}
     selected = [choices[k] for k in ids]
     _validate_unique(selected)
     for row in selected:

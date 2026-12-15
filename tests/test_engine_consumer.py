@@ -328,9 +328,19 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             desk, star = catalog["devices"]
             self.assertEqual(source["outputs"][:4], [desk["outputs"][0], star["outputs"][0],
                                                     desk["outputs"][1], star["outputs"][1]])
+            live = await runtime.compile_displays([source["id"]])
+            self.assertEqual(live.points, tuple(map(tuple, source["points"])))
+            choices = (await runtime.space_catalog())["displays"]
+            self.assertEqual(choices[-1]["conflicts"], ["device:desk", "device:star"])
+            with self.assertRaisesRegex(ValueError, "Output assigned"):
+                await runtime.compile_space({"display_ids": [source["id"], desk["id"]]})
             saved = await runtime.save_display({k: source[k] for k in ("name", "kind", "points", "outputs")},
                                                revision=catalog["revision"])
+            with self.assertRaisesRegex(ValueError, "Output assigned"):
+                await runtime.compile_displays([source["id"], saved["display_id"]])
             await group.remove()
+            with self.assertRaises(KeyError):
+                await runtime.compile_displays([source["id"]])
             source["points"][0][0] = 99
             plan = await runtime.compile_displays([saved["display_id"]])
             self.assertEqual(plan.points[0][0], 1)

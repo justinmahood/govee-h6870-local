@@ -129,18 +129,19 @@ def _status(catalog: dict, row: dict) -> dict:
 
 
 def _choices(catalog: dict) -> list[dict]:
-    """Only automatic and named displays can overlap. Group layouts are templates."""
-    devices = catalog["devices"]
-    parents = {key: d["id"] for d in devices for key in d["outputs"]}
-    choices = devices + catalog["displays"]
+    """Report physical overlap across devices, live groups and independent copies."""
+    choices = catalog["devices"] + catalog["groups"] + catalog["displays"]
+    owners: dict[str, list[str]] = {}
     conflicts: dict[str, set[str]] = {d["id"]: set() for d in choices}
-    for d in catalog["displays"]:
+    for d in choices:
         for key in d["outputs"]:
-            if key in parents:
-                conflicts[d["id"]].add(parents[key])
-                conflicts[parents[key]].add(d["id"])
+            peers = owners.setdefault(key, [])
+            for other in peers:
+                conflicts[d["id"]].add(other)
+                conflicts[other].add(d["id"])
+            peers.append(d["id"])
     return [{"id": d["id"], "name": d["name"], "kind": d["kind"], "count": len(d["points"]),
-             "automatic": "device_id" in d, "missing": len(d.get("missing", [])),
+             "automatic": ":" in d["id"], "missing": len(d.get("missing", [])),
              "conflicts": sorted(conflicts[d["id"]])} for d in choices]
 
 

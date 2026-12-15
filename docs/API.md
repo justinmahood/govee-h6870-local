@@ -104,7 +104,7 @@ X and Y range from −1 to 1 and Z from 0 to 1. Success returns the updated map 
 | --- | --- |
 | `revision` | Opaque token for the current inventory, source geometry and saved displays. |
 | `devices` | Automatic layouts named `device:<id>`. The arrays `outputs`, `points` and `labels` follow device frame order. An empty `outputs` array means the driver lacks stable bindings. |
-| `groups` | Templates in render order. These include calibrated group geometry when active. |
+| `groups` | Live displays keyed by `group:<id>` in render order, including any active joint camera map. Use these IDs directly for preview, playback and space membership. |
 | `displays` | Saved layouts with IDs and zero-based `missing` indices for unresolved outputs. |
 | `preview_effects`, `preview_fps` | Available preview names and the playback rate of a preview clip. |
 

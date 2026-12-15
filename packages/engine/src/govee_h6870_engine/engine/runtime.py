@@ -604,7 +604,7 @@ class EngineRuntime:
         return await self._call(read)
 
     async def display_catalog(self) -> dict[str, Any]:
-        """Return current device layouts, group templates and saved logical displays."""
+        """Return current device layouts, live group displays and saved logical displays."""
         return await self._call(self._displays.catalog)
 
     async def save_display(
