@@ -46,7 +46,11 @@ Each space has its own meter coordinates and no required walls or bounds. A disp
 
 The [transform](API.md#place-and-preview-displays) anchors the center of the local X/Y bounding box at its lowest Z. The renderer scales along local axes, applies right-handed rotations around X, Y and Z in that order, then moves the anchor to the requested position. A point lands exactly at its position. Scaling a scan or moving a tree leaves its source map and output order intact.
 
-One compiled set of points feeds the effect across all selected displays. The wave preview moves along positive X at one meter per second, repeating every four meters. Live playback still belongs to devices and groups.
+One compiled set of points feeds the effect across all selected displays. The wave travels along positive X, repeating every four meters. It defaults to one meter per second. [Playback](PYTHON.md#play-a-display-or-space) accepts a saved space or a temporary selection of one or more displays.
+
+Playback freezes the plan at start. Each output requests the current animation tick after opening its stream. Workers share one renderer and cache just the most recent frame. Each controller keeps its own rate and writes outside the renderer lock. A slow output skips elapsed ticks while other outputs continue. Network latency and the time lights take to show a received frame can still differ.
+
+Changing the layout takes effect on the next start. Reversing a route, losing an output or manually taking control ends the session. The engine attempts to restore its previous power, color or effect on the devices it still owns. It cannot reconstruct individual bulb colors last set by another app. Drivers that fail to acquire an idle output without changing it can raise `StreamUnavailableError` to suppress restoration commands.
 
 ## Keeping playback predictable
 

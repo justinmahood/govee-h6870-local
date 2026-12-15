@@ -9,6 +9,10 @@ from typing import Any, Literal, Protocol, Sequence
 from .rendering import Frame, FrameOutput, Point3D, RGB
 
 
+class StreamUnavailableError(OSError):
+    """Opening was refused. No output was acquired and no restoration is needed."""
+
+
 def _ordered_items(items: Any) -> Iterable[Any]:
     if isinstance(items, (Mapping, Set, str, bytes, bytearray, memoryview)):
         raise ValueError("Expected an ordered sequence of calibration addresses or LED indices")

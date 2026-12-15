@@ -222,6 +222,28 @@ clip = draft.preview("Wave · 1 m/s")
 
 `points` are now in meters and `transforms` follow `spans`. The synchronous clip renderer produces RGB bytes in memory. Use `asyncio.to_thread` for large previews on an event loop. See [placement and preview](API.md#place-and-preview-displays) for the wire format.
 
+## Play a display or space
+
+The following example sends live frames to the saved space for ten seconds. You can also pass a temporary selection such as `{"display_ids": ["device:tree"]}`. A single display needs no saved space. Use the same `effect` and `speed_mps` with `plan.preview` to test it in memory first.
+
+```python
+import asyncio
+
+catalog = await engine.space_catalog()
+session = await engine.start_space(
+    space_id, revision=catalog["revision"], effect=catalog["wave_effect"], speed_mps=2,
+)
+try:
+    await asyncio.sleep(10)
+    print(await engine.space_playback())
+finally:
+    await engine.stop_space(session["session_id"])
+```
+
+Start returns while outputs connect. Check `state` for `playing` or `failed` and `frames` for per-device delivery counts. The runtime owns one coordinated session at a time. Stop waits for each worker to release its lease. A stale session ID cannot stop a newer run. Runtime shutdown stops playback too.
+
+Inspect `plan.layout()["outputs"]` before starting a subset. If `selected` is less than `total` for any device, the engine rejects playback unless you explicitly pass `blackout_unselected=True`. That sends black to all unselected slots on the affected controllers. An unrelated controller receives no commands.
+
 ## Calibrate from fixed camera angles
 
 Use a device or group that supports calibration and provide a `detect()` callback for the camera. Virtual devices cannot display calibration patterns. For each angle, use a unique session ID when addressing the raw controller pixels. Use the same ID through release. On groups the indices continue across strands in member order. Group snapshots and live scan descriptions expose the raw counts as `calibration_counts`. A 12-pixel one-to-one strip followed by an H6870 gives `[12, 243]`. The H6870 starts at raw address 12, which lights logical LEDs 12 and 13. The combined map has 262 LEDs and the legacy `razer_count` field reports 255 scan addresses. For groups with custom layouts, capture each strand to give the solver local points for interpolation. Live reconstruction needs multi-view points on each such strand. The camera application supplies normalized image coordinates for visible pixels.

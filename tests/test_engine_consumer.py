@@ -226,6 +226,82 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(sum(isinstance(r, engine.LayoutConflictError) for r in results), 1)
             self.assertEqual(len((await runtime.space_catalog())["spaces"]), 1)
 
+    async def wait_playback(self, runtime, state):
+        async with asyncio.timeout(3):
+            while (result := await runtime.space_playback())["state"] != state:
+                await asyncio.sleep(0.01)
+        return result
+
+    async def test_single_display_plays_only_after_explicit_partial_output_consent(self):
+        async with engine.EngineRuntime(self.config) as runtime:
+            displays = await runtime.display_catalog()
+            lamp = await runtime.save_display(dict(name="Lamp", kind="point", points=[[0, 0, 0]],
+                                                   outputs=displays["devices"][0]["outputs"][4:5]),
+                                              revision=displays["revision"])
+            draft = dict(display_ids=[lamp["display_id"]])
+            plan = await runtime.compile_space(draft)
+            self.assertEqual(plan.layout()["outputs"], [dict(device_id="desk", selected=1, total=12)])
+            desk = runtime.devices["desk"]
+            await desk.command({"rgb": [10, 20, 30], "brightness": 100})
+            for args in ({}, {"blackout_unselected": "yes"}, {"speed_mps": True},
+                         {"effect": "3D: Spin", "speed_mps": 1}, {"speed_mps": float("nan")},
+                         {"speed_mps": -1}, {"effect": "Unknown"}):
+                with self.subTest(args=args), self.assertRaises(ValueError):
+                    await runtime.start_space(draft, revision=plan.revision, **args)
+            self.assertEqual(await runtime.space_playback(), {"state": "idle"})
+            before = await desk.virtual_frame()
+            self.assertEqual(before, ((10, 20, 30),) * 12)
+            started = await runtime.start_space(draft, revision=plan.revision, blackout_unselected=True)
+            await self.wait_playback(runtime, "playing")
+            self.assertEqual([i for i, rgb in enumerate(await desk.virtual_frame()) if any(rgb)], [4])
+            stopped = await runtime.stop_space(started["session_id"])
+            self.assertEqual(stopped["state"], "stopped")
+            self.assertEqual(await desk.virtual_frame(), before)
+            self.assertFalse((self.config.data_dir / "spaces.json").exists())
+
+    async def test_saved_space_rejects_stale_controls_and_yields_to_manual_changes(self):
+        self.config.devices.append({"driver": "virtual", "device_id": "wall", "pixel_count": 1})
+        async with engine.EngineRuntime(self.config) as runtime:
+            revision = (await runtime.space_catalog())["revision"]
+            ids = ["device:desk", "device:wall"]
+            saved = await runtime.save_space(dict(name="Front", display_ids=ids), revision=revision)
+            key = saved["space_id"]
+            with self.assertRaises(engine.LayoutConflictError):
+                await runtime.start_space(key, revision=revision)
+            desk, wall = runtime.devices["desk"], runtime.devices["wall"]
+            await wall.command({"on": False})
+            with self.assertRaises(engine.LayoutConflictError):
+                await runtime.start_space(key, revision=saved["revision"])
+            self.assertFalse(any(any(c) for c in await desk.virtual_frame()))
+            await wall.command({"on": True})
+            first = await runtime.start_space(key, revision=saved["revision"], effect="3D: Rings")
+            await self.wait_playback(runtime, "playing")
+            with self.assertRaises(engine.LayoutConflictError):
+                await runtime.start_space(key, revision=saved["revision"])
+            await runtime.stop_space(first["session_id"])
+            session = await runtime.start_space(key, revision=saved["revision"], speed_mps=2)
+            with self.assertRaises(engine.LayoutConflictError):
+                await runtime.stop_space(first["session_id"])
+            active = await self.wait_playback(runtime, "playing")
+            self.assertEqual(active["session_id"], session["session_id"])
+            self.assertEqual(active["speed_mps"], 2)
+            await wall.command({"rgb": [14, 80, 11], "brightness": 100})
+            await self.wait_playback(runtime, "failed")
+            self.assertEqual(await wall.virtual_frame(), ((14, 80, 11),))
+            self.assertEqual(await desk.virtual_frame(), ((0, 0, 0),) * 12)
+
+    async def test_playback_shutdown_drains_writers_and_releases_all_leases(self):
+        async with engine.EngineRuntime(self.config) as runtime:
+            draft = dict(display_ids=["device:desk"])
+            revision = (await runtime.space_catalog())["revision"]
+            started = await runtime.start_space(draft, revision=revision)
+            await self.wait_playback(runtime, "playing")
+            desk = runtime.manager.devices["desk"]
+            self.assertTrue(desk.has_lease(started["session_id"]))
+            release = self.enterContext(patch.object(desk, "release_realtime_source",
+                                                     wraps=desk.release_realtime_source))
+        release.assert_any_call(started["session_id"])
+
     async def test_group_template_keeps_interleaved_positions_and_slots_together(self):
         self.config.devices.append({"driver": "virtual", "device_id": "star", "pixel_count": 2})
         async with engine.EngineRuntime(self.config) as runtime:

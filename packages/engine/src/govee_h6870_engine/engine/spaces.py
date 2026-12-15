@@ -9,7 +9,7 @@ from typing import Any
 from uuid import uuid4
 
 from ..rendering.geometry import SpaceTransform
-from ..rendering.spatial import traveling_wave
+from ..rendering.spatial import EffectRenderer, traveling_wave
 from .config import atomic_write_json
 from .displays import (
     PREVIEW_EFFECTS, PREVIEW_FPS, DisplayPlan, DisplayStore, catalog_digest, compile_plan, preview_clip,
@@ -28,14 +28,24 @@ class SpacePlan(DisplayPlan):
 
     def layout(self) -> dict:
         return {"revision": self.revision, "points": self.points,
+                "outputs": [{"device_id": key, "selected": len(pairs), "total": count}
+                            for key, count, pairs in self.routes],
                 "members": [{"id": key, "start": span.start, "count": span.stop - span.start,
                              **asdict(transform)}
                             for (key, span), transform in zip(self.spans, self.transforms, strict=True)]}
 
-    def preview(self, effect: str) -> bytes:
+    def renderer(self, effect: str, *, speed_mps: float | None = None) -> EffectRenderer:
         if effect == WAVE:
-            return preview_clip(traveling_wave(self.points))
-        return DisplayPlan.preview(self, effect)
+            speed = 1.0 if speed_mps is None else speed_mps
+            if type(speed) not in (int, float) or not 0 < speed <= 100:
+                raise ValueError("Wave speed must be positive and at most 100 m/s")
+            return traveling_wave(self.points, speed)
+        if speed_mps is not None:
+            raise ValueError("Only Wave takes a speed in meters per second")
+        return DisplayPlan.renderer(self, effect)
+
+    def preview(self, effect: str, *, speed_mps: float | None = None) -> bytes:
+        return preview_clip(self.renderer(effect, speed_mps=speed_mps))
 
 
 def _transform(value: dict) -> SpaceTransform:
@@ -45,11 +55,13 @@ def _transform(value: dict) -> SpaceTransform:
     return SpaceTransform(**value)
 
 
-def _selection(raw: dict) -> dict:
+def _selection(raw: dict, *, temporary: bool = False) -> dict:
     ids = raw.get("display_ids")
-    if (not isinstance(ids, list) or len(ids) < 2 or not all(isinstance(k, str) and k for k in ids)
+    if (not isinstance(ids, list) or not ids or not all(isinstance(k, str) and k for k in ids)
             or len(ids) != len(set(ids))):
-        raise ValueError("Choose at least two different displays without duplicates")
+        raise ValueError("Choose one or more displays without duplicates")
+    if not temporary and len(ids) < 2:
+        raise ValueError("Choose at least two different displays to save a space")
     placements = raw.get("placements", {})
     if not isinstance(placements, dict) or placements.keys() - set(ids):
         raise ValueError("Only selected displays can have placements")
@@ -141,7 +153,7 @@ class SpaceStore:
 
     def _catalog(self, catalog: dict, rows: list[dict]) -> dict:
         return {"revision": self._revision(catalog, rows), "display_revision": catalog["revision"],
-                "preview_effects": [WAVE, *PREVIEW_EFFECTS], "preview_fps": PREVIEW_FPS,
+                "preview_effects": [WAVE, *PREVIEW_EFFECTS], "wave_effect": WAVE, "preview_fps": PREVIEW_FPS,
                 "displays": _choices(catalog), "spaces": [_status(catalog, row) for row in rows]}
 
     def catalog(self) -> dict:
@@ -167,7 +179,7 @@ class SpaceStore:
             else:
                 if not isinstance(selection, dict) or selection.keys() - {"display_ids", "placements"}:
                     raise ValueError("Expected display_ids and optional placements")
-                row = _selection(selection)
+                row = _selection(selection, temporary=True)
         return _compile(catalog, row, current)
 
     def edit(self, revision: str, space_id: str | None, values: dict[str, Any] | None) -> dict:

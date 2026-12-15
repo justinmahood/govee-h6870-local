@@ -11,6 +11,7 @@ import math
 from pathlib import Path
 from types import MappingProxyType
 from typing import Any, Self, TypedDict, TypeVar
+from uuid import uuid4
 
 from .._async import drain
 from ..devices import DeviceCapabilities
@@ -25,10 +26,11 @@ from .groups import VALID_ARRANGEMENTS, StrandGroup
 from .inputs import AudioInput, AudioSource, PixelInput
 from .live_calibration import LiveCalibrationSession
 from .maintenance import maintain_devices
+from .playback import SpacePlayback
 from .presets import PresetCatalog, PresetChange, PresetService
 from .registration import copy_config, validate_device_metadata
 from .runtime_config import RuntimeConfig
-from .spaces import SpacePlan, SpaceStore
+from .spaces import WAVE, SpacePlan, SpaceStore
 from .speech import SpeechActivation
 
 _T = TypeVar("_T")
@@ -403,6 +405,7 @@ class EngineRuntime:
         self._presets = PresetService(self.manager)
         self._displays = DisplayStore(self.manager)
         self._spaces = SpaceStore(self._displays)
+        self._playback = SpacePlayback(self._spaces)
         self._lifecycle = asyncio.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._closed = False
@@ -647,6 +650,31 @@ class EngineRuntime:
         snapshot = copy_config(dict(selection)) if isinstance(selection, Mapping) else selection
         return await self._call(lambda: self._spaces.compile(snapshot, revision))
 
+    async def start_space(
+        self, selection: str | Mapping[str, Any], *, revision: str, effect: str = WAVE,
+        speed_mps: float | None = None, blackout_unselected: bool = False,
+    ) -> dict[str, Any]:
+        """Start one engine-owned playback session using the preview's exact routing."""
+        self.require_running()
+        snapshot = copy_config(dict(selection)) if isinstance(selection, Mapping) else selection
+        key = f"space:{uuid4().hex}"
+        try:
+            return await self._call(lambda: self._playback.start(
+                key, snapshot, revision, effect, speed_mps, blackout_unselected,
+            ))
+        except asyncio.CancelledError:
+            await drain(asyncio.to_thread(self._playback.close, only=key))
+            raise
+
+    async def space_playback(self) -> dict[str, Any]:
+        """Read the most recent session, including asynchronous delivery failures."""
+        self.require_running()
+        return self._playback.status()
+
+    async def stop_space(self, session_id: str) -> dict[str, Any]:
+        """Stop only this session and wait for all owned outputs to be released."""
+        return await self._call(lambda: self._playback.stop(session_id))
+
     async def preset_catalog(self) -> PresetCatalog:
         """Read the custom presets and available stream and music names together."""
         return await self._call(self.manager.preset_store.catalog)
@@ -782,6 +810,7 @@ class EngineRuntime:
             try:
                 await drain(asyncio.to_thread(self.manager.initialize_devices))
                 await self._resources.enter_async_context(maintain_devices(self.manager, running=lambda: self.running))
+                self._resources.push_async_callback(asyncio.to_thread, self._playback.close)
                 self._resources.push_async_callback(self._wait_for_calls)
                 self._resources.push_async_callback(self._stop_sessions)
                 self._resources.push_async_callback(self._stop_audio)

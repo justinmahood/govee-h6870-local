@@ -15,7 +15,7 @@ from uuid import uuid4
 
 from ..rendering import Frame, Point3D, RGB
 from ..rendering.geometry import interleave
-from ..rendering.spatial import STREAM_EFFECTS
+from ..rendering.spatial import STREAM_EFFECTS, EffectRenderer
 from .config import atomic_write_json
 from .placement import LayoutConflictError
 
@@ -36,12 +36,14 @@ class DisplayPlan:
     # Device, logical frame length, then (sample, destination) pairs.
     routes: tuple[tuple[str, int, tuple[tuple[int, int], ...]], ...]
 
-    def preview(self, effect: str) -> bytes:
-        """Render a four-second RGB clip in sample order, without a device lease."""
+    def renderer(self, effect: str) -> EffectRenderer:
         if effect not in PREVIEW_EFFECTS:
             raise ValueError("Choose a supported display preview effect")
-        render = STREAM_EFFECTS[effect](list(self.points), lambda: 50, lambda: ())
-        return preview_clip(render)
+        return STREAM_EFFECTS[effect](list(self.points), lambda: 50, lambda: ())
+
+    def preview(self, effect: str) -> bytes:
+        """Render a four-second RGB clip in sample order, without a device lease."""
+        return preview_clip(self.renderer(effect))
 
     def scatter(self, frame: Frame, buffers: dict[str, list[RGB]]) -> None:
         """Fill assigned slots only. Check every buffer before touching any of them."""
