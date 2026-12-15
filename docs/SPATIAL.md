@@ -6,15 +6,15 @@ The engine owns the positions that effects sample. A driver tells it which outpu
 
 ## Start with a single display
 
-Place the channels of an existing Hue Entertainment area in the [visual editor](USER_GUIDE.md#place-individual-lights) or through the [layout API](API.md#display-geometry). Then [build a display](USER_GUIDE.md#build-a-display) from the lights you want to [play together](USER_GUIDE.md#play-on-lights). Other drivers can opt in by supplying stable output IDs. A position belongs to the physical output, even when two bulbs have identical default coordinates. Editing a position leaves color, power and transport settings alone.
+Place individual Hue lights in the [visual editor](USER_GUIDE.md#place-individual-lights) or through the [layout API](API.md#display-geometry). Then [build a display](USER_GUIDE.md#build-a-display) from the lights you want to [play together](USER_GUIDE.md#play-on-lights). Other drivers can opt in by supplying stable output IDs. A position belongs to the physical output, even when two bulbs have identical default coordinates. Editing a position leaves color, power and transport settings alone.
 
-The engine keeps local coordinates in the existing rendering convention. X runs left to right and Y runs back to front, both from −1 to 1. Height Z spans 0 to 1. These are relative coordinates. A camera scan and a Hue area have independent origins and scales until someone places them in a common space.
+The engine keeps local coordinates in the existing rendering convention. X runs left to right and Y runs back to front, both from −1 to 1. Height Z spans 0 to 1. These are relative coordinates. A camera scan and a Hue light have independent origins and scales until someone places them in a common space.
 
 ## Boundaries
 
 | Concept | Owns | Example |
 | --- | --- | --- |
-| Device | Connection, capabilities and ordered output addresses | One Hue Entertainment area |
+| Device | Connection, capabilities and ordered output addresses | One Hue bulb |
 | Display | Local geometry and the binding from each sample to an output | A fixture, a strip, or a tree spanning two controllers |
 | Space | Shared axes, physical dimensions and each display's position, orientation and size | A yard containing a tree and path lights |
 | Effect | Color as a function of time and local or shared coordinates | A wave moving across the yard |
@@ -29,14 +29,14 @@ Each increment should be usable on its own. Keep the default behavior for instal
 | --- | --- | --- |
 | 1. Local positions | Save, inspect and reset a driver's default positions through Python and HTTP. | Reorder channels, restart the engine and verify positions still follow the lights. Reject an outdated save. |
 | 2. Visual editor | Place named lights in a top view, adjust elevation and inspect a 3D preview. | Separate coincident fixtures, preview without output, save and see a running spatial effect update. |
-| 3. Displays and routing | Define a bulb, a strip path or a cloud of lights independently of device boundaries. | Split a Hue area into fixtures and bind a tree to two strands. Detect missing and conflicting bindings before playback. |
+| 3. Displays and routing | Define a bulb, a strip path or a cloud of lights independently of device boundaries. | Combine multiple Hue lights and bind a tree to two strands. Detect missing and conflicting bindings before playback. |
 | 4. Space coordinates | Place displays in meters using translation, rotation and scale. | Move a calibrated tree beside a strip without rewriting either local layout. Reopen the space and reproduce its geometry. |
 | 5. Effects across devices | Select a display or space for playback and set a wave speed in meters per second. | Verify arrival times on virtual outputs, then check Hue and Govee together. Keep device pacing independent. |
 | 6. Calibration and import | Use scans and imported models as replaceable sources for local geometry. | Compare against known 3D fixtures and independent views. Preserve placement and output bindings when replacing a scan. |
 
 ## How layouts survive changes
 
-Each device and each group with stable output IDs has an automatic display. A group follows its current arrangement, including new joint scans. A group cannot share a selection with its own members or a copy using the same lights. Named displays copy their own positions when created. Later edits to a device or group leave those copies intact. A Hue output follows its service and segment through renaming and channel reordering. A virtual or H6870 strand uses its registered identity, logical length and slot before reversal. H6870 includes a hardware ID when available. A strand registered without one cannot distinguish identical replacements at the same registration. The controller still averages its seven paired LED addresses.
+Each device and each group with stable output IDs has an automatic display. A group follows its current arrangement, including new joint scans. A group cannot share a selection with its own members or a copy using the same lights. Named displays copy their own positions when created. Later edits to a device or group leave those copies intact. A Hue output follows its light UUID through renaming and channel reordering. A virtual or H6870 strand uses its registered identity, logical length and slot before reversal. H6870 includes a hardware ID when available. A strand registered without one cannot distinguish identical replacements at the same registration. The controller still averages its seven paired LED addresses.
 
 The [routing plan](PYTHON.md#bind-a-logical-display) resolves opaque output IDs to logical frame slots. A missing output stays visible for repair. An overlap blocks compilation. Effect previews render in memory. You can [try a selection](USER_GUIDE.md#arrange-a-space) or save [a space](API.md#spaces) before placing any of its displays. A space groups independent displays. Combining strands into one tree instead gives them a single local map and identity.
 

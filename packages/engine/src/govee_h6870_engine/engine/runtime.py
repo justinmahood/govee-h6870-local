@@ -884,6 +884,10 @@ class EngineRuntime:
             raise ValueError("Expected a preset ID")
         return await self._call(lambda: self._presets.delete(preset_id))
 
+    async def driver_candidates(self, driver: str) -> list[dict[str, str]]:
+        """List available outputs without opening them or changing the inventory."""
+        return await self._call(lambda: self.manager._drivers._list_candidates(driver))
+
     async def discover(self, *, driver: str | None = None, timeout: float = 2.5) -> list[dict[str, Any]]:
         """Run one or all providers, persist new devices and return the full inventory."""
         self.require_running()

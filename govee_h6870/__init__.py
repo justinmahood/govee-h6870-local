@@ -34,7 +34,7 @@ if TYPE_CHECKING:
     from .rendering.spatial import STREAM_EFFECTS
     from .engine.config import EngineConfig
 
-__version__ = "0.3.5"
+__version__ = "0.3.6"
 
 __all__ = [
     "AudioState",

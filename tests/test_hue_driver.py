@@ -2,6 +2,7 @@
 
 import asyncio
 from dataclasses import replace
+from functools import partial
 from importlib.util import find_spec
 import json
 import os
@@ -17,9 +18,9 @@ from uuid import UUID
 from aiohttp.test_utils import TestClient, TestServer
 
 from govee_h6870 import hue_control
-from govee_h6870.engine import AudioState, DriverRegistry, EngineConfig
+from govee_h6870.engine import AudioState, DisplayLayout, DriverRegistry, EngineConfig
 from govee_h6870.engine.device_manager import DeviceManager
-from govee_h6870.hue import HueAreaDriver, register_hue_area
+from govee_h6870.hue import _HueDriver
 from govee_h6870.protocol import map_250_to_243
 from govee_h6870.server import KEY_OPTIONS, KEY_RUNTIME, KEY_SENDSPIN, create_app, main
 from govee_h6870.server.app import _host_drivers
@@ -34,6 +35,25 @@ AREA = hue_control.Area(
 DEVICE_ID = "hue_" + UUID(AREA.id).hex
 
 
+def synthetic_output(bridge, area, reverse=False):
+    """Exercise multi-output calibration and group behavior with a recording transport."""
+    members = [ch.members for ch in area.channels]
+    stable = all(members) and len(set(members)) == len(members)
+    points = tuple((x, y, (z + 1) / 2) for x, y, z in (ch.position for ch in area.channels))
+    layout = DisplayLayout("area", points, output_ids=tuple(map(str, members)) if stable else (),
+                           labels=bridge.channel_labels(area) if stable else ())
+    return _HueDriver(hue_control.HueStream(bridge, area), partial(bridge.set_lights, area), layout, reverse)
+
+
+def register_panel(registry, bridge):
+    def validate(config):
+        if config.device_id != DEVICE_ID:
+            raise ValueError("Unknown test panel")
+
+    registry.register("test_panel", lambda c: synthetic_output(bridge, bridge.area(AREA.id), c.reverse),
+                      discover=lambda _: [{"device_id": DEVICE_ID, "name": "Studio"}], validate=validate, options=())
+
+
 @unittest.skipUnless(find_spec("hue_entertainment"), "optional streaming extra")
 class TestHueHost(unittest.IsolatedAsyncioTestCase):
     async def test_hue_only_startup_to_huestream_and_back(self):
@@ -41,10 +61,16 @@ class TestHueHost(unittest.IsolatedAsyncioTestCase):
         data = Path(self.enterContext(tempfile.TemporaryDirectory()))
         keyfile = data / "private/hue-pairing.json"
         KEY.save(keyfile)
+        renderer = str(UUID(int=3))
+        owner = {"rtype": "device", "rid": str(UUID(int=4))}
+        light = {"id": AREA.light_ids[0], "owner": owner, "metadata": {"name": "Shelf"},
+                 "color": {}, "dimming": {}, "mode": "normal"}
+        service = {"id": renderer, "renderer": True, "owner": owner, "segments": {"max_segments": 1},
+                   "renderer_reference": {"rtype": "light", "rid": light["id"]}}
         resource = {
             "id": AREA.id, "metadata": {"name": "Studio"}, "status": "inactive",
-            "channels": [{"channel_id": ch.id, "position": dict(zip("xyz", ch.position))}
-                         for ch in AREA.channels],
+            "channels": [{"channel_id": 9, "position": {"x": 0, "y": 0, "z": 0},
+                          "members": [{"index": 0, "service": {"rtype": "entertainment", "rid": renderer}}]}],
             "light_services": [{"rid": AREA.light_ids[0], "rtype": "light"}],
         }
         actions = []
@@ -58,7 +84,8 @@ class TestHueHost(unittest.IsolatedAsyncioTestCase):
                 if "action" in body:
                     resource["status"] = "active" if body["action"] == "start" else "inactive"
                     resource["active_streamer"] = {"rid": "controller"}
-            return {"errors": [], "data": [resource]}, KEY.fingerprint, None
+            result = light if "/resource/light" in path else service if path.endswith("/entertainment") else resource
+            return {"errors": [], "data": [result]}, KEY.fingerprint, None
 
         self.enterContext(patch.object(hue_control.bridge, "_request", side_effect=request))
         if hue_control.stream.version("hue-entertainment") == "0.7.0":
@@ -70,21 +97,26 @@ class TestHueHost(unittest.IsolatedAsyncioTestCase):
         encoded = asyncio.Event()
         loop = asyncio.get_running_loop()
         transport.return_value.send.side_effect = lambda _: loop.call_soon_threadsafe(encoded.set)
-        env = {"H6870_HUE_PAIRING_FILE": str(keyfile), "H6870_HUE_AREA_ID": AREA.id}
+        env = {"H6870_HUE_PAIRING_FILE": str(keyfile)}
         with patch.dict(os.environ, env, clear=True), patch("aiohttp.web.run_app") as run:
             main(["--config", str(data / "options.json"), "--host", "127.0.0.1", "--data-dir", str(data),
                   "--builtin-drivers", "none", "--no-sendspin", "--no-wled", "--ddp-port", "0", "--artnet-port", "0"])
         app, = run.call_args.args
         async with TestClient(TestServer(app)) as client:
-            self.assertEqual(list(app[KEY_RUNTIME].devices), [DEVICE_ID])
+            self.assertFalse(app[KEY_RUNTIME].devices)
+            response = await client.get("/api/drivers/hue_light/candidates")
+            candidate, = (await response.json())["candidates"]
+            self.assertEqual(candidate["name"], "Shelf")
+            added = await client.post("/api/devices", json={"driver": "hue_light", **candidate})
+            self.assertEqual(added.status, 200)
             self.assertEqual(actions, [])
-            path = f"/api/devices/{DEVICE_ID}/command"
+            path = f"/api/devices/{candidate['device_id']}/command"
             self.assertEqual((await client.post(path, json={"rgb": [255, 0, 0]})).status, 200)
             self.assertIn("xy", actions[-1]["color"])
             self.assertEqual((await client.post(path, json={"effect": "3D: Double Helix"})).status, 200)
             await asyncio.wait_for(encoded.wait(), 3)
             packet = transport.return_value.send.call_args.args[0]
-            self.assertEqual((packet[16:52], packet[52], packet[59]), (AREA.id.encode(), 2, 9))
+            self.assertEqual((packet[16:52], packet[52], len(packet)), (AREA.id.encode(), 9, 59))
             self.assertEqual((await client.post(path, json={"stop_effect": True})).status, 200)
             self.assertEqual(actions[1:3], [{"action": "start"}, {"action": "stop"}])
             self.assertEqual(actions[-1], actions[0])
@@ -95,7 +127,7 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
         self.data = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.path = self.data / "private/hue-pairing.json"
         KEY.save(self.path)
-        self.env = {"H6870_HUE_PAIRING_FILE": str(self.path), "H6870_HUE_AREA_ID": AREA.id}
+        self.env = {"H6870_HUE_PAIRING_FILE": str(self.path)}
         self.config = EngineConfig(
             data_dir=self.data, builtin_drivers=["virtual"], auto_discover=False,
             ddp_port=0, artnet_port=0, sendspin_enabled=False, wled_enabled=False,
@@ -116,18 +148,18 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
 
     def test_enable_only_with_host_configuration_and_dependency(self):
         self.assertIsNone(_host_drivers({}))
-        for key, value in self.env.items():
-            with self.assertRaisesRegex(ValueError, "Set both"):
-                _host_drivers({key: value})
+        with self.assertRaisesRegex(ValueError, "PAIRING_FILE"):
+            _host_drivers({"H6870_HUE_LIGHT_IDS": AREA.id})
+        self.assertIn("hue_light", _host_drivers(self.env))
         with patch.dict(sys.modules, {"hue_entertainment": None}):
             with self.assertRaisesRegex(ValueError, "extras"):
                 _host_drivers(self.env)
         with self.assertRaisesRegex(ValueError, "UUID"):
-            _host_drivers(dict(self.env, H6870_HUE_AREA_ID="../light"))
+            _host_drivers(dict(self.env, H6870_HUE_LIGHT_IDS="../light"))
         self.sdk.HueDtlsStreamer.assert_not_called()
 
     def test_static_and_stream_lifecycle(self):
-        output = HueAreaDriver(self.bridge, AREA, reverse=True)
+        output = synthetic_output(self.bridge, AREA, reverse=True)
         self.bridge.set_lights.assert_not_called()
         output.ensure_stream(50)
         output.ensure_stream(50)
@@ -154,7 +186,7 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
 
     def test_brightness_clamped_when_rgb_to_xy_exceeds_one(self):
         self.color.rgb_to_xy.side_effect = lambda r, g, b: (0.3127, 0.329, 1.0001)
-        output = HueAreaDriver(self.bridge, AREA)
+        output = synthetic_output(self.bridge, AREA)
         output.set_rgb((255, 255, 255), brightness=100)
         self.bridge.set_lights.assert_called_with(AREA, on=True, brightness=100.0, xy=(0.3127, 0.329))
         output.set_brightness(100)
@@ -162,10 +194,10 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
 
     def _make_managed_hue_device(self):
         drivers = DriverRegistry()
-        register_hue_area(drivers, self.bridge, AREA.id)
+        register_panel(drivers, self.bridge)
         manager = DeviceManager({"builtin_drivers": []}, self.data, drivers=drivers)
         self.addCleanup(manager.close_all)
-        dev = manager.add_device({"driver": "hue_area", "device_id": DEVICE_ID})
+        dev = manager.add_device({"driver": "test_panel", "device_id": DEVICE_ID})
         return dev
 
     def test_slow_ensure_stream_interrupted_by_stop_effect_releases_stream(self):
@@ -235,16 +267,15 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
         self.sender.send_colors.assert_not_called()
 
     async def test_server_configuration_discovery_and_inventory_privacy(self):
-        with patch.object(hue_control, "HueBridge", return_value=self.bridge) as factory:
-            registry = _host_drivers(self.env)
-            factory.assert_called_once_with(KEY)
+        registry = DriverRegistry()
+        register_panel(registry, self.bridge)
         app = create_app(self.config, drivers=registry)
         self.bridge.area.assert_not_called()
         async with TestClient(TestServer(app)) as client:
-            response = await client.post("/api/discover", json={"driver": "hue_area"})
+            response = await client.post("/api/discover", json={"driver": "test_panel"})
             self.assertEqual(response.status, 200)
             device, = (await response.json())["devices"]
-            self.assertEqual((device["id"], device["name"], device["driver"]), (DEVICE_ID, "Studio", "hue_area"))
+            self.assertEqual((device["id"], device["name"], device["driver"]), (DEVICE_ID, "Studio", "test_panel"))
             self.assertEqual(device["display_type"], "area")
             self.assertEqual(device["capabilities"]["pixel_count"], 2)
             self.assertFalse(device["capabilities"]["status_readback"])
@@ -252,7 +283,7 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(layout["source"], "driver")
             self.assertEqual([row["z"] for row in layout["leds"]], [0, 0.75])
             for bad in ({"device_id": "another_area"}, {"device_id": DEVICE_ID, "options": {"key": "unsafe"}}):
-                result = await client.post("/api/devices", json={"driver": "hue_area", **bad})
+                result = await client.post("/api/devices", json={"driver": "test_panel", **bad})
                 self.assertEqual(result.status, 400)
             self.bridge.set_lights.assert_not_called()
             self.bridge.start.assert_not_called()
@@ -278,10 +309,10 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
         self.bridge.area.return_value = replace(AREA, channels=channels)
         self.bridge.channel_labels.return_value = ("Desk", "Shelf")
         drivers = DriverRegistry()
-        register_hue_area(drivers, self.bridge, AREA.id)
+        register_panel(drivers, self.bridge)
         base = f"/api/devices/{DEVICE_ID}"
         async with TestClient(TestServer(create_app(self.config, drivers=drivers))) as client:
-            await client.post("/api/discover", json={"driver": "hue_area"})
+            await client.post("/api/discover", json={"driver": "test_panel"})
             info = await (await client.get(base + "/map")).json()
             self.assertEqual(info["placement"]["labels"], ["Desk", "Shelf"])
             self.assertNotIn(AREA.light_ids[0], json.dumps(info))
@@ -313,7 +344,7 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
         self.bridge.area.return_value = replace(AREA, channels=channels)
         self.bridge.channel_labels.return_value = ("Desk", "Shelf")
         drivers = DriverRegistry()
-        register_hue_area(drivers, self.bridge, AREA.id)
+        register_panel(drivers, self.bridge)
         self.config.auto_discover = True
         async with TestClient(TestServer(create_app(self.config, drivers=drivers))) as client:
             catalog = await (await client.get("/api/displays")).json()
@@ -345,9 +376,9 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
     def mixed_app(self):
         self.config.builtin_drivers = ["h6870"]
         self.config.devices = [{"device_id": "tree", "ip": "192.0.2.9", "reverse": True},
-                               {"driver": "hue_area", "device_id": DEVICE_ID, "reverse": True}]
+                               {"driver": "test_panel", "device_id": DEVICE_ID, "reverse": True}]
         drivers = DriverRegistry()
-        register_hue_area(drivers, self.bridge, AREA.id)
+        register_panel(drivers, self.bridge)
         lan = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient")).return_value
         lan.get_status.return_value = {"onOff": 0, "brightness": 100}
         return create_app(self.config, drivers=drivers), lan
@@ -645,7 +676,7 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
     async def test_refused_area_does_not_receive_any_restore_commands(self):
         self.config.auto_discover = True
         drivers = DriverRegistry()
-        register_hue_area(drivers, self.bridge, AREA.id)
+        register_panel(drivers, self.bridge)
         self.bridge.start.side_effect = OSError("another controller is active")
         app = create_app(self.config, drivers=drivers)
         async with TestClient(TestServer(app)):
@@ -664,7 +695,7 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
         self.config.auto_discover = True
         self.config.devices = [{"driver": "virtual", "device_id": "tree", "pixel_count": 2}]
         drivers = DriverRegistry()
-        register_hue_area(drivers, self.bridge, AREA.id)
+        register_panel(drivers, self.bridge)
         waiting, fail = threading.Event(), threading.Event()
 
         def refuse_area(_area):
@@ -705,7 +736,7 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
         self.config.auto_discover = True
         self.config.devices = [{"driver": "virtual", "device_id": "tree", "pixel_count": 37}]
         drivers = DriverRegistry()
-        register_hue_area(drivers, self.bridge, AREA.id)
+        register_panel(drivers, self.bridge)
         app = create_app(self.config, drivers=drivers)
         async with TestClient(TestServer(app)):
             engine = app[KEY_RUNTIME]

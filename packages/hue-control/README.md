@@ -1,11 +1,12 @@
 # Hue area control
 
-A synchronous Python 3.11+ client for an existing Philips Hue Bridge Entertainment area. Pairing, area inventory and static light commands use the standard library. The optional streaming extra uses [hue-entertainment](https://github.com/music-assistant/hue-entertainment) for DTLS and HueStream frames.
+A synchronous Python 3.11+ client for a Philips Hue Bridge. Pairing, fixture and area inventory, static commands and route selection use the standard library. The optional streaming extra uses [hue-entertainment](https://github.com/music-assistant/hue-entertainment) for DTLS and HueStream frames.
 
 From the repository root, run `python -m pip install "./packages/hue-control[streaming]"`. Press the bridge link button on a trusted network, then run the following commands with the bridge's IPv4 address.
 
 ```sh
 python -m hue_area_control pair 192.0.2.10
+python -m hue_area_control fixtures
 python -m hue_area_control list
 ```
 
@@ -27,4 +28,28 @@ finally:
     stream.close()
 ```
 
-Call from a worker thread and serialize access per area. Streams require an idle bridge. Release checks the active application ID. A static update can partially succeed if a later light fails. Re-read the area after changing its layout. This client never creates or deletes areas.
+Call from a worker thread and serialize access per bridge. Streams require an idle bridge. Release checks the active application ID. A static area update can partially succeed if a later light fails. Re-read the area after changing its layout.
+
+## Individual lights
+
+`bridge.fixtures()` returns all lights, including ones outside any area. Use `bridge.set_light(fixture, on=True)` for a static command. For live playback choose specific fixtures marked `streamable`. Currently these must be dimmable color lights with one unambiguous single-segment renderer.
+
+```python
+from hue_area_control import FixtureRoute
+
+lights = {light.id: light for light in bridge.fixtures()}
+route = FixtureRoute(bridge)
+colors = {"YOUR-LIGHT-UUID": (255, 100, 0)}
+try:
+    area, order = route.select([lights[key] for key in colors])
+    stream = HueStream(bridge, area)
+    try:
+        stream.open()
+        stream.write([colors[key] for key in order])
+    finally:
+        stream.close()
+finally:
+    route.close()
+```
+
+Selection can borrow an idle area with exactly those lights and channels. Otherwise it creates a temporary area with neutral positions. Stop the stream before selecting a different set. Only the originating route may resize or remove its own area. If the process crashes or a create response is lost, an idle temporary area may remain. Inspect it in the Hue app before removing it. Future sessions never assume ownership from the name.

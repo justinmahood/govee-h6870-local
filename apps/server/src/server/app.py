@@ -225,6 +225,15 @@ def create_app(
     async def handle_devices(_req: web.Request) -> web.Response:
         return web.json_response({"devices": await runtime.list_devices()})
 
+    async def handle_candidates(req: web.Request) -> web.Response:
+        try:
+            candidates = await runtime.driver_candidates(req.match_info["driver"])
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except OSError as exc:
+            return _registration_error("Could not list lights", exc)
+        return web.json_response({"candidates": candidates}, headers={"Cache-Control": "no-store"})
+
     async def handle_discover(req: web.Request) -> web.Response:
         try:
             body = await _json_object(req, allow_empty=True)
@@ -799,6 +808,7 @@ def create_app(
         [
             web.get("/api/info", handle_info),
             web.get("/api/drivers", handle_drivers),
+            web.get("/api/drivers/{driver}/candidates", handle_candidates),
             web.get("/api/scenes", handle_scenes),
             web.get("/api/presets", handle_presets_list),
             web.post("/api/presets", handle_presets_save),
@@ -864,20 +874,26 @@ def create_app(
 def _host_drivers(env: Mapping[str, str]) -> DriverRegistry | None:
     """Only the standalone host reads the private pairing file."""
     path = env.get("H6870_HUE_PAIRING_FILE")
-    area_id = env.get("H6870_HUE_AREA_ID")
-    if not path and not area_id:
+    lights = env.get("H6870_HUE_LIGHT_IDS")
+    old_area = env.get("H6870_HUE_AREA_ID")
+    if not path and not old_area and not lights:
         return None
-    if not path or not area_id:
-        raise ValueError("Set both H6870_HUE_PAIRING_FILE and H6870_HUE_AREA_ID to enable Hue")
+    if not path:
+        raise ValueError("Set H6870_HUE_PAIRING_FILE to enable Hue")
+    if old_area and lights:
+        raise ValueError("Remove the retired H6870_HUE_AREA_ID setting")
+    if old_area:
+        _LOGGER.warning("Ignoring retired H6870_HUE_AREA_ID. Choose individual lights in Setup.")
     try:
         import_module("hue_entertainment")
     except ImportError:
         raise ValueError("Install the server and hue extras to enable Philips Hue") from None
-    from ..hue import register_hue_area
+    from ..hue import parse_light_ids, register_hue_fixtures
     from ..hue_control import HueBridge, Pairing
 
     drivers = DriverRegistry()
-    register_hue_area(drivers, HueBridge(Pairing.load(Path(path).expanduser())), area_id)
+    bridge = HueBridge(Pairing.load(Path(path).expanduser()))
+    register_hue_fixtures(drivers, bridge, parse_light_ids(lights) if lights is not None else None)
     return drivers
 
 
@@ -890,5 +906,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         cfg.api_port,
         cfg.data_dir,
     )
-    app = create_app(cfg, drivers=_host_drivers(os.environ))
+    drivers = _host_drivers(os.environ)
+    if drivers is not None:
+        from .hue_upgrade import retire_area_devices
+
+        retire_area_devices(cfg)
+    app = create_app(cfg, drivers=drivers)
     web.run_app(app, host=cfg.api_host, port=cfg.api_port, print=None)

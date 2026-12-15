@@ -1,0 +1,248 @@
+"""Fixture discovery, direct control and coordinated output through the server."""
+
+import asyncio
+from dataclasses import replace
+import json
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest.mock import Mock, patch
+from uuid import UUID
+
+from aiohttp.test_utils import TestClient, TestServer
+
+from govee_h6870 import hue_control as hue
+from govee_h6870._hue_session import FixtureStream, HueSession
+from govee_h6870.engine import AudioState, EngineConfig
+from govee_h6870.server import KEY_RUNTIME, create_app
+from govee_h6870.server.app import _host_drivers
+
+
+KEY = hue.Pairing("192.0.2.4", "0" * 64, "private-user", "ab" * 16)
+DESK = hue.Fixture(str(UUID(int=1)), "Desk", True, True, str(UUID(int=11)))
+SHELF = hue.Fixture(str(UUID(int=2)), "Shelf", True, True, str(UUID(int=12)))
+HALL = hue.Fixture(str(UUID(int=3)), "Hall", True, True, str(UUID(int=13)))
+LAMP = hue.Fixture(str(UUID(int=4)), "Lamp", True, False)
+AREA = hue.Area(str(UUID(int=88)), "Entertainment", (
+    hue.Channel(3, (0, 1, 1), ((SHELF.renderer, 0),)),
+    hue.Channel(9, (0, 1, 1), ((DESK.renderer, 0),)),
+), (DESK.id, SHELF.id), False, None)
+
+
+class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
+    def setUp(self):
+        self.data = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.path = self.data / "private" / "hue-pairing.json"
+        KEY.save(self.path)
+        self.env = {"H6870_HUE_PAIRING_FILE": str(self.path), "H6870_HUE_LIGHT_IDS": f"{DESK.id},{SHELF.id}"}
+        self.config = EngineConfig(
+            data_dir=self.data, builtin_drivers=[], auto_discover=True,
+            ddp_port=0, artnet_port=0, sendspin_enabled=False, wled_enabled=False,
+        )
+        self.bridge = Mock(spec=hue.HueBridge, pairing=KEY)
+        self.bridge.fixtures.return_value = (DESK, SHELF, HALL, LAMP)
+        self.bridge.areas.return_value = (AREA,)
+        self.bridge.start.return_value = "ours"
+        self.enterContext(patch.object(hue, "HueBridge", return_value=self.bridge))
+        sdk = Mock()
+        sdk.LightColorCommand = lambda *args: args
+        color = Mock()
+        color.rgb_to_xy.return_value = (0.3, 0.4, 1)
+        self.enterContext(patch.dict(sys.modules, {"hue_entertainment": sdk, "hue_entertainment.color": color}))
+        self.sender = Mock(is_connected=True)
+        self.enterContext(patch.object(hue.stream, "_sender_type", return_value=lambda: self.sender))
+
+    def app(self):
+        return create_app(self.config, drivers=_host_drivers(self.env))
+
+    def test_selection_must_be_explicit_and_exclusive(self):
+        for variables in ({"H6870_HUE_AREA_ID": AREA.id}, {"H6870_HUE_LIGHT_IDS": f"{DESK.id},{DESK.id}"},
+                          {"H6870_HUE_LIGHT_IDS": "not-a-light"}, {"H6870_HUE_PAIRING_FILE": ""}):
+            with self.assertRaises(ValueError):
+                _host_drivers({**self.env, **variables})
+        self.bridge.fixtures.assert_not_called()
+
+    async def test_pairing_only_picker_is_read_only_and_saves_selected_lights(self):
+        del self.env["H6870_HUE_LIGHT_IDS"]
+        async with TestClient(TestServer(self.app())) as client:
+            meta, = (await (await client.get("/api/drivers")).json())["drivers"]
+            self.assertTrue(meta["selectable"])
+            self.assertFalse(meta["discoverable"])
+            self.assertEqual((await (await client.post("/api/discover", json={})).json())["devices"], [])
+            self.bridge.fixtures.assert_not_called()
+            response = await client.get("/api/drivers/hue_light/candidates")
+            self.assertEqual(response.status, 200)
+            candidates = (await response.json())["candidates"]
+            self.assertEqual({f["name"] for f in candidates}, {"Desk", "Shelf", "Hall"})
+            self.assertTrue(all(f.keys() == {"device_id", "name"} for f in candidates))
+            self.assertFalse((self.data / "devices.json").exists())
+            chosen = candidates[0]
+            response = await client.post("/api/devices", json={"driver": "hue_light", **chosen})
+            self.assertEqual(response.status, 200)
+            light = (await response.json())["device"]
+            self.assertEqual(light["sync_source"], "sendspin_targets")
+            self.assertEqual(light["display_type"], "point")
+            self.assertEqual((await client.get("/api/drivers/hue_area/candidates")).status, 400)
+            registered = await client.post("/api/devices", json={"driver": "hue_area", **chosen})
+            self.assertEqual(registered.status, 400)
+        self.bridge.fixtures.reset_mock()
+        self.bridge.fixtures.side_effect = hue.HueError("Bridge offline")
+        async with TestClient(TestServer(self.app())) as client:
+            entry, = (await (await client.get("/api/devices")).json())["devices"]
+            self.assertEqual(entry["id"], chosen["device_id"])
+            self.bridge.fixtures.assert_not_called()
+            self.bridge.fixtures.side_effect = None
+            await client.post(f"/api/devices/{entry['id']}/command", json={"on": False})
+            self.bridge.set_light.assert_called_once_with(DESK, on=False)
+        self.bridge.start.assert_not_called()
+
+    async def test_inventory_failure_is_redacted(self):
+        self.bridge.fixtures.side_effect = OSError(KEY.username)
+        del self.env["H6870_HUE_LIGHT_IDS"]
+        async with TestClient(TestServer(self.app())) as client:
+            response = await client.get("/api/drivers/hue_light/candidates")
+            self.assertEqual(response.status, 502)
+            self.assertNotIn(KEY.username, await response.text())
+
+    async def test_selected_lights_have_stable_point_displays_and_direct_rest_control(self):
+        self.env["H6870_HUE_LIGHT_IDS"] += "," + LAMP.id
+        async with TestClient(TestServer(self.app())) as client:
+            devices = (await (await client.get("/api/displays")).json())["devices"]
+            self.assertEqual({d["name"] for d in devices}, {"Desk", "Shelf"})
+            self.assertTrue(all(d["kind"] == "point" and len(d["outputs"]) == 1 for d in devices))
+            desk = next(d for d in devices if d["name"] == DESK.name)
+            self.assertEqual(desk["points"], [[0, 0, 0.5]])
+            self.bridge.fixtures.assert_called_once()
+            self.bridge.set_light.assert_not_called()
+            path = f"/api/devices/{desk['device_id']}/command"
+            response = await client.post(path, json={"rgb": [255, 0, 0]})
+            self.assertEqual(response.status, 200)
+            self.bridge.set_light.assert_called_once_with(DESK, on=True, brightness=100, xy=(0.3, 0.4))
+            self.assertEqual((await client.post("/api/devices", json={
+                "driver": "hue_light", "device_id": "unselected",
+            })).status, 400)
+            public = json.dumps(devices) + (await (await client.get("/api/info")).text())
+            public += (self.data / "devices.json").read_text()
+            for secret in (KEY.username, KEY.clientkey, KEY.host, str(self.path), DESK.id, DESK.renderer):
+                self.assertNotIn(secret, public)
+        self.bridge.fixtures.return_value = (SHELF, replace(DESK, name="Renamed", renderer=HALL.renderer))
+        async with TestClient(TestServer(self.app())) as client:
+            again = (await (await client.get("/api/displays")).json())["devices"]
+            self.assertEqual({d["id"]: d["outputs"] for d in devices}, {d["id"]: d["outputs"] for d in again})
+        self.bridge.areas.assert_not_called()
+        self.bridge.start.assert_not_called()
+        self.bridge.stop.assert_not_called()
+
+    async def test_two_point_displays_share_one_sendspin_connection(self):
+        app = self.app()
+        async with TestClient(TestServer(app)):
+            engine = app[KEY_RUNTIME]
+            for dev in engine.devices.values():
+                await dev.command({"sync_source": "sendspin_targets"})
+            saved = await engine.save_space(
+                {"name": "Study", "display_ids": ["device:" + key for key in engine.devices]},
+                revision=(await engine.space_catalog())["revision"],
+            )
+            async with engine.target_audio_input("space:" + saved["space_id"]) as channel:
+                await channel.push(AudioState(playing=True, bass=1))
+                async with asyncio.timeout(3):
+                    while self.sender.send_colors.call_count < 4:
+                        await asyncio.sleep(0.01)
+                state = channel.status()
+                self.assertEqual(state["state"], "playing", state)
+                self.assertTrue(all(count >= 4 for count in state["frames"].values()))
+                self.assertTrue(all(count == 0 for count in state["delivery_errors"].values()))
+                self.assertEqual([c[0] for c in self.sender.send_colors.call_args.args[0]], [3, 9])
+                self.bridge.areas.assert_called_once()
+                self.bridge.start.assert_called_once_with(AREA)
+                self.sender.connect.assert_called_once()
+            self.sender.disconnect.assert_called_once()
+            self.bridge.stop.assert_called_once_with(AREA, "ours")
+            self.assertEqual({c.args[0].id for c in self.bridge.set_light.call_args_list}, {DESK.id, SHELF.id})
+
+    async def test_external_stream_refusal_does_not_send_restore_commands(self):
+        self.bridge.areas.return_value = (replace(AREA, active=True, owner="someone-else"),)
+        app = self.app()
+        async with TestClient(TestServer(app)):
+            engine = app[KEY_RUNTIME]
+            await engine.start_space({"display_ids": ["device:" + key for key in engine.devices]},
+                                     revision=(await engine.space_catalog())["revision"])
+            async with asyncio.timeout(3):
+                while (await engine.space_playback())["state"] != "failed":
+                    await asyncio.sleep(0.01)
+            self.bridge.start.assert_not_called()
+            self.bridge.stop.assert_not_called()
+            self.bridge.set_light.assert_not_called()
+            self.sender.send_colors.assert_not_called()
+
+    async def test_membership_changes_coalesce_and_preserve_per_light_brightness(self):
+        session = HueSession(self.bridge)
+        desk, shelf = FixtureStream(session, lambda: DESK), FixtureStream(session, lambda: SHELF)
+        await asyncio.gather(asyncio.to_thread(desk.open), asyncio.to_thread(shelf.open))
+        desk.write([(255, 0, 0)], 50)
+        self.sender.send_colors.assert_not_called()
+        shelf.write([(0, 255, 0)], 100)
+        self.sender.send_colors.assert_called_once_with([(3, 0, 65535, 0), (9, 32768, 0, 0)])
+        desk.write([(127, 0, 0)], 90)
+        desk.write([(255, 0, 0)], 100)
+        self.sender.send_colors.assert_called_with([(3, 0, 65535, 0), (9, 65535, 0, 0)])
+        self.assertEqual(self.sender.send_colors.call_count, 2)
+        self.bridge.start.assert_called_once()
+        shelf.close()
+        self.assertFalse(shelf.connected)
+        self.assertFalse(desk.connected)
+        self.bridge.stop.assert_called_once()
+        single = replace(AREA, channels=AREA.channels[1:], light_ids=(DESK.id,))
+        self.bridge.areas.return_value = (AREA, single)
+        # The other worker may have left between ensure_stream and write_frame.
+        desk.write([(255, 0, 0)], 100)
+        self.sender.send_colors.assert_called_with([(9, 65535, 0, 0)])
+        with self.assertRaises(hue.HueError):
+            shelf.write([(0, 0, 0)], 100)
+        desk.close()
+        self.assertEqual(self.bridge.start.call_count, 2)
+        self.assertEqual(self.bridge.stop.call_count, 2)
+
+    async def test_failed_handshake_releases_new_area_and_can_retry(self):
+        session = HueSession(self.bridge)
+        desk = FixtureStream(session, lambda: DESK)
+        single = replace(AREA, channels=AREA.channels[1:], light_ids=(DESK.id,))
+        session._route = Mock()
+        session._route.select.return_value = (single, (DESK.id,))
+        self.sender.connect.side_effect = OSError("timeout")
+        with self.assertRaisesRegex(hue.HueError, "handshake"):
+            desk.open()
+        self.assertFalse(desk.connected)
+        self.bridge.stop.assert_called_once_with(single, "ours")
+        session._route.close.assert_called_once()
+        self.sender.connect.side_effect = None
+        desk.open()
+        self.assertTrue(desk.connected)
+        desk.close()
+        self.assertEqual(session._route.close.call_count, 2)
+
+    async def test_stale_renderer_cache_invalidates_and_recovers_on_retry(self):
+        from govee_h6870.engine import DriverConfig, DriverRegistry, StreamUnavailableError
+        from govee_h6870.hue import _device_id, register_hue_fixtures
+
+        updated_desk = replace(DESK, renderer=str(UUID(int=99)))
+        updated_area = hue.Area(
+            str(UUID(int=89)), "Updated",
+            (hue.Channel(0, (0, 0, 0), ((updated_desk.renderer, 0),)),),
+            (DESK.id,), False, None,
+        )
+        registry = DriverRegistry()
+        register_hue_fixtures(registry, self.bridge, [DESK.id])
+        driver = registry._lookup("hue_light")[0](
+            DriverConfig(driver="hue_light", device_id=_device_id(DESK.id), name="Desk", sku="")
+        )
+        # Simulate the Bridge changing the light's entertainment renderer UUID.
+        self.bridge.fixtures.return_value = (updated_desk,)
+        self.bridge.areas.return_value = (updated_area,)
+        with self.assertRaises(StreamUnavailableError):
+            driver.ensure_stream(80)
+        # Cache was invalidated on failure so the next retry picks up the new renderer.
+        driver.ensure_stream(80)
+        self.bridge.start.assert_called_once_with(updated_area)
+        driver.close()

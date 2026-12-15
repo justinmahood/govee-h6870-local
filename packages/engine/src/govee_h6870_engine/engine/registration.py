@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Container, Iterable, Mapping
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import json
 import re
 from typing import TYPE_CHECKING, Any, TypeVar
@@ -64,6 +64,8 @@ class DriverConfig:
     hardware_id: str | None = None
     # Each registration owns a mutable working copy of the driver's settings.
     options: dict[str, Any] = field(default_factory=dict)
+    # Provenance is set by the inventory loader, never by a registration body.
+    restored: bool = field(default=False, compare=False)
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "options", copy_config(self.options))
@@ -152,6 +154,7 @@ def plan_inventory(
         if row.get("device_id"):
             entry["device_id"] = row["device_id"]
         entries.append(entry)
+    saved_count = len(entries)
     entries.extend(configured.values())
 
     validate_identities(entries)
@@ -180,7 +183,7 @@ def plan_inventory(
             if cfg.device_id in used:
                 raise ValueError(f"Duplicate device ID: {cfg.device_id}")
             used.add(cfg.device_id)
-    return plan
+    return [replace(cfg, restored=True) if i < saved_count else cfg for i, cfg in enumerate(plan)]
 
 
 def virtual_config(row: dict[str, Any], *, drivers: Container[str] = ()) -> DriverConfig:

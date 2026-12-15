@@ -61,9 +61,17 @@ function createDriverSetup({ post, registered }) {
     const driver = drivers.find(item => item.name === picker.value);
     inputs.replaceChildren();
     controls.disabled = pending || !driver;
+    byId('txtAddName').closest('label').hidden = byId('btnAddDevice').hidden = !!driver?.selectable;
     byId('btnScanDriver').hidden = !driver?.discoverable || drivers.filter(d => d.discoverable).length < 2;
     status.textContent = driver ? '' : 'No device drivers are enabled on this server.';
     if (!driver) return;
+    if (driver.selectable) {
+      const link = document.createElement('a');
+      link.textContent = 'Choose lights in Setup';
+      link.href = './home?add=' + encodeURIComponent(driver.name) + '#setup';
+      inputs.append(link);
+      return;
+    }
     for (const field of driver.fields) fieldInput(field, false);
     if (driver.options === null) {
       const label = document.createElement('label');
@@ -130,7 +138,7 @@ function createDriverSetup({ post, registered }) {
   form.onsubmit = async event => {
     event.preventDefault();
     const driver = drivers.find(item => item.name === picker.value);
-    if (!driver || pending) return;
+    if (!driver || driver.selectable || pending) return;
     try {
       const payload = collect(driver.fields, false);
       if (driver.name !== 'h6870') payload.driver = driver.name;

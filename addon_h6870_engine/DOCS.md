@@ -8,7 +8,7 @@ Install the [separate HACS integration](https://github.com/justinmahood/wavefron
 
 ## Philips Hue
 
-The app includes experimental streaming for one existing Entertainment area. [Pair your Bridge and import the area](https://github.com/justinmahood/wavefront/blob/main/docs/HUE.md#home-assistant-app) using the app configuration share. Keep keys out of the options below. If your app already has a pairing in its private data, the upgrade reuses it automatically.
+[Pair your Hue Bridge](https://github.com/justinmahood/wavefront/blob/main/docs/HUE.md#home-assistant-app) once, then select **Setup → Add lights** to choose bulbs and strips by name. Keep keys out of the options below. Upgrades retain your pairing and retire old area registrations. Choose your individual lights again in Setup.
 
 ## Configuration Options
 
