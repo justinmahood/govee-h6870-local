@@ -115,6 +115,7 @@ class DeviceCapabilities:
     kelvin_range: tuple[int, int] | None
     onboard_scenes: bool
     status_readback: bool
+    follow_external_state: bool
     calibration_layout: CalibrationLayout | None
     display_layout: DisplayLayout | None
 
@@ -122,7 +123,7 @@ class DeviceCapabilities:
         self, pixel_count: int, calibration_pixel_count: int | _Unset = _UNSET,
         kelvin_range: tuple[int, int] | None = None, onboard_scenes: bool = False,
         status_readback: bool = False, calibration_layout: CalibrationLayout | None = None,
-        display_layout: DisplayLayout | None = None,
+        display_layout: DisplayLayout | None = None, *, follow_external_state: bool = False,
     ) -> None:
         if type(pixel_count) is not int or pixel_count < 1:
             raise ValueError("A device needs at least one logical pixel")
@@ -147,11 +148,14 @@ class DeviceCapabilities:
                 raise ValueError("Expected an inclusive (minimum, maximum) Kelvin range")
         if not isinstance(onboard_scenes, bool) or not isinstance(status_readback, bool):
             raise ValueError("Expected boolean scene and readback capabilities")
+        if type(follow_external_state) is not bool or (follow_external_state and not status_readback):
+            raise ValueError("Following external state requires status readback")
         object.__setattr__(self, "pixel_count", pixel_count)
         object.__setattr__(self, "calibration_pixel_count", calibration_pixel_count)
         object.__setattr__(self, "kelvin_range", kelvin_range)
         object.__setattr__(self, "onboard_scenes", onboard_scenes)
         object.__setattr__(self, "status_readback", status_readback)
+        object.__setattr__(self, "follow_external_state", follow_external_state)
         object.__setattr__(self, "calibration_layout", calibration_layout)
         object.__setattr__(self, "display_layout", display_layout)
 
@@ -200,6 +204,8 @@ class DeviceDriver(FrameOutput, Protocol):
     A status read may overlap writes or close(). Drivers must tolerate shutdown
     during a read. The engine ignores late results and only calls readback,
     white, scene and calibration methods when the device supports them.
+    Drivers that follow external state start asynchronously and adopt idle
+    observations. They can share a readback_lock across a common transport.
 
     set_rgb(), set_white() and play_scene() must leave frame mode and turn
     power on. The engine can call them directly from an off or streaming state.

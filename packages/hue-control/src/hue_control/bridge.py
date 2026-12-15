@@ -122,6 +122,32 @@ class Fixture:
 
 
 @dataclass(frozen=True)
+class LightState:
+    """A static color light, preserving the Bridge's native precision."""
+    on: bool
+    brightness: float
+    xy: tuple[float, float]
+    mirek: int | None = None
+
+    @classmethod
+    def from_resource(cls, light: dict) -> LightState:
+        on = light["on"]["on"]
+        brightness = light["dimming"]["brightness"]
+        xy = light["color"]["xy"]
+        x, y = xy["x"], xy["y"]
+        if (light["mode"] != "normal" or type(on) is not bool
+                or any(type(v) not in (int, float) for v in (brightness, x, y))
+                or not 0 < brightness <= 100 or not (0 <= x <= 1 and 0 < y <= 1 and x + y <= 1.0001)):
+            raise ValueError("Unavailable or invalid Hue light state")
+        temperature = light.get("color_temperature", {})
+        valid = temperature.get("mirek_valid", False)
+        mirek = temperature.get("mirek") if valid else None
+        if type(valid) is not bool or (valid and (type(mirek) is not int or not 1 <= mirek <= 1000)):
+            raise ValueError("Invalid Hue white temperature")
+        return cls(on, brightness, (x, y), mirek)
+
+
+@dataclass(frozen=True)
 class Channel:
     id: int
     position: tuple[float, float, float]
@@ -191,6 +217,22 @@ class HueBridge:
                 or not all(isinstance(item, dict) for item in data["data"])):
             raise HueError("Hue Bridge rejected the request or returned invalid resource data")
         return data["data"]
+
+    def light_states(self) -> dict[str, LightState]:
+        """Read all idle color lights in one call. Omit ambiguous or incomplete rows."""
+        states: dict[str, LightState] = {}
+        seen: set[str] = set()
+        for light in self._resource("light"):
+            try:
+                key = _id(light["id"])
+                if key in seen:
+                    states.pop(key, None)
+                    continue
+                seen.add(key)
+                states[key] = LightState.from_resource(light)
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+        return states
 
     def fixtures(self) -> tuple[Fixture, ...]:
         """Discover lights even on a bridge with no Entertainment configurations.
