@@ -241,7 +241,7 @@ class ManagedDevice:
             return self._placement.points(self.reverse)
         layout = self.capabilities.display_layout
         if layout is not None:
-            return list(layout.points)
+            return list(reversed(layout.points)) if self.reverse else list(layout.points)
         return generate_cone_spiral(self._output.pixel_count, turns=self.turns, top_down=self.top_down)
 
     def _load_points_3d(self) -> list[Point3D]:
@@ -1339,7 +1339,8 @@ class ManagedDevice:
             self.reverse = bool(reverse)
             if self._placement:
                 self._placement.revision = uuid4().hex
-                self.points_3d = self._placement.points(self.reverse)
+            if not self.has_camera_map and self.capabilities.display_layout is not None:
+                self.points_3d = self._default_points()
         if turns is not None:
             t_val = max(1.0, min(40.0, float(turns)))
             if t_val != self.turns:

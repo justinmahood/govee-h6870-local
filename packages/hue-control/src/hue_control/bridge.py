@@ -209,9 +209,13 @@ class HueBridge:
         for device in self._resource("device"):
             name = (device.get("metadata") or {}).get("name")
             if isinstance(name, str) and name.strip():
-                for service in device.get("services", []):
-                    if service.get("rtype") == "entertainment":
-                        names[service["rid"]] = name.strip()[:80]
+                for service in device.get("services") or ():
+                    if isinstance(service, dict) and service.get("rtype") == "entertainment":
+                        try:
+                            rid = _id(service["rid"])
+                        except (KeyError, TypeError, ValueError):
+                            continue
+                        names[rid] = name.strip()[:80]
         labels = []
         for ch in area.channels:
             fixtures = dict.fromkeys(names[rid] for rid, _ in ch.members if rid in names)

@@ -1,7 +1,7 @@
 'use strict';
 
 // The editor never selects a live control target. Even the effect clip is read-only.
-function createDisplays({ api, relUrl }) {
+function createDisplays({ relUrl }) {
   const el = name => document.getElementById('display' + name);
   const library = el('Library'), source = el('Source'), sample = el('Sample');
   const name = el('Name'), kind = el('Kind'), roster = el('Outputs');
@@ -10,7 +10,7 @@ function createDisplays({ api, relUrl }) {
   const root = './api/displays';
   const labels = new Map(), owners = new Map();
   let catalog, sources = [], samples = [], current = '', selected = 0;
-  let busy = false, dirty = false, stale = false, clip = null;
+  let busy = false, dirty = false, stale = false, incoming = null, clip = null;
 
   function message(text, problem = false) {
     el('Status').textContent = text;
@@ -186,10 +186,21 @@ function createDisplays({ api, relUrl }) {
     openDisplay(id);
   }
 
-  async function request(method, preferred) {
+  function changed(revision) {
+    if (!catalog || (revision && catalog.revision === revision)) return;
+    if (busy) {
+      incoming = revision || true;
+      return;
+    }
+    if (!dirty && document.getElementById('tab-displays').classList.contains('active')) request('GET');
+    else { stale = true; stop(); controls(); }
+  }
+
+  async function request(method, preferred, targetId = current) {
     if (busy) return;
     stop();
     busy = true;
+    incoming = null;
     controls();
     const read = method === 'GET', deleting = method === 'DELETE';
     const path = root + (!read && current ? '/' + current : '');
@@ -199,14 +210,32 @@ function createDisplays({ api, relUrl }) {
       outputs: samples.map(s => s.key), points: samples.map(s => s.point),
     });
     message(read ? 'Loading displays…' : 'Saving…');
+    let status = 0;
     try {
-      const result = await api(path, body, method);
-      if (result.error) throw new Error(result.error);
+      const opts = { method };
+      if (body !== null) {
+        opts.headers = { 'Content-Type': 'application/json' };
+        opts.body = JSON.stringify(body);
+      }
+      const response = await fetch(relUrl(path), opts);
+      status = response.status;
+      const result = await response.json();
+      if (!response.ok || result?.error) {
+        throw new Error(result?.error || `Request failed (HTTP ${status})`);
+      }
+      const pending = incoming;
+      incoming = null;
       busy = false;
-      load(result, read ? current : deleting ? '' : result.display_id, preferred);
+      load(result, read ? targetId : deleting ? '' : result.display_id, preferred);
       if (deleting) message('Display deleted. Source layouts are unchanged.');
+      if (pending && pending !== result.revision) {
+        changed(typeof pending === 'string' ? pending : undefined);
+      }
     } catch (err) {
+      const pending = incoming;
+      incoming = null;
       busy = false;
+      if (status === 409 || (pending && pending !== catalog?.revision)) stale = true;
       controls();
       message(err.message, true);
     }
@@ -218,12 +247,15 @@ function createDisplays({ api, relUrl }) {
 
   library.onchange = () => {
     if (!discardOK()) library.value = current;
-    else if (stale) { current = library.value; request('GET'); }
-    else openDisplay(library.value);
+    else if (stale) {
+      const next = library.value;
+      library.value = current;
+      request('GET', undefined, next);
+    } else openDisplay(library.value);
   };
   el('New').onclick = () => {
     if (!discardOK()) return;
-    if (stale) { current = ''; request('GET'); }
+    if (stale) request('GET', undefined, '');
     else openDisplay('');
     name.focus();
   };
@@ -271,7 +303,10 @@ function createDisplays({ api, relUrl }) {
       const query = new URLSearchParams({ revision: catalog.revision, effect: el('Effect').value });
       const response = await fetch(relUrl(root + '/' + encodeURIComponent(previewId()) + '/preview?' + query),
                                    { signal: controller.signal });
-      if (!response.ok) throw new Error((await response.json()).error || 'Could not load preview');
+      if (!response.ok) {
+        if (response.status === 409) { stale = true; controls(); }
+        throw new Error((await response.json()).error || 'Could not load preview');
+      }
       const bytes = new Uint8Array(await response.arrayBuffer());
       if (clip !== controller) return;
       stage.play(bytes, catalog.preview_fps, stop);
@@ -285,11 +320,7 @@ function createDisplays({ api, relUrl }) {
     open(target) {
       if (!dirty) request('GET', target && (target.startsWith('group:') ? target : 'device:' + target));
     },
-    changed(revision) {
-      if (!catalog || busy || catalog.revision === revision) return;
-      if (!dirty && document.getElementById('tab-displays').classList.contains('active')) request('GET');
-      else { stale = true; stop(); controls(); }
-    },
+    changed,
     stop,
   };
 }

@@ -162,7 +162,11 @@ class TestHueArea(unittest.TestCase):
         for ch in raw["channels"]:
             ch["position"] = dict(x=0, y=0, z=0)
             ch["members"] = [{"service": {"rid": STRIP, "rtype": "entertainment"}, "index": ch["channel_id"]}]
-        self.devices = [{"metadata": {"name": "Shelf"}, "services": [{"rid": STRIP, "rtype": "entertainment"}]}]
+        self.devices = [
+            {"metadata": {"name": "Empty"}, "services": None},
+            {"metadata": {"name": "Bad"}, "services": [{"rid": "not-a-uuid", "rtype": "entertainment"}]},
+            {"metadata": {"name": "Shelf"}, "services": [{"rid": STRIP.upper(), "rtype": "entertainment"}]},
+        ]
         area = self.bridge.area(ROOM)
         self.assertEqual(area.channels[0].members, ((STRIP, 0),))
         self.assertEqual(self.bridge.channel_labels(area), ("Shelf · Channel 0", "Shelf · Channel 2", "Shelf · Channel 7"))

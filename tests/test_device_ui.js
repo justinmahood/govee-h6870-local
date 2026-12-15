@@ -480,7 +480,7 @@ async function exerciseDisplays() {
       ],
       groups: [{ id: 'group:all', name: 'Joint scan', outputs: ['lamp', 'shelf', 'led'],
                  points: [[0, 0, 0], [0, 0, 0.5], [0, -1.08, 1]] }] };
-    let written, preview, reject = true;
+    let written, preview, reject = true, rejectStatus = 400, delay = null, failGet = false, gets = 0;
     window.fetch = async (url, options = {}) => {
       if (url.includes('/preview?')) {
         preview = url;
@@ -489,10 +489,18 @@ async function exerciseDisplays() {
       if (!url.includes('/api/displays')) return fetch(url, options);
       if (options.body) {
         written = JSON.parse(options.body);
-        if (reject) return { ok: false, json: async () => ({ error: 'Cannot save' }) };
+        if (delay) {
+          const wait = delay;
+          delay = null;
+          await wait;
+        }
+        if (reject) return { ok: false, status: rejectStatus, json: async () => ({ error: 'Cannot save' }) };
         catalog.revision += 'x';
         catalog.display_id = 'saved';
         catalog.displays = options.method === 'DELETE' ? [] : [{ ...written, id: 'saved', missing: [] }];
+      } else {
+        gets++;
+        if (failGet) return { ok: false, status: 500, json: async () => ({ error: 'Read failed' }) };
       }
       return { ok: true, json: async () => structuredClone(catalog) };
     };
@@ -516,13 +524,40 @@ async function exerciseDisplays() {
     check(el('Status').textContent.includes('Cannot save') && !el('Save').disabled, 'Failed save dropped edits');
     check(written.outputs.join() === 'led,shelf' && written.points[0][1] === -1.08, 'Wrong order or points');
     reject = false;
+    let finishSave;
+    delay = new Promise(resolve => { finishSave = resolve; });
+    const getsBeforeSave = gets;
     el('Save').click();
+    socket.emit({ type: 'displays_update', revision: 'concurrent' });
+    finishSave();
     await tick();
+    check(gets === getsBeforeSave + 1, 'Update during busy save was dropped');
     check(el('Library').value === 'saved' && !el('Play').disabled, 'Missing saved preview');
     el('Play').click();
     await tick();
     check(preview.includes('/saved/preview?') && preview.includes('revision=onex') &&
           el('Play').textContent.includes('Stop'), 'Wrong preview target');
+    const getsBeforeDeviceUpdate = gets;
+    socket.emit({ type: 'devices_update', devices: [] });
+    await tick();
+    check(gets === getsBeforeDeviceUpdate + 1, 'Device inventory change did not refresh displays');
+    change('Name', 'Conflict edit', 'input');
+    reject = true;
+    rejectStatus = 409;
+    el('Save').click();
+    await tick();
+    check(el('Save').disabled && !el('Discard').disabled && el('Status').textContent.includes('Cannot save'),
+          '409 response did not mark displays stale');
+    failGet = true;
+    change('Library', '');
+    await tick();
+    check(el('Library').value === 'saved' && el('Status').textContent.includes('Read failed'),
+          'Failed GET while stale corrupted current selection');
+    failGet = false;
+    el('Discard').click();
+    await tick();
+    check(el('Library').value === 'saved' && el('Name').value === 'Desk and tree', 'Discard after 409 did not reload');
+    reject = false;
     el('New').click();
     change('Source', 'group:all');
     check(boxes()[2].disabled && boxes()[1].disabled && !boxes()[0].disabled, 'Assigned lights available');
