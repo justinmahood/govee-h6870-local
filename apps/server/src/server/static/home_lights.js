@@ -1,5 +1,11 @@
 'use strict';
 
+// Start with an editable row in tap order. The Bridge never supplies geometry.
+function pointRow(outputs) {
+  const points = outputs.map((_, i) => [2 * i / Math.max(1, outputs.length - 1) - 1, 0, 0.5]);
+  return {kind: 'cloud', outputs, points};
+}
+
 // Enumerating a provider never enrolls its lights. Keep the driver inventory
 // separate from saved displays so a retry can finish a partially saved batch.
 async function setupLightPicker(request, refresh) {
@@ -138,9 +144,7 @@ async function setupLightPicker(request, refresh) {
           if (device?.outputs.length !== 1) throw Error('Check your lights before combining.');
           return device.outputs[0];
         });
-        // Start with an editable row in tap order. The Bridge never supplies geometry.
-        const points = outputs.map((_, i) => [2 * i / (outputs.length - 1) - 1, 0, 0.5]);
-        await request('displays', { revision: catalog.revision, name: name.value.trim(), kind: 'cloud', outputs, points });
+        await request('displays', { revision: catalog.revision, name: name.value.trim(), ...pointRow(outputs) });
       }
       changed = true;
       picker.close();

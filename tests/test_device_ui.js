@@ -28,6 +28,13 @@ function installTransport(failInfo) {
   window.speechFailure = { available: false, error: 'Initial lookup failed' };
   window.fetch = async (url, options = {}) => {
     const reply = data => ({ ok: true, json: async () => data });
+    if (url.endsWith('/api/displays') && new URLSearchParams(location.search).has('display')) {
+      const row = {id: 'mantle', name: 'Mantle', kind: 'cloud', outputs: ['left', 'right'],
+        points: [[-1, 0, 0.5], [1, 0, 0.5]]};
+      return reply({revision: 'one', preview_effects: ['3D: Spin'], preview_fps: 15,
+        devices: [{...row, id: 'device:lamps', device_id: 'lamps', labels: ['Left', 'Right']}],
+        groups: [], displays: [row], items: [{...row, source: 'saved', primary: true}]});
+    }
     if (failInfo && url.endsWith('/api/info')) {
       return { ok: false, status: 503, json: async () => ({ error: 'The engine is not running' }) };
     }
@@ -922,10 +929,13 @@ async function exerciseSpaces() {
   }
 }
 
-function homeTransport() {
+function homeTransport(editDisplays = false) {
   const tree = { id: 'group:tree', primary: true, complete: true, name: 'Tree' };
+  if (editDisplays) Object.assign(tree, {source: 'group', device_ids: ['b', 'a'], has_joint_camera_map: true,
+    assembly: {device_ids: ['b', 'a'], arrangement: 'joint_camera_map', offsets: {b: [0.5, 0, 0]}}});
   const lamp = { id: 'device:lamp', primary: true, complete: true, name: 'Wall', source: 'device', device_ids: ['a'] };
   const half = { id: 'half', primary: false, complete: false, name: 'Half' };
+  if (editDisplays) Object.assign(half, {id: 'mantle', name: 'Mantle', primary: true, source: 'saved'});
   const spaces = [{ id: 'test', display_ids: [tree.id, lamp.id], name: 'Test' }];
   const devices = [{ id: 'a', brightness: 70, on: true, layout_revision: 'layout1' }, { id: 'b', brightness: 90, on: false }];
   const music = { revision: 'music', display_revision: 'display', enabled: true, targets: [{
@@ -938,12 +948,20 @@ function homeTransport() {
     const body = options.body && JSON.parse(options.body);
     const json = data => ({ ok: true, json: async () => data });
     if (url.endsWith('/devices')) return json({ devices });
+    if (editDisplays && url.endsWith('/displays') && !body) return json({
+      revision: 'v4', items: window.missingTree ? [lamp] : [tree, lamp], devices: [
+        'a', 'b', 'c', 'd', 'e', ...Array.from({length: 20}, (_, i) => 'strip' + i),
+      ].map(id => ({
+        name: id === 'b' ? '<strong>Strand</strong>' : id, device_id: id,
+        outputs: ['d','e'].includes(id) ? [id] : [id + '0', id + '1'],
+      })),
+    });
     if (url.endsWith('/devices/a/map')) return json({
       leds: [0, 1].map(index => ({ x: 0, y: 0, z: 0.5, index })),
       placement: { labels: ['Left', 'Right'], revision: 'layout1', stale: false, fixture_scan: true },
     });
     if (url.endsWith('/spaces')) return json({
-      displays: [lamp, half, tree], spaces, revision: 'spaces', display_revision: 'display',
+      displays: window.missingTree ? [lamp, half] : [lamp, half, tree], spaces, revision: 'spaces', display_revision: 'display',
       preview_effects: ['Wave', '3D: Spin', '3D: Rings', 'Stream: Rainbow', '3D: Double Helix', '3D: Snow'],
       music_effects: ['Bass Pulse', 'Album Pulse', '3D Candy Spin'],
       palettes: {Default: [], Aurora: [[12, 34, 56], [78, 90, 123]]}, max_custom_colors: 15,
@@ -973,6 +991,11 @@ function homeTransport() {
       return json(layout);
     }
     if (body) writes.push({ url, body, method: options.method });
+    if (editDisplays && url.includes('/displays')) {
+      if (window.conflict) return {ok: false, status: 409, json: async () => ({error: 'Layout changed'})};
+      if (window.missingTree) return {ok: false, status: 404, json: async () => ({error: 'Display not found'})};
+      return json({display_id: tree.id, revision: 'saved'});
+    }
     if (url.endsWith('/devices/a/layout')) return json({ placement: { revision: 'layout2' } });
     if (url.endsWith('/targets')) return json(music);
     if (url.endsWith('/playback')) {
@@ -1590,6 +1613,11 @@ async function exerciseAddAndHomeLinks() {
     ok = byId('tab-mapper').classList.contains('active') && back === './home#setup';
   } else if (hash === '#displays') {
     ok = byId('tab-displays').classList.contains('active') && back === './home#setup';
+    if (new URLSearchParams(location.search).has('display')) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+      ok = ok && byId('displayLibrary').value === 'mantle' && byId('displayName').value === 'Mantle' &&
+        byId('displaySample').options.length === 2;
+    }
   } else if (hash === '#spaces') {
     ok = byId('tab-spaces').classList.contains('active') && back === './home#setup';
   }
@@ -1626,7 +1654,8 @@ test('Home camera scan unhides feed before play and cleans up tracks on lifecycl
   browser, t => runBrowser(t, exerciseHomeScanLifecycle, false, 'home.html', homeTransport));
 
 test('Advanced UI #add relocates driver form and .home-link targets the right Home tab', browser, t => {
-  for (const suffix of ['#add', '#designer', '?destination=space%3Atest#destinations', '#destinations']) {
+  for (const suffix of ['#add', '#designer', '?destination=space%3Atest#destinations', '#destinations',
+                        '?display=mantle#displays']) {
     runBrowser(t, exerciseAddAndHomeLinks, false, 'index.html', installTransport, suffix);
   }
 });
@@ -1770,3 +1799,158 @@ async function exerciseLightSetup() {
 
 test('Setup lists lights on demand, keeps selections across search and retries partial adds safely',
   browser, t => runBrowser(t, exerciseLightSetup, false, 'home.html', lightSetupTransport));
+
+async function exerciseDisplaySetup() {
+  const el = id => document.getElementById(id);
+  const check = (ok, message) => { if (!ok) throw Error(message); };
+  async function wait(condition) {
+    for (let i = 0; i < 60; i++) {
+      if (condition()) return;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    throw Error('Waiting for Setup. ' + el('displayMessage').textContent + el('assemblyHint').textContent);
+  }
+  const tree = () => el('setupDisplays').querySelector('[data-key="group:tree"]');
+  const light = id => el('assemblyLights').querySelector('[data-id="' + id + '"]');
+  const ready = () => el('displayEditor').open && !el('displayFields').hidden && !el('displayFields').disabled;
+  const setName = name => {
+    el('assemblyName').value = name;
+    el('assemblyName').dispatchEvent(new Event('input'));
+  };
+  const save = el('saveAssembly'), order = el('assemblyOrder');
+  try {
+    await wait(() => tree() && !el('choose').disabled);
+    check(el('setupDisplays').querySelector('[data-key="mantle"]').getAttribute('href') ===
+      './advanced?display=mantle#displays', 'Saved display link lost its selection');
+    tree().click();
+    await wait(ready);
+    check(el('assemblyName').value === 'Tree' && order.value === 'joint_camera_map' &&
+      light('b').querySelector('b').textContent === '1' && !light('b').querySelector('strong') &&
+      !el('mapAssembly').hidden && el('mapAssembly').getAttribute('href') === './advanced?target=group%3Atree#mapper',
+      'Lost tree or map');
+    light('b').click();
+    light('b').click();
+    check(save.disabled && el('mapAssembly').hidden && el('assemblyHint').textContent.includes('original'),
+      'Reused scan with reversed wiring');
+    light('a').click();
+    light('a').click();
+    setName('New tree');
+    save.click();
+    await wait(() => !el('displayEditor').open);
+    const edit = writes[0];
+    check(edit.method === 'PUT' && edit.url === './api/displays/group%3Atree' &&
+      edit.body.revision === 'v4' && edit.body.name === 'New tree' &&
+      edit.body.assembly.device_ids.join() === 'b,a' && edit.body.assembly.arrangement === 'joint_camera_map' &&
+      edit.body.assembly.offsets.b[0] === 0.5, 'Lost scan, order or offsets on rename');
+
+    el('combineLights').click();
+    await wait(ready);
+    setName('Porch');
+    light('a').click();
+    light('b').click();
+    check(save.disabled && el('assemblyHint').textContent.includes('Tree'), 'Offered a second copy of the tree');
+    light('b').click();
+    light('c').click();
+    order.value = 'interleaved';
+    order.dispatchEvent(new Event('change'));
+    window.conflict = true;
+    save.click();
+    await wait(() => !el('reloadDisplay').hidden);
+    check(el('displayFields').disabled && !el('displayPixels').hidden && !el('displayPixels').inert &&
+      !el('displayEditor').classList.contains('saving') && writes[1].method === 'POST' &&
+      writes[1].body.assembly.device_ids.join() === 'a,c' && writes[1].body.assembly.arrangement === 'interleaved',
+      'Stale assembly not blocked');
+    window.conflict = false;
+    el('reloadDisplay').click();
+    await wait(ready);
+    setName('Reading nook');
+    light('e').click();
+    light('d').click();
+    check(el('arrangementField').hidden, 'Strand controls shown for bulbs');
+    save.click();
+    await wait(() => !el('displayEditor').open);
+    const row = writes[2].body;
+    check(row.kind === 'cloud' && row.outputs.join() === 'e,d' && row.points[0][0] === -1 &&
+      row.points[1][0] === 1, 'Point display lost tap order');
+    await new Promise(resolve => setTimeout(resolve, 5));
+    tree().click();
+    await wait(ready);
+    window.confirm = () => false;
+    el('deleteAssembly').click();
+    check(ready() && writes.length === 3, 'Delete ignored cancellation');
+    window.confirm = () => true;
+    el('deleteAssembly').click();
+    await wait(() => !el('displayEditor').open);
+    check(writes.length === 4 && writes[3].method === 'DELETE' && writes[3].url === edit.url &&
+      writes[3].body.revision === 'v4' && writes.every(w => w.url.startsWith('./api/displays')),
+      'Expected only display writes');
+
+    // Opening a display removed elsewhere hides Reload and refreshes Setup.
+    window.missingTree = true;
+    tree().click();
+    await wait(() => !tree() && el('displayMessage').textContent.includes('no longer available'));
+    check(el('displayEditor').open && el('reloadDisplay').hidden && el('displayFields').hidden,
+      'Missing display offered a dead-end reload');
+    el('closeDisplay').click();
+    window.missingTree = false;
+
+    // Automatic spacing can exceed the bounds for a manually entered offset.
+    el('combineLights').click();
+    await wait(ready);
+    setName('Outdoor lights');
+    for (let i = 0; i < 20; i++) light('strip' + i).click();
+    const secondX = () => el('assemblyOffsets').querySelectorAll('input')[3];
+    const automatic = secondX().value;
+    secondX().value = -15;
+    secondX().dispatchEvent(new Event('input'));
+    el('resetAssemblyOffsets').click();
+    check(secondX().value === automatic && el('resetAssemblyOffsets').hidden, 'Could not restore spacing');
+    const field = secondX();
+    field.value = 21;
+    field.dispatchEvent(new Event('input'));
+    save.click();
+    check(ready() && el('assemblyOffsets').open && writes.length === 4, 'Invalid manual offset accepted');
+    field.value = -17;
+    field.dispatchEvent(new Event('input'));
+    save.click();
+    await wait(() => !el('displayEditor').open);
+    const wide = writes[4].body.assembly;
+    check(wide.device_ids.length === 20 && Object.keys(wide.offsets).join() === 'strip1' &&
+      wide.offsets.strip1[0] === -17, 'Automatic offsets became manual overrides');
+
+    // Flipping back from joint_camera_map on invalid custom offset refreshes automatic X values.
+    await wait(() => tree());
+    tree().click();
+    await wait(ready);
+    order.value = 'side_by_side';
+    order.dispatchEvent(new Event('change'));
+    const customX = el('assemblyOffsets').querySelectorAll('input')[0];
+    customX.value = 21;
+    customX.dispatchEvent(new Event('input'));
+    order.value = 'joint_camera_map';
+    order.dispatchEvent(new Event('change'));
+    check(el('assemblyOffsets').querySelectorAll('input')[3].value === '0', 'Expected zeroed automatic X under scan');
+    save.click();
+    check(ready() && order.value === 'side_by_side' && !el('assemblyOffsets').hidden && el('assemblyOffsets').open &&
+      el('assemblyOffsets').querySelectorAll('input')[3].value === '1.1' && writes.length === 5,
+      'Validation flip from scan did not refresh automatic X coordinates');
+
+    // A 404 on save hides Reload and removes the deleted display from Setup.
+    const fixedX = el('assemblyOffsets').querySelectorAll('input')[0];
+    fixedX.value = 0.5;
+    fixedX.dispatchEvent(new Event('input'));
+    window.missingTree = true;
+    save.click();
+    await wait(() => !tree() && el('displayMessage').textContent.includes('Display not found'));
+    check(el('displayEditor').open && el('displayFields').disabled && el('reloadDisplay').hidden &&
+      el('mapAssembly').hidden && !el('displayEditor').classList.contains('saving'),
+      '404 on save left dead-end reload or stale link');
+    el('closeDisplay').click();
+    document.body.dataset.result = 'pass';
+  } catch (error) {
+    document.body.dataset.result = String(error);
+  }
+}
+
+test('Setup edits a scanned display in place and creates ordered strand and point displays',
+  browser, t => runBrowser(t, exerciseDisplaySetup, true, 'home.html', homeTransport, '#setup'));

@@ -52,8 +52,8 @@ function createHomeNavigation({ changePage, select, configure }) {
   function row(item, setup) {
     const device = item.source === 'device' && devices.find(d => d.id === item.device_ids[0]);
     const area = device?.layout_revision;
-    const kind = item.space ? 'space' : area ? 'lamp' : item.source === 'group' ? 'tree' : 'display';
-    const edit = setup && !area && !item.space;
+    const kind = item.space ? 'space' : area ? 'lamp' : item.assembly?.arrangement === 'interleaved' ? 'tree' : 'display';
+    const edit = setup && !area && !item.space && !item.assembly;
     const button = document.createElement(edit ? 'a' : 'button');
     button.className = 'item';
     button.dataset.key = item.key;
@@ -78,13 +78,14 @@ function createHomeNavigation({ changePage, select, configure }) {
     } else {
       if (edit) {
         const target = device?.id || (item.source === 'group' && item.id);
-        button.href = target ? './advanced?target=' + encodeURIComponent(target) + '#mapper' : './advanced#displays';
+        button.href = target ? './advanced?target=' + encodeURIComponent(target) + '#mapper' :
+          './advanced?display=' + encodeURIComponent(item.id) + '#displays';
       } else {
         button.onclick = () => configure(item);
       }
       const action = document.createElement('b');
       action.textContent = item.space ? 'Scan space' : area ? 'Map lights' :
-        item.source === 'saved' ? 'Edit' : 'Map';
+        item.assembly || item.source === 'saved' ? 'Edit' : 'Map';
       button.append(action);
     }
     return button;
@@ -98,7 +99,7 @@ function createHomeNavigation({ changePage, select, configure }) {
       if (item.primary || item.space) (item.space ? spaces : displays).append(row(item, true));
     }
     if (!displays.childElementCount) displays.textContent = 'Add your first light to get started.';
-    if (!spaces.childElementCount) spaces.textContent = 'Group displays to play effects together.';
+    if (!spaces.childElementCount) spaces.textContent = 'Combine displays to play effects together.';
   }
 
   get('choose').onclick = () => {
