@@ -75,7 +75,7 @@ Send the same command body to a device or a group. Check the target's `capabilit
 | `effect`, `scene` | Use the names from `/api/info` or the scene catalog |
 | `palette`, `custom_colors` | Palette name or array of RGB triples or hex colors |
 | `stream_fps`, `front_yaw_deg` | Integer frame rate subject to the configured cap, or rotation in degrees |
-| `sync_source` | `sendspin`, `wled_ddp` or `off` for [live input priority](USER_GUIDE.md#choose-a-live-input) |
+| `sync_source` | `sendspin`, `sendspin_targets`, `wled_ddp` or `off` for [live input priority](USER_GUIDE.md#choose-a-live-input) |
 | `music_visualizer`, `music_sensitivity`, `music_smoothing` | Visualizer name, sensitivity (10–300) and smoothing (0–95) |
 
 For compatibility, `ddp_enabled` and `music_sync_enabled` also accept booleans. A supplied `sync_source` takes precedence over both.
@@ -228,6 +228,20 @@ Use the returned `group.id` for subsequent requests. If it is `room`, send `{"ef
 Deleting a group keeps the strands. Deleting a device removes it from groups and drops groups left empty. Devices listed in startup configuration return on the next launch. See [editable settings](PYTHON.md#devices-and-groups).
 
 ## Sendspin
+
+### Music Assistant displays
+
+`GET /api/sendspin/targets` returns `enabled`, `legacy_name`, `revision`, `effects` and `targets`. Each target has a stable ID, visibility, member device policies, layout issues, connection and playback status. Use the returned ID verbatim. Saved space IDs have a `space:` prefix here. The original whole-engine client and its explicit Spaces session keep their existing endpoints.
+
+Replace one destination's preferences with `PUT /api/sendspin/targets`. Use the latest revision and include the full preferences. Omitting a setting restores its default. Use `speed_mps` and `origin_id` only with Bass Pulse.
+
+```json
+{"id":"group:tree","revision":"current-target-revision","enabled":true,"effect":"Bass Pulse","speed_mps":3}
+```
+
+A stale revision or invalid setting returns 400. Reload before retrying. Unknown destinations return 404. Changes to a destination restart its listener as needed. Membership or geometry changes are reconciled within a few seconds. A separate `POST /api/sendspin/targets/pairing` with only `{"id":"group:tree"}` returns its private pairing token when available. The catalog and broadcast status never include pairing tokens.
+
+Each targeted stream uses its own renderer. A shared space takes precedence over its member displays, and an explicit playback request takes precedence over automatic music. An invalid or incomplete layout cannot silently take over the rest of a device. `sync_source: "sendspin_targets"` admits only coordinated Sendspin, including explicitly armed selections. `off` blocks automatic sources.
 
 `BridgeServices.status()` returns the current public `sendspin` and `wled` objects. The HTTP host uses these for `/api/info` and every WebSocket snapshot. Between snapshots the bridges publish `sendspin_status` and `wled_status` changes, including stream timeouts and changes to WLED listeners. Pairing tokens are available only through the dedicated `GET /api/sendspin` response.
 

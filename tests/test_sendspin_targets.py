@@ -1,0 +1,117 @@
+"""Application-level Sendspin discovery with isolated connections and real routing."""
+
+import asyncio
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, patch
+
+from aiohttp.test_utils import TestClient, TestServer
+
+from govee_h6870.bridges import SendspinVisualizerBridge
+from govee_h6870.engine import EngineConfig
+from govee_h6870.server import KEY_RUNTIME, create_app
+
+
+class SendspinTargetsTest(unittest.IsolatedAsyncioTestCase):
+    path = "/api/sendspin/targets"
+
+    def setUp(self):
+        self.config = EngineConfig(
+            data_dir=Path(self.enterContext(TemporaryDirectory())), auto_discover=False,
+            sendspin_enabled=True, wled_enabled=False, ddp_port=0, artnet_port=0,
+            devices=[dict(driver="virtual", device_id=k, pixel_count=4) for k in ("a", "b", "lamp")])
+        self.clients = {}
+
+        async def connect(bridge):
+            self.clients[bridge.target_id] = bridge
+            bridge._client = SimpleNamespace(is_time_synchronized=lambda: False, now_us=lambda: 5,
+                                             disconnect=AsyncMock())
+            bridge.connected = True
+            bridge.pairing_token = "secret"
+            await asyncio.Event().wait()
+
+        self.enterContext(patch.object(SendspinVisualizerBridge, "_connection_loop", connect))
+
+    async def catalog(self, web):
+        reply = await web.get(self.path)
+        self.assertEqual(reply.status, 200)
+        self.assertEqual(reply.headers["Cache-Control"], "no-store")
+        data = await reply.json()
+        self.assertNotIn("secret", json.dumps(data))
+        return data
+
+    async def test_reconcile_names_pairing_effects_visibility_removal_and_restart(self):
+        key = "device:lamp"
+        async with TestClient(TestServer(app := create_app(self.config))) as web:
+            runtime = app[KEY_RUNTIME]
+            first = await self.catalog(web)
+            await asyncio.sleep(.01)
+            lamp = self.clients[key]
+            self.assertNotEqual(lamp.data_dir, self.clients[None].data_dir)
+            self.assertNotEqual(lamp.data_dir, self.clients["device:a"].data_dir)
+            token = await web.post(self.path + "/pairing", json={"id": key})
+            self.assertEqual((await token.json())["pairing_token"], "secret")
+            self.assertEqual(token.headers["Cache-Control"], "no-store")
+            self.assertNotIn("secret", await (await web.get("/api/info")).text())
+            group = await runtime.create_group(name="Tree", member_ids=["a", "b"])
+            data = await self.catalog(web)
+            self.assertFalse(self.clients["device:a"].connected)
+            self.assertIs(self.clients[key], lamp)
+            change = dict(id=key, revision=data["revision"], enabled=True, effect="3D Spectrum")
+            for update in ({"speed_mps": 2}, {"enabled": 1}, {"effect": "broken"}, {"origin_id": "missing"},
+                           {"revision": first["revision"]}, {"other": 1}):
+                self.assertEqual((await web.put(self.path, json={**change, **update})).status, 400)
+            self.assertEqual((await web.put(self.path, json=change)).status, 200)
+            await asyncio.sleep(.01)
+            self.assertIsNot(self.clients[key], lamp)
+            self.assertEqual(self.clients[key].data_dir, lamp.data_dir)
+            self.assertFalse(lamp.connected)
+            group_key = "group:" + group.id
+            active = self.clients[group_key]
+            await group.remove()
+            after = await self.catalog(web)
+            self.assertFalse(active.connected)
+            hide = dict(id=key, revision=after["revision"], enabled=False, effect="3D Spectrum")
+            self.assertEqual((await web.put(self.path, json=hide)).status, 200)
+            self.assertEqual((await web.post(self.path + "/pairing", json={"id": key})).status, 404)
+        self.assertFalse(any(bridge.connected for bridge in self.clients.values()))
+        self.clients.clear()
+        async with TestClient(TestServer(create_app(self.config))) as web:
+            lamp, = [t for t in (await self.catalog(web))["targets"] if t["id"] == key]
+            self.assertFalse(lamp["enabled"])
+            self.assertEqual(lamp["effect"], "3D Spectrum")
+            self.assertNotIn(key, self.clients)
+
+    async def test_real_bridge_clock_routes_only_to_the_selected_space_and_stops_when_hidden(self):
+        async with TestClient(TestServer(app := create_app(self.config))) as web:
+            runtime = app[KEY_RUNTIME]
+            result = await runtime.save_space(dict(name="Porch", display_ids=["device:a", "device:b"]),
+                                              revision=(await runtime.space_catalog())["revision"])
+            key = "space:" + result["space_id"]
+            data = await self.catalog(web)
+            await asyncio.sleep(.01)
+            bridge = self.clients[key]
+            bridge._on_visualizer_frames([SimpleNamespace(loudness=64000, spectrum=None,
+                                                          is_downbeat=True, peak_strength=None)])
+            async with asyncio.timeout(3):
+                while True:
+                    row, = [t for t in (await self.catalog(web))["targets"] if t["id"] == key]
+                    if row["playback"]["state"] == "playing":
+                        break
+                    await asyncio.sleep(.02)
+            self.assertEqual(set(row["playback"]["frames"]), {"a", "b"})
+            self.assertFalse(self.clients[None].streaming)
+            self.assertIsNone(runtime.manager.devices["lamp"]._owner)
+            self.assertEqual((await runtime.space_playback())["state"], "idle")
+            hide = dict(id=key, revision=data["revision"], enabled=False)
+            self.assertEqual((await web.put(self.path, json=hide)).status, 200)
+            self.assertTrue(all(d._owner is None for d in runtime.manager.ordered_devices()))
+
+    async def test_globally_disabled_never_connects(self):
+        self.config.sendspin_enabled = False
+        async with TestClient(TestServer(create_app(self.config))) as web:
+            self.assertFalse((await self.catalog(web))["enabled"])
+            self.assertFalse(self.clients)

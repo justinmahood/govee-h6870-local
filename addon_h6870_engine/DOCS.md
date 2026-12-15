@@ -82,6 +82,8 @@ Choose a mode under **Control → Music & External Sync** for each strand. Home 
 
 ### Sendspin
 
+**Spaces → Music Assistant** lists individual display and space clients. Link the destination to a speaker in Music Assistant. Each has its own pairing token, identity and effect. Use **Displays & spaces only** on a device to allow targeted Sendspin without enabling whole-engine music or external pixel streams. The original client remains available with the configured `sendspin_name`. For that client, use these steps.
+
 1. Select **Sendspin (Clock + Art)**.
 2. Copy the `SP:...` token from **Control** and paste it into Music Assistant. Keep the token private.
 3. If needed, click **Reconnect** and group **Christmas Tree Lights** with your speakers. Use **Sendspin Sync Offset** to adjust the timing.

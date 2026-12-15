@@ -246,7 +246,9 @@ Inspect `plan.layout()["outputs"]` before starting a subset. If `selected` is le
 
 ## Coordinate music across displays
 
-Arm one display or a saved space with `audio_source="sendspin"`. A single producer supplies the whole engine. If a Sendspin bridge is already running, use its channel and omit the `audio_input` block below. This example provides a test beat through the same public interface.
+For independent producers, get target IDs from `await engine.music_catalog()`. Use `async with engine.target_audio_input(target_id, effect="Bass Pulse") as channel` and `await channel.push(audio)` for each live sample. Call `await channel.release()` when playback stops. The application server reserves inputs for published Music Assistant displays. Avoid opening a second producer on the same target.
+
+For the whole-engine producer, arm one display or a saved space with `audio_source="sendspin"`. A single producer supplies this shared input. If a Sendspin bridge is already running, use its channel and omit the `audio_input` block below. This example provides a test beat through the same public interface.
 
 ```python
 catalog = await engine.space_catalog()

@@ -65,6 +65,23 @@ If a device disconnects, a manual color change takes over or another input wins 
 
 ## Sync a display or space to music
 
+### Choose lights from Music Assistant
+
+Open **Spaces → Music Assistant**. With Sendspin enabled, the server publishes each live group, standalone device, complete named display and saved space as a separate Music Assistant display. For a two-strand tree, select the tree group directly. Both strands follow one coordinated animation using the current group map.
+
+1. Expand a destination. Choose **Bass Pulse**, **3D Spectrum** or **Album Pulse** and save. For Bass Pulse you can also set the starting display and travel speed.
+2. If a device blocks music, select **Allow displays & spaces** for that device. This permits targeted sync while keeping automatic whole-engine music, WLED and DDP off. Manual off still takes priority.
+3. In Music Assistant, link that display to the speaker or playback group you want it to follow. If pairing is required, use **Show pairing token** on that destination. Keep tokens private.
+4. Start music. The panel reports which destination is playing. Changing songs or stopping playback releases the lights when the stream ends. You can close the browser.
+
+A space takes priority over its member displays. Other displays can keep playing independently. Two selections at the same priority that share hardware take turns. A display using part of a device can still be previewed or played manually. For automatic music, include the entire device in a single selection.
+
+**Hidden displays and devices** contains the individual strands and any saved copy using exactly the same lights as a live group. You can expose these separately. A saved copy keeps its original positions. Select the live group to follow future scans. Renaming a destination keeps its pairing. Hiding it disconnects its client and preserves its settings and identity on disk.
+
+### Use the original whole-engine connection
+
+The original **Christmas Tree Lights** client remains available for existing links, group visualizers and speech. To direct that input to a temporary selection, use the controls below.
+
 1. In **Spaces**, choose a display, several displays or a saved space. Tap **Music · Sendspin**.
 2. Choose **Bass Pulse** and tap **Play preview**. A synthetic 120 BPM beat plays on the canvas for four seconds. No music server or device connection is needed.
 3. With several displays selected, choose **Pulse from** to set the starting point. For example, set the origin to your tree and the speed to 3 m/s. A light three meters from the tree's base receives the pulse one second later. Check the positions and sizes in meters before judging the timing.
@@ -116,6 +133,7 @@ For fixed views, open **Advanced Settings & Classic Tripod Mode → Start Tripod
 
 In **Control → Music & External Sync**, select the priority for each strand. Home Assistant calls this **Live Sync Priority**.
 
+- **Displays & spaces only** accepts scoped Sendspin playback on the device.
 - **Sendspin (Clock + Art)** gives [Music Assistant](../addon_h6870_engine/DOCS.md#sendspin) first priority, followed by DDP or Art-Net, then WLED AudioSync.
 - **WLED Sync / DDP** lets external pixels take priority over AudioSync and excludes Sendspin.
 - **Off (Manual)** blocks automatic takeover. Explicit commands, including Virtual WLED JSON writes, still work. The group setting controls group music only. Set individual members to manual to block automatic inputs on those strands.
