@@ -242,10 +242,12 @@ def _assembly_fields(values: dict, devices: list[dict], previous: DisplayAssembl
     if fields.get("offsets", {}).keys() - set(ids):
         raise ValueError("Only selected devices can have offsets")
     if fields["arrangement"] == "joint_camera_map" and (
-        previous is None or previous.joint_points is None or ids != previous.device_ids
+        previous is None or previous.joint_points is None or tuple(ids) != previous.device_ids
     ):
         raise ValueError("Scan these devices in this order before using their joint map")
-    if previous and fields.get("offsets") == previous.offsets:
+    if previous and "offsets" in fields and {
+        k: tuple(round(float(c), 3) for c in v) for k, v in fields["offsets"].items()
+    } == dict(previous.offsets):
         del fields["offsets"]
     return fields
 
