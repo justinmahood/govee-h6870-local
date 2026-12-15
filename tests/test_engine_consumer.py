@@ -290,6 +290,23 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await wall.virtual_frame(), ((14, 80, 11),))
             self.assertEqual(await desk.virtual_frame(), ((0, 0, 0),) * 12)
 
+    async def test_music_preview_and_armed_sendspin_session_use_the_installed_renderer(self):
+        async with engine.EngineRuntime(self.config) as runtime:
+            draft = dict(display_ids=["device:desk"])
+            catalog = await runtime.space_catalog()
+            plan = await runtime.compile_space(draft)
+            for effect in catalog["music_effects"]:
+                self.assertEqual(len(plan.preview(effect)), 4 * catalog["preview_fps"] * 3 * 12)
+                armed = await runtime.start_space(draft, revision=plan.revision, effect=effect,
+                                                  audio_source="sendspin")
+                self.assertEqual(armed["state"], "waiting")
+                async with runtime.audio_input() as audio:
+                    await audio.push(AudioState(playing=True, bass=0.9, album_colors=[(15, 60, 140)]))
+                    await self.wait_playback(runtime, "playing")
+                    self.assertTrue(any(any(rgb) for rgb in await runtime.devices["desk"].virtual_frame()))
+                self.assertEqual((await runtime.space_playback())["state"], "waiting")
+                await runtime.stop_space(armed["session_id"])
+
     async def test_playback_shutdown_drains_writers_and_releases_all_leases(self):
         async with engine.EngineRuntime(self.config) as runtime:
             draft = dict(display_ids=["device:desk"])

@@ -676,9 +676,10 @@ class SpatialMusicRenderer:
         self._high = self._peak = False
         self._beat = 0
 
-    def render(self, audio: AudioState, now: float) -> list[RGB]:
+    def observe(self, audio: AudioState, now: float) -> None:
+        """Record short beats at input time, even between two output frames."""
         if self.effect != self.PULSE:
-            return self._engine.render(self.effect, audio, self._points, (), now)
+            return
         palette = audio.album_colors or PALETTES["Christmas Classic"]
         high = audio.bass >= 0.62
         peak = audio.peak_flash >= 0.5 or audio.downbeat_flash >= 0.55
@@ -693,6 +694,11 @@ class SpatialMusicRenderer:
                 del self._colors[:128]
         self._high, self._peak = high, peak
 
+    def render(self, audio: AudioState, now: float) -> list[RGB]:
+        if self.effect != self.PULSE:
+            return self._engine.render(self.effect, audio, self._points, (), now)
+        self.observe(audio, now)
+        palette = audio.album_colors or PALETTES["Christmas Classic"]
         ambient = scale_rgb(palette[0], 0.035 + 0.1 * audio.loudness)
         frame = []
         for delay in self._delays:

@@ -1051,7 +1051,8 @@ class ManagedDevice:
             return None
         if not first and (self._owner != key or not self.has_lease(key)):
             return None
-        if not self._push_live_frame(sample, source, "stream", label, 2.5):
+        mode = "music" if source.coordinated else "stream"
+        if not self._push_live_frame(sample, source, mode, label, 2.5):
             return None
         return self._control_revision, self.next_frame_time(key)
 
@@ -1423,6 +1424,8 @@ class DeviceManager:
         self._state_lock = threading.RLock()  # Serialize device & group registration.
         self._groups_io_lock = threading.Lock()  # Serialize groups.json persistence across threads.
         self.request_readback: Callable[[ManagedDevice], None] | None = None
+        self.route_audio: Callable[[AudioState, str, float], set[str]] | None = None
+        self.pause_audio: Callable[[str], None] | None = None
         self._inventory: tuple[ManagedDevice, ...] = ()
         self._group_order: tuple[StrandGroup, ...] = ()
         self._loop: asyncio.AbstractEventLoop | None = None
@@ -1516,26 +1519,40 @@ class DeviceManager:
     def broadcast_wled_status(self, status: dict[str, Any]) -> None:
         self.broadcast("wled_status", {"wled": status})
 
-    def push_music_audio_groups(self, audio: AudioState, source: str, now: float) -> set[str]:
+    def push_music_audio_groups(self, audio: AudioState, source: str, now: float,
+                                *, reserved: set[str] | None = None) -> set[str]:
         """Render music once per group and return claimed strand IDs."""
         claimed: set[str] = set()
         groups = self.ordered_groups()
+        speaking: set[str] = set()
         if source == "sendspin":
             # Retire expired overrides before any overlapping target tests eligibility.
             for dev in self.ordered_devices():
+                # Never wait for an ordinary spatial writer's I/O lock on the
+                # audio thread. A targeted announcement still takes precedence.
+                if reserved and dev.id in reserved and dev._speech_override is None:
+                    continue
                 try:
                     dev.expire_speech(now)
+                    if reserved and dev.active_speech_mood(now):
+                        reserved.discard(dev.id)
                 except OSError as exc:
                     _LOGGER.debug("Could not restore %s after speech: %s", dev.id, exc)
             speaking = {group.id for group in groups if group.prepare_speech(now)}
             groups.sort(key=lambda group: group.id not in speaking)
         for group in groups:
-            claimed.update(group.render_and_push_music(audio, source, now, exclude=claimed))
-        return claimed
+            exclude = claimed
+            if reserved and group.id not in speaking:
+                if reserved.issuperset(group.member_ids):
+                    continue
+                exclude = claimed | reserved
+            claimed.update(group.render_and_push_music(audio, source, now, exclude=exclude))
+        return claimed | reserved if reserved else claimed
 
     def push_music_audio(self, audio: AudioState, source: str, now: float) -> None:
         """Route one audio snapshot through unified canvases and remaining strands."""
-        claimed = self.push_music_audio_groups(audio, source, now)
+        reserved = self.route_audio(audio, source, now) if self.route_audio else None
+        claimed = self.push_music_audio_groups(audio, source, now, reserved=reserved)
         for dev in self.ordered_devices():
             if dev.id not in claimed:
                 try:
@@ -1548,6 +1565,10 @@ class DeviceManager:
         # A failed restore must not strand the other leases. Release unified
         # sessions before direct inputs, in their original inventory order.
         with ExitStack() as releasing:
+            if self.pause_audio:
+                # Retire previous group and direct leases before the spatial
+                # session restores its baseline and rearms for another song.
+                releasing.callback(self.pause_audio, source_id)
             for dev in reversed(self.ordered_devices()):
                 releasing.callback(dev.release_realtime_source, source_id)
             for grp in reversed(self.ordered_groups()):

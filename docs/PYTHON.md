@@ -244,6 +244,28 @@ Start returns while outputs connect. Check `state` for `playing` or `failed` and
 
 Inspect `plan.layout()["outputs"]` before starting a subset. If `selected` is less than `total` for any device, the engine rejects playback unless you explicitly pass `blackout_unselected=True`. That sends black to all unselected slots on the affected controllers. An unrelated controller receives no commands.
 
+## Coordinate music across displays
+
+Arm one display or a saved space with `audio_source="sendspin"`. A single producer supplies the whole engine. If a Sendspin bridge is already running, use its channel and omit the `audio_input` block below. This example provides a test beat through the same public interface.
+
+```python
+catalog = await engine.space_catalog()
+music = await engine.start_space(
+    space_id, revision=catalog["revision"], audio_source="sendspin",
+    effect="Bass Pulse", origin_id="device:tree", speed_mps=2,
+)
+try:
+    async with engine.audio_input("sendspin") as channel:
+        await channel.push(AudioState(playing=True, bass=1, album_colors=[(255, 110, 20)]))
+        await asyncio.sleep(2)
+        await channel.release()
+    print(await engine.space_playback())  # waiting for the next stream
+finally:
+    await engine.stop_space(music["session_id"])
+```
+
+Use the selected display ID for `origin_id`, or omit it for the first display. Each device must allow Sendspin in Live Sync. The session waits without opening streams until audio arrives. Release restores the prior engine settings and clears beats in flight. Stop disarms the selection. Ordinary music routing continues for other devices throughout.
+
 ## Calibrate from fixed camera angles
 
 Use a device or group that supports calibration and provide a `detect()` callback for the camera. Virtual devices cannot display calibration patterns. For each angle, use a unique session ID when addressing the raw controller pixels. Use the same ID through release. On groups the indices continue across strands in member order. Group snapshots and live scan descriptions expose the raw counts as `calibration_counts`. A 12-pixel one-to-one strip followed by an H6870 gives `[12, 243]`. The H6870 starts at raw address 12, which lights logical LEDs 12 and 13. The combined map has 262 LEDs and the legacy `razer_count` field reports 255 scan addresses. For groups with custom layouts, capture each strand to give the solver local points for interpolation. Live reconstruction needs multi-view points on each such strand. The camera application supplies normalized image coordinates for visible pixels.

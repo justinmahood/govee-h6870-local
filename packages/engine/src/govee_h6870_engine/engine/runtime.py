@@ -406,6 +406,8 @@ class EngineRuntime:
         self._displays = DisplayStore(self.manager)
         self._spaces = SpaceStore(self._displays)
         self._playback = SpacePlayback(self._spaces)
+        self.manager.route_audio = self._playback.route_audio
+        self.manager.pause_audio = self._playback.pause_audio
         self._lifecycle = asyncio.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._closed = False
@@ -653,6 +655,7 @@ class EngineRuntime:
     async def start_space(
         self, selection: str | Mapping[str, Any], *, revision: str, effect: str = WAVE,
         speed_mps: float | None = None, blackout_unselected: bool = False,
+        audio_source: str | None = None, origin_id: str | None = None,
     ) -> dict[str, Any]:
         """Start one engine-owned playback session using the preview's exact routing."""
         self.require_running()
@@ -660,7 +663,7 @@ class EngineRuntime:
         key = f"space:{uuid4().hex}"
         try:
             return await self._call(lambda: self._playback.start(
-                key, snapshot, revision, effect, speed_mps, blackout_unselected,
+                key, snapshot, revision, effect, speed_mps, blackout_unselected, audio_source, origin_id,
             ))
         except asyncio.CancelledError:
             await drain(asyncio.to_thread(self._playback.close, only=key))

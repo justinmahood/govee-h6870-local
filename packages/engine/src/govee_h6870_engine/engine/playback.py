@@ -7,6 +7,7 @@ import threading
 import time
 
 from ..rendering import Frame
+from ..rendering.audio import AudioState, SpatialMusicRenderer
 from ..rendering.spatial import EffectRenderer
 from .arbiter import FrameSource
 from .device_manager import ManagedDevice
@@ -15,23 +16,46 @@ from .placement import LayoutConflictError
 from .spaces import WAVE, SpacePlan, SpaceStore
 from .streaming import StreamEvent, StreamRunner
 
+_AUDIO_TIMEOUT = 2.5
+
 
 class _Timeline:
     """Sample once per tick on demand. A late driver always gets the latest frame."""
 
-    def __init__(self, render: EffectRenderer, fps: int) -> None:
+    def __init__(self, render: EffectRenderer | SpatialMusicRenderer, fps: int) -> None:
         self._render = render
         self._fps = fps
         self._lock = threading.Lock()
         self._origin = time.monotonic()
         self._tick = -1
         self._frame: Frame = ()
+        self._audio: AudioState | None = None
+
+    def push(self, audio: AudioState, now: float) -> None:
+        with self._lock:
+            assert isinstance(self._render, SpatialMusicRenderer)
+            # AudioInput already detached the packet. Retain only the newest
+            # features and timestamp beat edges before any driver handshake.
+            self._render.observe(audio, now)
+            self._audio = audio
+
+    def reset(self) -> None:
+        with self._lock:
+            assert isinstance(self._render, SpatialMusicRenderer)
+            self._render.reset()
+            self._audio = None
+            self._tick = -1
 
     def sample(self) -> Frame:
         with self._lock:
-            tick = int((time.monotonic() - self._origin) * self._fps)
+            now = time.monotonic()
+            tick = int((now - self._origin) * self._fps)
             if tick != self._tick:
-                self._frame = self._render(tick / self._fps)
+                if isinstance(self._render, SpatialMusicRenderer):
+                    assert self._audio is not None
+                    self._frame = self._render.render(self._audio, now)
+                else:
+                    self._frame = self._render(tick / self._fps)
                 self._tick = tick
             return self._frame
 
@@ -43,29 +67,39 @@ class _Output:
     pacer: FramePacer
     slots: list[int | None]
     frames: int = 0
+    active: bool = False
 
 
 class _Session:
     def __init__(self, spaces: SpaceStore, source: FrameSource, plan: SpacePlan, outputs: list[_Output],
-                 effect: str, speed_mps: float | None, render: EffectRenderer) -> None:
+                 effect: str, speed_mps: float | None, render: EffectRenderer | SpatialMusicRenderer,
+                 origin_id: str | None) -> None:
         self._manager = spaces.displays.manager
         self.source = source
         self._outputs = outputs
         self._timeline = _Timeline(render, max(o.device.max_fps for o in outputs))
         self._lock = threading.RLock()
         self.done = threading.Event()
-        self._remaining = len(outputs)
+        self._paused = threading.Event()
+        self._last_audio = 0.0
+        self._remaining = 0
         self._state = "starting"
         self._error: str | None = None
         self._display_ids = [key for key, _ in plan.spans]
         self._effect = effect
         self._speed = (speed_mps or 1.0) if effect == WAVE else None
         self._label = f"Wave · {self._speed:g} m/s" if self._speed else effect
+        self._origin_id = origin_id
+        if isinstance(render, SpatialMusicRenderer):
+            self._speed = render.speed_mps
+            self._label = f"Sendspin · {effect}"
 
     def status(self) -> dict:
         with self._lock:
             return {"state": self._state, "session_id": self.source.session_id,
                     "display_ids": list(self._display_ids), "effect": self._effect,
+                    "audio_source": self.source.kind if self.source.coordinated else None,
+                    "origin_id": self._origin_id,
                     "speed_mps": self._speed, "error": self._error,
                     "frames": {o.device.id: o.frames for o in self._outputs}}
 
@@ -75,6 +109,43 @@ class _Session:
 
     def start(self) -> dict:
         with self._lock:
+            if self.source.coordinated:
+                self._publish("waiting")
+                self._paused.set()
+                return self.status()
+            return self._launch()
+
+    def feed(self, audio: AudioState, now: float) -> set[str]:
+        with self._lock:
+            if self._state in ("stopped", "stopping", "failed"):
+                return set()
+            reserved = {o.device.id for o in self._outputs}
+            if not audio.playing:
+                self._pause()
+            elif self._state != "pausing":
+                if self._state == "waiting":
+                    # Fail the whole selection before waking its peers. The
+                    # writer checks again under each device's lock on delivery.
+                    for output in self._outputs:
+                        device = output.device
+                        if (device._closed or output.revision != device._control_revision
+                                or device.sync_source != self.source.kind):
+                            self._cancel(f"Control changed on {device.name}")
+                            return reserved
+                self._last_audio = now
+                self._timeline.push(audio, now)
+                if self._state == "waiting":
+                    self._launch()
+            return reserved
+
+    def _launch(self) -> dict:
+        with self._lock:
+            self._paused.clear()
+            self._remaining = len(self._outputs)
+            for output in self._outputs:
+                if output.pacer.stopped:
+                    output.pacer = FramePacer(output.device.stream_fps)
+                output.active = False
             self._publish("starting")
             for i, output in enumerate(self._outputs):
                 try:
@@ -88,11 +159,25 @@ class _Session:
                     break
             return self.status()
 
+    def _pause(self) -> None:
+        if self._state in ("starting", "playing"):
+            self._publish("pausing")
+            for output in self._outputs:
+                output.pacer.stop()
+
+    def pause(self) -> None:
+        with self._lock:
+            self._pause()
+        self._paused.wait()
+
     def _cancel(self, error: str | None = None) -> None:
         with self._lock:
             if self.done.is_set():
                 return
             self._error = self._error or error
+            if self._state == "waiting":
+                self._finish()
+                return
             if self._state != "stopping":
                 for output in self._outputs:
                     output.pacer.stop()
@@ -104,6 +189,11 @@ class _Session:
         return self.status()
 
     def _finish(self) -> None:
+        self._paused.set()
+        if self._state == "pausing":
+            self._timeline.reset()
+            self._publish("waiting")
+            return
         self._publish("failed" if self._error else "stopped")
         self.done.set()
 
@@ -115,21 +205,30 @@ class _Session:
             if event == "failed":
                 self._cancel(f"Playback failed on {device.name}")
 
+        def inactive() -> bool:
+            if self.source.coordinated:
+                with self._lock:
+                    if time.monotonic() - self._last_audio > _AUDIO_TIMEOUT:
+                        self._pause()
+            return pacer.stopped
+
         def sample() -> Frame | None:
-            if pacer.stopped:
+            if inactive():
                 return None
             colors = self._timeline.sample()
             return [colors[i] if i is not None else (0, 0, 0) for i in output.slots]
 
         def step(_elapsed: float) -> float | None:
+            if inactive():
+                return None
             # Never hold the timeline or session lock across device I/O.
             try:
                 delivered = device.push_playback_frame(
-                    sample, self.source, self._label, output.revision, first=not output.frames, pacer=pacer,
+                    sample, self.source, self._label, output.revision, first=not output.active, pacer=pacer,
                 )
             except OSError:
                 # Only retry established streams. A first failure may be a busy bridge.
-                if output.frames:
+                if output.active:
                     raise
                 self._cancel(f"Could not start playback on {device.name}")
                 return None
@@ -141,7 +240,8 @@ class _Session:
             pacer.fps = device.stream_fps
             with self._lock:
                 output.frames += 1
-                if output.frames == 1 and self._state == "starting" and all(o.frames for o in self._outputs):
+                output.active = True
+                if self._state == "starting" and all(o.active for o in self._outputs):
                     self._publish("playing")
             return deadline
 
@@ -149,7 +249,12 @@ class _Session:
             StreamRunner(pacer, self._lock, report).run(step)
         finally:
             try:
-                device.release_realtime_source(key)
+                with device._state_lock:
+                    changed = device._closed or (output.revision != device._control_revision and device._owner != key)
+                    device.release_realtime_source(key)
+                    output.revision = device._control_revision
+                if changed and self._state == "pausing":
+                    self._cancel(f"Control changed on {device.name}")
             except Exception:
                 self._cancel(f"Could not restore {device.name}")
             with self._lock:
@@ -175,7 +280,8 @@ class SpacePlayback:
             raise LayoutConflictError("Stop the current playback first")
 
     def start(self, key: str, selection: str | dict, revision: str, effect: str,
-              speed_mps: float | None, blackout_unselected: bool) -> dict:
+              speed_mps: float | None, blackout_unselected: bool, audio_source: str | None,
+              origin_id: str | None) -> dict:
         if not isinstance(revision, str) or not revision:
             raise ValueError("Provide the space catalog revision")
         if type(blackout_unselected) is not bool:
@@ -186,8 +292,18 @@ class SpacePlayback:
         # handle, even if a different controller is given the same ID.
         devices = {d.id: (d, d._control_revision) for d in self._spaces.displays.manager.ordered_devices()}
         plan = self._spaces.compile(selection, revision)
-        render = plan.renderer(effect, speed_mps=speed_mps)
-        source = FrameSource("space", key, override="stream")
+        if audio_source is None:
+            if origin_id is not None:
+                raise ValueError("A pulse origin requires a music effect")
+            render = plan.renderer(effect, speed_mps=speed_mps)
+            source = FrameSource("space", key, override="stream")
+        elif audio_source == "sendspin":
+            render = plan.music_renderer(effect, speed_mps=speed_mps, origin_id=origin_id)
+            if effect == SpatialMusicRenderer.PULSE and origin_id is None:
+                origin_id = plan.spans[0][0]
+            source = FrameSource(audio_source, key, coordinated=True)
+        else:
+            raise ValueError("Choose Sendspin for spatial music playback")
         outputs = []
         for device_id, count, pairs in plan.routes:
             if len(pairs) != count and not blackout_unselected:
@@ -196,6 +312,8 @@ class SpacePlayback:
                 raise LayoutConflictError("Outputs changed. Reload before playing.")
             device, stamp = devices[device_id]
             with device._state_lock:
+                if source.coordinated and source.priority_for(device._arbiter.policy) is None:
+                    raise LayoutConflictError(f"Enable Sendspin in Live Sync for {device.name} first")
                 if stamp != device._control_revision or not device.can_accept_source(source):
                     raise LayoutConflictError(f"{device.name} is busy, unavailable or manually turned off")
                 slots: list[int | None] = [None] * count
@@ -204,8 +322,22 @@ class SpacePlayback:
                 outputs.append(_Output(device, stamp, FramePacer(device.stream_fps), slots))
         with self._lock:
             self._check_idle()
-            self._session = _Session(self._spaces, source, plan, outputs, effect, speed_mps, render)
+            self._session = _Session(self._spaces, source, plan, outputs, effect, speed_mps, render, origin_id)
             return self._session.start()
+
+    def _listener(self, source: str) -> _Session | None:
+        with self._lock:
+            session = self._session
+            return session if session and session.source.coordinated and session.source.kind == source else None
+
+    def route_audio(self, audio: AudioState, source: str, now: float) -> set[str]:
+        session = self._listener(source)
+        return session.feed(audio, now) if session else set()
+
+    def pause_audio(self, source: str) -> None:
+        session = self._listener(source)
+        if session:
+            session.pause()
 
     def stop(self, key: str) -> dict:
         if not isinstance(key, str) or not key:

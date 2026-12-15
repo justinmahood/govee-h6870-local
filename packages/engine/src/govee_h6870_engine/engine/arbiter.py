@@ -33,6 +33,7 @@ class FrameSource:
     session_id: str
     group_id: str | None = None
     override: Literal["speech", "designer", "mapper", "stream"] | None = None
+    coordinated: bool = False
 
     @classmethod
     def music(cls, source: str, group_id: str | None = None, *, speech: bool = False) -> FrameSource:
@@ -47,6 +48,8 @@ class FrameSource:
             return {"mapper": 40, "designer": 30, "stream": 5}[self.override]
         if self.kind not in policy:
             return None
+        if self.coordinated and self.kind == "sendspin":
+            return policy[self.kind] + 2
         # Prefer unified rendering of the same input without crossing the next
         # transport's priority (in particular, AudioSync must still yield to DDP).
         return policy[self.kind] + int(self.group_id is not None)

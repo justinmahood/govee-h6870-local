@@ -7,7 +7,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.engine import EngineRuntime, RuntimeConfig, SpacePlan
+from govee_h6870.engine import AudioState, EngineRuntime, LayoutConflictError, RuntimeConfig, SpacePlan
 
 
 class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
@@ -34,6 +34,124 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
             while not condition(status := await self.runtime.space_playback()):
                 await asyncio.sleep(0.01)
         return status
+
+    async def arm(self, **kwargs):
+        return await self.runtime.start_space(self.selection, revision=self.revision, effect="Bass Pulse",
+                                              audio_source="sendspin", speed_mps=2, **kwargs)
+
+    async def test_wait_play_pause_restart_stop_and_normal_group_fallback(self):
+        group = await self.runtime.create_group(name="Tree", member_ids=["left", "right"])
+        self.revision = (await self.runtime.space_catalog())["revision"]
+        original = [(80, 40, 20), (10, 35, 45)]
+        for target, rgb in zip((self.left, self.right), original):
+            await target.command({"rgb": list(rgb), "brightness": 100})
+        status = await self.arm(origin_id="device:right")
+        key = status["session_id"]
+        self.assertEqual(status["state"], "waiting")
+        self.assertEqual(status["origin_id"], "device:right")
+        self.assertFalse(any(status["frames"].values()))
+        self.assertEqual(self.outputs[0].last_frame, (original[0],))
+        beat = AudioState(playing=True, bass=1, album_colors=[(0, 255, 0)])
+        async with self.runtime.audio_input() as audio:
+            for _ in range(2):
+                await audio.push(beat)
+                playing = await self.wait_for(lambda s: s["state"] == "playing")
+                self.assertEqual(playing["session_id"], key)
+                self.assertEqual(playing["audio_source"], "sendspin")
+                self.assertEqual([d._owner for d in self.runtime.manager.ordered_devices()], [key, key])
+                self.assertGreater(self.outputs[1].last_frame[0][1], self.outputs[0].last_frame[0][1])
+                await audio.release()
+                self.assertEqual((await self.runtime.space_playback())["state"], "waiting")
+                self.assertEqual([d.last_frame[0] for d in self.outputs], original)
+            self.assertEqual((await self.runtime.stop_space(key))["state"], "stopped")
+            await audio.push(beat)
+            self.assertTrue((await group.snapshot())["effect"].startswith("Music (Tree)"))
+
+    async def test_active_group_continues_only_on_unselected_members(self):
+        other = await self.runtime.add_device(dict(driver="virtual", device_id="other", pixel_count=1))
+        group = await self.runtime.create_group(name="All", member_ids=["left", "right", "other"])
+        self.revision = (await self.runtime.space_catalog())["revision"]
+        manager = self.runtime.manager
+        beat = AudioState(playing=True, bass=1)
+        async with self.runtime.audio_input() as audio:
+            await audio.push(beat)
+            group_key = manager.devices["other"]._owner
+            self.assertEqual(manager.devices["left"]._owner, group_key)
+            self.assertIn(group.id, group_key)
+            session = await self.arm()
+            await audio.push(beat)
+            await self.wait_for(lambda s: s["state"] == "playing")
+            self.assertEqual(manager.devices["left"]._owner, session["session_id"])
+            self.assertEqual(manager.devices["other"]._owner, group_key)
+            self.assertEqual((await other.snapshot())["mode"], "music")
+            await audio.release()
+            self.assertEqual((await self.runtime.space_playback())["state"], "waiting")
+            self.assertTrue(all(d._owner is None for d in manager.ordered_devices()))
+
+    async def test_stalled_output_does_not_hold_audio_or_erase_short_beats(self):
+        await self.runtime.create_group(name="Existing", member_ids=["left", "right"])
+        self.revision = (await self.runtime.space_catalog())["revision"]
+        for device in (self.left, self.right):
+            await device.command({"brightness": 100})
+        waiting, resume = threading.Event(), threading.Event()
+        connect = self.outputs[1].ensure_stream
+
+        def slow(brightness):
+            waiting.set()
+            if not resume.wait(3):
+                raise TimeoutError()
+            connect(brightness)
+
+        async with self.runtime.audio_input() as audio:
+            with (patch("govee_h6870.engine.playback.time") as clock,
+                  patch("govee_h6870.engine.inputs.time") as inputs,
+                  patch.object(self.outputs[1], "ensure_stream", side_effect=slow)):
+                clock.monotonic.return_value = inputs.monotonic.return_value = 10.0
+                await self.arm()
+                try:
+                    await audio.push(AudioState(playing=True, peak_flash=1, album_colors=[(255, 0, 0)]))
+                    await self.wait_for(lambda s: waiting.is_set() and s["frames"]["left"] >= 2)
+                    self.assertEqual(self.outputs[0].last_frame, ((255, 0, 0),))
+                    inputs.monotonic.return_value = 10.1
+                    await asyncio.wait_for(audio.push(AudioState(playing=True, album_colors=[(0, 0, 255)])), 1)
+                    clock.monotonic.return_value = 10.5
+                    await self.wait_for(lambda s: self.outputs[0].last_frame[0][2] > 0)
+                finally:
+                    resume.set()
+                await self.wait_for(lambda s: s["state"] == "playing")
+                self.assertEqual(self.outputs[1].last_frame, ((255, 0, 0),))
+                clock.monotonic.return_value = 13.0
+                await self.wait_for(lambda s: s["state"] == "waiting")
+                self.assertFalse(any(d._owner for d in self.runtime.manager.ordered_devices()))
+
+    async def test_sync_policy_speech_and_unrelated_audio_channel(self):
+        await self.right.command({"sync_source": "off"})
+        with self.assertRaisesRegex(LayoutConflictError, "Live Sync"):
+            await self.arm()
+        await self.right.command({"sync_source": "sendspin"})
+        await self.arm()
+        beat = AudioState(playing=True, bass=1)
+        async with self.runtime.audio_input() as audio, self.runtime.audio_input("wled_audiosync") as wled:
+            await audio.push(beat)
+            await self.wait_for(lambda s: s["state"] == "playing")
+            await wled.push(beat)
+            await wled.release()
+            self.assertEqual((await self.runtime.space_playback())["state"], "playing")
+            await self.right.arm_speech("santa")
+            await audio.push(beat)
+            await self.wait_for(lambda s: s["state"] == "failed")
+            self.assertEqual((await self.right.snapshot())["effect"], "Speaking: santa")
+
+    async def test_session_never_reclaims_a_manually_changed_light_between_tracks(self):
+        await self.arm()
+        async with self.runtime.audio_input() as audio:
+            await audio.push(AudioState(playing=True))
+            await self.wait_for(lambda s: s["state"] == "playing")
+            await audio.release()
+            await self.right.command({"on": False})
+            await audio.push(AudioState(playing=True))
+            await self.wait_for(lambda s: s["state"] == "failed")
+            self.assertFalse((await self.right.snapshot())["on"])
 
     async def test_stalled_output_joins_current_tick_and_wave_travels_one_meter_in_half_a_second(self):
         waiting, resume = threading.Event(), threading.Event()
