@@ -125,9 +125,23 @@ A camera map helps when the lights are unevenly spaced or the display isn't cone
 3. When **Done** becomes available and you have covered the tree, select it to solve and save the map.
 4. Inspect **Current 3D LED Map** from the front, side and top. Run a stream to check the result. Use **Download .xmodel** for xLights or **Download .json** for the coordinates.
 
+The live counter shows how many independently controlled lights the camera has decoded in at least two views, before filtering. Two bulbs that always light together count once. **Done** means the engine has enough observations to try a solve. Keep scanning from different angles if important areas are still missing.
+
+On the saved map, **2+ views** counts LEDs triangulated from multiple views, including those adjusted during depth repair. **1 view** means the engine estimated depth from nearby lights. **Interpolated** means the engine filled in a position along the strand. A high interpolated count is a reason to try another angle, even when the error is small.
+
+**Unconfirmed readings skipped** counts individual corrected light IDs the engine could not verify in a neighboring burst. A light can have multiple skipped readings. **Depth repairs** counts LEDs adjusted using nearby lights on the same strand because the camera saw them from nearly the same angle. Pause briefly at each viewpoint, then move slowly to a different angle.
+
+**Final error** measures how closely the saved positions line up with the accepted multi-view observations, as a percentage of camera frame height. The median describes the middle observation. The **p95** value means 95% of these observations have that much error or less. Older scans show the solver median from before the final position adjustments.
+
+After you select **Done**, the engine may take extra time to reconstruct a scan with a large gap between camera positions and a high final error. **Camera fit improved on second pass** means it found a smoother path with lower error while keeping at least as many camera views and triangulated LEDs. Both passes use the light positions from the same scan.
+
+If you see **Camera jump**, move more slowly and keep the same lights visible across consecutive views. The engine can skip an isolated bad view and try again. If the final camera path is still inconsistent, the previous map stays active. **Skipped views** counts the views removed for a camera jump. **Positions protected** counts proposed adjustments the engine skipped to preserve observed positions.
+
+Use **Download last scan** to [replay a capture offline](../CONTRIBUTING.md#replay-a-live-scan). Each strand or group keeps one finished live scan with at least two usable views, even if the solver rejected it. Download it before finishing another scan. The file contains decoded light positions and wiring, without photos or video. Cancelling leaves the previous scan intact. Older maps have coordinates only.
+
 For fixed views, open **Advanced Settings & Classic Tripod Mode → Start Tripod Camera**. Start at 0°, hold the camera still through **Capture Angle**, then move to the next indicated angle. Repeat from several sides and select **Solve & Save 3D Map**.
 
-**Clear Captures** clears the tripod observations. **Revert to Cone Spiral** removes the saved map. Export the coordinates before reverting if you want to keep a copy.
+**Clear Captures** clears the tripod observations. **Revert to Cone Spiral** removes the saved map and last live scan. Download both before reverting if you want to keep them.
 
 ## Choose a live input
 

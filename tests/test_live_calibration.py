@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from govee_h6870.engine import CalibrationLayout, DeviceCapabilities, EngineConfig, EngineRuntime, LiveCalibrationSession
+from govee_h6870.effects.mapper_sfm import CameraPathError
 from govee_h6870.protocol import LED_COUNT, RAZER_COUNT
 
 SOLVER = "govee_h6870.engine.live_calibration.solve_sfm_keyframes"
@@ -76,6 +77,35 @@ class TestLiveCalibration(unittest.IsolatedAsyncioTestCase):
                     await scan.finish()
             self.assertEqual(solver.call_count, 2)
         self.assertEqual((await self.group.map_info())["source"], "joint_camera")
+        record = await self.group.calibration_replay()
+        self.assertEqual(record["keyframes"][0]["points"][0], {"index": 0, "u": 2, "v": -1, "conf": 1})
+        self.assertNotIn("member_ids", record)
+        await self.group.update_config({"member_ids": list(self.engine.devices)[::-1]})
+        with self.assertRaisesRegex(ValueError, "strand order"):
+            await self.group.calibration_replay()
+
+    async def test_rejected_finish_preserves_map_and_archives_only_bounded_solver_input(self):
+        self.device.mapper_save_result(solved(count=LED_COUNT))
+        original = self.device.map_file.read_bytes()
+        points = [{"index": i, "u": i / 10, "v": 0.5, "unused": "omit"} for i in range(9)]
+        with patch(SOLVER, side_effect=CameraPathError("Camera position jumped")):
+            async with self.left.live_calibration() as scan:
+                for burst in range(44):
+                    scan.submit_keyframe(points, burst=burst, aspect=1.5)
+                self.assertEqual((await next_event(scan, "preview_status"))["reason"], "camera_path")
+                with self.assertRaisesRegex(ValueError, "jumped"):
+                    await scan.finish()
+        self.assertEqual(self.device.map_file.read_bytes(), original)
+        data = await self.left.calibration_replay()
+        self.assertEqual(data["outcome"], "rejected")
+        self.assertEqual(len(data["keyframes"]), 36)
+        self.assertEqual(data["keyframes"][-1]["burst"], 43)
+        self.assertNotIn("unused", data["keyframes"][0]["points"][0])
+        async with self.left.live_calibration() as scan:
+            scan.submit_keyframe(points)
+            scan.submit_keyframe(points)
+            await scan.cancel()
+        self.assertEqual(await self.left.calibration_replay(), data)
 
     async def test_preview_does_not_block_cancel_or_publish_after_exit(self):
         entered, resume = threading.Event(), threading.Event()
@@ -115,6 +145,8 @@ class TestLiveCalibration(unittest.IsolatedAsyncioTestCase):
             entered, resume = threading.Event(), threading.Event()
 
             def delayed(*args, **kwargs):
+                if kwargs.get("fast_preview"):
+                    raise ValueError("Preview skipped")
                 entered.set()
                 resume.wait(5)
                 return solved(*args, **kwargs)
@@ -122,6 +154,8 @@ class TestLiveCalibration(unittest.IsolatedAsyncioTestCase):
             with patch(SOLVER, delayed):
                 async with self.left.live_calibration() as scan:
                     await next_event(scan, "slot")
+                    for burst in range(2):
+                        scan.submit_keyframe([{"index": i, "u": i / 10, "v": 0.4} for i in range(8)])
                     finish = asyncio.create_task(scan.finish())
                     try:
                         self.assertTrue(await asyncio.to_thread(entered.wait, 2))
@@ -134,6 +168,8 @@ class TestLiveCalibration(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaises(asyncio.CancelledError if cancel else ValueError):
                         await finish
                     self.assertFalse(self.device.map_file.exists())
+                    with self.assertRaises(KeyError):
+                        await self.left.calibration_replay()
 
     async def test_shutdown_waits_for_an_accepted_write_before_release_and_close(self):
         entered, resume = threading.Event(), threading.Event()

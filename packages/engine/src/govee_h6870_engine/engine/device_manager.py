@@ -29,14 +29,14 @@ from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
 from .builtin_drivers import (
     bind_builtin_drivers, builtin_name, builtin_recovery, open_h6870, readback_lock,
 )
-from .camera_map import CalibrationConflictError, camera_metadata, decode_camera_map, encode_layouts
+from .camera_map import CalibrationConflictError, camera_metadata, decode_camera_map, encode_layouts, replay_path
 from .commands import OnboardScenes, normalize_command
 from .config import atomic_write_json
 from .driver_registry import DriverDiscovery, DriverRegistry, close_after_failure, discovery_replies
 from .events import EventBuffer
 from .groups import GroupEdit, StrandGroup
 from .pacing import FramePacer
-from .placement import DisplayPlacement
+from .placement import DisplayPlacement, LayoutConflictError
 from .presets import PresetStore
 from .readback import ReadbackState, read_status
 from .recovery import RecoveryEdit, RecoveryPlan, RecoveryPolicy, observe_reply, plan_edit, valid_deadline
@@ -1285,6 +1285,7 @@ class ManagedDevice:
     def mapper_clear_saved(self) -> None:
         if self._closed:
             return
+        replay_path(self.map_file).unlink(missing_ok=True)
         if self.map_file.is_file():
             self.map_file.unlink()
         self._calibration_revision += 1
@@ -1292,6 +1293,37 @@ class ManagedDevice:
         self._map_meta = {}
         self.has_camera_map = False
         self._notify()
+
+    @serialized
+    def fixture_outputs(self, revision: str | None = None) -> tuple[str, ...]:
+        """Private identities in logical frame order. Reversal belongs to the driver."""
+        if self._closed or not self._placement or self._placement.layout.kind != "area":
+            raise ValueError("Choose an area with editable light positions")
+        if self._placement.stale or (revision is not None and revision != self._placement.revision):
+            raise LayoutConflictError("Light positions changed. Reload before scanning.")
+        ids = self._placement.layout.output_ids
+        return ids[::-1] if self.reverse else ids
+
+    @serialized
+    def fixture_beacon(self, frame: list[RGB], revision: str, source: str, *, arm: bool) -> None:
+        self.fixture_outputs(revision)
+        self.scan_beacon(frame, source, arm=arm)
+
+    @serialized
+    def scan_beacon(self, frame: list[RGB], source: str, *, arm: bool) -> None:
+        if self._closed:
+            raise LayoutConflictError("Device removed during scan")
+        if arm:
+            if self._owner is not None or self.mode == "stream":
+                raise LayoutConflictError("Pause playback before scanning the lights")
+        elif self._owner != source or not self._arbiter.has_lease(source):
+            raise LayoutConflictError("Light control changed. Start a new scan.")
+        request = FrameSource("mapper", source, override="mapper")
+        # Stream ordinary logical frames. Keep one connection for the entire
+        # scan and reduce beacon intensity without changing the user's brightness.
+        colors = [tuple(v // 2 for v in rgb) for rgb in frame]
+        if not self._push_live_frame(lambda: colors, request, "mapper", "", 5, allow_when_off=True):
+            raise LayoutConflictError("The lights are busy")
 
     @serialized
     def set_layout(self, revision: str, points: list | tuple | None) -> dict[str, Any]:

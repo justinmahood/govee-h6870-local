@@ -35,9 +35,26 @@ The HTTP and WebSocket tests open local sockets and mock the physical lights. To
 
 Run `node --check apps/server/src/server/static/app.js` after editing the browser code. Run `node --test tests/test_*.js` for the client tests. The registration and preview test uses an isolated headless Chrome profile with simulated HTTP and WebSocket messages. Set `CHROME_BIN` to the browser executable if Chrome or Chromium is outside the default paths. The browser test skips when no executable is found.
 
+For live mapping changes, run `PYTHONPATH=. python scripts/benchmark_mapper.py`. The benchmark uses the same synthetic 13-view walk for both decoding policies. It assumes clear colors and models a continuing track with consecutive decodes. Use `--seed`, `--loss` and `--flip` to vary observations, missing slots and color misreads. Check decoded counts and wrong IDs alongside median, p95 and the number of placement errors over 0.10 canonical units. The reference cone has unit height and unit base radius. The score aligns yaw using multi-view points and counts each of the 486 raw addresses once. For image detection, tracking and resolution fallback, run `node --test tests/test_mapper_live.js`.
+
+For a separate stress test, run `PYTHONPATH=. python scripts/benchmark_mapper.py --seed 21 --loss 0 --false-corrections 50`. This injects up to 50 incorrect one-bit corrections per view at random image positions using addresses missing from that view. Both policies get the same additions. The decoded totals and wrong ID counts are measured before injection. The skipped corrections and 3D placement errors include the injected readings. With zero loss and no misreads both policies produce the same solver input.
+
 If you change English entity or config-flow strings, update both `custom_components/govee_h6870/strings.json` and `custom_components/govee_h6870/translations/en.json`.
 
 For WLED performance changes, run `PYTHONPATH=. python scripts/benchmark_wled.py` with the server extras installed. It sends DDP to a 250-pixel virtual driver over loopback for five seconds at 40 FPS, then repeats with 100 state reads and 10 brightness writes per second. Compare delivered frames and the 95th percentile absolute deviation from the target frame interval on the same host. Use `--fps` and `--seconds` to vary the load. The 50 FPS engine limit can discard early frames when the sender runs near that limit.
+
+### Replay a live scan
+
+In **3D Map & Setup**, select **Download last scan** after finishing a scan. Run the production solver from the repository root. The output path must be new. This runs offline and leaves the active map and lights alone.
+
+```sh
+PYTHONPATH=. python scripts/replay_mapper.py live-scan.json --output solved.json
+PYTHONPATH=. python scripts/replay_mapper.py solved.json --reference positions.json
+```
+
+For an independent check, measure lights from a fixed camera. Use one pixel location per zero-based raw controller address in original scan order across all strands. For example, the entry for address zero looks like `{"positions":{"0":{"x":140,"y":210}}}`. Include at least five addresses spread across the display, with enough depth variation to fit a camera after excluding any one address. Record a paired light once. The script averages the corresponding 3D coordinates.
+
+For each address the script fits an affine projection on the other addresses and measures the held-out distance in pixels. Compare the median and p95 using the same reference lights, camera and resolution. Perspective and measurement errors also affect this score. You can pass `--reference` directly on a replay or on a saved coordinate map. Add `--h6870` only for all-H6870 maps that lack wiring data. Coordinates alone cannot recover the original keyframes. For older camera trails, the tool assumes adjacent view numbers were consecutive bursts. Treat jump warnings on these exports as estimates. Keep personal captures and reference files out of commits.
 
 ## Control, rendering and headless engine checks
 

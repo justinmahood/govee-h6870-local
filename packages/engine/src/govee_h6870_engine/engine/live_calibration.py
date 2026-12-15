@@ -5,15 +5,21 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from copy import deepcopy
+import json
 import logging
 import math
+import time
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from .._async import drain
 from ..devices import CalibrationLayout
-from ..effects.mapper_sfm import RedBlueCodebook, solve_sfm_keyframes
+from ..effects.beacons import RedBlueCodebook
+from ..effects.fixtures import MAX_FIXTURES, MIN_FIXTURES, solve_fixture_keyframes
+from ..effects.mapper_sfm import CameraPathError, solve_sfm_keyframes
 from ..rendering import RGB
+from .camera_map import encode_layouts, replay_path
+from .config import atomic_write_text
 from .device_manager import ManagedDevice
 from .groups import StrandGroup
 
@@ -21,6 +27,7 @@ if TYPE_CHECKING:
     from .runtime import RuntimeTarget
 
 _LOGGER = logging.getLogger(__name__)
+_MAX_KEYFRAMES = 36
 
 
 def _interval(value: float, *, minimum: int, default: int) -> int:
@@ -59,12 +66,79 @@ def _observations(points: list[dict[str, Any]], count: int) -> list[dict[str, An
     return list(best.values())
 
 
+def decode_replay(data: dict[str, Any]) -> tuple[tuple[CalibrationLayout, ...], list[dict[str, Any]]]:
+    """Validate a versioned scan in its original raw address order for offline solving."""
+    if not isinstance(data, dict) or data.get("format") != "live_video_sfm_v1":
+        raise ValueError("Expected a live scan replay. Download the scan instead of the map.")
+    raw = data.get("calibration_layouts")
+    frames = data.get("keyframes")
+    if not isinstance(raw, list) or not raw or not all(isinstance(item, dict) for item in raw):
+        raise ValueError("Missing scan layouts")
+    layouts = tuple(CalibrationLayout(item.get("pixel_count"), item.get("addresses")) for item in raw)
+    size = sum(layout.address_count for layout in layouts)
+    return layouts, _validate_frames(frames, size)
+
+
+def _validate_frames(frames: Any, size: int) -> list[dict[str, Any]]:
+    if not isinstance(frames, list) or not 2 <= len(frames) <= _MAX_KEYFRAMES:
+        raise ValueError("Invalid number of scan keyframes")
+    clean = []
+    for frame in frames:
+        if not isinstance(frame, dict) or type(frame.get("burst")) is not int:
+            raise ValueError("Invalid scan burst")
+        aspect, points = frame.get("aspect"), frame.get("points")
+        if type(aspect) not in (int, float) or not 0.4 <= aspect <= 3 or not isinstance(points, list):
+            raise ValueError("Invalid scan frame")
+        observations = _observations(points, size)
+        if len(observations) < 6 or observations != points:
+            raise ValueError("Invalid or duplicate scan observations")
+        clean.append({"burst": frame["burst"], "aspect": aspect, "points": observations})
+    return clean
+
+
+def replay_fixtures(data: dict[str, Any]) -> dict[str, Any]:
+    """Re-solve anonymized observations without connecting to a driver."""
+    count = data.get("count")
+    if data.get("format") != "fixture_scan_v1" or type(count) is not int or not MIN_FIXTURES <= count <= MAX_FIXTURES:
+        raise ValueError("Invalid fixture replay")
+    return solve_fixture_keyframes(_validate_frames(data.get("keyframes"), count), count)
+
+
+def read_replay(current: ManagedDevice | StrandGroup) -> dict[str, Any]:
+    """Check membership and wiring under the registration lock. Never export device IDs."""
+    path = replay_path(current.map_file)
+    if not path.is_file():
+        raise KeyError("No saved live scan")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if data.get("outcome") not in ("solved", "rejected") or not isinstance(data.get("captured_at"), str):
+        raise ValueError("Invalid scan metadata")
+    if isinstance(current, ManagedDevice) and data.get("format") == "fixture_scan_v1":
+        outputs = current.fixture_outputs()
+        if data.get("outputs") != list(outputs):
+            raise ValueError("The last scan used a different channel order")
+        return {
+            "format": "fixture_scan_v1", "captured_at": data["captured_at"], "outcome": data["outcome"],
+            "count": len(outputs), "keyframes": _validate_frames(data.get("keyframes"), len(outputs)),
+        }
+    members = current.calibration_members()
+    layouts, frames = decode_replay(data)
+    if (data.get("member_ids") != [d.id for d in members]
+            or layouts != tuple(d.calibration_layout() for d in members)):
+        raise ValueError("The last scan used a different strand order or layout")
+    return {
+        "format": data["format"], "captured_at": data["captured_at"], "outcome": data["outcome"],
+        "keyframes": frames, "calibration_layouts": encode_layouts(layouts),
+    }
+
+
 class LiveCalibrationSession:
     """Use a target's live_calibration context to start one scan on the runtime loop."""
 
+    result_type = "saved"
+
     def __init__(
         self, target: RuntimeTarget, name: str, members: tuple[ManagedDevice, ...],
-        revision: int, layouts: tuple[CalibrationLayout, ...], codebook: RedBlueCodebook, slot_ms: float,
+        revision: int | str, layouts: tuple[CalibrationLayout, ...], codebook: RedBlueCodebook, slot_ms: float,
     ) -> None:
         self._target = target
         self._name = name
@@ -168,7 +242,7 @@ class LiveCalibrationSession:
             burst = self._keyframe_version
         self._keyframe_version += 1
         self._keyframes.append({"burst": burst, "aspect": max(0.4, min(3.0, aspect)), "points": clean})
-        if len(self._keyframes) > 36:
+        if len(self._keyframes) > _MAX_KEYFRAMES:
             self._keyframes.pop(len(self._keyframes) // 2)
         for item in clean:
             index = item["index"]
@@ -196,7 +270,10 @@ class LiveCalibrationSession:
                 solved = await self._solve(preview=True)
                 self._publish("preview", {"type": "preview_3d", "map": solved})
             except ValueError as exc:
-                self._publish("preview", {"type": "preview_status", "message": str(exc)})
+                status = {"type": "preview_status", "message": str(exc)}
+                if isinstance(exc, CameraPathError):
+                    status["reason"] = "camera_path"
+                self._publish("preview", status)
             except Exception:
                 _LOGGER.debug("Live camera preview skipped", exc_info=True)
             # Coalesce views received during this solve into one follow-up,
@@ -309,7 +386,7 @@ class LiveCalibrationSession:
             await drain(release)
 
     async def finish(self) -> dict[str, Any]:
-        """Release the original strands, then solve and commit once to this registration."""
+        """Release original outputs, then finish this scan exactly once."""
         self._target._engine.require_running()
         if not self.active:
             raise ValueError("No active scan session.")
@@ -321,19 +398,103 @@ class LiveCalibrationSession:
         await drain(release)
         if self._error is not None:
             raise self._error
-        try:
-            solved = await self._solve(preview=False)
-        except (ValueError, OverflowError):
-            # An expired registration takes precedence over a failed solve.
-            await self._target._run(lambda _: None)
-            raise
 
-        def commit(current: ManagedDevice | StrandGroup) -> dict[str, Any]:
+        def archive(current: ManagedDevice | StrandGroup, outcome: str) -> None:
             self._check_layouts(current)
             if current._calibration_revision != self._revision:
                 raise ValueError("Calibration changed during the scan. Start a new scan.")
+            if len(self._keyframes) < 2:
+                return
+            replay = {
+                "format": "live_video_sfm_v1",
+                "captured_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "outcome": outcome,
+                "member_ids": [d.id for d in self._members],
+                "calibration_layouts": encode_layouts(self._layouts),
+                "keyframes": self._keyframes,
+            }
+            atomic_write_text(replay_path(current.map_file), json.dumps(replay, separators=(",", ":")))
+
+        try:
+            solved = await self._solve(preview=False)
+        except (ValueError, OverflowError):
+            # Preserve a failed solve for diagnostics without replacing the active map.
+            await self._target._run(lambda current: archive(current, "rejected"))
+            raise
+
+        def commit(current: ManagedDevice | StrandGroup) -> dict[str, Any]:
+            archive(current, "solved")
             if isinstance(current, StrandGroup):
                 return deepcopy(current.mapper_save_result(solved, expected_members=self._members))
             return deepcopy(current.mapper_save_result(solved))
 
         return await self._target._run(commit)
+
+
+class FixtureScan(LiveCalibrationSession):
+    """Capture individually addressable channels using the normal RGB stream."""
+
+    result_type = "draft"
+    _revision: str
+
+    @classmethod
+    async def start(cls, target: RuntimeTarget, revision: str, slot_ms: float) -> FixtureScan:
+        if not isinstance(revision, str) or not revision:
+            raise ValueError("Provide the current layout revision")
+
+        def prepare(current: ManagedDevice | StrandGroup) -> tuple[ManagedDevice, int]:
+            if not isinstance(current, ManagedDevice):
+                raise ValueError("Choose an individual area display")
+            count = len(current.fixture_outputs(revision))
+            if not MIN_FIXTURES <= count <= MAX_FIXTURES:
+                raise ValueError(f"Standalone capture supports {MIN_FIXTURES} to {MAX_FIXTURES} channels")
+            return current, count
+
+        device, count = await target._run(prepare)
+        target._engine.require_running()
+        scan = cls(target, device.name, (device,), revision, (CalibrationLayout.one_to_one(count),),
+                   RedBlueCodebook(count), slot_ms)
+        scan._deadline = scan._loop.time() + 120
+        return scan
+
+    async def _write(self, frame: list[RGB], *, arm: bool = False, rearm: bool = False) -> None:
+        if self._loop.time() >= self._deadline:
+            raise ValueError("Scan timed out. Start a new scan.")
+        device, = self._members
+        await self._target._run(lambda _: device.fixture_beacon(frame, self._revision, self._source, arm=arm))
+
+    def submit_keyframe(
+        self, points: list[dict[str, Any]], *, aspect: float = 4 / 3, burst: int | None = None,
+    ) -> dict[str, Any] | None:
+        if (type(burst) is not int or burst < 0 or
+                (self._keyframes and burst <= self._keyframes[-1]["burst"])):
+            return None
+        return super().submit_keyframe(points, aspect=aspect, burst=burst)
+
+    async def _solve(self, *, preview: bool) -> dict[str, Any]:
+        return await asyncio.to_thread(
+            solve_fixture_keyframes, list(self._keyframes), self._led_count, fast_preview=preview,
+        )
+
+    async def _finish(self, release: asyncio.Task[None]) -> dict[str, Any]:
+        await drain(release)
+        if self._error is not None:
+            raise self._error
+        device, = self._members
+
+        def archive(outcome: str) -> None:
+            ids = device.fixture_outputs(self._revision)
+            if len(self._keyframes) >= 2:
+                atomic_write_text(replay_path(device.map_file), json.dumps({
+                    "format": "fixture_scan_v1", "outputs": list(ids), "outcome": outcome,
+                    "captured_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                    "keyframes": self._keyframes,
+                }, separators=(",", ":")))
+
+        try:
+            draft = await self._solve(preview=False)
+        except (ValueError, ArithmeticError):
+            await self._target._run(lambda _: archive("rejected"))
+            raise
+        await self._target._run(lambda _: archive("solved"))
+        return {**draft, "revision": self._revision}
