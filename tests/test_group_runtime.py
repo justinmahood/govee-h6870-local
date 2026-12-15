@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 from govee_h6870.devices import DeviceCapabilities
 from govee_h6870.effects.audio import AudioState, DEFAULT_VISUALIZER
+from govee_h6870.engine import DisplayCommandError, GroupCommandError
 from govee_h6870.engine.device_manager import DeviceManager
 from govee_h6870.engine.display_assembly import DisplayAssembly, _sanitize_offsets
 from govee_h6870.outputs import H6870Output
@@ -178,7 +179,7 @@ class TestGroupRuntime(unittest.TestCase):
             return {}
 
         self.group.mapper_add_capture(0, [])
-        with patch("govee_h6870.engine.groups.triangulate_captures", triangulate), ThreadPoolExecutor(1) as pool:
+        with patch("govee_h6870.engine.display_runtime.triangulate_captures", triangulate), ThreadPoolExecutor(1) as pool:
             solve = pool.submit(self.group.mapper_solve)
             try:
                 self.assertTrue(entered.wait(2))
@@ -207,7 +208,7 @@ class TestGroupRuntime(unittest.TestCase):
         self.group.apply_command({"kelvin": 3100})
         with (
             patch.object(self.left._output, "capabilities", DeviceCapabilities(250)),
-            patch.dict("govee_h6870.engine.groups.STREAM_EFFECTS", {"probe": lambda *_: fail}),
+            patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"probe": lambda *_: fail}),
         ):
             self.group.apply_command({"effect": "probe"})
             self.group._stream_thread.join(2)
@@ -249,7 +250,7 @@ class TestGroupRuntime(unittest.TestCase):
             client.set_color.assert_called_with(0, 0, 0, kelvin=4100)
 
     def test_music_and_speech_publish_without_saving_transient_state(self):
-        with patch.object(self.manager, "_save_groups", wraps=self.manager._save_groups) as save:
+        with patch.object(self.manager, "_save_displays", wraps=self.manager._save_displays) as save:
             with patch.object(self.manager, "broadcast") as publish:
                 self.group.arm_speech("santa")
                 self.manager.push_music_audio_groups(AudioState(playing=True), "sendspin", time.monotonic())
@@ -349,16 +350,31 @@ class TestGroupRuntime(unittest.TestCase):
     def test_disarm_and_manual_member_override_only_publish_runtime(self):
         self.group.arm_speech()
         self.manager.push_music_audio_groups(AudioState(playing=True), "sendspin", time.monotonic())
-        with patch.object(self.manager, "_save_groups") as save, patch.object(self.manager, "broadcast") as publish:
+        with patch.object(self.manager, "_save_displays") as save, patch.object(self.manager, "broadcast") as publish:
             self.group.disarm_speech()
             save.assert_not_called()
             self.assertEqual(sum(c.args[0] == "group_update" for c in publish.call_args_list), 1)
         self.manager.release_source("sendspin")
         self.group.apply_command({"effect": "3D: Rings"})
-        with patch.object(self.manager, "_save_groups") as save, patch.object(self.manager, "broadcast") as publish:
+        with patch.object(self.manager, "_save_displays") as save, patch.object(self.manager, "broadcast") as publish:
             self.left.apply_command({"on": False})
             self.right.apply_command({"on": False})
             self.group._stream_thread.join(2)
             self.assertEqual(self.group.mode, "off")
             self.assertTrue(any(c.args[0] == "group_update" for c in publish.call_args_list))
             save.assert_not_called()
+
+    def test_legacy_group_helpers_preserve_local_key_errors_and_command_error_alias(self):
+        self.assertIs(DisplayCommandError, GroupCommandError)
+        self.assertNotIn("missing", self.manager.groups)
+        self.assertNotIn(None, self.manager.groups)
+        for key in ("missing", None):
+            for name, op in (
+                ("getitem", lambda k=key: self.manager.groups[k]),
+                ("update_group", lambda k=key: self.manager.update_group(k, {})),
+                ("remove_group", lambda k=key: self.manager.remove_group(k)),
+            ):
+                with self.subTest(op=name, key=key):
+                    with self.assertRaises(KeyError) as ctx:
+                        op()
+                    self.assertEqual(ctx.exception.args, (key,))

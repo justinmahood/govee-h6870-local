@@ -98,7 +98,7 @@ class TestRuntimeSpeech(unittest.IsolatedAsyncioTestCase):
             with (
                 patch("govee_h6870.engine.speech.time") as clock,
                 patch("govee_h6870.engine.device_manager.H6870Device.expire_speech"),
-                patch("govee_h6870.engine.groups.StrandGroup.prepare_speech"),
+                patch("govee_h6870.engine.display_runtime.ManagedDisplay.prepare_speech"),
             ):
                 clock.monotonic.return_value = 10.0
                 stale = await target.arm_speech()

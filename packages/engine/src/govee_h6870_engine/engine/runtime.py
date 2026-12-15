@@ -26,7 +26,7 @@ from .device_manager import DeviceManager, ManagedDevice
 from .display_assembly import validate_assembly_fields
 from .displays import DisplayPlan, DisplayStore
 from .driver_registry import DriverInfo, DriverRegistry
-from .groups import GroupCommandError, StrandGroup
+from .display_runtime import DisplayCommandError, ManagedDisplay
 from .inputs import AudioInput, AudioSource, PixelInput
 from .live_calibration import FixtureScan, LiveCalibrationSession, read_replay
 from .maintenance import maintain_devices
@@ -129,9 +129,9 @@ class EngineNotRunningError(RuntimeError):
 
 
 class RuntimeTarget:
-    """A handle to one device or group for the lifetime of its registration."""
+    """A handle to one device or assembled display for the lifetime of its registration."""
 
-    def __init__(self, engine: EngineRuntime, target: ManagedDevice | StrandGroup) -> None:
+    def __init__(self, engine: EngineRuntime, target: ManagedDevice | ManagedDisplay) -> None:
         self._engine = engine
         self._target = target
 
@@ -148,23 +148,31 @@ class RuntimeTarget:
         return self._target.id
 
     @property
+    def display_id(self) -> str:
+        """Stable selection ID. The local id is kept for device and legacy clients."""
+        return self._target.display_id if isinstance(self._target, ManagedDisplay) else "device:" + self.id
+
+    @property
     def is_virtual(self) -> bool:
         """Driver kind is fixed at registration, even when a write is pending."""
         return isinstance(self._target, ManagedDevice) and self._target.driver_type == "virtual"
 
     def _check_registered(self, manager: DeviceManager) -> None:
-        targets = manager.groups if isinstance(self._target, StrandGroup) else manager.devices
-        if self._target._closed or targets.get(self.id) is not self._target:
+        if isinstance(self._target, ManagedDisplay):
+            registered = manager.displays.get(self.display_id)
+        else:
+            registered = manager.devices.get(self.id)
+        if self._target._closed or registered is not self._target:
             raise KeyError(self.id)
 
-    def _locked(self, action: Callable[[ManagedDevice | StrandGroup], _T]) -> _T:
+    def _locked(self, action: Callable[[ManagedDevice | ManagedDisplay], _T]) -> _T:
         # Close takes this same lock. Never take the inventory lock here:
         # removal holds it while waiting to close the target.
         with self._target._state_lock:
             self._check_registered(self._engine.manager)
             return action(self._target)
 
-    async def _run(self, action: Callable[[ManagedDevice | StrandGroup], _T]) -> _T:
+    async def _run(self, action: Callable[[ManagedDevice | ManagedDisplay], _T]) -> _T:
         return await self._engine._call(lambda: self._locked(action))
 
     async def _with_inventory(self, action: Callable[[DeviceManager], _T]) -> _T:
@@ -179,12 +187,12 @@ class RuntimeTarget:
         return await self._engine._call(run_locked)
 
     async def update_config(self, changes: Mapping[str, Any]) -> dict[str, Any]:
-        """Edit strand geometry or group membership and return detached state."""
+        """Edit device geometry or display membership and return detached state."""
         self._engine.require_running()
         if not isinstance(changes, Mapping):
             raise ValueError("Expected a configuration object")
         values = copy_config(dict(changes))
-        group = isinstance(self._target, StrandGroup)
+        group = isinstance(self._target, ManagedDisplay)
         if group:
             validate_assembly_fields(values)
         else:
@@ -195,7 +203,7 @@ class RuntimeTarget:
         def update(manager: DeviceManager) -> dict[str, Any]:
             with self._target._state_lock:
                 if group:
-                    return deepcopy(manager.update_group(self.id, values))
+                    return deepcopy(manager.update_display(self.display_id, values))
                 return deepcopy(manager.update_device(self.id, values))
 
         return await self._with_inventory(update)
@@ -203,7 +211,7 @@ class RuntimeTarget:
     async def inventory(self) -> list[dict[str, Any]]:
         """List targets of the same kind while this registration is still current."""
         def read(_manager: DeviceManager) -> list[dict[str, Any]]:
-            if isinstance(self._target, StrandGroup):
+            if isinstance(self._target, ManagedDisplay):
                 return self._engine._snapshot(devices=False)["groups"]
             return self._engine._snapshot(groups=False)["devices"]
 
@@ -212,8 +220,8 @@ class RuntimeTarget:
     async def remove(self) -> list[dict[str, Any]]:
         """Delete this registration and return the remaining targets of its kind."""
         def remove(manager: DeviceManager) -> list[dict[str, Any]]:
-            if isinstance(self._target, StrandGroup):
-                return deepcopy(manager.remove_group(self.id))
+            if isinstance(self._target, ManagedDisplay):
+                return deepcopy(manager.remove_display(self.display_id))
             return deepcopy(manager.remove_device(self.id))
 
         return await self._with_inventory(remove)
@@ -236,7 +244,7 @@ class RuntimeTarget:
             raise ValueError("Expected a speech mood string")
         ttl = _finite_number(ttl_s, "ttl_s")
 
-        def arm(target: ManagedDevice | StrandGroup) -> SpeechActivation:
+        def arm(target: ManagedDevice | ManagedDisplay) -> SpeechActivation:
             # _run checks registration and holds the state lock through both
             # reads, so a concurrent announcement cannot substitute its token.
             state = target.arm_speech(mood, ttl)
@@ -283,7 +291,7 @@ class RuntimeTarget:
         self._engine.require_running()
         if not isinstance(revision, str) or not revision:
             raise ValueError("Expected a layout revision from the device map")
-        if isinstance(self._target, StrandGroup):
+        if isinstance(self._target, ManagedDisplay):
             raise ValueError("Edit the positions on the individual device")
         snapshot = copy_config(points)
         return await self._run(lambda target: target.set_layout(revision, snapshot))
@@ -303,9 +311,9 @@ class RuntimeTarget:
             raise ValueError("Expected a boolean arm, integer k and nonempty session")
         source = "mapper:" + session
 
-        def show(target: ManagedDevice | StrandGroup) -> None:
+        def show(target: ManagedDevice | ManagedDisplay) -> None:
             if mode == "single":
-                if isinstance(target, StrandGroup):
+                if isinstance(target, ManagedDisplay):
                     count = sum(d.capabilities.calibration_pixel_count for d in target.calibration_members())
                 else:
                     count = target.calibration_layout().address_count
@@ -343,7 +351,7 @@ class RuntimeTarget:
         if type(clear_saved) is not bool:
             raise ValueError("Expected a boolean clear_saved")
 
-        def reset(target: ManagedDevice | StrandGroup) -> None:
+        def reset(target: ManagedDevice | ManagedDisplay) -> None:
             if clear_saved:
                 target.mapper_clear_saved()
             target.mapper_reset()
@@ -393,8 +401,8 @@ class RuntimeTarget:
 
     async def virtual_frame(self) -> tuple[RGB, ...]:
         """Read displayed pixels from a virtual device in display order."""
-        def read(target: ManagedDevice | StrandGroup) -> tuple[RGB, ...]:
-            if isinstance(target, StrandGroup):
+        def read(target: ManagedDevice | ManagedDisplay) -> tuple[RGB, ...]:
+            if isinstance(target, ManagedDisplay):
                 raise ValueError("Read frames from individual virtual devices")
             return target.virtual_frame()
 
@@ -459,14 +467,31 @@ class EngineRuntime:
         self.require_running()
         return MappingProxyType({dev.id: RuntimeTarget(self, dev) for dev in self.manager.ordered_devices()})
 
+    def display_target(self, display_id: str) -> RuntimeTarget:
+        """Bind a control or calibration session to a live display registration.
+
+        Fixed point layouts and spaces use the revisioned playback API. They
+        must never silently select a member device for a raw hardware command.
+        """
+        self.require_running()
+        if not isinstance(display_id, str):
+            raise KeyError(display_id)
+        if display_id.startswith("device:"):
+            target = self.manager.devices.get(display_id.removeprefix("device:"))
+        else:
+            target = self.manager.displays.get(display_id)
+        if target is None:
+            raise KeyError(display_id)
+        return RuntimeTarget(self, target)
+
     @property
     def groups(self) -> Mapping[str, RuntimeTarget]:
         """A read-only snapshot of saved and newly created groups."""
         self.require_running()
-        return MappingProxyType({group.id: RuntimeTarget(self, group) for group in self.manager.ordered_groups()})
+        return MappingProxyType({group.id: RuntimeTarget(self, group) for group in self.manager.ordered_displays()})
 
     def _snapshot(self, *, devices: bool = True, groups: bool = True) -> EngineSnapshot:
-        def state(target: ManagedDevice | StrandGroup) -> dict[str, Any]:
+        def state(target: ManagedDevice | ManagedDisplay) -> dict[str, Any]:
             with target._state_lock:
                 return deepcopy(target.to_dict())
 
@@ -475,7 +500,7 @@ class EngineRuntime:
         with self.manager._state_lock:
             return {
                 "devices": [state(d) for d in self.manager.ordered_devices()] if devices else [],
-                "groups": [state(g) for g in self.manager.ordered_groups()] if groups else [],
+                "groups": [state(g) for g in self.manager.ordered_displays()] if groups else [],
             }
 
     async def snapshot(self) -> EngineSnapshot:
@@ -691,7 +716,7 @@ class EngineRuntime:
         for device, result in zip(devices, outcomes):
             members[result].append(device.id)
         if members["failed"] or members["skipped"]:
-            raise GroupCommandError(members)
+            raise DisplayCommandError(members)
         return members
 
     async def start_display(
@@ -924,11 +949,11 @@ class EngineRuntime:
                 for member in members:
                     if member not in self.manager.devices:
                         raise KeyError(member)
-                group = self.manager.create_group(
+                target = self.manager.register_display(
                     name=name, member_ids=members, arrangement=arrangement, offsets=positions,
-                    group_id=group_id,
+                    local_id=group_id,
                 )
-                return RuntimeTarget(self, self.manager.groups[group["id"]])
+                return RuntimeTarget(self, target)
 
         return await self._call(create)
 

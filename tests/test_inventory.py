@@ -83,11 +83,11 @@ class TestInventory(unittest.IsolatedAsyncioTestCase):
         contents = [p.read_bytes() for p in files]
         for method, op in (
             ("_save_inventory", self.desk.update_config({"name": "New", "reverse": True, "turns": 7})),
-            ("_save_groups", self.room.update_config({"member_ids": ["door"], "name": "Changed"})),
+            ("_save_displays", self.room.update_config({"member_ids": ["door"], "name": "Changed"})),
             ("_save_inventory", self.engine.reorder_devices(["door"])),
             ("_save_inventory", self.desk.remove()),
-            ("_save_groups", self.desk.remove()),
-            ("_save_groups", self.room.remove()),
+            ("_save_displays", self.desk.remove()),
+            ("_save_displays", self.room.remove()),
         ):
             with (self.subTest(method=method), patch.object(manager, method, side_effect=OSError("disk full")),
                   patch.object(manager, "broadcast") as publish):

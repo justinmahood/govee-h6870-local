@@ -108,7 +108,7 @@ print(preview.last_frame[:3])
 
 [DisplayAssembly](../packages/engine/src/govee_h6870_engine/engine/display_assembly.py) owns the ordered device IDs, arrangement, per-device offsets and joint map of a live display. Its layout snapshot keeps coordinates and output order together, including when interleaving strands of different lengths. The display catalog, Designer and legacy strand controls share that geometry.
 
-During the migration, `StrandGroup` hosts the definition and still handles commands, calibration sessions and streaming. A successful edit replaces the definition after the existing `groups.json` write. The `group:<id>` display identity, camera map files, music pairings and space references stay in place. Saved point layouts in `displays.json` remain independent copies.
+The engine registers one [ManagedDisplay](../packages/engine/src/govee_h6870_engine/engine/display_runtime.py) per live assembly under its catalog ID. Commands, Designer, speech, calibration and streaming use this registration. The legacy group API projects local IDs onto the same registrations. A successful edit replaces the definition after the existing `groups.json` write. The `group:<id>` display identity, camera map files, music pairings and space references stay in place. Saved point layouts in `displays.json` remain independent copies.
 
 ## Managed devices
 

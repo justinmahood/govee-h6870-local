@@ -188,6 +188,6 @@ class PresetService:
         manager.broadcast("presets_update", deepcopy(dict(catalog)))
         with manager._state_lock:
             manager.broadcast_all_devices()
-            if manager.groups:
+            if manager.displays:
                 manager.broadcast("groups_update", {"groups": manager.list_groups()})
         return {"preset": changed.to_dict(), "presets": catalog["presets"]}

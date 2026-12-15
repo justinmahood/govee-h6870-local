@@ -336,7 +336,7 @@ class TestMixedGroup(unittest.TestCase):
         wrote = threading.Event()
         delivered = threading.Event()
         self.client.razer_colors.side_effect = lambda _: wrote.set()
-        push = self.virtual.push_group_frame
+        push = self.virtual.push_display_frame
 
         def record(*args, **kwargs):
             accepted = push(*args, **kwargs)
@@ -344,18 +344,18 @@ class TestMixedGroup(unittest.TestCase):
                 delivered.set()
             return accepted
 
-        self.enterContext(patch.object(self.virtual, "push_group_frame", side_effect=record))
+        self.enterContext(patch.object(self.virtual, "push_display_frame", side_effect=record))
         rendered = []
 
         def build(points, *_):
             rendered.append(len(points))
             return lambda _: self.frame
 
-        with patch.dict("govee_h6870.engine.groups.STREAM_EFFECTS", {"probe": build}):
+        with patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"probe": build}):
             self.group.apply_command({"effect": "probe"})
             self.assertTrue(wrote.wait(2))
             self.assertTrue(delivered.wait(2))
-            self.assertTrue(self.virtual.has_lease(self.group._source_id()))
+            self.assertTrue(self.virtual.has_lease(self.group.display_id))
             self.assertEqual(rendered, [287])
             self.assertEqual(self.virtual.virtual_frame(), tuple(self.frame[:37]))
             self.client.razer_colors.assert_called_with(map_250_to_243(self.frame[37:]))
@@ -394,7 +394,7 @@ class TestMixedGroup(unittest.TestCase):
     def test_short_strand_failure_recovery_and_removal_during_stream(self):
         failed, recovered, resized = threading.Event(), threading.Event(), threading.Event()
         original = self.group._on_runtime_change
-        push = self.virtual.push_group_frame
+        push = self.virtual.push_display_frame
 
         def observe(group):
             if group.to_dict()["failed_stream_members"] == [self.virtual.id]:
@@ -413,8 +413,8 @@ class TestMixedGroup(unittest.TestCase):
         self.client.razer_colors.side_effect = record
         with (
             patch.object(self.group, "_on_runtime_change", observe),
-            patch.object(self.virtual, "push_group_frame", side_effect=OSError("offline")) as send,
-            patch.dict("govee_h6870.engine.groups.STREAM_EFFECTS", {"probe": build}),
+            patch.object(self.virtual, "push_display_frame", side_effect=OSError("offline")) as send,
+            patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"probe": build}),
         ):
             self.group.apply_command({"effect": "probe"})
             self.assertTrue(failed.wait(2))

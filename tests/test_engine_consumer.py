@@ -108,6 +108,36 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             await runtime.delete_display(key, revision=missing["revision"])
             self.assertIn("wall", runtime.devices)
 
+    async def test_display_handle_uses_exact_registration_for_controls_and_calibration(self):
+        async with engine.EngineRuntime(self.config) as runtime:
+            device = runtime.display_target("device:desk")
+            self.assertEqual(device, runtime.devices["desk"])
+            by_local_id = runtime.manager.groups
+            # A device and an assembly can share the same local ID.
+            legacy = await runtime.create_group(group_id="desk", name="Tree", member_ids=["desk"])
+            key = legacy.display_id
+            tree = runtime.display_target(key)
+            self.assertEqual(tree, legacy)
+            self.assertNotEqual(tree, device)
+            self.assertEqual(list(runtime.manager.displays), [key])
+            self.assertIs(by_local_id["desk"], runtime.manager.displays[key])
+            self.assertEqual((await tree.map_info())["member_ids"], ["desk"])
+            await tree.command({"rgb": [12, 34, 56]})
+            self.assertEqual((await device.snapshot())["rgb"], [12, 34, 56])
+            for bad in ("desk", "device:", "space:desk", "missing", None):
+                with self.assertRaises(KeyError):
+                    runtime.display_target(bad)
+            await legacy.remove()
+            self.assertFalse(runtime.manager.displays)
+            self.assertFalse(by_local_id)
+            replacement = await runtime.create_group(group_id="desk", name="Other", member_ids=["desk"])
+            self.assertEqual(replacement.display_id, key)
+            with self.assertRaises(KeyError):
+                await tree.map_info()
+            with self.assertRaises(KeyError):
+                await tree.command({"on": False})
+            self.assertEqual(runtime.display_target(key), replacement)
+
     async def test_whole_device_display_keeps_its_identity_across_legacy_edits_and_restart(self):
         self.config.devices.extend({"driver": "virtual", "device_id": k, "pixel_count": 2}
                                    for k in ("star", "path"))
@@ -118,6 +148,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             key = catalog["display_id"]
             item, = [i for i in catalog["items"] if i["id"] == key]
             self.assertEqual(item["assembly"], assembly)
+            self.assertEqual(runtime.display_target(key).display_id, key)
             self.assertTrue(item["primary"])
             self.assertFalse(item["has_joint_camera_map"])
             self.assertFalse((self.config.data_dir / "displays.json").exists())
@@ -901,6 +932,8 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                 {k: source[k] for k in ("name", "kind", "points", "outputs")},
                 revision=catalog["revision"],
             )
+            with self.assertRaises(KeyError):
+                runtime.display_target(saved["display_id"])
             expected_points = tuple(tuple(p) for p in source["points"])
             # Rescan the group with completely different positions, then delete the group.
             await group.reset_calibration(clear_saved=False)

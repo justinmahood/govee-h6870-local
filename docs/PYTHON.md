@@ -4,7 +4,7 @@
 
 Use the runtime when your program needs to own the lights, groups and timing. To control an engine that's already running, use its [HTTP API](API.md). For a single frame without a runtime, see the [rendering example](ARCHITECTURE.md#rendering-and-outputs).
 
-[Devices and groups](#devices-and-groups) · [Audio](#supply-live-audio) · [Pixels](#supply-rgb-frames) · [Speech](#arm-the-speech-visualizer) · [Layouts](#inspect-a-layout-and-export-it-to-xlights) · [Presets](#manage-custom-presets) · [Events](#subscribe-to-state-updates)
+[Devices and displays](#devices-and-displays) · [Audio](#supply-live-audio) · [Pixels](#supply-rgb-frames) · [Speech](#arm-the-speech-visualizer) · [Layouts](#inspect-a-layout-and-export-it-to-xlights) · [Presets](#manage-custom-presets) · [Events](#subscribe-to-state-updates)
 
 ## Run a virtual engine
 
@@ -47,7 +47,7 @@ asyncio.run(main())
 
 This example removes the temporary directory on exit. Use a stable [data directory](ARCHITECTURE.md#runtime-and-storage) for settings that should survive a restart.
 
-## Devices and groups
+## Devices and displays
 
 The bundled application exports the same API from `govee_h6870.engine`. Use `async with EngineRuntime(config) as engine` or pair `await engine.start()` with `await engine.stop()` in a `finally` block. Use one event loop and a new runtime for each lifetime.
 
@@ -55,18 +55,23 @@ The bundled application exports the same API from `govee_h6870.engine`. Use `asy
 
 Use `snap = await engine.snapshot()` to read both inventories as an `EngineSnapshot` dictionary. The lists at `snap["devices"]` and `snap["groups"]` contain independent state dictionaries in inventory order. Membership stays fixed while the engine copies each target in turn. Lights can continue changing during the read. The server uses this same snapshot for `/api/info` and `/ws` and adds its own bridge and application metadata.
 
-For example, with two registered devices named `desk` and `shelf`, run this inside the context to animate them as a single canvas.
+Use the display ID from the catalog to control or calibrate an existing device or assembly. This example creates a display once from the two registered devices `desk` and `shelf`.
 
 ```python
-room = await engine.create_group(
-    name="Room", member_ids=["desk", "shelf"], arrangement="interleaved",
-)
-await room.command({"effect": "3D: Double Helix", "brightness": 75})
+catalog = await engine.display_catalog()
+created = await engine.save_display({
+    "name": "Tree",
+    "assembly": {"device_ids": ["desk", "shelf"], "arrangement": "interleaved"},
+}, revision=catalog["revision"])
+tree = engine.display_target(created["display_id"])
+await tree.command({"effect": "3D: Double Helix", "brightness": 75})
 await asyncio.sleep(5)
-await room.command({"on": False})
+await tree.command({"on": False})
 ```
 
-Save `room.id` and look it up in `engine.groups` on subsequent runs with the same data directory. Each call to `create_group` creates a new group. Unknown members raise `KeyError` on creation and `ValueError` when editing a group. An expired group handle raises `KeyError`. Invalid arrangements and malformed commands raise `ValueError`. A driver write can raise `OSError`. For incomplete manual group commands, catch `GroupCommandError` first and inspect its `members` dictionary for succeeded, failed and skipped IDs.
+Save `tree.display_id` to look it up with `engine.display_target` after restart. Its local `id` is reserved for hardware and older API clients. A stale handle raises `KeyError` even if the ID is reused. Fixed layouts and spaces use revisioned playback and cannot be selected for raw calibration or individual hardware commands. For partial command failures, catch `DisplayCommandError` and inspect its `members` dictionary for succeeded, failed and skipped IDs. `GroupCommandError` remains an alias.
+
+### Compatibility with existing clients
 
 Use `await device.update_config({"name": "Shelf", "reverse": True})` to edit a strand. The other editable fields are `turns` (1–40) and `top_down`. Group handles accept `name`, `member_ids`, `arrangement` and `offsets` (three coordinates per ID, each from −20 to 20). Pass `group_id` at creation to suggest a stable ID. Use up to 80 printable ASCII characters with at least one letter or digit. The engine normalizes the ID and adds a suffix on collision with another group. Device and group IDs have separate namespaces. Use the returned handle's ID.
 
@@ -132,14 +137,14 @@ The DDP and Art-Net receiver shares one input and keeps packet assembly, univers
 
 ## Arm the speech visualizer
 
-Both device and group handles can temporarily select the Singing Tree visualizer for incoming Sendspin audio. Here, `room` is the group [created above](#devices-and-groups) and your application supplies `play_announcement()`. Arming alone sends no audio and needs no Home Assistant connection.
+Both device and display handles can temporarily select the Singing Tree visualizer for incoming Sendspin audio. Here, `tree` is the display [created above](#devices-and-displays) and your application supplies `play_announcement()`. Arming alone sends no audio and needs no Home Assistant connection.
 
 ```python
-announcement = await room.arm_speech("santa", ttl_s=25)
+announcement = await tree.arm_speech("santa", ttl_s=25)
 try:
     await play_announcement()
 finally:
-    await room.disarm_speech(token=announcement["token"])
+    await tree.disarm_speech(token=announcement["token"])
 ```
 
 A `SpeechActivation` pairs a detached `state` snapshot with an opaque `token`. Passing that token prevents late cleanup from ending a newer announcement. Omit it to clear the current override unconditionally. Disarming returns the resulting target snapshot. Tokens stay out of snapshots and events.
@@ -151,9 +156,9 @@ The lifetime defaults to 25 seconds and is clamped to 5–120 seconds. Unknown m
 Both device and group handles expose the current geometry without starting a calibration session or sending commands. The map includes the geometry source, LED coordinates rounded to four decimal places, and available camera metadata. For groups, the LEDs appear in member order, with a zero-based `strand_index` on each LED even for interleaved layouts. Changes to the returned dictionary stay local to the caller.
 
 ```python
-layout = await room.map_info()
+layout = await tree.map_info()
 print(layout["source"], layout["led_count"])
-xml = await room.export_xmodel()
+xml = await tree.export_xmodel()
 ```
 
 Save `xml` as a UTF-8 `.xmodel` file to import the layout into xLights. The exporter snapshots the original coordinates and name before building the XML, replacing characters that XML 1.0 disallows with the Unicode replacement character. Each call reads the target independently, so an edit between calls can change the exported layout.
@@ -226,7 +231,7 @@ finally:
     await engine.stop_playback(session["session_id"])
 ```
 
-For a manual change use `await engine.command_display(key, {"brightness": 65}, revision=plan.revision)` or `await engine.command_space(space_id, {"on": False}, revision=space_revision)`. Power, brightness and RGB affect entire controllers. The engine checks combined coverage first and sends each controller one command. Brightness changes persist across playback. Color and power off take manual control of the affected lights. On partial delivery, inspect `GroupCommandError.members` for succeeded, failed and skipped IDs.
+For a manual change use `await engine.command_display(key, {"brightness": 65}, revision=plan.revision)` or `await engine.command_space(space_id, {"on": False}, revision=space_revision)`. Power, brightness and RGB affect entire controllers. The engine checks combined coverage first and sends each controller one command. Brightness changes persist across playback. Color and power off take manual control of the affected lights. On partial delivery, inspect `DisplayCommandError.members` (aliased as `GroupCommandError`) for succeeded, failed and skipped IDs.
 
 Pass `style={"speed": 70, "palette": "Aurora"}` to `plan.preview`, `start_display` or `start_space`. Use `await engine.update_animation(session["session_id"], effect="3D: Gyroid", style={"custom_colors": ["#28d1ff", "#de42fb"]})` during manual playback to change the animation without releasing its writers. To change only speed or palette, supply the current effect and the complete new style.
 

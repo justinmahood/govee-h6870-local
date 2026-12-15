@@ -73,7 +73,7 @@ class TestStreamFailures(unittest.TestCase):
             return [(0, 1, 2)] * 500
 
         self.group.apply_command({"kelvin": 3200})
-        with patch.dict("govee_h6870.engine.groups.STREAM_EFFECTS", {"probe": lambda *_: render}):
+        with patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"probe": lambda *_: render}):
             self.group.apply_command({"effect": "probe"})
             self.group._stream_thread.join(2)
         self.assertFalse(self.group._stream_thread.is_alive())
@@ -123,7 +123,7 @@ class TestStreamFailures(unittest.TestCase):
         frame = [(1, 2, 3)] * 250 + [(4, 5, 6)] * 250
         with (
             patch.object(self.group, "_on_runtime_change", observe),
-            patch.dict("govee_h6870.engine.groups.STREAM_EFFECTS", {"probe": lambda *_: lambda _t: frame}),
+            patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"probe": lambda *_: lambda _t: frame}),
         ):
             self.group.apply_command({"kelvin": 3200})
             self.group.apply_command({"effect": "probe"})
@@ -172,22 +172,43 @@ class TestStreamFailures(unittest.TestCase):
             self.assertNotEqual(dev.mode, "stream")
 
     def test_member_structural_exit_during_slow_close_is_silent(self):
-        frame = threading.Event()
+        frame, waiting, resume = threading.Event(), threading.Event(), threading.Event()
         self.clients[1].razer_colors.side_effect = lambda *_: frame.set()
-        self.group.apply_command({"effect": EFFECT})
-        self.assertTrue(frame.wait(2))
-        worker = self.group._stream_thread
-        close = self.left.close
+        deadline, commit, close = self.left.next_frame_time, self.group.commit_edit, self.left.close
+
+        def pending_deadline(source):
+            # Freeze the display worker after delivery, just before its last
+            # read of the removed device's lock-protected pacing information.
+            if threading.current_thread() is self.group._stream_thread:
+                waiting.set()
+                if not resume.wait(4):
+                    raise AssertionError("Removal did not commit")
+            return deadline(source)
+
+        def committed(edit):
+            commit(edit)
+            resume.set()
 
         def delayed():
-            worker.join(2)
+            self.assertTrue(self.left._closed)
             self.assertFalse(worker.is_alive())
             self.assertEqual(self.group.mode, "stream")
             frame.clear()
             close()
 
-        with patch.object(self.left, "close", delayed):
-            self.manager.remove_device(self.left.id)
+        with (patch.object(self.left, "next_frame_time", pending_deadline),
+              patch.object(self.group, "commit_edit", committed),
+              patch.object(self.left, "close", delayed),
+              patch.object(self.left._output, "close", wraps=self.left._output.close) as close_driver):
+            try:
+                self.group.apply_command({"effect": EFFECT})
+                self.assertTrue(waiting.wait(2))
+                worker = self.group._stream_thread
+                self.manager.remove_device(self.left.id)
+                close()
+                close_driver.assert_called_once_with()
+            finally:
+                resume.set()
         self.assertTrue(frame.wait(2))
         self.assertIsNot(self.group._stream_thread, worker)
         self.assertEqual(self.group.effect, EFFECT)
@@ -200,7 +221,7 @@ class TestStreamFailures(unittest.TestCase):
             for i in range(count):
                 frame[100 + 250 * i] = invalid
             renderer = Mock(return_value=frame)
-            with patch.dict("govee_h6870.engine.groups.STREAM_EFFECTS", {"bad": lambda *_: renderer}):
+            with patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"bad": lambda *_: renderer}):
                 self.group.apply_command({"effect": "bad"})
                 self.group._stream_thread.join(2)
             self.assertFalse(self.group._stream_thread.is_alive())
@@ -225,7 +246,7 @@ class TestStreamFailures(unittest.TestCase):
     def test_failed_writes_do_not_extend_lease_and_restore_clears_owner(self):
         request = FrameSource("stream", "group:pair", "pair", override="stream")
         def send():
-            self.left.push_group_frame([(1, 2, 3)] * 250, source=request, mode="stream", label="pair")
+            self.left.push_display_frame([(1, 2, 3)] * 250, source=request, mode="stream", label="pair")
 
         with patch("time.monotonic", return_value=100.0) as clock:
             send()
@@ -260,7 +281,7 @@ class TestStreamFailures(unittest.TestCase):
             raise ValueError("bad renderer")
 
         self.group.apply_command({"kelvin": 3500})
-        with patch.dict("govee_h6870.engine.groups.STREAM_EFFECTS", {"bad": lambda *_: render}):
+        with patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"bad": lambda *_: render}):
             self.group.apply_command({"effect": "bad"})
             self.assertTrue(ready.wait(2))
             self.manager.push_music_audio_groups(AudioState(playing=True), "sendspin", time.monotonic())

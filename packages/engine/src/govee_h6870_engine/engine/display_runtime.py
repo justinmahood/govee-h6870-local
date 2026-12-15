@@ -1,4 +1,4 @@
-"""Unified multi-strand 3D canvases and joint camera calibration."""
+"""Commands, streaming, speech and calibration for an assembled display."""
 
 from __future__ import annotations
 
@@ -71,8 +71,8 @@ def _saved_rgb(raw: Any) -> list[int] | None:
         return None
 
 
-class GroupCommandError(OSError):
-    """At least one member did not complete a manual group command."""
+class DisplayCommandError(OSError):
+    """At least one member did not complete a manual display command."""
 
     def __init__(self, members: dict[str, list[str]]) -> None:
         self.members = members
@@ -89,15 +89,15 @@ def _sizes(devs: list[ManagedDevice]) -> tuple[int, ...]:
 
 
 @dataclass(frozen=True, slots=True)
-class GroupEdit:
-    """Resolved layout and calibration, ready to persist before changing a live group."""
+class DisplayEdit:
+    """Resolved layout and calibration, ready to persist before changing a live display."""
 
     assembly: DisplayAssembly
     previous_members: list[ManagedDevice] | None
     rebuild: bool
 
 
-class StrandGroup:
+class ManagedDisplay:
     """Render one canvas and dispatch each device's logical pixel range."""
 
     def __init__(
@@ -110,8 +110,8 @@ class StrandGroup:
         catalog: OnboardScenes,
         preset_store: PresetStore,
         data_dir: Path,
-        on_change: Callable[[StrandGroup], None],
-        on_runtime_change: Callable[[StrandGroup], None] | None = None,
+        on_change: Callable[[ManagedDisplay], None],
+        on_runtime_change: Callable[[ManagedDisplay], None] | None = None,
         arrangement: str = "stacked",
         offsets: dict[str, list[float]] | None = None,
         state: dict[str, Any] | None = None,
@@ -290,7 +290,9 @@ class StrandGroup:
         favorites = self.catalog.favorite_labels() if capabilities and capabilities.onboard_scenes else []
         return [*self.stream_effect_names(), *favorites]
 
-    def _source_id(self) -> str:
+    @property
+    def display_id(self) -> str:
+        """The stable catalog key shared with spaces, music and output leases."""
         return f"group:{self.id}"
 
     def _dispatch_parallel(
@@ -346,9 +348,9 @@ class StrandGroup:
             self._stream_thread.join(timeout=1.5)
         self._stream_thread = None
 
-    def _release_group_leases(self, devs: list[ManagedDevice] | None = None) -> None:
+    def _release_display_leases(self, devs: list[ManagedDevice] | None = None) -> None:
         targets = devs if devs is not None else self.members()
-        src = self._source_id()
+        src = self.display_id
         sessions = list(self._music_sessions.values())
         self._music_sessions.clear()
         self._restore_music_baseline()
@@ -386,7 +388,7 @@ class StrandGroup:
                 return composed.render(pts, t, palette=self.active_palette_rgb(), speed_pct=float(self.speed))
 
         pacer = self._stream_pacer = FramePacer(self.stream_fps)
-        request = FrameSource("stream", self._source_id(), self.id, override="stream")
+        request = FrameSource("stream", self.display_id, self.id, override="stream")
         label = f"{self.name}: {effect_name}"
 
         def publish(event: StreamEvent) -> None:
@@ -439,7 +441,7 @@ class StrandGroup:
                 if pacer.stopped or self._closed or now < retry_after.get(d.id, 0):
                     return False
                 chunk = frame[spans[idx]]
-                return d.push_group_frame(chunk, source=request, mode="stream", label=label)
+                return d.push_display_frame(chunk, source=request, mode="stream", label=label)
 
             # False means preemption or backoff. Dispatch returns None for a
             # failed call. A failed member never shifts another member's slice.
@@ -468,7 +470,7 @@ class StrandGroup:
 
         runner = StreamRunner(pacer, self._state_lock, publish)
         self._stream_status = runner.status
-        self._stream_thread = threading.Thread(target=runner.run, args=(step,), name=f"group-stream-{self.id}", daemon=True)
+        self._stream_thread = threading.Thread(target=runner.run, args=(step,), name=f"display-stream-{self.id}", daemon=True)
         self._stream_thread.start()
 
     def _dispatch_command(
@@ -494,7 +496,7 @@ class StrandGroup:
         return payload
 
     def apply_command(self, cmd: dict[str, Any]) -> dict[str, Any]:
-        """Apply a lighting or config command across the unified group."""
+        """Apply a lighting or config command across the display."""
         with self._state_lock:
             if self._closed:
                 return self.to_dict()
@@ -532,7 +534,7 @@ class StrandGroup:
             next_state: tuple[bool, str, str] | None = None
             if cmd.get("on") is False or cmd.keys() & {"effect", "scene", "kelvin", "rgb", "stop_effect"}:
                 self._stop_stream()
-                self._release_group_leases(devs)
+                self._release_display_leases(devs)
                 if self.mode == "stream":
                     self._restore_mode(self._manual_state, capabilities)
 
@@ -584,7 +586,7 @@ class StrandGroup:
             results = self._dispatch_command(devs, payload)
             if not results["succeeded"]:
                 self._on_change(self)
-                raise GroupCommandError(results)
+                raise DisplayCommandError(results)
 
             self.brightness = brightness
             if next_state is not None:
@@ -604,7 +606,7 @@ class StrandGroup:
                 self._manual_state = (self.on, self.mode, self.effect)
             self._on_change(self)
             if results["failed"] or results["skipped"]:
-                raise GroupCommandError(results)
+                raise DisplayCommandError(results)
             return self.to_dict()
 
     # ---------- Single-Pass Unified Music, Speech & Designer ----------
@@ -745,7 +747,7 @@ class StrandGroup:
             )
 
             def _push(_idx: int, d: ManagedDevice) -> bool:
-                return d.push_group_frame(frame[positions[d.id]], source=request, mode="music", label=label)
+                return d.push_display_frame(frame[positions[d.id]], source=request, mode="music", label=label)
 
             targets = [d for d in devs if d.id in positions]
             # A timed-out future could acquire the lease after the source was released.
@@ -819,7 +821,7 @@ class StrandGroup:
         if baseline is not None and baseline[1:] == ("stream", name):
             self._music_baseline = (baseline[0], self._last_solid_mode, "")
             self._stop_stream()
-            self.release_realtime_source(self._source_id())
+            self.release_realtime_source(self.display_id)
 
     def _restore_music_baseline(self) -> None:
         if self._music_baseline is None:
@@ -1031,8 +1033,8 @@ class StrandGroup:
     def plan_edit(
         self, ids: list[str], *, name: str | None = None, arrangement: str | None = None,
         offsets: dict[str, list[float]] | None = None,
-    ) -> GroupEdit:
-        """Resolve changes under the group lock without disturbing leases or captures."""
+    ) -> DisplayEdit:
+        """Resolve changes under the display lock without disturbing leases or captures."""
         changed = ids != self.member_ids
         current = self.assembly
         assembly = DisplayAssembly.build(
@@ -1041,10 +1043,10 @@ class StrandGroup:
             current.offsets if offsets is None else offsets,
             self._read_joint_map(ids) if changed else (current.joint_points, current.map_meta),
         )
-        return GroupEdit(assembly, self.members() if changed else None,
+        return DisplayEdit(assembly, self.members() if changed else None,
                          changed or assembly.arrangement != current.arrangement or offsets is not None)
 
-    def commit_edit(self, edit: GroupEdit) -> None:
+    def commit_edit(self, edit: DisplayEdit) -> None:
         """Swap the saved definition while preference writes are still excluded."""
         with self._geometry_lock:
             self.assembly = edit.assembly
@@ -1052,11 +1054,11 @@ class StrandGroup:
                 self._calibration_revision += 1
                 self._captures.clear()
 
-    def finish_edit(self, edit: GroupEdit) -> None:
+    def finish_edit(self, edit: DisplayEdit) -> None:
         """Perform any controller work outside the file lock."""
         if edit.previous_members is not None:
             self._stop_stream()
-            self._release_group_leases([d for d in edit.previous_members if not d._closed])
+            self._release_display_leases([d for d in edit.previous_members if not d._closed])
         if edit.rebuild:
             self._rebuild_stream(sync_brightness=True)
 
@@ -1074,7 +1076,7 @@ class StrandGroup:
                 # A preset can disappear while an inventory edit is underway.
                 _LOGGER.warning("Cannot rebuild stream for %s: %s", self.id, exc)
         self._stop_stream()
-        self._release_group_leases()
+        self._release_display_leases()
         self._restore_mode(self._manual_state)
 
     def update_config(
@@ -1102,7 +1104,7 @@ class StrandGroup:
             if arr not in VALID_ARRANGEMENTS:
                 raise ValueError(f"Invalid arrangement {arr!r}. Expected one of {VALID_ARRANGEMENTS}")
             edit = self.plan_edit(cleaned_ids, name=cleaned, arrangement=arr, offsets=offsets)
-            self._manager._save_groups(edits={self: edit})
+            self._manager._save_displays(edits={self: edit})
             self.finish_edit(edit)
             self._on_runtime_change(self)
             return self.to_dict()
@@ -1241,5 +1243,5 @@ class StrandGroup:
             self._closed = True
             self._speech_override = None
             self._stop_stream()
-            self._release_group_leases()
+            self._release_display_leases()
         self._executor.shutdown(wait=False)

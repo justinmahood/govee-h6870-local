@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import patch
 
 from govee_h6870.engine import EngineConfig, EngineRuntime
-from govee_h6870.engine.groups import StrandGroup
+from govee_h6870.engine.display_runtime import ManagedDisplay
 
 if __package__:
     from .lock_helpers import pause_before_first_lock
@@ -152,9 +152,9 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
         def create(gid, *args, **kwargs):
             if gid == "two":
                 raise OSError("invalid group")
-            return StrandGroup(gid, *args, **kwargs)
+            return ManagedDisplay(gid, *args, **kwargs)
 
-        with patch("govee_h6870.engine.device_manager.StrandGroup", side_effect=create):
+        with patch("govee_h6870.engine.device_manager.ManagedDisplay", side_effect=create):
             with self.assertRaisesRegex(OSError, "invalid group"):
                 await self.engine.start()
         self.assertTrue(manager.groups["one"]._closed)
@@ -188,7 +188,7 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
 
     async def test_failed_start_closes_partial_inventory(self):
         manager = self.engine.manager
-        with patch.object(manager, "_load_groups", side_effect=OSError("bad groups")):
+        with patch.object(manager, "_load_displays", side_effect=OSError("bad groups")):
             with self.assertRaisesRegex(OSError, "bad groups"):
                 await self.engine.start()
         self.assertTrue(manager.devices["desk"]._closed)
@@ -337,7 +337,7 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
     async def test_group_is_resolvable_at_publication_and_locked_until_handle_binding(self):
         async with self.engine as engine:
             manager = engine.manager
-            save, create = manager._save_groups, manager.create_group
+            save, create = manager._save_displays, manager.register_display
             published, saved, binding, resume = (threading.Event() for _ in range(4))
 
             def after_save(*args, **kwargs):
@@ -351,7 +351,7 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
                 resume.wait(3)
                 return row
 
-            with patch.object(manager, "_save_groups", after_save), patch.object(manager, "create_group", after_create):
+            with patch.object(manager, "_save_displays", after_save), patch.object(manager, "register_display", after_create):
                 task = asyncio.create_task(engine.create_group(name="Room", member_ids=["desk"]))
                 try:
                     self.assertTrue(await asyncio.to_thread(published.wait, 2))
@@ -371,14 +371,14 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
     async def test_unpublished_group_is_closed_on_storage_failure(self):
         async with self.engine as engine:
             closed = []
-            close = StrandGroup.close
+            close = ManagedDisplay.close
 
             def record(group):
                 close(group)
                 closed.append(group.id)
 
             with (
-                patch.object(StrandGroup, "close", record),
+                patch.object(ManagedDisplay, "close", record),
                 patch("govee_h6870.engine.device_manager.atomic_write_json", side_effect=OSError("full")),
                 self.assertRaisesRegex(OSError, "full"),
             ):

@@ -34,7 +34,7 @@ from .commands import OnboardScenes, normalize_command
 from .config import atomic_write_json
 from .driver_registry import DriverDiscovery, DriverRegistry, close_after_failure, discovery_replies
 from .events import EventBuffer
-from .groups import GroupEdit, StrandGroup
+from .display_runtime import DisplayEdit, ManagedDisplay
 from .pacing import FramePacer
 from .placement import DisplayPlacement, LayoutConflictError
 from .presets import PresetStore
@@ -127,6 +127,7 @@ class ManagedDevice:
         self._stream_status = StreamStatus()
         self._hw_brightness_dimmed: bool = False
         self._closed: bool = False
+        self._driver_close_started = False
 
         # Authoritative state exposed to Home Assistant & Ingress UI
         # A write-only device is available immediately, but its first power-on
@@ -1079,7 +1080,7 @@ class ManagedDevice:
             self._notify()
         return True
 
-    def push_group_frame(self, leds_250: Frame, *, source: FrameSource, mode: str, label: str) -> bool:
+    def push_display_frame(self, leds_250: Frame, *, source: FrameSource, mode: str, label: str) -> bool:
         return self._push_live_frame(leds_250, source, mode, label, 2.5)
 
     @serialized
@@ -1495,15 +1496,23 @@ class ManagedDevice:
                 self._start_stream(self.effect)
         return self.to_dict()
 
-    @serialized
-    def close(self) -> None:
+    def _retire(self) -> None:
+        """Reject queued work under the state lock before draining display workers."""
         if self._closed:
             return
         self._closed = True
+        self._stream_pacer.stop()
         self._pending_edit = None
         self._command_check = None
         self._speech_override = None
         self._clear_owner()
+
+    @serialized
+    def close(self) -> None:
+        if self._driver_close_started:
+            return
+        self._driver_close_started = True
+        self._retire()
         thread = self._stream_thread
         try:
             self._stop_stream()
@@ -1523,6 +1532,27 @@ class ManagedDevice:
 H6870Device = ManagedDevice
 
 
+class _LegacyGroups(Mapping[str, ManagedDisplay]):
+    """Translate local IDs on access, even when a client retained the view."""
+
+    def __init__(self, displays: dict[str, ManagedDisplay]) -> None:
+        self._displays = displays
+
+    def __getitem__(self, key: str) -> ManagedDisplay:
+        if not isinstance(key, str):
+            raise KeyError(key)
+        display = self._displays.get("group:" + key)
+        if display is None:
+            raise KeyError(key)
+        return display
+
+    def __iter__(self) -> Iterator[str]:
+        return (display.id for display in tuple(self._displays.values()))
+
+    def __len__(self) -> int:
+        return len(self._displays)
+
+
 class DeviceManager:
     """Manages device registrations and broadcasts state changes to async listeners."""
 
@@ -1540,14 +1570,15 @@ class DeviceManager:
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.preset_store = PresetStore(self.data_dir)
         self.devices: dict[str, ManagedDevice] = {}
-        self.groups: dict[str, StrandGroup] = {}
-        self._state_lock = threading.RLock()  # Serialize device & group registration.
-        self._groups_io_lock = threading.Lock()  # Serialize groups.json persistence across threads.
+        self.displays: dict[str, ManagedDisplay] = {}
+        self.groups: Mapping[str, ManagedDisplay] = _LegacyGroups(self.displays)
+        self._state_lock = threading.RLock()  # Serialize device and display registration.
+        self._display_io_lock = threading.Lock()  # Serialize groups.json persistence across threads.
         self.request_readback: Callable[[ManagedDevice], None] | None = None
         self.route_audio: Callable[[AudioState, str, float], set[str]] | None = None
         self.pause_audio: Callable[[str], None] | None = None
         self._inventory: tuple[ManagedDevice, ...] = ()
-        self._group_order: tuple[StrandGroup, ...] = ()
+        self._display_order: tuple[ManagedDisplay, ...] = ()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._subscribers: set[asyncio.Queue[dict[str, Any]]] = set()
         # Only the owner loop changes membership. Workers iterate a stable tuple.
@@ -1620,17 +1651,17 @@ class DeviceManager:
             return
         self.broadcast("device_update", {"device": dev.to_dict()})
 
-    def _broadcast_group(self, grp: StrandGroup) -> None:
-        if self.groups.get(grp.id) is not grp:
+    def _broadcast_display(self, grp: ManagedDisplay) -> None:
+        if self.displays.get(grp.display_id) is not grp:
             return
         try:
-            self._save_groups()
+            self._save_displays()
         except OSError as exc:
             _LOGGER.warning("Could not persist groups.json: %s", exc)
-        self._publish_group(grp)
+        self._publish_display(grp)
 
-    def _publish_group(self, grp: StrandGroup) -> None:
-        if self.groups.get(grp.id) is grp:
+    def _publish_display(self, grp: ManagedDisplay) -> None:
+        if self.displays.get(grp.display_id) is grp:
             self.broadcast("group_update", {"group": grp.to_dict()})
 
     def broadcast_sendspin_status(self, status: dict[str, Any]) -> None:
@@ -1639,11 +1670,11 @@ class DeviceManager:
     def broadcast_wled_status(self, status: dict[str, Any]) -> None:
         self.broadcast("wled_status", {"wled": status})
 
-    def push_music_audio_groups(self, audio: AudioState, source: str, now: float,
+    def push_display_audio(self, audio: AudioState, source: str, now: float,
                                 *, reserved: set[str] | None = None) -> set[str]:
-        """Render music once per group and return claimed strand IDs."""
+        """Render music once per display and return claimed strand IDs."""
         claimed: set[str] = set()
-        groups = self.ordered_groups()
+        displays = self.ordered_displays()
         speaking: set[str] = set()
         if source == "sendspin":
             # Retire expired overrides before any overlapping target tests eligibility.
@@ -1658,21 +1689,21 @@ class DeviceManager:
                         reserved.discard(dev.id)
                 except OSError as exc:
                     _LOGGER.debug("Could not restore %s after speech: %s", dev.id, exc)
-            speaking = {group.id for group in groups if group.prepare_speech(now)}
-            groups.sort(key=lambda group: group.id not in speaking)
-        for group in groups:
+            speaking = {display.id for display in displays if display.prepare_speech(now)}
+            displays.sort(key=lambda display: display.id not in speaking)
+        for display in displays:
             exclude = claimed
-            if reserved and group.id not in speaking:
-                if reserved.issuperset(group.member_ids):
+            if reserved and display.id not in speaking:
+                if reserved.issuperset(display.member_ids):
                     continue
                 exclude = claimed | reserved
-            claimed.update(group.render_and_push_music(audio, source, now, exclude=exclude))
+            claimed.update(display.render_and_push_music(audio, source, now, exclude=exclude))
         return claimed | reserved if reserved else claimed
 
     def push_music_audio(self, audio: AudioState, source: str, now: float) -> None:
         """Route one audio snapshot through unified canvases and remaining strands."""
         reserved = self.route_audio(audio, source, now) if self.route_audio else None
-        claimed = self.push_music_audio_groups(audio, source, now, reserved=reserved)
+        claimed = self.push_display_audio(audio, source, now, reserved=reserved)
         for dev in self.ordered_devices():
             if dev.id not in claimed:
                 try:
@@ -1691,7 +1722,7 @@ class DeviceManager:
                 releasing.callback(self.pause_audio, source_id)
             for dev in reversed(self.ordered_devices()):
                 releasing.callback(dev.release_realtime_source, source_id)
-            for grp in reversed(self.ordered_groups()):
+            for grp in reversed(self.ordered_displays()):
                 releasing.callback(grp.release_music_source, source_id)
 
     def broadcast_all_devices(self) -> None:
@@ -1714,7 +1745,7 @@ class DeviceManager:
                 return label[:-len(preset_name)] + DEFAULT_VISUALIZER
             return label
 
-        targets: list[ManagedDevice | StrandGroup] = [*self.ordered_devices(), *self.ordered_groups()]
+        targets: list[ManagedDevice | ManagedDisplay] = [*self.ordered_devices(), *self.ordered_displays()]
         for target in targets:
             # Wait for a command that already resolved the deleted preset.
             # Never hold the store lock while waiting for a controller.
@@ -1728,12 +1759,12 @@ class DeviceManager:
                     label = music_label(target.effect)
                     changed = changed or label != target.effect
                     target.effect = label
-                    if isinstance(target, StrandGroup):
+                    if isinstance(target, ManagedDisplay):
                         for kind, (request, old_label) in target._music_sessions.items():
                             target._music_sessions[kind] = (request, music_label(old_label))
                 if reset_stream:
                     target.forget_stream_preset(preset_name)
-                local = isinstance(target, StrandGroup) or target._owner is None
+                local = isinstance(target, ManagedDisplay) or target._owner is None
                 if reset_stream and local and target.mode == "stream" and target.effect == preset_name:
                     try:
                         target.apply_command({"stop_effect": True})
@@ -1742,8 +1773,8 @@ class DeviceManager:
                     else:
                         changed = False  # The command already published the reset.
                 if changed:
-                    if isinstance(target, StrandGroup):
-                        self._broadcast_group(target)
+                    if isinstance(target, ManagedDisplay):
+                        self._broadcast_display(target)
                     else:
                         self._broadcast_device(target)
 
@@ -1885,9 +1916,9 @@ class DeviceManager:
             state = dev.update_config(**normalized)
             self._broadcast_device(dev)
         if dev.name != previous:
-            for group in self._group_order:
+            for group in self._display_order:
                 if device_id in group.member_ids:
-                    self._publish_group(group)
+                    self._publish_display(group)
         return state
 
     @serialized
@@ -1914,33 +1945,33 @@ class DeviceManager:
     def _groups_file(self) -> Path:
         return self.data_dir / "groups.json"
 
-    def _save_groups(
-        self, groups: tuple[StrandGroup, ...] | None = None, *, added: StrandGroup | None = None,
-        edits: dict[StrandGroup, GroupEdit] | None = None,
+    def _save_displays(
+        self, displays: tuple[ManagedDisplay, ...] | None = None, *, added: ManagedDisplay | None = None,
+        edits: dict[ManagedDisplay, DisplayEdit] | None = None,
     ) -> None:
         # Read and publish the order under the same lock as the file. A delayed
-        # preference save must never resurrect a removed group.
-        with self._groups_io_lock:
-            if groups is None:
-                groups = self._group_order
+        # preference save must never resurrect a removed display.
+        with self._display_io_lock:
+            if displays is None:
+                displays = self._display_order
             changes = edits or {}
-            rows = [g.to_storage_dict() for g in groups]
-            for group, row in zip(groups, rows):
-                if group in changes:
-                    row.update(changes[group].assembly.storage_fields())
+            rows = [g.to_storage_dict() for g in displays]
+            for display, row in zip(displays, rows):
+                if display in changes:
+                    row.update(changes[display].assembly.storage_fields())
             atomic_write_json(self._groups_file(), rows)
             # No delayed preference save can write the previous layout back
             # between the file replacement and the in-memory swap.
-            for group, edit in changes.items():
-                group.commit_edit(edit)
+            for display, edit in changes.items():
+                display.commit_edit(edit)
             # Lock-free inventory readers must be able to resolve any new handle
-            # as soon as its group appears in the published order.
+            # as soon as its display appears in the published order.
             if added is not None:
-                self.groups[added.id] = added
-            self._group_order = groups
+                self.displays[added.display_id] = added
+            self._display_order = displays
 
     @serialized
-    def _load_groups(self) -> None:
+    def _load_displays(self) -> None:
         path = self._groups_file()
         if not path.is_file():
             return
@@ -1955,7 +1986,7 @@ class DeviceManager:
             if not isinstance(row, dict):
                 continue
             gid = slugify_id(str(row.get("id") or row.get("name") or ""))
-            if not gid or gid in self.groups:
+            if not gid or "group:" + gid in self.displays:
                 continue
             name = str(row.get("name") or gid).strip()[:80]
             if not isinstance(row.get("member_ids"), list):
@@ -1964,7 +1995,7 @@ class DeviceManager:
             members = [m for m in row["member_ids"] if isinstance(m, str) and m]
             if not members:
                 continue
-            grp = StrandGroup(
+            grp = ManagedDisplay(
                 gid,
                 name,
                 members,
@@ -1972,46 +2003,46 @@ class DeviceManager:
                 catalog=self.catalog,
                 preset_store=self.preset_store,
                 data_dir=self.data_dir,
-                on_change=self._broadcast_group,
-                on_runtime_change=self._publish_group,
+                on_change=self._broadcast_display,
+                on_runtime_change=self._publish_display,
                 arrangement=str(row.get("arrangement") or "stacked"),
                 offsets=row.get("offsets") if isinstance(row.get("offsets"), dict) else None,
                 state=row.get("state") if isinstance(row.get("state"), dict) else None,
             )
-            self.groups[gid] = grp
+            self.displays[grp.display_id] = grp
             # Failed startup must still close every group constructed so far.
-            self._group_order = (*self._group_order, grp)
+            self._display_order = (*self._display_order, grp)
 
     @serialized
-    def create_group(
+    def register_display(
         self,
         *,
         name: str,
         member_ids: list[str],
         arrangement: str = "stacked",
         offsets: dict[str, list[float]] | None = None,
-        group_id: str | None = None,
-    ) -> dict[str, Any]:
+        local_id: str | None = None,
+    ) -> ManagedDisplay:
         cleaned_name = str(name or "").strip()
         if not cleaned_name:
-            raise ValueError("Group name is required")
+            raise ValueError("Display name is required")
         cleaned_members = list(dict.fromkeys(str(m) for m in (member_ids or []) if str(m) in self.devices))
         if len(cleaned_members) < 1:
             raise ValueError("Select at least one registered strand")
-        if group_id is not None and (
-            not isinstance(group_id, str) or not group_id.isascii() or not group_id.isprintable()
-            or len(group_id) > 80 or not slugify_id(group_id)
+        if local_id is not None and (
+            not isinstance(local_id, str) or not local_id.isascii() or not local_id.isprintable()
+            or len(local_id) > 80 or not slugify_id(local_id)
         ):
-            raise ValueError("Expected a printable ASCII group ID of at most 80 characters")
-        raw = group_id or "grp_" + "".join(c if c.isascii() else "_" for c in cleaned_name)
+            raise ValueError("Expected a printable ASCII display ID of at most 80 characters")
+        raw = local_id or "grp_" + "".join(c if c.isascii() else "_" for c in cleaned_name)
         stem = slugify_id(raw)[:80].rstrip("_") or "grp_canvas"
         gid = stem
         idx = 2
-        while gid in self.groups:
+        while "group:" + gid in self.displays:
             suffix = f"_{idx}"
             gid = stem[:80 - len(suffix)].rstrip("_") + suffix
             idx += 1
-        grp = StrandGroup(
+        grp = ManagedDisplay(
             gid,
             cleaned_name[:80],
             cleaned_members,
@@ -2019,26 +2050,26 @@ class DeviceManager:
             catalog=self.catalog,
             preset_store=self.preset_store,
             data_dir=self.data_dir,
-            on_change=self._broadcast_group,
-            on_runtime_change=self._publish_group,
+            on_change=self._broadcast_display,
+            on_runtime_change=self._publish_display,
             arrangement=arrangement,
             offsets=offsets,
         )
-        new_order = (*self._group_order, grp)
+        new_order = (*self._display_order, grp)
         try:
-            self._save_groups(new_order, added=grp)
+            self._save_displays(new_order, added=grp)
         except BaseException:
             grp.close()
             raise
         self.broadcast("groups_update", {"groups": self.list_groups()})
-        _LOGGER.info("Created unified group %s (%s) with members=%s", grp.name, grp.id, grp.member_ids)
-        return grp.to_dict()
+        _LOGGER.info("Created display %s (%s) with members=%s", grp.name, grp.id, grp.member_ids)
+        return grp
 
     @serialized
-    def update_group(self, group_id: str, changes: dict[str, Any]) -> dict[str, Any]:
-        grp = self.groups.get(group_id)
+    def update_display(self, display_id: str, changes: dict[str, Any]) -> dict[str, Any]:
+        grp = self.displays.get(display_id)
         if grp is None:
-            raise KeyError(group_id)
+            raise KeyError(display_id)
         return grp.update_config(
             name=changes.get("name") if "name" in changes else None,
             member_ids=changes.get("member_ids") if "member_ids" in changes else None,
@@ -2047,27 +2078,61 @@ class DeviceManager:
         )
 
     @serialized
-    def remove_group(self, group_id: str) -> list[dict[str, Any]]:
-        grp = self.groups.get(group_id)
+    def remove_display(self, display_id: str) -> list[dict[str, Any]]:
+        grp = self.displays.get(display_id)
         if grp is None:
-            raise KeyError(group_id)
-        new_order = tuple(g for g in self._group_order if g.id != group_id)
+            raise KeyError(display_id)
+        new_order = tuple(d for d in self._display_order if d is not grp)
         # A solver committing under the group lock must see either a current
         # registration or a closed group, including during persistence.
         with grp._state_lock:
-            self._save_groups(new_order)
-            del self.groups[group_id]
+            self._save_displays(new_order)
+            del self.displays[display_id]
             grp.close()
         payload = self.list_groups()
         self.broadcast("groups_update", {"groups": payload})
-        _LOGGER.info("Removed unified group %s (%s)", grp.name, grp.id)
+        _LOGGER.info("Removed display %s (%s)", grp.name, grp.id)
         return payload
 
-    def ordered_groups(self) -> list[StrandGroup]:
-        return list(self._group_order)
+    def ordered_displays(self) -> list[ManagedDisplay]:
+        return list(self._display_order)
+
+    # Compatibility views use local IDs. No parallel registrations or workers.
+    ordered_groups = ordered_displays
+    push_music_audio_groups = push_display_audio
+
+    @serialized
+    def create_group(
+        self, *, name: str, member_ids: list[str], arrangement: str = "stacked",
+        offsets: dict[str, list[float]] | None = None, group_id: str | None = None,
+    ) -> dict[str, Any]:
+        return self.register_display(name=name, member_ids=member_ids, arrangement=arrangement,
+                                     offsets=offsets, local_id=group_id).to_dict()
+
+    def update_group(self, group_id: str, changes: dict[str, Any]) -> dict[str, Any]:
+        if not isinstance(group_id, str):
+            raise KeyError(group_id)
+        display_id = "group:" + group_id
+        try:
+            return self.update_display(display_id, changes)
+        except KeyError as exc:
+            if exc.args == (display_id,):
+                raise KeyError(group_id) from None
+            raise
+
+    def remove_group(self, group_id: str) -> list[dict[str, Any]]:
+        if not isinstance(group_id, str):
+            raise KeyError(group_id)
+        display_id = "group:" + group_id
+        try:
+            return self.remove_display(display_id)
+        except KeyError as exc:
+            if exc.args == (display_id,):
+                raise KeyError(group_id) from None
+            raise
 
     def list_groups(self) -> list[dict[str, Any]]:
-        return [g.to_dict() for g in self.ordered_groups()]
+        return [g.to_dict() for g in self.ordered_displays()]
 
     @serialized
     def remove_device(self, device_id: str) -> list[dict[str, Any]]:
@@ -2076,25 +2141,25 @@ class DeviceManager:
             raise KeyError(device_id)
         new_inv = tuple(d for d in self._inventory if d.id != device_id)
         with ExitStack() as locks:
-            edits: dict[StrandGroup, GroupEdit] = {}
+            edits: dict[ManagedDisplay, DisplayEdit] = {}
             dropped = []
-            for group in self._group_order:
-                if device_id not in group.member_ids:
+            for display in self._display_order:
+                if device_id not in display.member_ids:
                     continue
-                locks.enter_context(group._state_lock)
-                remaining = [mid for mid in group.member_ids if mid != device_id]
+                locks.enter_context(display._state_lock)
+                remaining = [mid for mid in display.member_ids if mid != device_id]
                 if remaining:
-                    edits[group] = group.plan_edit(remaining)
+                    edits[display] = display.plan_edit(remaining)
                 else:
-                    dropped.append(group)
+                    dropped.append(display)
 
-            # Lock the strand after its groups. Release it before dispatching
-            # group cleanup to member workers.
+            # Lock the strand after its displays. Release it before dispatching
+            # display cleanup to member workers.
             with dev._state_lock:
                 self._save_inventory(new_inv)
                 if edits or dropped:
                     try:
-                        self._save_groups(tuple(g for g in self._group_order if g not in dropped), edits=edits)
+                        self._save_displays(tuple(g for g in self._display_order if g not in dropped), edits=edits)
                     except OSError:
                         # The inventory spans two files. Restore the first write
                         # before surfacing the failure, with all targets still live.
@@ -2102,16 +2167,27 @@ class DeviceManager:
                         raise
                 del self.devices[device_id]
                 self._inventory = new_inv
-                for group in dropped:
-                    del self.groups[group.id]
-                try:
-                    dev.close()
-                except OSError as exc:
-                    _LOGGER.warning("Could not close removed strand %s: %s", dev.id, exc)
-            for group in dropped:
-                group.close()
-            for group, edit in edits.items():
-                group.finish_edit(edit)
+                for display in dropped:
+                    del self.displays[display.display_id]
+                dev._retire()
+            # A previous frame can still be waiting for the device lock to
+            # check pacing. Drain it before a potentially slow driver close.
+            try:
+                for display in (*edits, *dropped):
+                    display._stream_pacer.stop()
+                for display in (*edits, *dropped):
+                    display._stop_stream()
+            finally:
+                # Preserve the exclusive close boundary for calibration commits.
+                with dev._state_lock:
+                    try:
+                        dev.close()
+                    except OSError as exc:
+                        _LOGGER.warning("Could not close removed strand %s: %s", dev.id, exc)
+            for display in dropped:
+                display.close()
+            for display, edit in edits.items():
+                display.finish_edit(edit)
             if edits or dropped:
                 self.broadcast("groups_update", {"groups": self.list_groups()})
         payload = self.list_devices()
@@ -2122,13 +2198,13 @@ class DeviceManager:
     def initialize_devices(self) -> list[dict[str, Any]]:
         with self._registration_lock:
             before = set(self._inventory)
-            groups = set(self._group_order)
+            displays = set(self._display_order)
             try:
                 return self._initialize_devices()
             except BaseException as exc:
-                for group in self._group_order:
-                    if group not in groups:
-                        close_after_failure(group.close, exc)
+                for display in self._display_order:
+                    if display not in displays:
+                        close_after_failure(display.close, exc)
                 for device in self._inventory:
                     if device not in before:
                         close_after_failure(device.close, exc)
@@ -2152,7 +2228,7 @@ class DeviceManager:
             self._save_inventory(self._inventory)
         if self.options.get("auto_discover", True):
             self.run_discovery()
-        self._load_groups()
+        self._load_displays()
         return self.list_devices()
 
     def _accept_discovery(self, driver: str, reply: Mapping[str, Any]) -> None:
@@ -2188,5 +2264,5 @@ class DeviceManager:
         with self._registration_lock, ExitStack() as closing:
             for device in reversed(self.ordered_devices()):
                 closing.callback(device.close)
-            for group in reversed(self.ordered_groups()):
+            for group in reversed(self.ordered_displays()):
                 closing.callback(group.close)

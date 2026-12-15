@@ -105,18 +105,18 @@ def _sources(manager: DeviceManager) -> tuple[list[dict], list[dict]]:
     with manager._state_lock:
         devices = {d.id: _source(d) for d in manager.ordered_devices()}
         groups = []
-        for group in manager.ordered_groups():
-            with group._state_lock:
-                layout = group.layout_snapshot()
+        for display in manager.ordered_displays():
+            with display._state_lock:
+                layout = display.layout_snapshot()
                 members = [devices[d.id] for d in layout.devices]
                 if not members or any(not m["outputs"] for m in members):
                     continue
-                row = layout.definition("group:" + group.id, group.name, members)
+                row = layout.definition(display.display_id, display.name, members)
                 row["assembly"] = {
-                    "device_ids": list(group.member_ids), "arrangement": group.arrangement,
-                    "offsets": {k: list(v) for k, v in group.offsets.items()},
+                    "device_ids": list(display.member_ids), "arrangement": display.arrangement,
+                    "offsets": {k: list(v) for k, v in display.offsets.items()},
                 }
-                row["has_joint_camera_map"] = group.has_joint_camera_map
+                row["has_joint_camera_map"] = display.has_joint_camera_map
                 groups.append(row)
     return list(devices.values()), groups
 
@@ -304,7 +304,7 @@ class DisplayStore:
         # catalog → inventory lock order used by snapshots and space editing.
         manager = self.manager
         with self._lock, manager._state_lock:
-            target = manager.groups.get(key.removeprefix("group:")) if key else None
+            target = manager.displays.get(key) if key else None
             previous = target.assembly if target else None
             devices, groups = _sources(manager)
             rows = self._read()
@@ -317,17 +317,17 @@ class DisplayStore:
                     raise ValueError("Expected a new display")
                 # Never bind an old space, pairing or orphaned camera map by name.
                 fields = _assembly_fields(values, devices, None)
-                created = manager.create_group(group_id="grp_" + uuid4().hex, **fields)
-                key = "group:" + created["id"]
+                created = manager.register_display(local_id="grp_" + uuid4().hex, **fields)
+                key = created.display_id
             else:
                 with target._state_lock:
                     # A scan can commit independently of the inventory lock.
                     if target.assembly is not previous:
                         raise LayoutConflictError("The display changed. Reload before saving.")
                     if values is None:
-                        manager.remove_group(target.id)
+                        manager.remove_display(target.display_id)
                     else:
-                        manager.update_group(target.id, _assembly_fields(values, devices, previous))
+                        manager.update_display(target.display_id, _assembly_fields(values, devices, previous))
             self._generation = uuid4().hex
             result = self._catalog(*_sources(manager), rows)
             manager.broadcast("displays_update", {"revision": result["revision"]})

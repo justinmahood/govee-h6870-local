@@ -117,7 +117,7 @@ class TestMusicRouting(unittest.TestCase):
         bridge._audiosync_active = True
         bridge._audiosync_last_rx = time.monotonic()
         with (
-            patch.object(self.left, "push_group_frame", return_value=False),
+            patch.object(self.left, "push_display_frame", return_value=False),
             patch("govee_h6870.bridges.wled.asyncio.sleep", side_effect=lambda _: setattr(bridge, "_stop", True)),
         ):
             asyncio.run(bridge._audiosync_render_loop())
