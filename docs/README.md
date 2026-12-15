@@ -33,4 +33,4 @@ The engine owns the lights. The Web UI, Home Assistant and external senders can 
 | [H6870 protocol](PROTOCOL.md) | LAN packets, physical LED mapping, onboard scene formats and BLE. |
 | [Contributing](../CONTRIBUTING.md) | Set up the workspace, test installations and check streaming performance. |
 
-[Project home](../README.md) · [Open issues](https://github.com/justinmahood/govee-h6870-local/issues)
+[Project home](../README.md) · [Open issues](https://github.com/justinmahood/wavefront/issues)

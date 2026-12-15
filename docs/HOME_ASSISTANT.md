@@ -4,14 +4,18 @@
 
 The engine controls the lights and serves the Web UI. The integration adds entities and actions to Home Assistant. It uses HTTP for commands and WebSockets for updates. If the engine is already running, skip to [installing the integration](#install-the-integration).
 
-If you already use Govee H6870 Local, keep your existing installation. Wavefront uses the same app slug, `govee_h6870` integration domain and entity identifiers. Existing entries may still show their previous names.
+## Upgrading an existing installation
+
+If you installed Govee H6870 Local or Wavefront before the repository moved, keep your installed app, HACS entry and integration. Wavefront retains the app slug, the `govee_h6870` integration domain and your entity identifiers. Existing entries may still show their previous names.
+
+Keep the original repository URL in the Home Assistant app store. GitHub redirects it to Wavefront. [Supervisor derives the repository ID from that URL](https://github.com/home-assistant/supervisor/blob/main/supervisor/store/repository.py), so adding the new URL alongside the old one can show a second copy of the app. Use the links below for new installations.
 
 ## Install the engine
 
 ### Home Assistant OS
 
-1. [Add the repository](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjustinmahood%2Fgovee-h6870-local) to the app store. To add it manually, open **Settings → Apps**, open the app store and choose **⋮ → Repositories**. Older versions call [apps](https://www.home-assistant.io/docs/apps-and-integrations/) add-ons.
-2. Paste `https://github.com/justinmahood/govee-h6870-local` if adding manually. Install **Wavefront Engine**. Review the [app options and ports](../addon_h6870_engine/DOCS.md) and leave the API on 8099 for Ingress.
+1. [Add the repository](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjustinmahood%2Fwavefront) to the app store. To add it manually, open **Settings → Apps**, open the app store and choose **⋮ → Repositories**. Older versions call [apps](https://www.home-assistant.io/docs/apps-and-integrations/) add-ons.
+2. Paste `https://github.com/justinmahood/wavefront` if adding manually. Install **Wavefront Engine**. Review the [app options and ports](../addon_h6870_engine/DOCS.md) and leave the API on 8099 for Ingress.
 3. Select **Start**, then **Open Web UI**. The app opens on **Control**. Choose **Setup → Add lights** to [connect a strand](USER_GUIDE.md#connect-an-h6870) or [create a virtual device](../addon_h6870_engine/DOCS.md#virtual-device). Confirm you can set a solid color in the Web UI before proceeding.
 
 ### Home Assistant Container or a separate host
@@ -20,7 +24,7 @@ Run the [standalone server](STANDALONE.md) on a host that can reach your lights.
 
 ## Install the integration
 
-1. With HACS installed, [open the repository in HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=justinmahood&repository=govee-h6870-local&category=integration). Alternatively, open HACS, select **⋮ → Custom repositories**, paste `https://github.com/justinmahood/govee-h6870-local` and choose **Integration** as the [repository type](https://www.hacs.xyz/docs/faq/custom_repositories/).
+1. With HACS installed, [open the repository in HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=justinmahood&repository=wavefront&category=integration). Alternatively, open HACS, select **⋮ → Custom repositories**, paste `https://github.com/justinmahood/wavefront` and choose **Integration** as the [repository type](https://www.hacs.xyz/docs/faq/custom_repositories/).
 2. [Download](https://www.hacs.xyz/docs/use/download/download/) **Wavefront** in HACS and restart Home Assistant Core.
 3. [Add the integration](https://my.home-assistant.io/redirect/config_flow_start/?domain=govee_h6870) or open **Settings → Devices & services → Add integration** and search for **Wavefront**.
 
