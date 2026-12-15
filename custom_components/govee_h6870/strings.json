@@ -78,6 +78,7 @@
         "state": {
           "off": "Off (Manual)",
           "sendspin": "Sendspin (Clock + Art)",
+          "sendspin_targets": "Displays & spaces only",
           "wled_ddp": "WLED Sync / DDP"
         }
       },

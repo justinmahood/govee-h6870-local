@@ -14,7 +14,7 @@ from .const import DOMAIN
 from .coordinator import GoveeH6870Client, supports_onboard_scenes
 from .entity import H6870BaseEntity, H6870EngineEntity, H6870GroupBaseEntity
 
-_SYNC_OPTIONS = ["off", "sendspin", "wled_ddp"]
+_SYNC_OPTIONS = ["off", "sendspin", "sendspin_targets", "wled_ddp"]
 _LEGACY_SYNC_ALIASES = {
     "off (manual)": "off",
     "sendspin (clock + art)": "sendspin",
@@ -23,6 +23,7 @@ _LEGACY_SYNC_ALIASES = {
 _SYNC_ICONS = {
     "off": "mdi:sync-off",
     "sendspin": "mdi:music-circle",
+    "sendspin_targets": "mdi:music-box-multiple",
     "wled_ddp": "mdi:lan-connect",
 }
 

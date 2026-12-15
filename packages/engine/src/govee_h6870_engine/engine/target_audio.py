@@ -1,0 +1,122 @@
+"""Route independently timed music sources to logical displays or saved spaces."""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from typing import Any
+from uuid import uuid4
+
+from .._async import drain
+from ..rendering.audio_features import AudioState
+from .inputs import _sample
+from .playback import SpacePlayback
+from .spaces import SpaceStore
+
+
+class MusicTargets:
+    """Serialize changes to shared output ownership, never ordinary audio ticks."""
+
+    def __init__(self, spaces: SpaceStore) -> None:
+        self.spaces = spaces
+        self.inputs: dict[str, TargetAudioInput] = {}
+        self.lock = asyncio.Lock()
+
+    async def claim(self, channel: TargetAudioInput) -> None:
+        async with self.lock:
+            if channel.closed or channel.failure:
+                return
+            peers = [p for p in self.inputs.values() if p.claimed and p.outputs & channel.outputs]
+            # A whole space interrupts its individual displays. Equal priority
+            # follows the first listener until release. Never split a selection.
+            if peers and (not channel.space or any(p.space for p in peers)):
+                channel.blocked = True
+                return
+            channel.blocked = False
+            for peer in peers:
+                peer.blocked = True
+                await peer.stop()
+            try:
+                await asyncio.to_thread(channel.start)
+                channel.claimed = True
+            except (ValueError, OSError, KeyError) as exc:
+                channel.failure = str(exc) if not isinstance(exc, OSError) else "Could not read music layout"
+                for peer in peers:
+                    peer.blocked = False
+
+    async def release(self, channel: TargetAudioInput) -> None:
+        async with self.lock:
+            await channel.stop()
+            channel.blocked = False
+            channel.failure = None
+            # A suspended source only restarts on its own next live sample.
+            for peer in self.inputs.values():
+                if peer.outputs & channel.outputs:
+                    peer.blocked = False
+
+    async def close(self) -> None:
+        for channel in list(self.inputs.values()):
+            await channel.close()
+
+
+class TargetAudioInput:
+    """One stream, with its own renderer and a fresh binding on each song."""
+
+    def __init__(self, router: MusicTargets, row: dict, effect: str, speed_mps: float | None,
+                 origin_id: str | None) -> None:
+        self.router = router
+        self.key = row["id"]
+        self.space = row["kind"] == "space"
+        self.signature = row["signature"]
+        self.outputs = {d["id"] for d in row["devices"]}
+        self.effect = effect
+        self.speed = speed_mps
+        self.origin = origin_id
+        self.player = SpacePlayback(router.spaces, target_id=self.key)
+        self.claimed = self.blocked = self.closed = False
+        self.failure: str | None = None
+
+    def start(self) -> None:
+        catalog = self.router.spaces.music_catalog()
+        current = next((r for r in catalog["targets"] if r["id"] == self.key), None)
+        if not current or current["signature"] != self.signature:
+            raise ValueError("Display or space changed")
+        selection = self.key.removeprefix("space:") if self.space else {"display_ids": [self.key]}
+        self.player.start("target:" + uuid4().hex, selection, catalog["revision"], self.effect,
+                          self.speed, False, "sendspin", self.origin)
+
+    def status(self) -> dict[str, Any]:
+        if self.failure:
+            return {"state": "failed", "error": self.failure}
+        if self.blocked:
+            return {"state": "blocked"}
+        return self.player.status() if self.claimed else {"state": "idle"}
+
+    async def push(self, audio: AudioState) -> None:
+        if self.closed:
+            raise RuntimeError("Audio input has closed")
+        sample = _sample(audio)
+        if not sample.playing:
+            await self.release()
+            return
+        if self.failure or self.blocked:
+            return
+        if not self.claimed:
+            await drain(self.router.claim(self))
+        if self.claimed:
+            # feed() only posts a sample and wakes writers. No hardware I/O.
+            self.player.route_audio(sample, "sendspin", time.monotonic())
+
+    async def stop(self) -> None:
+        if self.claimed:
+            self.claimed = False
+            await asyncio.to_thread(self.player.close)
+
+    async def release(self) -> None:
+        await drain(self.router.release(self))
+
+    async def close(self) -> None:
+        if not self.closed:
+            self.closed = True
+            await self.release()
+            self.router.inputs.pop(self.key, None)

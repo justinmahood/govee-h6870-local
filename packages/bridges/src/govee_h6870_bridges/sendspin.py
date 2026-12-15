@@ -111,13 +111,15 @@ class SendspinVisualizerBridge:
         data_dir: Path,
         enabled: bool = True,
         latency_ms: int = 0,
-        *, identity: BridgeIdentity | None = None,
+        *, identity: BridgeIdentity | None = None, target_id: str | None = None,
     ) -> None:
         check_identity(identity)
         self._product_name = identity.model if identity else "Govee H6870 Tree"
         self._manufacturer = identity.manufacturer if identity else "Govee Local Engine"
         runtime = resolve_runtime(manager, "SendspinVisualizerBridge")
-        self._publish = status_publisher(manager, "sendspin")
+        self.target_id = target_id
+        self._publish = status_publisher(manager, "sendspin_target" if target_id else "sendspin")
+        self._wake = asyncio.Event()
         self.audio_input = None if runtime is not None else AudioInput(cast("DeviceManager", manager), "sendspin")
         self.url = url
         self.client_name = client_name
@@ -171,6 +173,8 @@ class SendspinVisualizerBridge:
     def publish_status(self) -> dict[str, Any]:
         """Notify subscribers with the same public fields returned by HTTP edits."""
         status = self.status_dict()
+        if self.target_id:
+            status["target_id"] = self.target_id
         self._publish(status)
         return status
 
@@ -227,6 +231,7 @@ class SendspinVisualizerBridge:
         if self._stop and self._task is None and self._render_task is None and self._client is None:
             return
         self._stop = True
+        self._wake.set()
         await drain(self._shutdown())
 
     async def _shutdown(self) -> None:
@@ -258,6 +263,7 @@ class SendspinVisualizerBridge:
             # A track can restart before the render loop releases the previous one.
             self._release_pending = False
             self.streaming = True
+            self._wake.set()
             self.publish_status()
         for fr in frames:
             if self._client.is_time_synchronized():
@@ -402,7 +408,8 @@ class SendspinVisualizerBridge:
                 client = SendspinClient(
                     identity=ident,
                     client_name=self.client_name,
-                    roles=[Roles.VISUALIZER, Roles.COLOR],
+                    roles=([Roles.METADATA, Roles.VISUALIZER, Roles.COLOR] if self.target_id
+                           else [Roles.VISUALIZER, Roles.COLOR]),
                     pairing_store=store,
                     device_info=DeviceInfo(
                         product_name=self._product_name,
@@ -414,6 +421,8 @@ class SendspinVisualizerBridge:
                 )
                 client.add_visualizer_listener(self._on_visualizer_frames)
                 client.add_color_listener(self._on_color)
+                if self.target_id:
+                    client.add_metadata_listener(self._on_metadata)
                 client.add_stream_clear_listener(self._on_stream_clear)
                 client.add_stream_end_listener(self._on_stream_end)
                 client.add_group_update_listener(self._on_group_update)
@@ -505,5 +514,10 @@ class SendspinVisualizerBridge:
                         await audio_input.push(self.audio)
                     except EngineNotRunningError:
                         return
+            if self.target_id and not self.streaming and not self._release_pending and not self._stop:
+                self._wake.clear()
+                with suppress(asyncio.TimeoutError):
+                    await asyncio.wait_for(self._wake.wait(), 2.0)
+                continue
             sleep_s = period - (time.monotonic() - t0)
             await asyncio.sleep(max(0.005, sleep_s))

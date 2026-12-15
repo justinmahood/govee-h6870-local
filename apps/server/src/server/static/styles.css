@@ -2473,3 +2473,17 @@ progress::-webkit-progress-value {
     width: 96px;
   }
 }
+
+/* Music Assistant destinations */
+#musicDestinations { margin-bottom: 16px; }
+#musicDestinations summary { cursor: pointer; padding: 10px 0; overflow-wrap: anywhere; }
+#musicDestinations .count-badge { margin-left: 6px; }
+#destinationList details { border-top: 1px solid var(--border-subtle); padding: 4px 0; }
+#destinationList details details { padding-left: 12px; }
+#destinationList summary small { display: block; margin: 4px 0 0 1rem; color: var(--text-secondary); }
+#destinationList button { margin: 4px 8px 8px 0; }
+#destinationList input[type=checkbox] { width: auto; vertical-align: middle; }
+.destination-fields { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; margin: 6px 0; }
+.destination-fields label { flex: 1 1 145px; font-size: .84rem; }
+.destination-fields label:first-child { flex-basis: 215px; align-self: center; }
+.destination-fields :is(select, input[type=number]) { display: block; margin-top: 6px; }

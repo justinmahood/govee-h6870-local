@@ -230,6 +230,7 @@
             <div class="seg-group" id="syncSourceGroup" role="group" aria-label="Live sync priority mode">
               <button class="seg-btn" data-src="off" type="button">Off (Manual)</button>
               <button class="seg-btn" data-src="sendspin" type="button">Sendspin (Clock + Art)</button>
+              <button class="seg-btn" data-src="sendspin_targets" type="button">Displays &amp; spaces only</button>
               <button class="seg-btn" data-src="wled_ddp" type="button">WLED Sync / DDP</button>
             </div>
             <div id="syncSourceHint" class="card-sub" style="margin-top:8px;line-height:1.45"></div>
@@ -592,6 +593,13 @@
         <button type="button" id="spaceNew" class="sec" disabled>New space</button>
         <button type="button" id="spaceReload" class="ghost">Reload</button>
       </div>
+      <details class="card" id="musicDestinations">
+        <summary>Music Assistant <span id="destinationCount" class="count-badge">Displays &amp; spaces</span></summary>
+        <p class="card-sub" id="destinationHelp">Choose a display in Music Assistant to follow a speaker. Its effect starts with the music.</p>
+        <p id="destinationStatus" class="status-line" role="status"></p>
+        <div id="destinationList"></div>
+        <button type="button" id="destinationRefresh" class="ghost">Refresh</button>
+      </details>
       <div class="grid-2">
         <section class="card" id="spaceEditor">
           <details id="spaceChoices" open>
@@ -1013,6 +1021,7 @@
   <script src="./static/driver_setup.js"></script>
   <script src="./static/position_editor.js"></script>
   <script src="./static/displays.js"></script>
+  <script src="./static/music_targets.js"></script>
   <script src="./static/spaces.js"></script>
   <script src="./static/app.js"></script>
 </body>

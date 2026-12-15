@@ -181,6 +181,55 @@ class SpaceStore:
         with self.displays.snapshot() as catalog:
             return self._catalog(catalog, self._read())
 
+    def music_catalog(self) -> dict:
+        """Logical music destinations, including hidden copies and unavailable saved rows."""
+        with self.displays.snapshot() as catalog:
+            spaces = self._read()
+            revision = self._revision(catalog, spaces)
+        devices = catalog["devices"]
+        groups = catalog["groups"]
+        named = catalog["displays"]
+        by_id = {d["id"]: d for d in devices + groups + named}
+        # A live group takes precedence over an exact copy, but a saved space
+        # still resolves its original display ID and saved coordinates.
+        grouped = {frozenset(d["outputs"]) for d in groups}
+        assigned = {k for d in groups for k in d["outputs"]}
+        modes = {d.id: d.sync_source for d in self.displays.manager.ordered_devices()}
+        names = {d["device_id"]: d["name"] for d in devices}
+        targets = []
+
+        def append(row: dict, kind: str, visible: bool) -> None:
+            space = kind == "space"
+            key = "space:" + row["id"] if space else row["id"]
+            ids = row["display_ids"] if space else [key]
+            selection = row if space else {"display_ids": ids, "placements": {}}
+            members, issue = [], None
+            try:
+                plan = _compile(catalog, selection, revision)
+                for device_id, count, pairs in plan.routes:
+                    if len(pairs) != count:
+                        issue = "Include every light on each device for automatic playback"
+                    members.append({"id": device_id, "name": names[device_id],
+                                    "sync_source": modes.get(device_id, "off")})
+            except ValueError as exc:
+                issue = str(exc)
+            if not issue and kind == "display":
+                assigned.update(row["outputs"])
+            targets.append({"id": key, "name": row["name"], "kind": kind,
+                            "default_enabled": visible and not issue, "issue": issue, "devices": members,
+                            "display_ids": ids, "signature": catalog_digest(
+                                [selection, [by_id.get(k) for k in ids]])})
+
+        for group in groups:
+            append(group, "group", True)
+        for display in named:
+            append(display, "display", frozenset(display["outputs"]) not in grouped)
+        for device in devices:
+            append(device, "device", assigned.isdisjoint(device["outputs"]))
+        for space in spaces:
+            append(space, "space", True)
+        return {"targets": targets, "revision": revision, "effects": list(SpatialMusicRenderer.EFFECTS)}
+
     def _check(self, catalog: dict, rows: list[dict], revision: str) -> None:
         if not isinstance(revision, str) or not revision:
             raise ValueError("Provide the space catalog revision")

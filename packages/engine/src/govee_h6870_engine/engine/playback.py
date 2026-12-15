@@ -105,7 +105,8 @@ class _Session:
 
     def _publish(self, state: str) -> None:
         self._state = state
-        self._manager.broadcast("space_playback_update", self.status())
+        if self.source.target_id is None:
+            self._manager.broadcast("space_playback_update", self.status())
 
     def start(self) -> dict:
         with self._lock:
@@ -129,7 +130,7 @@ class _Session:
                     for output in self._outputs:
                         device = output.device
                         if (device._closed or output.revision != device._control_revision
-                                or device.sync_source != self.source.kind):
+                                or device.sync_source not in ("sendspin", "sendspin_targets")):
                             self._cancel(f"Control changed on {device.name}")
                             return reserved
                 self._last_audio = now
@@ -266,8 +267,9 @@ class _Session:
 class SpacePlayback:
     """Own the current session independently of any one client or browser tab."""
 
-    def __init__(self, spaces: SpaceStore) -> None:
+    def __init__(self, spaces: SpaceStore, *, target_id: str | None = None) -> None:
         self._spaces = spaces
+        self._target_id = target_id
         self._lock = threading.Lock()
         self._session: _Session | None = None
 
@@ -301,7 +303,7 @@ class SpacePlayback:
             render = plan.music_renderer(effect, speed_mps=speed_mps, origin_id=origin_id)
             if effect == SpatialMusicRenderer.PULSE and origin_id is None:
                 origin_id = plan.spans[0][0]
-            source = FrameSource(audio_source, key, coordinated=True)
+            source = FrameSource(audio_source, key, coordinated=True, target_id=self._target_id)
         else:
             raise ValueError("Choose Sendspin for spatial music playback")
         outputs = []

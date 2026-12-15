@@ -32,6 +32,7 @@ from .registration import copy_config, validate_device_metadata
 from .runtime_config import RuntimeConfig
 from .spaces import WAVE, SpacePlan, SpaceStore
 from .speech import SpeechActivation
+from .target_audio import MusicTargets, TargetAudioInput
 
 _T = TypeVar("_T")
 
@@ -406,6 +407,7 @@ class EngineRuntime:
         self._displays = DisplayStore(self.manager)
         self._spaces = SpaceStore(self._displays)
         self._playback = SpacePlayback(self._spaces)
+        self._music_targets = MusicTargets(self._spaces)
         self.manager.route_audio = self._playback.route_audio
         self.manager.pause_audio = self._playback.pause_audio
         self._lifecycle = asyncio.Lock()
@@ -626,6 +628,34 @@ class EngineRuntime:
         ids = copy_config(display_ids)
         return await self._call(lambda: self._displays.compile(ids))
 
+    async def music_catalog(self) -> dict[str, Any]:
+        """Return logical audio targets and their physical eligibility."""
+        return await self._call(self._spaces.music_catalog)
+
+    @asynccontextmanager
+    async def target_audio_input(self, target_id: str, *, effect: str = "Bass Pulse",
+                                 speed_mps: float | None = None,
+                                 origin_id: str | None = None) -> AsyncIterator[TargetAudioInput]:
+        """Reserve an independent music input without broadcasting to unrelated devices."""
+        catalog = await self.music_catalog()
+        row = next((r for r in catalog["targets"] if r["id"] == target_id), None)
+        if row is None:
+            raise KeyError(target_id)
+        if row["issue"]:
+            raise ValueError(row["issue"])
+        if effect not in catalog["effects"]:
+            raise ValueError("Unknown music effect")
+        self.require_running()
+        router = self._music_targets
+        if target_id in router.inputs:
+            raise RuntimeError("Music target already has a producer")
+        channel = TargetAudioInput(router, row, effect, speed_mps, origin_id)
+        router.inputs[target_id] = channel
+        try:
+            yield channel
+        finally:
+            await drain(channel.close())
+
     async def space_catalog(self) -> dict[str, Any]:
         """List optional named selections and their available displays."""
         return await self._call(self._spaces.catalog)
@@ -817,6 +847,7 @@ class EngineRuntime:
                 self._resources.push_async_callback(self._wait_for_calls)
                 self._resources.push_async_callback(self._stop_sessions)
                 self._resources.push_async_callback(self._stop_audio)
+                self._resources.push_async_callback(self._music_targets.close)
                 self._resources.push_async_callback(self._stop_pixels)
             except BaseException:
                 self._closed = True

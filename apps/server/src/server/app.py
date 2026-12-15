@@ -164,7 +164,7 @@ def create_app(
             cfg = EngineConfig.from_mapping(cfg.to_dict(), data_dir=data_dir)
 
     runtime = EngineRuntime(cfg.runtime_config(), drivers=drivers)
-    bridges = BridgeServices(runtime, BridgeConfig.from_engine_config(cfg))
+    bridges = BridgeServices(runtime, BridgeConfig.from_engine_config(cfg), publish_targets=True)
     sendspin = bridges.sendspin
 
     app = web.Application(middlewares=[runtime_errors])
@@ -539,6 +539,25 @@ def create_app(
             _LOGGER.warning("Calibration %s failed for %s: %s", operation, req.match_info["id"], exc)
             return web.json_response({"error": f"Calibration {operation} failed"}, status=502)
 
+    async def handle_music_targets(req: web.Request) -> web.Response:
+        targets = bridges.targets
+        assert targets is not None
+        try:
+            if req.method == "POST":
+                body = await _json_object(req)
+                if body.keys() != {"id"}:
+                    raise ValueError("Provide a destination ID")
+                result = await targets.pairing(body["id"])
+            else:
+                result = await targets.catalog(await _json_object(req) if req.method == "PUT" else None)
+            return web.json_response(result, headers={"Cache-Control": "no-store"})
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except KeyError:
+            return web.json_response({"error": "Music destination unavailable"}, status=404)
+        except OSError:
+            return web.json_response({"error": "Cannot access music destinations"}, status=500)
+
     async def handle_sendspin(req: web.Request) -> web.Response:
         if req.method == "POST":
             try:
@@ -705,6 +724,9 @@ def create_app(
                 "/api/{kind:devices|groups}/{id}/mapper/{operation:pattern|capture|reset|solve}", handle_mapper,
             ),
             web.post("/api/discover", handle_discover),
+            web.get("/api/sendspin/targets", handle_music_targets),
+            web.put("/api/sendspin/targets", handle_music_targets),
+            web.post("/api/sendspin/targets/pairing", handle_music_targets),
             web.get("/api/sendspin", handle_sendspin),
             web.post("/api/sendspin", handle_sendspin),
             web.get("/api/speech/options", handle_speech_options),
