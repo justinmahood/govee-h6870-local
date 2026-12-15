@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 import hashlib
 import logging
+import math
 import re
 from threading import Event, Lock
 import time
@@ -19,6 +21,33 @@ from ._hue_session import FixtureStream, HueSession
 # leaving Entertainment. Its cached white can look correct for over a minute.
 _WHITE_SETTLE_DELAY = 7.0
 _WHITE_SETTLE_LIMIT = 15.0
+
+
+def _uv(x: float, y: float) -> tuple[float, float]:
+    """CIE 1976 u′v′ chromaticity, independent of brightness."""
+    scale = 3 - 2 * x + 12 * y
+    return 4 * x / scale, 9 * y / scale
+
+
+@dataclass
+class _WhiteRestore:
+    sent: float
+    mirek: int
+    expected: LightState
+    edited_brightness: bool
+
+    def matches(self, observed: LightState) -> bool:
+        # Only a new brightness edit can be quantized by the Bridge.
+        level = round(observed.brightness) if self.edited_brightness else observed.brightness
+        if not observed.on or level != self.expected.brightness:
+            return False
+        if observed.mirek == self.expected.mirek:
+            return observed.xy == self.expected.xy
+        # A lamp may report the last Entertainment frame before we settle.
+        # Allow a single switch from temperature to virtually the same xy
+        # white. Never follow a moving color or a different temperature.
+        return (observed.mirek is None
+                and math.dist(_uv(*observed.xy), _uv(*self.expected.xy)) <= .003)
 
 
 def _status(state: LightState) -> dict:
@@ -75,7 +104,7 @@ class _HueDriver:
         self._set_lights = set_lights
         self._brightness = 100
         self._restore_brightness: int | None = None
-        self._pending_white: tuple[float, LightState, bool] | None = None
+        self._pending_white: _WhiteRestore | None = None
         self._observed: LightState | None = None
         self._solid_value = 1.0
         self._closed = False
@@ -165,7 +194,7 @@ class _HueDriver:
         if state.mirek is not None:
             self._set_lights(on=state.on, brightness=state.brightness, mirek=state.mirek)
             if state.on and not self._closed:
-                self._pending_white = (time.monotonic(), state, brightness is not None)
+                self._pending_white = _WhiteRestore(time.monotonic(), state.mirek, state, brightness is not None)
         else:
             self._set_lights(on=state.on, brightness=state.brightness, xy=state.xy)
         restored = _status(state)
@@ -174,24 +203,21 @@ class _HueDriver:
 
     def settle_stream_restore(self, reported: dict | None) -> None:
         """Reassert only white temperature once, while the original target still holds."""
-        if self._pending_white is None:
+        pending = self._pending_white
+        if pending is None:
             return
-        sent, target, edited_brightness = self._pending_white
-        elapsed = time.monotonic() - sent
+        elapsed = time.monotonic() - pending.sent
         observed = self._observed
-        # Only the first observation of an explicit brightness edit can
-        # differ through Bridge quantization. Pin the exact value thereafter.
-        if (reported is None or observed is None or elapsed > _WHITE_SETTLE_LIMIT
-                or not observed.on or observed.mirek != target.mirek or observed.xy != target.xy
-                or (round(observed.brightness) if edited_brightness else observed.brightness) != target.brightness):
+        if reported is None or observed is None or elapsed > _WHITE_SETTLE_LIMIT or not pending.matches(observed):
             self._pending_white = None
             return
         if elapsed < _WHITE_SETTLE_DELAY:
-            self._pending_white = (sent, observed, False)
+            pending.expected = observed
+            pending.edited_brightness = False
             return
         self._pending_white = None
         try:
-            self._set_lights(mirek=target.mirek, expected=observed)
+            self._set_lights(mirek=pending.mirek, expected=observed)
         except OSError:
             logging.getLogger(__name__).warning("Could not confirm Hue white temperature after playback")
 

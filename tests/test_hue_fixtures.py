@@ -419,6 +419,41 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
                     await asyncio.to_thread(desk.poll_status_once)
                 self.bridge.set_light.assert_called_once_with(DESK, mirek=317, expected=observed)
 
+    def test_early_xy_report_can_settle_once_without_chasing_a_moving_color(self):
+        from govee_h6870.engine import DriverConfig, DriverRegistry
+        from govee_h6870.hue import _device_id, register_hue_fixtures
+
+        self.bridge.areas.return_value = (replace(AREA, channels=AREA.channels[1:], light_ids=(DESK.id,)),)
+        registry = DriverRegistry()
+        register_hue_fixtures(registry, self.bridge, [DESK.id])
+        create = registry._lookup("hue_light")[0]
+        white = hue.LightState(True, 100, (.4572, .4099), 366)
+        terminal = hue.LightState(True, 100, (.4571, .4142))
+        for first, last, restore in (
+            (terminal, terminal, True),
+            (white, terminal, True),
+            (terminal, replace(terminal, xy=(.457, .4142)), False),
+            (white, replace(terminal, xy=(.30, .35)), False),
+            (white, replace(white, mirek=365), False),
+            (white, replace(terminal, on=False), False),
+        ):
+            with self.subTest(first=first, last=last), patch("govee_h6870.hue.time") as clock:
+                driver = create(DriverConfig(driver="hue_light", device_id=_device_id(DESK.id), name="Desk", sku=""))
+                self.states[DESK.id] = white
+                clock.monotonic.return_value = 0
+                driver.ensure_stream(50)
+                driver.restore_stream_state()
+                self.bridge.set_light.reset_mock()
+                for now, observed in ((1, white), (4, first), (8, last), (10, white)):
+                    clock.monotonic.return_value = now
+                    self.states[DESK.id] = observed
+                    driver.settle_stream_restore(driver.read_status())
+                if restore:
+                    self.bridge.set_light.assert_called_once_with(DESK, mirek=366, expected=terminal)
+                else:
+                    self.bridge.set_light.assert_not_called()
+                driver.close()
+
     def test_white_follow_up_yields_to_new_owners_edits_misses_and_expiry(self):
         from govee_h6870.engine import DriverConfig, DriverRegistry
         from govee_h6870.hue import _device_id, register_hue_fixtures
