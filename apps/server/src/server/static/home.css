@@ -370,7 +370,7 @@ dialog button[aria-pressed=true] { box-shadow: inset 0 0 0 1.5px var(--accent); 
   border-radius: 50%; color: var(--accent); font-variant-numeric: tabular-nums }
 #assemblyLights [aria-pressed=true] b, #saveAssembly { background: var(--accent); color: #191827 }
 #arrangementField { justify-content: space-between; gap: 8px; font-size: .9rem; margin-top: 14px }
-#assemblyOrder { min-height: 46px; min-width: 0; background: #292936; border: 0; border-radius: 12px; padding: 0 8px }
+#assemblyOrder { min-height: 46px; min-width: 0; background: #292936; color: inherit; border: 0; border-radius: 12px; padding: 0 8px }
 #assemblyOffsets summary { cursor: pointer; line-height: 44px; color: var(--accent); font-size: .88rem }
 #assemblyOffsets strong { display: block; grid-column: 1 / -1; overflow-wrap: anywhere; font-size: .87rem }
 #assemblyOffsets > div > div { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 8px 0 14px }
@@ -378,4 +378,4 @@ dialog button[aria-pressed=true] { box-shadow: inset 0 0 0 1.5px var(--accent); 
 #assemblyOffsets input { min-width: 0; padding: 6px; font-size: 1rem }
 #deleteAssembly { color: #ffb0b7; background: none }
 #mapAssembly, #displayPixels { color: var(--accent) }
-#displayEditor:has(fieldset:disabled) a { pointer-events: none }
+#displayEditor.saving a { pointer-events: none }
