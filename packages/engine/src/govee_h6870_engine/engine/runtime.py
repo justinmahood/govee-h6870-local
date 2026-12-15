@@ -27,7 +27,7 @@ from .displays import DisplayPlan, DisplayStore
 from .driver_registry import DriverInfo, DriverRegistry
 from .groups import VALID_ARRANGEMENTS, GroupCommandError, StrandGroup
 from .inputs import AudioInput, AudioSource, PixelInput
-from .live_calibration import LiveCalibrationSession
+from .live_calibration import LiveCalibrationSession, read_replay
 from .maintenance import maintain_devices
 from .placement import LayoutConflictError
 from .playback import SpacePlayback
@@ -304,6 +304,10 @@ class RuntimeTarget:
             raise ValueError("Edit the positions on the individual device")
         snapshot = copy_config(points)
         return await self._run(lambda target: target.set_layout(revision, snapshot))
+
+    async def calibration_replay(self) -> dict[str, Any]:
+        """Export the last finished live scan in its original address order."""
+        return await self._run(read_replay)
 
     async def show_calibration_pattern(
         self, mode: str, *, k: int = 0, arm: bool = False, session: str = "default",

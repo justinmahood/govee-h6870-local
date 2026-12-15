@@ -339,9 +339,13 @@ async with target.live_calibration(slot_ms=185) as scan:
                 break
 ```
 
-Each detection has a raw `index`, normalized `u` and `v`, and optional confidence `conf`. The session ignores views with fewer than six distinct usable points. Coverage counts include all accepted views. The solver retains up to 36 views. Use `scan.set_speed(milliseconds)` to adjust timing.
+Each detection has a raw `index`, normalized `u` and `v`, and optional confidence `conf`. Use the decoder's confidence values. An exact match uses 1.0 (the default), one missing color uses 0.9, a one-bit correction uses 0.8 and two or three missing colors use 0.7 or 0.55. The solver reserves 0.8 for corrections requiring a nearby match in an adjacent burst. Pass the actual burst number so skipped bursts break adjacency. Omitted numbers default to the order of accepted submissions.
+
+The session ignores views with fewer than six distinct usable points. Coverage counts include all accepted views before filtering. The solver retains up to 36 views and needs at least two views with six raw addresses and eight logical LEDs each after filtering. Use `scan.set_speed(milliseconds)` to adjust timing.
 
 One consumer can read `slot`, `preview_3d`, `preview_status` and `error` events. Only the latest pending slot and preview are kept. Leaving the context, calling `await scan.cancel()` or stopping the engine ends the scan and releases its strands. Only `await scan.finish()` saves a map. A reset, a new capture, a newer map or changed membership invalidates the scan. Cancelling before a save starts discards the result. Once the engine accepts a save, it waits for the write to complete.
+
+Use `await target.calibration_replay()` to read the last finished live scan with at least two accepted keyframes. The returned [scan dictionary](API.md#live-mapping) includes the solver outcome. A rejected solve can therefore be replayed while the previous map remains active. A missing scan raises `KeyError`, and incompatible strand order or wiring raises `ValueError`. Calling `await target.reset_calibration(clear_saved=True)` clears both the saved map and replay.
 
 If the camera adds views while a preview is computing, the next preview uses the newest available views. A clean engine shutdown ends iteration without an error event. If the controller is unreachable while restoring the previous lighting state, the engine logs a warning and still solves the captured views on Finish.
 
