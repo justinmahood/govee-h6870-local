@@ -1198,6 +1198,7 @@ class ManagedDisplay:
         return {
             "id": self.id,
             "name": self.name,
+            "display_id": self.display_id,
             "kind": "unified_group",
             "capabilities": capabilities.to_dict() if capabilities else None,
             "member_ids": member_ids,

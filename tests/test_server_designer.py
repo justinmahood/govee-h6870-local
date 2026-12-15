@@ -141,6 +141,8 @@ class TestDesignerSocket(AioHTTPTestCase):
             self.assertIn("Turn on", refusal["message"])
             await desk.command({"rgb": [1, 2, 3]})
             for selection in ({"device_id": "unknown"}, {"group_id": "missing"},
+                              {"display_id": "desk", "device_id": "desk"}, {"display_id": ""},
+                              {"display_id": "group:gone"}, {"display_id": None},
                               {"device_id": "group:gone"}, {"device_id": "group:"}):
                 await ws.send_json({**selection, "send_to_tree": True})
                 refusal = await self.event(ws, "tree_output")

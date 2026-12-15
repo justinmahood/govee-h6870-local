@@ -5,7 +5,7 @@
 
   // ---------- Application State ----------
   let devices = [];
-  let groups = [];
+  let liveDisplays = [];
   let allScenes = [];
   let streamEffects = [];
   let musicVisualizers = [];
@@ -106,20 +106,21 @@
     return result;
   }
 
-  function isGroupSelected() {
-    return typeof selectedId === 'string' && selectedId.startsWith('group:');
+  // Normalize the compatibility inventory once at the WebSocket boundary.
+  function liveDisplay(row) {
+    return { ...row, kind: 'display', id: row.display_id || 'group:' + row.id };
+  }
+
+  function liveId(target) {
+    if (!target) return '';
+    return target.kind === 'display' ? target.id : 'device:' + target.id;
   }
 
   function currentDev() {
-    if (isGroupSelected()) {
-      const gid = selectedId.slice(6);
-      const g = groups.find(x => x.id === gid);
-      if (g) return g;
-    }
-    return devices.find(d => d.id === selectedId) || devices[0] || groups[0] || null;
+    return liveDisplays.find(d => d.id === selectedId) || devices.find(d => d.id === selectedId) || null;
   }
 
-  // Older engine snapshots contain only H6870 strands and groups.
+  // Older engine snapshots contain only H6870 lights.
   function capabilities(d) {
     if (!d) return {};
     if ('capabilities' in d) return d.capabilities || {};
@@ -152,11 +153,12 @@
     return $('btnDiscover').hidden ? 'Add a device in 3D Map & Setup.' : 'Discover devices or add one in 3D Map & Setup.';
   }
 
-  function targetApiBase(t) {
-    if (!t) return '';
-    return t.kind === 'unified_group'
-      ? `./api/groups/${encodeURIComponent(t.id)}`
-      : `./api/devices/${encodeURIComponent(t.id)}`;
+  function targetApiBase(target) {
+    return target ? `./api/displays/${encodeURIComponent(liveId(target))}/live` : '';
+  }
+
+  function deviceApiBase(target) {
+    return target && target.kind !== 'display' ? `./api/devices/${encodeURIComponent(target.id)}` : '';
   }
 
   const lightCommands = createLightCommands({
@@ -468,12 +470,12 @@
       side_by_side: 'Side-by-Side',
       joint_camera_map: 'Joint Camera 3D',
     };
-    const isGrp = d && d.kind === 'unified_group';
+    const assembled = d && d.kind === 'display';
     const caps = capabilities(d);
     const driverLabel = driverSetup.lookup(d?.driver)?.label || d?.driver || 'H6870 LAN';
     const countLabel = `${caps.pixel_count ?? 0} logical` +
       (caps.calibration_pixel_count ? ` (${caps.calibration_pixel_count} scan addresses)` : '');
-    const hwRows = d ? (isGrp ? [
+    const hwRows = d ? (assembled ? [
       ['Display', d.name],
       ['Arrangement', arrNames[d.arrangement] || d.arrangement],
       ['Member Strands', (d.member_names || d.member_ids || []).join(' + ') || 'None'],
@@ -550,7 +552,7 @@
   function renderStrandStrip() {
     const strip = $('strandStrip');
     if (!strip) return;
-    if (devices.length <= 1 && groups.length === 0) {
+    if (devices.length <= 1 && liveDisplays.length === 0) {
       strip.style.display = 'none';
       strip.innerHTML = '';
       return;
@@ -568,19 +570,19 @@
         <span class="strand-mode-tag">${esc(modeLbl)}</span>
       </button>`;
     });
-    const grpPills = groups.map(grp => {
-      const key = 'group:' + grp.id;
+    const displayPills = liveDisplays.map(display => {
+      const key = display.id;
       const isSel = key === selectedId;
-      const dotCls = grp.reachable === false ? 'warn' : (grp.on ? 'ok' : '');
-      const modeLbl = grp.on ? grp.mode : 'off';
-      return `<button type="button" class="strand-pill group-pill ${isSel ? 'selected' : ''}" data-sid="${esc(key)}" title="Display: ${esc(grp.name)} (${grp.led_count} LEDs)">
-        <span class="group-led-tag">${grp.led_count || 0} LEDs</span>
+      const dotCls = display.reachable === false ? 'warn' : (display.on ? 'ok' : '');
+      const modeLbl = display.on ? display.mode : 'off';
+      return `<button type="button" class="strand-pill display-pill ${isSel ? 'selected' : ''}" data-sid="${esc(key)}" title="Display: ${esc(display.name)} (${display.led_count} LEDs)">
+        <span class="display-led-tag">${display.led_count || 0} LEDs</span>
         <span class="dot ${dotCls}"></span>
-        <span>${esc(grp.name)}</span>
+        <span>${esc(display.name)}</span>
         <span class="strand-mode-tag">${esc(modeLbl)}</span>
       </button>`;
     });
-    strip.innerHTML = [...grpPills, ...devPills].join('');
+    strip.innerHTML = [...displayPills, ...devPills].join('');
     strip.querySelectorAll('button').forEach(b => {
       b.onclick = () => selectStrand(b.dataset.sid);
     });
@@ -707,140 +709,6 @@
     });
   }
 
-  let _lastGroupSig = null;
-  function renderGroupManagement(force = false) {
-    const box = $('groupMgmtList');
-    const checksBox = $('groupMemberChecks');
-    if (!box || !checksBox) return;
-
-    const devSig = devices.map(d => `${d.id}:${d.name}`).join(',');
-    const grpSig = groups.map(g => `${g.id}:${g.name}:${g.arrangement}:${(g.member_ids || []).join('+')}:${JSON.stringify(g.offsets || {})}:${'group:' + g.id === selectedId}`).join('|') + '||' + devSig;
-    if (!force && grpSig === _lastGroupSig) {
-      return;
-    }
-    const active = document.activeElement;
-    const editingField = active
-      && (box.contains(active) || checksBox.contains(active))
-      && ['INPUT', 'TEXTAREA', 'SELECT'].includes(active.tagName);
-    if (!force && editingField) {
-      return;
-    }
-    _lastGroupSig = grpSig;
-
-    // Keep explicit selections across updates. Never add newly discovered lights.
-    const prevChecks = new Map();
-    checksBox.querySelectorAll('.gc-mem').forEach(el => prevChecks.set(el.value, el.checked));
-    if (!devices.length) {
-      checksBox.innerHTML = '<span class="card-sub">Add strands first</span>';
-    } else {
-      checksBox.innerHTML = devices.map(d => {
-        const isChecked = prevChecks.get(d.id);
-        return `
-        <label class="check-pill">
-          <input type="checkbox" class="gc-mem" value="${esc(d.id)}" ${isChecked ? 'checked' : ''} />
-          <span>${esc(d.name)}</span>
-        </label>
-      `;
-      }).join('');
-    }
-
-    if (!groups.length) {
-      box.innerHTML = '<div class="info-box">Combine strands to create a display.</div>';
-      return;
-    }
-
-    box.innerHTML = groups.map(g => {
-      const key = 'group:' + g.id;
-      const isSel = selectedId === key;
-      const memberRows = (g.member_ids || []).map((mid, idx) => {
-        const dev = devices.find(d => d.id === mid);
-        const off = (g.offsets && g.offsets[mid]) || [
-          g.arrangement === 'side_by_side' ? Number(((idx - ((g.member_ids.length - 1) / 2)) * 2.2).toFixed(2)) : 0,
-          0,
-          0,
-        ];
-        return `<div class="group-offset-item" data-mid="${esc(mid)}">
-          <span>#${idx + 1} ${esc(dev ? dev.name : mid)}</span>
-          <label>X <input type="number" step="0.2" class="go-x" value="${off[0]}" /></label>
-          <label>Y <input type="number" step="0.2" class="go-y" value="${off[1]}" /></label>
-          <label>Z <input type="number" step="0.1" class="go-z" value="${off[2]}" /></label>
-        </div>`;
-      }).join('');
-      const showOffsets = g.arrangement === 'side_by_side';
-      return `<div class="strand-mgmt-row ${isSel ? 'selected' : ''}" data-gid="${esc(g.id)}">
-        <div class="row" style="gap:8px;flex:1;min-width:240px">
-          <span class="group-led-tag">${g.led_count || 0} LEDs</span>
-          <input type="text" class="gm-name" value="${esc(g.name)}" style="min-width:140px;flex:1;max-width:210px" aria-label="Display name" />
-          <select class="gm-arr" aria-label="Spatial arrangement">
-            <option value="interleaved" ${g.arrangement === 'interleaved' ? 'selected' : ''}>Interleaved (Double Density)</option>
-            <option value="stacked" ${g.arrangement === 'stacked' ? 'selected' : ''}>Stacked (Tall Tree)</option>
-            <option value="side_by_side" ${g.arrangement === 'side_by_side' ? 'selected' : ''}>Side-by-Side</option>
-            <option value="joint_camera_map" ${g.arrangement === 'joint_camera_map' ? 'selected' : ''} ${g.has_joint_camera_map ? '' : 'disabled'}>Joint Camera Map</option>
-          </select>
-        </div>
-        <div class="row" style="gap:6px">
-          <button type="button" class="sec mini-btn gm-select">${isSel ? 'Selected' : 'Select'}</button>
-          <button type="button" class="sec mini-btn gm-save">Save</button>
-          <button type="button" class="warn mini-btn gm-del">Delete</button>
-        </div>
-        ${showOffsets ? `<div class="group-offset-grid">${memberRows}</div>` : ''}
-      </div>`;
-    }).join('');
-
-    box.querySelectorAll('.strand-mgmt-row').forEach(row => {
-      const gid = row.dataset.gid;
-      row.querySelector('.gm-select').onclick = () => selectStrand('group:' + gid);
-      row.querySelector('.gm-save').onclick = async () => {
-        const name = row.querySelector('.gm-name').value.trim();
-        const arrangement = row.querySelector('.gm-arr').value;
-        const offsets = {};
-        row.querySelectorAll('.group-offset-item').forEach(item => {
-          offsets[item.dataset.mid] = [
-            parseFloat(item.querySelector('.go-x').value) || 0,
-            parseFloat(item.querySelector('.go-y').value) || 0,
-            parseFloat(item.querySelector('.go-z').value) || 0,
-          ];
-        });
-        const payload = { name, arrangement };
-        if (Object.keys(offsets).length) payload.offsets = offsets;
-        const res = await api(`./api/groups/${encodeURIComponent(gid)}`, payload, 'PATCH');
-        if (res.error) { $('groupStatus').textContent = res.error; return; }
-        if (res.groups) groups = res.groups;
-        $('groupStatus').textContent = `Updated ${res.group ? res.group.name : gid}.`;
-        renderGroupManagement(true);
-        renderUI();
-        if (selectedId === 'group:' + gid) loadCurrentMap();
-      };
-      row.querySelector('.gm-del').onclick = async () => {
-        const grp = groups.find(g => g.id === gid);
-        if (!window.confirm(`Delete display "${grp ? grp.name : gid}"?`)) return;
-        const res = await api(`./api/groups/${encodeURIComponent(gid)}`, null, 'DELETE');
-        if (res.error) { $('groupStatus').textContent = res.error; return; }
-        groups = res.groups || [];
-        if (selectedId === 'group:' + gid) selectedId = devices[0] ? devices[0].id : null;
-        $('groupStatus').textContent = `Deleted ${grp ? grp.name : gid}.`;
-        renderGroupManagement(true);
-        renderUI();
-      };
-    });
-  }
-
-  $('btnCreateGroup').onclick = async () => {
-    const name = $('txtGroupName').value.trim();
-    const arrangement = $('selGroupArr').value;
-    const member_ids = Array.from($('groupMemberChecks').querySelectorAll('.gc-mem:checked')).map(el => el.value);
-    if (!name) { $('groupStatus').textContent = 'Enter a display name.'; return; }
-    if (!member_ids.length) { $('groupStatus').textContent = 'Select at least one strand.'; return; }
-    const res = await api('./api/groups', { name, arrangement, member_ids });
-    if (res.error) { $('groupStatus').textContent = res.error; return; }
-    if (res.groups) groups = res.groups;
-    if (res.group && res.group.id) selectedId = 'group:' + res.group.id;
-    $('txtGroupName').value = '';
-    $('groupStatus').textContent = `Created ${res.group ? res.group.name : name} (${res.group ? res.group.led_count : 0} LEDs).`;
-    renderGroupManagement(true);
-    renderUI();
-  };
-
   // Sample displayed output only while the virtual strand is in view.
   let previewRequest = null;
   function updateVirtualPreview() {
@@ -864,7 +732,7 @@
 
     async function sample() {
       try {
-        const response = await fetch(relUrl(`${targetApiBase(d)}/frame`), { signal: controller.signal });
+        const response = await fetch(relUrl(`${deviceApiBase(d)}/frame`), { signal: controller.signal });
         const frame = await response.json();
         if (controller.signal.aborted) return;
         if (!response.ok || frame.id !== id || frame.pixels?.length !== canvas.width) {
@@ -935,30 +803,37 @@
     const sel = $('devSelect');
     const prev = selectedId || sel.value;
     let optsHtml = '';
-    if (groups.length) {
+    if (liveDisplays.length) {
       optsHtml += '<optgroup label="Displays">' +
-        groups.map(g => `<option value="group:${esc(g.id)}">${esc(g.name)} (${g.led_count || 0} LEDs)</option>`).join('') +
+        liveDisplays.map(g => `<option value="${esc(g.id)}">${esc(g.name)} (${g.led_count || 0} LEDs)</option>`).join('') +
         '</optgroup>';
     }
     if (devices.length) {
-      optsHtml += (groups.length ? '<optgroup label="Individual Strands">' : '') +
+      optsHtml += (liveDisplays.length ? '<optgroup label="Individual Strands">' : '') +
         devices.map(d => `<option value="${esc(d.id)}">${esc(d.name)} (${esc(deviceLabel(d))})</option>`).join('') +
-        (groups.length ? '</optgroup>' : '');
+        (liveDisplays.length ? '</optgroup>' : '');
     }
     sel.innerHTML = optsHtml || '<option value="">No device found</option>';
-    const validIds = new Set([...devices.map(d => d.id), ...groups.map(g => 'group:' + g.id)]);
+    const validIds = new Set([...devices.map(d => d.id), ...liveDisplays.map(d => d.id)]);
     if (validIds.size) {
-      selectedId = validIds.has(prev) ? prev : (devices[0] ? devices[0].id : 'group:' + groups[0].id);
-      sel.value = selectedId;
+      selectedId = prev || devices[0]?.id || liveDisplays[0].id;
+      if (!validIds.has(selectedId)) {
+        // A stale deep link or a removed display must not retarget live output.
+        const missing = new Option('Choose a display', '');
+        missing.disabled = true;
+        sel.add(missing, 0);
+        sel.value = '';
+      } else {
+        sel.value = selectedId;
+      }
     } else if (inventoryReady) {
       selectedId = null;
     }
 
     const d = currentDev();
-    lightCommands.updateTargets([...devices, ...groups].map(targetApiBase));
+    lightCommands.updateTargets([...devices, ...liveDisplays].map(targetApiBase));
     renderStrandStrip();
     renderStrandManagement();
-    renderGroupManagement();
     renderDiagnostics(d);
     renderDeviceControls(d);
     $('btnDesTree').disabled = !d?.on;
@@ -969,7 +844,7 @@
     updateDesTreeBtn();
 
     if (!d) {
-      $('ownerLabel').textContent = setupHint();
+      $('ownerLabel').textContent = validIds.size ? 'Display unavailable. Choose another display.' : setupHint();
       $('ownerPill').className = 'owner-pill';
       $('ownerDot').className = 'dot warn';
       $('btnPowerToggle').classList.remove('on');
@@ -1009,7 +884,7 @@
     $('btnExitScene').disabled = !(d.on && d.mode === 'scene');
 
     // Compact Health Pills
-    const isCamMap = d.kind === 'unified_group'
+    const isCamMap = d.kind === 'display'
       ? (d.arrangement === 'joint_camera_map' && d.has_joint_camera_map)
       : !!d.has_camera_map;
     const arrShort = {
@@ -1018,12 +893,12 @@
       side_by_side: 'Side-by-Side',
       joint_camera_map: 'Joint 3D',
     };
-    const mapBadgeText = d.kind === 'unified_group'
+    const mapBadgeText = d.kind === 'display'
       ? `${d.led_count || 0} LEDs · ${isCamMap ? 'Joint 3D' : (arrShort[d.arrangement] || 'Unified')}`
       : (isCamMap ? 'Camera 3D' : layoutLabel(d) || 'Cone 3D');
     $('pillMapText').textContent = mapBadgeText;
-    $('pillMap').className = 'pill-btn' + (isCamMap || d.kind === 'unified_group' ? ' live' : '');
-    $('pillMapDot').className = 'dot' + (isCamMap || d.kind === 'unified_group' ? ' ok' : '');
+    $('pillMap').className = 'pill-btn' + (isCamMap || d.kind === 'display' ? ' live' : '');
+    $('pillMapDot').className = 'dot' + (isCamMap || d.kind === 'display' ? ' ok' : '');
     if ($('desGeoTag')) $('desGeoTag').textContent = mapBadgeText;
 
     if (sendspinState.streaming) {
@@ -1112,7 +987,7 @@
     $('syncSourceGroup').querySelectorAll('button').forEach(b => {
       b.classList.toggle('selected', b.dataset.src === syncSrc);
     });
-    const hints = d.kind === 'unified_group' ? {
+    const hints = d.kind === 'display' ? {
       sendspin_targets: 'Play via this display or a space. Member devices control which streams they accept.',
       off: 'Music is off for this display. Strands can still follow other displays or direct inputs, including DDP. Turn Live Sync off on each strand to block automatic input.',
       sendspin: 'This display uses Sendspin first, then WLED AudioSync. Each strand must also allow the input. DDP goes directly to each strand.',
@@ -1518,6 +1393,10 @@
 
   async function triggerTreeSpeak(overrideMsg, overrideMood) {
     if (talkBusy || !canSpeak()) return;
+    if (selectedId && !currentDev()) {
+      $('talkHint').textContent = 'Choose an available display first.';
+      return;
+    }
     const msg = (overrideMsg !== undefined ? overrideMsg : $('txtTalkMsg').value).trim();
     if (!msg) return;
     const mood = overrideMood || talkMood;
@@ -1534,7 +1413,7 @@
     hint.textContent = '';
     try {
       const res = await api('./api/speech/say', {
-        target_id: selectedId || '',
+        target_id: liveId(currentDev()),
         message: msg,
         mood,
         media_player_entity_id: $('selTalkSpeaker').value,
@@ -1568,6 +1447,10 @@
   document.querySelectorAll('.talk-quick').forEach(b => {
     b.onclick = () => {
       if (talkBusy || !canSpeak()) return;
+    if (selectedId && !currentDev()) {
+      $('talkHint').textContent = 'Choose an available display first.';
+      return;
+    }
       $('txtTalkMsg').value = b.dataset.msg;
       triggerTreeSpeak(b.dataset.msg, b.dataset.mood);
     };
@@ -1604,7 +1487,7 @@
     ]);
   }
 
-  function groupCatalogKey(g) {
+  function displayCatalogKey(g) {
     if (!g) return '';
     return JSON.stringify([
       g.id, g.name, g.member_ids, g.arrangement, g.offsets, g.has_joint_camera_map,
@@ -1622,7 +1505,7 @@
         driverSetup.update(msg.drivers, true);
         if (msg.version) engineInfo.version = msg.version;
         devices = msg.devices || [];
-        groups = msg.groups || [];
+        liveDisplays = (msg.groups || []).map(liveDisplay);
         inventoryReady = true;
         streamEffects = msg.stream_effects || [];
         musicVisualizers = msg.music_visualizers || [];
@@ -1659,25 +1542,19 @@
       } else if (msg.type === 'space_playback_update') {
         spaces.refreshPlayback();
       } else if (msg.type === 'groups_update' && Array.isArray(msg.groups)) {
-        groups = msg.groups;
-        if (isGroupSelected() && !groups.some(g => 'group:' + g.id === selectedId)) {
-          selectedId = devices[0] ? devices[0].id : null;
-        }
-        renderGroupManagement(true);
+        liveDisplays = msg.groups.map(liveDisplay);
         renderUI();
         displays.changed();
       } else if (msg.type === 'group_update' && msg.group) {
-        const idx = groups.findIndex(g => g.id === msg.group.id);
-        const prev = idx >= 0 ? groups[idx] : null;
-        if (idx >= 0) groups[idx] = msg.group;
-        else groups.push(msg.group);
+        const display = liveDisplay(msg.group);
+        const idx = liveDisplays.findIndex(d => d.id === display.id);
+        const prev = liveDisplays[idx];
+        if (idx >= 0) liveDisplays[idx] = display;
+        else liveDisplays.push(display);
         renderUI();
-        if (groupCatalogKey(prev) !== groupCatalogKey(msg.group)) displays.changed();
+        if (displayCatalogKey(prev) !== displayCatalogKey(display)) displays.changed();
       } else if (msg.type === 'devices_update' && Array.isArray(msg.devices)) {
         devices = msg.devices;
-        if (!isGroupSelected() && selectedId && !devices.some(d => d.id === selectedId)) {
-          selectedId = devices[0] ? devices[0].id : null;
-        }
         renderStrandManagement(true);
         renderUI();
         displays.changed();
@@ -1720,7 +1597,7 @@
       if (map.device_id !== currentDev()?.id) return;
       ++mapRequest;
       currentMapData = map;
-      positionEditor.load(map, targetApiBase(currentDev()));
+      positionEditor.load(map, deviceApiBase(currentDev()));
       updateMapMetaBox();
       draw3DMap();
     },
@@ -1734,7 +1611,7 @@
       d.member_ids, d.arrangement, d.offsets, d.display_type, d.turns, d.top_down, d.has_camera_map, d.has_joint_camera_map]) : '';
     if (key === mapTarget) return false;
     mapTarget = key;
-    positionEditor.select(targetApiBase(d));
+    positionEditor.select(deviceApiBase(d));
     ++mapRequest;
     currentMapData = null;
     desFrameBytes = null;
@@ -1772,7 +1649,7 @@
       if (request !== mapRequest) return;
       if (map.error) throw new Error(map.error);
       currentMapData = map;
-      positionEditor.load(map, targetApiBase(d));
+      positionEditor.load(map, deviceApiBase(d));
       const maxR = capabilities(d).calibration_pixel_count || 0;
       $('prog').max = Math.max(1, maxR);
       if (!isCapturing) {
@@ -2271,7 +2148,10 @@
       video: liveVideo,
       liveCanvas: $('camHud'),
       relWsUrl,
-      getTarget: () => currentDev(),
+      getTarget: () => {
+        const target = currentDev();
+        return target && { ...target, display_id: liveId(target) };
+      },
       getThresh: () => parseInt($('liveThresh').value, 10) || 0,
       getSlotMs: () => parseInt($('liveSlotMs').value, 10) || 185,
       onLog: msg => mlog(msg),
@@ -2502,7 +2382,7 @@
     const d = currentDev();
     if (!d) return;
     await api(`${targetApiBase(d)}/mapper/reset`, { clear_saved: true });
-    mlog(d.kind === 'unified_group' ? 'Restored composed layout.' : 'Restored default layout.');
+    mlog(d.kind === 'display' ? 'Restored composed layout.' : 'Restored default layout.');
     loadCurrentMap();
   };
 
@@ -2902,12 +2782,10 @@
     if (!desWs || desWs.readyState !== 1 || !desDraft) return;
     collectDraftMeta();
     const d = currentDev();
-    const isGrp = d && d.kind === 'unified_group';
     desWs.send(JSON.stringify({
       type: 'config',
       preset: desDraft,
-      device_id: (!isGrp && d) ? d.id : '',
-      group_id: isGrp ? d.id : '',
+      display_id: liveId(d),
       audio_mode: $('desAudioMode').value,
       bpm: +$('rngDesBpm').value,
       manual: {

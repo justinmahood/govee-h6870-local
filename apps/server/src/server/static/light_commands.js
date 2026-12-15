@@ -1,6 +1,6 @@
 'use strict';
 
-// One status per strand or group. Only the latest request for a target
+// One status per live display. Only the latest request for a target
 // may update its controls, even after deleting and recreating that target.
 function createLightCommands({ post, selected, showError, restoreControls }) {
   const statuses = new Map();

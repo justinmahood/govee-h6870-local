@@ -19,7 +19,7 @@ from ..bridges import BridgeConfig, BridgeServices, DdpArtnetReceiver, SendspinV
 from ..bridges.ha_speech import HomeAssistantSpeech, PlaybackError, SpeechUnavailable
 from ..engine import (
     CalibrationConflictError, DeviceManager, DriverRegistry, EngineConfig, EngineNotRunningError, EngineRuntime,
-    GroupCommandError, LayoutConflictError, RuntimeTarget, parse_cli_args, validate_device_entry,
+    DisplayCommandError, LayoutConflictError, RuntimeTarget, parse_cli_args, validate_device_entry,
 )
 from ..rendering.audio import SPEECH_MOODS
 from ..rendering.composer import STARTER_TEMPLATES, designer_schema_dict
@@ -109,9 +109,9 @@ async def _command_body(request: web.Request) -> Any:
 
 
 def _speech_target(runtime: EngineRuntime, target_id: str) -> RuntimeTarget | None:
+    if target_id.startswith(("device:", "group:")):
+        return runtime.display_target(target_id)
     groups = runtime.groups
-    if target_id.startswith("group:"):
-        return groups[target_id[6:]]
     if target_id:
         # Preserve bare group IDs. A stale selection must never fall through
         # to the first unrelated strand or group.
@@ -280,18 +280,28 @@ def create_app(
             return web.json_response({"error": "Virtual device not found"}, status=404)
         return web.json_response({"id": dev.id, "pixels": pixels}, headers={"Cache-Control": "no-store"})
 
-    async def _target_map(req: web.Request, kind: str) -> web.Response:
-        targets = runtime.groups if kind == "group" else runtime.devices
+    def live_kind(req: web.Request) -> str:
+        # Legacy control URLs still return their original envelope and errors.
+        return req.match_info.get("kind", "displays").removesuffix("s")
+
+    def live_target(req: web.Request) -> RuntimeTarget:
+        key = req.match_info["id"]
+        kind = live_kind(req)
+        if kind != "display":
+            key = f"{kind}:{key}"
+        return runtime.display_target(key)
+
+    async def handle_map(req: web.Request) -> web.Response:
+        kind = live_kind(req)
         try:
-            layout = await targets[req.match_info["id"]].map_info()
+            layout = await live_target(req).map_info()
         except KeyError:
             return web.json_response({"error": f"{kind.title()} not found"}, status=404)
         return web.json_response(layout)
 
     async def handle_scan_replay(req: web.Request) -> web.Response:
-        targets = runtime.groups if req.match_info["scope"] == "groups" else runtime.devices
         try:
-            replay = await targets[req.match_info["id"]].calibration_replay()
+            replay = await live_target(req).calibration_replay()
         except KeyError:
             return web.json_response({"error": "No live scan replay available for this target."}, status=404)
         except (ValueError, OSError):
@@ -301,14 +311,14 @@ def create_app(
             "Cache-Control": "no-store",
         })
 
-    async def _target_xmodel(req: web.Request, kind: str) -> web.Response:
-        targets = runtime.groups if kind == "group" else runtime.devices
+    async def handle_xmodel(req: web.Request) -> web.Response:
+        kind = live_kind(req)
         try:
-            target = targets[req.match_info["id"]]
+            target = live_target(req)
             xml = await target.export_xmodel()
         except KeyError:
             return web.Response(status=404, text=f"{kind.title()} not found")
-        suffix = "unified_3d" if kind == "group" else "3d"
+        suffix = "3d" if target.display_id.startswith("device:") else "unified_3d"
         return web.Response(
             text=xml,
             content_type="application/xml",
@@ -401,7 +411,7 @@ def create_app(
             return web.json_response({"error": str(exc)}, status=409)
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
-        except GroupCommandError as exc:
+        except DisplayCommandError as exc:
             return web.json_response({"error": str(exc), "members": exc.members}, status=502)
         except OSError:
             return web.json_response({"error": "Could not read the layout"}, status=500)
@@ -544,47 +554,24 @@ def create_app(
     async def handle_edit_group(req: web.Request) -> web.Response:
         return await _edit_target(req, "group")
 
-    async def handle_group_command(req: web.Request) -> web.Response:
-        gid = req.match_info["id"]
-        try:
-            target = runtime.groups[gid]
-            state = await target.command(await _command_body(req))
-            return web.json_response({"group": state})
-        except KeyError:
-            return web.json_response({"error": f"Unknown group {gid}"}, status=404)
-        except ValueError as exc:
-            return web.json_response({"error": str(exc)}, status=400)
-        except GroupCommandError as exc:
-            _LOGGER.warning("Incomplete group command for %s: %s", gid, exc)
-            return web.json_response({"error": str(exc), "members": exc.members}, status=502)
-
-    async def handle_group_map(req: web.Request) -> web.Response:
-        return await _target_map(req, "group")
-
-    async def handle_group_xmodel(req: web.Request) -> web.Response:
-        return await _target_xmodel(req, "group")
-
     async def handle_command(req: web.Request) -> web.Response:
-        dev_id = req.match_info["id"]
+        kind, key = live_kind(req), req.match_info["id"]
         try:
             # Bind before reading the body. A replacement must never receive a
             # command intended for the previous registration of the same ID.
-            target = runtime.devices[dev_id]
+            target = live_target(req)
             state = await target.command(await _command_body(req))
-            return web.json_response({"device": state})
+            return web.json_response({kind: state})
         except KeyError:
-            return web.json_response({"error": f"Unknown device {dev_id}"}, status=404)
+            return web.json_response({"error": f"Unknown {kind} {key}"}, status=404)
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
+        except DisplayCommandError as exc:
+            _LOGGER.warning("Incomplete display command for %s: %s", key, exc)
+            return web.json_response({"error": str(exc), "members": exc.members}, status=502)
         except OSError as exc:
-            _LOGGER.warning("Command failed for %s: %s", dev_id, exc)
-            return web.json_response({"error": f"Command failed for {dev_id}"}, status=502)
-
-    async def handle_xmodel(req: web.Request) -> web.Response:
-        return await _target_xmodel(req, "device")
-
-    async def handle_device_map(req: web.Request) -> web.Response:
-        return await _target_map(req, "device")
+            _LOGGER.warning("Command failed for %s: %s", key, exc)
+            return web.json_response({"error": f"Command failed for {key}"}, status=502)
 
     async def handle_identify(req: web.Request) -> web.Response:
         try:
@@ -622,11 +609,10 @@ def create_app(
             return web.json_response({"error": "Could not save the device layout"}, status=500)
 
     async def handle_mapper(req: web.Request) -> web.Response:
-        group = req.match_info["kind"] == "groups"
         operation = req.match_info["operation"]
         try:
             # Bind before reading the body, just as for light commands.
-            target = (runtime.groups if group else runtime.devices)[req.match_info["id"]]
+            target = live_target(req)
             if operation == "solve":
                 return web.json_response(await target.solve_calibration())
             if operation == "reset":
@@ -649,7 +635,7 @@ def create_app(
                 return web.json_response({"error": str(exc)}, status=409)
             return web.json_response({"ok": True})
         except KeyError:
-            kind = "Group" if group else "Device"
+            kind = live_kind(req).title()
             return web.json_response({"error": f"{kind} not found"}, status=404)
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
@@ -724,10 +710,9 @@ def create_app(
     # ---------- Speech / Talking Tree TTS Orchestration ----------
 
     async def handle_speech_arm(request: web.Request) -> web.Response:
-        group = request.match_info["kind"] == "groups"
-        kind = "group" if group else "device"
+        kind = live_kind(request)
         try:
-            target = (runtime.groups if group else runtime.devices)[request.match_info["id"]]
+            target = live_target(request)
             body = await _json_object(request, allow_empty=True)
             disarm = body.get("disarm", False)
             if type(disarm) is not bool:
@@ -804,6 +789,18 @@ def create_app(
             "tts_entity_id": announcement.tts_entity_id,
         })
 
+    def live_routes(base: str) -> list[web.RouteDef]:
+        # Bind to one live registration before reading the request body. Fixed
+        # layouts and spaces continue to use revisioned selection commands.
+        return [
+            web.post(base + "/command", handle_command),
+            web.post(base + "/speech/arm", handle_speech_arm),
+            web.get(base + "/map", handle_map),
+            web.get(base + "/map/replay", handle_scan_replay),
+            web.get(base + "/xmodel", handle_xmodel),
+            web.post(base + "/mapper/{operation:pattern|capture|reset|solve}", handle_mapper),
+        ]
+
     app.add_routes(
         [
             web.get("/api/info", handle_info),
@@ -843,14 +840,8 @@ def create_app(
             web.post("/api/groups", handle_create_group),
             web.patch("/api/groups/{id}", handle_edit_group),
             web.delete("/api/groups/{id}", handle_edit_group),
-            web.post("/api/groups/{id}/command", handle_group_command),
-            web.post("/api/{kind:devices|groups}/{id}/speech/arm", handle_speech_arm),
-            web.get("/api/groups/{id}/map", handle_group_map),
-            web.get("/api/{scope:devices|groups}/{id}/map/replay", handle_scan_replay),
-            web.get("/api/groups/{id}/xmodel", handle_group_xmodel),
-            web.post(
-                "/api/{kind:devices|groups}/{id}/mapper/{operation:pattern|capture|reset|solve}", handle_mapper,
-            ),
+            *live_routes("/api/displays/{id}/live"),
+            *live_routes("/api/{kind:devices|groups}/{id}"),
             web.post("/api/discover", handle_discover),
             web.get("/api/sendspin/targets", handle_music_targets),
             web.put("/api/sendspin/targets", handle_music_targets),
@@ -860,11 +851,8 @@ def create_app(
             web.get("/api/speech/options", handle_speech_options),
             web.post("/api/speech/say", handle_speech_say),
             web.get("/api/devices/{id}/frame", handle_virtual_frame),
-            web.post("/api/devices/{id}/command", handle_command),
-            web.get("/api/devices/{id}/map", handle_device_map),
             web.put("/api/devices/{id}/layout", handle_device_layout),
             web.post("/api/devices/{id}/identify", handle_identify),
-            web.get("/api/devices/{id}/xmodel", handle_xmodel),
         ]
     )
     bridges.attach_routes(app)

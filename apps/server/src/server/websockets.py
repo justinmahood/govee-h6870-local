@@ -14,7 +14,7 @@ from aiohttp import WSMsgType, web
 
 from .._async import drain
 from ..bridges import BridgeServices
-from ..engine import DesignerFrame, EngineNotRunningError, EngineRuntime, GroupCommandError, LiveCalibrationSession
+from ..engine import DesignerFrame, EngineNotRunningError, EngineRuntime, DisplayCommandError, LiveCalibrationSession
 from .catalog import catalog_fields
 
 _LOGGER = logging.getLogger("h6870.server")
@@ -25,7 +25,13 @@ def _designer_changes(runtime: EngineRuntime, payload: dict[str, Any]) -> dict[s
                if key in payload}
     if "send_to_tree" in payload:
         changes["live_output"] = payload["send_to_tree"]
-    if "device_id" in payload or "group_id" in payload:
+    if "display_id" in payload:
+        try:
+            changes["target"] = runtime.display_target(payload["display_id"])
+        except KeyError:
+            # Detach the previous target even when a stale client also sends a device.
+            changes["target"] = None
+    elif "device_id" in payload or "group_id" in payload:
         device_id, group_id = payload.get("device_id", ""), payload.get("group_id", "")
         if not isinstance(device_id, str) or not isinstance(group_id, str):
             raise ValueError("Expected string device and group IDs")
@@ -95,8 +101,8 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
         async def send_frame(frame: DesignerFrame, index: int) -> None:
             async with send_lock:
                 if frame.output_disabled:
-                    message = ("Turn on the strand or group to send live frames."
-                               if frame.output_disabled == "off" else "Select an available strand or group.")
+                    message = ("Turn on the display to send live frames."
+                               if frame.output_disabled == "off" else "Select an available display.")
                     await ws.send_json({"type": "tree_output", "enabled": False, "message": message})
                 await ws.send_bytes(bytes(channel for rgb in frame.pixels for channel in rgb))
                 if index % 3 == 0:
@@ -224,10 +230,6 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
                         if operation in ("start", "start_fixtures", "start_space_scan"):
                             await current.aclose()
                             scan = None
-                            gid = str(payload.get("group_id") or "")
-                            did = str(payload.get("device_id") or "")
-                            if not gid and did.startswith("group:"):
-                                gid = did[6:]
                             slot_ms = payload.get("slot_ms", 185)
                             if operation == "start_space_scan":
                                 context = runtime.space_scan(
@@ -235,7 +237,14 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
                                     reference=payload.get("reference"), height_m=payload.get("height_m"), slot_ms=slot_ms,
                                 )
                             else:
-                                target = runtime.groups[gid] if gid else runtime.devices[did]
+                                if "display_id" in payload:
+                                    target = runtime.display_target(payload["display_id"])
+                                else:
+                                    gid = str(payload.get("group_id") or "")
+                                    did = str(payload.get("device_id") or "")
+                                    if not gid and did.startswith("group:"):
+                                        gid = did[6:]
+                                    target = runtime.groups[gid] if gid else runtime.devices[did]
                                 context = (target.fixture_scan(revision=payload.get("revision"), slot_ms=slot_ms)
                                            if operation == "start_fixtures" else target.live_calibration(slot_ms=slot_ms))
                             scan = await current.enter_async_context(context)
@@ -265,7 +274,7 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
                                 await send({"type": "keyframe_ack", **progress})
                     except KeyError:
                         message = ("Saved space not found." if operation == "start_space_scan"
-                                   else "Select a strand or unified group first.")
+                                   else "Select a strand or display first.")
                         await send({"type": "error", "message": message})
                     except ConnectionError:
                         raise
@@ -343,7 +352,7 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
                                     break
                                 except KeyError:
                                     await send_json({"type": "error", "message": "Unknown command target"})
-                                except GroupCommandError as exc:
+                                except DisplayCommandError as exc:
                                     await send_json({
                                         "type": "error", "message": str(exc),
                                         "group_id": target_id, "members": exc.members,

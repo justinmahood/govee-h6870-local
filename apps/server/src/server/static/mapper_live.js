@@ -996,12 +996,9 @@
             }));
             return;
           }
-          const isGrp = target.kind === 'unified_group';
           ws.send(JSON.stringify({
             type: fixtures ? 'start_fixtures' : 'start',
-            ...(fixtures ? { revision: target.revision } : {}),
-            device_id: isGrp ? '' : target.id,
-            group_id: isGrp ? target.id : '',
+            ...(fixtures ? { device_id: target.id, revision: target.revision } : { display_id: target.display_id }),
             slot_ms: curSlotMs,
           }));
         };

@@ -259,7 +259,7 @@ class TestSpeechHTTP(AioHTTPTestCase):
             response = await self.client.post("/api/speech/say", json=dict(self.payload, target_id=invalid))
             self.assertEqual(response.status, 400)
         self.assertEqual((await self.client.post("/api/groups/missing/speech/arm")).status, 404)
-        for missing in ("missing", "group:missing"):
+        for missing in ("missing", "group:missing", "device:missing"):
             response = await self.client.post("/api/speech/say", json=dict(self.payload, target_id=missing))
             self.assertEqual(response.status, 404)
         self.assertFalse((await self.app[KEY_RUNTIME].devices["desk"].snapshot())["speech_active"])
@@ -345,6 +345,10 @@ class TestSpeechHTTP(AioHTTPTestCase):
             self.assertEqual((await response.json())["method"], "tts.speak")
             self.assertTrue((await group.snapshot())["speech_active"])
             await group.disarm_speech()
+        response = await self.client.post("/api/speech/say", json=dict(self.payload, target_id="device:desk"))
+        self.assertEqual((await response.json())["method"], "tts.speak")
+        self.assertTrue((await runtime.devices["desk"].snapshot())["speech_active"])
+        self.assertFalse((await group.snapshot())["speech_active"])
         self.tts_status = 500
         response = await self.client.post("/api/speech/say", json=dict(self.payload, target_id="desk"))
         self.assertEqual(response.status, 502)
