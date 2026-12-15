@@ -402,3 +402,131 @@ class TestHueArea(unittest.TestCase):
         self.assertEqual([body for _, body in self.puts], [{"action": "start"}, {"action": "stop"}])
         stream.close()
         self.assertEqual(self.sender.disconnect.call_count, 1)
+
+
+class TestFixtureRoutes(unittest.TestCase):
+    def setUp(self):
+        self.bridge = hue.HueBridge(KEY)
+        self.route = hue.FixtureRoute(self.bridge)
+        self.first = hue.Fixture(BULB, "Desk", True, True, str(UUID(int=10)))
+        self.second = hue.Fixture(STRIP, "Shelf", True, True, str(UUID(int=11)))
+        self.owner = {"rid": OTHER, "rtype": "device"}
+        self.light = {"id": BULB, "owner": self.owner, "metadata": {"name": "Desk"},
+                      "mode": "normal", "dimming": {}, "color": {}}
+        self.renderer = {"id": self.first.renderer, "renderer": True, "owner": self.owner,
+                         "renderer_reference": {"rtype": "light", "rid": BULB},
+                         "segments": {"max_segments": 1}}
+        self.areas = []
+        self.writes = []
+        self.gets = {"light": [self.light], f"light/{BULB}": [self.light],
+                     "entertainment": [self.renderer]}
+        self.enterContext(patch.object(hue.bridge, "_request", side_effect=self.request))
+
+    def request(self, host, method, path, body=None, pairing=None):
+        self.assertEqual((host, pairing), (HOST, KEY))
+        path = path.removeprefix("/clip/v2/resource/")
+        result = []
+        if method == "GET":
+            result = self.areas if path == "entertainment_configuration" else self.gets[path]
+        else:
+            self.writes.append((method, path, body))
+            if method == "POST":
+                self.assertEqual(path, "entertainment_configuration")
+                self.areas.append({"id": ROOM, "status": "inactive", "metadata": body["metadata"]})
+                result = [{"rtype": "entertainment_configuration", "rid": ROOM}]
+            if method in ("POST", "PUT") and "locations" in body:
+                services = [location["service"] for location in body["locations"]["service_locations"]]
+                lights = {self.first.renderer: BULB, self.second.renderer: STRIP}
+                # The order chosen by the Bridge need not match the POST.
+                self.areas[-1].update(
+                    light_services=[{"rtype": "light", "rid": lights[s["rid"]]} for s in services],
+                    channels=[{"channel_id": 7 - i, "position": {"x": 0, "y": 0, "z": 0},
+                               "members": [{"index": 0, "service": s}]} for i, s in enumerate(services)])
+            if method == "DELETE":
+                self.assertEqual(path, f"entertainment_configuration/{ROOM}")
+                self.areas.pop()
+        return {"errors": [], "data": result}, KEY.fingerprint, None
+
+    def test_inventory_and_static_control_do_not_require_an_area(self):
+        self.gets["light"].append({"id": OTHER, "metadata": {"name": "Hall"}, "dimming": {}})
+        with patch.object(self.bridge, "areas", side_effect=AssertionError):
+            first, hall = self.bridge.fixtures()
+            self.assertEqual(first, self.first)
+            self.assertEqual(hall, hue.Fixture(OTHER, "Hall", True, False))
+            self.bridge.set_light(first, on=True, brightness=30, xy=(0.1, 0.4))
+            with self.assertRaises(ValueError):
+                self.bridge.set_light(hall, xy=(0.1, 0.4))
+            self.light["mode"] = "streaming"
+            with self.assertRaisesRegex(hue.HueError, "streaming"):
+                self.bridge.set_light(first, on=False)
+        self.assertEqual(self.writes, [("PUT", f"light/{BULB}", {
+            "on": {"on": True}, "dimming": {"brightness": 30}, "color": {"xy": {"x": 0.1, "y": 0.4}},
+        })])
+
+    def test_conflicting_or_ambiguous_renderers_remain_static_only(self):
+        for services in ([], [dict(self.renderer, owner={"rid": ROOM, "rtype": "device"})],
+                         [self.renderer, dict(self.renderer, id=STRIP)],
+                         [dict(self.renderer, segments={"max_segments": 3})],
+                         [dict(self.renderer, renderer=False)]):
+            self.gets["entertainment"] = services
+            light, = self.bridge.fixtures()
+            self.assertIsNone(light.renderer)
+            with self.assertRaises(ValueError):
+                self.route.select([light])
+            with self.assertRaisesRegex(hue.HueError, "renderer changed"):
+                self.route.select([self.first])
+        self.assertFalse(self.writes)
+
+    def test_resize_and_order_by_channel_then_delete_only_owned_area(self):
+        self.bridge.fixtures = Mock(return_value=(self.first, self.second))
+        original = dict(room(), id=OTHER, metadata={"name": "Wavefront user area"})
+        self.areas.append(original)
+        area, order = self.route.select([self.first])
+        self.assertEqual(order, (BULB,))
+        changed, order = self.route.select([self.first, self.second])
+        self.assertEqual(area.id, changed.id)
+        self.assertEqual(order, (STRIP, BULB))
+        self.assertEqual(self.route.select([self.second, self.first]), (changed, order))
+        self.route.close()
+        self.route.close()
+        self.assertEqual(self.areas, [original])
+        self.assertEqual([(m, p) for m, p, _ in self.writes], [
+            ("POST", "entertainment_configuration"), ("PUT", f"entertainment_configuration/{ROOM}"),
+            ("DELETE", f"entertainment_configuration/{ROOM}"),
+        ])
+
+    def test_read_timeout_after_successful_create_can_still_clean_up(self):
+        with patch.object(self.bridge, "area", side_effect=hue.HueError("timeout")):
+            with self.assertRaisesRegex(hue.HueError, "timeout"):
+                self.route.select([self.first])
+        self.assertEqual(len(self.areas), 1)
+        self.route.close()
+        self.assertEqual(self.areas, [])
+
+    def test_misrouted_area_is_never_returned_for_playback(self):
+        with patch.object(self.bridge, "area", wraps=self.bridge.area) as read:
+            def wrong(area_id):
+                self.areas[0]["channels"][0]["members"][0]["index"] = 2
+                return hue.HueBridge.area(self.bridge, area_id)
+            read.side_effect = wrong
+            with self.assertRaisesRegex(hue.HueError, "exactly"):
+                self.route.select([self.first])
+        self.assertEqual(self.areas, [])
+
+    def test_exact_existing_area_borrowed_without_edits_even_with_wavefront_name(self):
+        other = hue.FixtureRoute(self.bridge)
+        area, order = other.select([self.first])
+        self.writes.clear()
+        self.assertEqual(self.route.select([self.first]), (area, order))
+        self.route.close()
+        self.areas[0]["status"] = "active"
+        with self.assertRaisesRegex(hue.HueError, "in use"):
+            self.route.select([self.first])
+        with self.assertRaisesRegex(hue.HueError, "in use"):
+            other.close()
+        self.assertFalse(self.writes)
+        self.areas[0]["status"] = "inactive"
+        self.areas[0]["channels"][0]["position"]["x"] = 0.3
+        with self.assertRaisesRegex(hue.HueError, "edited"):
+            other.close()
+        self.assertFalse(self.writes)

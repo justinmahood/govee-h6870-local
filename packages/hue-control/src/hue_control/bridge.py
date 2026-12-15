@@ -100,6 +100,20 @@ def pair(host: str) -> Pairing:
 
 
 @dataclass(frozen=True)
+class Fixture:
+    """One addressable light. A renderer is optional and independent of any area."""
+    id: str
+    name: str
+    dimmable: bool
+    color: bool
+    renderer: str | None = None
+
+    @property
+    def streamable(self) -> bool:
+        return bool(self.renderer) and self.dimmable and self.color
+
+
+@dataclass(frozen=True)
 class Channel:
     id: int
     position: tuple[float, float, float]
@@ -150,21 +164,55 @@ def _parse_area(raw: dict, service_lights: dict[str, str]) -> Area:
     name = raw["metadata"]["name"]
     if not isinstance(name, str) or raw["status"] not in ("active", "inactive"):
         raise ValueError
+    active = raw["status"] == "active"
+    owner = (raw.get("active_streamer") or {}).get("rid") if active else None
     return Area(_id(raw["id"]), name, tuple(sorted(channels, key=lambda c: c.id)),
-                tuple(sorted(set(lights))), raw["status"] == "active", (raw.get("active_streamer") or {}).get("rid"))
+                tuple(sorted(set(lights))), active, owner)
 
 
 class HueBridge:
     def __init__(self, pairing: Pairing):
         self.pairing = pairing
 
-    def _resource(self, path: str, body: dict | None = None) -> list[dict]:
-        data, _, _ = _request(self.pairing.host, "GET" if body is None else "PUT",
+    def _resource(self, path: str, body: dict | None = None, *, method: str | None = None) -> list[dict]:
+        data, _, _ = _request(self.pairing.host, method or ("GET" if body is None else "PUT"),
                               "/clip/v2/resource/" + path, body, self.pairing)
         if (not isinstance(data, dict) or data.get("errors") != [] or not isinstance(data.get("data"), list)
                 or not all(isinstance(item, dict) for item in data["data"])):
             raise HueError("Hue Bridge rejected the request or returned invalid resource data")
         return data["data"]
+
+    def fixtures(self) -> tuple[Fixture, ...]:
+        """Discover lights even on a bridge with no Entertainment configurations.
+
+        Only advertise a single-pixel route when both the light reference and
+        device ownership agree. A stale reference could drive a different lamp.
+        """
+        try:
+            lights = self._resource("light")
+            renderers: dict[str, list[dict]] = {}
+            for service in self._resource("entertainment"):
+                ref = service.get("renderer_reference") or {}
+                if service.get("renderer") is True and ref.get("rtype") == "light":
+                    renderers.setdefault(_id(ref["rid"]), []).append(service)
+            result = []
+            for light in lights:
+                rid = _id(light["id"])
+                name = light["metadata"]["name"].strip()[:80] or "Hue light"
+                matches = renderers.get(rid, [])
+                renderer = None
+                if len(matches) == 1:
+                    service = matches[0]
+                    owner = light.get("owner") or {}
+                    if (owner.get("rtype") == "device" and owner.get("rid") and service.get("owner") == owner
+                            and (service.get("segments") or {}).get("max_segments") == 1):
+                        renderer = _id(service["id"])
+                result.append(Fixture(rid, name, "dimming" in light, "color" in light, renderer))
+            if len({f.id for f in result}) != len(result):
+                raise ValueError
+            return tuple(result)
+        except (AttributeError, TypeError, KeyError, ValueError):
+            raise HueError("Invalid Hue light or renderer inventory") from None
 
     def _service_lights(self) -> dict[str, str]:
         # Older area responses omit light_services. Only bind an unambiguous
@@ -230,9 +278,8 @@ class HueBridge:
         if current.channels != area.channels or current.light_ids != area.light_ids:
             raise HueError("Hue area layout changed. Reload the device before continuing.")
 
-    def set_lights(self, area: Area, *, on: bool | None = None, brightness: float | None = None,
-                   xy: tuple[float, float] | None = None) -> None:
-        """Apply a static command once per light, including multi-segment strips."""
+    @staticmethod
+    def _settings(on: bool | None, brightness: float | None, xy: tuple[float, float] | None) -> dict:
         body = {}
         if on is not None:
             body["on"] = {"on": on}
@@ -247,6 +294,24 @@ class HueBridge:
             body["color"] = {"xy": {"x": x, "y": y}}
         if not body:
             raise ValueError("Missing light settings")
+        return body
+
+    def set_light(self, fixture: Fixture, *, on: bool | None = None, brightness: float | None = None,
+                  xy: tuple[float, float] | None = None) -> None:
+        """Address one light directly. Leave lights controlled by Hue Sync alone."""
+        body = self._settings(on, brightness, xy)
+        if (brightness is not None and not fixture.dimmable) or (xy is not None and not fixture.color):
+            raise ValueError("Unsupported Hue light setting")
+        path = f"light/{_id(fixture.id)}"
+        current = self._resource(path)
+        if len(current) != 1 or current[0].get("id") != fixture.id or current[0].get("mode") != "normal":
+            raise HueError("Hue light is unavailable or streaming")
+        self._resource(path, body)
+
+    def set_lights(self, area: Area, *, on: bool | None = None, brightness: float | None = None,
+                   xy: tuple[float, float] | None = None) -> None:
+        """Apply a static command once per light, including multi-segment strips."""
+        body = self._settings(on, brightness, xy)
         self._check_idle(area)
         for light_id in area.light_ids:
             self._resource(f"light/{_id(light_id)}", body)
