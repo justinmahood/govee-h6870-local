@@ -352,6 +352,12 @@ class TestAddonServerAPI(AioHTTPTestCase):
         self.assertIn("javascript", js_resp.content_type)
         self.assertEqual(js_resp.headers.get("Cache-Control"), "no-cache")
 
+        png_resp = await self.client.get("/static/icon.png")
+        self.assertEqual(png_resp.status, 200)
+        self.assertEqual(png_resp.content_type, "image/png")
+        self.assertEqual(png_resp.headers.get("Cache-Control"), "no-cache")
+        self.assertTrue((await png_resp.read()).startswith(b"\x89PNG\r\n\x1a\n"))
+
         missing_resp = await self.client.get("/static/missing.js")
         self.assertEqual(missing_resp.status, 404)
         trav_resp = await self.client.get("/static/..%2Fapp.py")
