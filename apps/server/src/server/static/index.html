@@ -102,6 +102,7 @@
           <button class="tab active" role="tab" aria-selected="true" data-tab="control" type="button">
             Control
           </button>
+          <button class="tab" role="tab" aria-selected="false" data-tab="spaces" type="button">Playback</button>
           <button class="tab" role="tab" aria-selected="false" data-tab="scenes" type="button">
             Scenes <span id="tabSceneCount" class="tab-count"></span>
           </button>
@@ -112,7 +113,6 @@
             3D Map &amp; Setup
           </button>
           <button class="tab" role="tab" aria-selected="false" data-tab="displays" type="button">Displays</button>
-          <button class="tab" role="tab" aria-selected="false" data-tab="spaces" type="button">Spaces</button>
         </nav>
       </div>
     </header>
@@ -230,6 +230,7 @@
             <div class="seg-group" id="syncSourceGroup" role="group" aria-label="Live sync priority mode">
               <button class="seg-btn" data-src="off" type="button">Off (Manual)</button>
               <button class="seg-btn" data-src="sendspin" type="button">Sendspin (Clock + Art)</button>
+              <button class="seg-btn" data-src="sendspin_targets" type="button">Displays &amp; spaces only</button>
               <button class="seg-btn" data-src="wled_ddp" type="button">WLED Sync / DDP</button>
             </div>
             <div id="syncSourceHint" class="card-sub" style="margin-top:8px;line-height:1.45"></div>
@@ -587,11 +588,18 @@
 
     <section id="tab-spaces" class="panel" role="tabpanel">
       <div class="display-toolbar row">
-        <h2>Spaces</h2>
-        <select id="spaceLibrary" aria-label="Saved spaces" disabled></select>
+        <h2>Playback</h2>
+        <select id="spaceLibrary" aria-label="Display or saved space" disabled></select>
         <button type="button" id="spaceNew" class="sec" disabled>New space</button>
         <button type="button" id="spaceReload" class="ghost">Reload</button>
       </div>
+      <details class="card" id="musicDestinations">
+        <summary>Music Assistant <span id="destinationCount" class="count-badge">Displays &amp; spaces</span></summary>
+        <p class="card-sub" id="destinationHelp">Choose a display in Music Assistant to follow a speaker. Its effect starts with the music.</p>
+        <p id="destinationStatus" class="status-line" role="status"></p>
+        <div id="destinationList"></div>
+        <button type="button" id="destinationRefresh" class="ghost">Refresh</button>
+      </details>
       <div class="grid-2">
         <section class="card" id="spaceEditor">
           <details id="spaceChoices" open>
@@ -623,13 +631,22 @@
             <canvas id="spaceCanvas" width="800" height="500" aria-label="Space preview in meters"></canvas>
             <span id="spaceHint">Drag to rotate</span>
           </div>
+          <div id="spaceModes" class="space-buttons" role="group" aria-label="Playback mode" hidden>
+            <button type="button" class="sec" id="spaceEffects" aria-pressed="true">Effects</button>
+            <button type="button" class="sec" id="spaceMusic" aria-pressed="false">Music · Sendspin</button>
+          </div>
           <div class="row space-effects">
             <select id="spaceEffect" aria-label="Effect" disabled></select>
             <label id="spaceSpeedLabel" hidden>
-              <input id="spaceSpeed" aria-label="Wave speed in meters per second" type="number" inputmode="decimal"
+              <input id="spaceSpeed" aria-label="Speed in meters per second" type="number" inputmode="decimal"
                      step="any" min="0" max="100" value="1" required> m/s
             </label>
           </div>
+          <div id="spaceSource" class="row" hidden>
+            <label for="spaceOrigin">Pulse from</label>
+            <select id="spaceOrigin"></select>
+          </div>
+          <p class="card-sub" id="spaceMusicNote" hidden></p>
           <label id="spacePartial" hidden>
             <input type="checkbox" id="spaceBlackout" autocomplete="off">
             <span id="spaceWarning"></span>
@@ -674,7 +691,7 @@
     <section id="tab-displays" class="panel" role="tabpanel">
       <div class="display-toolbar row">
         <h2>Displays</h2>
-        <select id="displayLibrary" aria-label="Saved display"></select>
+        <select id="displayLibrary" aria-label="Display"></select>
         <button type="button" class="sec" id="displayNew">New display</button>
         <button type="button" class="ghost" id="displayReload">Reload</button>
         <p class="card-sub">The top bar still controls the selected device or group.</p>
@@ -1004,6 +1021,7 @@
   <script src="./static/driver_setup.js"></script>
   <script src="./static/position_editor.js"></script>
   <script src="./static/displays.js"></script>
+  <script src="./static/music_targets.js"></script>
   <script src="./static/spaces.js"></script>
   <script src="./static/app.js"></script>
 </body>

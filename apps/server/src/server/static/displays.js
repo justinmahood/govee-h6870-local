@@ -1,5 +1,27 @@
 'use strict';
 
+function primaryDisplays(items) {
+  return items.filter(d => d.primary).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+}
+
+// Playback and the geometry editor use the engine's preferred displays. Keep
+// alternatives addressable by ID, including independent maps of the same lights.
+function displayOptions(items, option, spaces = []) {
+  function group(label, options) {
+    const section = document.createElement('optgroup');
+    section.label = label;
+    section.append(...options);
+    return section;
+  }
+  const primary = primaryDisplays(items);
+  const others = items.filter(d => !d.primary);
+  return [
+    group('Displays', primary.map(option)),
+    group('Saved spaces', spaces.map(s => new Option(s.name + (s.issue ? ' · Needs attention' : ''), s.id))),
+    group('More displays', others.map(option)),
+  ].filter(section => section.childElementCount);
+}
+
 // The editor never selects a live control target. Even the effect clip is read-only.
 function createDisplays({ relUrl, openPlayback }) {
   const el = name => document.getElementById('display' + name);
@@ -23,7 +45,7 @@ function createDisplays({ relUrl, openPlayback }) {
 
   function previewId() {
     if (dirty || stale) return '';
-    return current || (template()?.device_id ? source.value : '');
+    return current || template()?.id || '';
   }
 
   function draw() {
@@ -71,7 +93,7 @@ function createDisplays({ relUrl, openPlayback }) {
     else if (dirty) message('Unsaved changes');
     else if (!catalog?.devices.length) message('Add a device in 3D Map & Setup to get started.');
     else if (current) message('Saved in this engine.');
-    else message('Choose a name and at least one light to save a display.');
+    else if (template()) message('This display follows its source layout. Choose lights to create a separate copy.');
   }
 
   function select(index) {
@@ -102,6 +124,7 @@ function createDisplays({ relUrl, openPlayback }) {
 
   function edit() {
     stop();
+    if (!current) library.value = '';
     dirty = true;
   }
 
@@ -146,7 +169,10 @@ function createDisplays({ relUrl, openPlayback }) {
 
   function openDisplay(id) {
     const row = catalog.displays.find(d => d.id === id);
-    current = library.value = row?.id || '';
+    const automatic = sources.find(d => d.id === id);
+    current = row?.id || '';
+    library.value = current || automatic?.id || '';
+    if (automatic) source.value = automatic.id;
     name.value = row?.name || '';
     kind.value = row?.kind || 'cloud';
     samples = row ? row.outputs.map((key, i) => ({ key, point: [...row.points[i]] })) : [];
@@ -160,7 +186,7 @@ function createDisplays({ relUrl, openPlayback }) {
       g.outputs.every((key, i) => key === samples[i].key));
     const first = match || catalog.devices.find(d => d.outputs.includes(samples[0]?.key));
     if (first) source.value = first.id;
-    else if (!row && !template()?.outputs.some(k => !owners.has(k))) {
+    else if (!automatic && !row && !template()?.outputs.some(k => !owners.has(k))) {
       const free = catalog.devices.find(d => d.outputs.some(k => !owners.has(k)));
       if (free) source.value = free.id;
     }
@@ -180,11 +206,12 @@ function createDisplays({ relUrl, openPlayback }) {
     source.replaceChildren(...sources.map(s => new Option(
       (s.device_id ? '' : 'Group · ') + s.name + ' (' + s.points.length + ')', s.id)));
     if (sources.some(s => s.id === lastSource)) source.value = lastSource;
-    library.replaceChildren(new Option('Unsaved display', ''), ...catalog.displays.map(
-      d => new Option(d.name + ' (' + d.outputs.length + ')' + (d.missing.length ? ' · Missing' : ''), d.id)));
+    library.replaceChildren(new Option('New display', ''),
+      ...displayOptions(catalog.items, d => new Option(d.name + ' · ' +
+        (d.missing ? 'Missing lights' : { group: 'Live group', device: 'Device', saved: 'Saved layout' }[d.source]), d.id)));
     el('Effect').replaceChildren(...catalog.preview_effects.map(effect => new Option(effect, effect)));
     if (catalog.preview_effects.includes(lastEffect)) el('Effect').value = lastEffect;
-    openDisplay(id);
+    openDisplay(preferred || id);
   }
 
   function changed(revision) {
@@ -197,7 +224,7 @@ function createDisplays({ relUrl, openPlayback }) {
     else { stale = true; stop(); controls(); }
   }
 
-  async function request(method, preferred, targetId = current) {
+  async function request(method, preferred, targetId = library.value) {
     if (busy) return;
     stop();
     busy = true;
@@ -247,10 +274,11 @@ function createDisplays({ relUrl, openPlayback }) {
   }
 
   library.onchange = () => {
-    if (!discardOK()) library.value = current;
+    const fallback = current || (dirty ? '' : source.value);
+    if (!discardOK()) library.value = fallback;
     else if (stale) {
       const next = library.value;
-      library.value = current;
+      library.value = fallback;
       request('GET', undefined, next);
     } else openDisplay(library.value);
   };
@@ -266,7 +294,10 @@ function createDisplays({ relUrl, openPlayback }) {
     if (window.confirm('Delete this saved display and discard its edits? Source layouts stay unchanged.')) request('DELETE');
   };
   el('Save').onclick = () => request(current ? 'PUT' : 'POST');
-  source.onchange = renderSource;
+  source.onchange = () => {
+    if (!dirty && !current) library.value = source.value;
+    renderSource();
+  };
   el('Clear').onclick = () => { edit(); samples = []; renderSelection(); };
   el('All').onclick = () => {
     const indices = [];

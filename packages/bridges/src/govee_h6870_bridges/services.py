@@ -13,6 +13,7 @@ from ._bindings import AudioState, DeviceManager, EngineConfig, EngineRuntime, d
 from ._host import resolve_runtime
 from .ddp import DdpArtnetReceiver
 from .identity import BridgeIdentity, check_identity
+from .music_targets import SendspinTargets
 from .sendspin import SendspinVisualizerBridge
 from .wled import WledBridge
 
@@ -74,7 +75,8 @@ class BridgeConfig:
 class BridgeServices:
     """Construct the configured bridges once, without starting any listeners."""
 
-    def __init__(self, manager: EngineRuntime | DeviceManager, config: BridgeConfig | EngineConfig) -> None:
+    def __init__(self, manager: EngineRuntime | DeviceManager, config: BridgeConfig | EngineConfig,
+                 *, publish_targets: bool = False) -> None:
         if isinstance(config, EngineConfig):
             config = BridgeConfig.from_engine_config(config)
         elif not isinstance(config, BridgeConfig):
@@ -104,6 +106,8 @@ class BridgeServices:
             audiosync_port=config.wled_audiosync_port,
             ddp_port=config.ddp_port,
         )
+        self.targets = (SendspinTargets(self._runtime, self.sendspin, config.identity)
+                        if publish_targets and self._runtime is not None else None)
         self._used = False
 
     def attach_routes(self, app: web.Application) -> None:
@@ -130,6 +134,9 @@ class BridgeServices:
                 self.sendspin.audio_input = await cleanup.enter_async_context(self._runtime.audio_input("sendspin"))
             cleanup.push_async_callback(self.sendspin.stop)
             self.sendspin.start()
+            if self.targets:
+                cleanup.push_async_callback(self.targets.stop)
+                await self.targets.start()
             if self._runtime is not None and self.wled.enabled and self.wled.audiosync_port > 0:
                 self.wled.audio_input = await cleanup.enter_async_context(self._runtime.audio_input("wled_audiosync"))
             cleanup.push_async_callback(self.wled.stop)

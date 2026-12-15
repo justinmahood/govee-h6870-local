@@ -206,7 +206,7 @@ for name in bridges.__all__:
     getattr(bridges, name)
 dist = distribution("govee-h6870-bridges")
 assert not dist.entry_points and bridges.ddp.VERSION == bridges.sendspin.VERSION == dist.version
-modules = {"__init__.py", "_api.py", "_bindings.py", "_host.py", "ddp.py", "identity.py", "services.py", "sendspin.py", "wled.py", "py.typed"}
+modules = {"__init__.py", "_api.py", "_bindings.py", "_host.py", "ddp.py", "identity.py", "music_targets.py", "services.py", "sendspin.py", "wled.py", "py.typed"}
 with tarfile.open(next(Path("bridges-dist").glob("*.tar.gz"))) as archive:
     sources = {Path(m.name).relative_to(Path(m.name).parts[0]).as_posix()
                for m in archive.getmembers() if m.isfile()}
@@ -315,7 +315,7 @@ assets = files("govee_h6870.server").joinpath("static")
 assert STATIC_DIR == assets.resolve()
 source = Path("bundle/apps/server/src/server/static")
 asset_names = {p.name for p in source.iterdir() if p.suffix in {".html", ".css", ".js", ".svg"}}
-assert {"index.html", "styles.css", "light_commands.js", "driver_setup.js", "position_editor.js", "displays.js", "spaces.js", "app.js", "mapper_live.js"} <= asset_names
+assert {"index.html", "styles.css", "light_commands.js", "driver_setup.js", "position_editor.js", "displays.js", "music_targets.js", "spaces.js", "app.js", "mapper_live.js"} <= asset_names
 assert {p.name for p in assets.iterdir()} == asset_names
 for name in asset_names:
     assert assets.joinpath(name).read_bytes() == (source / name).read_bytes(), name
@@ -520,7 +520,7 @@ assert outputs.VirtualDriver(5).pixel_count == 5
 assert calibration.triangulate_captures is app.triangulate_captures
 assert importlib.util.find_spec("govee_h6870.engine.server") is not None
 assert "aiohttp" not in sys.modules
-for name in ("index.html", "styles.css", "light_commands.js", "driver_setup.js", "position_editor.js", "displays.js", "spaces.js", "app.js", "mapper_live.js"):
+for name in ("index.html", "styles.css", "light_commands.js", "driver_setup.js", "position_editor.js", "displays.js", "music_targets.js", "spaces.js", "app.js", "mapper_live.js"):
     asset = server.STATIC_DIR / name
     assert asset.is_file() and not asset.is_symlink(), asset
     assert asset.read_bytes() == files(server).joinpath("static", name).read_bytes(), asset

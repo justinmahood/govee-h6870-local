@@ -75,7 +75,7 @@ Send the same command body to a device or a group. Check the target's `capabilit
 | `effect`, `scene` | Use the names from `/api/info` or the scene catalog |
 | `palette`, `custom_colors` | Palette name or array of RGB triples or hex colors |
 | `stream_fps`, `front_yaw_deg` | Integer frame rate subject to the configured cap, or rotation in degrees |
-| `sync_source` | `sendspin`, `wled_ddp` or `off` for [live input priority](USER_GUIDE.md#choose-a-live-input) |
+| `sync_source` | `sendspin`, `sendspin_targets`, `wled_ddp` or `off` for [live input priority](USER_GUIDE.md#choose-a-live-input) |
 | `music_visualizer`, `music_sensitivity`, `music_smoothing` | Visualizer name, sensitivity (10–300) and smoothing (0–95) |
 
 For compatibility, `ddp_enabled` and `music_sync_enabled` also accept booleans. A supplied `sync_source` takes precedence over both.
@@ -103,10 +103,15 @@ X and Y range from −1 to 1 and Z from 0 to 1. Success returns the updated map 
 | Field | Meaning |
 | --- | --- |
 | `revision` | Opaque token for the current inventory, source geometry and saved displays. |
+| `items` | All displays in a common format. This is the same list as `GET /api/spaces` → `displays`. |
 | `devices` | Automatic layouts named `device:<id>`. The arrays `outputs`, `points` and `labels` follow device frame order. An empty `outputs` array means the driver lacks stable bindings. |
-| `groups` | Templates in render order. These include calibrated group geometry when active. |
+| `groups` | Live displays keyed by `group:<id>` in render order, including any active joint camera map. Use these IDs directly for preview, playback and space membership. |
 | `displays` | Saved layouts with IDs and zero-based `missing` indices for unresolved outputs. |
 | `preview_effects`, `preview_fps` | Available preview names and the playback rate of a preview clip. |
+
+Use `items` to build a picker. Each entry includes `id`, `name`, geometry `kind`, sample `count`, `source` (device, group or saved), `automatic`, ordered `device_ids`, a `missing` count and conflicting display IDs in `conflicts`. The `complete` flag means the display covers every output on the devices it uses. Automatic music requires complete coverage across its selection and permission from each device.
+
+Show `primary` entries first. A live group takes precedence over an exact copy and its individual devices. A complete saved layout can also stand in for its devices. Keep the other entries available, especially when editing a space. Always resolve saved references by ID, even when the display is secondary. The three detailed arrays remain available for editing geometry.
 
 Create with `POST /api/displays`. The request below uses placeholders for the catalog revision and one opaque output ID. Take both from the same catalog.
 
@@ -118,7 +123,18 @@ Use `point` for one sample, `strip` for an ordered path and `cloud` for a collec
 
 Replace with `PUT /api/displays/{id}` using the same fields. Delete with `DELETE /api/displays/{id}` and a JSON body containing just `revision`. Success returns the refreshed catalog plus `display_id`. A `displays_update` WebSocket event carries the new revision. Refresh before retrying a stale edit (409). Invalid, overlapping or unresolved bindings return 400. Missing saved IDs return 404.
 
-`GET /api/displays/{id}/preview?revision=…&effect=…` renders four seconds of the selected effect. URL-encode the name and use the current catalog revision. The response is packed RGB bytes in display order, three bytes per sample per frame. No output session opens. Use [coordinated playback](#coordinated-playback) to play a logical display live.
+`GET /api/displays/{id}/preview?revision=…&effect=…` renders four seconds of the selected effect. URL-encode the name and use the current catalog revision. The response is packed RGB bytes in display order, three bytes per sample per frame. No output session opens. This original endpoint uses `preview_effects` and local editor coordinates.
+
+### Play one display
+
+Choose an ID from `GET /api/displays` → `items`. Use the display catalog's `revision` for both preview and live requests. A display can play independently of any saved space.
+
+- `POST /api/displays/{id}/preview` with only `revision` returns the layout and output coverage. Add an `effect` from `playback_effects` or `music_effects` for a four-second RGB clip using the same placement as live playback.
+- `POST /api/displays/{id}/command` accepts the display `revision` and exactly one of `{"on":true}`, `{"brightness":70}` (integer 1–100) or `{"rgb":[255,120,30]}` (integer channels 0–255). Use `POST /api/spaces/{id}/command` with the space revision for a saved space. Every selected controller must be fully covered across the selection. A stale revision returns 409 and partial coverage returns 400 before any writes. The response lists controller IDs in `members.succeeded`, `members.failed` and `members.skipped`. HTTP 502 means incomplete delivery. Check the lists before retrying, since successful writes remain in effect.
+- `POST /api/displays/{id}/playback` with `revision` and `effect` starts live playback (202). For music include `"audio_source":"sendspin"` when listed in `audio_sources`. The same speed, pulse origin and partial-output consent rules apply as in [coordinated playback](#coordinated-playback). The URL supplies the entire selection.
+- `GET /api/playback` reports the current manual session. `DELETE /api/playback` with only its `session_id` releases it. These routes and the existing space playback routes operate on the same session. The WebSocket event is still `space_playback_update`.
+
+An unknown display returns 404. A stale display revision or competing playback returns 409. Space-only edits do not invalidate the display revision.
 
 ## Spaces
 
@@ -155,6 +171,14 @@ The JSON response contains `revision`, metric `points` and ordered `members` wit
 
 An unsaved selection can contain just one display. The JSON layout also lists `outputs` with the `device_id` and the `selected` and `total` slot counts for each affected device. For the effect identified by `wave_effect` you can set `speed_mps` to a positive number up to 100. It defaults to 1. Both preview and live playback use this speed.
 
+For a music preview choose a name from `music_effects`. The same preview endpoint renders four seconds of synthetic music at 120 BPM, even without a Sendspin connection. For `Bass Pulse`, `origin_id` selects a display's placement anchor and `speed_mps` sets the speed of a pulse through three-dimensional space. The defaults are the first display and 3 m/s. The catalog identifies this effect as `pulse_effect`.
+
+```json
+{"revision":"space-catalog-revision","display_ids":["device:tree","device:strip"],"effect":"Bass Pulse","origin_id":"device:tree","speed_mps":2}
+```
+
+`3D Spectrum` maps low to high frequencies along the widest axis of the entire selection. `Album Pulse` responds to track colors and loudness. Both use the engine palette when album colors are absent.
+
 ### Coordinated playback
 
 `POST /api/spaces/playback` sends **live frames**. Use the same body as an effect preview, including an explicit `effect` and the current space catalog `revision`. Supply either a saved `space_id` or temporary `display_ids` with optional `placements`.
@@ -167,7 +191,19 @@ The wave name is the catalog identifier. The example overrides the default speed
 
 Start returns 202 with a `session_id`. Read `GET /api/spaces/playback` on reconnect and listen for `space_playback_update` WebSocket events on transitions. Status is `idle` before the first session. A session progresses from `starting` to `playing` once every device has received a frame, then through `stopping` to `stopped` or `failed`. Check `error` for a failure and `frames` for delivery counts keyed by device. The session keeps its original placement until stopped, even if the space is edited or deleted.
 
+Space playback and each active Music Assistant destination report two more maps keyed by device ID. `first_frame_ms` measures from the latest worker launch to the first frame accepted by the driver, or is `null` until then. It excludes time waiting for audio and cannot measure when a lamp visibly changes. `delivery_errors` counts I/O failures across the session, including recovered attempts. A failed attempt adds no frame.
+
 Send `DELETE /api/spaces/playback` with `{"session_id":"space:…"}` to stop the session and wait for cleanup. A browser disconnect leaves playback running. Stop needs no catalog revision. An incorrect session ID, competing start, stale catalog or busy device returns 409. Invalid input returns 400 and a missing saved space returns 404. Driver failures after acceptance appear in session status. See [playback behavior](SPATIAL.md#placement-in-a-space) for takeover and restoration behavior.
+
+### Sendspin playback
+
+When the application has Sendspin enabled and a server URL, `GET /api/spaces` includes `"sendspin"` in `audio_sources`. Use `POST /api/spaces/playback` with `audio_source` and an effect from `music_effects`. The same selection and partial-device consent rules apply. For example, to follow Sendspin across two displays, send
+
+```json
+{"revision":"space-catalog-revision","display_ids":["device:tree","device:strip"],"effect":"Bass Pulse","audio_source":"sendspin","origin_id":"device:tree","speed_mps":3}
+```
+
+The response starts in `waiting` with no devices claimed. The session progresses through `starting` to `playing` when the bridge delivers audio. Release or timeout moves through `pausing` back to `waiting` with the same session ID. Frame counts accumulate across songs. Stop with the usual session-specific DELETE, even while waiting. An unavailable source or disabled device policy returns 409. Invalid origins or incompatible effect options return 400. Omit `audio_source` when submitting a synthetic preview.
 
 ## Device registration and discovery
 
@@ -210,6 +246,20 @@ Use the returned `group.id` for subsequent requests. If it is `room`, send `{"ef
 Deleting a group keeps the strands. Deleting a device removes it from groups and drops groups left empty. Devices listed in startup configuration return on the next launch. See [editable settings](PYTHON.md#devices-and-groups).
 
 ## Sendspin
+
+### Music Assistant displays
+
+`GET /api/sendspin/targets` returns `enabled`, `legacy_name`, `revision`, `effects` and `targets`. Each target has a stable ID, visibility, member device policies, layout issues, connection and playback status. Use the returned ID verbatim. Saved space IDs have a `space:` prefix here. The original whole-engine client and its explicitly armed playback session keep their existing endpoints.
+
+Replace one destination's preferences with `PUT /api/sendspin/targets`. Use the latest revision and include the full preferences. Omitting a setting restores its default. Use `speed_mps` and `origin_id` only with Bass Pulse.
+
+```json
+{"id":"group:tree","revision":"current-target-revision","enabled":true,"effect":"Bass Pulse","speed_mps":3}
+```
+
+A stale revision or invalid setting returns 400. Reload before retrying. Unknown destinations return 404. Changing an effect, speed or pulse origin updates the active renderer in place. Renaming or hiding the destination changes the connection. Membership or geometry changes are reconciled within a few seconds. A separate `POST /api/sendspin/targets/pairing` with only `{"id":"group:tree"}` returns its private pairing token when available. The catalog and broadcast status never include pairing tokens.
+
+Each targeted stream uses its own renderer. At a visualizer stream boundary, a playing destination keeps its writers open for up to 650 ms for the next track. An explicit group stop, pause or disconnect skips this delay. A shared space takes precedence over its member displays, and an explicit playback request takes precedence over automatic music. An invalid or incomplete layout cannot silently take over the rest of a device. `sync_source: "sendspin_targets"` admits only coordinated Sendspin, including explicitly armed selections. `off` blocks automatic sources.
 
 `BridgeServices.status()` returns the current public `sendspin` and `wled` objects. The HTTP host uses these for `/api/info` and every WebSocket snapshot. Between snapshots the bridges publish `sendspin_status` and `wled_status` changes, including stream timeouts and changes to WLED listeners. Pairing tokens are available only through the dedicated `GET /api/sendspin` response.
 

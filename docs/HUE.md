@@ -50,6 +50,7 @@ To mix devices, omit `--builtin-drivers none` and use the same two environment v
 
 ## Behavior and limits
 
+- With `hue-entertainment` 0.7.0 the driver handles both final handshake records arriving together. That avoids an extra three-second wait on bridges that combine them. Other versions use the SDK's normal sender. A fresh stream still checks the bridge and opens a new session.
 - Static commands use local HTTPS. Animations and live input use [Hue Entertainment](https://developers.meethue.com/new-hue-api/) over DTLS. An active session reuses the sender for subsequent frames. The driver checks for a busy bridge before starting and checks the active application before sending a stop command.
 - Edits in **Light positions** take effect when saved, including during a stream. Restart the server to import changes made in the Hue app. The engine matches saved positions by service and segment, so a channel number or name change alone preserves them. Choose **Restore defaults** to use the imported positions again. If the Bridge supplies ambiguous or missing output identities, the map is read-only.
 - Saved devices need their original driver configuration and a reachable bridge on startup. To switch areas, remove the old device before changing the environment variables or use a fresh data directory.

@@ -108,6 +108,55 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             await runtime.delete_display(key, revision=missing["revision"])
             self.assertIn("wall", runtime.devices)
 
+    async def test_display_list_is_shared_by_spaces_and_music_and_preserves_alternate_geometry(self):
+        self.config.devices.extend({"driver": "virtual", "device_id": key, "pixel_count": n}
+                                   for key, n in (("other", 3), ("area", 10)))
+        async with engine.EngineRuntime(self.config) as runtime:
+            group = await runtime.create_group(name="Tree", member_ids=["desk", "other"])
+            catalog = await runtime.display_catalog()
+            tree, = catalog["groups"]
+            saved = await runtime.save_display(dict(name="Older map", kind="cloud", outputs=tree["outputs"][::-1],
+                                                    points=tree["points"][::-1]), revision=catalog["revision"])
+            copy = saved["display_id"]
+            items = {d["id"]: d for d in saved["items"]}
+            self.assertEqual(items[tree["id"]]["device_ids"], ["desk", "other"])
+            self.assertEqual(items[copy]["source"], "saved")
+            self.assertEqual(items[copy]["device_ids"], ["other", "desk"])
+            self.assertTrue(items[copy]["complete"])
+            self.assertEqual({k for k, d in items.items() if d["primary"]}, {tree["id"], "device:area"})
+            self.assertEqual(set(items[tree["id"]]["conflicts"]), {"device:other", "device:desk", copy})
+            spaces = await runtime.space_catalog()
+            self.assertEqual(spaces["displays"], saved["items"])
+            music = await runtime.music_catalog()
+            self.assertEqual({r["id"] for r in music["targets"] if r["default_enabled"]},
+                             {tree["id"], "device:area"})
+            test = await runtime.save_space(dict(name="Test", display_ids=[copy, "device:area"]),
+                                            revision=spaces["revision"])
+            before = await runtime.compile_space(test["space_id"])
+            await group.remove()
+            after = await runtime.compile_space(test["space_id"])
+            self.assertEqual((before.routes, before.points), (after.routes, after.points))
+            self.assertEqual(after.spans[0][0], copy)
+            primary = {d["id"] for d in (await runtime.display_catalog())["items"] if d["primary"]}
+            self.assertEqual(primary, {copy, "device:area"})
+
+    async def test_partial_or_missing_display_never_hides_the_whole_device(self):
+        async with engine.EngineRuntime(self.config) as runtime:
+            catalog = await runtime.display_catalog()
+            outputs = catalog["devices"][0]["outputs"]
+            saved = await runtime.save_display(dict(name="Tip", kind="point", outputs=outputs[:1],
+                                                    points=[[0, 0, 0]]), revision=catalog["revision"])
+            device, tip = saved["items"]
+            self.assertTrue(device["primary"] and device["complete"])
+            self.assertTrue(tip["primary"])
+            self.assertFalse(tip["complete"])
+            self.assertEqual(tip["conflicts"], [device["id"]])
+            await runtime.devices["desk"].remove()
+            missing, = (await runtime.display_catalog())["items"]
+            self.assertEqual(missing["missing"], 1)
+            self.assertFalse(missing["complete"])
+            self.assertEqual(missing["device_ids"], [])
+
     async def test_spaces_keep_ordered_references_and_do_not_claim_light_outputs(self):
         self.config.devices.append({"driver": "virtual", "device_id": "wall", "pixel_count": 3})
         path = self.config.data_dir / "spaces.json"
@@ -232,6 +281,92 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                 await asyncio.sleep(0.01)
         return result
 
+    async def test_device_group_and_saved_display_share_a_plan_and_one_session(self):
+        self.config.devices.append({"driver": "virtual", "device_id": "other", "pixel_count": 3})
+        async with engine.EngineRuntime(self.config) as runtime:
+            group = await runtime.create_group(name="Tree", member_ids=["desk", "other"])
+            catalog = await runtime.display_catalog()
+            source, = catalog["groups"]
+            saved = await runtime.save_display({k: source[k] for k in ("name", "kind", "points", "outputs")},
+                                               revision=catalog["revision"])
+            revision = saved["revision"]
+            with self.assertRaises(engine.LayoutConflictError):
+                await runtime.start_display(source["id"], revision=catalog["revision"])
+            with self.assertRaises(KeyError):
+                await runtime.compile_display("missing")
+            for item in saved["items"]:
+                key = item["id"]
+                plan = await runtime.compile_display(key, revision=revision)
+                self.assertIsInstance(plan, engine.PlaybackPlan)
+                self.assertEqual(plan.revision, revision)
+                draft = await runtime.compile_space({"display_ids": [key]})
+                self.assertEqual((plan.routes, plan.points), (draft.routes, draft.points))
+                for effect in saved["playback_effects"] + saved["music_effects"]:
+                    self.assertEqual(plan.preview(effect), draft.preview(effect))
+                live = await runtime.start_display(key, revision=revision, effect="3D: Spin")
+                await self.wait_playback(runtime, "playing")
+                self.assertEqual((await runtime.playback_status())["display_ids"], [key])
+                with self.assertRaises(engine.LayoutConflictError):
+                    await runtime.start_space({"display_ids": [key]}, revision=draft.revision)
+                await runtime.stop_playback(live["session_id"])
+            self.assertFalse((self.config.data_dir / "spaces.json").exists())
+            await group.remove()
+            with self.assertRaises(engine.LayoutConflictError):
+                await runtime.compile_display(saved["display_id"], revision=revision)
+
+    async def test_one_display_accepts_music_without_a_space_catalog(self):
+        async with engine.EngineRuntime(self.config) as runtime:
+            catalog = await runtime.display_catalog()
+            key = catalog["items"][0]["id"]
+            (self.config.data_dir / "spaces.json").write_text("broken")
+            async with runtime.audio_input() as audio:
+                live = await runtime.start_display(key, revision=catalog["revision"],
+                                                   effect="Bass Pulse", audio_source="sendspin")
+                self.assertEqual(live["state"], "waiting")
+                await audio.push(AudioState(playing=True, bass=1))
+                playing = await self.wait_playback(runtime, "playing")
+                self.assertEqual(playing["origin_id"], key)
+                await runtime.stop_playback(live["session_id"])
+
+    async def test_display_commands_use_complete_combined_coverage_once_per_device(self):
+        async with engine.EngineRuntime(self.config) as runtime:
+            catalog = await runtime.display_catalog()
+            device, = catalog["devices"]
+            keys = []
+            for i, part in enumerate((slice(0, 6), slice(6, 12))):
+                catalog = await runtime.save_display(dict(name=f"Half {i}", kind="cloud",
+                    outputs=device["outputs"][part], points=device["points"][part]), revision=catalog["revision"])
+                keys.append(catalog["display_id"])
+            with self.assertRaisesRegex(ValueError, "every output"):
+                await runtime.command_display(keys[0], {"rgb": [12, 14, 16]}, revision=catalog["revision"])
+            self.assertFalse(any(any(c) for c in await runtime.devices["desk"].virtual_frame()))
+            rev = (await runtime.space_catalog())["revision"]
+            saved = await runtime.save_space(dict(name="Both", display_ids=keys), revision=rev)
+            with self.assertRaises(engine.LayoutConflictError):
+                await runtime.command_space(saved["space_id"], {"on": True}, revision=rev)
+            result = await runtime.command_space(saved["space_id"], {"brightness": 100}, revision=saved["revision"])
+            self.assertEqual(result, {"succeeded": ["desk"], "failed": [], "skipped": []})
+            await runtime.command_space(saved["space_id"], {"rgb": [20, 40, 80]}, revision=saved["revision"])
+            self.assertEqual(await runtime.devices["desk"].virtual_frame(), ((20, 40, 80),) * 12)
+
+    async def test_display_commands_apply_to_both_strands_and_preserve_live_brightness(self):
+        self.config.devices.append({"driver": "virtual", "device_id": "wall", "pixel_count": 1})
+        async with engine.EngineRuntime(self.config) as runtime:
+            await runtime.create_group(name="Tree", member_ids=["desk", "wall"])
+            catalog = await runtime.display_catalog()
+            group = catalog["groups"][0]["id"]
+            revision = catalog["revision"]
+            await runtime.command_display(group, {"rgb": [18, 52, 86]}, revision=revision)
+            live = await runtime.start_display(group, revision=revision)
+            await self.wait_playback(runtime, "playing")
+            await runtime.command_display(group, {"brightness": 43}, revision=revision)
+            self.assertEqual((await runtime.playback_status())["state"], "playing")
+            await runtime.stop_playback(live["session_id"])
+            for row in await runtime.list_devices():
+                self.assertEqual((row["brightness"], row["rgb"]), (43, [18, 52, 86]))
+            await runtime.command_display(group, {"on": False}, revision=revision)
+            self.assertFalse(any(d["on"] for d in await runtime.list_devices()))
+
     async def test_single_display_plays_only_after_explicit_partial_output_consent(self):
         async with engine.EngineRuntime(self.config) as runtime:
             displays = await runtime.display_catalog()
@@ -290,6 +425,23 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await wall.virtual_frame(), ((14, 80, 11),))
             self.assertEqual(await desk.virtual_frame(), ((0, 0, 0),) * 12)
 
+    async def test_music_preview_and_armed_sendspin_session_use_the_installed_renderer(self):
+        async with engine.EngineRuntime(self.config) as runtime:
+            draft = dict(display_ids=["device:desk"])
+            catalog = await runtime.space_catalog()
+            plan = await runtime.compile_space(draft)
+            for effect in catalog["music_effects"]:
+                self.assertEqual(len(plan.preview(effect)), 4 * catalog["preview_fps"] * 3 * 12)
+                armed = await runtime.start_space(draft, revision=plan.revision, effect=effect,
+                                                  audio_source="sendspin")
+                self.assertEqual(armed["state"], "waiting")
+                async with runtime.audio_input() as audio:
+                    await audio.push(AudioState(playing=True, bass=0.9, album_colors=[(15, 60, 140)]))
+                    await self.wait_playback(runtime, "playing")
+                    self.assertTrue(any(any(rgb) for rgb in await runtime.devices["desk"].virtual_frame()))
+                self.assertEqual((await runtime.space_playback())["state"], "waiting")
+                await runtime.stop_space(armed["session_id"])
+
     async def test_playback_shutdown_drains_writers_and_releases_all_leases(self):
         async with engine.EngineRuntime(self.config) as runtime:
             draft = dict(display_ids=["device:desk"])
@@ -311,9 +463,19 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             desk, star = catalog["devices"]
             self.assertEqual(source["outputs"][:4], [desk["outputs"][0], star["outputs"][0],
                                                     desk["outputs"][1], star["outputs"][1]])
+            live = await runtime.compile_displays([source["id"]])
+            self.assertEqual(live.points, tuple(map(tuple, source["points"])))
+            choices = (await runtime.space_catalog())["displays"]
+            self.assertEqual(choices[-1]["conflicts"], ["device:desk", "device:star"])
+            with self.assertRaisesRegex(ValueError, "Output assigned"):
+                await runtime.compile_space({"display_ids": [source["id"], desk["id"]]})
             saved = await runtime.save_display({k: source[k] for k in ("name", "kind", "points", "outputs")},
                                                revision=catalog["revision"])
+            with self.assertRaisesRegex(ValueError, "Output assigned"):
+                await runtime.compile_displays([source["id"], saved["display_id"]])
             await group.remove()
+            with self.assertRaises(KeyError):
+                await runtime.compile_displays([source["id"]])
             source["points"][0][0] = 99
             plan = await runtime.compile_displays([saved["display_id"]])
             self.assertEqual(plan.points[0][0], 1)

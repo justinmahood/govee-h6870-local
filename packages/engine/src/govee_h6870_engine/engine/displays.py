@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from ..rendering import Frame, Point3D, RGB
+from ..rendering.audio import SpatialMusicRenderer
 from ..rendering.geometry import interleave
 from ..rendering.spatial import STREAM_EFFECTS, EffectRenderer
 from .config import atomic_write_json
@@ -24,6 +25,7 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 _MAX_COORDINATE = 10_000
+WAVE = "Wave · 1 m/s"
 PREVIEW_FPS = 15
 PREVIEW_EFFECTS = ("3D: Spin", "3D: Rings", "Stream: Rainbow")
 
@@ -164,6 +166,56 @@ def _validate_unique(rows: list[dict]) -> None:
             owned[key] = row["name"]
 
 
+def display_definitions(catalog: dict) -> dict[str, dict]:
+    """Resolve IDs against the same live and saved geometry as the display list."""
+    return {row["id"]: row for key in ("devices", "groups", "displays") for row in catalog[key]}
+
+
+def _items(devices: list[dict], groups: list[dict], saved: list[dict]) -> list[dict]:
+    """Build the small display list used by playback, spaces and music.
+
+    Source describes where geometry is edited. It never changes the display
+    identity or redirects an existing reference to a different coordinate set.
+    """
+    sizes = {d["device_id"]: len(d["points"]) for d in devices}
+    bindings = {output: d["device_id"] for d in devices for output in d["outputs"]}
+    grouped = {frozenset(d["outputs"]) for d in groups}
+    covered: set[str] = set()
+    owners: dict[str, list[str]] = {}
+    conflicts: dict[str, set[str]] = {}
+    items = []
+    for source, rows in (("device", devices), ("group", groups), ("saved", saved)):
+        for row in rows:
+            key = row["id"]
+            conflicts[key] = set()
+            counts: dict[str, int] = {}
+            for output in row["outputs"]:
+                peers = owners.setdefault(output, [])
+                for other in peers:
+                    conflicts[key].add(other)
+                    conflicts[other].add(key)
+                peers.append(key)
+                if output in bindings:
+                    device = bindings[output]
+                    counts[device] = counts.get(device, 0) + 1
+            if source == "device" and not counts:
+                # Drivers without stable channel IDs still support whole-device playback.
+                counts[row["device_id"]] = sizes[row["device_id"]]
+            missing = len(row.get("missing", ()))
+            complete = not missing and all(size == sizes[device] for device, size in counts.items())
+            if source != "device" and complete:
+                covered.update(counts)
+            items.append({"id": key, "name": row["name"], "kind": row["kind"], "source": source,
+                          "count": len(row["points"]), "automatic": source != "saved",
+                          "device_ids": list(counts), "missing": missing, "complete": complete,
+                          "primary": source != "saved" or frozenset(row["outputs"]) not in grouped})
+    for item in items:
+        item["conflicts"] = sorted(conflicts[item["id"]])
+        if item["source"] == "device":
+            item["primary"] = item["device_ids"][0] not in covered
+    return items
+
+
 class DisplayStore:
     """Serialize authoring independently of playback. Never persist a driver frame index."""
 
@@ -191,10 +243,13 @@ class DisplayStore:
     def _catalog(self, devices: list[dict], groups: list[dict], rows: list[dict]) -> dict:
         revision = catalog_digest([self._generation, devices, groups, rows])
         available = {key for device in devices for key in device["outputs"]}
-        return {"revision": revision, "devices": devices, "groups": groups,
+        saved = [{**row, "missing": [i for i, key in enumerate(row["outputs"]) if key not in available]}
+                 for row in rows]
+        return {"revision": revision, "items": _items(devices, groups, saved),
+                "devices": devices, "groups": groups, "displays": saved,
                 "preview_effects": list(PREVIEW_EFFECTS), "preview_fps": PREVIEW_FPS,
-                "displays": [{**row, "missing": [i for i, key in enumerate(row["outputs"]) if key not in available]}
-                             for row in rows]}
+                "playback_effects": [WAVE, *PREVIEW_EFFECTS], "wave_effect": WAVE,
+                "music_effects": list(SpatialMusicRenderer.EFFECTS), "pulse_effect": SpatialMusicRenderer.PULSE}
 
     @contextmanager
     def snapshot(self) -> Iterator[dict]:
@@ -246,7 +301,7 @@ class DisplayStore:
 def resolve_displays(catalog: dict, ids: list[str]) -> list[dict]:
     if not isinstance(ids, list) or not ids or not all(isinstance(k, str) and k for k in ids):
         raise ValueError("Select at least one display")
-    choices = {d["id"]: d for d in catalog["devices"] + catalog["displays"]}
+    choices = display_definitions(catalog)
     selected = [choices[k] for k in ids]
     _validate_unique(selected)
     for row in selected:

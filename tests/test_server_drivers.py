@@ -79,6 +79,8 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
         path = "/api/displays"
         async with self.client() as client:
             initial = await (await client.get(path)).json()
+            self.assertEqual(initial["items"], (await (await client.get("/api/spaces")).json())["displays"])
+            self.assertEqual(initial["items"][0]["source"], "device")
             keys = initial["devices"][0]["outputs"]
             request = dict(revision=initial["revision"], name="Left", kind="point",
                            outputs=keys[:1], points=[[0, 0, 0]])
@@ -160,6 +162,50 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(deleted["displays"], catalog["displays"])
             self.assertEqual((await client.delete(url, json={"revision": deleted["revision"]})).status, 404)
 
+    async def test_commands_require_revision_and_report_failures_without_repeating_writes(self):
+        self.registry = DriverRegistry(builtins=("virtual",))
+        self.config.devices = [{"driver": "virtual", "device_id": key, "pixel_count": 1}
+                               for key in ("left", "right")]
+        async with self.client() as client:
+            catalog = await (await client.get("/api/spaces")).json()
+            display = "/api/displays/device:left/command"
+            rev = catalog["display_revision"]
+            for bad in ({}, {"on": 1}, {"rgb": [1, False, 2]}, {"rgb": [12, 34, 256]}, {"brightness": 0},
+                        {"brightness": 1.2}, {"brightness": 101}, {"on": True, "brightness": 45},
+                        {"effect": "3D: Spin"}, {"on": True, "revision": None}):
+                response = await client.post(display, json={"revision": rev, **bad})
+                self.assertEqual(response.status, 400, bad)
+            stale = await client.post(display, json={"revision": "old", "on": True})
+            self.assertEqual(stale.status, 409)
+            result = await client.post(display, json={"revision": rev, "on": True})
+            self.assertEqual((await result.json())["members"]["succeeded"], ["left"])
+            saved = await (await client.post("/api/spaces", json=dict(revision=catalog["revision"], name="Test",
+                display_ids=["device:left", "device:right"]))).json()
+            url = "/api/spaces/" + saved["space_id"] + "/command"
+            first, second = client.app[KEY_RUNTIME].manager.ordered_devices()
+            with patch.object(first, "apply_member_command", return_value=True) as write, \
+                    patch.object(second, "apply_member_command", side_effect=OSError("secret driver detail")):
+                failed = await client.post(url, json=dict(revision=saved["revision"], brightness=75))
+                self.assertEqual(failed.status, 502)
+                data = await failed.json()
+                self.assertNotIn("secret", str(data))
+                self.assertEqual(data["members"], dict(succeeded=[first.id], failed=[second.id], skipped=[]))
+                write.assert_called_once_with({"brightness": 75})
+            with patch.object(first, "apply_member_command", return_value=True), \
+                    patch.object(second, "apply_member_command", return_value=False):
+                skipped = await client.post(url, json=dict(revision=saved["revision"], on=False))
+                self.assertEqual(skipped.status, 502)
+                self.assertEqual((await skipped.json())["members"],
+                                 dict(succeeded=[first.id], failed=[], skipped=[second.id]))
+            self.assertEqual((await client.post("/api/displays/missing/command",
+                                                json={"revision": rev, "on": True})).status, 404)
+            self.assertEqual((await client.post("/api/spaces/missing/command",
+                                                json={"revision": saved["revision"], "on": True})).status, 404)
+            self.assertEqual((await client.delete("/api/devices/right")).status, 200)
+            after_delete = await (await client.get("/api/spaces")).json()
+            missing_member = await client.post(url, json={"revision": after_delete["revision"], "on": True})
+            self.assertEqual(missing_member.status, 400)
+
     async def test_space_preview_is_revision_checked_and_never_starts_output(self):
         self.registry = DriverRegistry(builtins=("virtual",))
         self.config.devices = [{"driver": "virtual", "device_id": name, "pixel_count": 1}
@@ -181,6 +227,21 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(clip), 4 * fps * 6)
             self.assertEqual(clip[:3], clip[fps * 6 + 3:fps * 6 + 6])
             self.assertNotEqual(clip[:3], clip[3:6])
+            pulse = dict(draft, effect=catalog["pulse_effect"], speed_mps=2)
+            self.assertEqual(catalog["audio_sources"], [])
+            self.assertEqual((await client.post("/api/spaces/playback", json=pulse)).status, 400)
+            self.assertEqual((await client.post("/api/spaces/playback", json=dict(pulse, audio_source="sendspin"))).status, 409)
+            left = await (await client.post(url, json=dict(pulse, origin_id=ids[0]))).read()
+            right = await (await client.post(url, json=dict(pulse, origin_id=ids[1]))).read()
+            self.assertEqual(left[:3], right[3:6])
+            self.assertNotEqual(left[:3], right[:3])
+            for effect in catalog["music_effects"]:
+                audio_clip = await (await client.post(url, json=dict(draft, effect=effect))).read()
+                self.assertEqual(len(audio_clip), len(clip))
+                self.assertNotEqual(audio_clip[:6], audio_clip[6 * 5:6 * 6])
+            for bad in (dict(pulse, origin_id="missing"), dict(pulse, origin_id=None),
+                        dict(pulse, effect="Album Pulse"), dict(draft, origin_id=ids[0])):
+                self.assertEqual((await client.post(url, json=bad)).status, 400)
             self.assertFalse((self.config.data_dir / "spaces.json").exists())
             for bad in (dict(draft, space_id="fake"), dict(draft, revision=None), dict(draft, effect="unknown")):
                 self.assertEqual((await client.post(url, json=bad)).status, 400)
@@ -194,6 +255,43 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                 if effect == request["effect"]:
                     self.assertEqual(rendered, clip)
             self.assertFalse(any(d["on"] for d in (await (await client.get("/api/info")).json())["devices"]))
+
+    async def test_display_preview_play_and_stop_use_only_the_display_revision(self):
+        self.registry = DriverRegistry(builtins=("virtual",))
+        self.config.devices = [dict(driver="virtual", device_id=k, pixel_count=3) for k in ("a", "b")]
+        async with self.client() as client:
+            catalog = await (await client.get("/api/displays")).json()
+            key = catalog["items"][0]["id"]
+            path = "/api/displays/" + key
+            args = {"revision": catalog["revision"]}
+            layout = await (await client.post(path + "/preview", json=args)).json()
+            self.assertEqual(layout["members"][0]["id"], key)
+            self.assertEqual(layout["revision"], args["revision"])
+            for effect in catalog["playback_effects"] + catalog["music_effects"]:
+                clip = await client.post(path + "/preview", json=dict(args, effect=effect))
+                self.assertEqual(clip.content_type, "application/octet-stream")
+                self.assertEqual(len(await clip.read()), 3 * 3 * 4 * catalog["preview_fps"])
+            self.assertEqual(await (await client.get("/api/playback")).json(), {"state": "idle"})
+            spaces = await (await client.get("/api/spaces")).json()
+            update = dict(name="Yard", display_ids=["device:a", "device:b"], revision=spaces["revision"])
+            self.assertEqual((await client.post("/api/spaces", json=update)).status, 201)
+            live = path + "/playback"
+            body = dict(args, effect=catalog["wave_effect"])
+            for extra in (dict(display_ids=[key]), dict(space_id="b"), dict(placements={}),
+                          dict(effect=None), dict(blackout_unselected=1)):
+                self.assertEqual((await client.post(live, json={**body, **extra})).status, 400)
+            stale = dict(body, revision=spaces["revision"])
+            self.assertEqual((await client.post(live, json=stale)).status, 409)
+            self.assertEqual((await client.post("/api/displays/missing/playback", json=body)).status, 404)
+            response = await client.post(live, json=body)
+            self.assertEqual(response.status, 202)
+            session = await response.json()
+            self.assertEqual(session["display_ids"], [key])
+            self.assertEqual((await (await client.get("/api/spaces/playback")).json())["session_id"],
+                             session["session_id"])
+            self.assertEqual((await client.delete("/api/playback", json={"session_id": "old"})).status, 409)
+            stop = await client.delete("/api/playback", json={"session_id": session["session_id"]})
+            self.assertEqual((await stop.json())["state"], "stopped")
 
     async def test_space_playback_rejects_stale_clients_and_keeps_stop_available(self):
         self.registry = DriverRegistry(builtins=("virtual",))

@@ -24,6 +24,14 @@ Use `"./packages/bridges[server]"` for WLED HTTP and mDNS support, or
 `"./packages/bridges[sendspin]"` for Music Assistant (Python 3.12+). DDP, Art-Net and
 AudioSync need no extras. The Home Assistant speech adapter stays in the app.
 
+To publish logical Music Assistant displays from an embedded host, pass
+`publish_targets=True` to `BridgeServices(runtime, config, publish_targets=True)`
+with Sendspin enabled. While the service is running, `await services.targets.catalog()`
+lists the independent clients. The application server enables this automatically.
+The original whole-engine client keeps its identity. External producers can use
+`async with runtime.target_audio_input(target_id) as channel` to feed a destination
+that is not already reserved. Get IDs from `await runtime.music_catalog()`.
+
 This example opens only a DDP listener on UDP port 4048 for ten seconds.
 Use a trusted network. Incoming frames drive a temporary virtual strand.
 

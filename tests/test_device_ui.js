@@ -482,7 +482,8 @@ async function exerciseDisplays() {
                  points: [[0, 0, 0], [0, 0, 0.5], [0, -1.08, 1]] }] };
     let written, preview, playbackRequest, reject = true, rejectStatus = 400, delay = null, failGet = false, gets = 0;
     window.fetch = async (url, options = {}) => {
-      if (url.includes('/api/spaces')) {
+      if (url.includes('/api/spaces') || url.includes('/api/playback') ||
+          url.endsWith('/api/displays/saved/preview')) {
         const reply = data => ({ ok: true, json: async () => data });
         if (url.endsWith('/playback')) {
           if (options.method === 'POST') playbackRequest = options.body;
@@ -492,7 +493,7 @@ async function exerciseDisplays() {
           { id: 'saved', start: 0, count: 2, position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
         ] });
         return reply({ spaces: [], displays: [{ id: 'saved', name: 'Desk and tree', count: 2, conflicts: [] }],
-          revision: 'fresh', preview_effects: ['Wave', '3D: Spin'] });
+          revision: 'fresh', display_revision: 'onex', preview_effects: ['Wave', '3D: Spin'] });
       }
       if (url.includes('/preview?')) {
         preview = url;
@@ -514,6 +515,10 @@ async function exerciseDisplays() {
         gets++;
         if (failGet) return { ok: false, status: 500, json: async () => ({ error: 'Read failed' }) };
       }
+      catalog.items = [...catalog.devices, ...catalog.groups, ...catalog.displays].map(d => ({
+        id: d.id, name: d.name, source: d.device_id ? 'device' : d.id === 'saved' ? 'saved' : 'group',
+        primary: !d.device_id, count: d.points.length, missing: 0,
+      }));
       return { ok: true, json: async () => structuredClone(catalog) };
     };
     socket.emit({ type: 'snapshot', devices: [] });
@@ -611,17 +616,29 @@ async function exerciseSpaces() {
   try {
     const fetch = window.fetch;
     const catalog = { revision: 'one', display_revision: 'base', preview_effects: ['Wave'], wave_effect: 'Wave', preview_fps: 15,
+      music_effects: ['Bass Pulse', '3D Spectrum', 'Album Pulse'], pulse_effect: 'Bass Pulse', audio_sources: ['sendspin'],
       spaces: [], displays: [
-        { id: 'tree', name: 'Tree <b>outside</b>', count: 2, conflicts: ['device:a'] },
-        { id: 'lamp', name: 'Lamp', count: 1, conflicts: [] },
-        { id: 'device:a', automatic: true, name: 'Strand', count: 2, conflicts: ['tree'] },
+        { id: 'tree', name: 'Tree <b>outside</b>', primary: true, complete: false, count: 2, conflicts: ['device:a'] },
+        { id: 'lamp', name: 'Yard lamp', primary: true, complete: true, count: 1, conflicts: [] },
+        { id: 'device:a', source: 'device', device_ids: ['a'], primary: false, automatic: true,
+          name: 'Strand', count: 2, conflicts: ['tree'] },
       ] };
     let written, played, unblock, delay, playbackFailure = null;
     let live = { state: 'idle' }, started, stopped;
     window.fetch = async (url, options = {}) => {
-      if (!url.includes('/api/spaces')) return fetch(url, options);
+      const directMatch = url.match(/\/api\/displays\/([^/]+)\//);
+      const direct = !!directMatch;
+      const directId = directMatch?.[1];
+      if (!direct && !url.includes('/api/spaces') && !url.endsWith('/api/playback')) return fetch(url, options);
       const body = options.body && JSON.parse(options.body);
       const reply = data => ({ ok: true, json: async () => structuredClone(data) });
+      if (direct) {
+        check(body.revision === catalog.display_revision && !body.display_ids && !body.placements,
+              'Display used space settings');
+        if (url.endsWith('/preview') && !body.effect) return reply({ points: [[0, 0, 1]],
+          outputs: [{ device_id: directId, selected: 1, total: 1 }],
+          members: [{ id: directId, start: 0, count: 1, position: [0, 0, 1], rotation: [0, 0, 0], scale: [1, 1, 1] }] });
+      }
       if (url.endsWith('/playback')) {
         if (options.method === 'POST') {
           if (playbackFailure) {
@@ -636,7 +653,8 @@ async function exerciseSpaces() {
             };
           }
           started = body;
-          live = { ...body, session_id: 'session-1', state: 'playing' };
+          live = { ...body, display_ids: direct ? ['lamp'] : body.display_ids,
+            session_id: 'session-1', state: body.audio_source ? 'waiting' : 'playing' };
         } else if (options.method === 'DELETE') {
           stopped = body;
           live = { state: 'stopped' };
@@ -668,6 +686,28 @@ async function exerciseSpaces() {
     socket.emit({ type: 'snapshot', devices: [] });
     document.querySelector('[data-tab="spaces"]').click();
     await tick();
+    check(el('Library').value === 'display:lamp' && el('Placement').hidden,
+          'Expected a complete display without space editing');
+    check(el('Library').querySelector('optgroup[label="More displays"] option').value === 'display:device:a' &&
+          !el('Library').querySelector('b'), 'Unsafe or duplicate display list');
+    check(!started && !written && !el('Start').disabled, 'Browsing started playback or failed to load');
+    el('Music').click();
+    el('Start').click();
+    await tick();
+    check(started?.audio_source === 'sendspin' && !started.display_ids && started.revision === 'base' &&
+          !el('Stop').hidden, 'Direct display sync failed');
+    el('Stop').click();
+    await tick();
+    check(stopped.session_id === 'session-1', 'Stop did not release direct display');
+    started = stopped = undefined;
+    el('Effects').click();
+    boxes()[0].click();
+    await tick();
+    check(!el('Placement').hidden && el('Library').value === '', 'Did not expand into a draft');
+    el('Discard').click();
+    await tick();
+    check(el('Library').value === 'display:lamp' && el('Placement').hidden, 'Discard lost initial display');
+    el('New').click();
     check(boxes().length === 3 && !el('Members').querySelector('b'), 'Unsafe or empty display list');
     boxes()[0].click();
     check(boxes()[2].disabled && el('Play').disabled, 'Overlapping or pending selection allowed');
@@ -689,6 +729,39 @@ async function exerciseSpaces() {
     input('Speed', '0');
     check(el('Play').disabled && el('Start').disabled, 'Invalid speed allowed');
     input('Speed', '2.5');
+    el('Music').click();
+    check(!el('Source').hidden && el('Speed').value === '3' && el('Origin').value === 'tree', 'Wrong pulse defaults');
+    el('Origin').value = 'lamp';
+    el('Origin').dispatchEvent(new Event('change'));
+    input('Speed', '4');
+    el('Play').click();
+    await tick();
+    check(!started && !played.audio_source && played.origin_id === 'lamp' && played.speed_mps === 4,
+          'Test beat reserved audio or lost pulse configuration');
+    el('Start').click();
+    await tick();
+    check(started.audio_source === 'sendspin' && started.effect === 'Bass Pulse' && started.origin_id === 'lamp' &&
+          started.speed_mps === 4 && !el('Stop').hidden && el('Live').textContent.includes('Waiting for Sendspin'),
+          'Cannot arm and stop music while waiting');
+    for (const state of ['playing', 'pausing', 'waiting']) {
+      live.state = state;
+      socket.emit({ type: 'space_playback_update' });
+      await tick();
+      check(!el('Stop').hidden && el('Start').hidden && el('Live').textContent.includes('Bass Pulse'),
+            'Lost session across a music transition');
+    }
+    el('Stop').click();
+    await tick();
+    check(stopped.session_id === 'session-1', 'Stopped wrong music session');
+    started = stopped = null;
+    el('Effect').value = '3D Spectrum';
+    el('Effect').dispatchEvent(new Event('change'));
+    check(el('SpeedLabel').hidden && el('Source').hidden, 'Non-pulse music shows pulse controls');
+    el('Play').click();
+    await tick();
+    check(!('speed_mps' in played) && !('origin_id' in played), 'Unexpected spectrum settings');
+    el('Effects').click();
+    check(el('Speed').value === '2.5', 'Pulse speed replaced wave speed');
     el('Play').click();
     await tick();
     check(!written && !started && played.effect === 'Wave' && played.speed_mps === 2.5 &&
@@ -758,6 +831,38 @@ async function exerciseSpaces() {
     el('Delete').click();
     await tick();
     check(catalog.spaces.length === 0 && written.revision === 'onex' && boxes().length === 3, 'Delete affected displays');
+    catalog.audio_sources = [];
+    el('Reload').click();
+    await tick();
+    boxes()[0].click();
+    boxes()[1].click();
+    await tick();
+    el('Music').click();
+    check(el('Start').disabled && !el('Play').disabled && el('MusicNote').textContent.includes('Enable Sendspin'),
+          'A disabled bridge should only support the test beat');
+    // Deleting an open direct display falls back cleanly on reload and tab switch.
+    el('Library').value = 'display:lamp';
+    el('Library').dispatchEvent(new Event('change'));
+    await tick();
+    check(el('Library').value === 'display:lamp' && !el('Play').disabled, 'Could not reopen direct display');
+    catalog.displays = [
+      ...catalog.displays.filter(d => d.id !== 'lamp'),
+      { id: 'porch', name: 'Porch', primary: true, complete: true, count: 1, conflicts: [] },
+    ];
+    catalog.display_revision = 'after-lamp-delete';
+    catalog.revision = 'after-lamp-delete';
+    el('Reload').click();
+    await tick();
+    check(el('Library').value === 'display:porch' && !el('Status').classList.contains('problem') && !el('Play').disabled,
+          'Deleted direct display stranded Playback after reload');
+    catalog.displays = catalog.displays.filter(d => d.id !== 'porch');
+    catalog.display_revision = 'after-porch-delete';
+    catalog.revision = 'after-porch-delete';
+    document.querySelector('[data-tab="control"]').click();
+    document.querySelector('[data-tab="spaces"]').click();
+    await tick();
+    check(el('Library').value === '' && !el('Status').classList.contains('problem'),
+          'Deleted direct display stranded Playback across tab switch');
     document.body.dataset.result = 'pass';
   } catch (err) {
     document.body.dataset.result = String(err);
@@ -765,7 +870,7 @@ async function exerciseSpaces() {
 }
 
 const browser = { skip: !chrome && 'Set CHROME_BIN to run the headless browser check' };
-test('temporary and saved spaces, physical transforms, stale replies and revision conflicts',
+test('direct display playback, space drafts, transforms, stale replies and revision conflicts',
      browser, t => runBrowser(t, exerciseSpaces));
 test('display selection across devices, order, scan geometry, stale edits and local preview',
      browser, t => runBrowser(t, exerciseDisplays));

@@ -154,6 +154,10 @@ class H6870MusicStatusSensor(H6870EngineEntity, SensorEntity):
         wled = self._client.wled
         if float(self._dev.get("ddp_fps", 0.0)) > 0:
             return "ddp_live"
+        if self._dev.get("mode") == "music" and str(self._dev.get("effect", "")).startswith("Sendspin · "):
+            return "sendspin_streaming"
+        if sync_source == "sendspin_targets":
+            return "sendspin_ready" if sp.get("enabled") else "disabled"
         if sync_source == "sendspin" and sp.get("streaming"):
             return "sendspin_streaming"
         if wled.get("audiosync_streaming") or (

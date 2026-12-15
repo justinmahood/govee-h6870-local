@@ -28,6 +28,16 @@ class TestBridgeConsumer(unittest.IsolatedAsyncioTestCase):
             devices=[{"driver": "virtual", "device_id": "desk", "pixel_count": 2}],
         )
 
+    async def test_independent_sendspin_destinations_in_installed_package(self):
+        async with EngineRuntime(self.config) as runtime:
+            services = BridgeServices(runtime, BridgeConfig(sendspin_enabled=True), publish_targets=True)
+            with patch.object(bridges.SendspinVisualizerBridge, "start"):
+                async with services.running():
+                    catalog = await services.targets.catalog()
+                    self.assertEqual([r["id"] for r in catalog["targets"]], ["device:desk"])
+                    self.assertTrue(catalog["targets"][0]["enabled"])
+                    self.assertEqual(catalog["targets"][0]["playback"]["state"], "idle")
+
     def test_direct_constructors_require_a_matching_host(self):
         for constructor, args in (
             (bridges.WledBridge, ()),

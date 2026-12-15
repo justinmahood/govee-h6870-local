@@ -12,6 +12,7 @@ from typing import Literal, Mapping
 
 SYNC_POLICIES: dict[str, dict[str, int]] = {
     "off": {},
+    "sendspin_targets": {"sendspin_targets": 20},
     "sendspin": {
         "sendspin": 20,
         "ddp": 12,
@@ -33,6 +34,8 @@ class FrameSource:
     session_id: str
     group_id: str | None = None
     override: Literal["speech", "designer", "mapper", "stream"] | None = None
+    coordinated: bool = False
+    target_id: str | None = None
 
     @classmethod
     def music(cls, source: str, group_id: str | None = None, *, speech: bool = False) -> FrameSource:
@@ -45,7 +48,11 @@ class FrameSource:
             return 32 if self.group_id is None else 31
         if self.override is not None:
             return {"mapper": 40, "designer": 30, "stream": 5}[self.override]
-        if self.kind not in policy:
+        if self.coordinated and self.kind == "sendspin":
+            base = policy.get("sendspin_targets", policy.get("sendspin"))
+            # Explicit playback takes precedence over automatic subscriptions.
+            return None if base is None else base + (2 if self.target_id else 3)
+        if self.kind not in policy or self.kind == "sendspin_targets":
             return None
         # Prefer unified rendering of the same input without crossing the next
         # transport's priority (in particular, AudioSync must still yield to DDP).

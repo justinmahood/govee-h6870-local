@@ -17,21 +17,24 @@ from .._async import drain
 from ..devices import DeviceCapabilities
 from ..rendering import RGB
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
+from .commands import display_command
 from .config import EngineConfig
 from .designer import DEFAULT_PREVIEW_PIXELS, DesignerSession, LiveAudio
 from .device_manager import DeviceManager, ManagedDevice
 from .displays import DisplayPlan, DisplayStore
 from .driver_registry import DriverInfo, DriverRegistry
-from .groups import VALID_ARRANGEMENTS, StrandGroup
+from .groups import VALID_ARRANGEMENTS, GroupCommandError, StrandGroup
 from .inputs import AudioInput, AudioSource, PixelInput
 from .live_calibration import LiveCalibrationSession
 from .maintenance import maintain_devices
+from .placement import LayoutConflictError
 from .playback import SpacePlayback
 from .presets import PresetCatalog, PresetChange, PresetService
 from .registration import copy_config, validate_device_metadata
 from .runtime_config import RuntimeConfig
-from .spaces import WAVE, SpacePlan, SpaceStore
+from .spaces import WAVE, DisplaySelection, PlaybackPlan, SpacePlan, SpaceStore
 from .speech import SpeechActivation
+from .target_audio import MusicTargets, TargetAudioInput
 
 _T = TypeVar("_T")
 
@@ -407,6 +410,9 @@ class EngineRuntime:
         self._displays = DisplayStore(self.manager)
         self._spaces = SpaceStore(self._displays)
         self._playback = SpacePlayback(self._spaces)
+        self._music_targets = MusicTargets(self._spaces)
+        self.manager.route_audio = self._playback.route_audio
+        self.manager.pause_audio = self._playback.pause_audio
         self._lifecycle = asyncio.Lock()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._closed = False
@@ -603,7 +609,7 @@ class EngineRuntime:
         return await self._call(read)
 
     async def display_catalog(self) -> dict[str, Any]:
-        """Return current device layouts, group templates and saved logical displays."""
+        """Return current device layouts, live group displays and saved logical displays."""
         return await self._call(self._displays.catalog)
 
     async def save_display(
@@ -625,6 +631,104 @@ class EngineRuntime:
         self.require_running()
         ids = copy_config(display_ids)
         return await self._call(lambda: self._displays.compile(ids))
+
+    async def compile_display(self, display_id: str, *, revision: str | None = None) -> PlaybackPlan:
+        """Build an effect or music preview for one display without opening an output."""
+        return await self._call(lambda: self._spaces.compile(DisplaySelection(display_id), revision))
+
+    async def command_display(
+        self, display_id: str, values: Mapping[str, Any], *, revision: str,
+    ) -> dict[str, list[str]]:
+        """Apply one power, brightness or color change to a complete display."""
+        return await self._command_selection(DisplaySelection(display_id), values, revision)
+
+    async def command_space(
+        self, space_id: str, values: Mapping[str, Any], *, revision: str,
+    ) -> dict[str, list[str]]:
+        """Control the combined outputs of a saved space, once per device."""
+        if not isinstance(space_id, str) or not space_id:
+            raise ValueError("Choose a saved space")
+        return await self._command_selection(space_id, values, revision)
+
+    async def _command_selection(
+        self, selection: DisplaySelection | str, values: Mapping[str, Any], revision: str,
+    ) -> dict[str, list[str]]:
+        if not isinstance(revision, str) or not revision:
+            raise ValueError("Provide the catalog revision")
+        if not isinstance(values, Mapping):
+            raise ValueError("Expected a light command")
+        command = display_command(dict(values))
+
+        def resolve() -> list[ManagedDevice]:
+            # Pin the same handles as playback. Never look up a replacement
+            # by ID after validating the selection or starting any writes.
+            devices = {d.id: d for d in self.manager.ordered_devices()}
+            plan = self._spaces.compile(selection, revision)
+            outputs = []
+            for key, count, pairs in plan.routes:
+                if len(pairs) != count:
+                    raise ValueError("Include every output of each device before controlling the lights")
+                if key not in devices or devices[key].capabilities.pixel_count != count:
+                    raise LayoutConflictError("Outputs changed. Reload before continuing.")
+                outputs.append(devices[key])
+            return outputs
+
+        def apply(device: ManagedDevice) -> str:
+            try:
+                return "succeeded" if device.apply_member_command(command) else "skipped"
+            except OSError:
+                return "failed"
+
+        devices = await self._call(resolve)
+        outcomes = await asyncio.gather(*(self._call(lambda d=d: apply(d)) for d in devices))
+        members = {key: [] for key in ("succeeded", "failed", "skipped")}
+        for device, result in zip(devices, outcomes):
+            members[result].append(device.id)
+        if members["failed"] or members["skipped"]:
+            raise GroupCommandError(members)
+        return members
+
+    async def start_display(
+        self, display_id: str, *, revision: str, effect: str = WAVE, speed_mps: float | None = None,
+        blackout_unselected: bool = False, audio_source: str | None = None, origin_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Start one display using its display catalog revision and the shared playback session."""
+        return await self._start_playback(DisplaySelection(display_id), revision, effect, speed_mps,
+                                          blackout_unselected, audio_source, origin_id)
+
+    async def music_catalog(self) -> dict[str, Any]:
+        """Return logical audio targets and their physical eligibility."""
+        return await self._call(self._spaces.music_catalog)
+
+    @asynccontextmanager
+    async def target_audio_input(self, target_id: str, *, effect: str = "Bass Pulse",
+                                 speed_mps: float | None = None,
+                                 origin_id: str | None = None) -> AsyncIterator[TargetAudioInput]:
+        """Reserve an independent music input without broadcasting to unrelated devices."""
+        catalog = await self.music_catalog()
+        row = next((r for r in catalog["targets"] if r["id"] == target_id), None)
+        if row is None:
+            raise KeyError(target_id)
+        if row["issue"]:
+            raise ValueError(row["issue"])
+        if effect not in catalog["effects"]:
+            raise ValueError("Unknown music effect")
+        if speed_mps is not None and (type(speed_mps) not in (int, float) or not 0 < speed_mps <= 100):
+            raise ValueError("Pulse speed must be positive and at most 100 m/s")
+        if origin_id is not None and (not isinstance(origin_id, str) or origin_id not in row["display_ids"]):
+            raise ValueError("Choose a pulse origin from the selected displays")
+        if effect != "Bass Pulse" and (speed_mps is not None or origin_id is not None):
+            raise ValueError("Only Bass Pulse takes a music origin or speed")
+        self.require_running()
+        router = self._music_targets
+        if target_id in router.inputs:
+            raise RuntimeError("Music target already has a producer")
+        channel = TargetAudioInput(router, row, effect, speed_mps, origin_id, self.require_running)
+        router.inputs[target_id] = channel
+        try:
+            yield channel
+        finally:
+            await drain(channel.close())
 
     async def space_catalog(self) -> dict[str, Any]:
         """List optional named selections and their available displays."""
@@ -655,27 +759,40 @@ class EngineRuntime:
     async def start_space(
         self, selection: str | Mapping[str, Any], *, revision: str, effect: str = WAVE,
         speed_mps: float | None = None, blackout_unselected: bool = False,
+        audio_source: str | None = None, origin_id: str | None = None,
     ) -> dict[str, Any]:
         """Start one engine-owned playback session using the preview's exact routing."""
         self.require_running()
         snapshot = copy_config(dict(selection)) if isinstance(selection, Mapping) else selection
+        return await self._start_playback(snapshot, revision, effect, speed_mps, blackout_unselected,
+                                          audio_source, origin_id)
+
+    async def _start_playback(
+        self, selection: DisplaySelection | str | dict, revision: str, effect: str, speed_mps: float | None,
+        blackout_unselected: bool, audio_source: str | None, origin_id: str | None,
+    ) -> dict[str, Any]:
+        self.require_running()
         key = f"space:{uuid4().hex}"
         try:
             return await self._call(lambda: self._playback.start(
-                key, snapshot, revision, effect, speed_mps, blackout_unselected,
+                key, selection, revision, effect, speed_mps, blackout_unselected, audio_source, origin_id,
             ))
         except asyncio.CancelledError:
             await drain(asyncio.to_thread(self._playback.close, only=key))
             raise
 
-    async def space_playback(self) -> dict[str, Any]:
+    async def playback_status(self) -> dict[str, Any]:
         """Read the most recent session, including asynchronous delivery failures."""
         self.require_running()
         return self._playback.status()
 
-    async def stop_space(self, session_id: str) -> dict[str, Any]:
+    async def stop_playback(self, session_id: str) -> dict[str, Any]:
         """Stop only this session and wait for all owned outputs to be released."""
         return await self._call(lambda: self._playback.stop(session_id))
+
+    # Existing space clients share the same session and cancellation checks.
+    space_playback = playback_status
+    stop_space = stop_playback
 
     async def preset_catalog(self) -> PresetCatalog:
         """Read the custom presets and available stream and music names together."""
@@ -816,6 +933,7 @@ class EngineRuntime:
                 self._resources.push_async_callback(self._wait_for_calls)
                 self._resources.push_async_callback(self._stop_sessions)
                 self._resources.push_async_callback(self._stop_audio)
+                self._resources.push_async_callback(self._music_targets.close)
                 self._resources.push_async_callback(self._stop_pixels)
             except BaseException:
                 self._closed = True

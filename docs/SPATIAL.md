@@ -36,7 +36,7 @@ Each increment should be usable on its own. Keep the default behavior for instal
 
 ## How layouts survive changes
 
-Each device has an automatic display. Named displays copy their own positions when created. Later edits to a device or group leave those copies intact. A Hue output follows its service and segment through renaming and channel reordering. A virtual or H6870 strand uses its registered identity, logical length and slot before reversal. H6870 includes a hardware ID when available. A strand registered without one cannot distinguish identical replacements at the same registration. The controller still averages its seven paired LED addresses.
+Each device and each group with stable output IDs has an automatic display. A group follows its current arrangement, including new joint scans. A group cannot share a selection with its own members or a copy using the same lights. Named displays copy their own positions when created. Later edits to a device or group leave those copies intact. A Hue output follows its service and segment through renaming and channel reordering. A virtual or H6870 strand uses its registered identity, logical length and slot before reversal. H6870 includes a hardware ID when available. A strand registered without one cannot distinguish identical replacements at the same registration. The controller still averages its seven paired LED addresses.
 
 The [routing plan](PYTHON.md#bind-a-logical-display) resolves opaque output IDs to logical frame slots. A missing output stays visible for repair. An overlap blocks compilation. Effect previews render in memory. You can [try a selection](USER_GUIDE.md#arrange-a-space) or save [a space](API.md#spaces) before placing any of its displays. A space groups independent displays. Combining strands into one tree instead gives them a single local map and identity.
 
@@ -51,6 +51,10 @@ One compiled set of points feeds the effect across all selected displays. The wa
 Playback freezes the plan at start. Each output requests the current animation tick after opening its stream. Workers share one renderer and cache just the most recent frame. Each controller keeps its own rate and writes outside the renderer lock. A slow output skips elapsed ticks while other outputs continue. Network latency and the time lights take to show a received frame can still differ.
 
 Changing the layout takes effect on the next start. Reversing a route, losing an output or manually taking control ends the session. The engine attempts to restore its previous power, color or effect on the devices it still owns. It cannot reconstruct individual bulb colors last set by another app. Drivers that fail to acquire an idle output without changing it can raise `StreamUnavailableError` to suppress restoration commands.
+
+## Music in shared coordinates
+
+With [Sendspin sync](USER_GUIDE.md#sync-a-display-or-space-to-music), one beat can reach lights at different times. Bass Pulse uses the selected display's placement anchor as its origin. Each sample's delay is the three-dimensional distance to that anchor divided by the selected speed. Lights the same distance away share the same phase across controllers. The renderer timestamps incoming beats before the outputs request frames, so a delayed device joins a pulse already in flight. It stores at most 512 recent beats. Very long travel times can outlast this history.
 
 ## Keeping playback predictable
 

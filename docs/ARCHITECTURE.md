@@ -221,7 +221,7 @@ Before rendering again, a group waits until every member it currently drives can
 
 ### Stream failures
 
-The [stream runner](../packages/engine/src/govee_h6870_engine/engine/streaming.py) retries failed I/O after 50 and 100 ms. Three consecutive failures or a renderer error end the animation and trigger a best-effort return to manual settings. A group keeps animating healthy members and retries failed members after 150 ms. The retry interval starts when dispatch finishes. A failed write does not refresh the strand's lease. Invalid output ends the animation immediately. An intentional takeover by another source does not count as a delivery failure.
+For ordinary animations the [stream runner](../packages/engine/src/govee_h6870_engine/engine/streaming.py) retries failed I/O after 50 and 100 ms. Three consecutive failures or a renderer error end the animation and trigger a best-effort return to manual settings. A group keeps animating healthy members and retries failed members after 150 ms. The retry interval starts when dispatch finishes. A failed write does not refresh the strand's lease. Invalid output ends the animation immediately. An intentional takeover by another source does not count as a delivery failure.
 
 A group reports the last manual mode after terminal failure when that mode was on and members remain lit. Starting an animation can power on the members of a previously idle group. If they stay on after the failure, the group reports their solid fallback instead of its previous idle state. A later manual shutdown always takes precedence over historical errors.
 
@@ -234,12 +234,17 @@ Each strand's [FrameArbiter](../packages/engine/src/govee_h6870_engine/engine/ar
 | Live Sync Priority | Eligible automatic sources, highest first |
 | --- | --- |
 | `sendspin` (default) | Sendspin (20), DDP/Art-Net (12), WLED AudioSync (10) |
+| `sendspin_targets` | Published displays and spaces (22) and manually armed Sendspin selections (23) |
 | `wled_ddp` | DDP/Art-Net (15), WLED AudioSync (10) |
 | `off` | None |
 
 Sendspin and WLED AudioSync renew 2.5-second leases and DDP/Art-Net renews a 3-second lease. DDP/Art-Net always targets strands directly. A group can render music only where both the group and the strand allow that input. Group `off` disables unified music for that group alone. Strand `off` blocks all automatic inputs, including music from every group.
 
-Each [audio input](PYTHON.md#supply-live-audio) routes one sample at a time. Groups with speech go first, then other groups in registry order. Each group renders the full canvas so skipped members keep their positions. Only members that accept a slice are claimed. Remaining strands can render individually. A grouped input gets one extra priority point to take over from the same direct input. An existing equal-priority lease wins a tie.
+Each [audio input](PYTHON.md#supply-live-audio) routes one sample at a time. [Spatial music](PYTHON.md#coordinate-music-across-displays) uses priority 22 for published music destinations and 23 for a manually armed Sendspin selection. A display or space receives a separate Sendspin connection and renderer. The engine lets a space suspend its member displays, which resume on their next live sample after release. Equal-priority destinations sharing a device wait for their turn. Device policy still applies. Grouped music adds one point (21). Speech retains priority over both. Ordinary groups process remaining outputs in registry order, keeping the original sample positions of skipped members. Unclaimed devices can render individually. An existing equal-priority lease wins a tie.
+
+The spatial renderer records beat edges when the bridge delivers a clock-aligned sample. The latest sample feeds a shared timeline. Each controller independently requests the current tick, so one slow stream cannot queue old frames for another. Arming creates no workers until music arrives. Release or 2.5 seconds without audio stops the workers, restores owned outputs and returns to waiting. The next track starts with fresh envelopes. A manual takeover or explicit Stop ends the coordinated session. Other Sendspin listeners retain their own Live Sync settings.
+
+For established coordinated music outputs, a transient I/O error delays only the affected writer. Retries use the latest sample after waits of 50, 100, 200, 400 and 600 ms. A successful write resets the retry count. Each retry still requires fresh audio, the original control revision and a valid output lease. Failed writes never extend the lease. A first-write failure, a refused connection or an exhausted retry budget ends the coordinated session and releases the remaining outputs.
 
 Explicit commands can bypass Live Sync. A manual group effect runs at priority 5. Designer acquires a 2-second lease at priority 30 when **Send Live to Tree** is on. Group speech (31) takes precedence over Designer, and speech addressed to a specific strand (32) uses its own renderer even during group speech. Camera calibration (40) retains control through both.
 

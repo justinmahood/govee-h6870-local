@@ -193,6 +193,30 @@ plan.scatter([(255, 0, 0), (0, 0, 255)], frames)
 
 Use `save_display(values, revision=..., display_id=...)` to replace a saved definition or `delete_display(display_id, revision=...)` to remove it. Read the [display catalog](API.md#logical-displays) again after a conflict. A plan is an immutable snapshot and keeps no device handles.
 
+## Play one display
+
+Pick a primary display with complete output coverage. A live group and a saved layout work the same way as a single controller. The display revision covers its layout independently of saved spaces.
+
+```python
+import asyncio
+
+catalog = await engine.display_catalog()
+display = next(d for d in catalog["items"] if d["primary"] and d["complete"])
+key = display["id"]
+plan = await engine.compile_display(key, revision=catalog["revision"])
+clip = plan.preview("3D: Rings")
+session = await engine.start_display(key, revision=plan.revision, effect="3D: Rings")
+try:
+    await asyncio.sleep(10)
+    print(await engine.playback_status())
+finally:
+    await engine.stop_playback(session["session_id"])
+```
+
+For a manual change use `await engine.command_display(key, {"brightness": 65}, revision=plan.revision)` or `await engine.command_space(space_id, {"on": False}, revision=space_revision)`. Power, brightness and RGB affect entire controllers. The engine checks combined coverage first and sends each controller one command. Brightness changes persist across playback. Color and power off take manual control of the affected lights. On partial delivery, inspect `GroupCommandError.members` for succeeded, failed and skipped IDs.
+
+Use `effect="Bass Pulse", audio_source="sendspin"` to arm music playback instead. A `PlaybackPlan` uses the same transforms, effect, preview and routing code for a display or a space. The name `SpacePlan` remains available. Keep using `compile_displays` to access raw local coordinates for editing.
+
 ## Save a space
 
 With two registered virtual displays, save a named selection without measuring anything.
@@ -243,6 +267,30 @@ finally:
 Start returns while outputs connect. Check `state` for `playing` or `failed` and `frames` for per-device delivery counts. The runtime owns one coordinated session at a time. Stop waits for each worker to release its lease. A stale session ID cannot stop a newer run. Runtime shutdown stops playback too.
 
 Inspect `plan.layout()["outputs"]` before starting a subset. If `selected` is less than `total` for any device, the engine rejects playback unless you explicitly pass `blackout_unselected=True`. That sends black to all unselected slots on the affected controllers. An unrelated controller receives no commands.
+
+## Coordinate music across displays
+
+For independent producers, get target IDs from `await engine.music_catalog()`. Use `async with engine.target_audio_input(target_id, effect="Bass Pulse") as channel` and `await channel.push(audio)` for each live sample. Call `await channel.release()` when playback stops. The application server reserves inputs for published Music Assistant displays. Avoid opening a second producer on the same target.
+
+For the whole-engine producer, arm one display or a saved space with `audio_source="sendspin"`. A single producer supplies this shared input. If a Sendspin bridge is already running, use its channel and omit the `audio_input` block below. This example provides a test beat through the same public interface.
+
+```python
+catalog = await engine.space_catalog()
+music = await engine.start_space(
+    space_id, revision=catalog["revision"], audio_source="sendspin",
+    effect="Bass Pulse", origin_id="device:tree", speed_mps=2,
+)
+try:
+    async with engine.audio_input("sendspin") as channel:
+        await channel.push(AudioState(playing=True, bass=1, album_colors=[(255, 110, 20)]))
+        await asyncio.sleep(2)
+        await channel.release()
+    print(await engine.space_playback())  # waiting for the next stream
+finally:
+    await engine.stop_space(music["session_id"])
+```
+
+Use the selected display ID for `origin_id`, or omit it for the first display. Each device must allow Sendspin in Live Sync. The session waits without opening streams until audio arrives. Release restores the prior engine settings and clears beats in flight. Stop disarms the selection. Ordinary music routing continues for other devices throughout.
 
 ## Calibrate from fixed camera angles
 

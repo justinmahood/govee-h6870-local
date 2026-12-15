@@ -17,6 +17,7 @@ Control **Govee H6870 Christmas Sparkle String Lights** over your LAN with the s
 | A solid color or an onboard scene | Set power, brightness, RGB or white temperature (2000–9000 K) for the whole strand. Choose from **161 scenes** that run on the controller. |
 | A custom animation | The engine renders RGB frames at 30 FPS by default. Start with a cone, [map the lights with a phone](docs/USER_GUIDE.md#map-a-tree), or combine strands into a single display. |
 | One effect across lights | [Build a display](docs/USER_GUIDE.md#build-a-display) from individual lights or a calibrated tree. [Preview and play a wave](docs/USER_GUIDE.md#play-on-lights) on one display or across a space with Govee strands and Hue lights. |
+| Music across displays | [Sync displays to Sendspin](docs/USER_GUIDE.md#sync-a-display-or-space-to-music). Choose a display or an entire space in Music Assistant. Send bass pulses from your tree to the rest of the lights at a speed you choose. |
 | Music and announcements | Use Music Assistant via Sendspin, WLED AudioSync, or [Talking Tree](docs/HOME_ASSISTANT.md#talking-tree) with a speaker and a text-to-speech voice. |
 | An external sequencer | Send DDP or Art-Net frames to the engine from tools such as xLights or LedFx. [Virtual WLED](docs/USER_GUIDE.md#connect-an-external-sender) lets WLED clients control the engine. |
 

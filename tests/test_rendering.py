@@ -6,14 +6,14 @@ import unittest
 
 if find_spec("govee_h6870") is None:
     from govee_h6870_rendering import PALETTES, VirtualOutput, generate_cone_spiral
-    from govee_h6870_rendering.audio import MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
+    from govee_h6870_rendering.audio import MUSIC_VISUALIZERS, AudioState, MusicEffectEngine, SpatialMusicRenderer
     from govee_h6870_rendering.composer import GENERATOR_SCHEMA, ComposedEffectRenderer, EffectPreset
     from govee_h6870_rendering.composer import STARTER_TEMPLATES, SyntheticAudioGenerator
     from govee_h6870_rendering.geometry import SpaceTransform, deinterleave, interleave, pixel_spans
     from govee_h6870_rendering.spatial import STREAM_EFFECTS, export_xlights_xml, traveling_wave
 else:
     from govee_h6870.rendering import PALETTES, VirtualOutput, generate_cone_spiral
-    from govee_h6870.rendering.audio import MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
+    from govee_h6870.rendering.audio import MUSIC_VISUALIZERS, AudioState, MusicEffectEngine, SpatialMusicRenderer
     from govee_h6870.rendering.composer import GENERATOR_SCHEMA, ComposedEffectRenderer, EffectPreset
     from govee_h6870.rendering.composer import STARTER_TEMPLATES, SyntheticAudioGenerator
     from govee_h6870.rendering.geometry import SpaceTransform, deinterleave, interleave, pixel_spans
@@ -21,6 +21,33 @@ else:
 
 
 class TestRendering(unittest.TestCase):
+    def test_pulse_arrivals_use_euclidean_meters_and_the_original_album_color(self):
+        anchor = (1, 2, 3)
+        points = [anchor, (1, 2, 4), (1, 5, 7), (0, 2, 3)]
+        renderer = SpatialMusicRenderer(points, "Bass Pulse", origin=anchor, speed_mps=2)
+        red, blue = (220, 0, 0), (0, 0, 220)
+        beat = AudioState(bass=0.9, album_colors=[red])
+        quiet = AudioState(album_colors=[blue])
+        self.assertEqual(renderer.render(beat, 10)[0], red)
+        self.assertNotIn(red, renderer.render(beat, 10.49))
+        self.assertEqual(renderer.render(quiet, 10.5)[1::2], [red, red])
+        self.assertEqual(renderer.render(quiet, 12.5)[2], red)
+        renderer.render(beat, 13)
+        renderer.reset()
+        self.assertNotIn(red, renderer.render(quiet, 13.5))
+
+    def test_spectrum_spans_a_flat_installation_and_uses_the_same_bins_for_coincident_lights(self):
+        points = [(-3, 1, 1), (4, 1, 1), (-3, 1, 1)]
+        renderer = SpatialMusicRenderer(points, "3D Spectrum")
+        sample = AudioState(album_colors=[(255, 255, 255)])
+        sample.spectrum[0] = 1
+        a, b, c = renderer.render(sample, 1)
+        self.assertGreater(sum(a), sum(b))
+        self.assertEqual(a, c)
+        for speed in (0, -1, True, float("inf"), float("nan"), 101):
+            with self.assertRaises(ValueError):
+                SpatialMusicRenderer(points, "Bass Pulse", speed_mps=speed)
+
     def assert_rgb_frame(self, output, frame):
         output.write_frame(frame)
         for pixel in output.last_frame:

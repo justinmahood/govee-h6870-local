@@ -3,8 +3,23 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from importlib.metadata import PackageNotFoundError, version
 
 from .bridge import Area, HueBridge, HueError
+
+
+def _sender_type():
+    from hue_entertainment import HueDtlsStreamer
+
+    # Private SDK hooks are confined to the one implementation we tested.
+    try:
+        if version("hue-entertainment") == "0.7.0":
+            from ._dtls import HueSender
+
+            return HueSender
+    except PackageNotFoundError:
+        pass
+    return HueDtlsStreamer
 
 
 class HueStream:
@@ -12,24 +27,27 @@ class HueStream:
 
     def __init__(self, bridge: HueBridge, area: Area):
         try:
-            from hue_entertainment import HueDtlsStreamer, LightColorCommand
+            from hue_entertainment import LightColorCommand
+
+            self._factory = _sender_type()
         except ImportError:
             raise HueError("Hue streaming requires the hue-entertainment dependency") from None
         self._bridge = bridge
         self._area = area
         self._command = LightColorCommand
-        self._sender = HueDtlsStreamer()
+        self._sender = None
         self._owner: str | None = None
 
     @property
     def connected(self) -> bool:
-        return self._owner is not None and self._sender.is_connected
+        return self._owner is not None and self._sender is not None and self._sender.is_connected
 
     def open(self, *, force: bool = False) -> None:
         if self.connected and not force:
             return
         self.close()
         key = self._bridge.pairing
+        self._sender = self._factory()
         self._owner = self._bridge.start(self._area)
         try:
             self._sender.connect(key.host, key.username, key.clientkey, self._area.id)
@@ -47,6 +65,7 @@ class HueStream:
             if len(rgb) != 3 or any(type(v) is not int or not 0 <= v <= 255 for v in rgb):
                 raise ValueError("Expected RGB bytes")
             commands.append(self._command(channel.id, *((v * 257 * brightness + 50) // 100 for v in rgb)))
+        assert self._sender is not None
         try:
             self._sender.send_colors(commands)
         except Exception:
@@ -56,6 +75,7 @@ class HueStream:
         if self._owner is not None:
             owner = self._owner
             try:
+                assert self._sender is not None
                 try:
                     self._sender.disconnect()
                 except Exception:

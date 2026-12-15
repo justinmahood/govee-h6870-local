@@ -65,6 +65,20 @@ def _custom_color(value: Any) -> list[int]:
     return _rgb(value)
 
 
+def display_command(values: Any) -> dict[str, Any]:
+    """The portable, whole-output subset shared by all display drivers."""
+    if isinstance(values, dict) and len(values) == 1:
+        if type(values.get("on")) is bool:
+            return {"on": values["on"]}
+        brightness = values.get("brightness")
+        if type(brightness) is int and 1 <= brightness <= 100:
+            return {"brightness": brightness}
+        rgb = values.get("rgb")
+        if isinstance(rgb, (list, tuple)) and all(type(c) is int for c in rgb):
+            return {"rgb": _rgb(rgb)}
+    raise ValueError("Choose one of on (boolean), brightness (1–100) or rgb (three bytes)")
+
+
 def normalize_command(
     raw: dict[str, Any], *, catalog: OnboardScenes, presets: PresetStore, sync_source: str,
     capabilities: DeviceCapabilities | None,

@@ -254,7 +254,7 @@ class StrandGroup:
         self._stream_pacer = FramePacer(_saved_int(st.get("stream_fps"), 30, 10, 50))
         self.front_yaw_deg: int = self._normalize_yaw_deg(st.get("front_yaw_deg", 0))
         src = str(st.get("sync_source", "sendspin")).strip().lower()
-        self.sync_source: str = src if src in ("off", "sendspin", "wled_ddp") else "sendspin"
+        self.sync_source: str = src if src in SYNC_POLICIES else "sendspin"
         vis = st.get("music_visualizer")
         self.music_visualizer = vis if isinstance(vis, str) and vis in self.music_visualizer_names() else DEFAULT_VISUALIZER
         self.music_sensitivity: int = _saved_int(st.get("music_sensitivity"), 100, 10, 300)
