@@ -3,6 +3,10 @@
 (() => {
   const get = id => document.getElementById(id);
   const stage = createHomeStage(get('points'), get('motion'), get('reset'));
+  const library = createEffectLibrary(name => {
+    effect = name;
+    drawTiles();
+  }, () => preview());
   const modes = [...document.querySelectorAll('[data-mode]')];
   const colors = [
     ['Candle', '#ff9848'], ['Warm white', '#ffdbb3'], ['Ice', '#bbebff'],
@@ -15,6 +19,7 @@
   let sequence = 0, clipRequest, statusRequest = 0, polling = false;
   let timer, started, signature;
   const ownerKey = location.pathname + ':playback';
+  const animationDrafts = new Map();
   try { started = JSON.parse(sessionStorage.getItem(ownerKey)); } catch {}
 
   async function request(path, body, method = 'POST', signal, binary = false) {
@@ -74,7 +79,9 @@
   const target = () => status?.music?.targets.find(t => t.id === selected?.key);
   const active = () => ['waiting', 'starting', 'playing', 'pausing', 'stopping'].includes(status?.playback.state);
   const sameSelection = () => active() && JSON.stringify(status.playback.display_ids) === JSON.stringify(selected.ids);
-  const label = name => name === catalog.wave_effect ? 'Wave' : name.replace(/^(3D: |Stream: )/, '');
+  const label = library.label;
+  const ownSession = () => sameSelection() && started?.key === selected.key && started.id === status.playback.session_id;
+  const metric = () => effect === catalog.wave_effect || effect === catalog.pulse_effect;
   const revision = () => selected.space ? catalog.revision : catalog.display_revision;
   const path = () => (selected.space ? 'spaces/' : 'displays/') + encodeURIComponent(selected.id);
   const route = action => (selected.space ? 'spaces' : path()) + '/' + action;
@@ -122,8 +129,16 @@
     const token = ++sequence;
     clipRequest?.abort();
     clearTimeout(timer);
+    saveDraft();
+    mode = null;
     selected = choices.get(get('choose').value);
     signature = target()?.signature;
+    const raw = selected.source === 'device' ? selected.device_ids[0] : selected.source === 'group' ? selected.id : '';
+    const base = raw ? './?target=' + encodeURIComponent(raw) : './';
+    for (const section of ['designer', 'scenes', 'mapper', 'controls']) {
+      get(section + 'Link').href = base + (section === 'controls' ? '' : '#' + section);
+    }
+    document.querySelector('header a').href = get('mapperLink').href;
     layout = null;
     dragging = false;
     get('action').disabled = get('stop').disabled = get('level').disabled = true;
@@ -156,19 +171,39 @@
     }
   }
 
+  function saveDraft() {
+    if (mode === 'effects' && selected && layout) {
+      animationDrafts.set(selected.key, {
+        effect, style: library.style, speed_mps: metric() ? get('speed').valueAsNumber : null,
+      });
+    }
+  }
+
   function switchMode(next, preferred) {
+    saveDraft();
     mode = next;
     modes.forEach(button => button.setAttribute('aria-pressed', String(button.dataset.mode === mode)));
     const music = mode === 'music';
     if (music) musicRevision = status?.music?.revision;
     get('music').hidden = !music;
     get('custom').hidden = mode !== 'color';
+    const source = music ? target() : animationDrafts.get(selected.key) ||
+      (sameSelection() && !status.playback.audio_source ? status.playback : null);
+    library.configure(catalog, mode, source?.style);
     const names = music ? catalog.music_effects : catalog.preview_effects;
-    effect = preferred || (music && target()?.effect) || names[0];
+    effect = source?.effect || preferred || names[0];
     color = get('picker').value;
+    drawTiles();
+  }
+
+  function drawTiles() {
+    const names = (mode === 'music' ? catalog.music_effects : catalog.preview_effects).slice(0, mode === 'music' ? 3 : 4);
+    if (!names.includes(effect)) names.splice(0, 1, effect);
     const tiles = get('tiles');
     tiles.replaceChildren();
     tiles.classList.toggle('effects', mode === 'effects');
+    tiles.classList.toggle('music', mode === 'music');
+    tiles.scrollLeft = 0;
     const entries = mode === 'color' ? colors : names.map(name => [label(name), name]);
     for (const [title, value] of entries) {
       const tile = document.createElement('button');
@@ -181,6 +216,7 @@
         const canvas = document.createElement('canvas');
         canvas.setAttribute('aria-hidden', 'true');
         paintCover(canvas, value === catalog.wave_effect ? title : value);
+        tile.title = title;
         tile.append(canvas);
       }
       tile.onclick = () => {
@@ -196,21 +232,24 @@
   function selectTile() {
     document.querySelectorAll('.tile').forEach(tile =>
       tile.setAttribute('aria-pressed', String(tile.value === (mode === 'color' ? color : effect))));
+    library.setEffect(effect);
     const pulse = effect === catalog.pulse_effect;
-    const speed = pulse ? target()?.speed_mps ?? 3 :
+    const speed = pulse ? target()?.speed_mps ?? 3 : animationDrafts.get(selected.key)?.speed_mps ??
       (sameSelection() && status.playback.effect === effect ? status.playback.speed_mps ?? 1 : 1);
-    get('rate').hidden = mode === 'color' || (!pulse && effect !== catalog.wave_effect);
+    get('rate').hidden = mode === 'color' || (!metric() && mode === 'music' &&
+      !['3D Singing Tree', 'Beat Scroll', 'Center Burst', '3D Bass Ripples', '3D Candy Spin',
+        '3D Rotating Radar', 'Beat Strobe & Glow'].includes(effect));
     // Preserve custom values entered in Playback until the user edits the slider.
-    get('speed').min = Math.min(.1, speed);
-    get('speed').step = 'any';
-    get('speed').max = Math.max(10, speed);
-    get('speed').value = speed;
+    get('speed').min = metric() ? Math.min(.1, speed) : 0;
+    get('speed').step = metric() ? 'any' : 1;
+    get('speed').max = metric() ? Math.max(10, speed) : 100;
+    get('speed').value = metric() ? speed : library.style.speed;
     preview();
   }
 
   function effectSettings() {
-    const body = { effect };
-    if (!get('rate').hidden) body.speed_mps = get('speed').valueAsNumber;
+    const body = { effect, style: library.style };
+    if (metric()) body.speed_mps = get('speed').valueAsNumber;
     if (effect === catalog.pulse_effect && mode === 'music' && target()?.origin_id) body.origin_id = target().origin_id;
     return body;
   }
@@ -219,7 +258,7 @@
     const token = ++sequence;
     clipRequest?.abort();
     clearTimeout(timer);
-    get('units').textContent = Number(get('speed').valueAsNumber.toPrecision(3)) + ' m/s';
+    get('units').textContent = Number(get('speed').valueAsNumber.toPrecision(3)) + (metric() ? ' m/s' : '%');
     ready = false;
     if (mode === 'color') {
       stage.show(null, 0, rgb());
@@ -282,13 +321,13 @@ function showLevel(value) {
       mode === 'color' ? 'Solid color' : get('rate').hidden ? 'Effect preview' : 'Speed · ' + get('units').textContent;
     // Two saved spaces can contain the same displays in different positions.
     // Offer Stop only for the exact session launched here on this identity.
-    const own = sameSelection() && started?.key === selected.key && started.id === state.session_id;
+    const own = ownSession();
     const stop = get('stop'), action = get('action');
     stop.hidden = !own;
     stop.disabled = !online || changing || stale || state.state === 'stopping';
     stop.dataset.session = own ? state.session_id : '';
-    action.hidden = mode === 'effects' && active();
-    action.textContent = music ? 'Save visualizer' : mode === 'color' ? 'Set color' : 'Play on lights';
+    action.hidden = mode === 'effects' && active() && !own;
+    action.textContent = music ? 'Save visualizer' : mode === 'color' ? 'Set color' : own ? 'Apply' : 'Play on lights';
     action.disabled = unavailable || !ready;
     let note = '';
     if (music) {
@@ -303,8 +342,8 @@ function showLevel(value) {
       action.disabled ||= Boolean(issue);
       note = 'Choose this display or space on your speaker in Music Assistant. The sample beat only plays here.';
     } else if (mode === 'effects' && active()) {
-      action.disabled = true;
-      note = own ? 'Stop playback to start a different effect.' : 'Another session is active. Manage it in Playback.';
+      action.disabled ||= !own || !['starting', 'playing'].includes(state.state);
+      note = own ? 'Apply to update this session without stopping the lights.' : 'Another session is active. Manage it in Playback.';
     } else if (mode === 'effects' && playing) {
       action.disabled = true;
       note = 'Music is using these lights. Pause it in Music Assistant to play an effect.';
@@ -349,7 +388,8 @@ function showLevel(value) {
   get('level').onpointercancel = () => { dragging = false; render(); };
   get('picker').oninput = event => { color = event.target.value; selectTile(); };
   get('speed').oninput = event => {
-    event.target.value = Math.max(.1, Math.round(event.target.valueAsNumber * 10) / 10);
+    if (metric()) event.target.value = Math.max(.1, Math.round(event.target.valueAsNumber * 10) / 10);
+    else library.speed = event.target.valueAsNumber;
     preview(180);
   };
   get('stop').onclick = event => change('playback', { session_id: event.currentTarget.dataset.session }, 'DELETE');
@@ -357,6 +397,8 @@ function showLevel(value) {
     if (mode === 'color') command({ rgb: rgb() });
     else if (mode === 'music') {
       change('sendspin/targets', { id: selected.key, revision: musicRevision, enabled: true, ...effectSettings() }, 'PUT');
+    } else if (ownSession()) {
+      change('playback', { session_id: started.id, ...effectSettings() }, 'PATCH');
     } else change(route('playback'), { ...selection(), ...effectSettings() });
   };
   modes.forEach(button => { button.onclick = () => switchMode(button.dataset.mode); });

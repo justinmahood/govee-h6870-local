@@ -86,6 +86,7 @@ small, #detail, p { display: block; color: var(--muted); font-size: .83rem; line
 .tile[aria-pressed=true]::after { content: '✓'; position: absolute; top: 9px; left: 9px; color: #211b3c; text-shadow: none; background: white; display: grid; place-items: center; width: 19px; height: 19px; border-radius: 50%; font-size: 12px }
 .library label, #music, #notice { margin: 15px 0 0; padding: 12px 15px; border-radius: 15px; gap: 12px; font-size: .88rem; font-weight: 550; background: #1a1b25 }
 #custom input { margin-left: auto; padding: 0; background: none; height: 36px; width: 60px; border: 0 }
+#rate { margin: 0 0 14px; padding: 6px 12px; min-height: 44px }
 #rate input { min-width: 0; flex: 1; min-height: 25px }
 #units { text-align: right; min-width: 4.2rem }
 #music small { margin: 4px 0 9px; overflow-wrap: anywhere }
@@ -120,4 +121,76 @@ nav a[aria-current], nav a:hover { color: var(--accent); filter: drop-shadow(0 0
   #tiles.effects .tile { height: clamp(122px, 17vh, 185px) }
   #brightness { height: 56px }
   .modes { margin-bottom: 20px }
+}
+/* Effect browser and palette editor */
+#effectTools, .sheet-heading, .palette-heading, .more-tools, #colorEdit, #customSet, #paletteList button,
+#effectTools button, .effect-option, .swatches { display: flex; align-items: center }
+#effectTools, .sheet-heading, .palette-heading { justify-content: space-between; gap: 10px }
+#effectTools { margin: -6px 0 10px }
+#effectTools button { min-height: 42px; gap: 7px; padding-inline: 2px; font-size: .85rem; color: var(--accent); background: transparent }
+#effectTools #palette { color: #ebeaff; min-width: 0 }
+#paletteName { white-space: nowrap; text-overflow: ellipsis; overflow: hidden }
+#effectTools button:not(:disabled)::after { content: ''; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg); margin: -3px 2px 0 1px }
+.swatches { width: 47px; height: 13px; border-radius: 9px; overflow: hidden; flex-shrink: 0 }
+.swatches span { height: 100%; flex: 1 }
+.spectrum { background: linear-gradient(90deg,#ff5165,#ffa13e,#fff281,#50f7a2,#1ad5ff,#7452fd,#ff72ef) }
+.more-tools { flex-wrap: wrap; gap: 6px 16px; font-size: .8rem; margin-top: 20px }
+.more-tools a { padding-block: 8px }
+.tile { overflow-wrap: anywhere; overflow: hidden }
+#tiles.effects .tile { height: clamp(72px, 20vw, 130px) }
+#tiles.music .tile { font-size: .78rem }
+@media (max-width: 450px) {
+  #tiles.effects, #tiles.music {
+    display: flex; gap: 10px; overflow-x: auto; scroll-snap-type: x proximity;
+    padding: 5px; margin: -5px; scrollbar-width: none;
+  }
+  #tiles.effects .tile, #tiles.music .tile {
+    flex: 0 0 31%; scroll-snap-align: center; height: 80px; padding: 8px;
+  }
+}
+dialog {
+  width: min(calc(100vw - 24px), 490px); max-width: none; max-height: min(85dvh, 780px);
+  border: 1px solid #ffffff1c; background: #181923; color: inherit; padding: 0 18px 20px;
+  border-radius: 23px; overscroll-behavior: contain; box-shadow: 0 18px 80px #0007;
+}
+dialog::backdrop { background: #050609b8; backdrop-filter: blur(6px) }
+body:has(dialog[open]) { overflow: hidden }
+.sheet-heading { position: sticky; top: 0; padding: 13px 0; background: #181923; z-index: 2 }
+.sheet-heading h2 { margin: 0; font-size: 1.3rem; letter-spacing: -.04em }
+.sheet-heading button { width: 40px; height: 40px; font-size: 1.45rem; font-weight: 400; border-radius: 50% }
+dialog h3 { margin: 18px 0 10px; color: var(--muted); font-size: .85rem; font-weight: 600 }
+dialog input { background: #10111a; color: inherit; border: 1px solid #ffffff1c; border-radius: 12px; min-height: 42px; padding: 6px 12px; cursor: text }
+dialog button { background: #242532; font-size: .84rem }
+dialog button[aria-pressed=true] { box-shadow: inset 0 0 0 1.5px var(--accent); background-color: #37324f }
+#findEffect { width: 100% }
+.effect-grid, #paletteList { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px }
+.effect-option, #paletteList button { text-align: left; min-height: 54px; gap: 9px; padding: 8px 10px; overflow-wrap: anywhere }
+.effect-icon { flex-shrink: 0; width: 36px; height: 32px; border-radius: 9px }
+#paletteList button { flex-direction: column; align-items: flex-start; gap: 6px; justify-content: center; min-height: 64px; padding: 10px 13px }
+#paletteList .swatches { width: 100%; height: 15px }
+.palette-heading { margin-block: 16px 10px }
+.palette-heading h3 { margin: 0 }
+#copyPalette { background: none; color: var(--accent); padding: 8px }
+#customSet { gap: 8px; flex-wrap: wrap; padding: 3px }
+#customSet button { width: 35px; height: 35px; border-radius: 50%; font-size: 1.2rem }
+#customSet button[aria-pressed=true] { outline: 2px solid white; outline-offset: 2px; box-shadow: none }
+#colorEdit { margin: 14px 0 0; gap: 7px }
+#colorEdit button, #swatchInput { width: 43px; min-height: 43px; font-size: 1.25rem; flex-shrink: 0 }
+#swatchInput { padding: 3px; cursor: pointer }
+#swatchHex { min-width: 0; flex: 1 }
+#swatchHex:invalid { border-color: #ff926f }
+#useColors { width: 100%; padding: 14px; background: var(--accent); color: #19142d; margin-top: 16px; font-size: .93rem }
+@media (max-width: 450px) {
+  dialog { width: 100%; margin: auto 0 0; border-bottom-left-radius: 0; border-bottom-right-radius: 0; padding-bottom: calc(20px + env(safe-area-inset-bottom)) }
+  .now:has(#stop:not([hidden])) .levels { display: none }
+  #effectTools button { font-size: .81rem }
+}
+@media (max-width: 360px) {
+  .swatches { width: 32px }
+  #colorEdit button, #swatchInput { width: 34px }
+  #swatchHex { padding-inline: 5px }
+  .effect-icon { width: 22px; height: 22px; border-radius: 6px }
+}
+@media (min-width: 800px) {
+  #tiles.effects .tile { height: clamp(106px, 14vh, 150px) }
 }

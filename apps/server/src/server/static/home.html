@@ -7,6 +7,7 @@
   <title>Home · Govee H6870 Local Engine</title>
   <link rel="stylesheet" href="./static/home.css">
   <script defer src="./static/home_stage.js"></script>
+  <script defer src="./static/home_library.js"></script>
   <script defer src="./static/home.js"></script>
 </head>
 <body>
@@ -52,19 +53,47 @@
           <button data-mode="color" aria-pressed="false">Color</button>
           <button data-mode="music" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M9 17V5l12-2v12"/><ellipse cx="6" cy="17.5" rx="3" ry="2.5"/><ellipse cx="18" cy="15.5" rx="3" ry="2.5"/></svg>Music</button>
         </div>
+        <div id="effectTools">
+          <button id="browse" aria-haspopup="dialog">All effects</button>
+          <button id="palette" aria-label="Choose palette" aria-haspopup="dialog"><span class="swatches"></span><span id="paletteName"></span></button>
+        </div>
+        <label id="rate" hidden>Speed <input type="range" min="0.1" max="10" step="0.1" id="speed"><output for="speed" id="units"></output></label>
         <div id="tiles"></div>
         <label id="custom" hidden>Custom color <input type="color" id="picker" value="#ff9848"></label>
-        <label id="rate" hidden>Speed <input type="range" min="0.1" max="10" step="0.1" id="speed"><output for="speed" id="units"></output></label>
         <div id="music" hidden><strong>Music Assistant</strong><small id="destination"></small><a href="./#playback">Manage destinations</a></div>
         <p id="feedback" role="status"></p>
+        <div class="more-tools">
+          <a id="designerLink" href="./#designer">Effect Designer</a>
+          <a id="scenesLink" href="./#scenes">Device scenes</a>
+          <a id="mapperLink" href="./#mapper">3D Map &amp; Setup</a>
+        </div>
       </section>
     </div>
   </main>
+  <dialog id="libraryDialog" aria-labelledby="libraryTitle">
+    <div class="sheet-heading"><h2 id="libraryTitle">Effects</h2><button class="close" aria-label="Close effects">×</button></div>
+    <input id="findEffect" type="search" aria-label="Search effects" placeholder="Search effects">
+    <div id="collections"></div>
+  </dialog>
+  <dialog id="paletteDialog" aria-labelledby="paletteTitle">
+    <div class="sheet-heading"><h2 id="paletteTitle">Palette</h2><button class="close" aria-label="Close palettes">×</button></div>
+    <div id="paletteList"></div>
+    <div class="palette-heading"><h3>Custom colors</h3><button id="copyPalette">Copy selected</button></div>
+    <div id="customSet"></div>
+    <div id="colorEdit">
+      <input id="swatchInput" type="color" aria-label="Edit selected color">
+      <input id="swatchHex" type="text" autocomplete="off" spellcheck="false" aria-label="Hex color" maxlength="7" pattern="#?[a-fA-F0-9]{6}">
+      <button id="moveLeft" aria-label="Move color left">←</button>
+      <button id="moveRight" aria-label="Move color right">→</button>
+      <button id="removeColor" aria-label="Remove color">−</button>
+    </div>
+    <button id="useColors">Preview custom palette</button>
+  </dialog>
   <nav aria-label="Workspace">
     <a href="./home" aria-current="page"><svg viewBox="0 0 24 24"><path d="m3 10 9-8 9 8v11h-6v-7H9v7H3Z"/></svg>Home</a>
     <a href="./#playback"><svg viewBox="0 0 24 24"><path d="M4 10v4m4-9v14m4-17v20m4-15v10m4-7v4"/></svg>Playback</a>
     <a href="./#displays"><svg viewBox="0 0 24 24"><path d="M12 2 2 7l10 5 10-5ZM2 12l10 5 10-5M2 17l10 5 10-5"/></svg>Displays</a>
-    <a href="./"><svg viewBox="0 0 24 24"><path d="M2 5h5m4 0h11M2 12h12m4 0h4M2 19h4m4 0h12"/><circle cx="9" cy="5" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="19" r="2"/></svg>Controls</a>
+    <a id="controlsLink" href="./"><svg viewBox="0 0 24 24"><path d="M2 5h5m4 0h11M2 12h12m4 0h4M2 19h4m4 0h12"/><circle cx="9" cy="5" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="19" r="2"/></svg>Controls</a>
   </nav>
 </body>
 </html>

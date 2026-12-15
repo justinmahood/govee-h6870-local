@@ -800,7 +800,10 @@ function homeTransport() {
     if (url.endsWith('/devices')) return json({ devices });
     if (url.endsWith('/spaces')) return json({
       displays: [lamp, half, tree], spaces, revision: 'spaces', display_revision: 'display',
-      preview_effects: ['Wave', '3D: Spin'], music_effects: ['Bass Pulse', 'Album Pulse'],
+      preview_effects: ['Wave', '3D: Spin', '3D: Rings', 'Stream: Rainbow', '3D: Double Helix', '3D: Snow'],
+      music_effects: ['Bass Pulse', 'Album Pulse', '3D Candy Spin'],
+      palettes: {Default: [], Aurora: [[12, 34, 56], [78, 90, 123]]}, max_custom_colors: 15,
+      fixed_color_effects: ['3D: Snow'], stream_presets: [{id: 'preset:123', name: 'My effect'}],
       wave_effect: 'Wave', pulse_effect: 'Bass Pulse', preview_fps: 1,
     });
     if (url.endsWith('/preview')) {
@@ -830,7 +833,7 @@ async function exerciseHome() {
   const el = id => document.getElementById(id);
   const expect = (ok, message) => { if (!ok) throw Error(message); };
   const wait = async check => {
-    for (let i = 0; i < 40; ++i) {
+    for (let i = 0; i < 90; ++i) {
       if (check()) return;
       await new Promise(resolve => setTimeout(resolve, 5));
     }
@@ -850,6 +853,35 @@ async function exerciseHome() {
     el('action').click();
     await wait(() => !el('stop').hidden && !el('stop').disabled);
     expect(writes[0].body.effect === '3D: Spin' && writes[0].body.revision === 'display', 'start effect');
+    el('browse').click();
+    expect(document.querySelectorAll('.effect-option').length === 7, 'complete library');
+    el('findEffect').value = 'helix';
+    el('findEffect').dispatchEvent(new Event('input'));
+    expect(document.querySelectorAll('.effect-option').length === 1, 'effect search');
+    document.querySelector('.effect-option').click();
+    await ready();
+    el('palette').click();
+    document.querySelector('#paletteList [value=Aurora]').click();
+    await ready();
+    el('palette').click();
+    el('copyPalette').click();
+    el('moveRight').click();
+    el('useColors').click();
+    await ready();
+    el('speed').value = 89;
+    el('speed').dispatchEvent(new Event('input'));
+    await wait(() => !el('action').disabled);
+    expect(writes.length === 1, 'effect edits changed the output without Apply');
+    el('action').click();
+    await ready();
+    const patch = writes.pop();
+    expect(patch.method === 'PATCH' && patch.body.session_id === 'started' &&
+      patch.body.effect === '3D: Double Helix' && patch.body.style.speed === 89 &&
+      patch.body.style.custom_colors[0][0] === 78, 'live effect and custom palette');
+    el('browse').click();
+    document.querySelector('.effect-option[value="3D: Snow"]').click();
+    await ready();
+    expect(el('palette').disabled, 'fixed effect palette');
     el('stop').click();
     await ready();
     expect(writes[1].method === 'DELETE' && writes[1].body.session_id === 'started', 'stop token');

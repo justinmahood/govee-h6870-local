@@ -9,9 +9,13 @@ Open the engine's Web UI through [Home Assistant](HOME_ASSISTANT.md) or the [sta
 Choose **Home** in the header, or open `/home` on the engine. Tap the name to switch displays or choose a saved space. A grouped tree appears as one display. Its individual strands and alternative layouts are under **More displays**. Home remembers the selection in this browser.
 
 - Power and brightness control the selected lights directly. For mixed power states, tap power to turn everything on. The brightness slider shows the average and sets a common level when released.
-- **Effects** shows a 3D view of the mapped lights. Drag to turn the view. Select an effect to preview it, then tap **Play on lights**. The pause icon only pauses the preview. **Stop** ends the session you started here. Use **Playback** to manage sessions started elsewhere.
+- **Effects** shows a 3D view of the mapped lights. Drag to turn the view. Open **All effects** to search spatial animations, strand effects and saved Designer streams. Tap **Play on lights** to start. While playing, preview changes and tap **Apply** to update the same session. The pause icon pauses the preview. **Stop** ends the session you started here. Use **Playback** to manage sessions started elsewhere.
 - **Color** previews a swatch or a custom color. **Set color** takes manual control of the selected lights.
 - **Music** previews a sample beat. **Save visualizer** updates the enabled Music Assistant destination. Choose that destination on your speaker in Music Assistant. Use **Playback** for pairing, input settings, pulse origins and whole-engine sync.
+
+Tap the color strip beside **All effects** or **Visualizers** to choose a palette. **Copy selected** starts a custom palette from the selected colors. Tap a swatch to edit it, reorder with the arrows, and add up to 15 colors. Choose **Preview custom palette** before applying it. **Default** follows each effect’s original colors. **Album art** follows the track when available. Some animations and Designer presets provide their own fixed colors.
+
+Use **Effect Designer** to edit layered presets and **Device scenes** for onboard scenes. **Controls** retains the original interface, including white temperature, speech, calibration, stream rate, music sensitivity, smoothing and custom music presets. Check the selected device or group when moving from a saved display or space to these controls.
 
 The preview is a simulation. If multiple lights share coordinates, Home also shows the number of distinct positions. Use **3D Map & Setup** to place individual lights. A selection that covers only part of a controller stays in preview mode. To control it, select a display or space covering all its outputs. **Controls** returns to the device and group view.
 

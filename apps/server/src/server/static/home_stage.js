@@ -1,10 +1,11 @@
 'use strict';
 
 // Artwork for the effect picker. The stage below always uses the engine's samples.
-function paintCover(canvas, effect) {
+function paintCover(canvas, effect, small = false) {
   const ctx = canvas.getContext('2d');
-  canvas.width = 300;
-  canvas.height = 240;
+  canvas.width = small ? 72 : 300;
+  canvas.height = small ? 58 : 240;
+  if (small) ctx.scale(.24, .24);
   const palettes = {
     'Wave': ['#4932e5', '#b85bff', '#ffffff'],
     '3D: Spin': ['#da3267', '#ff9b31', '#fff3a4'],
@@ -14,7 +15,13 @@ function paintCover(canvas, effect) {
     '3D Spectrum': ['#0da788', '#15d3ff', '#f0fdff'],
     'Album Pulse': ['#c6396f', '#ff8c67', '#ffebaf'],
   };
-  const [base, mid, light] = palettes[effect] || palettes.Wave;
+  const tones = [
+    ['#082ca2', '#49baff', '#f3fbff'], ['#9a1d2e', '#ff5e12', '#fff8b4'],
+    ['#5430a9', '#d33bfc', '#fedbff'], ['#075f53', '#22f2ac', '#c7ffdb'],
+  ];
+  const family = /Snow|Storm|Ripples|Plane|Comet/.test(effect) ? 0 :
+    /Fire|Campfire|Candy|Barber/.test(effect) ? 1 : /Matrix|Aurora|Radar|Orbit/.test(effect) ? 3 : 2;
+  const [base, mid, light] = palettes[effect] || tones[family];
   const wash = ctx.createRadialGradient(175, 98, 8, 150, 120, 200);
   wash.addColorStop(0, base + 'a6');
   wash.addColorStop(1, '#111127');
@@ -31,14 +38,39 @@ function paintCover(canvas, effect) {
   };
   for (let j = 0; j < 5; j++) {
     ctx.beginPath();
-    if (effect === '3D: Rings' || effect === 'Bass Pulse') {
+    if (/Double Helix|Candy Spin|Barber/.test(effect)) {
+      for (let x = -180; x < 185; x += 4) {
+        const y = 57 * Math.sin(x / 40);
+        if (j < 2) ctx.lineTo(x, j ? -y : y);
+        else if (j === 2 && x % 20 === 0) { ctx.moveTo(x, y); ctx.lineTo(x, -y); }
+      }
+    } else if (/Metaballs|Orbit|Torus|Gyroid|Radar/.test(effect)) {
+      ctx.ellipse(0, 0, 100, 30 + j * 7, j * .63, 0, Math.PI * 2);
+    } else if (/Snow|Twinkle|Sparkle|Fireworks|Center Burst/.test(effect)) {
+      for (let i = 0; i < 10; i++) {
+        const a = (j * 10 + i) * 2.4;
+        const r = 22 + 13 * i;
+        ctx.moveTo(Math.cos(a) * r, Math.sin(a) * r);
+        ctx.lineTo(Math.cos(a) * (r + (effect.includes('Burst') ? 45 : 5)), Math.sin(a) * (r + 5));
+      }
+    } else if (/Matrix|Storm|Fire|Campfire|Plane|Scroll/.test(effect)) {
+      for (let i = -4; i <= 4; i++) {
+        const x = i * 36 + j * 7;
+        const y = Math.sin(i * 321 + j * 7) * 110;
+        ctx.moveTo(x, y);
+        ctx.lineTo(x, y + (j + 1) * 10);
+      }
+    } else if (/Tree Face|Singing Tree/.test(effect)) {
+      if (j < 2) ctx.arc(j ? 52 : -52, -36, 12, 0, 2 * Math.PI);
+      else ctx.arc(0, -10, 72 + 4 * j, .24 * Math.PI, .76 * Math.PI);
+    } else if (/Rings|Bass Pulse|Ripples|Strobe/.test(effect)) {
       ctx.ellipse(0, j * 10 - 14, 32 + 30 * j, 15 + 13 * j, 0, 0, 2 * Math.PI);
     } else if (effect === '3D: Spin' || effect === 'Album Pulse') {
       for (let i = 0; i < 220; i++) {
         const a = i / 53 + j * 2 * Math.PI / 5;
         ctx.lineTo((i + 12) * Math.cos(a), (i + 12) * Math.sin(a) * .72);
       }
-    } else if (effect === '3D Spectrum') {
+    } else if (/Spectrum|VU|Frequency/.test(effect)) {
       for (let x = -150; x < 160; x += 13) {
         const y = 7 + 8 * j * (1.3 + Math.sin(x / 18 + j));
         ctx.moveTo(x, -y);
@@ -52,14 +84,14 @@ function paintCover(canvas, effect) {
     }
     const color = effect === 'Stream: Rainbow' ? ['#8964ff','#15adef','#32cd88','#ffb238','#ec317e'][j] : mid;
     ctx.shadowColor = color;
-    ctx.shadowBlur = 24;
+    ctx.shadowBlur = small ? 4 : 24;
     line(color + '35', 21);
-    ctx.shadowBlur = 8;
+    ctx.shadowBlur = small ? 1 : 8;
     line(color + '9a', 6);
     ctx.shadowBlur = 0;
     line(light + (j === 2 ? 'dd' : '65'), 1.7);
   }
-  sprinkle(ctx, -193, -163, 386, 326, 185);
+  if (!small) sprinkle(ctx, -193, -163, 386, 326, 185);
 }
 
 function sprinkle(ctx, x, y, w, h, count) {

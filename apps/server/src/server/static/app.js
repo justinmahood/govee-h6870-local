@@ -16,7 +16,7 @@
   let wledState = {};
   let engineInfo = { version: '', ddp_port: 4048, artnet_port: 6454 };
   let palettes = [];
-  let selectedId = null;
+  let selectedId = new URLSearchParams(location.search).get('target');
   let wsConnected = false;
   let yawDragging = false;
   let yawTimer = null;
@@ -3171,6 +3171,8 @@
   const spaces = createSpaces({ relUrl });
   setupMusicTargets(api);
   initQuickSwatches();
+  if (location.hash === '#designer') switchTab('designer');
+  if (location.hash === '#scenes') switchTab('scenes');
   if (location.hash === '#mapper') switchTab('mapper');
   if (location.hash === '#displays') switchTab('displays');
   if (location.hash === '#playback' || location.hash === '#spaces') switchTab('spaces');
