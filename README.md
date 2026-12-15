@@ -6,7 +6,9 @@ Start with a virtual display, Govee H6870 strands or a [Philips Hue Entertainmen
 
 [Home Assistant](#run-with-home-assistant) · [Standalone setup](#run-standalone) · [Python libraries](#embed-the-engine-in-python) · [Documentation](docs/README.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
 
-[![Add the engine app repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjustinmahood%2Fgovee-h6870-local) [![Open Wavefront in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=justinmahood&repository=govee-h6870-local&category=integration) [![Add the Wavefront integration](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=govee_h6870)
+**Already installed?** Keep your current app and integration. [Read the upgrade notes](docs/HOME_ASSISTANT.md#upgrading-an-existing-installation) before adding a repository.
+
+[![Add the engine app repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjustinmahood%2Fwavefront) [![Open Wavefront in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=justinmahood&repository=wavefront&category=integration) [![Add the Wavefront integration](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=govee_h6870)
 
 ![Wavefront previewing a wave of color on a virtual tree, with brightness and effect controls](docs/images/wavefront.png)
 
@@ -33,11 +35,11 @@ Start with a virtual display, Govee H6870 strands or a [Philips Hue Entertainmen
 
 **Wavefront Engine** runs the lights and serves the Web UI. The optional **integration** adds entities and actions to Home Assistant. Use one engine to drive a given strand and point all clients at it.
 
-1. **Start the engine.** On Home Assistant OS, [add this repository](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjustinmahood%2Fgovee-h6870-local), install **Wavefront Engine**, and select **Start → Open Web UI**. With Home Assistant Container, [run the server separately](docs/STANDALONE.md#connect-from-another-host) and continue at step 2.
+1. **Start the engine.** On Home Assistant OS, [add this repository](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjustinmahood%2Fwavefront), install **Wavefront Engine**, and select **Start → Open Web UI**. With Home Assistant Container, [run the server separately](docs/STANDALONE.md#connect-from-another-host) and continue at step 2.
 
 2. **Check your lights.** Enable **LAN Control** in the strand's settings in Govee Home. In the Web UI, open **Setup → Add lights**. Select **Discover LAN** or [add the strand by IP](docs/USER_GUIDE.md#connect-an-h6870). Turn on the strand and try a color. You can stop here if you only need the Web UI.
 
-3. **Install the integration** [through HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=justinmahood&repository=govee-h6870-local&category=integration), then restart Home Assistant Core.
+3. **Install the integration** [through HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=justinmahood&repository=wavefront&category=integration), then restart Home Assistant Core.
 
 4. **Connect the integration.** [Add Wavefront](https://my.home-assistant.io/redirect/config_flow_start/?domain=govee_h6870). Use `http://localhost:8099` for the Home Assistant OS app or the [engine address reachable from Home Assistant](docs/HOME_ASSISTANT.md#choose-the-engine-url).
 
@@ -50,7 +52,7 @@ Try the Web UI in a fresh directory with Python 3.11+ and Git. Clear any existin
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
-python -m pip install "govee-h6870[server] @ git+https://github.com/justinmahood/govee-h6870-local.git"
+python -m pip install "govee-h6870[server] @ git+https://github.com/justinmahood/wavefront.git"
 govee-h6870-server --host 127.0.0.1 --data-dir ./demo-state \
   --no-discover --no-sendspin --no-wled --ddp-port 0 --artnet-port 0
 ```

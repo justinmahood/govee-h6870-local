@@ -51,4 +51,4 @@ Restore any driver required by saved or configured devices. The engine checks th
 
 ## Report a problem
 
-[Search existing issues](https://github.com/justinmahood/govee-h6870-local/issues) first. Include the app version or commit, installation method, driver, number of strands, active source, steps to reproduce, observed behavior and relevant log lines with timestamps. Remove tokens, private addresses, hardware IDs and personal messages. Don't upload the data directory or pairing files.
+[Search existing issues](https://github.com/justinmahood/wavefront/issues) first. Include the app version or commit, installation method, driver, number of strands, active source, steps to reproduce, observed behavior and relevant log lines with timestamps. Remove tokens, private addresses, hardware IDs and personal messages. Don't upload the data directory or pairing files.

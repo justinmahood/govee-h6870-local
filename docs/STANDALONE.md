@@ -6,11 +6,13 @@ The server includes the engine, Web UI, H6870 and virtual drivers, and network b
 
 ## Install from a checkout
 
+If you already have a checkout, run `git remote set-url origin https://github.com/justinmahood/wavefront.git` inside it. Keep your current directory, Python environment and engine data. The Python package and commands still use their original names.
+
 Use Python 3.11 or newer. Choose **Python 3.12+** if you plan to use Music Assistant. In a new terminal, clone the repository once.
 
 ```bash
-git clone https://github.com/justinmahood/govee-h6870-local.git
-cd govee-h6870-local
+git clone https://github.com/justinmahood/wavefront.git
+cd wavefront
 ```
 
 On macOS or Linux, create and activate a virtual environment.

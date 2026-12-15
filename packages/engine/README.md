@@ -104,7 +104,7 @@ drivers.register(
 Pass `drivers=drivers` to `EngineRuntime` with a fresh data directory and
 `devices=[{"driver":"panel","device_id":"wall","options":{"width":64}}]`
 in `RuntimeConfig`. To use this example with a browser, follow the
-[server walkthrough](https://github.com/justinmahood/govee-h6870-local/blob/main/apps/server/README.md#register-a-custom-driver).
+[server walkthrough](https://github.com/justinmahood/wavefront/blob/main/apps/server/README.md#register-a-custom-driver).
 
 The running engine exposes immutable `runtime.drivers` descriptions without
 calling factories or discovery providers. Each declared option accepts a
@@ -155,5 +155,5 @@ renderer and bridges. Keep the engine's `h6870` extra for Govee LAN devices.
 For the HTTP server and browser UI, install the full
 `govee-h6870[server]` distribution and use its `govee_h6870.engine` API.
 Keep engine classes and their input types together within one installation.
-See the [Python guide](https://github.com/justinmahood/govee-h6870-local/blob/main/docs/PYTHON.md)
+See the [Python guide](https://github.com/justinmahood/wavefront/blob/main/docs/PYTHON.md)
 for more examples.

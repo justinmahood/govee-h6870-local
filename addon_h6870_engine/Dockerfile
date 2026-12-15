@@ -16,7 +16,7 @@ RUN if [ -f /tmp/h6870_ctx/pyproject.toml ] || [ -d /tmp/h6870_ctx/govee_h6870 ]
       pip3 install --no-cache-dir --no-deps --break-system-packages /tmp/h6870_ctx; \
     else \
       pip3 install --no-cache-dir --no-deps --break-system-packages \
-        "https://github.com/justinmahood/govee-h6870-local/archive/${GOVEE_H6870_REF}.tar.gz"; \
+        "https://github.com/justinmahood/wavefront/archive/${GOVEE_H6870_REF}.tar.gz"; \
     fi \
  && python3 -I -c 'from hue_entertainment import HueDtlsStreamer; from govee_h6870.server import STATIC_DIR, create_app; (STATIC_DIR / "home.html").stat(); (STATIC_DIR / "index.html").stat()' \
  && version="$(python3 -I -c 'from govee_h6870.server import VERSION; print(VERSION)')" \
