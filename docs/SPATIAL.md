@@ -52,6 +52,10 @@ Playback freezes the plan at start. Each output requests the current animation t
 
 Changing the layout takes effect on the next start. Reversing a route, losing an output or manually taking control ends the session. The engine attempts to restore its previous power, color or effect on the devices it still owns. It cannot reconstruct individual bulb colors last set by another app. Drivers that fail to acquire an idle output without changing it can raise `StreamUnavailableError` to suppress restoration commands.
 
+## Music in shared coordinates
+
+With [Sendspin sync](USER_GUIDE.md#sync-a-display-or-space-to-music), one beat can reach lights at different times. Bass Pulse uses the selected display's placement anchor as its origin. Each sample's delay is the three-dimensional distance to that anchor divided by the selected speed. Lights the same distance away share the same phase across controllers. The renderer timestamps incoming beats before the outputs request frames, so a delayed device joins a pulse already in flight. It stores at most 512 recent beats. Very long travel times can outlast this history.
+
 ## Keeping playback predictable
 
 Resolve identities when opening an output. Validate and persist an edit before publishing its geometry. Rebuild transformed points and routing when a layout changes. Keep file access, Bridge queries and matching by name or identity out of the frame loop. Manual changes affect engine-rendered effects. Existing raw RGB senders keep their original frame order.

@@ -576,6 +576,7 @@ async function exerciseSpaces() {
   try {
     const fetch = window.fetch;
     const catalog = { revision: 'one', display_revision: 'base', preview_effects: ['Wave'], wave_effect: 'Wave', preview_fps: 15,
+      music_effects: ['Bass Pulse', '3D Spectrum', 'Album Pulse'], pulse_effect: 'Bass Pulse', audio_sources: ['sendspin'],
       spaces: [], displays: [
         { id: 'tree', name: 'Tree <b>outside</b>', count: 2, conflicts: ['device:a'] },
         { id: 'lamp', name: 'Lamp', count: 1, conflicts: [] },
@@ -590,7 +591,7 @@ async function exerciseSpaces() {
       if (url.endsWith('/playback')) {
         if (options.method === 'POST') {
           started = body;
-          live = { ...body, session_id: 'session-1', state: 'playing' };
+          live = { ...body, session_id: 'session-1', state: body.audio_source ? 'waiting' : 'playing' };
         } else if (options.method === 'DELETE') {
           stopped = body;
           live = { state: 'stopped' };
@@ -643,6 +644,39 @@ async function exerciseSpaces() {
     input('Speed', '0');
     check(el('Play').disabled && el('Start').disabled, 'Invalid speed allowed');
     input('Speed', '2.5');
+    el('Music').click();
+    check(!el('Source').hidden && el('Speed').value === '3' && el('Origin').value === 'tree', 'Wrong pulse defaults');
+    el('Origin').value = 'lamp';
+    el('Origin').dispatchEvent(new Event('change'));
+    input('Speed', '4');
+    el('Play').click();
+    await tick();
+    check(!started && !played.audio_source && played.origin_id === 'lamp' && played.speed_mps === 4,
+          'Test beat reserved audio or lost pulse configuration');
+    el('Start').click();
+    await tick();
+    check(started.audio_source === 'sendspin' && started.effect === 'Bass Pulse' && started.origin_id === 'lamp' &&
+          started.speed_mps === 4 && !el('Stop').hidden && el('Live').textContent.includes('Waiting for Sendspin'),
+          'Cannot arm and stop music while waiting');
+    for (const state of ['playing', 'pausing', 'waiting']) {
+      live.state = state;
+      socket.emit({ type: 'space_playback_update' });
+      await tick();
+      check(!el('Stop').hidden && el('Start').hidden && el('Live').textContent.includes('Bass Pulse'),
+            'Lost session across a music transition');
+    }
+    el('Stop').click();
+    await tick();
+    check(stopped.session_id === 'session-1', 'Stopped wrong music session');
+    started = stopped = null;
+    el('Effect').value = '3D Spectrum';
+    el('Effect').dispatchEvent(new Event('change'));
+    check(el('SpeedLabel').hidden && el('Source').hidden, 'Non-pulse music shows pulse controls');
+    el('Play').click();
+    await tick();
+    check(!('speed_mps' in played) && !('origin_id' in played), 'Unexpected spectrum settings');
+    el('Effects').click();
+    check(el('Speed').value === '2.5', 'Pulse speed replaced wave speed');
     el('Play').click();
     await tick();
     check(!written && !started && played.effect === 'Wave' && played.speed_mps === 2.5 &&
@@ -697,6 +731,15 @@ async function exerciseSpaces() {
     el('Delete').click();
     await tick();
     check(catalog.spaces.length === 0 && written.revision === 'onex' && boxes().length === 3, 'Delete affected displays');
+    catalog.audio_sources = [];
+    el('Reload').click();
+    await tick();
+    boxes()[0].click();
+    boxes()[1].click();
+    await tick();
+    el('Music').click();
+    check(el('Start').disabled && !el('Play').disabled && el('MusicNote').textContent.includes('Enable Sendspin'),
+          'A disabled bridge should only support the test beat');
     document.body.dataset.result = 'pass';
   } catch (err) {
     document.body.dataset.result = String(err);

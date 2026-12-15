@@ -63,6 +63,16 @@ The live status names the displays that are actually playing. Editing the layout
 
 If a device disconnects, a manual color change takes over or another input wins control, the coordinated effect ends. The engine tries to restore its previous settings on the other devices. This can include turning off a whole area. If another app set individual Hue colors, be prepared to recall that scene in Hue.
 
+## Sync a display or space to music
+
+1. In **Spaces**, choose a display, several displays or a saved space. Tap **Music · Sendspin**.
+2. Choose **Bass Pulse** and tap **Play preview**. A synthetic 120 BPM beat plays on the canvas for four seconds. No music server or device connection is needed.
+3. With several displays selected, choose **Pulse from** to set the starting point. For example, set the origin to your tree and the speed to 3 m/s. A light three meters from the tree's base receives the pulse one second later. Check the positions and sizes in meters before judging the timing.
+4. [Configure Sendspin](../addon_h6870_engine/DOCS.md#sendspin) and choose **Sendspin (Clock + Art)** under **Control → Music & External Sync** for each participating device. Return to **Spaces** and tap **Sync lights**. If the status says **Waiting for Sendspin**, start music in Music Assistant. You can also start sync while a track is playing.
+5. Pause the music to release the lights. The session stays ready for the next song. **Stop sync** ends the shared effect, including while paused. Other device and group music settings still apply, so lights with automatic sync enabled may continue reacting independently.
+
+Try **3D Spectrum** for a low-to-high frequency sweep across the widest dimension of the layout, or **Album Pulse** for a glow based on loudness and album colors. The canvas preview always uses the test beat. The live status shows which displays are following Sendspin.
+
 ## Try a scene and a stream
 
 | Try this | What to expect |

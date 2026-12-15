@@ -623,13 +623,22 @@
             <canvas id="spaceCanvas" width="800" height="500" aria-label="Space preview in meters"></canvas>
             <span id="spaceHint">Drag to rotate</span>
           </div>
+          <div id="spaceModes" class="space-buttons" role="group" aria-label="Playback mode" hidden>
+            <button type="button" class="sec" id="spaceEffects" aria-pressed="true">Effects</button>
+            <button type="button" class="sec" id="spaceMusic" aria-pressed="false">Music · Sendspin</button>
+          </div>
           <div class="row space-effects">
             <select id="spaceEffect" aria-label="Effect" disabled></select>
             <label id="spaceSpeedLabel" hidden>
-              <input id="spaceSpeed" aria-label="Wave speed in meters per second" type="number" inputmode="decimal"
+              <input id="spaceSpeed" aria-label="Speed in meters per second" type="number" inputmode="decimal"
                      step="any" min="0" max="100" value="1" required> m/s
             </label>
           </div>
+          <div id="spaceSource" class="row" hidden>
+            <label for="spaceOrigin">Pulse from</label>
+            <select id="spaceOrigin"></select>
+          </div>
+          <p class="card-sub" id="spaceMusicNote" hidden></p>
           <label id="spacePartial" hidden>
             <input type="checkbox" id="spaceBlackout" autocomplete="off">
             <span id="spaceWarning"></span>

@@ -177,6 +177,16 @@ Start returns 202 with a `session_id`. Read `GET /api/spaces/playback` on reconn
 
 Send `DELETE /api/spaces/playback` with `{"session_id":"space:…"}` to stop the session and wait for cleanup. A browser disconnect leaves playback running. Stop needs no catalog revision. An incorrect session ID, competing start, stale catalog or busy device returns 409. Invalid input returns 400 and a missing saved space returns 404. Driver failures after acceptance appear in session status. See [playback behavior](SPATIAL.md#placement-in-a-space) for takeover and restoration behavior.
 
+### Sendspin playback
+
+When the application has Sendspin enabled and a server URL, `GET /api/spaces` includes `"sendspin"` in `audio_sources`. Use `POST /api/spaces/playback` with `audio_source` and an effect from `music_effects`. The same selection and partial-device consent rules apply. For example, to follow Sendspin across two displays, send
+
+```json
+{"revision":"space-catalog-revision","display_ids":["device:tree","device:strip"],"effect":"Bass Pulse","audio_source":"sendspin","origin_id":"device:tree","speed_mps":3}
+```
+
+The response starts in `waiting` with no devices claimed. The session progresses through `starting` to `playing` when the bridge delivers audio. Release or timeout moves through `pausing` back to `waiting` with the same session ID. Frame counts accumulate across songs. Stop with the usual session-specific DELETE, even while waiting. An unavailable source or disabled device policy returns 409. Invalid origins or incompatible effect options return 400. Omit `audio_source` when submitting a synthetic preview.
+
 ## Device registration and discovery
 
 The `drivers` array in `GET /api/drivers`, `GET /api/info` and WebSocket snapshots

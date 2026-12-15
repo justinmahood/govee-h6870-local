@@ -355,11 +355,12 @@ def create_app(
     async def handle_spaces(req: web.Request) -> web.Response:
         playback = req.match_info.route.name == "space-playback"
         uncached = {"Cache-Control": "no-store"}
+        audio_sources = ["sendspin"] if sendspin.enabled and sendspin.url else []
         try:
             if req.method in ("GET", "HEAD"):
                 if playback:
                     return web.json_response(await runtime.space_playback(), headers=uncached)
-                return web.json_response(await runtime.space_catalog())
+                return web.json_response({**await runtime.space_catalog(), "audio_sources": audio_sources})
             body = await _json_object(req)
             if playback and req.method == "DELETE":
                 if body.keys() != {"session_id"}:
@@ -376,10 +377,17 @@ def create_app(
                     raise ValueError("Specify a numeric speed with a wave or pulse")
                 speed = body.pop("speed_mps", None)
                 origin = None
-                if not playback and "origin_id" in body:
+                if "origin_id" in body:
                     origin = body.pop("origin_id")
                     if not effect or not isinstance(origin, str):
                         raise ValueError("Specify a pulse effect and an origin display ID")
+                audio_source = None
+                if playback and "audio_source" in body:
+                    audio_source = body.pop("audio_source")
+                    if audio_source != "sendspin":
+                        raise ValueError("Choose Sendspin for spatial music playback")
+                    if audio_source not in audio_sources:
+                        raise LayoutConflictError("Enable Sendspin and configure its server URL first")
                 blackout = body.pop("blackout_unselected", False) if playback else False
                 selection = body
                 if "space_id" in body:
@@ -387,8 +395,10 @@ def create_app(
                         raise ValueError("Choose a saved space or a temporary selection")
                     selection = body["space_id"]
                 if playback:
-                    session = await runtime.start_space(selection, revision=revision, effect=effect,
-                                                        speed_mps=speed, blackout_unselected=blackout)
+                    session = await runtime.start_space(
+                        selection, revision=revision, effect=effect, speed_mps=speed, origin_id=origin,
+                        audio_source=audio_source, blackout_unselected=blackout,
+                    )
                     return web.json_response(session, status=202, headers=uncached)
                 async with preview_slot:
                     plan = await runtime.compile_space(selection, revision=revision)
@@ -403,7 +413,8 @@ def create_app(
                 result = await runtime.delete_space(req.match_info["id"], revision=revision)
             else:
                 result = await runtime.save_space(body, revision=revision, space_id=req.match_info.get("id"))
-            return web.json_response(result, status=201 if req.method == "POST" else 200)
+            return web.json_response({**result, "audio_sources": audio_sources},
+                                     status=201 if req.method == "POST" else 200)
         except KeyError:
             return web.json_response({"error": "Saved space not found"}, status=404)
         except LayoutConflictError as exc:

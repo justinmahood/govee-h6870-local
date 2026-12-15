@@ -302,6 +302,7 @@ class SendspinVisualizerBridge:
 
     def _reset_audio_buffers(self) -> None:
         self._frame_heap.clear()
+        self.audio.peak_flash = self.audio.downbeat_flash = 0.0
         self._decoded_loudness = 0.0
         self._decoded_spec = [0.0] * SPECTRUM_BINS
         self._pending_peak = 0.0

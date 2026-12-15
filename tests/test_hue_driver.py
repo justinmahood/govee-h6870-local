@@ -9,7 +9,8 @@ from pathlib import Path
 import sys
 import tempfile
 import unittest
-from unittest.mock import Mock, patch
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock, patch
 from uuid import UUID
 
 from aiohttp.test_utils import TestClient, TestServer
@@ -18,7 +19,7 @@ from govee_h6870 import hue_control
 from govee_h6870.engine import DriverRegistry, EngineConfig
 from govee_h6870.hue import HueAreaDriver, register_hue_area
 from govee_h6870.protocol import map_250_to_243
-from govee_h6870.server import KEY_OPTIONS, KEY_RUNTIME, create_app, main
+from govee_h6870.server import KEY_OPTIONS, KEY_RUNTIME, KEY_SENDSPIN, create_app, main
 from govee_h6870.server.app import _host_drivers
 
 
@@ -251,7 +252,7 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
         self.bridge.start.assert_not_called()
         self.bridge.stop.assert_not_called()
 
-    async def test_live_space_delivers_the_preview_to_h6870_and_hue(self):
+    def mixed_app(self):
         self.config.builtin_drivers = ["h6870"]
         self.config.devices = [{"device_id": "tree", "ip": "192.0.2.9", "reverse": True},
                                {"driver": "hue_area", "device_id": DEVICE_ID, "reverse": True}]
@@ -259,7 +260,75 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
         register_hue_area(drivers, self.bridge, AREA.id)
         lan = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient")).return_value
         lan.get_status.return_value = {"onOff": 0, "brightness": 100}
-        app = create_app(self.config, drivers=drivers)
+        return create_app(self.config, drivers=drivers), lan
+
+    async def test_sendspin_beat_through_bridge_clock_and_both_output_drivers(self):
+        self.config.sendspin_enabled = True
+        app, lan = self.mixed_app()
+        primary = app[KEY_SENDSPIN]
+        primary._connection_loop = AsyncMock()  # Keep the real render loop and timed packet queue.
+        player = Mock(disconnect=AsyncMock())
+        player.is_time_synchronized.return_value = True
+        player.compute_play_time.return_value = player.now_us.return_value = 1_000_000
+        primary.latency_ms = 0
+        url = "/api/spaces/playback"
+        async with TestClient(TestServer(app)) as client:
+            async def until(state):
+                async with asyncio.timeout(4):
+                    while (status := await (await client.get(url)).json())["state"] != state:
+                        await asyncio.sleep(0.01)
+                    return status
+
+            primary._client = player
+            primary._on_color(SimpleNamespace(color=SimpleNamespace(primary=(255, 0, 0))))
+            await app[KEY_RUNTIME].devices[DEVICE_ID].command({"brightness": 100})
+            catalog = await (await client.get("/api/spaces")).json()
+            self.assertEqual(catalog["audio_sources"], ["sendspin"])
+            area = "device:" + DEVICE_ID
+            body = dict(revision=catalog["revision"], display_ids=["device:tree", area],
+                        effect="Bass Pulse", audio_source="sendspin", origin_id="device:tree", speed_mps=2,
+                        placements={"device:tree": {"position": [0, 0, 0]}, area: {"position": [1.5, -0.5, 0]}})
+            for invalid in (dict(body, origin_id=42), dict(body, origin_id="gone"), dict(body, audio_source=None),
+                            dict(body, audio_source="unknown"), dict(body, effect="3D: Spin")):
+                self.assertEqual((await client.post(url, json=invalid)).status, 400)
+            with (patch("govee_h6870.engine.playback.time") as clock,
+                  patch("govee_h6870.engine.inputs.time") as inputs):
+                clock.monotonic.return_value = 10.5
+                inputs.monotonic.return_value = 10.0
+                response = await client.post(url, json=body)
+                self.assertEqual(response.status, 202)
+                armed = await response.json()
+                self.assertEqual(armed["state"], "waiting")
+                lan.razer_arm.assert_not_called()
+                self.bridge.start.assert_not_called()
+                beat = SimpleNamespace(timestamp_us=1_000_000, loudness=None, spectrum=None,
+                                       peak_strength=None, is_downbeat=True)
+                primary._on_visualizer_frames([beat])
+                result = await until("playing")
+                self.assertEqual(result["session_id"], armed["session_id"])
+                self.assertEqual(result["origin_id"], "device:tree")
+                self.assertEqual(result["audio_source"], "sendspin")
+                player.compute_play_time.assert_called_once_with(beat.timestamp_us)
+                self.assertEqual(self.sender.send_colors.call_args.args[0][1], (9, 65535, 0, 0))
+                pixels = lan.razer_colors.call_args.args[0]
+                self.assertEqual(len(pixels), 243)
+                self.assertGreater(max(p[0] for p in pixels), 100)
+                self.assertTrue(all(g == b == 0 for _, g, b in pixels))
+                primary._on_group_update(SimpleNamespace(playback_state="paused"))
+                await until("waiting")
+                self.bridge.stop.assert_called_once_with(AREA, "our-app")
+                lan.razer_arm.assert_called_with(False)
+                beat.is_downbeat = None
+                primary._on_visualizer_frames([beat])
+                await until("playing")
+                self.assertLess(self.sender.send_colors.call_args.args[0][1][1], 5000)
+                primary._on_stream_end(None)
+                await until("waiting")
+                stopped = await client.delete(url, json={"session_id": result["session_id"]})
+                self.assertEqual((await stopped.json())["state"], "stopped")
+
+    async def test_live_space_delivers_the_preview_to_h6870_and_hue(self):
+        app, lan = self.mixed_app()
         url = "/api/spaces/playback"
         async with TestClient(TestServer(app)) as client:
             catalog = await (await client.get("/api/spaces")).json()

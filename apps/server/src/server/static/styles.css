@@ -696,6 +696,12 @@ html, body {
 #tab-spaces #spaceSpeed { width: 74px; }
 .space-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
 .space-buttons button { min-height: 44px; }
+#spaceModes { gap: 3px; margin: 0 0 10px; border-radius: var(--radius-md); background: var(--bg-well); }
+#spaceModes button { padding-inline: 4px; background: transparent; color: var(--text-secondary); border-color: transparent; }
+#spaceModes button[aria-pressed=true] { color: var(--text-primary); background: var(--accent-soft); border-color: var(--accent-border); }
+#spaceSource { margin-top: 8px; font-size: .9rem; color: var(--text-secondary); }
+#spaceSource select { flex: 1; min-width: 0; }
+#spaceLive.waiting { background: var(--accent-soft); color: var(--text-primary); }
 #spacePartial, #spaceLive {
   margin: 10px 0 0; padding: 10px 12px; border-radius: var(--radius-md);
   background: var(--warn-soft); color: var(--warn-text); font-size: .87rem; line-height: 1.45;
