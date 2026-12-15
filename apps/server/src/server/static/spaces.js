@@ -359,7 +359,8 @@ function createSpaces({ relUrl }) {
   function openSpace(id) {
     // Prefix only the selector value. The underlying IDs are opaque and a
     // saved display and a saved space can have the same identifier.
-    single = id.startsWith('display:') ? id.slice('display:'.length) : '';
+    const candidate = id.startsWith('display:') ? id.slice('display:'.length) : '';
+    single = catalog.displays.some(d => d.id === candidate) ? candidate : '';
     const saved = catalog.spaces.find(s => s.id === id);
     current = saved?.id || '';
     name.value = saved?.name || '';
@@ -390,7 +391,10 @@ function createSpaces({ relUrl }) {
       showEffects(display ? false : music, display?.effect || el('Effect').value);
       const first = primaryDisplays(catalog.displays).find(d => d.complete);
       const initial = first ? 'display:' + first.id : catalog.spaces[0]?.id || '';
-      const requested = display ? 'display:' + display.id : id ?? initial;
+      const raw = display ? 'display:' + display.id : id;
+      const missingDisplay = raw?.startsWith('display:') &&
+        !catalog.displays.some(d => d.id === raw.slice('display:'.length));
+      const requested = raw === undefined || missingDisplay ? initial : raw;
       openSpace(read ? requested : deleting ? '' : catalog.space_id);
       if (display && visible()) el('Scene').scrollIntoView({ block: 'center' });
     } catch (error) {

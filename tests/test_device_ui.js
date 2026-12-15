@@ -626,15 +626,18 @@ async function exerciseSpaces() {
     let written, played, unblock, delay, playbackFailure = null;
     let live = { state: 'idle' }, started, stopped;
     window.fetch = async (url, options = {}) => {
-      const direct = url.includes('/api/displays/lamp/');
+      const directMatch = url.match(/\/api\/displays\/([^/]+)\//);
+      const direct = !!directMatch;
+      const directId = directMatch?.[1];
       if (!direct && !url.includes('/api/spaces') && !url.endsWith('/api/playback')) return fetch(url, options);
       const body = options.body && JSON.parse(options.body);
       const reply = data => ({ ok: true, json: async () => structuredClone(data) });
       if (direct) {
-        check(body.revision === 'base' && !body.display_ids && !body.placements, 'Display used space settings');
+        check(body.revision === catalog.display_revision && !body.display_ids && !body.placements,
+              'Display used space settings');
         if (url.endsWith('/preview') && !body.effect) return reply({ points: [[0, 0, 1]],
-          outputs: [{ device_id: 'lamp', selected: 1, total: 1 }],
-          members: [{ id: 'lamp', start: 0, count: 1, position: [0, 0, 1], rotation: [0, 0, 0], scale: [1, 1, 1] }] });
+          outputs: [{ device_id: directId, selected: 1, total: 1 }],
+          members: [{ id: directId, start: 0, count: 1, position: [0, 0, 1], rotation: [0, 0, 0], scale: [1, 1, 1] }] });
       }
       if (url.endsWith('/playback')) {
         if (options.method === 'POST') {
@@ -837,6 +840,29 @@ async function exerciseSpaces() {
     el('Music').click();
     check(el('Start').disabled && !el('Play').disabled && el('MusicNote').textContent.includes('Enable Sendspin'),
           'A disabled bridge should only support the test beat');
+    // Deleting an open direct display falls back cleanly on reload and tab switch.
+    el('Library').value = 'display:lamp';
+    el('Library').dispatchEvent(new Event('change'));
+    await tick();
+    check(el('Library').value === 'display:lamp' && !el('Play').disabled, 'Could not reopen direct display');
+    catalog.displays = [
+      ...catalog.displays.filter(d => d.id !== 'lamp'),
+      { id: 'porch', name: 'Porch', primary: true, complete: true, count: 1, conflicts: [] },
+    ];
+    catalog.display_revision = 'after-lamp-delete';
+    catalog.revision = 'after-lamp-delete';
+    el('Reload').click();
+    await tick();
+    check(el('Library').value === 'display:porch' && !el('Status').classList.contains('problem') && !el('Play').disabled,
+          'Deleted direct display stranded Playback after reload');
+    catalog.displays = catalog.displays.filter(d => d.id !== 'porch');
+    catalog.display_revision = 'after-porch-delete';
+    catalog.revision = 'after-porch-delete';
+    document.querySelector('[data-tab="control"]').click();
+    document.querySelector('[data-tab="spaces"]').click();
+    await tick();
+    check(el('Library').value === '' && !el('Status').classList.contains('problem'),
+          'Deleted direct display stranded Playback across tab switch');
     document.body.dataset.result = 'pass';
   } catch (err) {
     document.body.dataset.result = String(err);

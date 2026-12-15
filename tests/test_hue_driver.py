@@ -399,7 +399,7 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["origin_id"], "device:tree")
                 self.assertEqual(result["audio_source"], "sendspin")
                 player.compute_play_time.assert_called_once_with(beat.timestamp_us)
-                self.assertEqual(self.sender.send_colors.call_args.args[0][1], (9, 65535, 0, 0))
+                self.assertEqual(self.sender.send_colors.call_args.args[0][0], (2, 65535, 0, 0))
                 pixels = lan.razer_colors.call_args.args[0]
                 self.assertEqual(len(pixels), 243)
                 self.assertGreater(max(p[0] for p in pixels), 100)
@@ -411,7 +411,7 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
                 beat.is_downbeat = None
                 primary._on_visualizer_frames([beat])
                 await until("playing")
-                self.assertLess(self.sender.send_colors.call_args.args[0][1][1], 5000)
+                self.assertLess(self.sender.send_colors.call_args.args[0][0][1], 5000)
                 primary._on_stream_end(None)
                 await until("waiting")
                 stopped = await client.delete(url, json={"session_id": result["session_id"]})

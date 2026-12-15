@@ -191,6 +191,20 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("secret", str(data))
                 self.assertEqual(data["members"], dict(succeeded=[first.id], failed=[second.id], skipped=[]))
                 write.assert_called_once_with({"brightness": 75})
+            with patch.object(first, "apply_member_command", return_value=True), \
+                    patch.object(second, "apply_member_command", return_value=False):
+                skipped = await client.post(url, json=dict(revision=saved["revision"], on=False))
+                self.assertEqual(skipped.status, 502)
+                self.assertEqual((await skipped.json())["members"],
+                                 dict(succeeded=[first.id], failed=[], skipped=[second.id]))
+            self.assertEqual((await client.post("/api/displays/missing/command",
+                                                json={"revision": rev, "on": True})).status, 404)
+            self.assertEqual((await client.post("/api/spaces/missing/command",
+                                                json={"revision": saved["revision"], "on": True})).status, 404)
+            self.assertEqual((await client.delete("/api/devices/right")).status, 200)
+            after_delete = await (await client.get("/api/spaces")).json()
+            missing_member = await client.post(url, json={"revision": after_delete["revision"], "on": True})
+            self.assertEqual(missing_member.status, 400)
 
     async def test_space_preview_is_revision_checked_and_never_starts_output(self):
         self.registry = DriverRegistry(builtins=("virtual",))

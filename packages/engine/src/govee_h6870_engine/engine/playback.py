@@ -326,6 +326,10 @@ class SpacePlayback:
         self._lock = threading.Lock()
         self._session: _Session | None = None
 
+    def active(self) -> bool:
+        with self._lock:
+            return bool(self._session and not self._session.done.is_set())
+
     def status(self) -> dict:
         with self._lock:
             return self._session.status() if self._session else {"state": "idle"}
