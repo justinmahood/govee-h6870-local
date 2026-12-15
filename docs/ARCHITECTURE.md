@@ -114,7 +114,7 @@ The engine registers one [ManagedDisplay](../packages/engine/src/govee_h6870_eng
 
 The engine imports `groups.json` once at startup. An existing version 1 `displays.json` is copied to `displays.v1.json` before replacement. Installations with only fixed displays upgrade on the next save. The engine keeps the original `groups.json` for rollback and ignores it whenever a version 2 catalog is present, including an empty one. All subsequent writes share one file lock. An interrupted upgrade leaves the original data or the committed catalog available for restart.
 
-Before downgrading, stop the engine and back up its data directory. Restore the pre-upgrade data directory for a complete rollback. For a catalog-only rollback, set aside the version 2 file and restore `displays.v1.json` as `displays.json` if it exists. Leave the old `groups.json` in place. Older engines cannot read version 2. Edits made since the upgrade stay in the version 2 file.
+Before downgrading, stop the engine and back up its data directory. Restore the pre-upgrade data directory for a complete rollback. For a catalog-only rollback, set aside the version 2 file and move `displays.v1.json` back to `displays.json` if it exists (renaming rather than copying, so a leftover backup file does not block a later re-upgrade). Leave the old `groups.json` in place. Older engines cannot read version 2. Edits made since the upgrade stay in the version 2 file.
 
 ## Managed devices
 
