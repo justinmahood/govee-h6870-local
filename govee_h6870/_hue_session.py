@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from concurrent.futures import Future
+from dataclasses import replace
 from threading import Lock
 import time
 
@@ -23,6 +24,7 @@ class HueSession:
         self._wanted: dict[str, Fixture] = {}
         # These belong to the fixture handles, even if the transport drops.
         self._saved: dict[str, LightState] = {}
+        self._ending: dict[str, LightState] = {}
         self._stream: HueStream | None = None
         self._order: tuple[str, ...] = ()
         self._latest: dict[str, tuple[RGB, int]] = {}
@@ -101,19 +103,32 @@ class HueSession:
             if not self.connected(light.id):
                 raise
 
-    def leave(self, light_id: str) -> LightState | None:
+    def leave(self, light_id: str, *, restore: bool = False, brightness: int | None = None) -> LightState | None:
+        if restore:
+            with self._lock:
+                saved = self._saved.get(light_id)
+                if saved is not None:
+                    self._ending[light_id] = saved if brightness is None else replace(saved, brightness=brightness)
+                collect = light_id in self._order and len(self._order) > 1
+            if collect:
+                # Collect simultaneous releases without taking another device's
+                # lock. Continuing writers never receive a restore sample.
+                time.sleep(.025)
         with self._lock:
             saved = self._saved.pop(light_id, None)
             if self._wanted.pop(light_id, None) is None:
-                return saved
+                return self._ending.pop(light_id, saved)
             self._latest.pop(light_id, None)
             try:
                 # Stop before handing control back to direct light commands.
                 # Any remaining writers reopen on their next frame. This avoids
                 # starting N-1 new sessions during shutdown or coordinated stop.
                 if light_id in self._order:
+                    if self._stream is not None and self._ending:
+                        self._stream.finish([self._ending.get(key) for key in self._order])
                     self._disconnect()
             finally:
+                saved = self._ending.pop(light_id, saved)
                 if not self._wanted:
                     self._route.close()
             return saved
@@ -175,8 +190,8 @@ class FixtureStream:
             raise HueError("Hue session is not open")
         self._session.write(self._light.id, frame[0], brightness)
 
-    def close(self) -> LightState | None:
+    def close(self, *, restore: bool = False, brightness: int | None = None) -> LightState | None:
         if self._light is not None:
             light, self._light = self._light, None
-            return self._session.leave(light.id)
+            return self._session.leave(light.id, restore=restore, brightness=brightness)
         return None

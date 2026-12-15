@@ -32,7 +32,7 @@ Call from a worker thread and serialize access per bridge. Streams require an id
 
 ## Individual lights
 
-`bridge.fixtures()` returns all lights, including ones outside any area. `bridge.light_states()` reads idle color lights in one request keyed by light UUID. Each `LightState` includes power, fractional brightness, xy and the Bridge’s white temperature in mirek when valid. A valid temperature can also describe a near-white xy color. For a playback snapshot use `bridge.light_states(resolve_modes_for={fixture.id})`. One optional v1 request checks the color mode of ambiguous lights, leaving mirek unset for xy or hue/saturation. If mode lookup fails the v2 reading is retained. Streaming lights, duplicate IDs and incomplete states are omitted. Use `bridge.set_light(fixture, on=True)` for a static command. To restore a white setting on a supported light, pass `mirek=state.mirek` and omit `xy` when the snapshot has an active white temperature. After ending an Entertainment stream, pass `after_stream=True` on the restoration command. If the Bridge still caches the target color on an on light, the client precedes the exact command with a small color step (up to 0.001 per xy axis or one mirek). Each write is paced and rechecks streaming ownership. For live playback choose specific fixtures marked `streamable`. Currently these must be dimmable color lights with one unambiguous single-segment renderer.
+`bridge.fixtures()` returns all lights, including ones outside any area. `bridge.light_states()` reads idle color lights in one request keyed by light UUID. Each `LightState` includes power, fractional brightness, xy and the Bridge’s white temperature in mirek when valid. A valid temperature can also describe a near-white xy color. For a playback snapshot use `bridge.light_states(resolve_modes_for={fixture.id})`. One optional v1 request checks the color mode of ambiguous lights, leaving mirek unset for xy or hue/saturation. If mode lookup fails the v2 reading is retained. Streaming lights, duplicate IDs and incomplete states are omitted. Use `bridge.set_light(fixture, on=True)` for a static command. To restore a white setting on a supported light, pass `mirek=state.mirek` and omit `xy` when the snapshot has an active white temperature. For live playback choose specific fixtures marked `streamable`. Currently these must be dimmable color lights with one unambiguous single-segment renderer.
 
 ```python
 from hue_area_control import FixtureRoute
@@ -51,5 +51,7 @@ try:
 finally:
     route.close()
 ```
+
+Before closing, `stream.finish(states)` can send a final native xy frame for the lights being released. Pass one `LightState` per channel in frame order or `None` for continuing channels. This best-effort step uses the version-specific encoder on hue-entertainment 0.7.0. Follow up with the direct setting after closing the stream on every SDK version.
 
 Selection can borrow an idle area with exactly those lights and channels. Otherwise it creates a temporary area with neutral positions. Stop the stream before selecting a different set. Only the originating route may resize or remove its own area. If the process crashes or a create response is lost, an idle temporary area may remain. Inspect it in the Hue app before removing it. Future sessions never assume ownership from the name.

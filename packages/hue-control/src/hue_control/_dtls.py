@@ -1,23 +1,26 @@
-"""Compatibility for hue-entertainment 0.7.0's two reads of the final DTLS flight.
+"""Version-specific hooks for hue-entertainment 0.7.0.
 
-Only imported with the optional SDK installed. Remove when the SDK consumes
-both records from a single datagram. Keep its handshake, crypto, frame queue,
-keepalive and disconnect implementation.
+Handle both records in one final handshake datagram and encode native xy
+on release. Keep the SDK's frame queue, keepalive and disconnect implementation.
 """
 
 from __future__ import annotations
 
 from struct import Struct
 from threading import Thread
+import time
 from uuid import UUID
 
-from hue_entertainment import HueDtlsStreamer
+from hue_entertainment import ColorMode, HueDtlsStreamer, LightColorCommand
 from hue_entertainment.constants import HUE_ENTERTAINMENT_PORT
 from hue_entertainment.dtls import _DtlsConnection
+
+from .bridge import LightState
 
 
 # DTLS record header without the six-byte sequence number.
 _HEADER = Struct("!BHH6xH")
+_XY_CHANNEL = Struct("!BHHH")
 _CCS_LENGTH = _HEADER.size + 1
 # A Finished record carries 8 nonce, 12 header, 12 verify and 16 tag bytes.
 _FINISHED_LENGTH = _HEADER.size + 48
@@ -47,6 +50,34 @@ class _Connection(_DtlsConnection):
 
 class HueSender(HueDtlsStreamer):
     """Start the SDK worker with a per-session connection and a fresh queue."""
+
+    _native_xy = False
+
+    def _encode_channel(self, cmd: LightColorCommand) -> bytes:
+        if self._native_xy:
+            # The SDK's XY mode normally converts sRGB. The Bridge already
+            # supplied native xy and brightness, including out-of-sRGB colors.
+            return _XY_CHANNEL.pack(cmd.channel_id, cmd.red, cmd.green, cmd.blue)
+        return super()._encode_channel(cmd)
+
+    def finish_native_xy(self, lights: list[tuple[int, LightState]]) -> None:
+        """Leave the original color on the lamps before the sender shuts down."""
+        commands = [
+            LightColorCommand(channel, round(state.xy[0] * 65535), round(state.xy[1] * 65535),
+                              round(state.brightness * 65535 / 100) if state.on else 0)
+            for channel, state in lights
+        ]
+        self.set_color_mode(ColorMode.XY)
+        self._native_xy = True
+        try:
+            # The SDK queues asynchronously. Hold a short final frame across
+            # multiple radio refreshes before disconnect discards the queue.
+            for _ in range(6):
+                self.send_colors(commands)
+                time.sleep(.04)
+        finally:
+            self._native_xy = False
+            self.set_color_mode(ColorMode.RGB)
 
     def connect(self, host: str, username: str, clientkey: str, area_id: str) -> None:
         self._area_uuid_bytes = str(UUID(area_id)).encode("ascii")

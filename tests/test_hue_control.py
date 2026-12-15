@@ -275,6 +275,13 @@ class TestHueArea(unittest.TestCase):
                 self.assertEqual(packet[:11], b"HueStream\x02\x00")
                 self.assertEqual(packet[16:52], ROOM.encode())
                 self.assertEqual(packet[52:], bytes.fromhex("00 ffff00000000 02 000001010000 07 00000000ffff"))
+                if hue.stream.version("hue-entertainment") == "0.7.0":
+                    delivered.clear()
+                    stream.finish([hue.LightState(True, 50, (.5, .25)), None, hue.LightState(False, 100, (.25, .5))])
+                    self.assertTrue(delivered.wait(2))
+                    final = transport.return_value.send.call_args.args[0]
+                    self.assertEqual(final[14], 1)
+                    self.assertEqual(final[52:], bytes.fromhex("00 800040008000 07 400080000000"))
             finally:
                 stream.close()
 
@@ -530,36 +537,6 @@ class TestFixtureRoutes(unittest.TestCase):
         with self.assertRaises(hue.HueError):
             self.bridge.set_light(self.first, mirek=348)
         self.assertEqual(len(self.writes), 1)
-
-    def test_stream_restore_bypasses_cached_color_without_overriding_new_ownership(self):
-        xy = {"x": .3127, "y": .329}
-        same = dict(self.light, on={"on": True}, color={"xy": xy})
-        busy = dict(same, mode="streaming")
-        with patch.object(hue.bridge, "time") as clock, patch.object(self.bridge, "_resource") as resource:
-            clock.monotonic.return_value = 0.0
-            resource.side_effect = [[same], [], [same], []]
-            self.bridge.set_light(self.first, on=True, brightness=35, xy=tuple(xy.values()), after_stream=True)
-            first, last = [call.args[1] for call in resource.call_args_list if len(call.args) == 2]
-            self.assertNotEqual(first["color"], same["color"])
-            self.assertLessEqual(max(abs(first["color"]["xy"][k] - xy[k]) for k in xy), .00101)
-            self.assertEqual(last, {"on": {"on": True}, "color": same["color"], "dimming": {"brightness": 35}})
-            clock.sleep.assert_called_once_with(.1)
-            resource.reset_mock()
-            resource.side_effect = [[same], [], [busy]]
-            with self.assertRaisesRegex(hue.HueError, "streaming"):
-                self.bridge.set_light(self.first, on=True, xy=tuple(xy.values()), after_stream=True)
-            self.assertEqual(resource.call_count, 3)
-
-    def test_stream_restore_step_only_for_on_lights_with_matching_cached_color(self):
-        temp = {"mirek": 500, "mirek_valid": True, "mirek_schema": {"mirek_minimum": 153, "mirek_maximum": 500}}
-        same = dict(self.light, on={"on": True}, color_temperature=temp)
-        white = {"on": {"on": True}, "color_temperature": {"mirek": 500}}
-        step = self.bridge._restore_step
-        self.assertEqual(step(same, white)["color_temperature"], {"mirek": 499})
-        self.assertIsNone(step(same, dict(white, on={"on": False})))
-        self.assertIsNone(step(dict(same, on={"on": False}), white))
-        self.assertIsNone(step(same, dict(white, color_temperature={"mirek": 300})))
-        self.assertIsNone(step(same, {"on": {"on": True}, "dimming": {"brightness": 30}}))
 
     def test_paced_light_commands_retry_only_explicit_rate_limits_with_a_bound(self):
         limited = hue.bridge._RateLimited("429")

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import replace
 import hashlib
 import re
 from threading import Event, Lock
@@ -143,19 +142,17 @@ class _HueDriver:
         self._stream.close()
 
     def restore_stream_state(self) -> dict | None:
-        """Release first, then restore native settings with paced direct commands."""
+        """Release first, then restore native settings in one paced direct command."""
         if not isinstance(self._stream, FixtureStream):
             return None
         brightness, self._restore_brightness = self._restore_brightness, None
-        state = self._stream.close()
+        state = self._stream.close(restore=True, brightness=brightness)
         if state is None:
             return None
-        if brightness is not None:
-            state = replace(state, brightness=brightness)
         if state.mirek is not None:
-            self._set_lights(on=state.on, brightness=state.brightness, mirek=state.mirek, after_stream=True)
+            self._set_lights(on=state.on, brightness=state.brightness, mirek=state.mirek)
         else:
-            self._set_lights(on=state.on, brightness=state.brightness, xy=state.xy, after_stream=True)
+            self._set_lights(on=state.on, brightness=state.brightness, xy=state.xy)
         restored = _status(state)
         self._brightness = restored["brightness"]
         return restored

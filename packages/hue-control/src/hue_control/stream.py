@@ -4,8 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from importlib.metadata import PackageNotFoundError, version
+import logging
 
-from .bridge import Area, HueBridge, HueError
+from .bridge import Area, HueBridge, HueError, LightState
 
 
 def _sender_type():
@@ -76,6 +77,18 @@ class HueStream:
             self._sender.send_colors(commands)
         except Exception:
             raise HueError("Hue Entertainment frame send failed") from None
+
+    def finish(self, states: Sequence[LightState | None]) -> None:
+        """Best effort for departing channels. Direct restoration still follows."""
+        if len(states) != len(self._area.channels):
+            raise ValueError("Invalid Hue frame length")
+        lights = [(ch.id, state) for ch, state in zip(self._area.channels, states) if state is not None]
+        if lights and self.connected and hasattr(type(self._sender), "finish_native_xy"):
+            try:
+                self._sender.finish_native_xy(lights)
+            except Exception:
+                # A dropped stream must not prevent the direct restore.
+                logging.getLogger(__name__).warning("Hue final frame failed. Continuing with direct restore.")
 
     def close(self) -> None:
         if self._owner is not None:
