@@ -79,7 +79,10 @@ function createDisplayEditor(request, refresh, canScan) {
 
   function showError(error) {
     message.textContent = error.message;
-    if (error.status === 409 || error.status === 404 || fields.hidden) {
+    if (error?.status === 404) {
+      fields.disabled = reload.hidden = map.hidden = true;
+      refresh();
+    } else if (error?.status === 409 || fields.hidden) {
       fields.disabled = true;
       reload.hidden = false;
     }
@@ -100,7 +103,7 @@ function createDisplayEditor(request, refresh, canScan) {
       if (generation !== version || !dialog.open) return;
       catalog = result;
       item = catalog.items.find(d => d.id === id);
-      if (id && !item?.assembly) throw Error('This display is no longer available.');
+      if (id && !item?.assembly) throw Object.assign(Error('This display is no longer available.'), {status: 404});
       devices = new Map(catalog.devices.filter(d => d.outputs.length).map(d => [d.device_id, d]));
       ids = [...(item?.assembly.device_ids || [])];
       offsets = new Map(Object.entries(item?.assembly.offsets || {}));
@@ -140,19 +143,23 @@ function createDisplayEditor(request, refresh, canScan) {
         Object.assign(data, pointRow(ids.map(id => devices.get(id).outputs[0])));
       } else {
         // Only explicit offsets are sent. Automatic positions may exceed ±20.
-        const invalid = positions.querySelector('[data-custom] input:invalid');
+        let invalid = positions.querySelector('[data-custom] input:invalid');
         if (invalid) {
-          if (order.value === 'joint_camera_map') order.value = 'side_by_side';
-          validate();
+          if (order.value === 'joint_camera_map') {
+            order.value = 'side_by_side';
+            render();
+            invalid = positions.querySelector('[data-custom] input:invalid');
+          }
           positions.open = true;
-          invalid.reportValidity();
+          invalid?.reportValidity();
           return;
         }
         data.assembly = {device_ids: ids, arrangement: order.value,
           offsets: Object.fromEntries(ids.filter(id => offsets.has(id)).map(id => [id, offsets.get(id)]))};
       }
     }
-    close.disabled = fields.disabled = busy = true;
+    close.disabled = fields.disabled = map.inert = get('displayPixels').inert = busy = true;
+    dialog.classList.toggle('saving', true);
     message.textContent = deleting ? 'Deleting…' : 'Saving…';
     try {
       const path = 'displays' + (item ? '/' + encodeURIComponent(editing) : '');
@@ -163,7 +170,8 @@ function createDisplayEditor(request, refresh, canScan) {
       fields.disabled = false;
       showError(error);
     } finally {
-      close.disabled = busy = false;
+      close.disabled = map.inert = get('displayPixels').inert = busy = false;
+      dialog.classList.toggle('saving', false);
     }
   }
 
