@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from copy import deepcopy
 from itertools import combinations
+import json
 import math
 from pathlib import Path
 import sys
@@ -36,8 +37,9 @@ from govee_h6870.effects.spatial import (
     compose_unified_points,
     generate_cone_spiral,
 )
-from govee_h6870.engine import DriverRegistry, EngineRuntime, RuntimeConfig
+from govee_h6870.engine import DisplayLayout, DriverRegistry, EngineRuntime, RuntimeConfig
 from govee_h6870.engine.camera_map import replay_path
+from govee_h6870.engine.survey import survey_file
 from govee_h6870.outputs import VirtualDriver
 from govee_h6870.server import KEY_MANAGER, KEY_RUNTIME, create_app
 from scripts.benchmark_mapper import (
@@ -454,8 +456,68 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
         self.assertEqual(response.status, 200)
         self.assertEqual((await response.json())["outcome"], "rejected")
         self.assertFalse(dev.map_file.exists())
-        replay_path(dev.map_file).write_text("{", encoding="utf-8")
+        for bad in ("{", "[]", "null"):
+            replay_path(dev.map_file).write_text(bad, encoding="utf-8")
+            self.assertEqual((await self.client.get(url)).status, 409)
+
+    async def test_space_scan_http_replay_and_ws_error_messages(self):
+        runtime = self.app[KEY_RUNTIME]
+        catalog = await (await self.client.get("/api/spaces")).json()
+        ids = [d["id"] for d in catalog["displays"] if d["source"] == "device"]
+        created = await (await self.client.post("/api/spaces", json={
+            "revision": catalog["revision"], "name": "Front Yard", "display_ids": ids,
+        })).json()
+        sid = created["space_id"]
+        url = f"/api/spaces/{sid}/scan"
+
+        # 404 when space does not exist or has no saved survey yet
+        self.assertEqual((await self.client.get("/api/spaces/missing/scan")).status, 404)
+        self.assertEqual((await self.client.get(url)).status, 404)
+
+        # 200 attachment + Cache-Control: no-store for valid survey
+        payload = {"format": "space_scan_v1", "keyframes": [], "models": [], "reference": 0, "height_m": 2.0}
+        path = survey_file(runtime, sid)
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        resp = await self.client.get(url)
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(resp.headers["Cache-Control"], "no-store")
+        self.assertIn("attachment", resp.headers["Content-Disposition"])
+        self.assertIn("space-scan.json", resp.headers["Content-Disposition"])
+        self.assertEqual(await resp.json(), payload)
+
+        # 409 for corrupt or non-dict JSON
+        for bad in ("{", "[]", "null", '{"format":"wrong"}'):
+            path.write_text(bad, encoding="utf-8")
+            self.assertEqual((await self.client.get(url)).status, 409)
+
+        # 409 when a member display is unavailable
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        first_dev_id = next(iter(runtime.devices))
+        await runtime.devices[first_dev_id].remove()
         self.assertEqual((await self.client.get(url)).status, 409)
+
+        # WebSocket unknown space_id returns "Saved space not found." (distinct from strand/group error)
+        async with self.client.ws_connect("/ws/mapper") as ws, asyncio.timeout(4):
+            rev = (await runtime.space_catalog())["revision"]
+            await ws.send_json({
+                "type": "start_space_scan", "space_id": "0" * 32, "revision": rev,
+                "reference": ids[0], "height_m": 2.0,
+            })
+            err = await ws.receive_json()
+            self.assertEqual(err, {"type": "error", "message": "Saved space not found."})
+
+        # WebSocket start_fixtures on a busy area device rejects synchronously without emitting "started"
+        pts = [(i / 10, (i % 3) / 10, (i % 2) / 2) for i in range(10)]
+        area_driver = VirtualDriver(10, display_layout=DisplayLayout("area", pts, [f"L{i}" for i in range(10)]))
+        runtime.manager._drivers.register("area10", lambda _cfg: area_driver)
+        area = await runtime.add_device({"driver": "area10", "device_id": "busy_area"})
+        area_rev = (await area.map_info())["placement"]["revision"]
+        await area.command({"effect": "3D: Spin"})
+        async with self.client.ws_connect("/ws/mapper") as ws, asyncio.timeout(4):
+            await ws.send_json({"type": "start_fixtures", "device_id": area.id, "revision": area_rev})
+            msg = await ws.receive_json()
+            self.assertEqual(msg["type"], "error")
+            self.assertIn("Pause playback", msg["message"])
 
     async def _next_result(self, ws):
         async with asyncio.timeout(4):

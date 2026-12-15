@@ -652,6 +652,161 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(len(renderers), i + 1)
                     await target.command({"stop_effect": True})
 
+    async def test_running_builtin_3d_effect_picks_up_live_placement_without_restarting(self):
+        registry = engine.DriverRegistry()
+        output = VirtualDriver(2, display_layout=engine.DisplayLayout(
+            "area", ((0.0, 0.0, 0.1), (0.0, 0.0, 0.9)), ("a", "b"),
+        ))
+        registry.register("room", lambda cfg: output)
+        self.config.devices.append({"driver": "room", "device_id": "room"})
+        async with engine.EngineRuntime(self.config, drivers=registry) as runtime:
+            target = runtime.devices["room"]
+            await target.command({"effect": "3D: Gyroid", "brightness": 100})
+            async with asyncio.timeout(3):
+                while not output.last_frame or output.last_frame[0] == output.last_frame[1]:
+                    await asyncio.sleep(0.01)
+            stream_thread = runtime.manager.devices["room"]._stream_thread
+            rev = (await target.map_info())["placement"]["revision"]
+            await target.set_layout([[0.0, 0.0, 0.9], [0.0, 0.0, 0.9]], revision=rev)
+            async with asyncio.timeout(3):
+                while output.last_frame[0] != output.last_frame[1]:
+                    await asyncio.sleep(0.01)
+            self.assertIs(runtime.manager.devices["room"]._stream_thread, stream_thread)
+            await target.command({"stop_effect": True})
+
+    async def test_reversed_display_layout_without_placement_stays_aligned(self):
+        registry = engine.DriverRegistry()
+        pts = ((-1.0, 0.0, 0.0), (1.0, 0.0, 1.0))
+
+        def make_cal(cfg):
+            driver = VirtualDriver(2, reverse=cfg.reverse)
+            driver._capabilities = engine.DeviceCapabilities(
+                2,
+                calibration_layout=engine.CalibrationLayout.one_to_one(2),
+                display_layout=engine.DisplayLayout("strip", pts, ("a", "b"), ("Left", "Right")),
+            )
+            return driver
+
+        def make_ro(cfg):
+            return VirtualDriver(
+                2, reverse=cfg.reverse,
+                display_layout=engine.DisplayLayout("area", pts, (), ("Left", "Right")),
+            )
+
+        registry.register("cal_strip", make_cal)
+        registry.register("ro_area", make_ro)
+        self.config.devices = [
+            {"driver": "cal_strip", "device_id": "cal", "reverse": True},
+            {"driver": "ro_area", "device_id": "ro", "reverse": False},
+        ]
+        async with engine.EngineRuntime(self.config, drivers=registry) as runtime:
+            cal, ro = runtime.devices["cal"], runtime.devices["ro"]
+            cal_info = await cal.map_info()
+            self.assertNotIn("placement", cal_info)
+            self.assertEqual([p["x"] for p in cal_info["leds"]], [1.0, -1.0])
+            ro_info = await ro.map_info()
+            self.assertNotIn("placement", ro_info)
+            self.assertEqual([p["x"] for p in ro_info["leds"]], [-1.0, 1.0])
+
+            catalog_before = await runtime.display_catalog()
+            cal_src = next(d for d in catalog_before["devices"] if d["device_id"] == "cal")
+            self.assertEqual(cal_src["labels"], ["Right", "Left"])
+            self.assertEqual(cal_src["points"], [[1.0, 0.0, 1.0], [-1.0, 0.0, 0.0]])
+
+            await cal.update_config({"reverse": False})
+            await ro.update_config({"reverse": True})
+            self.assertEqual([p["x"] for p in (await cal.map_info())["leds"]], [-1.0, 1.0])
+            self.assertEqual([p["x"] for p in (await ro.map_info())["leds"]], [1.0, -1.0])
+            catalog_after = await runtime.display_catalog()
+            cal_unrev = next(d for d in catalog_after["devices"] if d["device_id"] == "cal")
+            ro_rev = next(d for d in catalog_after["devices"] if d["device_id"] == "ro")
+            self.assertEqual(cal_unrev["labels"], ["Left", "Right"])
+            self.assertEqual(cal_unrev["points"], [[-1.0, 0.0, 0.0], [1.0, 0.0, 1.0]])
+            self.assertEqual(cal_unrev["outputs"], list(reversed(cal_src["outputs"])))
+            self.assertEqual(ro_rev["labels"], ["Right", "Left"])
+            self.assertEqual(ro_rev["points"], [[1.0, 0.0, 1.0], [-1.0, 0.0, 0.0]])
+
+    async def test_display_rejects_extreme_coordinates_bool_versions_and_stopped_runtime(self):
+        registry = engine.DriverRegistry()
+        registry.register("lamp", lambda cfg: VirtualDriver(
+            1, display_layout=engine.DisplayLayout("point", ((0.0, 0.0, 0.5),), ("bulb",)),
+        ))
+        self.config.devices.append({"driver": "lamp", "device_id": "lamp"})
+        layout_path = self.config.data_dir / "layout_lamp.json"
+        layout_path.write_text(json.dumps({
+            "version": True, "device_id": "lamp", "driver": "lamp", "kind": "point",
+            "positions": {"bulb": [0.5, 0.0, 0.5]},
+        }))
+        async with engine.EngineRuntime(self.config, drivers=registry) as runtime:
+            lamp = runtime.devices["lamp"]
+            info = await lamp.map_info()
+            self.assertEqual(info["source"], "driver")
+            self.assertTrue(info["placement"]["stale"])
+            catalog = await runtime.display_catalog()
+            key = catalog["devices"][0]["outputs"][0]
+            for bad_point in ([1e308, 0, 0], [0, -10001, 0], [0, 0, 10**400]):
+                with self.subTest(point=bad_point), self.assertRaises(ValueError):
+                    await runtime.save_display(
+                        {"name": "Far", "kind": "point", "outputs": [key], "points": [bad_point]},
+                        revision=catalog["revision"],
+                    )
+            displays_path = self.config.data_dir / "displays.json"
+            displays_path.write_text(json.dumps({"version": True, "displays": []}))
+            with self.assertLogs(level="WARNING") as logs, self.assertRaises(OSError):
+                await runtime.display_catalog()
+            self.assertTrue(any("displays.json" in line for line in logs.output))
+        with self.assertRaises(engine.EngineNotRunningError):
+            await lamp.set_layout(None, revision="")
+        with self.assertRaises(engine.EngineNotRunningError):
+            await runtime.compile_displays([])
+
+    async def test_joint_camera_map_display_copy_survives_rescan_and_group_deletion(self):
+        registry = engine.DriverRegistry()
+
+        def make_cal(cfg):
+            driver = VirtualDriver(2)
+            driver._capabilities = engine.DeviceCapabilities(
+                2,
+                calibration_layout=engine.CalibrationLayout.one_to_one(2),
+                display_layout=engine.DisplayLayout(
+                    "strip", ((0.0, 0.0, 0.0), (0.0, 0.0, 1.0)), (f"{cfg.device_id}-0", f"{cfg.device_id}-1"),
+                ),
+            )
+            return driver
+
+        registry.register("cal_strip", make_cal)
+        self.config.devices = [
+            {"driver": "cal_strip", "device_id": "left"},
+            {"driver": "cal_strip", "device_id": "right"},
+        ]
+        async with engine.EngineRuntime(self.config, drivers=registry) as runtime:
+            group = await runtime.create_group(name="Joint", member_ids=["left", "right"])
+            await group.add_calibration_capture(0, [
+                {"index": 0, "u": 0.2, "v": 0.8}, {"index": 1, "u": 0.4, "v": 0.6},
+                {"index": 2, "u": 0.6, "v": 0.4}, {"index": 3, "u": 0.8, "v": 0.2},
+            ])
+            await group.solve_calibration()
+            self.assertTrue((await group.snapshot())["has_joint_camera_map"])
+            catalog = await runtime.display_catalog()
+            source, = catalog["groups"]
+            saved = await runtime.save_display(
+                {k: source[k] for k in ("name", "kind", "points", "outputs")},
+                revision=catalog["revision"],
+            )
+            expected_points = tuple(tuple(p) for p in source["points"])
+            # Rescan the group with completely different positions, then delete the group.
+            await group.reset_calibration(clear_saved=False)
+            await group.add_calibration_capture(0, [
+                {"index": 0, "u": 0.9, "v": 0.1}, {"index": 1, "u": 0.7, "v": 0.3},
+                {"index": 2, "u": 0.3, "v": 0.7}, {"index": 3, "u": 0.1, "v": 0.9},
+            ])
+            await group.solve_calibration()
+            rescanned, = (await runtime.display_catalog())["groups"]
+            self.assertNotEqual(tuple(tuple(p) for p in rescanned["points"]), expected_points)
+            await group.remove()
+            plan = await runtime.compile_displays([saved["display_id"]])
+            self.assertEqual(plan.points, expected_points)
+
     async def test_display_geometry_survives_edits_restart_and_group_composition(self):
         registry = engine.DriverRegistry()
         layouts = {

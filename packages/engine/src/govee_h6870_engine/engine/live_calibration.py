@@ -22,6 +22,7 @@ from .camera_map import encode_layouts, replay_path
 from .config import atomic_write_text
 from .device_manager import ManagedDevice
 from .groups import StrandGroup
+from .placement import LayoutConflictError
 
 if TYPE_CHECKING:
     from .runtime import RuntimeTarget
@@ -98,6 +99,8 @@ def _validate_frames(frames: Any, size: int) -> list[dict[str, Any]]:
 
 def replay_fixtures(data: dict[str, Any]) -> dict[str, Any]:
     """Re-solve anonymized observations without connecting to a driver."""
+    if not isinstance(data, dict):
+        raise ValueError("Invalid fixture replay")
     count = data.get("count")
     if data.get("format") != "fixture_scan_v1" or type(count) is not int or not MIN_FIXTURES <= count <= MAX_FIXTURES:
         raise ValueError("Invalid fixture replay")
@@ -110,7 +113,8 @@ def read_replay(current: ManagedDevice | StrandGroup) -> dict[str, Any]:
     if not path.is_file():
         raise KeyError("No saved live scan")
     data = json.loads(path.read_text(encoding="utf-8"))
-    if data.get("outcome") not in ("solved", "rejected") or not isinstance(data.get("captured_at"), str):
+    if (not isinstance(data, dict) or data.get("outcome") not in ("solved", "rejected")
+            or not isinstance(data.get("captured_at"), str)):
         raise ValueError("Invalid scan metadata")
     if isinstance(current, ManagedDevice) and data.get("format") == "fixture_scan_v1":
         outputs = current.fixture_outputs()
@@ -445,9 +449,12 @@ class FixtureScan(LiveCalibrationSession):
         def prepare(current: ManagedDevice | StrandGroup) -> tuple[ManagedDevice, int]:
             if not isinstance(current, ManagedDevice):
                 raise ValueError("Choose an individual area display")
-            count = len(current.fixture_outputs(revision))
-            if not MIN_FIXTURES <= count <= MAX_FIXTURES:
-                raise ValueError(f"Standalone capture supports {MIN_FIXTURES} to {MAX_FIXTURES} channels")
+            with current._state_lock:
+                count = len(current.fixture_outputs(revision))
+                if not MIN_FIXTURES <= count <= MAX_FIXTURES:
+                    raise ValueError(f"Standalone capture supports {MIN_FIXTURES} to {MAX_FIXTURES} channels")
+                if current._owner is not None or current.mode == "stream":
+                    raise LayoutConflictError("Pause playback before scanning the lights")
             return current, count
 
         device, count = await target._run(prepare)

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -17,6 +18,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from govee_h6870 import hue_control
 from govee_h6870.engine import AudioState, DriverRegistry, EngineConfig
+from govee_h6870.engine.device_manager import DeviceManager
 from govee_h6870.hue import HueAreaDriver, register_hue_area
 from govee_h6870.protocol import map_250_to_243
 from govee_h6870.server import KEY_OPTIONS, KEY_RUNTIME, KEY_SENDSPIN, create_app, main
@@ -149,6 +151,88 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.bridge.stop.call_count, 2)
         with self.assertRaisesRegex(OSError, "closed"):
             output.ensure_stream(80)
+
+    def test_brightness_clamped_when_rgb_to_xy_exceeds_one(self):
+        self.color.rgb_to_xy.side_effect = lambda r, g, b: (0.3127, 0.329, 1.0001)
+        output = HueAreaDriver(self.bridge, AREA)
+        output.set_rgb((255, 255, 255), brightness=100)
+        self.bridge.set_lights.assert_called_with(AREA, on=True, brightness=100.0, xy=(0.3127, 0.329))
+        output.set_brightness(100)
+        self.bridge.set_lights.assert_called_with(AREA, brightness=100.0)
+
+    def _make_managed_hue_device(self):
+        drivers = DriverRegistry()
+        register_hue_area(drivers, self.bridge, AREA.id)
+        manager = DeviceManager({"builtin_drivers": []}, self.data, drivers=drivers)
+        self.addCleanup(manager.close_all)
+        dev = manager.add_device({"driver": "hue_area", "device_id": DEVICE_ID})
+        return dev
+
+    def test_slow_ensure_stream_interrupted_by_stop_effect_releases_stream(self):
+        dev = self._make_managed_hue_device()
+        entered = threading.Event()
+        release = threading.Event()
+
+        def slow_connect(*_args):
+            entered.set()
+            self.assertTrue(release.wait(5))
+
+        self.sender.connect.side_effect = slow_connect
+        dev.apply_command({"effect": "3D: Double Helix"})
+        self.assertTrue(entered.wait(2))
+        worker = dev._stream_thread
+        try:
+            with self.assertRaises(TimeoutError):
+                dev.apply_command({"stop_effect": True})
+            self.assertEqual((dev.mode, dev.effect), ("color", ""))
+        finally:
+            release.set()
+        worker.join(timeout=2)
+        self.assertFalse(worker.is_alive())
+        self.bridge.stop.assert_called_once_with(AREA, "our-app")
+        self.sender.disconnect.assert_called_once()
+        self.sender.send_colors.assert_not_called()
+        self.assertFalse(dev._output._stream.connected)
+        dev.apply_command({"brightness": 55})
+        self.bridge.set_lights.assert_called_with(AREA, brightness=55.0)
+
+    def test_slow_ensure_stream_interrupted_by_close_completes_cleanly(self):
+        dev = self._make_managed_hue_device()
+        entered = threading.Event()
+        release = threading.Event()
+
+        def slow_connect(*_args):
+            entered.set()
+            self.assertTrue(release.wait(5))
+
+        self.sender.connect.side_effect = slow_connect
+        dev.apply_command({"effect": "3D: Double Helix"})
+        self.assertTrue(entered.wait(2))
+        worker = dev._stream_thread
+        real_stop = dev._stop_stream
+        timed_out = False
+
+        def stop_and_unblock():
+            nonlocal timed_out
+            try:
+                real_stop()
+            except TimeoutError:
+                timed_out = True
+                threading.Timer(0.05, release.set).start()
+                raise
+
+        try:
+            with patch.object(dev, "_stop_stream", side_effect=stop_and_unblock):
+                dev.close()
+        finally:
+            release.set()
+        self.assertTrue(timed_out)
+        self.assertFalse(worker.is_alive())
+        self.assertTrue(dev._output._closed)
+        self.assertFalse(dev._output._stream.connected)
+        self.bridge.stop.assert_called_once_with(AREA, "our-app")
+        self.sender.disconnect.assert_called_once()
+        self.sender.send_colors.assert_not_called()
 
     async def test_server_configuration_discovery_and_inventory_privacy(self):
         with patch.object(hue_control, "HueBridge", return_value=self.bridge) as factory:
@@ -465,7 +549,7 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(result["origin_id"], "device:tree")
                 self.assertEqual(result["audio_source"], "sendspin")
                 player.compute_play_time.assert_called_once_with(beat.timestamp_us)
-                self.assertEqual(self.sender.send_colors.call_args.args[0][1], (9, 65535, 0, 0))
+                self.assertEqual(self.sender.send_colors.call_args.args[0][0], (2, 65535, 0, 0))
                 pixels = lan.razer_colors.call_args.args[0]
                 self.assertEqual(len(pixels), 243)
                 self.assertGreater(max(p[0] for p in pixels), 100)
@@ -477,7 +561,7 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
                 beat.is_downbeat = None
                 primary._on_visualizer_frames([beat])
                 await until("playing")
-                self.assertLess(self.sender.send_colors.call_args.args[0][1][1], 5000)
+                self.assertLess(self.sender.send_colors.call_args.args[0][0][1], 5000)
                 primary._on_stream_end(None)
                 await until("waiting")
                 stopped = await client.delete(url, json={"session_id": result["session_id"]})
@@ -571,6 +655,47 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
             async with asyncio.timeout(3):
                 while (await engine.space_playback())["state"] != "failed":
                     await asyncio.sleep(0.01)
+        self.bridge.start.assert_called_once_with(AREA)
+        self.bridge.set_lights.assert_not_called()
+        self.bridge.stop.assert_not_called()
+        self.sender.send_colors.assert_not_called()
+
+    async def test_mixed_startup_rollback_restores_fast_device_without_touching_refused_hue(self):
+        self.config.auto_discover = True
+        self.config.devices = [{"driver": "virtual", "device_id": "tree", "pixel_count": 2}]
+        drivers = DriverRegistry()
+        register_hue_area(drivers, self.bridge, AREA.id)
+        waiting, fail = threading.Event(), threading.Event()
+
+        def refuse_area(_area):
+            waiting.set()
+            if not fail.wait(3):
+                raise TimeoutError()
+            raise OSError("another controller is active")
+
+        self.bridge.start.side_effect = refuse_area
+        app = create_app(self.config, drivers=drivers)
+        async with TestClient(TestServer(app)):
+            engine = app[KEY_RUNTIME]
+            tree = engine.devices["tree"]
+            await tree.command({"rgb": [10, 20, 30], "brightness": 100})
+            before = await tree.virtual_frame()
+            revision = (await engine.space_catalog())["revision"]
+            started = await engine.start_space(
+                {"display_ids": ["device:tree", "device:" + DEVICE_ID]}, revision=revision,
+            )
+            try:
+                async with asyncio.timeout(3):
+                    while not (waiting.is_set() and (await engine.space_playback())["frames"]["tree"] >= 1):
+                        await asyncio.sleep(0.01)
+            finally:
+                fail.set()
+            async with asyncio.timeout(3):
+                while (status := await engine.space_playback())["state"] != "failed":
+                    await asyncio.sleep(0.01)
+            self.assertEqual(status["session_id"], started["session_id"])
+            self.assertEqual(await tree.virtual_frame(), before)
+            self.assertFalse(any(d.has_lease(started["session_id"]) for d in engine.manager.ordered_devices()))
         self.bridge.start.assert_called_once_with(AREA)
         self.bridge.set_lights.assert_not_called()
         self.bridge.stop.assert_not_called()

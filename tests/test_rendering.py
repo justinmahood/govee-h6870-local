@@ -255,3 +255,33 @@ class TestRendering(unittest.TestCase):
         self.assertEqual(output.last_frame, ((12, 34, 56), (78, 90, 0)))
         output.write_frame(frame)
         self.assertEqual(output.last_frame, tuple(frame))
+
+    def test_spatial_effects_reflect_in_place_point_updates(self):
+        initial = [(0.0, 0.0, 0.1), (0.6, -0.4, 0.9)]
+        moved = [(0.52, 0.0, 0.46), (-0.45, 0.35, 0.55)]
+        for name in ("3D: Metaballs", "3D: Torus", "3D: Orbit", "3D: Gyroid"):
+            with self.subTest(effect=name):
+                live = list(initial)
+                render_live = STREAM_EFFECTS[name](live, lambda: 50, lambda: [])
+                render_moved = STREAM_EFFECTS[name](list(moved), lambda: 50, lambda: [])
+                render_stale = STREAM_EFFECTS[name](list(initial), lambda: 50, lambda: [])
+                render_live(0.5)
+                render_moved(0.5)
+                render_stale(0.5)
+                live[:] = moved
+                frame_live = render_live(0.6)
+                self.assertEqual(frame_live, render_moved(0.6))
+                self.assertNotEqual(frame_live, render_stale(0.6))
+
+        face_pts = [(0.0, -0.5, 0.64), (0.0, 0.5, 0.64)]
+        face_moved = [(0.0, -0.5, 0.64), (0.55, 0.5, 0.64)]
+        render_face = STREAM_EFFECTS["3D: Tree Face"](face_pts, lambda: 50, lambda: [])
+        render_face_moved = STREAM_EFFECTS["3D: Tree Face"](list(face_moved), lambda: 50, lambda: [])
+        render_face_stale = STREAM_EFFECTS["3D: Tree Face"](list(face_pts), lambda: 50, lambda: [])
+        render_face(0.0)
+        render_face_moved(0.0)
+        render_face_stale(0.0)
+        face_pts[1] = face_moved[1]
+        frame_face = render_face(0.1)
+        self.assertEqual(frame_face, render_face_moved(0.1))
+        self.assertNotEqual(frame_face, render_face_stale(0.1))

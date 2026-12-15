@@ -7,8 +7,13 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.engine import CalibrationLayout, DeviceCapabilities, EngineConfig, EngineRuntime, LiveCalibrationSession
+from govee_h6870.engine import (
+    CalibrationLayout, DeviceCapabilities, DisplayLayout, DriverRegistry, EngineConfig, EngineRuntime,
+    LayoutConflictError, LiveCalibrationSession,
+)
+from govee_h6870.engine.camera_map import replay_path
 from govee_h6870.effects.mapper_sfm import CameraPathError
+from govee_h6870.outputs import VirtualDriver
 from govee_h6870.protocol import LED_COUNT, RAZER_COUNT
 
 SOLVER = "govee_h6870.engine.live_calibration.solve_sfm_keyframes"
@@ -435,3 +440,28 @@ class TestLiveCalibration(unittest.IsolatedAsyncioTestCase):
                     await finish
                 await stop
         self.assertTrue(self.device.map_file.exists())
+
+    async def test_non_dict_replay_json_raises_value_error(self):
+        path = replay_path(self.device.map_file)
+        for bad in ("[]", "null", "123", '"hello"'):
+            path.write_text(bad, encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "Invalid scan metadata"):
+                await self.left.calibration_replay()
+
+    async def test_fixture_scan_rejects_busy_device_synchronously(self):
+        pts = [(i / 10, (i % 3) / 10, (i % 2) / 2) for i in range(10)]
+        area_driver = VirtualDriver(10, display_layout=DisplayLayout("area", pts, [f"L{i}" for i in range(10)]))
+        self.engine.manager._drivers.register("area10", lambda _cfg: area_driver)
+        area = await self.engine.add_device({"driver": "area10", "device_id": "room10"})
+        revision = (await area.map_info())["placement"]["revision"]
+        # Busy via active owner (e.g., another scan)
+        async with area.fixture_scan(revision=revision) as first:
+            await next_event(first, "slot")
+            with self.assertRaisesRegex(LayoutConflictError, "Pause playback"):
+                async with area.fixture_scan(revision=revision):
+                    self.fail("busy fixture scan started")
+        # Busy via running stream effect
+        await area.command({"effect": "3D: Spin"})
+        with self.assertRaisesRegex(LayoutConflictError, "Pause playback"):
+            async with area.fixture_scan(revision=revision):
+                self.fail("streaming fixture scan started")

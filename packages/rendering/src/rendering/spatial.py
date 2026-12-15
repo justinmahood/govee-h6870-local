@@ -290,7 +290,6 @@ def _eff_3d_metaballs(points: list[Point3D], get_speed, get_pal) -> EffectRender
         (0.53, 0.71, 0.88, 1.1, 4.5, 0.8, 0.26, 0.68),
         (0.79, 0.63, 0.47, 3.4, 5.2, 2.4, 0.23, 0.85),
     )
-    pts_iso = [(x, y, (z - 0.48) * 1.55) for x, y, z in points]
     phase = [0.0]
     last_t = [0.0]
 
@@ -311,7 +310,8 @@ def _eff_3d_metaballs(points: list[Point3D], get_speed, get_pal) -> EffectRender
             balls.append((bx, by, bz, rad * rad, lerp_palette(pal, hoff + p * 0.05)))
 
         out: list[RGB] = []
-        for x, y, zc in pts_iso:
+        for x, y, z in points:
+            zc = (z - 0.48) * 1.55
             field = 0.0
             cr = cg = cb = 0.0
             for bx, by, bz, r2, col in balls:
@@ -405,7 +405,6 @@ def _eff_3d_helix(points: list[Point3D], get_speed, get_pal) -> EffectRenderer:
 
 def _eff_3d_torus(points: list[Point3D], get_speed, get_pal) -> EffectRenderer:
     """Glowing 3D geometric torus (SDF donut) tumbling smoothly around all 3 axes inside the tree."""
-    pts_iso = [(x, y, (z - 0.46) * 1.55) for x, y, z in points]
     phase = [0.0]
     last_t = [0.0]
 
@@ -436,7 +435,8 @@ def _eff_3d_torus(points: list[Point3D], get_speed, get_pal) -> EffectRenderer:
 
         major_r = 0.52 + 0.06 * math.sin(p * 0.65)
         out: list[RGB] = []
-        for x, y, zc in pts_iso:
+        for x, y, z in points:
+            zc = (z - 0.46) * 1.55
             ux = r00 * x + r01 * y + r02 * zc
             uy = r10 * x + r11 * y + r12 * zc
             uz = r20 * x + r21 * y + r22 * zc
@@ -463,7 +463,6 @@ def _eff_3d_torus(points: list[Point3D], get_speed, get_pal) -> EffectRenderer:
 
 def _eff_3d_orbit(points: list[Point3D], get_speed, get_pal) -> EffectRenderer:
     """3 tilted atomic electron orbits with glowing comets & fading 3D trails wrapping around the tree."""
-    pts_iso = [(x, y, (z - 0.48) * 1.55) for x, y, z in points]
     # (tilt_rad, yaw_offset, speed_mult, radius, palette_offset)
     orbits = (
         (0.68, 0.0, 1.45, 0.64, 0.00),
@@ -495,7 +494,8 @@ def _eff_3d_orbit(points: list[Point3D], get_speed, get_pal) -> EffectRenderer:
             planes.append((ux, uy, uz, vx, vy, vz, nx, ny, nz, rad, head_ang, col))
 
         out: list[RGB] = []
-        for x, y, zc in pts_iso:
+        for x, y, z in points:
+            zc = (z - 0.48) * 1.55
             tr, tg, tb = 3.0, 5.0, 12.0
             for ux, uy, uz, vx, vy, vz, nx, ny, nz, rad, head_ang, col in planes:
                 dn = x * nx + y * ny + zc * nz
@@ -586,7 +586,6 @@ def _eff_3d_matrix(points: list[Point3D], get_speed, _get_pal) -> EffectRenderer
 
 def _eff_3d_gyroid(points: list[Point3D], get_speed, get_pal) -> EffectRenderer:
     """Breathing, rotating 3D triply-periodic Gyroid minimal-surface volumetric lattice."""
-    pts_iso = [(x, y, (z - 0.48) * 1.55) for x, y, z in points]
     phase = [0.0]
     last_t = [0.0]
 
@@ -603,7 +602,8 @@ def _eff_3d_gyroid(points: list[Point3D], get_speed, get_pal) -> EffectRenderer:
         shift_z = p * 1.25
 
         out: list[RGB] = []
-        for x, y, zc in pts_iso:
+        for x, y, z in points:
+            zc = (z - 0.48) * 1.55
             rx = (x * ca - y * sa) * scale
             ry = (x * sa + y * ca) * scale
             rz = zc * scale - shift_z
@@ -976,18 +976,15 @@ def _eff_3d_tree_face(points: list[Point3D], get_speed, get_pal) -> EffectRender
     Make the Tree Talk or the 3D Singing Tree audio visualizer.
     """
     face_frame = [compute_face_frame(points)]
-    frame_sig: list[tuple[int, float, float] | None] = [
-        (len(points), points[0][0], points[0][1]) if points else None
-    ]
+    frame_sig: list[tuple[Point3D, ...]] = [tuple(points)]
     phase = [0.0]
     last_t = [0.0]
 
     def render(t: float) -> list[RGB]:
-        if points:
-            sig = (len(points), points[0][0], points[0][1])
-            if sig != frame_sig[0]:
-                face_frame[0] = compute_face_frame(points)
-                frame_sig[0] = sig
+        sig = tuple(points)
+        if sig != frame_sig[0]:
+            face_frame[0] = compute_face_frame(points)
+            frame_sig[0] = sig
         dt = max(0.0, min(0.1, t - last_t[0]))
         last_t[0] = t
         phase[0] += dt * _speed_factor(get_speed())

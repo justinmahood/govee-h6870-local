@@ -30,7 +30,9 @@ class DisplayPlacement:
         self.saved: tuple[Point3D, ...] | None = None
         try:
             raw = json.loads(self.path.read_bytes())
-            if not isinstance(raw, dict) or any(raw.get(k) != v for k, v in self.identity.items()):
+            if not isinstance(raw, dict) or any(
+                type(raw.get(k)) is not type(v) or raw.get(k) != v for k, v in self.identity.items()
+            ):
                 raise ValueError("Different display")
             positions = raw.get("positions")
             if not isinstance(positions, dict) or positions.keys() != set(layout.output_ids):

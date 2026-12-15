@@ -100,7 +100,7 @@ Use `{"stop_effect": true}` to restore the last solid color or white temperature
 
 ## Display geometry
 
-A device snapshot's `display_type` is `strand`, `point`, `strip` or `area`. A group reports its members' types in `member_display_types`. Read `GET /api/devices/{id}/map` for coordinates in frame order. For a [Hue Entertainment area](HUE.md) each pixel represents a channel. By default the order is ascending channel ID.
+A device snapshot's `display_type` is `strand`, `point`, `strip` or `area`. `GET /api/groups/{id}/map` reports a group's members' types in `member_display_types`. Read `GET /api/devices/{id}/map` for coordinates in frame order. For a [Hue Entertainment area](HUE.md) each pixel represents a channel. By default the order is ascending channel ID.
 
 An editable map includes `placement` with `labels` in map order, an opaque `revision` and a `stale` flag. Send the current revision and a full list of coordinates to `PUT /api/devices/{id}/layout`. For example, a two-light display accepts the following body after you substitute its revision.
 

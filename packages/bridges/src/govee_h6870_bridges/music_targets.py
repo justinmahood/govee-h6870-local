@@ -163,7 +163,9 @@ class SendspinTargets:
             if key not in self._listeners:
                 try:
                     self._listeners[key] = await self._open(row, binding)
-                except (ValueError, KeyError, OSError):
+                except EngineNotRunningError:
+                    raise
+                except (ValueError, KeyError, OSError, RuntimeError):
                     row["issue"] = "Could not open this destination"
                     continue
             listener = self._listeners[key]

@@ -5,12 +5,14 @@ from itertools import combinations
 import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import threading
 import unittest
 from unittest.mock import patch
 
+from govee_h6870.effects.fixtures import solve_fixture_keyframes
 from govee_h6870.effects.registration import Model, _register
 from govee_h6870.engine import DisplayLayout, DriverRegistry, EngineRuntime, LayoutConflictError, RuntimeConfig
-from govee_h6870.engine.survey import replay_survey
+from govee_h6870.engine.survey import replay_survey, survey_file
 from govee_h6870.outputs import VirtualDriver
 from test_reconstruction import FIXTURES, camera_walk
 
@@ -22,6 +24,14 @@ class TestSymmetricDisplay(unittest.TestCase):
             fit = _register(Model(points, 1), {i: (x, sign*y, z) for i, (x, y, z) in points.items()})
             self.assertEqual(fit.mirror, sign < 0)
             self.assertEqual(max(fit.errors), 0)
+
+    def test_single_light_display_observed_and_unobserved(self):
+        single = Model({0: (0, 0, 0)}, 0)
+        fit = _register(single, {0: (1.5, -2.0, 0.7)})
+        self.assertEqual(fit.origin, (1.5, -2.0, 0.7))
+        self.assertEqual((fit.yaw, fit.width_scale, fit.height_scale, fit.mirror), (0, 1, 1, False))
+        with self.assertRaisesRegex(ValueError, "single-light"):
+            _register(single, {})
 
 
 class TestSpaceSurvey(unittest.IsolatedAsyncioTestCase):
@@ -57,6 +67,8 @@ class TestSpaceSurvey(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.runtime.space_catalog())["revision"], self.options["revision"])
         self.assertTrue(draft["placements"][self.ids[0]]["mirror_depth"])
         self.assertAlmostEqual(draft["placements"][self.ids[1]]["rotation"][2], 90, delta=.1)
+        for placement in draft["placements"].values():
+            self.assertEqual(placement["scale"], [round(v, 5) for v in placement["scale"]])
         await self.runtime.save_space({**self.values, "placements": draft["placements"]},
                                       revision=draft["revision"], space_id=self.sid)
         fitted = await self.runtime.compile_space(self.sid)
@@ -105,3 +117,116 @@ class TestSpaceSurvey(unittest.IsolatedAsyncioTestCase):
             async with asyncio.timeout(3), self.runtime.space_scan(self.sid, **self.options) as scan:
                 self.assertEqual((await anext(scan.events()))["type"], "error")
         self.assertTrue(all(o.last_frame == ((0, 0, 0),) * 5 for o in self.outputs))
+
+    async def test_wide_arc_360_walk_succeeds_for_space_survey_only(self):
+        frames = camera_walk(angles=range(0, 360, 30))
+        with self.assertRaisesRegex(ValueError, "one side"):
+            solve_fixture_keyframes(frames, 10)
+        async with self.runtime.space_scan(self.sid, **self.options) as scan:
+            for row in frames:
+                scan.submit_keyframe(**row)
+            draft = await scan.finish()
+        await self.runtime.save_space({**self.values, "placements": draft["placements"]},
+                                      revision=draft["revision"], space_id=self.sid)
+        fitted = await self.runtime.compile_space(self.sid)
+        for i, j in combinations(range(len(FIXTURES)), 2):
+            self.assertAlmostEqual(math.dist(fitted.points[i], fitted.points[j]),
+                                   math.dist(FIXTURES[i], FIXTURES[j]), delta=.005)
+
+    async def test_single_point_display_observed_and_unobserved_in_space_survey(self):
+        lamp_pos = (0.4, -0.4, 0.9)
+        lamp = VirtualDriver(1, display_layout=DisplayLayout("point", [(0, 0, 0)], ["lamp"]))
+        self.runtime.manager._drivers.register("lamp", lambda _cfg: lamp)
+        await self.runtime.add_device({"driver": "lamp", "device_id": "lamp"})
+        ids = [*self.ids, "device:lamp"]
+        row = await self.runtime.save_space(
+            {"name": "WithLamp", "display_ids": ids},
+            revision=(await self.runtime.space_catalog())["revision"],
+        )
+        opts = dict(revision=row["revision"], reference=self.ids[0], height_m=1)
+        all_points = [*FIXTURES, lamp_pos]
+        async with self.runtime.space_scan(row["space_id"], **opts) as scan:
+            for frame in camera_walk(points=all_points):
+                scan.submit_keyframe(**frame)
+            draft = await scan.finish()
+        self.assertEqual(draft["placements"]["device:lamp"]["scale"], [1.0, 1.0, 1.0])
+        self.assertEqual(draft["placements"]["device:lamp"]["rotation"], [0, 0, 0])
+        await self.runtime.save_space(
+            {"name": "WithLamp", "display_ids": ids, "placements": draft["placements"]},
+            revision=draft["revision"], space_id=row["space_id"],
+        )
+        fitted = await self.runtime.compile_space(row["space_id"])
+        for i, j in combinations(range(len(all_points)), 2):
+            self.assertAlmostEqual(math.dist(fitted.points[i], fitted.points[j]),
+                                   math.dist(all_points[i], all_points[j]), delta=.008)
+
+        # Unobserved single-light display gives an accurate error message.
+        opts = dict(revision=(await self.runtime.space_catalog())["revision"], reference=self.ids[0], height_m=1)
+        async with self.runtime.space_scan(row["space_id"], **opts) as scan:
+            for frame in camera_walk(points=FIXTURES):
+                scan.submit_keyframe(**frame)
+            with self.assertRaisesRegex(ValueError, "single-light"):
+                await scan.finish()
+
+    async def test_cancel_or_edit_during_solve_preserves_prior_saved_survey(self):
+        async with self.runtime.space_scan(self.sid, **self.options) as scan:
+            for row in camera_walk():
+                scan.submit_keyframe(**row)
+            await scan.finish()
+        path = survey_file(self.runtime, self.sid)
+        prior_bytes = path.read_bytes()
+
+        for cancel in (True, False):
+            entered, resume = threading.Event(), threading.Event()
+            opts = dict(self.options, revision=(await self.runtime.space_catalog())["revision"])
+
+            def slow_solve(*args, **kwargs):
+                if kwargs.get("fast_preview"):
+                    raise ValueError("skip preview")
+                entered.set()
+                resume.wait(5)
+                return {"placements": {}, "quality": {}, "stats": {}, "captures_used": 2}
+
+            with patch("govee_h6870.engine.survey.register_displays", slow_solve):
+                async with self.runtime.space_scan(self.sid, **opts) as scan:
+                    for row in camera_walk()[:3]:
+                        scan.submit_keyframe(**row)
+                    finish = asyncio.create_task(scan.finish())
+                    try:
+                        self.assertTrue(await asyncio.to_thread(entered.wait, 2))
+                        if cancel:
+                            await asyncio.wait_for(scan.cancel(), 1)
+                        else:
+                            await self.runtime.save_space(
+                                {**self.values, "name": "Edited"}, space_id=self.sid, revision=opts["revision"],
+                            )
+                    finally:
+                        resume.set()
+                    with self.assertRaises(asyncio.CancelledError if cancel else LayoutConflictError):
+                        await finish
+            self.assertEqual(path.read_bytes(), prior_bytes)
+
+    async def test_scan_deadline_and_corrupt_survey_and_space_delete_cleanup(self):
+        # 2-minute scan deadline enforcement
+        async with asyncio.timeout(3), self.runtime.space_scan(self.sid, **self.options) as scan:
+            scan._deadline = scan._loop.time() - 1
+            error = await anext(scan.events())
+            self.assertEqual(error["type"], "error")
+            self.assertIn("timed out", error["message"])
+        self.assertTrue(all(o.last_frame == ((0, 0, 0),) * 5 for o in self.outputs))
+
+        # Corrupt / non-dict JSON in read_survey raises ValueError
+        path = survey_file(self.runtime, self.sid)
+        for bad in ("{", "[]", "null", '{"format":"other"}'):
+            path.write_text(bad, encoding="utf-8")
+            with self.assertRaises(ValueError):
+                await self.runtime.space_scan_replay(self.sid)
+
+        # Valid survey file is unlinked when the saved space is deleted
+        async with self.runtime.space_scan(self.sid, **self.options) as scan:
+            for row in camera_walk():
+                scan.submit_keyframe(**row)
+            await scan.finish()
+        self.assertTrue(path.is_file())
+        await self.runtime.delete_space(self.sid, revision=self.options["revision"])
+        self.assertFalse(path.exists())

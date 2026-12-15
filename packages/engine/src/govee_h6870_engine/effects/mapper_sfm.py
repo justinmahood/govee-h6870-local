@@ -30,7 +30,7 @@ def _burst(frame: dict[str, Any], index: int) -> int:
 
 
 def _expand_keyframes_to_physical(
-    keyframes: list[dict[str, Any]],
+    keyframes: list[dict[str, Any] | None],
     geometry: CalibrationGeometry,
 ) -> tuple[list[int], list[_Observations], int]:
     """Confirm corrected IDs in raw address order before expanding paired LEDs."""
@@ -42,7 +42,8 @@ def _expand_keyframes_to_physical(
         burst = _burst(frame, index)
         observations = _raw_observations(frame, len(geometry.addresses))
         raw.append((index, burst, observations))
-        by_burst[burst] = observations
+        if observations:
+            by_burst[burst] = observations
 
     indices, views = [], []
     rejected = 0
@@ -271,7 +272,7 @@ def _solve_candidate(
     if rejected:
         # Refit once from the original observations. Simply hiding a camera
         # would leave its influence in the points, focal length and trunk axis.
-        kept = [frame if i not in rejected else {} for i, frame in enumerate(keyframes)]
+        kept = [frame if i not in rejected else None for i, frame in enumerate(keyframes)]
         result = _solve_views(kept, geometry, fast_preview, use_arc=use_arc)
         largest, remaining = _check_camera_path(result["cameras"])
         if remaining:
@@ -281,7 +282,7 @@ def _solve_candidate(
 
 
 def _solve_views(
-    keyframes: list[dict[str, Any]], geometry: CalibrationGeometry, fast_preview: bool, *, use_arc: bool,
+    keyframes: list[dict[str, Any] | None], geometry: CalibrationGeometry, fast_preview: bool, *, use_arc: bool,
 ) -> dict[str, Any]:
     count = geometry.count
     frame_indices, views, rejected_corrections = _expand_keyframes_to_physical(keyframes, geometry)

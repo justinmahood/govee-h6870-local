@@ -56,7 +56,9 @@ def _fit(pairs: list[tuple[Point3D, Point3D]], mirror: bool) -> Fit:
 
 def _register(model: Model, measured: dict[int, Point3D]) -> Fit:
     pairs = [(local, measured[i]) for i, local in model.samples.items() if i in measured]
-    if len(model.samples) == 1 and pairs:
+    if len(model.samples) == 1:
+        if not pairs:
+            raise ValueError("Show each single-light display in overlapping views")
         return Fit(pairs[0][1], 0, 1, 1, False, (0.,))
     if len(pairs) < 4:
         raise ValueError("Show at least four lights from each display in overlapping views")
@@ -85,7 +87,10 @@ def register_displays(
     if (type(height_m) not in (int, float) or not .01 <= height_m <= 1000 or
             reference not in models or models[reference].height <= 1e-6):
         raise ValueError("Choose a reference display and enter its measured light height in meters")
-    cloud = measure_channels(frames, sum(len(model.samples) for model in models.values()), fast_preview=fast_preview)
+    cloud = measure_channels(
+        frames, sum(len(model.samples) for model in models.values()),
+        fast_preview=fast_preview, canonical_front=False,
+    )
     points = {r["index"]: tuple(r["point"]) for r in cloud["channels"] if r["point"] is not None}
     anchor = models[reference]
     seen = [p[2] for i, p in anchor.samples.items() if i in points]
@@ -97,7 +102,7 @@ def register_displays(
     placements, quality = {}, {}
     for key, fit in fits.items():
         position = [round((v - base) * meters, 5) for v, base in zip(fit.origin, origin)]
-        size = [fit.width_scale * meters] * 2 + [fit.height_scale * meters]
+        size = [round(fit.width_scale * meters, 5)] * 2 + [round(fit.height_scale * meters, 5)]
         if len(models[key].samples) == 1:
             size = [1., 1., 1.]
         placement = dict(position=position, scale=size, rotation=[0, 0, round(fit.yaw, 5)])

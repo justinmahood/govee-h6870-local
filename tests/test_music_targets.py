@@ -3,9 +3,11 @@
 import asyncio
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import threading
 import unittest
+from unittest.mock import patch
 
-from govee_h6870.engine import AudioState, EngineRuntime, RuntimeConfig
+from govee_h6870.engine import AudioState, EngineNotRunningError, EngineRuntime, RuntimeConfig
 
 
 class MusicTargetsTest(unittest.IsolatedAsyncioTestCase):
@@ -110,9 +112,101 @@ class MusicTargetsTest(unittest.IsolatedAsyncioTestCase):
         self.assertLess(lamp._output.last_frame[0][1], 20)
         self.assertGreater(lamp._output.last_frame[0][1], 0)
 
+    async def test_failed_space_does_not_block_overlapping_display_or_space(self):
+        other = await self.engine.save_space(
+            dict(name="Second", display_ids=self.ids),
+            revision=(await self.engine.space_catalog())["revision"])
+        other_space_id = "space:" + other["space_id"]
+        space, tree, other_space = [await self.listen(k) for k in (self.space, self.key, other_space_id)]
+        await self.play(space)
+        await self.engine.devices["lamp"].command({"on": False})
+        async with asyncio.timeout(3):
+            while space.status()["state"] != "failed":
+                await asyncio.sleep(.02)
+        self.assertTrue(space.claimed)
+        self.assertFalse(space.active())
+        # Dead space still refuses to reacquire lamp on continued audio ticks...
+        await space.push(self.beat)
+        self.assertFalse(self.devices[-1].on)
+        # ...but does NOT block an overlapping display from claiming immediately.
+        await self.play(tree)
+        self.assertEqual({d._owner for d in self.devices[:2]}, {tree.status()["session_id"]})
+        # Nor does it block another overlapping space once lamp is available again.
+        await self.engine.devices["lamp"].command({"on": True})
+        await self.play(other_space)
+        self.assertEqual({d._owner for d in self.devices}, {other_space.status()["session_id"]})
+        self.assertEqual(space.status()["state"], "failed")
+
+    async def test_concurrent_runtime_stop_drains_inflight_target_close_before_driver_teardown(self):
+        target = await self.listen(self.space)
+        await self.play(target)
+        closing_started = threading.Event()
+        allow_finish = threading.Event()
+        events = []
+        orig_player_close = target.player.close
+        lamp_output = self.devices[-1]._output
+        orig_driver_close = lamp_output.close
+
+        def slow_player_close(*args, **kwargs):
+            closing_started.set()
+            assert allow_finish.wait(5)
+            events.append("player_closed")
+            return orig_player_close(*args, **kwargs)
+
+        def tracked_driver_close(*args, **kwargs):
+            events.append("driver_closed")
+            return orig_driver_close(*args, **kwargs)
+
+        with patch.object(target.player, "close", side_effect=slow_player_close), \
+                patch.object(lamp_output, "close", side_effect=tracked_driver_close):
+            close_task = asyncio.create_task(target.close())
+            self.assertTrue(await asyncio.to_thread(closing_started.wait, 2))
+            stop_task = asyncio.create_task(self.engine.stop())
+            await asyncio.sleep(.05)
+            self.assertFalse(stop_task.done())
+            self.assertEqual(events, [])
+            allow_finish.set()
+            await asyncio.gather(close_task, stop_task)
+        self.assertEqual(events, ["player_closed", "driver_closed"])
+        self.assertNotIn(self.space, self.engine._music_targets.inputs)
+
+    async def test_eager_validation_of_speed_and_origin_on_entry(self):
+        for kwargs in (
+            dict(speed_mps=0),
+            dict(speed_mps=-1),
+            dict(speed_mps=101),
+            dict(speed_mps=True),
+            dict(speed_mps=float("nan")),
+            dict(speed_mps=float("inf")),
+            dict(origin_id="missing"),
+            dict(origin_id=123),
+            dict(effect="3D Spectrum", speed_mps=3),
+            dict(effect="3D Spectrum", origin_id=self.lamp),
+        ):
+            with self.subTest(kwargs=kwargs), self.assertRaises(ValueError):
+                async with self.engine.target_audio_input(self.space, **kwargs):
+                    pass
+        self.assertNotIn(self.space, self.engine._music_targets.inputs)
+        async with self.engine.target_audio_input(self.space, effect="Bass Pulse", speed_mps=5,
+                                                  origin_id=self.lamp) as channel:
+            await self.play(channel)
+            self.assertEqual(channel.status()["speed_mps"], 5)
+            self.assertEqual(channel.status()["origin_id"], self.lamp)
+
     async def test_shutdown_releases_and_rejects_stale_producer(self):
+        async with self.engine.target_audio_input(self.lamp) as closed_channel:
+            await self.play(closed_channel)
+        with self.assertRaises(RuntimeError) as ctx:
+            await closed_channel.push(self.beat)
+        self.assertNotIsInstance(ctx.exception, EngineNotRunningError)
+        with self.assertRaises(RuntimeError) as ctx:
+            await closed_channel.release()
+        self.assertNotIsInstance(ctx.exception, EngineNotRunningError)
+
         target = await self.listen(self.space)
         await self.play(target)
         await self.engine.stop()
-        with self.assertRaises(RuntimeError):
+        with self.assertRaises(EngineNotRunningError):
             await target.push(self.beat)
+        with self.assertRaises(EngineNotRunningError):
+            await target.release()
