@@ -474,7 +474,7 @@
     const countLabel = `${caps.pixel_count ?? 0} logical` +
       (caps.calibration_pixel_count ? ` (${caps.calibration_pixel_count} scan addresses)` : '');
     const hwRows = d ? (isGrp ? [
-      ['Unified Canvas', d.name],
+      ['Display', d.name],
       ['Arrangement', arrNames[d.arrangement] || d.arrangement],
       ['Member Strands', (d.member_names || d.member_ids || []).join(' + ') || 'None'],
       ['Total LEDs', countLabel],
@@ -573,7 +573,7 @@
       const isSel = key === selectedId;
       const dotCls = grp.reachable === false ? 'warn' : (grp.on ? 'ok' : '');
       const modeLbl = grp.on ? grp.mode : 'off';
-      return `<button type="button" class="strand-pill group-pill ${isSel ? 'selected' : ''}" data-sid="${esc(key)}" title="Unified Canvas: ${esc(grp.name)} (${grp.led_count} LEDs)">
+      return `<button type="button" class="strand-pill group-pill ${isSel ? 'selected' : ''}" data-sid="${esc(key)}" title="Display: ${esc(grp.name)} (${grp.led_count} LEDs)">
         <span class="group-led-tag">${grp.led_count || 0} LEDs</span>
         <span class="dot ${dotCls}"></span>
         <span>${esc(grp.name)}</span>
@@ -727,14 +727,14 @@
     }
     _lastGroupSig = grpSig;
 
-    // Member checkboxes for creating a new group (preserve unchecked state across rebuilds)
+    // Keep explicit selections across updates. Never add newly discovered lights.
     const prevChecks = new Map();
     checksBox.querySelectorAll('.gc-mem').forEach(el => prevChecks.set(el.value, el.checked));
     if (!devices.length) {
       checksBox.innerHTML = '<span class="card-sub">Add strands first</span>';
     } else {
       checksBox.innerHTML = devices.map(d => {
-        const isChecked = prevChecks.has(d.id) ? prevChecks.get(d.id) : true;
+        const isChecked = prevChecks.get(d.id);
         return `
         <label class="check-pill">
           <input type="checkbox" class="gc-mem" value="${esc(d.id)}" ${isChecked ? 'checked' : ''} />
@@ -745,7 +745,7 @@
     }
 
     if (!groups.length) {
-      box.innerHTML = '<div class="info-box">No unified 3D canvas groups yet. Combine 2+ strands below to run effects, visualizers, Designer previews, and xLights exports across one shared 3D space.</div>';
+      box.innerHTML = '<div class="info-box">Combine strands to create a display.</div>';
       return;
     }
 
@@ -770,7 +770,7 @@
       return `<div class="strand-mgmt-row ${isSel ? 'selected' : ''}" data-gid="${esc(g.id)}">
         <div class="row" style="gap:8px;flex:1;min-width:240px">
           <span class="group-led-tag">${g.led_count || 0} LEDs</span>
-          <input type="text" class="gm-name" value="${esc(g.name)}" style="min-width:140px;flex:1;max-width:210px" aria-label="Group name" />
+          <input type="text" class="gm-name" value="${esc(g.name)}" style="min-width:140px;flex:1;max-width:210px" aria-label="Display name" />
           <select class="gm-arr" aria-label="Spatial arrangement">
             <option value="interleaved" ${g.arrangement === 'interleaved' ? 'selected' : ''}>Interleaved (Double Density)</option>
             <option value="stacked" ${g.arrangement === 'stacked' ? 'selected' : ''}>Stacked (Tall Tree)</option>
@@ -813,7 +813,7 @@
       };
       row.querySelector('.gm-del').onclick = async () => {
         const grp = groups.find(g => g.id === gid);
-        if (!window.confirm(`Delete unified canvas group "${grp ? grp.name : gid}"?`)) return;
+        if (!window.confirm(`Delete display "${grp ? grp.name : gid}"?`)) return;
         const res = await api(`./api/groups/${encodeURIComponent(gid)}`, null, 'DELETE');
         if (res.error) { $('groupStatus').textContent = res.error; return; }
         groups = res.groups || [];
@@ -829,7 +829,7 @@
     const name = $('txtGroupName').value.trim();
     const arrangement = $('selGroupArr').value;
     const member_ids = Array.from($('groupMemberChecks').querySelectorAll('.gc-mem:checked')).map(el => el.value);
-    if (!name) { $('groupStatus').textContent = 'Enter a group name.'; return; }
+    if (!name) { $('groupStatus').textContent = 'Enter a display name.'; return; }
     if (!member_ids.length) { $('groupStatus').textContent = 'Select at least one strand.'; return; }
     const res = await api('./api/groups', { name, arrangement, member_ids });
     if (res.error) { $('groupStatus').textContent = res.error; return; }
@@ -890,7 +890,7 @@
     const bounds = caps.kelvin_range;
     $('solidTitle').textContent = bounds ? 'Solid Color & White' : 'Solid Color';
     $('solidDescription').textContent = d?.driver && d.driver !== 'h6870' ? deviceLabel(d)
-      : d ? `${caps.pixel_count ?? 0} logical pixels` : 'Select a strand or group to control its color';
+      : d ? `${caps.pixel_count ?? 0} logical pixels` : 'Select a display to control its color';
     $('whiteControls').hidden = !bounds;
     if (bounds) {
       const slider = $('rngKelvin');
@@ -936,7 +936,7 @@
     const prev = selectedId || sel.value;
     let optsHtml = '';
     if (groups.length) {
-      optsHtml += '<optgroup label="Unified 3D Canvases">' +
+      optsHtml += '<optgroup label="Displays">' +
         groups.map(g => `<option value="group:${esc(g.id)}">${esc(g.name)} (${g.led_count || 0} LEDs)</option>`).join('') +
         '</optgroup>';
     }
@@ -1113,13 +1113,13 @@
       b.classList.toggle('selected', b.dataset.src === syncSrc);
     });
     const hints = d.kind === 'unified_group' ? {
-      sendspin_targets: 'Play via the group display or a space. Member devices control which streams they accept.',
-      off: 'Unified music is off for this group. Strands can still follow other groups or direct inputs, including DDP. Turn Live Sync off on each strand to block automatic input.',
-      sendspin: 'This group uses Sendspin first, then WLED AudioSync. Each strand must also allow the input. DDP goes directly to each strand.',
-      wled_ddp: 'This group uses WLED AudioSync on eligible strands. Direct Sendspin and DDP follow each strand’s own Live Sync setting.',
+      sendspin_targets: 'Play via this display or a space. Member devices control which streams they accept.',
+      off: 'Music is off for this display. Strands can still follow other displays or direct inputs, including DDP. Turn Live Sync off on each strand to block automatic input.',
+      sendspin: 'This display uses Sendspin first, then WLED AudioSync. Each strand must also allow the input. DDP goes directly to each strand.',
+      wled_ddp: 'This display uses WLED AudioSync on eligible strands. Direct Sendspin and DDP follow each strand’s own Live Sync setting.',
     } : {
       sendspin_targets: 'Follow Sendspin through a display or space. Ignore automatic whole-engine music, WLED and DDP.',
-      off: 'This strand ignores automatic music and pixel streams, including group music. Explicit speech and calibration still work.',
+      off: 'This strand ignores automatic music and pixel streams, including display music. Explicit speech and calibration still work.',
       sendspin: 'Sendspin (clock-synced audio + album art) takes priority for 3D visualizers. WLED AudioSync & DDP still work whenever Sendspin is idle.',
       wled_ddp: 'Sendspin paused. Driven by WLED AudioSync (UDP 11988) or external DDP pixel passthrough (UDP 4048 from LedFx / xLights).',
     };
@@ -2327,7 +2327,7 @@
     if (isCapturing || liveMapper?.isRunning() || $('btnLiveStart').disabled) return;
     const target = currentDev();
     if (!target) {
-      showLiveScanNotice('Select a strand or unified group first.', 'warn');
+      showLiveScanNotice('Select a display first.', 'warn');
       return;
     }
     $('btnLiveStart').disabled = true;

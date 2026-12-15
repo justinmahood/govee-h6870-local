@@ -2,16 +2,16 @@
 
 [Documentation](README.md) / Web UI
 
-Open the Web UI through [Home Assistant](HOME_ASSISTANT.md) or the [standalone server](STANDALONE.md). **Control** opens first. Tap the name at the top to switch displays or choose a saved space. A grouped tree appears as one display. Its individual strands and alternative layouts are under **More displays**.
+Open the Web UI through [Home Assistant](HOME_ASSISTANT.md) or the [standalone server](STANDALONE.md). **Control** opens first. Tap the name at the top to switch displays or choose a saved space. A tree made of several strands appears as one display. Its individual strands and alternative layouts are under **More displays**.
 
 ## Find your way around
 
 - **Control** lets you change brightness, play an effect, set a color or recall a saved look.
 - **Music** previews visualizers for the selected lights. Choose **Manage** for Music Assistant destinations and pairing.
 - **Create** lets you choose an effect, adjust its palette and speed where supported, and name the result. **Save look** adds it to **Control → Saved** in this browser. Open **Effect Designer** for layered presets.
-- **Setup** lists displays and spaces. Tap one to map it without changing which lights you control. Use **Add lights** to connect hardware or **New space** to coordinate displays.
+- **Setup** lists displays and spaces. Tap one to edit or map it without changing which lights you control. Use **Add lights** to connect hardware or **New space** to coordinate displays.
 
-Control, Music and Create share your selection. This browser remembers it when you return. If you need white temperature, speech, stream rate or advanced sync settings, open **Setup → Advanced controls**. Check the device or group in the top bar before sending commands. Use **← Wavefront** to return. Existing `/home` bookmarks still work, and `/advanced` opens the device console.
+Control, Music and Create share your selection. This browser remembers it when you return. If you need white temperature, speech, stream rate or advanced sync settings, open **Setup → Advanced controls**. Check the device or display in the top bar before sending commands. Use **← Wavefront** to return. Existing `/home` bookmarks still work, and `/advanced` opens the device console.
 
 ## Control a display
 
@@ -31,7 +31,7 @@ The preview is a simulation. A selection that covers only part of a controller s
 3. Select the strand and turn it on in the top bar. Under **Control → Music & External Sync**, choose **Off (Manual)** while testing.
 4. Pick a color, select **Apply RGB** and adjust brightness. For white light, set a temperature between 2000 and 9000 K and select **Apply White**. Both controls apply to the entire strand.
 
-If you have a [virtual tree](STANDALONE.md#try-a-virtual-tree), start at step 3 and use RGB. The virtual driver supports 1–4096 pixels, streams, groups and Designer previews. It has no onboard scenes, white temperature control or lights for the camera to track.
+If you have a [virtual tree](STANDALONE.md#try-a-virtual-tree), start at step 3 and use RGB. The virtual driver supports 1–4096 pixels, streams, multi-device displays and Designer previews. It has no onboard scenes, white temperature control or lights for the camera to track.
 
 ### Other drivers
 
@@ -75,16 +75,22 @@ If another editor saved first, discard your draft to reload its layout. If the s
 
 ## Build a display
 
-Open **Setup → Combine lights into one display** or add `/#displays` to the server URL. A display is a set of lights with its own positions and order. Previewing a display leaves the physical lights alone. The power, brightness and stop controls in the top bar still act on the selected device or group.
+One device is already a display. When several devices form one object, open **Setup → Combine lights into one display**. Name it and tap the lights in order. Tap a light again to remove it. Bulbs start in a row from left to right. For [multiple strands](#combine-strands), choose how they fit together. Tap **Save display**.
+
+If your tree already appears as **MEGATREE**, tap **Edit** beside it in **Setup**. You can rename it without losing the scan, changing its music pairing or updating its spaces. A scan depends on the exact strand order. To change that order, choose another layout, save, then scan again.
+
+### Choose individual pixels or make a fixed copy
+
+In **Combine lights into one display**, choose **Choose individual pixels** to open the advanced editor. You can also open `/advanced#displays` directly. Previewing a display leaves the physical lights alone. The power, brightness and stop controls in the top bar still act on the selected device or display.
 
 1. Choose **New display** and name it. Pick **Single light** for a bulb, **Ordered strip** for a path or **Point cloud** for a tree or cluster of lights.
-2. Select a **Source device or group**. Check the lights you want or choose **Add available**. Switch sources to add lights from another device. A greyed-out light belongs to the display named beside it.
+2. Select a **Source device or display**. Check the lights you want or choose **Add available**. Switch sources to add lights from another device. A greyed-out light belongs to the display named beside it.
 3. Choose a sample under **Display order**. Change its local coordinates or move it earlier or later in the path. Drag the preview to rotate. A multiplier beside a dot means several lights share its position.
 4. Choose **Save display**, select an effect and press **Play preview**. The engine renders a four-second clip. **Spin** follows the angle around the center, **Rings** uses height and **Rainbow** follows output order.
 
-A group such as **MEGATREE** is already a display. Select it in **Displays** or **Playback** to use its current joint map and member order. To make an independent copy of a calibrated two-strand tree, choose the **group** as the source and select **Add available**. This copies the joint scan. Adding the strands separately uses their individual maps instead. For Hue, select individual lights to build a display.
+To make an independent copy of a calibrated two-strand tree, choose the **tree display** as the source and select **Add available**. This copies the joint scan. Adding the strands separately uses their individual maps instead. For Hue, select individual lights to build a display.
 
-Saved displays retain their positions when you change the original device or group. If a light disappears, use **Display order** to remove the missing output and add a replacement. Deleting a display frees its outputs and preserves the device, group and calibration. To play a saved display on its own, select it in **Playback**.
+Fixed copies retain their positions when you change the original display. If a light disappears, use **Display order** to remove the missing output and add a replacement. Deleting a fixed copy leaves the original display and calibration intact. To play a saved display on its own, select it in **Playback**.
 
 ## Arrange a space
 
@@ -96,7 +102,7 @@ Open **Setup → Playback** or go to `/#playback`. Existing `/#spaces` links sti
 4. For a strip or tree, expand **Orientation and size**. Set the meters per local unit along each axis. A tree whose scan runs from 0 to 1 in Z needs scale Z of 2.1 for a height of 2.1 meters. **Reset position** restores automatic placement, orientation and size for that display.
 5. To keep an arrangement of two or more displays, enter a name and tap **Save space**. Select it again by name to reopen it. **Edit space** opens its membership and name controls. **Discard edits** restores the saved arrangement. Deleting a space leaves all its displays available.
 
-Each space stores its own placements. A display can belong to several spaces. If a display goes missing, remove it from the selection or repair it in **Displays**. If another browser has edited the shared catalog, reload before saving again. Use **Control** for live playback on devices and groups.
+Each space stores its own placements. A display can belong to several spaces. If a display goes missing, remove it from the selection or repair it in **Displays**. If another browser has edited the shared catalog, reload before saving again. Use **Control** for live playback on displays and spaces.
 
 ## Play on lights
 
@@ -114,7 +120,7 @@ If a device disconnects, a manual color change takes over or another input wins 
 
 ### Choose lights from Music Assistant
 
-Open **Setup → Music Assistant**. With Sendspin enabled, the server publishes each live group, standalone device, complete named display and saved space as a separate Music Assistant display. For a two-strand tree, select the tree group directly. Both strands follow one coordinated animation using the current group map.
+Open **Setup → Music Assistant**. With Sendspin enabled, the server can publish each complete display and saved space as a separate Music Assistant display. For a two-strand tree, select the tree itself. Both strands follow one coordinated animation using its current map.
 
 1. Expand a destination. Choose **Bass Pulse**, **3D Spectrum** or **Album Pulse** and save. For Bass Pulse you can also set the starting display and travel speed.
 2. If a device blocks music, select **Allow displays & spaces** for that device. This permits targeted sync while keeping automatic whole-engine music, WLED and DDP off. Manual off still takes priority.
@@ -123,17 +129,17 @@ Open **Setup → Music Assistant**. With Sendspin enabled, the server publishes 
 
 A space takes priority over its member displays. Other displays can keep playing independently. Two selections at the same priority that share hardware take turns. A display using part of a device can still be previewed or played manually. For automatic music, include the entire device in a single selection.
 
-**Hidden displays and devices** contains the individual strands and any saved copy using exactly the same lights as a live group. You can expose these separately. A saved copy keeps its original positions. Select the live group to follow future scans. Renaming a destination keeps its pairing. Hiding it disconnects its client and preserves its settings and identity on disk.
+**Hidden displays and devices** contains the individual strands and any saved copy using exactly the same lights as a multi-strand display. You can expose these separately. A saved copy keeps its original positions. Select the original display to follow future scans. Renaming a destination keeps its pairing. Hiding it disconnects its client and preserves its settings and identity on disk.
 
 ### Use the original whole-engine connection
 
-The original **Christmas Tree Lights** client remains available for existing links, group visualizers and speech. To direct that input to a temporary selection, use the controls below.
+The original **Christmas Tree Lights** client remains available for existing links, multi-strand visualizers and speech. To direct that input to a temporary selection, use the controls below.
 
 1. In **Playback**, choose a display, several displays or a saved space. Tap **Music · Sendspin**.
 2. Choose **Bass Pulse** and tap **Play preview**. A synthetic 120 BPM beat plays on the canvas for four seconds. No music server or device connection is needed.
 3. With several displays selected, choose **Pulse from** to set the starting point. For example, set the origin to your tree and the speed to 3 m/s. A light three meters from the tree's base receives the pulse one second later. Check the positions and sizes in meters before judging the timing.
 4. [Configure Sendspin](../addon_h6870_engine/DOCS.md#sendspin) and choose **Sendspin (Clock + Art)** under **Control → Music & External Sync** for each participating device. Return to **Playback** and tap **Sync lights**. If the status says **Waiting for Sendspin**, start music in Music Assistant. You can also start sync while a track is playing.
-5. Pause the music to release the lights. The session stays ready for the next song. **Stop sync** ends the shared effect, including while paused. Other device and group music settings still apply, so lights with automatic sync enabled may continue reacting independently.
+5. Pause the music to release the lights. The session stays ready for the next song. **Stop sync** ends the shared effect, including while paused. Other device and display music settings still apply, so lights with automatic sync enabled may continue reacting independently.
 
 Try **3D Spectrum** for a low-to-high frequency sweep across the widest dimension of the layout, or **Album Pulse** for a glow based on loudness and album colors. The canvas preview always uses the test beat. The live status shows which displays are following Sendspin.
 
@@ -152,23 +158,23 @@ For an animation of your own, [start with a Designer template](PRESETS.md#try-a-
 
 Open **Setup → Devices & maps → Registered Strands & Segment Order**. Check each strand's direction and set **Turns** to the number of wraps on the tree. Use **Top-Down** for a strand wound from the top, or **Reverse** to flip the pixel order. Save the changes and test a moving effect. Use **Facing Angle** under **Control** to rotate the rendered view.
 
-Under **Unified 3D Canvas Groups**, name the group, select the strands to combine, choose one of the first three layouts and select **Create Unified Canvas**.
+In **Setup → Combine lights into one display**, name the tree and tap each strand in order. Choose a layout and tap **Save display**. For side-by-side strands, **Adjust positions** lets you override their automatic spacing.
 
 | Arrangement | Use it for |
 | --- | --- |
-| Interleaved | Multiple strands covering the same tree |
-| Stacked | Strands covering successive sections from bottom to top |
-| Side-by-Side | Adjacent trees that should share one animation |
-| Joint Camera Map | A group you have scanned together from the same viewpoints |
+| Wrapped around one tree | Multiple strands covering the same tree |
+| Stacked bottom to top | Strands covering successive sections from bottom to top |
+| Side by side | Adjacent trees that should share one animation |
+| Camera scan | Strands you have scanned together from the same viewpoints |
 
-Select the group at the top and start a stream. The engine renders one effect across the layout. After scanning the group together, you can use **Joint Camera Map**. White temperature is available only when the members share a supported range. Changing the layout leaves the [external pixel order](#connect-an-external-sender) unchanged.
+Select the display and start a stream. The engine renders one effect across the layout. After you [scan the tree](#map-a-tree), you can use **Camera scan**. White temperature is available only when the members share a supported range. Changing the layout leaves the [external pixel order](#connect-an-external-sender) unchanged.
 
 ## Map a tree
 
 A camera map helps when the lights are unevenly spaced or the display isn't cone-shaped. The scan flashes the LEDs in patterns. Choose a time when those flashes won't disturb anyone. For a phone, open the UI over HTTPS and allow camera access.
 
-1. Choose the physical strand or group. First set each member to **Off (Manual)** under **Music & External Sync**. Leave power on and make sure the intended target is still selected.
-2. Open **Setup**, tap **Map** beside your tree and choose **Scan Tree in 3D**. Keep the tree in view and move slowly around it, overlapping consecutive views. Watch the tracking indicators and pause to let the camera pick up more lights.
+1. Choose the physical strand or tree display. First set each member to **Off (Manual)** under **Music & External Sync**. Leave power on and make sure the intended target is still selected.
+2. Open **Setup**. For a multi-strand tree, tap **Edit → Map with camera**. For a single strand, tap **Map**. Choose **Scan Tree in 3D**. Keep the tree in view and move slowly around it, overlapping consecutive views. Watch the tracking indicators and pause to let the camera pick up more lights.
 3. When **Done** becomes available and you have covered the tree, select it to solve and save the map.
 4. Inspect **Current 3D LED Map** from the front, side and top. Run a stream to check the result. Use **Download .xmodel** for xLights or **Download .json** for the coordinates.
 
@@ -184,7 +190,7 @@ After you select **Done**, the engine may take extra time to reconstruct a scan 
 
 If you see **Camera jump**, move more slowly and keep the same lights visible across consecutive views. The engine can skip an isolated bad view and try again. If the final camera path is still inconsistent, the previous map stays active. **Skipped views** counts the views removed for a camera jump. **Positions protected** counts proposed adjustments the engine skipped to preserve observed positions.
 
-Use **Download last scan** to [replay a capture offline](../CONTRIBUTING.md#replay-a-live-scan). Each strand or group keeps one finished live scan with at least two usable views, even if the solver rejected it. Download it before finishing another scan. The file contains decoded light positions and wiring, without photos or video. Cancelling leaves the previous scan intact. Older maps have coordinates only.
+Use **Download last scan** to [replay a capture offline](../CONTRIBUTING.md#replay-a-live-scan). Each strand or tree display keeps one finished live scan with at least two usable views, even if the solver rejected it. Download it before finishing another scan. The file contains decoded light positions and wiring, without photos or video. Cancelling leaves the previous scan intact. Older maps have coordinates only.
 
 For fixed views, open **Advanced Settings & Classic Tripod Mode → Start Tripod Camera**. Start at 0°, hold the camera still through **Capture Angle**, then move to the next indicated angle. Repeat from several sides and select **Solve & Save 3D Map**.
 
@@ -197,7 +203,7 @@ In **Control → Music & External Sync**, select the priority for each strand. H
 - **Displays & spaces only** accepts scoped Sendspin playback on the device.
 - **Sendspin (Clock + Art)** gives [Music Assistant](../addon_h6870_engine/DOCS.md#sendspin) first priority, followed by DDP or Art-Net, then WLED AudioSync.
 - **WLED Sync / DDP** lets external pixels take priority over AudioSync and excludes Sendspin.
-- **Off (Manual)** blocks automatic takeover. Explicit commands, including Virtual WLED JSON writes, still work. The group setting controls group music only. Set individual members to manual to block automatic inputs on those strands.
+- **Off (Manual)** blocks automatic takeover. Explicit commands, including Virtual WLED JSON writes, still work. A display’s setting applies only to music sent to that display. Set individual members to manual to block automatic inputs on those strands.
 
 Turn the lights on before starting playback. If another source takes over, stop that sender and allow a few seconds for the engine to release it. See [how the engine selects a source](ARCHITECTURE.md#live-input-priority).
 

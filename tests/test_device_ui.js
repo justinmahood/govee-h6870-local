@@ -922,8 +922,10 @@ async function exerciseSpaces() {
   }
 }
 
-function homeTransport() {
+function homeTransport(editDisplays = false) {
   const tree = { id: 'group:tree', primary: true, complete: true, name: 'Tree' };
+  if (editDisplays) Object.assign(tree, {source: 'group', device_ids: ['b', 'a'], has_joint_camera_map: true,
+    assembly: {device_ids: ['b', 'a'], arrangement: 'joint_camera_map', offsets: {b: [0.5, 0, 0]}}});
   const lamp = { id: 'device:lamp', primary: true, complete: true, name: 'Wall', source: 'device', device_ids: ['a'] };
   const half = { id: 'half', primary: false, complete: false, name: 'Half' };
   const spaces = [{ id: 'test', display_ids: [tree.id, lamp.id], name: 'Test' }];
@@ -938,6 +940,12 @@ function homeTransport() {
     const body = options.body && JSON.parse(options.body);
     const json = data => ({ ok: true, json: async () => data });
     if (url.endsWith('/devices')) return json({ devices });
+    if (editDisplays && url.endsWith('/displays') && !body) return json({
+      revision: 'v4', items: [tree, lamp], devices: ['a','b','c','d','e'].map(id => ({
+        name: id === 'b' ? '<strong>Strand</strong>' : id, device_id: id,
+        outputs: ['d','e'].includes(id) ? [id] : [id + '0', id + '1'],
+      })),
+    });
     if (url.endsWith('/devices/a/map')) return json({
       leds: [0, 1].map(index => ({ x: 0, y: 0, z: 0.5, index })),
       placement: { labels: ['Left', 'Right'], revision: 'layout1', stale: false, fixture_scan: true },
@@ -973,6 +981,10 @@ function homeTransport() {
       return json(layout);
     }
     if (body) writes.push({ url, body, method: options.method });
+    if (editDisplays && url.includes('/displays')) {
+      if (window.conflict) return {ok: false, status: 409, json: async () => ({error: 'Layout changed'})};
+      return json({display_id: tree.id, revision: 'saved'});
+    }
     if (url.endsWith('/devices/a/layout')) return json({ placement: { revision: 'layout2' } });
     if (url.endsWith('/targets')) return json(music);
     if (url.endsWith('/playback')) {
@@ -1770,3 +1782,93 @@ async function exerciseLightSetup() {
 
 test('Setup lists lights on demand, keeps selections across search and retries partial adds safely',
   browser, t => runBrowser(t, exerciseLightSetup, false, 'home.html', lightSetupTransport));
+
+async function exerciseDisplaySetup() {
+  const el = id => document.getElementById(id);
+  const check = (ok, message) => { if (!ok) throw Error(message); };
+  async function wait(condition) {
+    for (let i = 0; i < 60; i++) {
+      if (condition()) return;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    throw Error('Waiting for Setup. ' + el('displayMessage').textContent + el('assemblyHint').textContent);
+  }
+  const tree = () => el('setupDisplays').querySelector('[data-key="group:tree"]');
+  const light = id => el('assemblyLights').querySelector('[data-id="' + id + '"]');
+  const ready = () => el('displayEditor').open && !el('displayFields').hidden && !el('displayFields').disabled;
+  const setName = name => {
+    el('assemblyName').value = name;
+    el('assemblyName').dispatchEvent(new Event('input'));
+  };
+  const save = el('saveAssembly'), order = el('assemblyOrder');
+  try {
+    await wait(() => tree() && !el('choose').disabled);
+    tree().click();
+    await wait(ready);
+    check(el('assemblyName').value === 'Tree' && order.value === 'joint_camera_map' &&
+      light('b').querySelector('b').textContent === '1' && !light('b').querySelector('strong') &&
+      !el('mapAssembly').hidden && el('mapAssembly').getAttribute('href') === './advanced?target=group%3Atree#mapper',
+      'Lost tree or map');
+    light('b').click();
+    light('b').click();
+    check(save.disabled && el('mapAssembly').hidden && el('assemblyHint').textContent.includes('original'),
+      'Reused scan with reversed wiring');
+    light('a').click();
+    light('a').click();
+    setName('New tree');
+    save.click();
+    await wait(() => !el('displayEditor').open);
+    const edit = writes[0];
+    check(edit.method === 'PUT' && edit.url === './api/displays/group%3Atree' &&
+      edit.body.revision === 'v4' && edit.body.name === 'New tree' &&
+      edit.body.assembly.device_ids.join() === 'b,a' && edit.body.assembly.arrangement === 'joint_camera_map' &&
+      edit.body.assembly.offsets.b[0] === 0.5, 'Lost scan, order or offsets on rename');
+
+    el('combineLights').click();
+    await wait(ready);
+    setName('Porch');
+    light('a').click();
+    light('b').click();
+    check(save.disabled && el('assemblyHint').textContent.includes('Tree'), 'Offered a second copy of the tree');
+    light('b').click();
+    light('c').click();
+    order.value = 'interleaved';
+    order.dispatchEvent(new Event('change'));
+    window.conflict = true;
+    save.click();
+    await wait(() => !el('reloadDisplay').hidden);
+    check(el('displayFields').disabled && writes[1].method === 'POST' &&
+      writes[1].body.assembly.device_ids.join() === 'a,c' && writes[1].body.assembly.arrangement === 'interleaved',
+      'Stale assembly not blocked');
+    window.conflict = false;
+    el('reloadDisplay').click();
+    await wait(ready);
+    setName('Mantle');
+    light('e').click();
+    light('d').click();
+    check(el('arrangementField').hidden, 'Strand controls shown for bulbs');
+    save.click();
+    await wait(() => !el('displayEditor').open);
+    const row = writes[2].body;
+    check(row.kind === 'cloud' && row.outputs.join() === 'e,d' && row.points[0][0] === -1 &&
+      row.points[1][0] === 1, 'Point display lost tap order');
+    await new Promise(resolve => setTimeout(resolve, 5));
+    tree().click();
+    await wait(ready);
+    window.confirm = () => false;
+    el('deleteAssembly').click();
+    check(ready() && writes.length === 3, 'Delete ignored cancellation');
+    window.confirm = () => true;
+    el('deleteAssembly').click();
+    await wait(() => !el('displayEditor').open);
+    check(writes.length === 4 && writes[3].method === 'DELETE' && writes[3].url === edit.url &&
+      writes[3].body.revision === 'v4' && writes.every(w => w.url.startsWith('./api/displays')),
+      'Expected only display writes');
+    document.body.dataset.result = 'pass';
+  } catch (error) {
+    document.body.dataset.result = String(error);
+  }
+}
+
+test('Setup edits a scanned display in place and creates ordered strand and point displays',
+  browser, t => runBrowser(t, exerciseDisplaySetup, true, 'home.html', homeTransport, '#setup'));

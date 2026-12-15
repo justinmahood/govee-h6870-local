@@ -950,7 +950,7 @@
         if (running) return;
         const target = getTarget();
         if (!target) {
-          onLog?.('Select a strand or unified group first.');
+          onLog?.('Select a display first.');
           return;
         }
         if (!video.srcObject) {

@@ -24,6 +24,7 @@
   <script defer src="./static/home_looks.js"></script>
   <script defer src="./static/home_navigation.js"></script>
   <script defer src="./static/home_lights.js"></script>
+  <script defer src="./static/home_display.js"></script>
   <script defer src="./static/playback.js"></script>
   <script defer src="./static/home.js"></script>
 </head>
@@ -41,7 +42,7 @@
         <div>
           <h2>Your displays</h2>
           <div id="setupDisplays" class="items"></div>
-          <a class="combine" href="./advanced#displays">Combine lights into one display</a>
+          <button class="combine" id="combineLights">Combine lights into one display</button>
           <div class="section-title"><h2>Spaces</h2><a href="./advanced#new-space">＋ New space</a></div>
           <div id="setupSpaces" class="items"></div>
         </div>
@@ -50,7 +51,7 @@
           <div class="items">
             <a class="item" href="./advanced#destinations"><svg viewBox="0 0 24 24"><path d="M3 12h1m4-5v10m4-15v20m4-17v14m4-9v4"/></svg><span>Music Assistant<small>Manage destinations and pairing</small></span></a>
             <a class="item" href="./advanced#playback"><svg viewBox="0 0 24 24"><path d="M5 3v18l15-9z"/></svg><span>Playback<small>Live sessions and space layouts</small></span></a>
-            <a class="item" id="mapperLink" href="./advanced#mapper"><svg viewBox="0 0 24 24"><path d="M3 4h18v16H3ZM7 4v16m10-16v16M3 9h18"/></svg><span>Devices &amp; maps<small>Connections, groups and calibration</small></span></a>
+            <a class="item" id="mapperLink" href="./advanced#mapper"><svg viewBox="0 0 24 24"><path d="M3 4h18v16H3ZM7 4v16m10-16v16M3 9h18"/></svg><span>Devices &amp; maps<small>Connections and camera calibration</small></span></a>
             <a class="item" id="controlsLink" href="./advanced#control"><svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18M8 4v4m7 2v4m-5 2v4"/></svg><span>Advanced controls<small>Device controls, speech and sync</small></span></a>
           </div>
         </div>
@@ -248,6 +249,31 @@
       <button id="removeColor" aria-label="Remove color">−</button>
     </div>
     <button id="useColors">Preview custom palette</button>
+  </dialog>
+  <dialog id="displayEditor" aria-labelledby="displayTitle">
+    <div class="sheet-heading"><h2 id="displayTitle">New display</h2><button id="closeDisplay" aria-label="Close">×</button></div>
+    <p id="displayMessage" role="status"></p>
+    <button id="reloadDisplay" class="combine" hidden>Reload display</button>
+    <fieldset id="displayFields" hidden>
+      <input id="assemblyName" maxlength="80" aria-label="Display name" placeholder="Display name">
+      <a id="mapAssembly" class="combine" hidden>Map with camera</a>
+      <h3>Lights in this display</h3>
+      <p>Tap in order. Tap again to remove.</p>
+      <div id="assemblyLights"></div>
+      <label id="arrangementField">Layout
+        <select id="assemblyOrder">
+          <option value="side_by_side">Side by side</option>
+          <option value="stacked">Stacked bottom to top</option>
+          <option value="interleaved">Wrapped around one tree</option>
+          <option value="joint_camera_map">Camera scan</option>
+        </select>
+      </label>
+      <p id="assemblyHint" role="status"></p>
+      <details id="assemblyOffsets"><summary>Adjust positions</summary><div></div></details>
+      <button id="saveAssembly" class="combine">Save display</button>
+      <button id="deleteAssembly" class="combine" hidden>Delete display</button>
+    </fieldset>
+    <a id="displayPixels" class="combine" href="./advanced#displays">Choose individual pixels</a>
   </dialog>
   <dialog id="lightPicker" aria-labelledby="lightTitle">
     <div class="sheet-heading"><h2 id="lightTitle">Add lights</h2><button id="closeLights" aria-label="Close">×</button></div>

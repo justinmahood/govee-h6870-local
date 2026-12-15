@@ -4,6 +4,8 @@
   const get = id => document.getElementById(id);
   const stage = createHomeStage(get('points'), get('motion'), get('reset'));
   const placement = createHomeLayout(request, reloadLayout, configure);
+  const editDisplay = createDisplayEditor(request, reloadLayout, id =>
+    status?.devices.find(d => d.id === id)?.capabilities?.calibration_pixel_count > 0);
   const navigation = createHomeNavigation({ changePage, select, configure });
   const library = createEffectLibrary(name => {
     effect = name;
@@ -504,6 +506,7 @@
 
   async function configure(item, returnTo) {
     if (!item || changing || stale || !online) return;
+    if (item.assembly) return editDisplay(item.id);
     const token = ++layoutRequest;
     try {
       if (item.space) {

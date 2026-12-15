@@ -204,11 +204,11 @@ function createDisplays({ relUrl, openPlayback }) {
     }
     sources = [...catalog.devices, ...catalog.groups];
     source.replaceChildren(...sources.map(s => new Option(
-      (s.device_id ? '' : 'Group · ') + s.name + ' (' + s.points.length + ')', s.id)));
+      (s.device_id ? '' : 'Display · ') + s.name + ' (' + s.points.length + ')', s.id)));
     if (sources.some(s => s.id === lastSource)) source.value = lastSource;
     library.replaceChildren(new Option('New display', ''),
       ...displayOptions(catalog.items, d => new Option(d.name + ' · ' +
-        (d.missing ? 'Missing lights' : { group: 'Live group', device: 'Device', saved: 'Saved layout' }[d.source]), d.id)));
+        (d.missing ? 'Missing lights' : { group: 'Live display', device: 'Device', saved: 'Saved layout' }[d.source]), d.id)));
     el('Effect').replaceChildren(...catalog.preview_effects.map(effect => new Option(effect, effect)));
     if (catalog.preview_effects.includes(lastEffect)) el('Effect').value = lastEffect;
     openDisplay(preferred || id);
