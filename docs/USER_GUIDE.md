@@ -4,6 +4,17 @@
 
 Open the engine's Web UI through [Home Assistant](HOME_ASSISTANT.md) or the [standalone server](STANDALONE.md). Open **Playback** to choose a display or saved space for an effect or music. The selector in the top bar independently chooses the strand or group for direct commands and scans.
 
+## Control a display from Home
+
+Choose **Home** in the header, or open `/home` on the engine. Tap the name to switch displays or choose a saved space. A grouped tree appears as one display. Its individual strands and alternative layouts are under **More displays**. Home remembers the selection in this browser.
+
+- Power and brightness control the selected lights directly. For mixed power states, tap power to turn everything on. The brightness slider shows the average and sets a common level when released.
+- **Effects** shows a 3D view of the mapped lights. Drag to turn the view. Select an effect to preview it, then tap **Play on lights**. The pause icon only pauses the preview. **Stop** ends the session you started here. Use **Playback** to manage sessions started elsewhere.
+- **Color** previews a swatch or a custom color. **Set color** takes manual control of the selected lights.
+- **Music** previews a sample beat. **Save visualizer** updates the enabled Music Assistant destination. Choose that destination on your speaker in Music Assistant. Use **Playback** for pairing, input settings, pulse origins and whole-engine sync.
+
+The preview is a simulation. If multiple lights share coordinates, Home also shows the number of distinct positions. Use **3D Map & Setup** to place individual lights. A selection that covers only part of a controller stays in preview mode. To control it, select a display or space covering all its outputs. **Controls** returns to the device and group view.
+
 ## Connect an H6870
 
 1. Enable **LAN Control** for the strand in Govee Home. Stop other controllers that are sending it commands.

@@ -1,0 +1,123 @@
+:root {
+  color-scheme: dark;
+  font: 16px/1.35 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #f6f6ff;
+  background: #0d0e14;
+  --accent: #c2b9ff;
+  --muted: #b4b4cc;
+  --surface: #20212d;
+}
+* { box-sizing: border-box }
+[hidden] { display: none !important }
+body { margin: auto; max-width: 1140px; padding: env(safe-area-inset-top) 5% calc(90px + env(safe-area-inset-bottom)) }
+header, .brand, .mark, .heading, h1, .now, .levels, #brightness, .modes, label, nav, nav a, #notice {
+  display: flex; align-items: center;
+}
+button, input, select { font: inherit; cursor: pointer; margin: 0; accent-color: var(--accent) }
+button, a { color: inherit; -webkit-tap-highlight-color: transparent; touch-action: manipulation }
+button { border: none; border-radius: 14px; padding: 0; background: var(--surface); font-weight: 600 }
+button:active:not(:disabled), a:active { filter: brightness(1.26) }
+:disabled { cursor: default; opacity: .55 }
+:focus-visible, .identity:focus-within, #brightness:focus-within { outline: 2px solid #bcb0ff; outline-offset: 3px }
+a { color: var(--accent); text-underline-offset: 3px }
+svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0 }
+.icon, #power { display: grid; place-items: center; background: none; color: #d8d9ee; width: 44px; height: 44px }
+header { height: 62px; gap: 6px }
+.brand { margin-right: auto; font-weight: 720; font-size: 1.16rem; letter-spacing: -.04em; gap: 12px }
+.mark, .levels { height: 28px; gap: 3px; transform: skew(-16deg) }
+i { width: 3px; height: 10px; border-radius: 4px; background: #42efdc }
+i:nth-child(2) { background: #52c9ff; height: 19px }
+i:nth-child(3) { background: #9485ff; height: 27px }
+i:nth-child(4) { background: #b579ff; height: 19px }
+i:nth-child(5) { background: #fa89d8; height: 10px }
+#connection { color: var(--muted); font-size: .74rem; font-weight: 600; padding: 3px 10px; border: 1px solid #ffffff22; border-radius: 2em }
+#connection::before { content: ''; display: inline-block; width: 6px; height: 6px; margin: 0 6px 2px 0; background: #ffaa79; border-radius: 50% }
+#connection.online::before { background: #58ebcf; box-shadow: 0 0 9px #37e2c980 }
+header .icon { margin-right: -10px }
+.heading { justify-content: space-between; gap: 14px; margin: 9px 0 15px }
+.identity { position: relative; min-width: 0; border-radius: 5px }
+h1 { gap: 8px; margin: 0; letter-spacing: -.045em; font-size: 1.65rem }
+h1 svg { width: 19px; color: var(--muted) }
+#name, #detail, .now strong, .now small { text-overflow: ellipsis; white-space: nowrap; overflow: hidden }
+select { position: absolute; inset: 0; width: 100%; opacity: 0 }
+small, #detail, p { display: block; color: var(--muted); font-size: .83rem; line-height: 1.45 }
+#power { width: 48px; height: 48px; flex-shrink: 0; background: var(--surface); border-radius: 50% }
+#power[aria-pressed=true], #power[aria-pressed=mixed], #action { color: #19142d; background: var(--accent); box-shadow: inset 0 1px #ffffff60, 0 0 24px #9f87ff15 }
+#power[aria-pressed=mixed] { background: linear-gradient(90deg, var(--accent) 50%, #827ab5 50%) }
+#stage {
+  position: relative; height: clamp(193px, 27.5svh, 365px); border-radius: 23px; overflow: hidden;
+  background: radial-gradient(ellipse 48% 14% at 50% 88%, #6f80f83b, transparent),
+    radial-gradient(ellipse at 50% 60%, #272951, #171729 55%, #141421);
+  box-shadow: inset 0 0 0 1px #ffffff09;
+}
+#points { display: block; width: 100%; height: 100%; cursor: grab; touch-action: none }
+#points:active { cursor: grabbing }
+#points:focus-visible { outline-offset: -4px }
+#stage button { position: absolute; right: 2px; top: 2px }
+#stage #reset { right: 43px }
+#stage svg { width: 18px; stroke-width: 2 }
+#caption { position: absolute; left: 13px; bottom: 9px; pointer-events: none; font-size: .72rem; color: #d2d2e6; text-shadow: 0 1px 3px black }
+.now { min-height: 74px; gap: 12px }
+.now div { flex: 1; min-width: 0 }
+.now strong { display: block; letter-spacing: -.025em }
+.levels { transform: none; filter: drop-shadow(0 0 6px #8383ff50); margin-left: 4px }
+.levels i { width: 4px; height: 15px }
+.levels i:nth-child(2n) { height: 21px }
+.now button, #retry { min-height: 43px; padding: 0 15px; font-size: .86rem }
+#brightness { position: relative; padding: 0 17px; border-radius: 16px; height: 50px; gap: 8px; background: var(--surface); overflow: hidden; font-size: .94rem; font-weight: 600; text-shadow: 0 1px 3px #322653 }
+#brightness::before { position: absolute; content: ''; inset: 0; width: var(--fill, 0%); background: linear-gradient(100deg,#7059be,#9579e6); border-radius: inherit }
+#brightness > * { position: relative; pointer-events: none }
+#brightness svg { width: 19px }
+#brightness #level { position: absolute; inset: 0; width: 100%; height: 100%; opacity: 0; pointer-events: auto }
+#percent { margin-left: auto }
+.library, .view { min-width: 0 }
+.library { margin-top: 20px }
+.modes { padding: 4px; border-radius: 15px; background: #1b1c25; margin-bottom: 15px }
+.modes button { display: flex; align-items: center; justify-content: center; gap: 6px; background: none; flex: 1; min-height: 37px; font-size: .91rem; border-radius: 11px; color: var(--muted) }
+.modes button[aria-pressed=true] { background: #323441; color: white; box-shadow: 0 1px 3px #0004 }
+.modes svg { width: 17px }
+#tiles { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px }
+#tiles.effects { grid-template-columns: repeat(2,minmax(0,1fr)) }
+#retry { flex-shrink: 0 }
+.tile { position: relative; isolation: isolate; border: 1px solid #ffffff14; height: clamp(78px, 23vw, 134px); border-radius: 16px; display: flex; align-items: end; text-align: left; padding: 9px 10px; font-size: .86rem; letter-spacing: -.02em; text-shadow: 0 1px 4px #000 }
+.tile canvas, .tile::before { position: absolute; inset: 0; border-radius: 15px; width: 100%; height: 100%; z-index: -2 }
+.tile::before { content: ''; background: linear-gradient(transparent 45%, #070717cf); z-index: -1 }
+.tile[aria-pressed=true] { outline: 2px solid var(--accent); outline-offset: 2px }
+.tile[aria-pressed=true]::after { content: '✓'; position: absolute; top: 9px; left: 9px; color: #211b3c; text-shadow: none; background: white; display: grid; place-items: center; width: 19px; height: 19px; border-radius: 50%; font-size: 12px }
+.library label, #music, #notice { margin: 15px 0 0; padding: 12px 15px; border-radius: 15px; gap: 12px; font-size: .88rem; font-weight: 550; background: #1a1b25 }
+#custom input { margin-left: auto; padding: 0; background: none; height: 36px; width: 60px; border: 0 }
+#rate input { min-width: 0; flex: 1; min-height: 25px }
+#units { text-align: right; min-width: 4.2rem }
+#music small { margin: 4px 0 9px; overflow-wrap: anywhere }
+#music a { font-size: .82rem }
+#feedback { margin-top: 11px }
+#notice { margin: 0 0 15px; justify-content: space-between; color: #ffc6b4; overflow-wrap: anywhere }
+nav { background: #151620; position: fixed; bottom: 0; inset-inline: 0; padding: 8px 0 calc(9px + env(safe-area-inset-bottom)); border-top: 1px solid #ffffff11; z-index: 1 }
+nav a { width: 25%; flex-direction: column; justify-content: center; min-height: 47px; gap: 3px; font-size: .72rem; color: #a6a8c1; text-decoration: none; font-weight: 600 }
+nav a[aria-current], nav a:hover { color: var(--accent); filter: drop-shadow(0 0 8px #8689ff55) }
+@media (max-width: 365px) {
+  .now { gap: 7px }
+  .now button { padding-inline: 10px }
+  .levels { display: none }
+  .tile { font-size: .8rem; padding-inline: 6px }
+  #tiles { gap: 10px }
+}
+@media (min-width: 800px) and (max-width: 940px) {
+  nav a svg { display: none }
+}
+@media (min-width: 800px) {
+  body { padding: 18px 34px 64px }
+  header { margin-bottom: 22px; padding-bottom: 12px; border-bottom: 1px solid #ffffff14 }
+  nav { position: absolute; top: calc(18px + env(safe-area-inset-top)); height: 50px; width: 46%; max-width: 480px; margin: auto; bottom: auto; background: none; border: none }
+  nav a { font-size: .84rem; gap: 7px; flex-direction: row }
+  nav svg { width: 19px }
+  h1 { font-size: 2rem }
+  #workspace { display: grid; grid-template-columns: 1.23fr 1fr; gap: 4% }
+  #stage { height: clamp(320px, 46vh, 500px) }
+  .library { margin-top: 0 }
+  .tile { height: clamp(92px, 11vw, 136px); font-size: .95rem }
+  .now { min-height: 85px }
+  #tiles.effects .tile { height: clamp(122px, 17vh, 185px) }
+  #brightness { height: 56px }
+  .modes { margin-bottom: 20px }
+}

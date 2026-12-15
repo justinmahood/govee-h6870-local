@@ -782,6 +782,113 @@ async function exerciseSpaces() {
   }
 }
 
+function homeTransport() {
+  const tree = { id: 'group:tree', primary: true, complete: true, name: 'Tree' };
+  const lamp = { id: 'device:lamp', primary: true, complete: true, name: 'Wall' };
+  const half = { id: 'half', primary: false, complete: false, name: 'Half' };
+  const spaces = [{ id: 'test', display_ids: [tree.id, lamp.id], name: 'Test' }];
+  const devices = [{ id: 'a', brightness: 70, on: true }, { id: 'b', brightness: 90, on: false }];
+  const music = { revision: 'music', display_revision: 'display', enabled: true, targets: [{
+    id: 'space:test', enabled: true, effect: 'Bass Pulse', connected: true, playback: {}, devices: [],
+    client_name: 'Test', speed_mps: 2, origin_id: lamp.id,
+  }] };
+  let session = { state: 'idle' };
+  window.writes = [];
+  window.fetch = async (url, options) => {
+    const body = options.body && JSON.parse(options.body);
+    const json = data => ({ ok: true, json: async () => data });
+    if (url.endsWith('/devices')) return json({ devices });
+    if (url.endsWith('/spaces')) return json({
+      displays: [lamp, half, tree], spaces, revision: 'spaces', display_revision: 'display',
+      preview_effects: ['Wave', '3D: Spin'], music_effects: ['Bass Pulse', 'Album Pulse'],
+      wave_effect: 'Wave', pulse_effect: 'Bass Pulse', preview_fps: 1,
+    });
+    if (url.endsWith('/preview')) {
+      if (body.effect) return { ok: true, arrayBuffer: async () => new ArrayBuffer(12) };
+      const layout = { points: [[0,0,0]], outputs: [{ device_id: 'a', selected: 1, total: url.includes('half') ? 2 : 1 }] };
+      if (url.includes('lamp')) {
+        return new Promise(resolve => { window.finishOldSelection = () => resolve(json(layout)); });
+      }
+      if (body.space_id === 'test' && body.revision === 'spaces') {
+        layout.outputs.push({ device_id: 'b', selected: 1, total: 1 });
+      }
+      return json(layout);
+    }
+    if (body) writes.push({ url, body, method: options.method });
+    if (url.endsWith('/targets')) return json(music);
+    if (url.endsWith('/playback')) {
+      if (options.method === 'DELETE') session = { state: 'idle' };
+      else if (body) session = { state: 'playing', session_id: 'started', effect: body.effect, display_ids: [tree.id] };
+      return json(session);
+    }
+    if (window.stale) return { ok: false, status: 409, json: async () => ({ error: 'Layout changed' }) };
+    return json({});
+  };
+}
+
+async function exerciseHome() {
+  const el = id => document.getElementById(id);
+  const expect = (ok, message) => { if (!ok) throw Error(message); };
+  const wait = async check => {
+    for (let i = 0; i < 40; ++i) {
+      if (check()) return;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    throw Error('Timed out at ' + el('name').textContent + ' ' + el('notice').textContent);
+  };
+  const ready = () => wait(() => !el('action').disabled);
+  const choose = key => {
+    el('choose').value = key;
+    el('choose').dispatchEvent(new Event('change'));
+  };
+  try {
+    await ready();
+    expect(el('name').textContent === 'Tree', 'primary selection');
+    document.querySelectorAll('.tile')[1].click();
+    await ready();
+    expect(!writes.length, 'preview changed hardware');
+    el('action').click();
+    await wait(() => !el('stop').hidden && !el('stop').disabled);
+    expect(writes[0].body.effect === '3D: Spin' && writes[0].body.revision === 'display', 'start effect');
+    el('stop').click();
+    await ready();
+    expect(writes[1].method === 'DELETE' && writes[1].body.session_id === 'started', 'stop token');
+    choose('device:lamp');
+    expect(el('power').disabled && el('action').disabled, 'old controls while loading');
+    choose('space:test');
+    await ready();
+    finishOldSelection();
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(el('percent').textContent === '80%', 'stale reply changed coverage');
+    el('level').value = 36;
+    el('level').dispatchEvent(new Event('input'));
+    expect(writes.length === 2, 'sent while dragging');
+    el('level').dispatchEvent(new Event('change'));
+    await ready();
+    expect(writes[2].url === './api/spaces/test/command' && writes[2].body.revision === 'spaces' &&
+      writes[2].body.brightness === 36, 'space brightness');
+    document.querySelector('[data-mode=music]').click();
+    await ready();
+    el('action').click();
+    await ready();
+    expect(writes[3].method === 'PUT' && writes[3].body.revision === 'music' &&
+      writes[3].body.origin_id === 'device:lamp' && writes[3].body.id === 'space:test', 'named destination');
+    choose('half');
+    await wait(() => el('feedback').textContent.includes('Preview only'));
+    expect(el('action').disabled && el('power').disabled && el('level').disabled, 'partial device');
+    choose('group:tree');
+    await ready();
+    window.stale = true;
+    document.querySelector('[data-mode=color]').click();
+    el('action').click();
+    await wait(() => !el('notice').hidden);
+    expect(writes[4].body.rgb.length === 3 && el('power').disabled && el('action').disabled, 'stale controls');
+    document.body.dataset.result = 'pass';
+  } catch (error) {
+    document.body.dataset.result = String(error);
+  }
+}
+
 const browser = { skip: !chrome && 'Set CHROME_BIN to run the headless browser check' };
 test('direct display playback, space drafts, transforms, stale replies and revision conflicts',
      browser, t => runBrowser(t, exerciseSpaces));
@@ -796,14 +903,19 @@ test('driver catalog, typed registration fields, validation and legacy fallback'
 test('failed boot waits for the WebSocket driver catalog',
      browser, t => runBrowser(t, exerciseFailedBoot, true));
 
-function runBrowser(t, exercise, failInfo = false) {
+test('Home previews, session ownership, selection races, space controls, music and stale layouts',
+  browser, t => runBrowser(t, exerciseHome, false, 'home.html', homeTransport));
+
+function runBrowser(t, exercise, failInfo = false, pageName = 'index.html', transport = installTransport) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h6870-ui-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
   const assets = path.resolve(__dirname, '../apps/server/src/server/static');
   fs.cpSync(assets, path.join(dir, 'static'), { recursive: true });
-  const html = fs.readFileSync(path.join(assets, 'index.html'), 'utf8')
-    .replace('<body>', '<body><script>(' + installTransport + ')(' + failInfo + ')</script>')
-    .replace('</body>', '<script>(' + exercise + ')()</script></body>');
+  const html = fs.readFileSync(path.join(assets, pageName), 'utf8')
+    .replace('<body>', '<body><script>(' + transport + ')(' + failInfo + ')</script>')
+    .replace('</body>', pageName === 'home.html'
+      ? '<script>window.addEventListener("load", ' + exercise + ')</script></body>'
+      : '<script>(' + exercise + ')()</script></body>');
   const page = path.join(dir, 'test.html');
   fs.writeFileSync(page, html);
   const dom = execFileSync(chrome, [

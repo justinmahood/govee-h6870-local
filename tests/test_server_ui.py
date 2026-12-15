@@ -37,6 +37,18 @@ class TestServerUI(AioHTTPTestCase):
                 self.assertEqual(response.content_type, expected)
                 self.assertEqual(await response.read(), (STATIC_DIR / name).read_bytes())
 
+    async def test_home_uses_ingress_relative_assets_and_links(self):
+        self.assertIn('href="./home"', await (await self.client.get("/")).text())
+        page = await self.client.get("/home")
+        self.assertEqual(page.content_type, "text/html")
+        html = await page.text()
+        self.assertIn('href="./#playback"', html)
+        for name in ("home.css", "home.js", "home_stage.js"):
+            self.assertIn(f"./static/{name}", html)
+            response = await self.client.get("/static/" + name)
+            self.assertEqual(await response.read(), (STATIC_DIR / name).read_bytes())
+        self.assertEqual((await self.client.get("/static/home.html")).status, 404)
+
     async def test_ui_does_not_install_engine_routes(self):
         for path in ("/api/info", "/ws", "/json", "/static/missing.js", "/static/index.html"):
             with self.subTest(path=path):

@@ -38,6 +38,10 @@ async def handle_index(_req: web.Request) -> web.Response:
     return await _serve_asset("index.html", "text/html")
 
 
+async def handle_home(_req: web.Request) -> web.Response:
+    return await _serve_asset("home.html", "text/html")
+
+
 async def handle_static(req: web.Request) -> web.Response:
     filename = req.match_info["filename"]
     if "/" in filename or "\\" in filename or ".." in filename or "\x00" in filename:
@@ -50,4 +54,8 @@ async def handle_static(req: web.Request) -> web.Response:
 
 def attach_ui(app: web.Application) -> None:
     """Register the browser assets without opening listeners or starting an engine."""
-    app.add_routes([web.get("/", handle_index), web.get("/static/{filename}", handle_static)])
+    app.add_routes([
+        web.get("/", handle_index),
+        web.get("/home", handle_home),
+        web.get("/static/{filename}", handle_static),
+    ])
