@@ -138,6 +138,37 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                 await tree.command({"on": False})
             self.assertEqual(runtime.display_target(key), replacement)
 
+    async def test_assembly_routes_unnamed_channels_without_creating_persistent_output_ids(self):
+        registry = engine.DriverRegistry(builtins=("virtual",))
+        registry.register("panel", lambda config: VirtualDriver(2))
+        self.config.devices.append({"driver": "panel", "device_id": "panel"})
+        async with engine.EngineRuntime(self.config, drivers=registry) as runtime:
+            spec = dict(device_ids=["panel", "desk"], arrangement="interleaved")
+            result = await runtime.save_display(dict(name="Tree", assembly=spec),
+                                                revision=(await runtime.display_catalog())["revision"])
+            key = result["display_id"]
+            item, = [i for i in result["items"] if i["id"] == key]
+            self.assertEqual(item["device_ids"], ["panel", "desk"])
+            self.assertTrue(item["complete"])
+            self.assertEqual(result["groups"][0]["outputs"], [])
+            self.assertEqual(result["devices"][1]["outputs"], [])
+            self.assertNotIn("slot:", json.dumps(result))
+            self.assertNotIn("slot:", (self.config.data_dir / "displays.json").read_text())
+            for member in ("device:panel", "device:desk"):
+                self.assertIn(member, item["conflicts"])
+                with self.assertRaisesRegex(ValueError, "assigned to both"):
+                    await runtime.compile_displays([member, key])
+            with self.assertRaisesRegex(ValueError, "Invalid output ID"):
+                await runtime.save_display(dict(name="Pixel", kind="point", outputs=["slot:panel:0"],
+                                                points=[[0, 0, 0]]), revision=result["revision"])
+            plan = await runtime.compile_displays([key])
+            frames = {"panel": [None] * 2, "desk": [None] * 12}
+            plan.scatter([(i, 0, 0) for i in range(14)], frames)
+            self.assertEqual(frames["panel"], [(0, 0, 0), (2, 0, 0)])
+            self.assertEqual([rgb[0] for rgb in frames["desk"]], [1, 3, *range(4, 14)])
+        async with engine.EngineRuntime(self.config, drivers=registry) as runtime:
+            self.assertEqual((await runtime.compile_displays([key])).routes, plan.routes)
+
     async def test_whole_device_display_keeps_its_identity_across_legacy_edits_and_restart(self):
         self.config.devices.extend({"driver": "virtual", "device_id": k, "pixel_count": 2}
                                    for k in ("star", "path"))

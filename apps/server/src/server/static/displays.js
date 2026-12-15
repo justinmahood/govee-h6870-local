@@ -150,7 +150,7 @@ function createDisplays({ relUrl, openPlayback }) {
     const list = document.createDocumentFragment();
     if (!src?.outputs.length) {
       const empty = document.createElement('p');
-      empty.textContent = src ? 'This driver has no stable output IDs. You can preview the whole device.' : 'No sources available.';
+      empty.textContent = src ? 'Use Setup to combine whole devices. Individual outputs are unavailable for this display.' : 'No sources available.';
       list.append(empty);
     } else {
       src.outputs.forEach((key, index) => {

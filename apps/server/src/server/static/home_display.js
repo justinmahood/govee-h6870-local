@@ -101,7 +101,7 @@ function createDisplayEditor(request, refresh, canScan) {
       catalog = result;
       item = catalog.items.find(d => d.id === id);
       if (id && !item?.assembly) throw Error('This display is no longer available.');
-      devices = new Map(catalog.devices.filter(d => d.outputs.length).map(d => [d.device_id, d]));
+      devices = new Map(catalog.devices.map(d => [d.device_id, d]));
       ids = [...(item?.assembly.device_ids || [])];
       offsets = new Map(Object.entries(item?.assembly.offsets || {}));
       name.value = item?.name || '';

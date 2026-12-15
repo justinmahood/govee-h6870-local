@@ -15,6 +15,16 @@ if TYPE_CHECKING:
 VALID_ARRANGEMENTS = ("stacked", "interleaved", "side_by_side", "joint_camera_map")
 
 
+def assembly_outputs(members: list[dict], arrangement: str) -> list[str]:
+    """A mixed assembly only exposes outputs when every member can name them."""
+    if any(not member["outputs"] for member in members):
+        return []
+    outputs = [key for member in members for key in member["outputs"]]
+    if arrangement == "interleaved":
+        return interleave(outputs, [len(member["outputs"]) for member in members])
+    return outputs
+
+
 def validate_assembly_fields(values: dict[str, Any]) -> None:
     if values.keys() - {"name", "member_ids", "arrangement", "offsets"}:
         raise ValueError("Expected name, member_ids, arrangement or offsets")
@@ -144,9 +154,7 @@ class AssemblyLayout:
 
     def definition(self, display_id: str, name: str, sources: list[dict]) -> dict:
         """Use the same detached sources for both positions and channel bindings."""
-        outputs = [key for member in sources for key in member["outputs"]]
-        if self.arrangement == "interleaved":
-            outputs = interleave(outputs, self.sizes)
+        outputs = assembly_outputs(sources, self.arrangement)
         layout = replace(self, member_points=[m["points"] for m in sources])
         return {"id": display_id, "name": name, "kind": "cloud", "outputs": outputs,
                 "points": [list(p) for p in layout.base_render_points()]}

@@ -144,7 +144,7 @@ Replace with `PUT /api/displays/{id}` using the same fields. Delete with `DELETE
 
 ### Build a display from whole devices
 
-To keep a tree connected to its live strand layouts and joint camera map, send the following fields to `POST /api/displays`. Use the ordered device IDs from the catalog. Each member needs stable outputs.
+To keep a tree connected to its live strand layouts and joint camera map, send the following fields to `POST /api/displays`. Use the ordered device IDs from the catalog. Drivers without stable output IDs can participate as whole devices. For these displays the catalog returns an empty `outputs` list. Only the ordered devices are saved, and frame positions resolve from the current layout at playback.
 
 ```json
 {"revision":"catalog-revision","name":"Tree","assembly":{"device_ids":["lower","upper"],"arrangement":"stacked"}}
