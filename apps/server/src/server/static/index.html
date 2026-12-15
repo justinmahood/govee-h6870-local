@@ -111,6 +111,7 @@
           <button class="tab" role="tab" aria-selected="false" data-tab="mapper" type="button">
             3D Map &amp; Setup
           </button>
+          <button class="tab" role="tab" aria-selected="false" data-tab="displays" type="button">Displays</button>
         </nav>
       </div>
     </header>
@@ -583,17 +584,116 @@
       </div>
     </section>
 
+    <section id="tab-displays" class="panel" role="tabpanel">
+      <div class="display-toolbar row">
+        <h2>Displays</h2>
+        <select id="displayLibrary" aria-label="Saved display"></select>
+        <button type="button" class="sec" id="displayNew">New display</button>
+        <button type="button" class="ghost" id="displayReload">Reload</button>
+        <p class="card-sub">The top bar still controls the selected device or group.</p>
+      </div>
+      <div class="grid-2">
+        <section class="card">
+          <div class="card-hdr">
+            <h2>Choose lights</h2>
+            <span id="displayCount" class="count-badge"></span>
+          </div>
+          <fieldset id="displayFields" disabled>
+            <div class="display-fields">
+              <label>Display name<input id="displayName" type="text" maxlength="80" placeholder="e.g. Reading corner" autocomplete="off"></label>
+              <label>Shape<select id="displayKind">
+                <option value="cloud">Point cloud</option>
+                <option value="strip">Ordered strip</option>
+                <option value="point">Single light</option>
+              </select></label>
+            </div>
+            <label>Source device or group<select id="displaySource"></select></label>
+            <p class="card-sub">Combine lights from multiple sources. Choose a group to copy its arranged or scanned positions.</p>
+            <div class="row row-between">
+              <button type="button" id="displayAll" class="sec mini-btn">Add available</button>
+              <button type="button" id="displayClear" class="ghost mini-btn">Clear selection</button>
+            </div>
+            <div id="displayOutputs" role="group" aria-label="Source outputs"></div>
+          </fieldset>
+          <div class="row">
+            <button type="button" id="displaySave" disabled>Save display</button>
+            <button type="button" id="displayDiscard" class="sec" disabled>Discard edits</button>
+            <button type="button" id="displayDelete" class="warn" hidden>Delete</button>
+          </div>
+          <p class="status-line" id="displayStatus" role="status"></p>
+        </section>
+        <section class="card">
+          <div class="card-hdr">
+            <h2 id="displayTitle">Source layout</h2>
+            <span class="count-badge">Preview only</span>
+          </div>
+          <div class="display-stage">
+            <canvas id="displayCanvas" width="800" height="520" aria-label="3D display preview"></canvas>
+            <span>Drag to rotate</span>
+          </div>
+          <div class="row">
+            <select id="displayEffect" aria-label="Preview effect"></select>
+            <button type="button" id="displayPlay" disabled>Play preview</button>
+          </div>
+          <p id="displayPreviewHint" class="card-sub">Save a display to preview an effect without sending anything to the lights.</p>
+          <fieldset id="displaySamples" disabled>
+            <label>Display order<select id="displaySample"></select></label>
+            <div class="row">
+              <button type="button" id="displayEarlier" class="sec mini-btn">Move earlier</button>
+              <button type="button" id="displayLater" class="sec mini-btn">Move later</button>
+              <button type="button" id="displayRemove" class="ghost mini-btn">Remove light</button>
+            </div>
+            <div class="display-xyz">
+              <label>Left / right · X<input id="displayX" type="number" required step="any"></label>
+              <label>Back / front · Y<input id="displayY" type="number" required step="any"></label>
+              <label>Height · Z<input id="displayZ" type="number" required step="any"></label>
+            </div>
+          </fieldset>
+        </section>
+      </div>
+    </section>
+
     <!-- ============================================================ -->
     <!-- TAB 4: 3D MAP & SETUP                                        -->
     <!-- ============================================================ -->
     <section id="tab-mapper" class="panel" role="tabpanel">
       <div class="stack-col">
         <div id="mapGrid" class="grid-2">
+          <section class="card" id="positionEditor" hidden aria-labelledby="placementTitle">
+            <div class="card-hdr">
+              <div class="card-title-group">
+                <h2 id="placementTitle">Light positions</h2>
+                <p class="card-sub">Choose a light, then drag or tap to place it. Changes stay in the preview until you save.</p>
+              </div>
+              <span id="positionCount" class="count-badge"></span>
+            </div>
+            <div class="row position-picker">
+              <select id="positionLight" aria-label="Light to position"></select>
+              <button type="button" id="positionNext" class="sec">Next light</button>
+            </div>
+            <div class="position-stage">
+              <span>Back</span>
+              <div id="positionFloor" role="img" aria-label="Top view of the display"></div>
+              <span>Front</span>
+            </div>
+            <div class="position-fields">
+              <label>Left / right · X<input id="positionX" type="number" min="-1" max="1" step="any" required></label>
+              <label>Back / front · Y<input id="positionY" type="number" min="-1" max="1" step="any" required></label>
+              <label>Height · Z<input id="positionZ" type="number" min="0" max="1" step="any" required></label>
+            </div>
+            <label class="position-height">Floor<input id="positionHeight" type="range" min="0" max="1" step="0.01" aria-label="Height">Ceiling</label>
+            <div class="row">
+              <button id="positionSave" type="button" disabled>Save positions</button>
+              <button id="positionUndo" type="button" class="sec" disabled>Discard edits</button>
+              <button id="positionReset" type="button" class="ghost">Restore defaults</button>
+            </div>
+            <div id="positionStatus" class="status-line" role="status" aria-live="polite"></div>
+          </section>
           <!-- Current 3D Map Viewer -->
           <div class="card">
             <div class="card-hdr">
               <div class="card-title-group">
-                <h2>Current 3D LED Map</h2>
+                <h2 id="mapTitle">Current 3D LED Map</h2>
                 <p class="card-sub">Coordinates used by all 3D streams, visualizers, and xLights export</p>
               </div>
               <span id="mapSourceBadge" class="count-badge">Cone Spiral</span>
@@ -620,6 +720,7 @@
               <div class="row">
                 <button id="btnXmodel" class="sec" type="button">Download .xmodel</button>
                 <button id="btnMapJson" class="sec" type="button">Download .json</button>
+                <button data-jump="displays" class="sec" type="button">Open displays</button>
               </div>
               <button id="btnUseCone" class="sec" type="button">Revert to Cone Spiral</button>
             </div>
@@ -813,6 +914,8 @@
   <script src="./static/mapper_live.js"></script>
   <script src="./static/light_commands.js"></script>
   <script src="./static/driver_setup.js"></script>
+  <script src="./static/position_editor.js"></script>
+  <script src="./static/displays.js"></script>
   <script src="./static/app.js"></script>
 </body>
 </html>

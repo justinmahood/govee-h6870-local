@@ -110,6 +110,10 @@ print(preview.last_frame[:3])
 
 A driver can describe the display independently of calibration with `DeviceCapabilities(1, display_layout=DisplayLayout("point", ((0, 0, 0.5),)))`. A `point` has one position, a `strip` follows a path and an `area` places channels throughout a volume. Supply a position per logical pixel in frame order. X and Y range from −1 to 1, and height Z ranges from 0 to 1. Without an explicit layout the engine retains its strand and camera behavior.
 
+For editable positions, pass unique, stable `output_ids` to `DisplayLayout` in physical output order before reversal. Optional `labels` identify the lights in the editor. Keep IDs independent of display names, coordinates and reorderable frame indices. Hue uses the sorted set of Entertainment service IDs and segment indices for each channel. Missing or ambiguous bindings disable editing. Devices with camera calibration continue to use their own map workflow.
+
+The engine saves an entire placement by output ID in `layout_<device_id>.json` under the data directory. At registration it checks the driver, display kind and exact set of outputs, then resolves positions in frame order. A mismatched file remains available for recovery. A new revision invalidates previous edits after a save, reset, reversal or restart. See the [spatial lighting roadmap](SPATIAL.md) for the next steps.
+
 The [Hue adapter](../govee_h6870/hue.py) registers one `hue_area` through the application driver registry. It translates bridge heights from [−1, 1] to [0, 1] and keeps channel IDs in the client. The [standalone server](HUE.md) reads the pairing file outside the engine configuration. This keeps Hue imports and keys out of the rendering, engine and input packages.
 
 Drivers can declare the raw scan order with `DeviceCapabilities(60, calibration_layout=CalibrationLayout.one_to_one(60))`. A driver that lights LEDs 0 and 1 together and LED 2 separately uses `CalibrationLayout(3, ((0, 1), (2,)))`. The groups must cover every logical LED exactly once, before any user reversal. Omit the calibration count to derive it from this immutable mapping. An explicit count must match. To disable calibration, set the count to zero and clear the layout. Snapshots omit the mapping. A single member retains its layout in `DeviceCapabilities.combined()`. For multiple members the aggregate omits the layout and the engine consults each member separately. Drivers with a nonzero count implement both `prepare_calibration` and `write_calibration`. Count-only drivers retain the [legacy 250/243 mapping](../packages/engine/src/govee_h6870_engine/_legacy_calibration.py) for that exact pair of counts. This frozen layout also identifies maps saved before explicit layouts. An address-by-address test checks it against the control library. Other count-only configurations cannot start a scan or display patterns.
@@ -296,6 +300,8 @@ The package has no mandatory dependencies. Install `[server]` for HTTP, WebSocke
 | File under the data directory | Contents |
 | --- | --- |
 | `devices.json` | Stable strand IDs, names and geometry, physical addresses, SKUs and discovered hardware IDs, virtual `driver` and `pixel_count`, custom `driver` and JSON `options` |
+| `layout_<id>.json` | Local device position overrides keyed by output identity |
+| `displays.json` | Named point, strip and cloud definitions with local coordinates and opaque output bindings |
 | `settings_<id>.json` | Strand's live sync priority and facing angle (`front_yaw_deg`) |
 | `map_<id>.json` | Saved camera reconstruction for a strand |
 | `groups.json` | Group membership, arrangement, offsets and settings |

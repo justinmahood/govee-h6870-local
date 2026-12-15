@@ -13,6 +13,7 @@ from pathlib import Path
 import threading
 import time
 from typing import Any, Callable, Concatenate, ParamSpec, TypeVar
+from uuid import uuid4
 
 from .._async import post_to_loop
 from .._legacy_calibration import calibration_layout_for
@@ -35,6 +36,7 @@ from .driver_registry import DriverDiscovery, DriverRegistry, close_after_failur
 from .events import EventBuffer
 from .groups import GroupEdit, StrandGroup
 from .pacing import FramePacer
+from .placement import DisplayPlacement
 from .presets import PresetStore
 from .readback import ReadbackState, read_status
 from .recovery import RecoveryEdit, RecoveryPlan, RecoveryPolicy, observe_reply, plan_edit, valid_deadline
@@ -168,6 +170,10 @@ class ManagedDevice:
         self._map_meta: dict[str, Any] = {}
         self.has_camera_map: bool = False
         self.front_yaw_deg: int = 0
+        layout = self.capabilities.display_layout
+        self._placement = None
+        if layout and layout.output_ids and calibration_layout_for(self.capabilities) is None:
+            self._placement = DisplayPlacement(data_dir, self.id, self.driver_type, layout)
         self.points_3d: list[Point3D] = self._load_points_3d()
 
         self._settings_file = data_dir / f"settings_{device_id}.json"
@@ -231,9 +237,11 @@ class ManagedDevice:
         return layout.kind if layout else "strand"
 
     def _default_points(self) -> list[Point3D]:
+        if self._placement:
+            return self._placement.points(self.reverse)
         layout = self.capabilities.display_layout
         if layout is not None:
-            return list(layout.points)
+            return list(reversed(layout.points)) if self.reverse else list(layout.points)
         return generate_cone_spiral(self._output.pixel_count, turns=self.turns, top_down=self.top_down)
 
     def _load_points_3d(self) -> list[Point3D]:
@@ -440,6 +448,7 @@ class ManagedDevice:
             "sku": self.sku,
             "driver": self.driver_type,
             "display_type": self.display_type,
+            **({"layout_revision": self._placement.revision} if self._placement else {}),
             "capabilities": controls,
             "reachable": self.reachable,
             "last_seen": self.last_seen,
@@ -497,7 +506,7 @@ class ManagedDevice:
 
     def _start_stream(self, effect_name: str, *, preset: EffectPreset | None = None) -> None:
         self._stop_stream()
-        base_pts = list(self.points_3d)
+        base_pts = self.points_3d
         last_yaw = self.front_yaw_deg
         live_pts = rotate_points_z(base_pts, last_yaw)
         if effect_name in STREAM_EFFECTS:
@@ -538,9 +547,10 @@ class ManagedDevice:
             self._notify()
 
         def step(elapsed: float) -> float:
-            nonlocal last_yaw
+            nonlocal last_yaw, base_pts
             cur_yaw = self.front_yaw_deg
-            if cur_yaw != last_yaw:
+            if self.points_3d is not base_pts or cur_yaw != last_yaw:
+                base_pts = self.points_3d
                 live_pts[:] = rotate_points_z(base_pts, cur_yaw)
                 last_yaw = cur_yaw
             leds = renderer(elapsed)
@@ -1258,6 +1268,15 @@ class ManagedDevice:
         self._notify()
 
     @serialized
+    def set_layout(self, revision: str, points: list | tuple | None) -> dict[str, Any]:
+        if self._closed or not self._placement:
+            raise ValueError("This device does not support editable output positions")
+        self._placement.edit(revision, points, self.reverse)
+        self.points_3d = self._placement.points(self.reverse)
+        self._notify()
+        return self.get_map_info()
+
+    @serialized
     def get_map_info(self) -> dict[str, Any]:
         obs = self._map_meta.get("observed_views") or []
         leds = [
@@ -1270,11 +1289,15 @@ class ManagedDevice:
             }
             for i, (x, y, z) in enumerate(self.points_3d)
         ]
+        source = "camera" if self.has_camera_map else ("driver" if self.capabilities.display_layout else "cone")
+        if self._placement and self._placement.saved:
+            source = "engine"
         return {
             "device_id": self.id,
             "name": self.name,
             "display_type": self.display_type,
-            "source": "camera" if self.has_camera_map else ("driver" if self.capabilities.display_layout else "cone"),
+            "source": source,
+            **({"placement": self._placement.info(self.reverse)} if self._placement else {}),
             "has_camera_map": self.has_camera_map,
             "led_count": len(leds),
             **camera_metadata(self._map_meta),
@@ -1312,8 +1335,12 @@ class ManagedDevice:
             if not cleaned:
                 raise ValueError("Strand name cannot be empty")
             self.name = cleaned[:80]
-        if reverse is not None:
+        if reverse is not None and bool(reverse) != self.reverse:
             self.reverse = bool(reverse)
+            if self._placement:
+                self._placement.revision = uuid4().hex
+            if not self.has_camera_map and self.capabilities.display_layout is not None:
+                self.points_3d = self._default_points()
         if turns is not None:
             t_val = max(1.0, min(40.0, float(turns)))
             if t_val != self.turns:

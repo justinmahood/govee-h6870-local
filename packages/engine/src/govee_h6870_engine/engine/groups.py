@@ -487,7 +487,7 @@ class StrandGroup:
         retry_after: dict[str, float] = {}
 
         def step(elapsed: float) -> float | None:
-            nonlocal last_yaw
+            nonlocal last_yaw, layout, base_pts
             cur_devs = self.members()
             if self._closed or cur_devs != devs or spans[-1].stop != len(pts):
                 # Inventory edits own the next worker and its state. This
@@ -495,7 +495,13 @@ class StrandGroup:
                 pacer.stop()
                 return None
             cur_yaw = self.front_yaw_deg
-            if cur_yaw != last_yaw:
+            # Position lists are replaced atomically. Recompose only on an
+            # edit and keep the running stream, channel routing and phase.
+            changed = any(d.points_3d is not old for d, old in zip(devs, layout.member_points))
+            if changed:
+                layout = replace(layout, member_points=[d.points_3d for d in devs])
+                base_pts = layout.base_render_points()
+            if changed or cur_yaw != last_yaw:
                 pts[:] = rotate_points_z(base_pts, cur_yaw)
                 last_yaw = cur_yaw
             frame = layout.to_physical_frame(renderer(elapsed))

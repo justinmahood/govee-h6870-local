@@ -40,7 +40,7 @@ govee-h6870-server --host 127.0.0.1 --config ./hue-test/options.json \
 
 Open [the local UI](http://127.0.0.1:8099). The area should appear under its Hue name after startup discovery. If you disabled startup discovery, use **Discover devices** or send `POST /api/discover` with `{"driver":"hue_area"}`. The server reads the selected area from the paired bridge. HTTP clients cannot supply another address, key or area.
 
-1. Check the point count and positions under **3D Map & Setup**. Several channels can share one position. A spatial effect can then give them the same color even though each channel is independently addressable.
+1. Check the point count and positions under **3D Map & Setup**. Several channels can share one position. A spatial effect can then give them the same color even though each channel is independently addressable. Use [Light positions](USER_GUIDE.md#place-individual-lights) to separate them.
 2. Set a low brightness and a solid color. Confirm that only the selected lights respond.
 3. Start a slow animation, then stop it. Verify the solid color returns, power off, and check that `list` reports the area idle.
 
@@ -51,7 +51,8 @@ To mix devices, omit `--builtin-drivers none` and use the same two environment v
 ## Behavior and limits
 
 - Static commands use local HTTPS. Animations and live input use [Hue Entertainment](https://developers.meethue.com/new-hue-api/) over DTLS. An active session reuses the sender for subsequent frames. The driver checks for a busy bridge before starting and checks the active application before sending a stop command.
-- Position or membership changes require a server restart. Saved devices need their original driver configuration and a reachable bridge on startup. To switch areas, remove the old device before changing the environment variables or use a fresh data directory.
+- Edits in **Light positions** take effect when saved, including during a stream. Restart the server to import changes made in the Hue app. The engine matches saved positions by service and segment, so a channel number or name change alone preserves them. Choose **Restore defaults** to use the imported positions again. If the Bridge supplies ambiguous or missing output identities, the map is read-only.
+- Saved devices need their original driver configuration and a reachable bridge on startup. To switch areas, remove the old device before changing the environment variables or use a fresh data directory.
 - A certificate mismatch requires verifying the device and pairing again to a new file. If the bridge IP changes, verify its new address and update only the `host` in your private file. Keep the pinned fingerprint.
 - The UI reports the engine's requested state. There is no aggregate bulb readback, white-temperature control, camera calibration or Hue scene selection in this driver. Supervisor app pairing and individual bulb registration are outside this first version.
 

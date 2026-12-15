@@ -1,6 +1,7 @@
 """Drive the server and engine with synthetic Hue resources and a recording transport."""
 
 import asyncio
+from dataclasses import replace
 from importlib.util import find_spec
 import json
 import os
@@ -261,6 +262,76 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([row["id"] for row in info["devices"]], [DEVICE_ID])
         for call in self.bridge.area.call_args_list:
             self.assertEqual(call.args, (AREA.id,))
+        self.bridge.stop.assert_not_called()
+
+    async def test_layout_is_local_and_survives_hue_channel_renumbering(self):
+        channels = tuple(replace(ch, position=(0, 0, 0), members=((AREA.light_ids[0], i),))
+                         for i, ch in enumerate(AREA.channels))
+        self.bridge.area.return_value = replace(AREA, channels=channels)
+        self.bridge.channel_labels.return_value = ("Desk", "Shelf")
+        drivers = DriverRegistry()
+        register_hue_area(drivers, self.bridge, AREA.id)
+        base = f"/api/devices/{DEVICE_ID}"
+        async with TestClient(TestServer(create_app(self.config, drivers=drivers))) as client:
+            await client.post("/api/discover", json={"driver": "hue_area"})
+            info = await (await client.get(base + "/map")).json()
+            self.assertEqual(info["placement"]["labels"], ["Desk", "Shelf"])
+            self.assertNotIn(AREA.light_ids[0], json.dumps(info))
+            body = {"points": [[-0.9, 0, 1], [0.7, 0, 0.4]], "revision": info["placement"]["revision"]}
+            for invalid in ({}, {"revision": body["revision"]}, {**body, "points": [1, 2]}):
+                self.assertEqual((await client.put(base + "/layout", json=invalid)).status, 400)
+            with patch("govee_h6870.engine.placement.atomic_write_json", side_effect=OSError):
+                self.assertEqual((await client.put(base + "/layout", json=body)).status, 500)
+            self.assertEqual(await (await client.get(base + "/map")).json(), info)
+            saved = await (await client.put(base + "/layout", json=body)).json()
+            self.assertEqual(saved["source"], "engine")
+            self.assertEqual((await client.put(base + "/layout", json=body)).status, 409)
+        self.bridge.area.return_value = replace(AREA, channels=(
+            replace(channels[1], id=1), replace(channels[0], id=3)))
+        self.bridge.channel_labels.return_value = ("Shelf", "Desk")
+        async with TestClient(TestServer(create_app(self.config, drivers=drivers))) as client:
+            info = await (await client.get(base + "/map")).json()
+            self.assertEqual([p["x"] for p in info["leds"]], [0.7, -0.9])
+            reset = {"points": None, "revision": info["placement"]["revision"]}
+            restored = await (await client.put(base + "/layout", json=reset)).json()
+            self.assertEqual(restored["source"], "driver")
+            self.assertEqual([p["x"] for p in restored["leds"]], [0, 0])
+        self.bridge.set_lights.assert_not_called()
+        self.bridge.start.assert_not_called()
+        self.bridge.stop.assert_not_called()
+
+    async def test_named_fixture_follows_renumbering_and_flags_replacement(self):
+        channels = tuple(replace(ch, members=((AREA.light_ids[0], i),)) for i, ch in enumerate(AREA.channels))
+        self.bridge.area.return_value = replace(AREA, channels=channels)
+        self.bridge.channel_labels.return_value = ("Desk", "Shelf")
+        drivers = DriverRegistry()
+        register_hue_area(drivers, self.bridge, AREA.id)
+        self.config.auto_discover = True
+        async with TestClient(TestServer(create_app(self.config, drivers=drivers))) as client:
+            catalog = await (await client.get("/api/displays")).json()
+            room, = catalog["devices"]
+            self.assertEqual(room["labels"], ["Desk", "Shelf"])
+            self.assertNotIn(AREA.light_ids[0], json.dumps(catalog))
+            response = await client.post("/api/displays", json={
+                "revision": catalog["revision"], "name": "Desk", "kind": "point",
+                "outputs": room["outputs"][:1], "points": [[0.1, 0.2, 0.3]],
+            })
+            self.assertEqual(response.status, 201)
+            key = (await response.json())["display_id"]
+        self.bridge.area.return_value = replace(AREA, channels=(replace(channels[1], id=1), replace(channels[0], id=5)))
+        self.bridge.channel_labels.return_value = ("Books", "Renamed")
+        app = create_app(self.config, drivers=drivers)
+        async with TestClient(TestServer(app)):
+            plan = await app[KEY_RUNTIME].compile_displays([key])
+            self.assertEqual(plan.points, ((0.1, 0.2, 0.3),))
+            self.assertEqual(plan.routes, ((DEVICE_ID, 2, ((0, 1),)),))
+        self.bridge.area.return_value = replace(AREA, channels=(
+            replace(channels[0], members=((str(UUID(int=77)), 0),)), channels[1]))
+        async with TestClient(TestServer(create_app(self.config, drivers=drivers))) as client:
+            catalog = await (await client.get("/api/displays")).json()
+            self.assertEqual(catalog["displays"][0]["missing"], [0])
+        self.bridge.set_lights.assert_not_called()
+        self.bridge.start.assert_not_called()
         self.bridge.stop.assert_not_called()
 
     async def test_engine_uses_channel_count_and_restores_solid_after_live_input(self):

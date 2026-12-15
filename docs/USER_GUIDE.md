@@ -17,6 +17,30 @@ If you have a [virtual tree](STANDALONE.md#try-a-virtual-tree), start at step 3 
 
 **Add a device** lists the drivers enabled by the host. If the host provides an [application driver](../apps/server/README.md#register-a-custom-driver), enter a stable device ID and the settings it requests. Some drivers accept a JSON object. The engine stores options in plain text, so keep credentials out of the form. If several drivers support discovery, use **Scan selected driver** for one or **Discover devices** for all.
 
+## Place individual lights
+
+Select a display with identifiable outputs, such as a [Hue Entertainment area](HUE.md). Open **3D Map & Setup → Light positions**. You can also open the server URL with `/#mapper` at the end. Camera-calibrated devices keep their existing scan controls.
+
+1. Choose the light by name. If several share one spot, use **Next light** to step through them. Each number in the grid matches the number in the menu.
+2. Tap the grid to place the selected light, or drag an existing dot. The top is the back of the display. Move the height slider from floor to ceiling. For exact placement use X and Y from −1 to 1 and Z from 0 to 1.
+3. Check the white ring around the selected light in the 3D preview. Edits stay in this browser until you choose **Save positions**. **Discard edits** returns to the last saved layout.
+4. Save to apply the positions to engine effects, including a running spatial effect. **Restore defaults** removes the local override after confirmation. Neither operation changes the vendor's configuration or the order of external RGB frames.
+
+If another editor saved first, discard your draft to reload its layout. If the set of physical outputs changed, the engine uses the driver defaults and retains the incompatible file until you explicitly reset it.
+
+## Build a display
+
+Open **Displays** or add `/#displays` to the server URL. A display is a set of lights with its own positions and order. Previewing a display leaves the physical lights alone. The power, brightness and stop controls in the top bar still act on the selected device or group.
+
+1. Choose **New display** and name it. Pick **Single light** for a bulb, **Ordered strip** for a path or **Point cloud** for a tree or cluster of lights.
+2. Select a **Source device or group**. Check the lights you want or choose **Add available**. Switch sources to add lights from another device. A greyed-out light belongs to the display named beside it.
+3. Choose a sample under **Display order**. Change its local coordinates or move it earlier or later in the path. Drag the preview to rotate. A multiplier beside a dot means several lights share its position.
+4. Choose **Save display**, select an effect and press **Play preview**. The engine renders a four-second clip. **Spin** follows the angle around the center, **Rings** uses height and **Rainbow** follows output order.
+
+To copy a calibrated two-strand tree, choose the **group** as the source and select **Add available**. This copies the joint scan. Adding the strands separately uses their individual maps instead. For Hue, select individual Entertainment channels to build several displays within one area.
+
+Saved displays retain their positions when you change the original device or group. If a light disappears, use **Display order** to remove the missing output and add a replacement. Deleting a display frees its outputs and preserves the device, group and calibration. Live playback continues through the existing device and group controls.
+
 ## Try a scene and a stream
 
 | Try this | What to expect |

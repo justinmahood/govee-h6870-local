@@ -9,10 +9,12 @@ from .camera_map import CalibrationConflictError
 from .config import EngineConfig, atomic_write_json, atomic_write_text, parse_cli_args
 from .designer import DesignerFrame, DesignerSession
 from .device_manager import DeviceManager, H6870Device, ManagedDevice
+from .displays import DisplayPlan
 from .driver_registry import DriverDiscovery, DriverFactory, DriverInfo, DriverOption, DriverRegistry, DriverValidator
 from .groups import GroupCommandError
 from .inputs import AudioInput, AudioSource, PixelInput, PixelTarget
 from .live_calibration import LiveCalibrationSession
+from .placement import LayoutConflictError
 from .presets import PresetCatalog, PresetChange, PresetStore
 from .recovery import RecoveryEdit, RecoveryPlan, RecoveryPolicy
 from .registration import DriverConfig, validate_device_entry
@@ -37,6 +39,7 @@ __all__ = [
     "DeviceDriver",
     "DeviceManager",
     "DisplayLayout",
+    "DisplayPlan",
     "DriverConfig",
     "DriverDiscovery",
     "DriverFactory",
@@ -55,6 +58,7 @@ __all__ = [
     "GroupCommandError",
     "H6870Device",
     "LiveCalibrationSession",
+    "LayoutConflictError",
     "ManagedDevice",
     "PixelInput",
     "PixelTarget",

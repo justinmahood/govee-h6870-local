@@ -157,6 +157,25 @@ class TestHueArea(unittest.TestCase):
             "on": {"on": True}, "dimming": {"brightness": 50}, "color": {"xy": {"x": 0.1, "y": 0.2}},
         }) for i in (BULB, STRIP)])
 
+    def test_channel_members_disambiguate_coincident_strip_segments(self):
+        raw = self.resources[0]
+        for ch in raw["channels"]:
+            ch["position"] = dict(x=0, y=0, z=0)
+            ch["members"] = [{"service": {"rid": STRIP, "rtype": "entertainment"}, "index": ch["channel_id"]}]
+        self.devices = [
+            {"metadata": {"name": "Empty"}, "services": None},
+            {"metadata": {"name": "Bad"}, "services": [{"rid": "not-a-uuid", "rtype": "entertainment"}]},
+            {"metadata": {"name": "Shelf"}, "services": [{"rid": STRIP.upper(), "rtype": "entertainment"}]},
+        ]
+        area = self.bridge.area(ROOM)
+        self.assertEqual(area.channels[0].members, ((STRIP, 0),))
+        self.assertEqual(self.bridge.channel_labels(area), ("Shelf · Channel 0", "Shelf · Channel 2", "Shelf · Channel 7"))
+        a, b = raw["channels"][:2]
+        a["members"], b["members"] = b["members"], a["members"]
+        with self.assertRaisesRegex(hue.HueError, "layout changed"):
+            self.bridge.set_lights(area, on=True)
+        self.assertFalse(self.puts)
+
     def test_service_fallback(self):
         del self.resources[0]["light_services"]
         self.devices = [{"services": [{"rtype": "entertainment", "rid": service},
