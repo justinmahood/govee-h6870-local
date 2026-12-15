@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 import hashlib
 import json
 import logging
@@ -15,7 +15,6 @@ from uuid import uuid4
 
 from ..rendering import PALETTES, Frame, Point3D, RGB
 from ..rendering.audio import SpatialMusicRenderer
-from ..rendering.geometry import interleave
 from .animations import FIXED_COLORS, STREAM_NAMES, WAVE, Animation, EffectStyle
 from .commands import MAX_CUSTOM_COLORS
 from .config import atomic_write_json
@@ -111,14 +110,7 @@ def _sources(manager: DeviceManager) -> tuple[list[dict], list[dict]]:
                 members = [devices[d.id] for d in layout.devices]
                 if not members or any(not m["outputs"] for m in members):
                     continue
-                outputs = [key for m in members for key in m["outputs"]]
-                if layout.arrangement == "interleaved":
-                    outputs = interleave(outputs, layout.sizes)
-                # Use the same device snapshots for positions and bindings. A joint
-                # camera map already stores its own points in member block order.
-                layout = replace(layout, member_points=[m["points"] for m in members])
-                groups.append({"id": "group:" + group.id, "name": group.name, "kind": "cloud",
-                               "outputs": outputs, "points": [list(p) for p in layout.base_render_points()]})
+                groups.append(layout.definition("group:" + group.id, group.name, members))
     return list(devices.values()), groups
 
 

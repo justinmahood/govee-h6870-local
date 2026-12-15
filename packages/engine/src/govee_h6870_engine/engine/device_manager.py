@@ -1874,7 +1874,7 @@ class DeviceManager:
             rows = [g.to_storage_dict() for g in groups]
             for group, row in zip(groups, rows):
                 if group in changes:
-                    row.update(changes[group].fields())
+                    row.update(changes[group].assembly.storage_fields())
             atomic_write_json(self._groups_file(), rows)
             # No delayed preference save can write the previous layout back
             # between the file replacement and the in-memory swap.

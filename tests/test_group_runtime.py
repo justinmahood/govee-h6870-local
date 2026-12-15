@@ -109,8 +109,27 @@ class TestGroupRuntime(unittest.TestCase):
                     self.group.calibration_members()
 
     def test_missing_second_member_clears_the_remaining_calibration_layout(self):
-        self.group.member_ids = [self.left.id, "missing"]
+        self.group.commit_edit(self.group.plan_edit([self.left.id, "missing"]))
         self.assertEqual(self.group.to_dict()["capabilities"]["calibration_pixel_count"], 0)
+
+    def test_display_assembly_is_published_only_after_a_successful_layout_save(self):
+        original = self.group.assembly
+        edit = {"name": "Tree", "member_ids": self.ids[::-1], "arrangement": "side_by_side",
+                "offsets": {self.left.id: [1, 0, 0]}}
+        with patch("govee_h6870.engine.device_manager.atomic_write_json", side_effect=OSError("full")):
+            with self.assertRaises(OSError):
+                self.manager.update_group(self.gid, edit)
+        self.assertIs(self.group.assembly, original)
+        self.manager.update_group(self.gid, edit)
+        self.assertEqual(original.device_ids, self.ids)
+        self.assertEqual(self.group.assembly.storage_fields(), edit)
+        self.assertEqual(self.group.layout_snapshot().devices, [self.right, self.left])
+        self.group.to_storage_dict()["offsets"][self.left.id][0] = 7
+        self.assertEqual(self.group.assembly.storage_fields(), edit)
+        self.manager.close_all()
+        restored = self.start().groups[self.gid]
+        self.assertEqual(restored.assembly.storage_fields(), edit)
+        self.assertEqual(restored.points_3d, self.group.assembly.layout([self.right, self.left]).points_3d())
 
     def test_solve_releases_group_lock_and_cannot_overwrite_a_new_scan(self):
         entered, release = threading.Event(), threading.Event()
