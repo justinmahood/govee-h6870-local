@@ -118,7 +118,7 @@ Use `point` for one sample, `strip` for an ordered path and `cloud` for a collec
 
 Replace with `PUT /api/displays/{id}` using the same fields. Delete with `DELETE /api/displays/{id}` and a JSON body containing just `revision`. Success returns the refreshed catalog plus `display_id`. A `displays_update` WebSocket event carries the new revision. Refresh before retrying a stale edit (409). Invalid, overlapping or unresolved bindings return 400. Missing saved IDs return 404.
 
-`GET /api/displays/{id}/preview?revision=…&effect=…` renders four seconds of the selected effect. URL-encode the name and use the current catalog revision. The response is packed RGB bytes in display order, three bytes per sample per frame. No output session opens. Continue to use device and group endpoints for live commands.
+`GET /api/displays/{id}/preview?revision=…&effect=…` renders four seconds of the selected effect. URL-encode the name and use the current catalog revision. The response is packed RGB bytes in display order, three bytes per sample per frame. No output session opens. Use [coordinated playback](#coordinated-playback) to play a logical display live.
 
 ## Spaces
 
@@ -152,6 +152,22 @@ Add an optional `placements` object to a space. Keys are selected display IDs. E
 ```
 
 The JSON response contains `revision`, metric `points` and ordered `members` with the effective transform, sample `start` and `count` for each display. Add an `effect` from the catalog's `preview_effects` to the same request to receive four seconds of packed RGB instead. The clip uses the same order and `preview_fps`. An outdated revision returns 409. Neither request changes playback or saves the selection.
+
+An unsaved selection can contain just one display. The JSON layout also lists `outputs` with the `device_id` and the `selected` and `total` slot counts for each affected device. For the effect identified by `wave_effect` you can set `speed_mps` to a positive number up to 100. It defaults to 1. Both preview and live playback use this speed.
+
+### Coordinated playback
+
+`POST /api/spaces/playback` sends **live frames**. Use the same body as an effect preview, including an explicit `effect` and the current space catalog `revision`. Supply either a saved `space_id` or temporary `display_ids` with optional `placements`.
+
+```json
+{"revision":"space-catalog-revision","display_ids":["device:tree","device:strip"],"effect":"Wave · 1 m/s","speed_mps":2}
+```
+
+The wave name is the catalog identifier. The example overrides the default speed to 2 m/s. If any controller has unselected slots, playback requires `blackout_unselected: true`. Those slots receive black throughout playback. Check the preview counts and ask the operator first.
+
+Start returns 202 with a `session_id`. Read `GET /api/spaces/playback` on reconnect and listen for `space_playback_update` WebSocket events on transitions. Status is `idle` before the first session. A session progresses from `starting` to `playing` once every device has received a frame, then through `stopping` to `stopped` or `failed`. Check `error` for a failure and `frames` for delivery counts keyed by device. The session keeps its original placement until stopped, even if the space is edited or deleted.
+
+Send `DELETE /api/spaces/playback` with `{"session_id":"space:…"}` to stop the session and wait for cleanup. A browser disconnect leaves playback running. Stop needs no catalog revision. An incorrect session ID, competing start, stale catalog or busy device returns 409. Invalid input returns 400 and a missing saved space returns 404. Driver failures after acceptance appear in session status. See [playback behavior](SPATIAL.md#placement-in-a-space) for takeover and restoration behavior.
 
 ## Device registration and discovery
 

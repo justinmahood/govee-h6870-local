@@ -193,6 +193,51 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(rendered, clip)
             self.assertFalse(any(d["on"] for d in (await (await client.get("/api/info")).json())["devices"]))
 
+    async def test_space_playback_rejects_stale_clients_and_keeps_stop_available(self):
+        self.registry = DriverRegistry(builtins=("virtual",))
+        self.config.devices = [{"driver": "virtual", "device_id": name, "pixel_count": 1}
+                               for name in ("path", "arch")]
+        url = "/api/spaces/playback"
+        async with self.client() as client:
+            catalog = await (await client.get("/api/spaces")).json()
+            self.assertEqual(await (await client.get(url)).json(), {"state": "idle"})
+            ids = [d["id"] for d in catalog["displays"]]
+            draft = dict(display_ids=ids, revision=catalog["revision"],
+                         placements={ids[0]: {"position": [0, 0, 1]}, ids[1]: {"position": [1, 0, 1]}})
+            layout = await (await client.post("/api/spaces/preview", json=draft)).json()
+            self.assertEqual(layout["outputs"], [dict(device_id=k, selected=1, total=1) for k in ("path", "arch")])
+            body = dict(draft, effect=catalog["wave_effect"], speed_mps=2)
+            clip = await (await client.post("/api/spaces/preview", json=body)).read()
+            for bad in (draft, dict(body, effect="3D: Spin"), dict(body, revision=None),
+                        dict(body, speed_mps=None), dict(body, speed_mps=True), dict(body, space_id="fake"),
+                        dict(body, blackout_unselected="true"), dict(body, bad=1)):
+                self.assertEqual((await client.post(url, json=bad)).status, 400)
+            self.assertEqual((await client.post(url, json=dict(body, revision="old"))).status, 409)
+            saved = await (await client.post("/api/spaces", json=dict(draft, name="Yard"))).json()
+            target = dict(space_id=saved["space_id"], revision=saved["revision"], effect=body["effect"])
+            self.assertEqual((await client.post(url, json=dict(target, space_id="missing"))).status, 404)
+            slower = await (await client.post("/api/spaces/preview", json=target)).read()
+            self.assertNotEqual(slower, clip)
+            self.assertEqual(clip[6:12], slower[12:18])
+            async with client.ws_connect("/ws") as ws:
+                await ws.receive_json()
+                response = await client.post(url, json=target)
+                self.assertEqual(response.status, 202)
+                session = await response.json()
+                for state in ("starting", "playing"):
+                    while (event := await ws.receive_json(timeout=3))["type"] != "space_playback_update":
+                        pass
+                    self.assertEqual((event["state"], event["session_id"]), (state, session["session_id"]))
+                self.assertEqual((await client.post(url, json=target)).status, 409)
+                self.assertEqual((await client.delete(url, json={"session_id": "old"})).status, 409)
+                self.assertEqual((await client.delete(url, json=target)).status, 400)
+                (self.config.data_dir / "spaces.json").write_text("broken catalog")
+                active = await (await client.get(url)).json()
+                self.assertEqual(active["state"], "playing")
+                self.assertEqual(active["display_ids"], ids)
+                stopped = await client.delete(url, json={"session_id": active["session_id"]})
+                self.assertEqual((await stopped.json())["state"], "stopped")
+
     async def test_bad_space_file_is_isolated_from_displays(self):
         path = self.config.data_dir / "spaces.json"
         path.write_text('{"version":2,"spaces":[]}')

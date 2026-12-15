@@ -353,27 +353,45 @@ def create_app(
             return web.json_response({"error": "Could not read or save the display catalog"}, status=500)
 
     async def handle_spaces(req: web.Request) -> web.Response:
+        playback = req.match_info.route.name == "space-playback"
+        uncached = {"Cache-Control": "no-store"}
         try:
             if req.method in ("GET", "HEAD"):
+                if playback:
+                    return web.json_response(await runtime.space_playback(), headers=uncached)
                 return web.json_response(await runtime.space_catalog())
             body = await _json_object(req)
+            if playback and req.method == "DELETE":
+                if body.keys() != {"session_id"}:
+                    raise ValueError("Expected only the playback session ID")
+                return web.json_response(await runtime.stop_space(body["session_id"]), headers=uncached)
             revision = body.pop("revision", None)
-            if req.match_info.route.name == "space-preview":
+            if playback or req.match_info.route.name == "space-preview":
                 if not revision:
                     raise ValueError("Provide the space catalog revision")
                 effect = body.pop("effect", None)
+                if playback and not isinstance(effect, str):
+                    raise ValueError("Choose an effect for playback")
+                if "speed_mps" in body and (not effect or body["speed_mps"] is None):
+                    raise ValueError("Specify a numeric speed with a wave effect")
+                speed = body.pop("speed_mps", None)
+                blackout = body.pop("blackout_unselected", False) if playback else False
                 selection = body
                 if "space_id" in body:
                     if len(body) != 1 or not isinstance(body["space_id"], str):
                         raise ValueError("Choose a saved space or a temporary selection")
                     selection = body["space_id"]
+                if playback:
+                    session = await runtime.start_space(selection, revision=revision, effect=effect,
+                                                        speed_mps=speed, blackout_unselected=blackout)
+                    return web.json_response(session, status=202, headers=uncached)
                 async with preview_slot:
                     plan = await runtime.compile_space(selection, revision=revision)
                     if effect is None:
                         return web.json_response(plan.layout())
-                    clip = await drain(asyncio.to_thread(plan.preview, effect))
+                    clip = await drain(asyncio.to_thread(plan.preview, effect, speed_mps=speed))
                 return web.Response(body=clip, content_type="application/octet-stream",
-                                    headers={"Cache-Control": "no-store"})
+                                    headers=uncached)
             if req.method == "DELETE":
                 if body:
                     raise ValueError("Expected only the space catalog revision")
@@ -654,6 +672,9 @@ def create_app(
             web.get("/api/spaces", handle_spaces),
             web.post("/api/spaces", handle_spaces),
             web.post("/api/spaces/preview", handle_spaces, name="space-preview"),
+            web.get("/api/spaces/playback", handle_spaces, name="space-playback"),
+            web.post("/api/spaces/playback", handle_spaces, name="space-playback"),
+            web.delete("/api/spaces/playback", handle_spaces, name="space-playback"),
             web.put("/api/spaces/{id}", handle_spaces),
             web.delete("/api/spaces/{id}", handle_spaces),
             web.get("/api/groups", handle_groups),
