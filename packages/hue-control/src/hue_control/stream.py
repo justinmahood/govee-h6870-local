@@ -38,6 +38,7 @@ class HueStream:
         self._command = LightColorCommand
         self._sender = None
         self._owner: str | None = None
+        self._finished = False
 
     @property
     def connected(self) -> bool:
@@ -49,6 +50,7 @@ class HueStream:
         self.close()
         key = self._bridge.pairing
         self._sender = self._factory()
+        self._finished = False
         self._owner = self._bridge.start(self._area)
         try:
             self._sender.connect(key.host, key.username, key.clientkey, self._area.id)
@@ -61,7 +63,7 @@ class HueStream:
 
     def write_channels(self, frame: Sequence[tuple[tuple[int, int, int], int]]) -> None:
         """Keep independent fixture brightness at Hue's full 16-bit precision."""
-        if not self.connected:
+        if not self.connected or self._finished:
             raise HueError("Hue Entertainment stream is not connected")
         if len(frame) != len(self._area.channels):
             raise ValueError("Invalid Hue frame length")
@@ -84,6 +86,7 @@ class HueStream:
             raise ValueError("Invalid Hue frame length")
         lights = [(ch.id, state) for ch, state in zip(self._area.channels, states) if state is not None]
         if lights and self.connected and hasattr(type(self._sender), "finish_native_xy"):
+            self._finished = True
             try:
                 self._sender.finish_native_xy(lights)
             except Exception:
@@ -104,3 +107,4 @@ class HueStream:
                     self._bridge.stop(self._area, owner)
                 finally:
                     self._owner = None
+                    self._finished = False

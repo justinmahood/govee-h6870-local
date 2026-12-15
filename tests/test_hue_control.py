@@ -291,6 +291,87 @@ class TestHueArea(unittest.TestCase):
                 patch.object(hue.stream, "version", return_value="0.7.1"):
             self.assertIs(hue.stream._sender_type(), sdk.HueDtlsStreamer)
 
+    def test_finish_native_xy_keeps_xy_mode_and_encoding_for_late_sender_ticks(self):
+        import importlib
+        import types
+
+        class FakeColorMode:
+            RGB = 0
+            XY = 1
+
+        class FakeCommand:
+            def __init__(self, channel_id, red, green, blue):
+                self.channel_id = channel_id
+                self.red = red
+                self.green = green
+                self.blue = blue
+
+        class FakeStreamer:
+            def __init__(self):
+                self.color_mode = FakeColorMode.RGB
+                self.sent = []
+                self.super_encoded = []
+
+            def set_color_mode(self, mode):
+                self.color_mode = mode
+
+            def send_colors(self, commands):
+                self.sent.append(commands)
+
+            def _encode_channel(self, cmd):
+                self.super_encoded.append(cmd)
+                return b"super"
+
+        fake_sdk = types.ModuleType("hue_entertainment")
+        fake_sdk.ColorMode = FakeColorMode
+        fake_sdk.HueDtlsStreamer = FakeStreamer
+        fake_sdk.LightColorCommand = FakeCommand
+        fake_constants = types.ModuleType("hue_entertainment.constants")
+        fake_constants.HUE_ENTERTAINMENT_PORT = 2100
+        fake_dtls = types.ModuleType("hue_entertainment.dtls")
+        fake_dtls._DtlsConnection = object
+
+        mod_name = hue.__name__ + "._dtls"
+        prev = sys.modules.pop(mod_name, None)
+        try:
+            with patch.dict(sys.modules, {
+                "hue_entertainment": fake_sdk,
+                "hue_entertainment.constants": fake_constants,
+                "hue_entertainment.dtls": fake_dtls,
+            }), patch("time.sleep"):
+                adapter = importlib.import_module(mod_name)
+                sender = adapter.HueSender()
+                # Plain RGB commands always delegate to super(), even in XY mode.
+                rgb_cmd = FakeCommand(0, 65535, 0, 0)
+                self.assertEqual(sender._encode_channel(rgb_cmd), b"super")
+                sender.finish_native_xy([
+                    (0, hue.LightState(True, 50, (0.5, 0.25))),
+                    (7, hue.LightState(False, 100, (0.25, 0.5))),
+                ])
+                # After finish_native_xy returns (before disconnect), XY mode stays active
+                # and late ticks/keepalives still pack native XY with 0 brightness for off lights.
+                self.assertEqual(sender.color_mode, FakeColorMode.XY)
+                self.assertEqual(len(sender.sent), 6)
+                encoded = b"".join(sender._encode_channel(cmd) for cmd in sender.sent[-1])
+                self.assertEqual(encoded, bytes.fromhex("00 800040008000 07 400080000000"))
+                self.assertEqual(sender.super_encoded, [rgb_cmd])
+        finally:
+            sys.modules.pop(mod_name, None)
+            if prev is not None:
+                sys.modules[mod_name] = prev
+
+    def test_stream_refuses_writes_after_finish(self):
+        stream = self.stream()
+        stream.open()
+        type(self.sender).finish_native_xy = Mock()
+        try:
+            stream.finish([hue.LightState(True, 50, (0.5, 0.25)), None, None])
+            with self.assertRaisesRegex(hue.HueError, "not connected"):
+                stream.write([(255, 0, 0), (0, 255, 0), (0, 0, 255)])
+        finally:
+            delattr(type(self.sender), "finish_native_xy")
+            stream.close()
+
     @unittest.skipUnless(find_spec("hue_entertainment"), "optional streaming extra")
     def test_sdk_handshake_consumes_combined_and_separate_replies(self):
         from importlib import import_module

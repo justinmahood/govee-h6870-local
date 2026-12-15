@@ -191,12 +191,15 @@ class _HueDriver:
         state = self._stream.close(restore=True, brightness=brightness)
         if state is None:
             return None
-        if state.mirek is not None:
-            self._set_lights(on=state.on, brightness=state.brightness, mirek=state.mirek)
-            if state.on and not self._closed:
+        if not state.on:
+            # CLIP v2 rejects dimming/color attributes on a "soft off" light.
+            self._set_lights(on=False)
+        elif state.mirek is not None:
+            self._set_lights(on=True, brightness=state.brightness, mirek=state.mirek)
+            if not self._closed:
                 self._pending_white = _WhiteRestore(time.monotonic(), state.mirek, state, brightness is not None)
         else:
-            self._set_lights(on=state.on, brightness=state.brightness, xy=state.xy)
+            self._set_lights(on=True, brightness=state.brightness, xy=state.xy)
         restored = _status(state)
         self._brightness = restored["brightness"]
         return restored

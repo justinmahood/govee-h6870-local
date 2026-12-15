@@ -108,7 +108,9 @@ class HueSession:
             with self._lock:
                 saved = self._saved.get(light_id)
                 if saved is not None:
-                    self._ending[light_id] = saved if brightness is None else replace(saved, brightness=brightness)
+                    self._ending[light_id] = (
+                        saved if brightness is None or not saved.on else replace(saved, brightness=brightness)
+                    )
                 collect = light_id in self._order and len(self._order) > 1
             if collect:
                 # Collect simultaneous releases without taking another device's

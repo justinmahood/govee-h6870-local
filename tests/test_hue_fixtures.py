@@ -262,7 +262,7 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
             await until(lambda s: len(self.sender.send_colors.call_args.args[0]) == 2)
             self.assertEqual([c[0] for c in self.sender.send_colors.call_args.args[0]], [3, 9])
             await engine.stop_playback(shelf)
-            self.bridge.set_light.assert_called_once_with(SHELF, on=False, brightness=100, xy=(.3, .4))
+            self.bridge.set_light.assert_called_once_with(SHELF, on=False)
             delivered = self.sender.send_colors.call_count
             remaining = await until(lambda s: self.sender.send_colors.call_count > delivered)
             self.assertEqual(remaining["session_id"], desk)
@@ -291,7 +291,7 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.bridge.set_light.call_count, 2)
             self.assertEqual({c.args[0].id: c.kwargs for c in self.bridge.set_light.call_args_list}, {
                 DESK.id: {"on": True, "brightness": 12.34, "xy": (.5423, .3082)},
-                SHELF.id: {"on": False, "brightness": 31.28, "mirek": 348},
+                SHELF.id: {"on": False},
             })
             desk, shelf = sorted(engine.manager.devices.values(), key=lambda d: d.name)
             self.assertEqual((desk.on, desk.brightness, shelf.on, shelf.brightness), (True, 12, False, 31))
@@ -395,6 +395,18 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
             await asyncio.to_thread(desk.apply_command, {"on": False})
             await asyncio.to_thread(desk.release_realtime_source, "designer")
         self.bridge.set_light.assert_called_once_with(DESK, on=False)
+
+    async def test_off_light_restore_ignores_mid_stream_brightness_and_avoids_soft_off_attributes(self):
+        self.bridge.areas.return_value = (replace(AREA, channels=AREA.channels[1:], light_ids=(DESK.id,)),)
+        self.states[DESK.id] = hue.LightState(False, 31.28, (.4462, .4086), 348)
+        app = self.app()
+        async with TestClient(TestServer(app)):
+            desk = next(d for d in app[KEY_RUNTIME].manager.devices.values() if d.name == "Desk")
+            await asyncio.to_thread(desk.push_designer_frame, [(210, 80, 64)])
+            await asyncio.to_thread(desk.apply_command, {"brightness": 75})
+            await asyncio.to_thread(desk.release_realtime_source, "designer")
+            self.bridge.set_light.assert_called_once_with(DESK, on=False)
+            self.assertEqual((desk.on, desk.brightness), (False, 31))
 
     async def test_idle_checks_reassert_only_temperature_once_after_cached_success(self):
         self.bridge.areas.return_value = (replace(AREA, channels=AREA.channels[1:], light_ids=(DESK.id,)),)

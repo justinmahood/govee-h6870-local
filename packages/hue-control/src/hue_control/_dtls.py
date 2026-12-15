@@ -48,13 +48,15 @@ class _Connection(_DtlsConnection):
         return packet
 
 
+class _NativeXYCommand(LightColorCommand):
+    """Per-command marker for precomputed native CIE xy + brightness channels."""
+
+
 class HueSender(HueDtlsStreamer):
     """Start the SDK worker with a per-session connection and a fresh queue."""
 
-    _native_xy = False
-
     def _encode_channel(self, cmd: LightColorCommand) -> bytes:
-        if self._native_xy:
+        if isinstance(cmd, _NativeXYCommand):
             # The SDK's XY mode normally converts sRGB. The Bridge already
             # supplied native xy and brightness, including out-of-sRGB colors.
             return _XY_CHANNEL.pack(cmd.channel_id, cmd.red, cmd.green, cmd.blue)
@@ -63,21 +65,18 @@ class HueSender(HueDtlsStreamer):
     def finish_native_xy(self, lights: list[tuple[int, LightState]]) -> None:
         """Leave the original color on the lamps before the sender shuts down."""
         commands = [
-            LightColorCommand(channel, round(state.xy[0] * 65535), round(state.xy[1] * 65535),
-                              round(state.brightness * 65535 / 100) if state.on else 0)
+            _NativeXYCommand(channel, round(state.xy[0] * 65535), round(state.xy[1] * 65535),
+                             round(state.brightness * 65535 / 100) if state.on else 0)
             for channel, state in lights
         ]
+        # Terminal handoff: keep XY mode active until disconnect() stops the
+        # background sender thread so queued frames and keepalives stay XY.
         self.set_color_mode(ColorMode.XY)
-        self._native_xy = True
-        try:
-            # The SDK queues asynchronously. Hold a short final frame across
-            # multiple radio refreshes before disconnect discards the queue.
-            for _ in range(6):
-                self.send_colors(commands)
-                time.sleep(.04)
-        finally:
-            self._native_xy = False
-            self.set_color_mode(ColorMode.RGB)
+        # The SDK queues asynchronously. Hold a short final frame across
+        # multiple radio refreshes before disconnect discards the queue.
+        for _ in range(6):
+            self.send_colors(commands)
+            time.sleep(.04)
 
     def connect(self, host: str, username: str, clientkey: str, area_id: str) -> None:
         self._area_uuid_bytes = str(UUID(area_id)).encode("ascii")
