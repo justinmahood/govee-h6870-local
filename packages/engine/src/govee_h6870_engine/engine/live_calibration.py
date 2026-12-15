@@ -21,7 +21,7 @@ from ..rendering import RGB
 from .camera_map import encode_layouts, replay_path
 from .config import atomic_write_text
 from .device_manager import ManagedDevice
-from .groups import StrandGroup
+from .display_runtime import ManagedDisplay
 from .placement import LayoutConflictError
 
 if TYPE_CHECKING:
@@ -107,7 +107,7 @@ def replay_fixtures(data: dict[str, Any]) -> dict[str, Any]:
     return solve_fixture_keyframes(_validate_frames(data.get("keyframes"), count), count)
 
 
-def read_replay(current: ManagedDevice | StrandGroup) -> dict[str, Any]:
+def read_replay(current: ManagedDevice | ManagedDisplay) -> dict[str, Any]:
     """Check membership and wiring under the registration lock. Never export device IDs."""
     path = replay_path(current.map_file)
     if not path.is_file():
@@ -168,7 +168,7 @@ class LiveCalibrationSession:
     @classmethod
     async def _start(cls, target: RuntimeTarget, slot_ms: float) -> LiveCalibrationSession:
         def prepare(
-            current: ManagedDevice | StrandGroup,
+            current: ManagedDevice | ManagedDisplay,
         ) -> tuple[str, tuple[ManagedDevice, ...], int, tuple[CalibrationLayout, ...], RedBlueCodebook]:
             members = current.calibration_members()
             layouts = tuple(d.calibration_layout() for d in members)
@@ -285,16 +285,16 @@ class LiveCalibrationSession:
             if version == self._keyframe_version:
                 return
 
-    def _check_layouts(self, current: ManagedDevice | StrandGroup) -> None:
-        if isinstance(current, StrandGroup):
+    def _check_layouts(self, current: ManagedDevice | ManagedDisplay) -> None:
+        if isinstance(current, ManagedDisplay):
             current.calibration_members(self._members)
         if tuple(d.calibration_layout() for d in self._members) != self._layouts:
             raise ValueError("Calibration layout changed during the scan. Start a new scan.")
 
     async def _write(self, frame: list[RGB], *, arm: bool = False, rearm: bool = False) -> None:
-        def write(current: ManagedDevice | StrandGroup) -> None:
+        def write(current: ManagedDevice | ManagedDisplay) -> None:
             self._check_layouts(current)
-            if isinstance(current, StrandGroup):
+            if isinstance(current, ManagedDisplay):
                 current.mapper_show_colors(
                     frame, arm=arm, source=self._source, rearm=rearm, expected_members=self._members,
                 )
@@ -403,7 +403,7 @@ class LiveCalibrationSession:
         if self._error is not None:
             raise self._error
 
-        def archive(current: ManagedDevice | StrandGroup, outcome: str) -> None:
+        def archive(current: ManagedDevice | ManagedDisplay, outcome: str) -> None:
             self._check_layouts(current)
             if current._calibration_revision != self._revision:
                 raise ValueError("Calibration changed during the scan. Start a new scan.")
@@ -426,9 +426,9 @@ class LiveCalibrationSession:
             await self._target._run(lambda current: archive(current, "rejected"))
             raise
 
-        def commit(current: ManagedDevice | StrandGroup) -> dict[str, Any]:
+        def commit(current: ManagedDevice | ManagedDisplay) -> dict[str, Any]:
             archive(current, "solved")
-            if isinstance(current, StrandGroup):
+            if isinstance(current, ManagedDisplay):
                 return deepcopy(current.mapper_save_result(solved, expected_members=self._members))
             return deepcopy(current.mapper_save_result(solved))
 
@@ -446,7 +446,7 @@ class FixtureScan(LiveCalibrationSession):
         if not isinstance(revision, str) or not revision:
             raise ValueError("Provide the current layout revision")
 
-        def prepare(current: ManagedDevice | StrandGroup) -> tuple[ManagedDevice, int]:
+        def prepare(current: ManagedDevice | ManagedDisplay) -> tuple[ManagedDevice, int]:
             if not isinstance(current, ManagedDevice):
                 raise ValueError("Choose an individual area display")
             with current._state_lock:

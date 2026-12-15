@@ -1,7 +1,7 @@
 # Wavefront Engine
 
 Embed the lighting runtime in a Python 3.11+ application. The base installation
-includes virtual outputs, custom drivers, groups, presets, mapping, events and
+includes virtual outputs, custom drivers, multi-device displays, presets, mapping, events and
 live audio and RGB inputs. It requires only the rendering library. The host
 owns the event loop and any listeners.
 

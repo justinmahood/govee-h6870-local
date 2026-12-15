@@ -697,8 +697,8 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         for dev in mgr.ordered_devices():
             self.assertNotEqual(dev._owner, f"group:{gid}")
 
-        # Stale _broadcast_group after delete must not emit zombie group_update
-        mgr._broadcast_group(grp)
+        # Stale _broadcast_display after delete must not emit zombie group_update
+        mgr._broadcast_display(grp)
         seen_zombie = False
         for _ in range(5):
             try:

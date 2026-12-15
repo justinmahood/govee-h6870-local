@@ -130,7 +130,7 @@ class TestPublicLibrarySurface(unittest.TestCase):
                                 ENGINE / "engine/driver_registry.py", ENGINE / "engine/commands.py",
                                 ENGINE / "engine/h6870_identity.py", ENGINE / "engine/registration.py",
                                 ENGINE / "engine/readback.py", ENGINE / "engine/recovery.py",
-                                ENGINE / "engine/groups.py", ENGINE / "engine/designer.py",
+                                ENGINE / "engine/display_runtime.py", ENGINE / "engine/designer.py",
                                 ENGINE / "engine/camera_map.py", ENGINE / "effects/calibration.py",
                                 ENGINE / "effects/mapper_sfm.py", ENGINE / "_legacy_calibration.py",
                                 ENGINE / "effects/beacons.py", ENGINE / "effects/reconstruction.py", ENGINE / "effects/fixtures.py",

@@ -132,7 +132,7 @@ class TestRuntimeCalibration(unittest.IsolatedAsyncioTestCase):
 
         async def streaming():
             async with asyncio.timeout(3):
-                while not all(d.mode == "stream" and d._owner == group._source_id() for d in (left, right)):
+                while not all(d.mode == "stream" and d._owner == group.display_id for d in (left, right)):
                     await asyncio.sleep(0.01)
 
         await streaming()
@@ -171,7 +171,7 @@ class TestRuntimeCalibration(unittest.IsolatedAsyncioTestCase):
             await asyncio.to_thread(asyncio.run, self.left.show_calibration_pattern("off", arm=True))
 
     async def test_removal_excludes_commit_until_close_and_expires_even_failed_solves(self):
-        for target, module, fail in ((self.group, "groups", False), (self.left, "device_manager", False),
+        for target, module, fail in ((self.group, "display_runtime", False), (self.left, "device_manager", False),
                                      (self.right, "device_manager", True)):
             obj = target._target
             entered, resume = threading.Event(), threading.Event()
@@ -212,10 +212,10 @@ class TestRuntimeCalibration(unittest.IsolatedAsyncioTestCase):
     async def test_edits_or_another_solve_invalidate_an_in_progress_solve(self):
         for target, module, edit in (
             (self.left, "device_manager", self.left.reset_calibration),
-            (self.group, "groups", self.group.reset_calibration),
+            (self.group, "display_runtime", self.group.reset_calibration),
             (self.left, "device_manager", lambda: self.left.add_calibration_capture(0, [])),
-            (self.group, "groups", lambda: self.group.update_config({"member_ids": [self.right.id]})),
-            (self.group, "groups", self.group.solve_calibration),
+            (self.group, "display_runtime", lambda: self.group.update_config({"member_ids": [self.right.id]})),
+            (self.group, "display_runtime", self.group.solve_calibration),
         ):
             await target.add_calibration_capture(0, [{"index": 0, "u": 0, "v": 0}])
             entered, resume = threading.Event(), threading.Event()

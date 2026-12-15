@@ -141,7 +141,7 @@ class TestGroupRuntime(unittest.TestCase):
             return {}
 
         self.group.mapper_add_capture(0, [])
-        with patch("govee_h6870.engine.groups.triangulate_captures", triangulate), ThreadPoolExecutor(1) as pool:
+        with patch("govee_h6870.engine.display_runtime.triangulate_captures", triangulate), ThreadPoolExecutor(1) as pool:
             solve = pool.submit(self.group.mapper_solve)
             try:
                 self.assertTrue(entered.wait(2))
@@ -170,7 +170,7 @@ class TestGroupRuntime(unittest.TestCase):
         self.group.apply_command({"kelvin": 3100})
         with (
             patch.object(self.left._output, "capabilities", DeviceCapabilities(250)),
-            patch.dict("govee_h6870.engine.groups.STREAM_EFFECTS", {"probe": lambda *_: fail}),
+            patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"probe": lambda *_: fail}),
         ):
             self.group.apply_command({"effect": "probe"})
             self.group._stream_thread.join(2)
@@ -212,7 +212,7 @@ class TestGroupRuntime(unittest.TestCase):
             client.set_color.assert_called_with(0, 0, 0, kelvin=4100)
 
     def test_music_and_speech_publish_without_saving_transient_state(self):
-        with patch.object(self.manager, "_save_groups", wraps=self.manager._save_groups) as save:
+        with patch.object(self.manager, "_save_displays", wraps=self.manager._save_displays) as save:
             with patch.object(self.manager, "broadcast") as publish:
                 self.group.arm_speech("santa")
                 self.manager.push_music_audio_groups(AudioState(playing=True), "sendspin", time.monotonic())
@@ -312,13 +312,13 @@ class TestGroupRuntime(unittest.TestCase):
     def test_disarm_and_manual_member_override_only_publish_runtime(self):
         self.group.arm_speech()
         self.manager.push_music_audio_groups(AudioState(playing=True), "sendspin", time.monotonic())
-        with patch.object(self.manager, "_save_groups") as save, patch.object(self.manager, "broadcast") as publish:
+        with patch.object(self.manager, "_save_displays") as save, patch.object(self.manager, "broadcast") as publish:
             self.group.disarm_speech()
             save.assert_not_called()
             self.assertEqual(sum(c.args[0] == "group_update" for c in publish.call_args_list), 1)
         self.manager.release_source("sendspin")
         self.group.apply_command({"effect": "3D: Rings"})
-        with patch.object(self.manager, "_save_groups") as save, patch.object(self.manager, "broadcast") as publish:
+        with patch.object(self.manager, "_save_displays") as save, patch.object(self.manager, "broadcast") as publish:
             self.left.apply_command({"on": False})
             self.right.apply_command({"on": False})
             self.group._stream_thread.join(2)

@@ -47,7 +47,7 @@ asyncio.run(main())
 
 This example removes the temporary directory on exit. Use a stable [data directory](ARCHITECTURE.md#runtime-and-storage) for settings that should survive a restart.
 
-## Devices and groups
+## Devices and displays
 
 The bundled application exports the same API from `govee_h6870.engine`. Use `async with EngineRuntime(config) as engine` or pair `await engine.start()` with `await engine.stop()` in a `finally` block. Use one event loop and a new runtime for each lifetime.
 
@@ -55,18 +55,23 @@ The bundled application exports the same API from `govee_h6870.engine`. Use `asy
 
 Use `snap = await engine.snapshot()` to read both inventories as an `EngineSnapshot` dictionary. The lists at `snap["devices"]` and `snap["groups"]` contain independent state dictionaries in inventory order. Membership stays fixed while the engine copies each target in turn. Lights can continue changing during the read. The server uses this same snapshot for `/api/info` and `/ws` and adds its own bridge and application metadata.
 
-For example, with two registered devices named `desk` and `shelf`, run this inside the context to animate them as a single canvas.
+Use the display ID from the catalog to control or calibrate an existing device or assembly. This example creates a display once from the two registered devices `desk` and `shelf`.
 
 ```python
-room = await engine.create_group(
-    name="Room", member_ids=["desk", "shelf"], arrangement="interleaved",
-)
-await room.command({"effect": "3D: Double Helix", "brightness": 75})
+catalog = await engine.display_catalog()
+created = await engine.save_display({
+    "name": "Tree",
+    "assembly": {"device_ids": ["desk", "shelf"], "arrangement": "interleaved"},
+}, revision=catalog["revision"])
+tree = engine.display_target(created["display_id"])
+await tree.command({"effect": "3D: Double Helix", "brightness": 75})
 await asyncio.sleep(5)
-await room.command({"on": False})
+await tree.command({"on": False})
 ```
 
-Save `room.id` and look it up in `engine.groups` on subsequent runs with the same data directory. Each call to `create_group` creates a new group. Unknown members raise `KeyError` on creation and `ValueError` when editing a group. An expired group handle raises `KeyError`. Invalid arrangements and malformed commands raise `ValueError`. A driver write can raise `OSError`. For incomplete manual group commands, catch `GroupCommandError` first and inspect its `members` dictionary for succeeded, failed and skipped IDs.
+Save `tree.display_id` to look it up with `engine.display_target` after restart. Its local `id` is reserved for hardware and older API clients. A stale handle raises `KeyError` even if the ID is reused. Fixed layouts and spaces use revisioned playback and cannot be selected for raw calibration or individual hardware commands. For partial command failures, catch `DisplayCommandError` and inspect its `members` dictionary for succeeded, failed and skipped IDs. `GroupCommandError` remains an alias.
+
+### Compatibility with existing clients
 
 Use `await device.update_config({"name": "Shelf", "reverse": True})` to edit a strand. The other editable fields are `turns` (1–40) and `top_down`. Group handles accept `name`, `member_ids`, `arrangement` and `offsets` (three coordinates per ID, each from −20 to 20). Pass `group_id` at creation to suggest a stable ID. Use up to 80 printable ASCII characters with at least one letter or digit. The engine normalizes the ID and adds a suffix on collision with another group. Device and group IDs have separate namespaces. Use the returned handle's ID.
 

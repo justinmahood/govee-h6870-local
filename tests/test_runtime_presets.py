@@ -109,7 +109,7 @@ class TestRuntimePresets(unittest.IsolatedAsyncioTestCase):
                 await self.room.command({"effect": name, "music_visualizer": name})
                 worker = group._stream_thread
                 async with asyncio.timeout(2):
-                    while manager.devices["desk"]._owner != group._source_id():
+                    while manager.devices["desk"]._owner != group.display_id:
                         await asyncio.sleep(0.01)
                 await asyncio.to_thread(manager.push_music_audio, AudioState(playing=True), "sendspin", time.monotonic())
                 self.assertEqual((await self.room.snapshot())["mode"], "music")

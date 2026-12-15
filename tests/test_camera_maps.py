@@ -129,7 +129,7 @@ class TestCameraMaps(unittest.TestCase):
     def test_last_removal_skips_joint_map_lookup(self):
         self.group.update_config(member_ids=[self.left])
         self.group.mapper_save_result(solved_map(1))
-        with self.assertNoLogs("govee_h6870.engine.groups", level="WARNING"):
+        with self.assertNoLogs("govee_h6870.engine.display_runtime", level="WARNING"):
             self.manager.remove_device(self.left)
         self.assertNotIn(self.gid, self.manager.groups)
 

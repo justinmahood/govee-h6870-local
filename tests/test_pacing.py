@@ -197,9 +197,9 @@ class TestStreamWorkers(unittest.TestCase):
         clock = FakeClock()
         self.group.stream_fps = 50
         pacer = FramePacer(50, clock=clock)
-        for module in ("device_manager", "groups", "arbiter"):
+        for module in ("device_manager", "display_runtime", "arbiter"):
             self.enterContext(patch(f"govee_h6870.engine.{module}.time")).monotonic = clock
-        self.enterContext(patch("govee_h6870.engine.groups.FramePacer", return_value=pacer))
+        self.enterContext(patch("govee_h6870.engine.display_runtime.FramePacer", return_value=pacer))
         return clock, pacer
 
     def _run_group(self, clock, pacer, frames, *, render_cost=0.0, wait=None):
@@ -214,7 +214,7 @@ class TestStreamWorkers(unittest.TestCase):
             return [(1, 2, 3)] * 500
 
         with (
-            patch.dict("govee_h6870.engine.groups.STREAM_EFFECTS", {"probe": lambda *_: render}),
+            patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"probe": lambda *_: render}),
             patch.object(pacer._changed, "wait", wait or clock.advance),
         ):
             self.group._start_stream("probe")
@@ -238,7 +238,7 @@ class TestStreamWorkers(unittest.TestCase):
             clock.advance(0.2)
             raise OSError("slow write")
 
-        with patch.object(self.left, "push_group_frame", side_effect=fail):
+        with patch.object(self.left, "push_display_frame", side_effect=fail):
             self._run_group(clock, pacer, 13)
         self.assertGreaterEqual(len(starts), 2)
         self.assertGreaterEqual(starts[1] - starts[0], 0.35)

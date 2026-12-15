@@ -252,7 +252,7 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
             room = await engine.create_group(name="Room", member_ids=["desk", "shelf"])
             with (
                 patch.object(engine.manager.devices["shelf"], "apply_member_command", side_effect=OSError("offline")),
-                self.assertLogs("govee_h6870.engine.groups", level="WARNING"),
+                self.assertLogs("govee_h6870.engine.display_runtime", level="WARNING"),
                 self.assertRaises(GroupCommandError) as caught,
             ):
                 await room.command({"rgb": [20, 40, 60]})

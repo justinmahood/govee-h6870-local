@@ -11,7 +11,7 @@ from .designer import DesignerFrame, DesignerSession
 from .device_manager import DeviceManager, H6870Device, ManagedDevice
 from .displays import DisplayPlan
 from .driver_registry import DriverDiscovery, DriverFactory, DriverInfo, DriverOption, DriverRegistry, DriverValidator
-from .groups import GroupCommandError
+from .display_runtime import DisplayCommandError
 from .inputs import AudioInput, AudioSource, PixelInput, PixelTarget
 from .live_calibration import LiveCalibrationSession
 from .placement import LayoutConflictError
@@ -25,6 +25,8 @@ from .runtime import (
 from .runtime_config import RuntimeConfig
 from .spaces import PlaybackPlan, SpacePlan
 from .speech import SpeechActivation
+
+GroupCommandError = DisplayCommandError  # Public compatibility alias.
 
 __all__ = [
     "AudioInput",
@@ -56,6 +58,7 @@ __all__ = [
     "FrameArbiter",
     "FrameOutput",
     "FrameSource",
+    "DisplayCommandError",
     "GroupCommandError",
     "H6870Device",
     "LiveCalibrationSession",

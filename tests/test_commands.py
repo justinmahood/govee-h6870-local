@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from govee_h6870.devices import DeviceCapabilities
 from govee_h6870.engine.device_manager import DeviceManager
-from govee_h6870.engine.groups import GroupCommandError
+from govee_h6870.engine import GroupCommandError
 
 
 class TestCommands(unittest.TestCase):
@@ -322,7 +322,7 @@ class TestCommands(unittest.TestCase):
             self.assertTrue(worker.is_alive())
             self.assertIs(target._stream_thread, worker)
             if target is self.group:
-                self.assertTrue(self.left.has_lease(self.group._source_id()))
+                self.assertTrue(self.left.has_lease(self.group.display_id))
             target.apply_command({"stop_effect": True})
 
     def test_restricted_device_keeps_streams_and_leases_on_unsupported_commands(self):
@@ -348,7 +348,7 @@ class TestCommands(unittest.TestCase):
                         self.assertTrue(worker.is_alive())
                         self.assertIs(target._stream_thread, worker)
                         if target is self.group:
-                            self.assertTrue(self.left.has_lease(self.group._source_id()))
+                            self.assertTrue(self.left.has_lease(self.group.display_id))
                         target.apply_command({"stop_effect": True})
         self.clients[0].send_pt_real.assert_not_called()
 
@@ -451,7 +451,7 @@ class TestCommands(unittest.TestCase):
         self.clients[0].set_brightness.side_effect = OSError("no route")
         self.clients[1].razer_colors.side_effect = lambda *_: wrote.set()
         with (
-            self.assertLogs("govee_h6870.engine.groups", level="WARNING") as logs,
+            self.assertLogs("govee_h6870.engine.display_runtime", level="WARNING") as logs,
             patch.object(self.manager, "broadcast") as publish,
             self.assertRaises(GroupCommandError) as caught,
         ):

@@ -73,7 +73,7 @@ class TestStreamFailures(unittest.TestCase):
             return [(0, 1, 2)] * 500
 
         self.group.apply_command({"kelvin": 3200})
-        with patch.dict("govee_h6870.engine.groups.STREAM_EFFECTS", {"probe": lambda *_: render}):
+        with patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"probe": lambda *_: render}):
             self.group.apply_command({"effect": "probe"})
             self.group._stream_thread.join(2)
         self.assertFalse(self.group._stream_thread.is_alive())
@@ -123,7 +123,7 @@ class TestStreamFailures(unittest.TestCase):
         frame = [(1, 2, 3)] * 250 + [(4, 5, 6)] * 250
         with (
             patch.object(self.group, "_on_runtime_change", observe),
-            patch.dict("govee_h6870.engine.groups.STREAM_EFFECTS", {"probe": lambda *_: lambda _t: frame}),
+            patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"probe": lambda *_: lambda _t: frame}),
         ):
             self.group.apply_command({"kelvin": 3200})
             self.group.apply_command({"effect": "probe"})
@@ -200,7 +200,7 @@ class TestStreamFailures(unittest.TestCase):
             for i in range(count):
                 frame[100 + 250 * i] = invalid
             renderer = Mock(return_value=frame)
-            with patch.dict("govee_h6870.engine.groups.STREAM_EFFECTS", {"bad": lambda *_: renderer}):
+            with patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"bad": lambda *_: renderer}):
                 self.group.apply_command({"effect": "bad"})
                 self.group._stream_thread.join(2)
             self.assertFalse(self.group._stream_thread.is_alive())
@@ -225,7 +225,7 @@ class TestStreamFailures(unittest.TestCase):
     def test_failed_writes_do_not_extend_lease_and_restore_clears_owner(self):
         request = FrameSource("stream", "group:pair", "pair", override="stream")
         def send():
-            self.left.push_group_frame([(1, 2, 3)] * 250, source=request, mode="stream", label="pair")
+            self.left.push_display_frame([(1, 2, 3)] * 250, source=request, mode="stream", label="pair")
 
         with patch("time.monotonic", return_value=100.0) as clock:
             send()
@@ -260,7 +260,7 @@ class TestStreamFailures(unittest.TestCase):
             raise ValueError("bad renderer")
 
         self.group.apply_command({"kelvin": 3500})
-        with patch.dict("govee_h6870.engine.groups.STREAM_EFFECTS", {"bad": lambda *_: render}):
+        with patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"bad": lambda *_: render}):
             self.group.apply_command({"effect": "bad"})
             self.assertTrue(ready.wait(2))
             self.manager.push_music_audio_groups(AudioState(playing=True), "sendspin", time.monotonic())
