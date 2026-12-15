@@ -722,3 +722,7 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
             self.bridge.stop.assert_called_once_with(AREA, "our-app")
             self.assertEqual((await target.snapshot())["mode"], "color")
             self.bridge.set_lights.assert_called_with(AREA, on=True, brightness=40, xy=(0.2, 0.3))
+
+
+if __name__ == "__main__":
+    unittest.main()

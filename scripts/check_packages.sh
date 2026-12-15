@@ -333,7 +333,7 @@ bundle-env/bin/python -I -m pip install --no-index --find-links control-dist --f
 bundle-env/bin/python -I -m pip check
 bundle-env/bin/python -I - <<'PY'
 import asyncio
-from importlib.metadata import files as distribution_files
+from importlib.metadata import files as distribution_files, version
 from importlib.resources import files
 from itertools import combinations
 from pathlib import Path
@@ -387,6 +387,7 @@ assert bundled_bridges._bindings.__all__ == standalone_bridges._bindings.__all__
 assert bundled_bridges._bindings.EngineRuntime is bundled_engine.EngineRuntime
 assert standalone_bridges._bindings.EngineRuntime is standalone_engine.EngineRuntime
 assert bundled_bridges.ddp.VERSION == bundled_bridges.sendspin.VERSION == govee_h6870.__version__
+assert version("govee-h6870") == govee_h6870.__version__
 bridge_files = payload(files(standalone_bridges))
 app_bridge_files = payload(files(bundled_bridges))
 different_paths = app_bridge_files.keys() ^ bridge_files.keys()

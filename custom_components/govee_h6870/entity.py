@@ -159,7 +159,7 @@ class H6870GroupBaseEntity(Entity):
         hub_id = self._client.hub_identifier
         kwargs: dict[str, Any] = {
             "identifiers": {(DOMAIN, f"group_{self._group_id}")},
-            "name": g.get("name", f"Group ({self._group_id})"),
+            "name": g.get("name") or f"Group ({self._group_id})",
             "manufacturer": "Wavefront",
             "model": f"Unified {led_count}-LED Canvas" if led_count else "Unified Canvas",
             "sw_version": self._client.version or None,

@@ -25,7 +25,7 @@ Start with a virtual display, Govee H6870 strands or a [Philips Hue Entertainmen
 
 **Govee H6870.** Each strand’s 250 LEDs use 243 independent addresses during LAN streaming because seven pairs near the ends share colors. Send the engine **250 RGB pixels** per H6870. It handles the [mapping](docs/PROTOCOL.md#datagram-size-and-pixel-mapping).
 
-**Philips Hue (experimental).** The [standalone Hue driver](docs/HUE.md) treats color bulbs and strips in one Entertainment area as a display. Start from the Bridge positions or [place the lights yourself](docs/USER_GUIDE.md#place-individual-lights) for spatial effects. The engine saves your layout locally and leaves the Hue app settings alone.
+**Philips Hue (experimental).** Pair a Bridge for the [Home Assistant app](docs/HUE.md#home-assistant-app) or [standalone server](docs/HUE.md#start-a-hue-only-test). One Entertainment area supplies the bulbs and strip segments. Start from the Bridge positions, [scan with a phone](docs/USER_GUIDE.md#scan-an-area-with-your-phone) or [place the lights yourself](docs/USER_GUIDE.md#place-individual-lights). Wavefront saves the layout locally and leaves the Hue app settings alone.
 
 > **Network access** — Keep the engine on a trusted LAN. Direct HTTP and WebSocket connections have no built-in authentication, even when you use Home Assistant Ingress.
 

@@ -10,6 +10,7 @@ dist/
 .DS_Store
 .env
 hue-pairing.json
+.hue-provision/
 *.pem
 *.key
 captures_2d.json
