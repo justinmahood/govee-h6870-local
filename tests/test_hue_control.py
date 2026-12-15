@@ -275,6 +275,13 @@ class TestHueArea(unittest.TestCase):
                 self.assertEqual(packet[:11], b"HueStream\x02\x00")
                 self.assertEqual(packet[16:52], ROOM.encode())
                 self.assertEqual(packet[52:], bytes.fromhex("00 ffff00000000 02 000001010000 07 00000000ffff"))
+                if hue.stream.version("hue-entertainment") == "0.7.0":
+                    delivered.clear()
+                    stream.finish([hue.LightState(True, 50, (.5, .25)), None, hue.LightState(False, 100, (.25, .5))])
+                    self.assertTrue(delivered.wait(2))
+                    final = transport.return_value.send.call_args.args[0]
+                    self.assertEqual(final[14], 1)
+                    self.assertEqual(final[52:], bytes.fromhex("00 800040008000 07 400080000000"))
             finally:
                 stream.close()
 
@@ -283,6 +290,87 @@ class TestHueArea(unittest.TestCase):
         with patch.dict(sys.modules, {"hue_entertainment": sdk}), \
                 patch.object(hue.stream, "version", return_value="0.7.1"):
             self.assertIs(hue.stream._sender_type(), sdk.HueDtlsStreamer)
+
+    def test_finish_native_xy_keeps_xy_mode_and_encoding_for_late_sender_ticks(self):
+        import importlib
+        import types
+
+        class FakeColorMode:
+            RGB = 0
+            XY = 1
+
+        class FakeCommand:
+            def __init__(self, channel_id, red, green, blue):
+                self.channel_id = channel_id
+                self.red = red
+                self.green = green
+                self.blue = blue
+
+        class FakeStreamer:
+            def __init__(self):
+                self.color_mode = FakeColorMode.RGB
+                self.sent = []
+                self.super_encoded = []
+
+            def set_color_mode(self, mode):
+                self.color_mode = mode
+
+            def send_colors(self, commands):
+                self.sent.append(commands)
+
+            def _encode_channel(self, cmd):
+                self.super_encoded.append(cmd)
+                return b"super"
+
+        fake_sdk = types.ModuleType("hue_entertainment")
+        fake_sdk.ColorMode = FakeColorMode
+        fake_sdk.HueDtlsStreamer = FakeStreamer
+        fake_sdk.LightColorCommand = FakeCommand
+        fake_constants = types.ModuleType("hue_entertainment.constants")
+        fake_constants.HUE_ENTERTAINMENT_PORT = 2100
+        fake_dtls = types.ModuleType("hue_entertainment.dtls")
+        fake_dtls._DtlsConnection = object
+
+        mod_name = hue.__name__ + "._dtls"
+        prev = sys.modules.pop(mod_name, None)
+        try:
+            with patch.dict(sys.modules, {
+                "hue_entertainment": fake_sdk,
+                "hue_entertainment.constants": fake_constants,
+                "hue_entertainment.dtls": fake_dtls,
+            }), patch("time.sleep"):
+                adapter = importlib.import_module(mod_name)
+                sender = adapter.HueSender()
+                # Plain RGB commands always delegate to super(), even in XY mode.
+                rgb_cmd = FakeCommand(0, 65535, 0, 0)
+                self.assertEqual(sender._encode_channel(rgb_cmd), b"super")
+                sender.finish_native_xy([
+                    (0, hue.LightState(True, 50, (0.5, 0.25))),
+                    (7, hue.LightState(False, 100, (0.25, 0.5))),
+                ])
+                # After finish_native_xy returns (before disconnect), XY mode stays active
+                # and late ticks/keepalives still pack native XY with 0 brightness for off lights.
+                self.assertEqual(sender.color_mode, FakeColorMode.XY)
+                self.assertEqual(len(sender.sent), 6)
+                encoded = b"".join(sender._encode_channel(cmd) for cmd in sender.sent[-1])
+                self.assertEqual(encoded, bytes.fromhex("00 800040008000 07 400080000000"))
+                self.assertEqual(sender.super_encoded, [rgb_cmd])
+        finally:
+            sys.modules.pop(mod_name, None)
+            if prev is not None:
+                sys.modules[mod_name] = prev
+
+    def test_stream_refuses_writes_after_finish(self):
+        stream = self.stream()
+        stream.open()
+        type(self.sender).finish_native_xy = Mock()
+        try:
+            stream.finish([hue.LightState(True, 50, (0.5, 0.25)), None, None])
+            with self.assertRaisesRegex(hue.HueError, "not connected"):
+                stream.write([(255, 0, 0), (0, 255, 0), (0, 0, 255)])
+        finally:
+            delattr(type(self.sender), "finish_native_xy")
+            stream.close()
 
     @unittest.skipUnless(find_spec("hue_entertainment"), "optional streaming extra")
     def test_sdk_handshake_consumes_combined_and_separate_replies(self):
@@ -496,6 +584,64 @@ class TestFixtureRoutes(unittest.TestCase):
         self.assertEqual(self.writes, [("PUT", f"light/{BULB}", {
             "on": {"on": True}, "dimming": {"brightness": 30}, "color": {"xy": {"x": 0.1, "y": 0.4}},
         })])
+
+    def test_only_acquisition_resolves_near_white_xy_with_one_pinned_mode_lookup(self):
+        white = dict(self.light, on={"on": True}, dimming={"brightness": 45.25},
+                     color={"xy": {"x": .4462, "y": .4086}},
+                     color_temperature={"mirek": 348, "mirek_valid": True})
+        self.gets["light"] = [dict(white, id_v1="/lights/1"), dict(white, id=STRIP, id_v1="/lights/2")]
+        normal = self.bridge.light_states()
+        self.assertEqual(normal[BULB].mirek, 348)
+        hue.bridge._request.assert_called_once()
+        modes = {"1": {"state": {"colormode": "xy", "bri": 0}}, "2": {"state": {"colormode": "ct"}}}
+        with patch.object(self.bridge, "_resource", return_value=self.gets["light"]):
+            hue.bridge._request.reset_mock()
+            hue.bridge._request.side_effect = [(modes, KEY.fingerprint, None), hue.HueError("unavailable"),
+                                               ([{"error": {}}], KEY.fingerprint, None)]
+            saved = self.bridge.light_states(resolve_modes_for={BULB, STRIP})
+            hue.bridge._request.assert_called_once_with(HOST, "GET", f"/api/{KEY.username}/lights", pairing=KEY)
+            self.assertEqual(saved[BULB], hue.LightState(True, 45.25, (.4462, .4086)))
+            self.assertEqual(saved[STRIP], normal[STRIP])
+            for _ in range(2):
+                self.assertEqual(self.bridge.light_states(resolve_modes_for={BULB}), normal)
+
+    def test_native_white_restore_requires_a_supported_idle_light_and_excludes_xy(self):
+        self.light["color_temperature"] = {"mirek_valid": False}
+        self.bridge.set_light(self.first, on=False, brightness=12.34, mirek=348)
+        self.assertEqual(self.writes, [("PUT", f"light/{BULB}", {
+            "on": {"on": False}, "dimming": {"brightness": 12.34}, "color_temperature": {"mirek": 348},
+        })])
+        for settings in ({"mirek": True}, {"mirek": 0}, {"mirek": 300, "xy": (.4, .3)}):
+            with self.assertRaises(ValueError):
+                self.bridge.set_light(self.first, **settings)
+        del self.light["color_temperature"]
+        with self.assertRaises(hue.HueError):
+            self.bridge.set_light(self.first, mirek=348)
+        self.assertEqual(len(self.writes), 1)
+
+    def test_conditional_restore_rechecks_native_state_even_after_rate_limit(self):
+        state = hue.LightState(True, 45.25, (.4462, .4086), 348)
+        white = dict(self.light, on={"on": True}, dimming={"brightness": 45.25},
+                     color={"xy": {"x": .4462, "y": .4086}},
+                     color_temperature={"mirek": 348, "mirek_valid": True})
+        path = f"light/{BULB}"
+        body = {"color_temperature": {"mirek": 348}}
+        with patch.object(hue.bridge, "time") as clock, patch.object(self.bridge, "_resource") as resource:
+            clock.monotonic.return_value = 0.0
+            resource.side_effect = [[white], [], [white], hue.bridge._RateLimited("429"),
+                                    [dict(white, dimming={"brightness": 45.24})]]
+            self.bridge.set_light(self.first, mirek=348, expected=state)
+            self.bridge.set_light(self.first, mirek=348, expected=state)
+            self.assertEqual(resource.call_args_list,
+                             [call(path), call(path, body), call(path), call(path, body), call(path)])
+            resource.reset_mock()
+            resource.side_effect = [[dict(white, on={"on": False})], [self.light],
+                                    [dict(white, mode="streaming")]]
+            self.bridge.set_light(self.first, mirek=348, expected=state)
+            for _ in range(2):
+                with self.assertRaises(hue.HueError):
+                    self.bridge.set_light(self.first, mirek=348, expected=state)
+            self.assertEqual(resource.call_args_list, [call(path)] * 3)
 
     def test_paced_light_commands_retry_only_explicit_rate_limits_with_a_bound(self):
         limited = hue.bridge._RateLimited("429")

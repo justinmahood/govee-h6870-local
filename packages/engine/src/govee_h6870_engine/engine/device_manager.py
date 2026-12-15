@@ -38,7 +38,7 @@ from .groups import GroupEdit, StrandGroup
 from .pacing import FramePacer
 from .placement import DisplayPlacement, LayoutConflictError
 from .presets import PresetStore
-from .readback import ReadbackState, read_status
+from .readback import ReadbackState, read_status, validated_status
 from .recovery import RecoveryEdit, RecoveryPlan, RecoveryPolicy, observe_reply, plan_edit, valid_deadline
 from .registration import (
     DriverConfig, discovery_registration, inventory_entry, lan_registration, match_registration,
@@ -394,6 +394,13 @@ class ManagedDevice:
                     if address_changed:
                         self._notify()
                     return
+                # Only a current, idle observation may finish a native restore.
+                # Keep read_status() read-only, even if a command races the read.
+                if follow and self._owner is None and self.mode in ("off", "color", "white"):
+                    settle = getattr(self._output, "settle_stream_restore", None)
+                    if callable(settle):
+                        with self._io_lock:
+                            settle(reported)
                 if reported is None:
                     if after_command and final_attempt:
                         self._command_check = None
@@ -557,7 +564,8 @@ class ManagedDevice:
                 self.effect = ""
                 self.mode = self._last_solid_mode
                 try:
-                    self._write_solid_color()
+                    if not self._restore_native_state():
+                        self._write_solid_color()
                 except OSError as exc:
                     self._stream_status.last_error = f"{self._stream_status.last_error}. Restore failed: {exc}"
                     _LOGGER.warning("Could not restore %s after stream failure: %s", self.id, exc)
@@ -729,7 +737,9 @@ class ManagedDevice:
             self.mode = "color"
             self.effect = ""
         elif cmd.get("stop_effect"):
-            self._apply_solid_color()
+            self._stop_stream()
+            if not self._restore_native_state():
+                self._write_solid_color()
         elif "on" in cmd and bool(cmd["on"]) and not self.on:
             if self._pre_off_mode == "stream" and self._pre_off_effect in self.stream_effect_names():
                 self._start_stream(self._pre_off_effect)
@@ -1136,9 +1146,29 @@ class ManagedDevice:
         if self._pre_off_mode == "stream" and self._pre_off_effect == name:
             self._pre_off_mode, self._pre_off_effect = self._last_solid_mode, ""
 
+    def _restore_native_state(self) -> bool:
+        """Let opt-in drivers restore what the hardware held at acquisition."""
+        if not self.capabilities.follow_external_state:
+            return False
+        restore = getattr(self._output, "restore_stream_state", None)
+        if not callable(restore):
+            return False
+        with self._io_lock:
+            restored = restore()
+        # Never push a guessed solid color after a refused acquisition. A
+        # successful write is a target until the next read confirms it.
+        target = validated_status(restored) if restored is not None else self.reported_state
+        self._adopt_status(target or {"on": False})
+        return True
+
     def _restore_saved_state(self, prev: dict[str, Any] | None) -> None:
         if not prev:
             self._restore_dimmed_brightness()
+            return
+        if prev.get("mode") != "stream" and self._restore_native_state():
+            self._manual_off = prev["manual_off"] and not self.on
+            self._queue_readback("on", "brightness", "solid")
+            self._notify()
             return
         if prev.get("brightness"):
             target_bri = max(1, min(100, int(prev["brightness"])))

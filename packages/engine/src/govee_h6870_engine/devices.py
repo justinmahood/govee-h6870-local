@@ -206,6 +206,12 @@ class DeviceDriver(FrameOutput, Protocol):
     white, scene and calibration methods when the device supports them.
     Drivers that follow external state start asynchronously and adopt idle
     observations. They can share a readback_lock across a common transport.
+    These drivers may implement restore_stream_state() to release a stream
+    and restore native settings. Return the restored target in read_status()
+    format, or None if acquisition never succeeded. Explicit power or color
+    commands discard the old snapshot. Optional settle_stream_restore(reported)
+    sees current idle observations (None for a miss) under the write lock.
+    Any follow-up must be bounded and yield to subsequent commands.
 
     set_rgb(), set_white() and play_scene() must leave frame mode and turn
     power on. The engine can call them directly from an off or streaming state.
