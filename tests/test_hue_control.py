@@ -359,6 +359,7 @@ class TestHueArea(unittest.TestCase):
                 self.assertEqual(sender.super_encoded, [rgb_cmd])
         self.assertIs(sys.modules.get(mod_name), prev)
         self.assertIs(getattr(hue, "_dtls", None), prev)
+        self.assertEqual(hasattr(hue, "_dtls"), prev is not None)
 
     def test_stream_refuses_writes_after_finish(self):
         stream = self.stream()
