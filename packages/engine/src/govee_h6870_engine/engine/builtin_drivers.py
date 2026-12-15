@@ -31,7 +31,10 @@ def _is_h6870(driver: DeviceDriver) -> bool:
 
 def readback_lock(driver: DeviceDriver) -> LockType:
     """Order reads and address changes for one device or a shared transport."""
-    return _reply_lock if _is_h6870(driver) else threading.Lock()
+    if _is_h6870(driver):
+        return _reply_lock
+    shared = getattr(driver, "readback_lock", None)
+    return shared if isinstance(shared, LockType) else threading.Lock()
 
 
 def open_h6870(ip: str, *, reverse: bool) -> DeviceDriver:

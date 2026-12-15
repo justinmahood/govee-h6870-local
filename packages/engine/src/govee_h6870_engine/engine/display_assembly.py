@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass, replace
+import math
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
 
 from ..rendering import Point3D, RGB
@@ -39,21 +43,39 @@ def _clamp(v: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, v))
 
 
-def _sanitize_offsets(raw: Any) -> dict[str, list[float]]:
-    if not isinstance(raw, dict):
+def _sanitize_offsets(raw: Any) -> dict[str, tuple[float, float, float]]:
+    if not isinstance(raw, Mapping):
         return {}
-    out: dict[str, list[float]] = {}
+    out: dict[str, tuple[float, float, float]] = {}
     for k, val in raw.items():
         if isinstance(val, (list, tuple)) and len(val) >= 3:
+            coords = val[:3]
+            if any(isinstance(c, bool) for c in coords):
+                continue
             try:
-                out[str(k)] = [
-                    round(_clamp(float(val[0]), -20.0, 20.0), 3),
-                    round(_clamp(float(val[1]), -20.0, 20.0), 3),
-                    round(_clamp(float(val[2]), -20.0, 20.0), 3),
-                ]
+                floats = tuple(float(c) for c in coords)
             except (TypeError, ValueError, OverflowError):
                 continue
+            if not all(math.isfinite(v) for v in floats):
+                continue
+            out[str(k)] = (
+                round(_clamp(floats[0], -20.0, 20.0), 3),
+                round(_clamp(floats[1], -20.0, 20.0), 3),
+                round(_clamp(floats[2], -20.0, 20.0), 3),
+            )
     return out
+
+
+def _freeze_points(points: Sequence[Point3D] | None) -> tuple[Point3D, ...] | None:
+    if points is None:
+        return None
+    return tuple((float(p[0]), float(p[1]), float(p[2])) for p in points)
+
+
+def _freeze_meta(meta: Mapping[str, Any] | None) -> Mapping[str, Any]:
+    if not isinstance(meta, Mapping):
+        return MappingProxyType({})
+    return MappingProxyType(deepcopy(dict(meta)))
 
 
 @dataclass(frozen=True, slots=True)
@@ -61,28 +83,37 @@ class DisplayAssembly:
     """A whole-device display. Replace the definition on edit or calibration."""
 
     name: str
-    device_ids: list[str]
+    device_ids: tuple[str, ...]
     arrangement: str
-    offsets: dict[str, list[float]]
-    joint_points: list[Point3D] | None
-    map_meta: dict[str, Any]
+    offsets: Mapping[str, tuple[float, float, float]]
+    joint_points: tuple[Point3D, ...] | None
+    map_meta: Mapping[str, Any]
 
     @classmethod
-    def build(cls, name: str, device_ids: list[str], arrangement: str,
-              offsets: dict[str, list[float]] | None,
-              camera_map: tuple[list[Point3D] | None, dict[str, Any]]) -> DisplayAssembly:
+    def build(cls, name: str, device_ids: Sequence[str], arrangement: str,
+              offsets: Mapping[str, Sequence[float]] | None,
+              camera_map: tuple[Sequence[Point3D] | None, Mapping[str, Any]]) -> DisplayAssembly:
         points, meta = camera_map
-        if arrangement not in VALID_ARRANGEMENTS or (arrangement == "joint_camera_map" and points is None):
+        frozen_points = _freeze_points(points)
+        if arrangement not in VALID_ARRANGEMENTS or (arrangement == "joint_camera_map" and frozen_points is None):
             arrangement = "stacked"
+        ids = tuple(device_ids)
         positions = _sanitize_offsets(offsets)
-        return cls(name, list(device_ids), arrangement, {k: positions[k] for k in device_ids if k in positions},
-                   points, meta)
+        return cls(
+            name,
+            ids,
+            arrangement,
+            MappingProxyType({k: positions[k] for k in ids if k in positions}),
+            frozen_points,
+            _freeze_meta(meta),
+        )
 
-    def with_camera_map(self, points: list[Point3D] | None, meta: dict[str, Any]) -> DisplayAssembly:
-        arrangement = "joint_camera_map" if points is not None else (
+    def with_camera_map(self, points: Sequence[Point3D] | None, meta: Mapping[str, Any]) -> DisplayAssembly:
+        frozen_points = _freeze_points(points)
+        arrangement = "joint_camera_map" if frozen_points is not None else (
             "stacked" if self.arrangement == "joint_camera_map" else self.arrangement
         )
-        return replace(self, joint_points=points, map_meta=meta, arrangement=arrangement)
+        return replace(self, joint_points=frozen_points, map_meta=_freeze_meta(meta), arrangement=arrangement)
 
     def storage_fields(self) -> dict[str, Any]:
         """Return a detached version 2 assembly definition."""
@@ -90,8 +121,9 @@ class DisplayAssembly:
                 "arrangement": self.arrangement, "offsets": {k: list(v) for k, v in self.offsets.items()}}
 
     def layout(self, devices: list[ManagedDevice]) -> AssemblyLayout:
+        joint_points = self.joint_points if [d.id for d in devices] == list(self.device_ids) else None
         return AssemblyLayout(devices, tuple(d.capabilities.pixel_count for d in devices),
-                              self.arrangement, self.offsets, self.joint_points, [d.points_3d for d in devices])
+                              self.arrangement, self.offsets, joint_points, [d.points_3d for d in devices])
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,8 +133,8 @@ class AssemblyLayout:
     devices: list[ManagedDevice]
     sizes: tuple[int, ...]
     arrangement: str
-    offsets: dict[str, list[float]]
-    joint_points: list[Point3D] | None
+    offsets: Mapping[str, tuple[float, float, float]]
+    joint_points: tuple[Point3D, ...] | None
     member_points: list[list[Point3D]]
 
     def points_3d(self) -> list[Point3D]:

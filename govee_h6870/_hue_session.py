@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from concurrent.futures import Future
+from dataclasses import replace
 from threading import Lock
 import time
 
 from .engine import Frame, RGB
-from .hue_control import Fixture, FixtureRoute, HueBridge, HueError, HueStream
+from .hue_control import Fixture, FixtureRoute, HueBridge, HueError, HueStream, LightState
 
 
 class HueSession:
@@ -21,6 +22,9 @@ class HueSession:
         self._batch: Future[None] | None = None
         self._joining: dict[str, Fixture] = {}
         self._wanted: dict[str, Fixture] = {}
+        # These belong to the fixture handles, even if the transport drops.
+        self._saved: dict[str, LightState] = {}
+        self._ending: dict[str, LightState] = {}
         self._stream: HueStream | None = None
         self._order: tuple[str, ...] = ()
         self._latest: dict[str, tuple[RGB, int]] = {}
@@ -62,11 +66,17 @@ class HueSession:
                 proposed = self._wanted | self._joining
                 self._joining.clear()
                 try:
+                    # Take a fresh snapshot for new lights only. A reconnect
+                    # must never replace an incumbent's original color.
+                    added = proposed.keys() - self._saved.keys()
+                    states = self._bridge.light_states(resolve_modes_for=added) if added else {}
+                    if not added.issubset(states):
+                        raise HueError("Could not capture the selected Hue lights before playback")
                     self._connect(proposed)
                 except Exception as exc:
                     # A second display may exceed the Bridge's capacity. Keep
                     # the previous writers and samples if their route reopens.
-                    if self._wanted and proposed.keys() - self._wanted.keys():
+                    if self._stream is None and self._wanted and proposed.keys() - self._wanted.keys():
                         try:
                             self._connect(self._wanted)
                         except Exception as recovery:
@@ -80,6 +90,7 @@ class HueSession:
                             exc.add_note(f"Could not release Hue route: {cleanup}")
                     batch.set_exception(exc)
                 else:
+                    self._saved.update({key: states[key] for key in added})
                     self._wanted = proposed
                     batch.set_result(None)
                 finally:
@@ -92,20 +103,37 @@ class HueSession:
             if not self.connected(light.id):
                 raise
 
-    def leave(self, light_id: str) -> None:
+    def leave(self, light_id: str, *, restore: bool = False, brightness: int | None = None) -> LightState | None:
+        if restore:
+            with self._lock:
+                saved = self._saved.get(light_id)
+                if saved is not None:
+                    self._ending[light_id] = (
+                        saved if brightness is None or not saved.on else replace(saved, brightness=brightness)
+                    )
+                collect = light_id in self._order and len(self._order) > 1
+            if collect:
+                # Collect simultaneous releases without taking another device's
+                # lock. Continuing writers never receive a restore sample.
+                time.sleep(.025)
         with self._lock:
+            saved = self._saved.pop(light_id, None)
             if self._wanted.pop(light_id, None) is None:
-                return
+                return self._ending.pop(light_id, saved)
             self._latest.pop(light_id, None)
             try:
                 # Stop before handing control back to direct light commands.
                 # Any remaining writers reopen on their next frame. This avoids
                 # starting N-1 new sessions during shutdown or coordinated stop.
                 if light_id in self._order:
+                    if self._stream is not None and self._ending:
+                        self._stream.finish([self._ending.get(key) for key in self._order])
                     self._disconnect()
             finally:
+                saved = self._ending.pop(light_id, saved)
                 if not self._wanted:
                     self._route.close()
+            return saved
 
     def write(self, light_id: str, rgb: RGB, brightness: int) -> None:
         # A different writer can release its light between our ensure_stream
@@ -164,7 +192,8 @@ class FixtureStream:
             raise HueError("Hue session is not open")
         self._session.write(self._light.id, frame[0], brightness)
 
-    def close(self) -> None:
+    def close(self, *, restore: bool = False, brightness: int | None = None) -> LightState | None:
         if self._light is not None:
             light, self._light = self._light, None
-            self._session.leave(light.id)
+            return self._session.leave(light.id, restore=restore, brightness=brightness)
+        return None

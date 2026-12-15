@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from collections.abc import Collection
+from dataclasses import asdict, dataclass, field, replace
 import hashlib
 import hmac
 import http.client
@@ -122,6 +123,32 @@ class Fixture:
 
 
 @dataclass(frozen=True)
+class LightState:
+    """A static color light, preserving the Bridge's native precision."""
+    on: bool
+    brightness: float
+    xy: tuple[float, float]
+    mirek: int | None = None
+
+    @classmethod
+    def from_resource(cls, light: dict) -> LightState:
+        on = light["on"]["on"]
+        brightness = light["dimming"]["brightness"]
+        xy = light["color"]["xy"]
+        x, y = xy["x"], xy["y"]
+        if (light["mode"] != "normal" or type(on) is not bool
+                or any(type(v) not in (int, float) for v in (brightness, x, y))
+                or not 0 < brightness <= 100 or not (0 <= x <= 1 and 0 < y <= 1 and x + y <= 1.0001)):
+            raise ValueError("Unavailable or invalid Hue light state")
+        temperature = light.get("color_temperature", {})
+        valid = temperature.get("mirek_valid", False)
+        mirek = temperature.get("mirek") if valid else None
+        if type(valid) is not bool or (valid and (type(mirek) is not int or not 1 <= mirek <= 1000)):
+            raise ValueError("Invalid Hue white temperature")
+        return cls(on, brightness, (x, y), mirek)
+
+
+@dataclass(frozen=True)
 class Channel:
     id: int
     position: tuple[float, float, float]
@@ -191,6 +218,43 @@ class HueBridge:
                 or not all(isinstance(item, dict) for item in data["data"])):
             raise HueError("Hue Bridge rejected the request or returned invalid resource data")
         return data["data"]
+
+    def light_states(self, *, resolve_modes_for: Collection[str] = ()) -> dict[str, LightState]:
+        """Read idle color lights. Optionally disambiguate near-white xy for restoration."""
+        states: dict[str, LightState] = {}
+        ambiguous: dict[str, str] = {}
+        seen: set[str] = set()
+        for light in self._resource("light"):
+            try:
+                key = _id(light["id"])
+                if key in seen:
+                    states.pop(key, None)
+                    ambiguous.pop(key, None)
+                    continue
+                seen.add(key)
+                states[key] = LightState.from_resource(light)
+                if key in resolve_modes_for and states[key].mirek is not None:
+                    legacy = light.get("id_v1")
+                    if isinstance(legacy, str) and re.fullmatch(r"/lights/[0-9]+", legacy):
+                        ambiguous[key] = legacy.removeprefix("/lights/")
+            except (ValueError, KeyError, TypeError, AttributeError):
+                continue
+        if ambiguous:
+            # CLIP v2 can report valid mirek for an xy color close to white.
+            # Use one optional v1 read for the mode only. All values and
+            # write targets still come from the v2 light resource.
+            try:
+                modes, _, _ = _request(self.pairing.host, "GET", f"/api/{self.pairing.username}/lights",
+                                       pairing=self.pairing)
+            except HueError:
+                return states
+            if isinstance(modes, dict):
+                for key, number in ambiguous.items():
+                    row = modes.get(number)
+                    info = row.get("state") if isinstance(row, dict) else None
+                    if isinstance(info, dict) and info.get("colormode") in ("xy", "hs"):
+                        states[key] = replace(states[key], mirek=None)
+        return states
 
     def fixtures(self) -> tuple[Fixture, ...]:
         """Discover lights even on a bridge with no Entertainment configurations.
@@ -289,7 +353,8 @@ class HueBridge:
             raise HueError("Hue area layout changed. Reload the device before continuing.")
 
     @staticmethod
-    def _settings(on: bool | None, brightness: float | None, xy: tuple[float, float] | None) -> dict:
+    def _settings(on: bool | None, brightness: float | None, xy: tuple[float, float] | None,
+                  mirek: int | None = None) -> dict:
         body = {}
         if on is not None:
             body["on"] = {"on": on}
@@ -302,14 +367,19 @@ class HueBridge:
             if not (0 <= x <= 1 and 0 <= y <= 1):
                 raise ValueError("Invalid Hue xy color")
             body["color"] = {"xy": {"x": x, "y": y}}
+        if mirek is not None:
+            if xy is not None or type(mirek) is not int or not 1 <= mirek <= 1000:
+                raise ValueError("Expected a Hue white temperature without an xy color")
+            body["color_temperature"] = {"mirek": mirek}
         if not body:
             raise ValueError("Missing light settings")
         return body
 
     def set_light(self, fixture: Fixture, *, on: bool | None = None, brightness: float | None = None,
-                  xy: tuple[float, float] | None = None) -> None:
-        """Address one light directly. Leave lights controlled by Hue Sync alone."""
-        body = self._settings(on, brightness, xy)
+                  xy: tuple[float, float] | None = None, mirek: int | None = None,
+                  expected: LightState | None = None) -> None:
+        """Address one idle light. Skip a conditional write if its native state has changed."""
+        body = self._settings(on, brightness, xy, mirek)
         if (brightness is not None and not fixture.dimmable) or (xy is not None and not fixture.color):
             raise ValueError("Unsupported Hue light setting")
         path = f"light/{_id(fixture.id)}"
@@ -325,6 +395,16 @@ class HueBridge:
                     current = self._resource(path)
                     if len(current) != 1 or current[0].get("id") != fixture.id or current[0].get("mode") != "normal":
                         raise HueError("Hue light is unavailable or streaming")
+                    if expected is not None:
+                        # A controller can take over while a restore waits for
+                        # pacing or a 429 retry. Check again just before PUT.
+                        try:
+                            if LightState.from_resource(current[0]) != expected:
+                                return
+                        except (ValueError, KeyError, TypeError, AttributeError):
+                            raise HueError("Could not confirm the current Hue light state") from None
+                    if mirek is not None and not isinstance(current[0].get("color_temperature"), dict):
+                        raise HueError("Hue light does not support white temperature")
                     self._resource(path, body)
                     return
                 except _RateLimited:

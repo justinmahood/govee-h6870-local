@@ -92,15 +92,23 @@ async def maintain_devices(
         for device in devices:
             if stopped.is_set():
                 return
+            # Let a command's own probes observe its transition first.
+            if device.capabilities.follow_external_state and (device in pending or device._readback_lock in busy):
+                continue
             await visit(device, lambda dev: dev.poll_status_once(), executor=reads)
 
-    async def poll_status() -> None:
-        while await delay(status_interval):
+    async def poll_status(*, follow: bool) -> None:
+        # Externally controlled lights get an immediate background read. An
+        # offline bridge must not delay startup or another transport's timer.
+        interval = min(status_interval, 2.0) if follow else status_interval
+        immediate = follow
+        while immediate or await delay(interval):
+            immediate = False
             # Keep inventory order on each shared transport without allocating
             # a worker thread for every device waiting for the same lock.
             groups: dict[LockType, list[ManagedDevice]] = {}
             for device in manager.ordered_devices():
-                if device._readback.enabled:
+                if device._readback.enabled and device.capabilities.follow_external_state == follow:
                     groups.setdefault(device._readback_lock, []).append(device)
             async with asyncio.TaskGroup() as workers:
                 for devices in groups.values():
@@ -169,7 +177,8 @@ async def maintain_devices(
     manager.request_readback = request_readback
     tasks = (
         asyncio.create_task(expire_leases(), name="strand-leases"),
-        asyncio.create_task(poll_status(), name="strand-status"),
+        asyncio.create_task(poll_status(follow=False), name="strand-status"),
+        asyncio.create_task(poll_status(follow=True), name="external-status"),
         asyncio.create_task(expire_group_speech(), name="group-speech"),
         asyncio.create_task(read_after_commands(), name="strand-command-readback"),
     )
