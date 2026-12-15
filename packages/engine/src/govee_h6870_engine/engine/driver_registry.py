@@ -10,6 +10,7 @@ import threading
 from typing import Any, TypeAlias
 
 from ..devices import DeviceCapabilities, DeviceDriver
+from .arbiter import SYNC_POLICIES
 from .recovery import RecoveryPolicy
 from .registration import (
     AVAILABLE_BUILTINS, BUILTIN_DRIVERS, DriverConfig, configured_builtins, copy_config, installation_hint,
@@ -69,6 +70,7 @@ class DriverInfo:
     label: str
     discoverable: bool
     options: tuple[DriverOption, ...] | None
+    selectable: bool = False
 
 
 def discovery_replies(name: str, scan: DriverDiscovery, timeout: float) -> Generator[Mapping[str, Any], None, None]:
@@ -104,6 +106,8 @@ class DriverRegistry:
         self._lock = threading.Lock()
         self._factories: dict[str, tuple[DriverFactory, DriverValidator | None]] = {}
         self._discoverers: dict[str, DriverDiscovery] = {}
+        self._candidates: dict[str, DriverDiscovery] = {}
+        self._sync_defaults: dict[str, str] = {}
         self._recovery: dict[str, RecoveryPolicy] = {}
         self._info: dict[str, DriverInfo] = {}
 
@@ -111,6 +115,7 @@ class DriverRegistry:
         self, name: str, factory: DriverFactory, *, validate: DriverValidator | None = None,
         discover: DriverDiscovery | None = None, recovery: RecoveryPolicy | None = None,
         label: str | None = None, options: Iterable[DriverOption] | None = None,
+        candidates: DriverDiscovery | None = None, default_sync_source: str = "sendspin",
     ) -> None:
         """Bind a new driver name. Validation must be side-effect free.
 
@@ -121,6 +126,9 @@ class DriverRegistry:
         for an unconfirmed edit. Callbacks run synchronously on worker threads.
         Declare options to validate a fixed set of public fields before the
         custom validator. Omit options to retain unrestricted JSON objects.
+        Candidates are a read-only, user-initiated inventory. Unlike discovery,
+        listing candidates never opens a device or registers it at startup.
+        Saved input preferences override the initial sync source.
         """
         if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name):
             raise ValueError("Expected a lowercase driver name starting with a letter")
@@ -128,6 +136,10 @@ class DriverRegistry:
             raise TypeError("Driver factories and validators must be callable")
         if discover is not None and not callable(discover):
             raise TypeError("Driver discovery must be callable")
+        if candidates is not None and not callable(candidates):
+            raise TypeError("Driver candidates must be callable")
+        if default_sync_source not in SYNC_POLICIES:
+            raise ValueError("Unknown default sync source")
         if recovery is not None and not callable(recovery):
             raise TypeError("Driver recovery policy must be callable")
         if label is not None and (not isinstance(label, str) or not label.strip()):
@@ -147,15 +159,39 @@ class DriverRegistry:
             if name in self._factories:
                 raise ValueError(f"Driver already registered: {name}")
             self._factories[name] = (factory, validate)
-            self._info[name] = DriverInfo(name, label, discover is not None, fields)
+            self._sync_defaults[name] = default_sync_source
+            self._info[name] = DriverInfo(name, label, discover is not None, fields, candidates is not None)
+            if candidates is not None:
+                self._candidates[name] = candidates
             if discover is not None:
                 self._discoverers[name] = discover
             if recovery is not None:
                 self._recovery[name] = recovery
 
+    def _list_candidates(self, name: str) -> list[dict[str, str]]:
+        with self._lock:
+            scan = self._candidates.get(name)
+        if scan is None:
+            raise ValueError("This driver does not offer light selection")
+        result = []
+        seen = set()
+        for row in scan(2.5):
+            key, label = row.get("device_id"), row.get("name")
+            if (not isinstance(key, str) or not key or key in seen
+                    or not isinstance(label, str) or not label.strip()):
+                raise ValueError("Invalid driver candidate")
+            seen.add(key)
+            # Only publish the fields needed by the picker, never raw options.
+            result.append({"device_id": key, "name": label})
+        return result
+
     def _recovery_policy(self, name: str) -> RecoveryPolicy | None:
         with self._lock:
             return self._recovery.get(name)
+
+    def _default_sync_source(self, name: str) -> str:
+        with self._lock:
+            return self._sync_defaults.get(name, "sendspin")
 
     def _discovery_services(self, driver: str | None, timeout: float) -> dict[str, DriverDiscovery]:
         if type(timeout) not in (int, float) or not 0 < timeout <= threading.TIMEOUT_MAX:
@@ -185,6 +221,8 @@ class DriverRegistry:
         with self._lock:
             result._factories = self._factories.copy()
             result._discoverers = self._discoverers.copy()
+            result._candidates = self._candidates.copy()
+            result._sync_defaults = self._sync_defaults.copy()
             result._recovery = self._recovery.copy()
             result._info = self._info.copy()
             for name in self._builtins - result.enabled_builtins:

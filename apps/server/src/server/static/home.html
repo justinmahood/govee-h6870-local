@@ -21,6 +21,7 @@
   <script defer src="./static/home_layout.js"></script>
   <script defer src="./static/home_looks.js"></script>
   <script defer src="./static/home_navigation.js"></script>
+  <script defer src="./static/home_lights.js"></script>
   <script defer src="./static/home.js"></script>
 </head>
 <body>
@@ -32,7 +33,7 @@
   <main>
     <div id="notice" role="alert" hidden><span></span> <button id="retry">Refresh</button></div>
     <section id="setupView" hidden aria-labelledby="setupTitle">
-      <div class="section-title"><h1 id="setupTitle">Setup</h1><a class="pill" href="./advanced#add">＋ Add lights</a></div>
+      <div class="section-title"><h1 id="setupTitle">Setup</h1><a id="addLights" class="pill" href="./advanced#add">＋ Add lights</a></div>
       <div class="setup-columns">
         <div>
           <h2>Your displays</h2>
@@ -243,6 +244,19 @@
       <button id="removeColor" aria-label="Remove color">−</button>
     </div>
     <button id="useColors">Preview custom palette</button>
+  </dialog>
+  <dialog id="lightPicker" aria-labelledby="lightTitle">
+    <div class="sheet-heading"><h2 id="lightTitle">Add lights</h2><button id="closeLights" aria-label="Close">×</button></div>
+    <div id="lightSources"></div>
+    <input id="lightFilter" aria-label="Filter lights" placeholder="Find a light" type="search" hidden>
+    <div id="lightChoices"></div>
+    <div id="lightActions">
+      <p id="lightMessage" role="status"></p>
+      <label id="lightCombine" hidden><input type="checkbox" id="asDisplay"> Combine into one display</label>
+      <input id="lightDisplayName" maxlength="80" aria-label="Display name" placeholder="Display name" hidden>
+      <button id="addChosen" disabled>Add lights</button>
+      <a href="./advanced#add">Other devices</a>
+    </div>
   </dialog>
   <nav aria-label="Workspace">
     <a href="#control" aria-current="page"><svg viewBox="0 0 24 24"><path d="M2 5h5m4 0h11M2 12h12m4 0h4M2 19h4m4 0h12"/><circle cx="9" cy="5" r="2"/><circle cx="16" cy="12" r="2"/><circle cx="8" cy="19" r="2"/></svg>Control</a>

@@ -1608,3 +1608,79 @@ function runBrowser(t, exercise, failInfo = false, pageName = 'index.html', tran
   ], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] });
   assert.equal(dom.match(/<body[^>]*data-result="([^"]+)"/)?.[1], 'pass');
 }
+
+function lightSetupTransport() {
+  const candidates = Array.from({length: 8}, (_, i) => ({device_id: 'id' + i, name: 'Lamp ' + i}));
+  candidates[4].name = '<em>Left</em>';
+  const devices = [{id: 'id0'}];
+  window.adds = [];
+  let failOnce = true;
+  window.fetch = async (path, options) => {
+    const json = value => ({ok: true, json: async () => value});
+    const body = options.body && JSON.parse(options.body);
+    if (path.endsWith('/drivers')) return json({drivers: [{name: 'hue_light', label: 'Philips Hue', selectable: true}]});
+    if (path.endsWith('/drivers/hue_light/candidates')) return json({candidates});
+    if (path.endsWith('/devices')) {
+      if (body) {
+        if (failOnce && body.device_id === 'id2') {
+          failOnce = false;
+          return {ok: false, status: 500, json: async () => ({error: 'Transient error'})};
+        }
+        window.adds.push(body);
+        devices.push({id: body.device_id});
+      }
+      return json({devices});
+    }
+    if (path.endsWith('/displays')) {
+      if (body) window.combined = body;
+      return json({revision: 'v2', devices: devices.map(d => ({device_id:d.id, outputs:['output-' + d.id]}))});
+    }
+    if (path.endsWith('/spaces')) return json({displays:[], spaces:[], display_revision:'v1'});
+    if (path.endsWith('/targets')) return json({targets:[],display_revision:'v1'});
+    return json({state: 'idle'});
+  };
+}
+
+async function exerciseLightSetup() {
+  const el = id => document.getElementById(id);
+  const expect = (ok, why) => { if (!ok) throw Error(why); };
+  async function wait(check) {
+    for (let i = 0; i < 80; i++) {
+      if (check()) return;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    throw Error('Timed out ' + el('lightMessage').textContent);
+  }
+  try {
+    await wait(() => el('addLights').onclick && !el('setupStart').hidden);
+    el('setupStart').click();
+    const rows = el('lightChoices').children;
+    await wait(() => rows.length === 8);
+    expect(el('lightPicker').open && !window.adds.length, 'discovery must be read-only');
+    expect(rows[7].querySelector('input').disabled, 'registered light offered for duplicate add');
+    expect(!el('lightChoices').querySelector('em'), 'name treated as HTML');
+    const choose = name => [...rows].find(row => row.textContent === name).querySelector('input').click();
+    choose('Lamp 5');
+    el('lightFilter').value = 'lamp 2';
+    el('lightFilter').dispatchEvent(new Event('input'));
+    expect([...rows].filter(row => !row.hidden).length === 1, 'search');
+    choose('Lamp 2');
+    el('asDisplay').click();
+    expect(el('addChosen').disabled && !el('lightDisplayName').hidden, 'display must have a name');
+    el('lightDisplayName').value = 'Fireplace';
+    el('lightDisplayName').dispatchEvent(new Event('input'));
+    el('addChosen').click();
+    await wait(() => el('lightMessage').textContent.includes('Transient error'));
+    expect(window.adds.length === 1 && !window.combined, 'incomplete selection saved');
+    el('addChosen').click();
+    await wait(() => !el('lightPicker').open);
+    expect(window.adds.map(d => d.device_id).join() === 'id5,id2', 'retry added a light twice');
+    expect(window.adds.every(d => d.driver === 'hue_light'), 'wrong driver');
+    expect(window.combined?.outputs.join() === 'output-id5,output-id2' &&
+      window.combined.revision === 'v2' && window.combined.name === 'Fireplace', 'display identity or order');
+    document.body.dataset.result = 'pass';
+  } catch (error) { document.body.dataset.result = String(error); }
+}
+
+test('Setup lists lights on demand, keeps selections across search and retries partial adds safely',
+  browser, t => runBrowser(t, exerciseLightSetup, false, 'home.html', lightSetupTransport));

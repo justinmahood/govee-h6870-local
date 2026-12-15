@@ -35,7 +35,8 @@ Use `Content-Type: application/json` for JSON bodies. Replace `{id}` with the id
 | --- | --- |
 | `GET /`, `GET /static/{filename}` | Web interface and assets |
 | `GET /api/info`, `GET /api/scenes` | Engine metadata, bridge status, and scene catalog |
-| `GET /api/drivers` | Describe enabled drivers, required registration fields and discovery support |
+| `GET /api/drivers` | Describe enabled drivers, registration fields, selection and discovery support |
+| `GET /api/drivers/{driver}/candidates` | For a selectable driver, list candidate `device_id` and `name` pairs without registration. Send a chosen pair with `driver` to `POST /api/devices`. |
 | `GET /api/devices`, `POST /api/devices` | List strands or register a device using an enabled driver |
 | `PATCH /api/devices/{id}`, `DELETE /api/devices/{id}` | Edit settings or remove a device |
 | `POST /api/devices/reorder` | Set the leading device order for segments and pixel inputs |
@@ -63,7 +64,7 @@ For WLED compatibility routes see [Virtual WLED](ARCHITECTURE.md#virtual-wled). 
 
 ### Live mapping
 
-For an editable area such as Hue, check `placement.fixture_scan` and `placement.stale` in the device map. Send `{"type":"start_fixtures","device_id":"…","revision":"…"}` to `/ws/mapper` only after the user starts a scan. This flashes the idle area for up to two minutes. The sequence uses logical channel order and the same codebook and keyframe messages as the tree. Send an increasing nonnegative `burst` with each frame. Finish releases the lights and returns `{"type":"draft","map":…}`. No positions are saved by finishing.
+For an editable multi-output area, check `placement.fixture_scan` and `placement.stale` in the device map. Send `{"type":"start_fixtures","device_id":"…","revision":"…"}` to `/ws/mapper` only after the user starts a scan. This flashes the idle area for up to two minutes. The sequence uses logical channel order and the same codebook and keyframe messages as the tree. Send an increasing nonnegative `burst` with each frame. Finish releases the lights and returns `{"type":"draft","map":…}`. No positions are saved by finishing.
 
 The draft includes the original `revision`, `captures_used` and `channels` in logical order. Each row has an index, accepted view count, ray angle in degrees, median reprojection error as a percentage of image height and either a local XYZ `point` or a null point with a reason. Keep previous positions for unresolved channels. After review use the [layout endpoint](#display-geometry) with the exact original revision. A new scan, cancel or disconnect releases the previous session. A manual command takes priority.
 
@@ -100,7 +101,7 @@ Use `{"stop_effect": true}` to restore the last solid color or white temperature
 
 ## Display geometry
 
-A device snapshot's `display_type` is `strand`, `point`, `strip` or `area`. `GET /api/groups/{id}/map` reports a group's members' types in `member_display_types`. Read `GET /api/devices/{id}/map` for coordinates in frame order. For a [Hue Entertainment area](HUE.md) each pixel represents a channel. By default the order is ascending channel ID.
+A device snapshot's `display_type` is `strand`, `point`, `strip` or `area`. `GET /api/groups/{id}/map` reports a group's members' types in `member_display_types`. Read `GET /api/devices/{id}/map` for coordinates in frame order. A [Hue light](HUE.md) is a single point. Streaming channel IDs are internal to the driver.
 
 An editable map includes `placement` with `labels` in map order, an opaque `revision` and a `stale` flag. Send the current revision and a full list of coordinates to `PUT /api/devices/{id}/layout`. For example, a two-light display accepts the following body after you substitute its revision.
 

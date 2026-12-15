@@ -63,6 +63,48 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
                 _host_drivers({**self.env, **variables})
         self.bridge.fixtures.assert_not_called()
 
+    async def test_pairing_only_picker_is_read_only_and_saves_selected_lights(self):
+        del self.env["H6870_HUE_LIGHT_IDS"]
+        async with TestClient(TestServer(self.app())) as client:
+            meta, = (await (await client.get("/api/drivers")).json())["drivers"]
+            self.assertTrue(meta["selectable"])
+            self.assertFalse(meta["discoverable"])
+            self.assertEqual((await (await client.post("/api/discover", json={})).json())["devices"], [])
+            self.bridge.fixtures.assert_not_called()
+            response = await client.get("/api/drivers/hue_light/candidates")
+            self.assertEqual(response.status, 200)
+            candidates = (await response.json())["candidates"]
+            self.assertEqual({f["name"] for f in candidates}, {"Desk", "Shelf", "Hall"})
+            self.assertTrue(all(f.keys() == {"device_id", "name"} for f in candidates))
+            self.assertFalse((self.data / "devices.json").exists())
+            chosen = candidates[0]
+            response = await client.post("/api/devices", json={"driver": "hue_light", **chosen})
+            self.assertEqual(response.status, 200)
+            light = (await response.json())["device"]
+            self.assertEqual(light["sync_source"], "sendspin_targets")
+            self.assertEqual(light["display_type"], "point")
+            self.assertEqual((await client.get("/api/drivers/hue_area/candidates")).status, 400)
+            registered = await client.post("/api/devices", json={"driver": "hue_area", **chosen})
+            self.assertEqual(registered.status, 400)
+        self.bridge.fixtures.reset_mock()
+        self.bridge.fixtures.side_effect = hue.HueError("Bridge offline")
+        async with TestClient(TestServer(self.app())) as client:
+            entry, = (await (await client.get("/api/devices")).json())["devices"]
+            self.assertEqual(entry["id"], chosen["device_id"])
+            self.bridge.fixtures.assert_not_called()
+            self.bridge.fixtures.side_effect = None
+            await client.post(f"/api/devices/{entry['id']}/command", json={"on": False})
+            self.bridge.set_light.assert_called_once_with(DESK, on=False)
+        self.bridge.start.assert_not_called()
+
+    async def test_inventory_failure_is_redacted(self):
+        self.bridge.fixtures.side_effect = OSError(KEY.username)
+        del self.env["H6870_HUE_LIGHT_IDS"]
+        async with TestClient(TestServer(self.app())) as client:
+            response = await client.get("/api/drivers/hue_light/candidates")
+            self.assertEqual(response.status, 502)
+            self.assertNotIn(KEY.username, await response.text())
+
     async def test_selected_lights_have_stable_point_displays_and_direct_rest_control(self):
         self.env["H6870_HUE_LIGHT_IDS"] += "," + LAMP.id
         async with TestClient(TestServer(self.app())) as client:
@@ -136,7 +178,7 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
 
     async def test_membership_changes_coalesce_and_preserve_per_light_brightness(self):
         session = HueSession(self.bridge)
-        desk, shelf = FixtureStream(session, DESK), FixtureStream(session, SHELF)
+        desk, shelf = FixtureStream(session, lambda: DESK), FixtureStream(session, lambda: SHELF)
         await asyncio.gather(asyncio.to_thread(desk.open), asyncio.to_thread(shelf.open))
         desk.write([(255, 0, 0)], 50)
         self.sender.send_colors.assert_not_called()
@@ -164,7 +206,7 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
 
     async def test_failed_handshake_releases_new_area_and_can_retry(self):
         session = HueSession(self.bridge)
-        desk = FixtureStream(session, DESK)
+        desk = FixtureStream(session, lambda: DESK)
         single = replace(AREA, channels=AREA.channels[1:], light_ids=(DESK.id,))
         session._route = Mock()
         session._route.select.return_value = (single, (DESK.id,))

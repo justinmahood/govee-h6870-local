@@ -90,6 +90,7 @@ class ManagedDevice:
         driver: DeviceDriver | None = None,
         driver_config: DriverConfig | None = None,
         recovery: RecoveryPolicy | None = None,
+        default_sync_source: str = "sendspin",
     ) -> None:
         self.hardware_id: str | None = None
         self.id = device_id
@@ -177,12 +178,13 @@ class ManagedDevice:
             self._placement = DisplayPlacement(data_dir, self.id, self.driver_type, layout)
         self.points_3d: list[Point3D] = self._load_points_3d()
 
+        self._set_sync_source(default_sync_source, persist=False)
         self._settings_file = data_dir / f"settings_{device_id}.json"
         if self._settings_file.is_file():
             try:
                 settings = json.loads(self._settings_file.read_text(encoding="utf-8"))
                 if isinstance(settings, dict):
-                    self._set_sync_source(settings.get("sync_source", "sendspin"), persist=False)
+                    self._set_sync_source(settings.get("sync_source", default_sync_source), persist=False)
                     if "front_yaw_deg" in settings:
                         self.front_yaw_deg = self._normalize_yaw_deg(settings["front_yaw_deg"])
             except (OSError, ValueError, OverflowError) as exc:
@@ -1775,6 +1777,7 @@ class DeviceManager:
                 driver=driver,
                 driver_config=cfg,
                 recovery=self._drivers._recovery_policy(cfg.driver),
+                default_sync_source=self._drivers._default_sync_source(cfg.driver),
                 device_id=cfg.device_id,
                 ip=cfg.ip,
                 name=cfg.name,

@@ -120,6 +120,7 @@
       return;
     }
     get('choose').disabled = choices.size < 2;
+    get('setupStart').hidden = true;
     get('choose').classList.toggle('single', choices.size < 2);
     choose(initial);
   }
@@ -512,7 +513,7 @@
       stale = false;
       signature = null;
       await refresh();
-      chooser(selected.key);
+      chooser(selected?.key);
     } catch (error) {
       stale = true;
       fail(error);
@@ -545,5 +546,6 @@
     }
   }
   navigation.navigate();
+  setupLightPicker(request, reloadLayout);
   start();
 })();

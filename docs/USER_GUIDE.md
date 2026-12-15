@@ -62,7 +62,7 @@ A scan supports 8–900 independently controlled channels across all displays, w
 
 ## Place individual lights
 
-Open **Setup** and tap **Map lights** beside a display with identifiable outputs, such as a [Hue Entertainment area](HUE.md). If offered a phone scan, choose **Adjust by hand**. The same positions are available under **3D Map & Setup → Light positions** at `/#mapper`. Camera-calibrated devices keep their existing scan controls.
+Open **Setup** and tap **Map lights** beside a display with identifiable outputs, such as a [Hue light](HUE.md). If offered a phone scan, choose **Adjust by hand**. The same positions are available under **3D Map & Setup → Light positions** at `/#mapper`. Camera-calibrated devices keep their existing scan controls.
 
 1. Choose the light by name. If several share one spot, use **Next** to step through them. The number inside the dot matches the menu. A badge such as ×3 counts the lights at that spot.
 2. Tap the grid to place the selected light, or drag an existing dot. The top is the back of the display. Move the height slider from floor to ceiling. For exact placement use X and Y from −1 to 1 and Z from 0 to 1.
@@ -82,7 +82,7 @@ Open **Setup → Combine lights into one display** or add `/#displays` to the se
 3. Choose a sample under **Display order**. Change its local coordinates or move it earlier or later in the path. Drag the preview to rotate. A multiplier beside a dot means several lights share its position.
 4. Choose **Save display**, select an effect and press **Play preview**. The engine renders a four-second clip. **Spin** follows the angle around the center, **Rings** uses height and **Rainbow** follows output order.
 
-A group such as **MEGATREE** is already a display. Select it in **Displays** or **Playback** to use its current joint map and member order. To make an independent copy of a calibrated two-strand tree, choose the **group** as the source and select **Add available**. This copies the joint scan. Adding the strands separately uses their individual maps instead. For Hue, select individual Entertainment channels to build several displays within one area.
+A group such as **MEGATREE** is already a display. Select it in **Displays** or **Playback** to use its current joint map and member order. To make an independent copy of a calibrated two-strand tree, choose the **group** as the source and select **Add available**. This copies the joint scan. Adding the strands separately uses their individual maps instead. For Hue, select individual lights to build a display.
 
 Saved displays retain their positions when you change the original device or group. If a light disappears, use **Display order** to remove the missing output and add a replacement. Deleting a display frees its outputs and preserves the device, group and calibration. To play a saved display on its own, select it in **Playback**.
 
@@ -102,7 +102,7 @@ Each space stores its own placements. A display can belong to several spaces. If
 
 Open **Setup → Playback**, choose a display and select an effect. Tap **Play preview** for a simulation or **Play on lights** for live output. You can also choose **Open playback controls** in **Displays** to carry your display and effect over without starting anything. The engine runs one coordinated effect at a time. If a device was manually switched off, turn it on in **Control** first.
 
-**Check partial selections.** In [individual Hue light mode](HUE.md#choose-individual-lights), only the selected lights participate in playback. A strand or a device registered as a whole Hue Entertainment area receives a complete frame. If you select only the path lights in an area that includes a porch lamp, the app asks before sending black to that lamp during playback. Add the lamp to the selection if you want it to participate instead.
+**Check partial selections.** In [individual Hue light mode](HUE.md#choose-individual-lights), only the selected lights participate in playback. A strand receives a complete frame. If you select part of a strand, the app asks before sending black to the other pixels.
 
 The live status names the displays that are actually playing. Editing the layout or playing a preview leaves that session alone. Use **Stop live** and start again to apply changes. You can close the browser and return to **Playback** to stop playback later.
 

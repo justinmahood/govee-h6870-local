@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from concurrent.futures import Future
 from threading import Lock
 import time
@@ -112,21 +113,28 @@ class HueSession:
 class FixtureStream:
     """Per-device view of the bridge session. The engine serializes this handle."""
 
-    def __init__(self, session: HueSession, light: Fixture):
+    def __init__(self, session: HueSession, resolve: Callable[[], Fixture]):
         self._session = session
-        self._light = light
+        self._resolve = resolve
+        self._light: Fixture | None = None
 
     @property
     def connected(self) -> bool:
-        return self._session.connected(self._light.id)
+        return self._light is not None and self._session.connected(self._light.id)
 
     def open(self, *, force: bool = False) -> None:
-        self._session.join(self._light, force)
+        light = self._resolve()
+        self._session.join(light, force)
+        self._light = light
 
     def write(self, frame: Frame, brightness: int) -> None:
         if len(frame) != 1:
             raise ValueError("A Hue fixture expects one RGB value")
+        if self._light is None:
+            raise HueError("Hue session is not open")
         self._session.write(self._light.id, frame[0], brightness)
 
     def close(self) -> None:
-        self._session.leave(self._light.id)
+        if self._light is not None:
+            light, self._light = self._light, None
+            self._session.leave(light.id)

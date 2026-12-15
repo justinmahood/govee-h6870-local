@@ -1,16 +1,15 @@
-"""Bind selected Hue fixtures or a legacy Entertainment area to the engine."""
+"""Bind individual Philips Hue lights to the engine."""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from functools import partial
 import hashlib
-import json
+import re
 from threading import Lock
 from uuid import UUID
 
 from .engine import DeviceCapabilities, DisplayLayout, DriverConfig, DriverRegistry, Frame, RGB, StreamUnavailableError
-from .hue_control import Area, Fixture, HueBridge, HueError, HueStream
+from .hue_control import Fixture, HueBridge, HueError, HueStream
 from ._hue_session import FixtureStream, HueSession
 
 
@@ -81,51 +80,6 @@ class _HueDriver:
         self.stop_stream()
 
 
-class HueAreaDriver(_HueDriver):
-    """Compatibility driver for deployments that selected a whole area."""
-
-    def __init__(self, bridge: HueBridge, area: Area, *, reverse: bool = False):
-        # Hue positions are centered on the room. Engine height starts at zero.
-        points = tuple((x, y, (z + 1) / 2) for x, y, z in (ch.position for ch in area.channels))
-        ids: tuple[str, ...] = ()
-        labels: tuple[str, ...] = ()
-        # Channel numbers route frames, but can be reassigned when an area
-        # changes. Only offer editing if every segment has an unambiguous ID.
-        members = [ch.members for ch in area.channels]
-        if all(members) and len(set(members)) == len(members):
-            ids = tuple(hashlib.sha256(json.dumps(group).encode()).hexdigest() for group in members)
-            try:
-                labels = bridge.channel_labels(area)
-            except (OSError, AttributeError, KeyError, TypeError):
-                labels = tuple(f"Channel {ch.id}" for ch in area.channels)
-        super().__init__(HueStream(bridge, area), partial(bridge.set_lights, area),
-                         DisplayLayout("area", points, output_ids=ids, labels=labels), reverse)
-
-
-def register_hue_area(registry: DriverRegistry, bridge: HueBridge, area_id: str) -> None:
-    """Register a fixed area. Neither credentials nor bridge addresses are registration inputs."""
-    try:
-        uid = UUID(area_id)
-    except ValueError:
-        raise ValueError("Expected a Hue Entertainment area UUID") from None
-
-    device_id = f"hue_{uid.hex}"
-
-    def validate(config: DriverConfig) -> None:
-        if config.device_id != device_id:
-            raise ValueError("Use discovery to add the configured Hue Entertainment area")
-
-    def discover(_timeout: float) -> list[dict[str, str]]:
-        area = bridge.area(str(uid))
-        return [{"device_id": device_id, "name": area.name.strip() or "Hue Entertainment"}]
-
-    def create(config: DriverConfig) -> HueAreaDriver:
-        return HueAreaDriver(bridge, bridge.area(str(uid)), reverse=config.reverse)
-
-    registry.register("hue_area", create, label="Philips Hue Entertainment", validate=validate,
-                      discover=discover, options=())
-
-
 def parse_light_ids(value: str) -> tuple[str, ...]:
     """Validate the host's explicit selection, including one UUID per line."""
     try:
@@ -137,39 +91,56 @@ def parse_light_ids(value: str) -> tuple[str, ...]:
     return ids
 
 
-def register_hue_fixtures(registry: DriverRegistry, bridge: HueBridge, light_ids: Sequence[str]) -> None:
-    """Expose selected lights as point displays. All outputs share one bridge session."""
+def _device_id(light_id: str) -> str:
+    return "hue_light_" + hashlib.sha256(light_id.encode()).hexdigest()[:32]
+
+
+def register_hue_fixtures(
+    registry: DriverRegistry, bridge: HueBridge, light_ids: Sequence[str] | None = None,
+) -> None:
+    """Offer a picker by default. Explicit host lists also support headless discovery."""
     if isinstance(light_ids, str):
         raise ValueError("Expected a sequence of Hue light UUIDs")
-    selected = parse_light_ids(",".join(light_ids))
-    allowed = {"hue_light_" + hashlib.sha256(key.encode()).hexdigest()[:32]: key for key in selected}
+    allowed = None if light_ids is None else {_device_id(k) for k in parse_light_ids(",".join(light_ids))}
     session = HueSession(bridge)
     lock = Lock()
     inventory: dict[str, Fixture] = {}
 
     def refresh() -> None:
-        found = {f.id: f for f in bridge.fixtures() if f.streamable}
+        found = {_device_id(f.id): f for f in bridge.fixtures() if f.streamable}
         inventory.clear()
-        inventory.update({device_id: found[key] for device_id, key in allowed.items() if key in found})
+        inventory.update({key: f for key, f in found.items() if allowed is None or key in allowed})
 
     def validate(config: DriverConfig) -> None:
-        if config.device_id not in allowed:
-            raise ValueError("Use discovery to add a selected Hue light")
+        if (not re.fullmatch(r"hue_light_[0-9a-f]{32}", config.device_id)
+                or (allowed is not None and config.device_id not in allowed)):
+            raise ValueError("Choose a light from the paired Hue Bridge")
 
-    def discover(_timeout: float) -> list[dict[str, str]]:
+    def candidates(_timeout: float) -> list[dict[str, str]]:
         with lock:
             refresh()
             return [{"device_id": key, "name": light.name} for key, light in inventory.items()]
 
     def create(config: DriverConfig) -> _HueDriver:
-        with lock:
-            if config.device_id not in inventory:
-                refresh()
-            light = inventory.get(config.device_id)
-            if light is None:
-                raise HueError("Selected Hue light has no verified single-channel color renderer")
-        layout = DisplayLayout("point", ((0, 0, 0.5),), output_ids=(config.device_id,), labels=(light.name,))
-        return _HueDriver(FixtureStream(session, light), partial(bridge.set_light, light), layout, config.reverse)
+        def resolve() -> Fixture:
+            with lock:
+                if config.device_id not in inventory:
+                    refresh()
+                light = inventory.get(config.device_id)
+                if light is None:
+                    raise HueError("Selected Hue light has no verified single-channel color renderer")
+                return light
 
-    registry.register("hue_light", create, label="Philips Hue light", validate=validate,
-                      discover=discover, options=())
+        def set_light(**settings) -> None:
+            bridge.set_light(resolve(), **settings)
+
+        # A disconnected Bridge must not prevent unrelated displays starting.
+        # Check new registrations immediately and saved bindings on first use.
+        if not config.restored:
+            resolve()
+        layout = DisplayLayout("point", ((0, 0, 0.5),), output_ids=(config.device_id,), labels=(config.name,))
+        return _HueDriver(FixtureStream(session, resolve), set_light, layout, config.reverse)
+
+    registry.register("hue_light", create, label="Philips Hue", validate=validate, candidates=candidates,
+                      default_sync_source="sendspin_targets",
+                      discover=candidates if allowed is not None else None, options=())

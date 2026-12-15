@@ -34,10 +34,10 @@ class TestAddonHue(unittest.IsolatedAsyncioTestCase):
     def test_fresh_install_and_one_time_import(self):
         self.assertEqual(hue_environment(self.data, self.incoming), {})
         self.assertFalse(self.private.exists())
-        self.seed(self.incoming)
+        KEY.save(self.incoming / "hue-pairing.json")
         env = hue_environment(self.data, self.incoming)
         key = self.private / "hue-pairing.json"
-        self.assertEqual(env, {"H6870_HUE_PAIRING_FILE": str(key), "H6870_HUE_AREA_ID": AREA})
+        self.assertEqual(env, {"H6870_HUE_PAIRING_FILE": str(key)})
         self.assertEqual(Pairing.load(key), KEY)
         self.assertEqual(key.stat().st_mode & 0o077, 0)
         self.assertEqual(self.private.stat().st_mode & 0o077, 0)
@@ -46,16 +46,17 @@ class TestAddonHue(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(hue_environment(self.data, self.data / "absent"), env)
 
     def test_invalid_incoming_data_is_retryable_and_redacted(self):
-        self.seed(self.incoming, KEY.clientkey + "-invalid")
+        KEY.save(self.incoming / "hue-pairing.json")
+        (self.incoming / "light-ids").write_text(KEY.clientkey + "-invalid")
         with self.assertLogs(level="WARNING") as logs:
             self.assertEqual(hue_environment(self.data, self.incoming), {})
         self.assertNotIn(KEY.clientkey, str(logs.output))
         self.assertFalse(self.private.exists())
-        (self.incoming / "area-id").write_text(AREA)
+        (self.incoming / "light-ids").write_text(AREA)
         with patch.object(Pairing, "save", side_effect=OSError("disk full")), self.assertRaises(OSError):
             hue_environment(self.data, self.incoming)
         self.assertEqual(list(self.data.iterdir()), [self.incoming])
-        self.assertEqual(hue_environment(self.data, self.incoming)["H6870_HUE_AREA_ID"], AREA)
+        self.assertEqual(hue_environment(self.data, self.incoming)["H6870_HUE_LIGHT_IDS"], AREA)
 
     def test_light_selection_import_does_not_require_an_area(self):
         lights = [str(UUID(int=i)) for i in (2, 3)]
@@ -108,16 +109,16 @@ class TestAddonHue(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(self.private.exists())
 
     @unittest.skipUnless(find_spec("hue_entertainment"), "requires the Hue streaming extra")
-    async def test_app_upgrade_registers_the_saved_area_alongside_the_default_drivers(self):
+    async def test_app_upgrade_keeps_pairing_without_registering_old_area(self):
         self.seed(self.private)
         env = {"H6870_DATA_DIR": str(self.data), "H6870_OPTIONS_FILE": str(self.data / "options.json")}
         args = ["run.py", "--no-discover", "--no-sendspin", "--no-wled", "--ddp-port", "0", "--artnet-port", "0"]
         with patch.dict(os.environ, env, clear=True), patch.object(sys, "argv", args), patch("aiohttp.web.run_app") as run:
             runpy.run_path(str(ENTRY), run_name="__main__")
-            self.assertEqual(os.environ["H6870_HUE_AREA_ID"], AREA)
+            self.assertNotIn("H6870_HUE_AREA_ID", os.environ)
         app, = run.call_args.args
         async with TestClient(TestServer(app)) as client:
-            self.assertEqual({d.name for d in app[KEY_RUNTIME].drivers}, {"h6870", "virtual", "hue_area"})
+            self.assertEqual({d.name for d in app[KEY_RUNTIME].drivers}, {"h6870", "virtual", "hue_light"})
             info = await (await client.get("/api/info")).text()
             for private in (KEY.username, KEY.clientkey, KEY.host, str(self.private)):
                 self.assertNotIn(private, info)

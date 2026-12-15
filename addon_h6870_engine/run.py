@@ -4,22 +4,24 @@ import logging
 import os
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from uuid import UUID
 
 from govee_h6870.hue import parse_light_ids
 from govee_h6870.hue_control import Pairing
 from govee_h6870.server import main
 
 
-def _read_pairing(folder: Path) -> tuple[Pairing, str, str]:
+def _read_pairing(folder: Path) -> tuple[Pairing, str | None]:
     key = folder / "hue-pairing.json"
-    targets = [p for p in (folder / "area-id", folder / "light-ids") if p.is_symlink() or p.exists()]
-    if folder.is_symlink() or len(targets) != 1 or any(p.is_symlink() or not p.is_file() for p in (key, *targets)):
+    lights = folder / "light-ids"
+    if folder.is_symlink() or key.is_symlink() or not key.is_file() or lights.is_symlink():
         raise ValueError("Expected regular Hue provisioning files")
-    target, = targets
-    text = target.read_text().strip()
-    value = str(UUID(text)) if target.name == "area-id" else ",".join(parse_light_ids(text))
-    return Pairing.load(key), target.name, value
+    pairing = Pairing.load(key)
+    if not lights.exists():
+        # A legacy area-id is inert. Reuse the pairing without importing the area.
+        return pairing, None
+    if not lights.is_file() or (folder / "area-id").exists():
+        raise ValueError("Invalid Hue light selection")
+    return pairing, ",".join(parse_light_ids(lights.read_text()))
 
 
 def hue_environment(data: Path, incoming: Path) -> dict[str, str]:
@@ -27,31 +29,31 @@ def hue_environment(data: Path, incoming: Path) -> dict[str, str]:
     private = data / "hue"
     if private.exists() or private.is_symlink():
         try:
-            _, target, value = _read_pairing(private)
+            _, lights = _read_pairing(private)
         except (ValueError, OSError):
             raise SystemExit("Invalid saved Hue setup. Restore /data/hue from backup.") from None
     elif incoming.is_dir():
         try:
-            pairing, target, value = _read_pairing(incoming)
+            pairing, lights = _read_pairing(incoming)
         except (ValueError, OSError):
             logging.getLogger(__name__).warning(
-                "Skipping Hue setup. Check the pairing and either light-ids or area-id in /config/.hue-provision."
+                "Skipping Hue setup. Check hue-pairing.json and optional light-ids in /config/.hue-provision."
             )
             return {}
-        # Publish both files together on the data volume. A failed import
+        # Publish the files together on the data volume. A failed import
         # cannot leave a half-configured driver or change the original files.
         with TemporaryDirectory(dir=data) as tmp:
             staged = Path(tmp) / "hue"
             pairing.save(staged / "hue-pairing.json")
-            (staged / target).write_text(value + "\n")
+            if lights is not None:
+                (staged / "light-ids").write_text(lights + "\n")
             staged.rename(private)
     else:
         return {}
-    selection = "H6870_HUE_LIGHT_IDS" if target == "light-ids" else "H6870_HUE_AREA_ID"
-    return {
-        "H6870_HUE_PAIRING_FILE": str(private / "hue-pairing.json"),
-        selection: value,
-    }
+    env = {"H6870_HUE_PAIRING_FILE": str(private / "hue-pairing.json")}
+    if lights is not None:
+        env["H6870_HUE_LIGHT_IDS"] = lights
+    return env
 
 
 if __name__ == "__main__":
