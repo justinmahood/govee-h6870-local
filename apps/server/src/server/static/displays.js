@@ -350,8 +350,9 @@ function createDisplays({ relUrl, openPlayback }) {
     }
   };
   return {
-    open(target) {
-      if (!dirty) request('GET', target && (target.startsWith('group:') ? target : 'device:' + target));
+    open(target, displayId) {
+      const sourceId = target && (target.startsWith('group:') ? target : 'device:' + target);
+      if (!dirty) request('GET', displayId || sourceId);
     },
     changed,
     stop,

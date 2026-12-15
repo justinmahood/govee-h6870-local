@@ -81,7 +81,7 @@ If your tree already appears as **MEGATREE**, tap **Edit** beside it in **Setup*
 
 ### Choose individual pixels or make a fixed copy
 
-In **Combine lights into one display**, choose **Choose individual pixels** to open the advanced editor. You can also open `/advanced#displays` directly. Previewing a display leaves the physical lights alone. The power, brightness and stop controls in the top bar still act on the selected device or display.
+Tap **Edit** beside a saved bulb display to open its points in the advanced editor. To start a new layout, tap **Combine lights into one display → Choose individual pixels**. You can also open `/advanced#displays` directly. Previewing a display leaves the physical lights alone. The power, brightness and stop controls in the top bar still act on the selected device or display.
 
 1. Choose **New display** and name it. Pick **Single light** for a bulb, **Ordered strip** for a path or **Point cloud** for a tree or cluster of lights.
 2. Select a **Source device or display**. Check the lights you want or choose **Add available**. Switch sources to add lights from another device. A greyed-out light belongs to the display named beside it.

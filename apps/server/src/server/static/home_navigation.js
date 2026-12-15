@@ -78,7 +78,8 @@ function createHomeNavigation({ changePage, select, configure }) {
     } else {
       if (edit) {
         const target = device?.id || (item.source === 'group' && item.id);
-        button.href = target ? './advanced?target=' + encodeURIComponent(target) + '#mapper' : './advanced#displays';
+        button.href = target ? './advanced?target=' + encodeURIComponent(target) + '#mapper' :
+          './advanced?display=' + encodeURIComponent(item.id) + '#displays';
       } else {
         button.onclick = () => configure(item);
       }

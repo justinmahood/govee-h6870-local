@@ -28,6 +28,13 @@ function installTransport(failInfo) {
   window.speechFailure = { available: false, error: 'Initial lookup failed' };
   window.fetch = async (url, options = {}) => {
     const reply = data => ({ ok: true, json: async () => data });
+    if (url.endsWith('/api/displays') && new URLSearchParams(location.search).has('display')) {
+      const row = {id: 'mantle', name: 'Mantle', kind: 'cloud', outputs: ['left', 'right'],
+        points: [[-1, 0, 0.5], [1, 0, 0.5]]};
+      return reply({revision: 'one', preview_effects: ['3D: Spin'], preview_fps: 15,
+        devices: [{...row, id: 'device:lamps', device_id: 'lamps', labels: ['Left', 'Right']}],
+        groups: [], displays: [row], items: [{...row, source: 'saved', primary: true}]});
+    }
     if (failInfo && url.endsWith('/api/info')) {
       return { ok: false, status: 503, json: async () => ({ error: 'The engine is not running' }) };
     }
@@ -928,6 +935,7 @@ function homeTransport(editDisplays = false) {
     assembly: {device_ids: ['b', 'a'], arrangement: 'joint_camera_map', offsets: {b: [0.5, 0, 0]}}});
   const lamp = { id: 'device:lamp', primary: true, complete: true, name: 'Wall', source: 'device', device_ids: ['a'] };
   const half = { id: 'half', primary: false, complete: false, name: 'Half' };
+  if (editDisplays) Object.assign(half, {id: 'mantle', name: 'Mantle', primary: true, source: 'saved'});
   const spaces = [{ id: 'test', display_ids: [tree.id, lamp.id], name: 'Test' }];
   const devices = [{ id: 'a', brightness: 70, on: true, layout_revision: 'layout1' }, { id: 'b', brightness: 90, on: false }];
   const music = { revision: 'music', display_revision: 'display', enabled: true, targets: [{
@@ -1602,6 +1610,11 @@ async function exerciseAddAndHomeLinks() {
     ok = byId('tab-mapper').classList.contains('active') && back === './home#setup';
   } else if (hash === '#displays') {
     ok = byId('tab-displays').classList.contains('active') && back === './home#setup';
+    if (new URLSearchParams(location.search).has('display')) {
+      await new Promise(resolve => setTimeout(resolve, 10));
+      ok = ok && byId('displayLibrary').value === 'mantle' && byId('displayName').value === 'Mantle' &&
+        byId('displaySample').options.length === 2;
+    }
   } else if (hash === '#spaces') {
     ok = byId('tab-spaces').classList.contains('active') && back === './home#setup';
   }
@@ -1638,7 +1651,8 @@ test('Home camera scan unhides feed before play and cleans up tracks on lifecycl
   browser, t => runBrowser(t, exerciseHomeScanLifecycle, false, 'home.html', homeTransport));
 
 test('Advanced UI #add relocates driver form and .home-link targets the right Home tab', browser, t => {
-  for (const suffix of ['#add', '#designer', '?destination=space%3Atest#destinations', '#destinations']) {
+  for (const suffix of ['#add', '#designer', '?destination=space%3Atest#destinations', '#destinations',
+                        '?display=mantle#displays']) {
     runBrowser(t, exerciseAddAndHomeLinks, false, 'index.html', installTransport, suffix);
   }
 });
@@ -1803,6 +1817,8 @@ async function exerciseDisplaySetup() {
   const save = el('saveAssembly'), order = el('assemblyOrder');
   try {
     await wait(() => tree() && !el('choose').disabled);
+    check(el('setupDisplays').querySelector('[data-key="mantle"]').getAttribute('href') ===
+      './advanced?display=mantle#displays', 'Saved display link lost its selection');
     tree().click();
     await wait(ready);
     check(el('assemblyName').value === 'Tree' && order.value === 'joint_camera_map' &&
@@ -1843,7 +1859,7 @@ async function exerciseDisplaySetup() {
     window.conflict = false;
     el('reloadDisplay').click();
     await wait(ready);
-    setName('Mantle');
+    setName('Reading nook');
     light('e').click();
     light('d').click();
     check(el('arrangementField').hidden, 'Strand controls shown for bulbs');

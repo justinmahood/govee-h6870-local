@@ -398,7 +398,7 @@
       liveMapper.cancel();
     }
     if (tabName === 'mapper') loadCurrentMap();
-    if (tabName === 'displays') displays.open(selectedId);
+    if (tabName === 'displays') displays.open(selectedId, display?.id);
     else if (prevTab === 'displays') displays.stop();
     if (tabName === 'spaces') spaces.open(display);
     else if (prevTab === 'spaces') spaces.stop();
@@ -3230,7 +3230,7 @@
     form.classList.add('card');
     $('mapGrid').before(form);
   }
-  if (location.hash === '#displays') switchTab('displays');
+  if (location.hash === '#displays') switchTab('displays', { id: new URLSearchParams(location.search).get('display') });
   if (['#playback', '#spaces', '#destinations', '#new-space'].includes(location.hash)) switchTab('spaces');
   if (location.hash === '#destinations') $('musicDestinations').open = true;
   const back = document.querySelector('.home-link');
