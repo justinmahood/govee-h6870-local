@@ -76,7 +76,7 @@ packages = [
 
 [tool.setuptools.package-data]
 govee_h6870 = ["py.typed", "bridges/py.typed"]
-"govee_h6870.server" = ["static/*.html", "static/*.css", "static/*.js", "static/*.svg"]
+"govee_h6870.server" = ["static/*.html", "static/*.css", "static/*.js", "static/*.svg", "static/*.png"]
 "govee_h6870.protocol" = ["py.typed", "scenes_h6870_raw.json"]
 "govee_h6870.hue_control" = ["py.typed"]
 "govee_h6870.rendering" = ["py.typed"]

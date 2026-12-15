@@ -10,28 +10,29 @@ from . import STATIC_DIR
 _STATIC_MIME = {
     ".css": "text/css",
     ".js": "application/javascript",
+    ".png": "image/png",
     ".svg": "image/svg+xml",
 }
 
 
-def _read_asset(filename: str) -> str | None:
+def _read_asset(filename: str) -> bytes | None:
     """Resolve and read one bundled file on a worker thread."""
     try:
         root = STATIC_DIR.resolve(strict=True)
         target = root / filename
         if target.parent != root or target.is_symlink() or not target.is_file():
             return None
-        return target.read_text(encoding="utf-8")
+        return target.read_bytes()
     except (OSError, ValueError):
         # Path length limits and files disappearing during a read are both misses.
         return None
 
 
 async def _serve_asset(filename: str, content_type: str) -> web.Response:
-    text = await asyncio.to_thread(_read_asset, filename)
-    if text is None:
+    data = await asyncio.to_thread(_read_asset, filename)
+    if data is None:
         return web.Response(status=404, text="Not found")
-    return web.Response(text=text, content_type=content_type, headers={"Cache-Control": "no-cache"})
+    return web.Response(body=data, content_type=content_type, headers={"Cache-Control": "no-cache"})
 
 
 async def handle_advanced(_req: web.Request) -> web.Response:
