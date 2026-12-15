@@ -155,6 +155,14 @@ The JSON response contains `revision`, metric `points` and ordered `members` wit
 
 An unsaved selection can contain just one display. The JSON layout also lists `outputs` with the `device_id` and the `selected` and `total` slot counts for each affected device. For the effect identified by `wave_effect` you can set `speed_mps` to a positive number up to 100. It defaults to 1. Both preview and live playback use this speed.
 
+For a music preview choose a name from `music_effects`. The same preview endpoint renders four seconds of synthetic music at 120 BPM, even without a Sendspin connection. For `Bass Pulse`, `origin_id` selects a display's placement anchor and `speed_mps` sets the speed of a pulse through three-dimensional space. The defaults are the first display and 3 m/s. The catalog identifies this effect as `pulse_effect`.
+
+```json
+{"revision":"space-catalog-revision","display_ids":["device:tree","device:strip"],"effect":"Bass Pulse","origin_id":"device:tree","speed_mps":2}
+```
+
+`3D Spectrum` maps low to high frequencies along the widest axis of the entire selection. `Album Pulse` responds to track colors and loudness. Both use the engine palette when album colors are absent.
+
 ### Coordinated playback
 
 `POST /api/spaces/playback` sends **live frames**. Use the same body as an effect preview, including an explicit `effect` and the current space catalog `revision`. Supply either a saved `space_id` or temporary `display_ids` with optional `placements`.

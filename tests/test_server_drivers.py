@@ -179,6 +179,18 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(clip), 4 * fps * 6)
             self.assertEqual(clip[:3], clip[fps * 6 + 3:fps * 6 + 6])
             self.assertNotEqual(clip[:3], clip[3:6])
+            pulse = dict(draft, effect=catalog["pulse_effect"], speed_mps=2)
+            left = await (await client.post(url, json=dict(pulse, origin_id=ids[0]))).read()
+            right = await (await client.post(url, json=dict(pulse, origin_id=ids[1]))).read()
+            self.assertEqual(left[:3], right[3:6])
+            self.assertNotEqual(left[:3], right[:3])
+            for effect in catalog["music_effects"]:
+                audio_clip = await (await client.post(url, json=dict(draft, effect=effect))).read()
+                self.assertEqual(len(audio_clip), len(clip))
+                self.assertNotEqual(audio_clip[:6], audio_clip[6 * 5:6 * 6])
+            for bad in (dict(pulse, origin_id="missing"), dict(pulse, origin_id=None),
+                        dict(pulse, effect="Album Pulse"), dict(draft, origin_id=ids[0])):
+                self.assertEqual((await client.post(url, json=bad)).status, 400)
             self.assertFalse((self.config.data_dir / "spaces.json").exists())
             for bad in (dict(draft, space_id="fake"), dict(draft, revision=None), dict(draft, effect="unknown")):
                 self.assertEqual((await client.post(url, json=bad)).status, 400)

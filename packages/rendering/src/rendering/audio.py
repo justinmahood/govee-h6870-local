@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from bisect import bisect_right
 import math
 import random
 from typing import Any, Sequence
@@ -21,6 +22,7 @@ from .spatial import (
 
 __all__ = [
     "AudioState", "DEFAULT_VISUALIZER", "MUSIC_VISUALIZERS", "MusicEffectEngine", "SPECTRUM_BINS", "SPEECH_MOODS",
+    "SpatialMusicRenderer",
 ]
 
 MUSIC_VISUALIZERS = [
@@ -632,3 +634,73 @@ class MusicEffectEngine:
             inner_mouth_rgb=inner_rgb,
             brow_rgb=brow_rgb,
         )
+
+
+class SpatialMusicRenderer:
+    """One audio visualizer for a collection of points in meters, in sample order."""
+
+    PULSE = "Bass Pulse"
+    EFFECTS = (PULSE, "3D Spectrum", "Album Pulse")
+
+    def __init__(self, points: Sequence[Point3D], effect: str, *, origin: Point3D | None = None,
+                 speed_mps: float | None = None) -> None:
+        if not points or effect not in self.EFFECTS:
+            raise ValueError("Choose a supported spatial music effect and at least one light")
+        self.effect = effect
+        self.speed_mps = speed_mps
+        self._points = list(points)
+        if effect == self.PULSE:
+            speed = 3.0 if speed_mps is None else speed_mps
+            if type(speed) not in (int, float) or not 0 < speed <= 100:
+                raise ValueError("Pulse speed must be positive and at most 100 m/s")
+            self.speed_mps = speed
+            self._delays = tuple(math.dist(p, origin if origin is not None else points[0]) / speed for p in points)
+            if not all(map(math.isfinite, self._delays)):
+                raise ValueError("Pulse travel time must be finite")
+        elif speed_mps is not None or origin is not None:
+            raise ValueError("Only Bass Pulse takes a music origin or speed")
+        elif effect == "3D Spectrum":
+            # The existing visualizer expects frequency on [0, 1]. Use the
+            # widest axis of the whole installation, including flat paths.
+            spans = [max(axis) - min(axis) for axis in zip(*points)]
+            axis = spans.index(max(spans))
+            low = min(p[axis] for p in points)
+            self._points = [(p[0], p[1], (p[axis] - low) / (spans[axis] or 1.0)) for p in points]
+        self.reset()
+
+    def reset(self) -> None:
+        """Forget the previous song's envelope and any pulses still in flight."""
+        self._engine = MusicEffectEngine(len(self._points))
+        self._times: list[float] = []
+        self._colors: list[RGB] = []
+        self._high = self._peak = False
+        self._beat = 0
+
+    def render(self, audio: AudioState, now: float) -> list[RGB]:
+        if self.effect != self.PULSE:
+            return self._engine.render(self.effect, audio, self._points, (), now)
+        palette = audio.album_colors or PALETTES["Christmas Classic"]
+        high = audio.bass >= 0.62
+        peak = audio.peak_flash >= 0.5 or audio.downbeat_flash >= 0.55
+        edge = (high and not self._high) or (peak and not self._peak)
+        if edge and (not self._times or now - self._times[-1] >= 0.16):
+            self._times.append(now)
+            self._colors.append(palette[self._beat % len(palette)])
+            self._beat += 1
+            # Bound history independently of the physical extent and track length.
+            if len(self._times) > 512:
+                del self._times[:128]
+                del self._colors[:128]
+        self._high, self._peak = high, peak
+
+        ambient = scale_rgb(palette[0], 0.035 + 0.1 * audio.loudness)
+        frame = []
+        for delay in self._delays:
+            at = now - delay
+            i = bisect_right(self._times, at) - 1
+            if i < 0 or at - self._times[i] >= 0.4:
+                frame.append(ambient)
+            else:
+                fade = 1 - (at - self._times[i]) / 0.4
+                frame.append(scale_rgb(self._colors[i], 0.15 + 0.85 * fade * fade))
+        return frame

@@ -8,6 +8,8 @@ import re
 from typing import Any
 from uuid import uuid4
 
+from ..rendering.audio import SpatialMusicRenderer
+from ..rendering.composer import SyntheticAudioGenerator
 from ..rendering.geometry import SpaceTransform
 from ..rendering.spatial import EffectRenderer, traveling_wave
 from .config import atomic_write_json
@@ -44,7 +46,24 @@ class SpacePlan(DisplayPlan):
             raise ValueError("Only Wave takes a speed in meters per second")
         return DisplayPlan.renderer(self, effect)
 
-    def preview(self, effect: str, *, speed_mps: float | None = None) -> bytes:
+    def music_renderer(self, effect: str, *, speed_mps: float | None = None,
+                       origin_id: str | None = None) -> SpatialMusicRenderer:
+        """Resolve the pulse origin once, in the same coordinates as all output samples."""
+        origin = None
+        if effect == SpatialMusicRenderer.PULSE or origin_id is not None:
+            ids = [key for key, _ in self.spans]
+            if origin_id is not None and origin_id not in ids:
+                raise ValueError("Choose a pulse origin from the selected displays")
+            origin = self.transforms[0 if origin_id is None else ids.index(origin_id)].position
+        return SpatialMusicRenderer(self.points, effect, speed_mps=speed_mps, origin=origin)
+
+    def preview(self, effect: str, *, speed_mps: float | None = None, origin_id: str | None = None) -> bytes:
+        if effect in SpatialMusicRenderer.EFFECTS:
+            render = self.music_renderer(effect, speed_mps=speed_mps, origin_id=origin_id)
+            demo = SyntheticAudioGenerator()
+            return preview_clip(lambda t: render.render(demo.sample("beat_120", t), t))
+        if origin_id is not None:
+            raise ValueError("Choose Bass Pulse to set a pulse origin")
         return preview_clip(self.renderer(effect, speed_mps=speed_mps))
 
 
@@ -154,6 +173,7 @@ class SpaceStore:
     def _catalog(self, catalog: dict, rows: list[dict]) -> dict:
         return {"revision": self._revision(catalog, rows), "display_revision": catalog["revision"],
                 "preview_effects": [WAVE, *PREVIEW_EFFECTS], "wave_effect": WAVE, "preview_fps": PREVIEW_FPS,
+                "music_effects": list(SpatialMusicRenderer.EFFECTS), "pulse_effect": SpatialMusicRenderer.PULSE,
                 "displays": _choices(catalog), "spaces": [_status(catalog, row) for row in rows]}
 
     def catalog(self) -> dict:

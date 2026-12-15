@@ -373,8 +373,13 @@ def create_app(
                 if playback and not isinstance(effect, str):
                     raise ValueError("Choose an effect for playback")
                 if "speed_mps" in body and (not effect or body["speed_mps"] is None):
-                    raise ValueError("Specify a numeric speed with a wave effect")
+                    raise ValueError("Specify a numeric speed with a wave or pulse")
                 speed = body.pop("speed_mps", None)
+                origin = None
+                if not playback and "origin_id" in body:
+                    origin = body.pop("origin_id")
+                    if not effect or not isinstance(origin, str):
+                        raise ValueError("Specify a pulse effect and an origin display ID")
                 blackout = body.pop("blackout_unselected", False) if playback else False
                 selection = body
                 if "space_id" in body:
@@ -389,7 +394,7 @@ def create_app(
                     plan = await runtime.compile_space(selection, revision=revision)
                     if effect is None:
                         return web.json_response(plan.layout())
-                    clip = await drain(asyncio.to_thread(plan.preview, effect, speed_mps=speed))
+                    clip = await drain(asyncio.to_thread(plan.preview, effect, speed_mps=speed, origin_id=origin))
                 return web.Response(body=clip, content_type="application/octet-stream",
                                     headers=uncached)
             if req.method == "DELETE":
