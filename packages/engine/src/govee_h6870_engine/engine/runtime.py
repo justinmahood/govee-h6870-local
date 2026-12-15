@@ -25,7 +25,8 @@ from .designer import DEFAULT_PREVIEW_PIXELS, DesignerSession, LiveAudio
 from .device_manager import DeviceManager, ManagedDevice
 from .displays import DisplayPlan, DisplayStore
 from .driver_registry import DriverInfo, DriverRegistry
-from .groups import VALID_ARRANGEMENTS, GroupCommandError, StrandGroup
+from .display_assembly import VALID_ARRANGEMENTS
+from .groups import GroupCommandError, StrandGroup
 from .inputs import AudioInput, AudioSource, PixelInput
 from .live_calibration import FixtureScan, LiveCalibrationSession, read_replay
 from .maintenance import maintain_devices

@@ -18,9 +18,6 @@ from ..rendering import PALETTES, Point3D, RGB
 from ..rendering.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
 from ..rendering.composer import ComposedEffectRenderer, EffectPreset
 from ..rendering.geometry import (
-    compose_unified_points,
-    deinterleave as _scatter_interleaved,
-    interleave as _gather_interleaved,
     normalize_yaw_deg,
     pixel_spans,
     rotate_points_z,
@@ -30,6 +27,7 @@ from .arbiter import SYNC_POLICIES, FrameSource
 from .camera_map import CalibrationConflictError, camera_metadata, decode_camera_map, encode_layouts, replay_path
 from .commands import MAX_CUSTOM_COLORS, OnboardScenes, normalize_command
 from .config import atomic_write_json
+from .display_assembly import AssemblyLayout, DisplayAssembly, VALID_ARRANGEMENTS
 from .pacing import FramePacer
 from .presets import PresetStore
 from .speech import SpeechOverride, new_speech_override, speech_mood
@@ -39,13 +37,6 @@ if TYPE_CHECKING:
     from .device_manager import DeviceManager, ManagedDevice
 
 _LOGGER = logging.getLogger(__name__)
-
-VALID_ARRANGEMENTS = ("stacked", "interleaved", "side_by_side", "joint_camera_map")
-
-
-def _clamp(v: float, lo: float, hi: float) -> float:
-    return max(lo, min(hi, v))
-
 
 def _saved_int(raw: Any, default: int, minimum: int, maximum: int) -> int:
     if isinstance(raw, bool):
@@ -80,23 +71,6 @@ def _saved_rgb(raw: Any) -> list[int] | None:
         return None
 
 
-def _sanitize_offsets(raw: Any) -> dict[str, list[float]]:
-    if not isinstance(raw, dict):
-        return {}
-    out: dict[str, list[float]] = {}
-    for k, val in raw.items():
-        if isinstance(val, (list, tuple)) and len(val) >= 3:
-            try:
-                out[str(k)] = [
-                    round(_clamp(float(val[0]), -20.0, 20.0), 3),
-                    round(_clamp(float(val[1]), -20.0, 20.0), 3),
-                    round(_clamp(float(val[2]), -20.0, 20.0), 3),
-                ]
-            except (TypeError, ValueError, OverflowError):
-                continue
-    return out
-
-
 class GroupCommandError(OSError):
     """At least one member did not complete a manual group command."""
 
@@ -118,66 +92,9 @@ def _sizes(devs: list[ManagedDevice]) -> tuple[int, ...]:
 class GroupEdit:
     """Resolved layout and calibration, ready to persist before changing a live group."""
 
-    name: str
-    member_ids: list[str]
-    arrangement: str
-    offsets: dict[str, list[float]]
-    joint_map: tuple[list[Point3D] | None, dict[str, Any]] | None
+    assembly: DisplayAssembly
     previous_members: list[ManagedDevice] | None
     rebuild: bool
-
-    def fields(self) -> dict[str, Any]:
-        return {"name": self.name, "member_ids": self.member_ids,
-                "arrangement": self.arrangement, "offsets": self.offsets}
-
-
-@dataclass(frozen=True, slots=True)
-class GroupLayout:
-    """One member order for gathering points, scattering colors and routing slices."""
-
-    devices: list[ManagedDevice]
-    sizes: tuple[int, ...]
-    arrangement: str
-    offsets: dict[str, list[float]]
-    joint_points: list[Point3D] | None
-    member_points: list[list[Point3D]]
-
-    def points_3d(self) -> list[Point3D]:
-        devs = self.devices
-        arr, joint, offsets = self.arrangement, self.joint_points, self.offsets
-        if not devs:
-            return []
-        expected = sum(self.sizes)
-        if arr == "joint_camera_map" and joint and len(joint) == expected:
-            return list(joint)
-        offsets_list: list[Point3D] | None = None
-        if offsets:
-            offsets_list = []
-            m = len(devs)
-            for i, d in enumerate(devs):
-                raw = offsets.get(d.id)
-                if raw and len(raw) >= 3:
-                    offsets_list.append((float(raw[0]), float(raw[1]), float(raw[2])))
-                elif arr == "side_by_side":
-                    offsets_list.append(((i - (m - 1) / 2.0) * 2.2, 0.0, 0.0))
-                else:
-                    offsets_list.append((0.0, 0.0, 0.0))
-        eff_arr = "stacked" if arr == "joint_camera_map" else arr
-        return compose_unified_points(self.member_points, arrangement=eff_arr, offsets=offsets_list)
-
-    def base_render_points(self) -> list[Point3D]:
-        points = self.points_3d()
-        if self.arrangement == "interleaved":
-            return _gather_interleaved(points, self.sizes)
-        return points
-
-    def render_points(self, yaw: float) -> list[Point3D]:
-        return rotate_points_z(self.base_render_points(), yaw)
-
-    def to_physical_frame(self, frame: list[RGB]) -> list[RGB]:
-        if self.arrangement == "interleaved":
-            return _scatter_interleaved(frame, self.sizes)
-        return frame
 
 
 class StrandGroup:
@@ -200,18 +117,16 @@ class StrandGroup:
         state: dict[str, Any] | None = None,
     ) -> None:
         self.id = group_id
-        self.name = name
-        self.member_ids: list[str] = list(dict.fromkeys(str(m) for m in member_ids if m))
+        ids = list(dict.fromkeys(str(m) for m in member_ids if m))
         self._manager = manager
         self.catalog = catalog
         self.preset_store = preset_store
         self.data_dir = data_dir
         self._on_change = on_change
         self._on_runtime_change = on_runtime_change or on_change
-        self.arrangement = arrangement if arrangement in VALID_ARRANGEMENTS else "stacked"
-        self.offsets = {k: v for k, v in _sanitize_offsets(offsets).items() if k in self.member_ids}
         self.map_file = self.data_dir / f"map_group_{self.id}.json"
 
+        self.assembly = DisplayAssembly.build(name, ids, arrangement, offsets, self._read_joint_map(ids))
         self._state_lock = threading.RLock()
         self._closed: bool = False
         self._stream_thread: threading.Thread | None = None
@@ -265,13 +180,9 @@ class StrandGroup:
 
         self._captures: list[dict[str, Any]] = []
         self._calibration_revision = 0
-        self._joint_points: list[Point3D] | None = None
-        self._map_meta: dict[str, Any] = {}
-        self.has_joint_camera_map: bool = False
         # Readers on the event loop must not wait on the state lock during
         # controller writes or file I/O. Only hold this lock to swap snapshots.
         self._geometry_lock = threading.Lock()
-        self._set_joint_map(*self._read_joint_map(self.member_ids))
 
     def _read_joint_map(self, ids: list[str]) -> tuple[list[Point3D] | None, dict[str, Any]]:
         if ids and self.map_file.is_file():
@@ -288,15 +199,28 @@ class StrandGroup:
                 _LOGGER.warning("Ignoring joint 3D map %s: %s", self.map_file, exc)
         return None, {}
 
-    def _set_joint_map(self, points: list[Point3D] | None, meta: dict[str, Any]) -> None:
-        self._calibration_revision += 1
-        self._joint_points, self._map_meta = points, meta
-        self.has_joint_camera_map = points is not None
-        if points is None and self.arrangement == "joint_camera_map":
-            self.arrangement = "stacked"
+    @property
+    def name(self) -> str:
+        return self.assembly.name
+
+    @property
+    def member_ids(self) -> list[str]:
+        return list(self.assembly.device_ids)
+
+    @property
+    def arrangement(self) -> str:
+        return self.assembly.arrangement
+
+    @property
+    def offsets(self) -> dict[str, list[float]]:
+        return {k: list(v) for k, v in self.assembly.offsets.items()}
+
+    @property
+    def has_joint_camera_map(self) -> bool:
+        return self.assembly.joint_points is not None
 
     def members(self) -> list[ManagedDevice]:
-        return [d for mid in self.member_ids if (d := self._manager.devices.get(mid)) is not None]
+        return [d for mid in self.assembly.device_ids if (d := self._manager.devices.get(mid)) is not None]
 
     @staticmethod
     def _control_capabilities(devs: list[ManagedDevice]) -> DeviceCapabilities | None:
@@ -326,12 +250,12 @@ class StrandGroup:
     def led_count(self) -> int:
         return sum(_sizes(self.members()))
 
-    def layout_snapshot(self) -> GroupLayout:
+    def layout_snapshot(self) -> AssemblyLayout:
         # Copy references only. Point lists, maps and offsets are replaced on edit.
         with self._geometry_lock:
-            devs = self.members()
-            return GroupLayout(devs, _sizes(devs), self.arrangement, self.offsets,
-                               self._joint_points, [d.points_3d for d in devs])
+            assembly = self.assembly
+            devs = [d for mid in assembly.device_ids if (d := self._manager.devices.get(mid)) is not None]
+            return assembly.layout(devs)
 
     @property
     def points_3d(self) -> list[Point3D]:
@@ -911,7 +835,7 @@ class StrandGroup:
 
     def push_designer_frame(
         self, leds: list[RGB], label: str = "Designer Preview", source: str = "designer",
-        *, layout: GroupLayout | None = None,
+        *, layout: AssemblyLayout | None = None,
     ) -> None:
         if self._closed:
             return
@@ -1070,8 +994,8 @@ class StrandGroup:
             points, meta = decode_camera_map(result, count, member_ids=ids, layouts=layouts)
             atomic_write_json(self.map_file, result)
             with self._geometry_lock:
-                self._set_joint_map(points, meta)
-                self.arrangement = "joint_camera_map"
+                self.assembly = self.assembly.with_camera_map(points, meta)
+                self._calibration_revision += 1
             self._rebuild_stream()
             self._on_change(self)
             return result
@@ -1097,7 +1021,8 @@ class StrandGroup:
             if self.map_file.is_file():
                 self.map_file.unlink()
             with self._geometry_lock:
-                self._set_joint_map(None, {})
+                self.assembly = self.assembly.with_camera_map(None, {})
+                self._calibration_revision += 1
             self._rebuild_stream()
             self._on_change(self)
 
@@ -1109,25 +1034,22 @@ class StrandGroup:
     ) -> GroupEdit:
         """Resolve changes under the group lock without disturbing leases or captures."""
         changed = ids != self.member_ids
-        joint = self._read_joint_map(ids) if changed else None
-        has_map = joint[0] is not None if joint else self.has_joint_camera_map
-        arr = self.arrangement if arrangement is None else arrangement
-        if arr == "joint_camera_map" and not has_map:
-            arr = "stacked"
-        positions = self.offsets if offsets is None else _sanitize_offsets(offsets)
-        positions = {mid: positions[mid] for mid in ids if mid in positions}
-        return GroupEdit(
-            self.name if name is None else name, ids, arr, positions, joint,
-            self.members() if changed else None, changed or arr != self.arrangement or offsets is not None,
+        current = self.assembly
+        assembly = DisplayAssembly.build(
+            current.name if name is None else name, ids,
+            current.arrangement if arrangement is None else arrangement,
+            current.offsets if offsets is None else offsets,
+            self._read_joint_map(ids) if changed else (current.joint_points, current.map_meta),
         )
+        return GroupEdit(assembly, self.members() if changed else None,
+                         changed or assembly.arrangement != current.arrangement or offsets is not None)
 
     def commit_edit(self, edit: GroupEdit) -> None:
-        """Swap the saved fields while preference writes are still excluded."""
+        """Swap the saved definition while preference writes are still excluded."""
         with self._geometry_lock:
-            self.name, self.member_ids = edit.name, edit.member_ids
-            self.arrangement, self.offsets = edit.arrangement, edit.offsets
-            if edit.joint_map is not None:
-                self._set_joint_map(*edit.joint_map)
+            self.assembly = edit.assembly
+            if edit.previous_members is not None:
+                self._calibration_revision += 1
                 self._captures.clear()
 
     def finish_edit(self, edit: GroupEdit) -> None:
@@ -1194,7 +1116,7 @@ class StrandGroup:
         pts = layout.points_3d()
         devs = layout.devices
         spans = pixel_spans(layout.sizes)
-        obs = self._map_meta.get("observed_views") or []
+        obs = self.assembly.map_meta.get("observed_views") or []
         leds = [
             {
                 "index": i,
@@ -1218,7 +1140,7 @@ class StrandGroup:
             "strand_count": len(devs),
             "led_count": len(leds),
             "razer_count": self._calibration_size(devs, len(self.member_ids)),
-            **camera_metadata(self._map_meta),
+            **camera_metadata(self.assembly.map_meta),
             "offsets": {key: list(value) for key, value in self.offsets.items()},
             "pending_captures": [
                 {"angle_deg": c["angle_deg"], "points": len(c.get("points", []))}
@@ -1238,10 +1160,7 @@ class StrandGroup:
         on, mode, effect = self._manual_state
         return {
             "id": self.id,
-            "name": self.name,
-            "member_ids": list(self.member_ids),
-            "arrangement": self.arrangement,
-            "offsets": self.offsets,
+            **self.assembly.storage_fields(),
             "state": {
                 "on": on,
                 "brightness": self.brightness,
@@ -1264,10 +1183,9 @@ class StrandGroup:
 
     def to_dict(self) -> dict[str, Any]:
         with self._geometry_lock:
-            devs = self.members()
-            member_ids = list(self.member_ids)
-            arrangement, calibrated = self.arrangement, self.has_joint_camera_map
-            offsets = self.offsets
+            assembly = self.assembly
+            devs = [d for mid in assembly.device_ids if (d := self._manager.devices.get(mid)) is not None]
+        member_ids = list(assembly.device_ids)
         mood = speech_mood(self._speech_override) or ""
         capabilities = DeviceCapabilities.combined([d.capabilities for d in devs])
         calibration_size = self._calibration_size(devs, len(member_ids))
@@ -1278,7 +1196,7 @@ class StrandGroup:
         any_on = any(d.on for d in devs) if devs else self.on
         return {
             "id": self.id,
-            "name": self.name,
+            "name": assembly.name,
             "kind": "unified_group",
             "capabilities": capabilities.to_dict() if capabilities else None,
             "member_ids": member_ids,
@@ -1287,9 +1205,9 @@ class StrandGroup:
             "led_count": capabilities.pixel_count if capabilities else 0,
             "razer_count": calibration_size,
             "calibration_counts": [d.capabilities.calibration_pixel_count for d in devs] if calibration_size else [],
-            "arrangement": arrangement,
-            "offsets": offsets,
-            "has_joint_camera_map": calibrated,
+            "arrangement": assembly.arrangement,
+            "offsets": {k: list(v) for k, v in assembly.offsets.items()},
+            "has_joint_camera_map": assembly.joint_points is not None,
             "reachable": any_reachable,
             "all_reachable": all_reachable,
             "on": self.on and any_on if devs else self.on,

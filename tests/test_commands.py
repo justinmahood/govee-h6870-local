@@ -170,7 +170,7 @@ class TestCommands(unittest.TestCase):
     def test_missing_members_report_skips_and_no_capabilities(self):
         self.group.apply_command({"kelvin": 4100})
         self.group.apply_command({"on": False})
-        self.group.member_ids = ["gone1", "gone2"]
+        self.group.commit_edit(self.group.plan_edit(["gone1", "gone2"]))
         before = self.group.to_dict()
         self.assertIsNone(before["capabilities"])
         self.assertEqual(self.group.to_storage_dict()["state"]["last_solid_mode"], "white")
@@ -188,7 +188,7 @@ class TestCommands(unittest.TestCase):
     def test_missing_scene_members_keep_preferences_without_attempting_an_upload(self):
         scene = next(item for item in self.manager.catalog.scenes if item["customizable"])
         self.group.apply_command({"scene": scene["label"]})
-        self.group.member_ids = ["gone"]
+        self.group.commit_edit(self.group.plan_edit(["gone"]))
         with patch.object(self.group, "_dispatch_command") as dispatch:
             self.group.apply_command({"speed": 72})
             self.group.apply_command({"palette": "Aurora"})
@@ -392,7 +392,7 @@ class TestCommands(unittest.TestCase):
 
     def test_group_skipped_closed_or_missing_members(self):
         self.left.close()
-        self.group.member_ids.append("missing")
+        self.group.commit_edit(self.group.plan_edit([*self.group.member_ids, "missing"]))
         with self.assertRaises(GroupCommandError) as caught:
             self.group.apply_command({"on": False})
         self.assertEqual(caught.exception.members, {

@@ -61,12 +61,12 @@ class TestUnifiedSpatialAndAudio(unittest.TestCase):
         self.assertAlmostEqual(inter[0][0], -inter[250][0], places=4)
         self.assertAlmostEqual(inter[0][1], -inter[250][1], places=4)
 
-        from govee_h6870.engine.groups import _gather_interleaved, _scatter_interleaved
+        from govee_h6870.rendering.geometry import deinterleave, interleave
 
         phys_ids = list(range(500))
-        gathered = _gather_interleaved(phys_ids, 2)
+        gathered = interleave(phys_ids, 2)
         self.assertEqual(gathered[:6], [0, 250, 1, 251, 2, 252])
-        self.assertEqual(_scatter_interleaved(gathered, 2), phys_ids)
+        self.assertEqual(deinterleave(gathered, 2), phys_ids)
 
     def test_500_led_xlights_xml_and_joint_triangulation(self) -> None:
         cone = generate_cone_spiral(LED_COUNT)

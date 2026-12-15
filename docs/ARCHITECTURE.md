@@ -104,6 +104,12 @@ print(preview.last_frame[:3])
 
 `VirtualOutput` retains only the latest frame in memory. [H6870Output](../packages/engine/src/govee_h6870_engine/_h6870_output.py) takes an already armed LAN client. It reverses the logical colors when configured, then uses the control library's mapping to pair the correct LEDs at each end. The managed driver reuses this mapping for logical frames. Camera calibration addresses the 243 controller pixels directly and bypasses both reversal and pairing.
 
+## Displays built from whole devices
+
+[DisplayAssembly](../packages/engine/src/govee_h6870_engine/engine/display_assembly.py) owns the ordered device IDs, arrangement, per-device offsets and joint map of a live display. Its layout snapshot keeps coordinates and output order together, including when interleaving strands of different lengths. The display catalog, Designer and legacy strand controls share that geometry.
+
+During the migration, `StrandGroup` hosts the definition and still handles commands, calibration sessions and streaming. A successful edit replaces the definition after the existing `groups.json` write. The `group:<id>` display identity, camera map files, music pairings and space references stay in place. Saved point layouts in `displays.json` remain independent copies.
+
 ## Managed devices
 
 [DeviceCapabilities](../packages/engine/src/govee_h6870_engine/devices.py) describes the controls available to the engine. Strand and group snapshots include a `capabilities` object. The H6870 has 250 logical pixels (`pixel_count`), 243 raw calibration addresses (`calibration_pixel_count`), an inclusive `kelvin_range` of 2000–9000 K, `onboard_scenes` and `status_readback`. A zero calibration count or a null Kelvin range means that feature is unavailable. Power, brightness, RGB and logical frame writes are common to all strands.
