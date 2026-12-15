@@ -11,6 +11,7 @@ from unittest.mock import Mock, patch
 
 from govee_h6870.devices import DeviceCapabilities
 from govee_h6870.effects.audio import AudioState, DEFAULT_VISUALIZER
+from govee_h6870.engine import DisplayCommandError, GroupCommandError
 from govee_h6870.engine.device_manager import DeviceManager
 from govee_h6870.engine.display_assembly import DisplayAssembly, _sanitize_offsets
 from govee_h6870.outputs import H6870Output
@@ -367,3 +368,18 @@ class TestGroupRuntime(unittest.TestCase):
             self.assertEqual(self.group.mode, "off")
             self.assertTrue(any(c.args[0] == "group_update" for c in publish.call_args_list))
             save.assert_not_called()
+
+    def test_legacy_group_helpers_preserve_local_key_errors_and_command_error_alias(self):
+        self.assertIs(DisplayCommandError, GroupCommandError)
+        self.assertNotIn("missing", self.manager.groups)
+        self.assertNotIn(None, self.manager.groups)
+        for key in ("missing", None):
+            for name, op in (
+                ("getitem", lambda k=key: self.manager.groups[k]),
+                ("update_group", lambda k=key: self.manager.update_group(k, {})),
+                ("remove_group", lambda k=key: self.manager.remove_group(k)),
+            ):
+                with self.subTest(op=name, key=key):
+                    with self.assertRaises(KeyError) as ctx:
+                        op()
+                    self.assertEqual(ctx.exception.args, (key,))
