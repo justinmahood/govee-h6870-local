@@ -440,6 +440,12 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             started = await runtime.start_space(draft, revision=plan.revision, blackout_unselected=True)
             await self.wait_playback(runtime, "playing")
             self.assertEqual([i for i, rgb in enumerate(await desk.virtual_frame()) if any(rgb)], [4])
+            other = await runtime.save_display(dict(name="Other", kind="point", points=[[0, 0, 0]],
+                                                    outputs=displays["devices"][0]["outputs"][7:8]),
+                                               revision=lamp["revision"])
+            # Both selections would black out the other one's slot.
+            with self.assertRaises(engine.LayoutConflictError):
+                await runtime.start_display(other["display_id"], revision=other["revision"], blackout_unselected=True)
             stopped = await runtime.stop_space(started["session_id"])
             self.assertEqual(stopped["state"], "stopped")
             self.assertEqual(await desk.virtual_frame(), before)

@@ -13,12 +13,18 @@ import os
 from pathlib import Path
 import re
 import ssl
+from threading import Lock
+import time
 from typing import Any
 from uuid import UUID
 
 
 class HueError(OSError):
     """Bridge operation failed. Messages are safe to include in driver status."""
+
+
+class _RateLimited(HueError):
+    """The Bridge explicitly declined the request before applying it."""
 
 
 @dataclass(frozen=True)
@@ -71,6 +77,8 @@ def _request(host: str, method: str, path: str, body: dict | None = None,
             headers["hue-application-key"] = pairing.username
         conn.request(method, path, json.dumps(body) if body is not None else None, headers)
         response = conn.getresponse()
+        if response.status == 429:
+            raise _RateLimited("Hue Bridge returned HTTP 429")
         if not 200 <= response.status < 300:
             raise HueError(f"Hue Bridge returned HTTP {response.status}")
         payload = response.read(2_000_000)
@@ -173,6 +181,8 @@ def _parse_area(raw: dict, service_lights: dict[str, str]) -> Area:
 class HueBridge:
     def __init__(self, pairing: Pairing):
         self.pairing = pairing
+        self._light_lock = Lock()
+        self._next_light = 0.0
 
     def _resource(self, path: str, body: dict | None = None, *, method: str | None = None) -> list[dict]:
         data, _, _ = _request(self.pairing.host, method or ("GET" if body is None else "PUT"),
@@ -303,10 +313,24 @@ class HueBridge:
         if (brightness is not None and not fixture.dimmable) or (xy is not None and not fixture.color):
             raise ValueError("Unsupported Hue light setting")
         path = f"light/{_id(fixture.id)}"
-        current = self._resource(path)
-        if len(current) != 1 or current[0].get("id") != fixture.id or current[0].get("mode") != "normal":
-            raise HueError("Hue light is unavailable or streaming")
-        self._resource(path, body)
+        # Many fixtures can release at once. Pace only direct light commands,
+        # never Entertainment frames. Recheck ownership after each explicit 429.
+        with self._light_lock:
+            for backoff in (0.25, 0.75, None):
+                delay = self._next_light - time.monotonic()
+                if delay > 0:
+                    time.sleep(delay)
+                self._next_light = time.monotonic() + 0.1
+                try:
+                    current = self._resource(path)
+                    if len(current) != 1 or current[0].get("id") != fixture.id or current[0].get("mode") != "normal":
+                        raise HueError("Hue light is unavailable or streaming")
+                    self._resource(path, body)
+                    return
+                except _RateLimited:
+                    if backoff is None:
+                        raise
+                    self._next_light = time.monotonic() + backoff
 
     def set_lights(self, area: Area, *, on: bool | None = None, brightness: float | None = None,
                    xy: tuple[float, float] | None = None) -> None:

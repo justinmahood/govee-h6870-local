@@ -19,6 +19,7 @@ class HueSession:
         self._route = FixtureRoute(bridge)
         self._lock = Lock()
         self._batch: Future[None] | None = None
+        self._joining: dict[str, Fixture] = {}
         self._wanted: dict[str, Fixture] = {}
         self._stream: HueStream | None = None
         self._order: tuple[str, ...] = ()
@@ -36,9 +37,9 @@ class HueSession:
         if stream is not None:
             stream.close()
 
-    def _connect(self) -> None:
+    def _connect(self, fixtures: dict[str, Fixture]) -> None:
         self._disconnect()
-        area, order = self._route.select(tuple(self._wanted.values()))
+        area, order = self._route.select(tuple(fixtures.values()))
         stream = HueStream(self._bridge, area)
         stream.open()
         self._stream, self._order = stream, order
@@ -47,7 +48,7 @@ class HueSession:
         with self._lock:
             if not force and light.id in self._order and self._stream is not None and self._stream.connected:
                 return
-            self._wanted[light.id] = light
+            self._joining[light.id] = light
             # Space playback starts one worker per output. Collect simultaneous
             # joins once so ten bulbs need only one route and one handshake.
             leader = self._batch is None
@@ -58,21 +59,38 @@ class HueSession:
         if leader:
             time.sleep(0.025)
             with self._lock:
+                proposed = self._wanted | self._joining
+                self._joining.clear()
                 try:
-                    self._connect()
+                    self._connect(proposed)
                 except Exception as exc:
-                    self._wanted.clear()
-                    self._latest.clear()
-                    try:
-                        self._route.close()
-                    except Exception as cleanup:
-                        exc.add_note(f"Could not release Hue route: {cleanup}")
+                    # A second display may exceed the Bridge's capacity. Keep
+                    # the previous writers and samples if their route reopens.
+                    if self._wanted and proposed.keys() - self._wanted.keys():
+                        try:
+                            self._connect(self._wanted)
+                        except Exception as recovery:
+                            exc.add_note(f"Could not reopen previous Hue route: {recovery}")
+                    if self._stream is None:
+                        self._wanted.clear()
+                        self._latest.clear()
+                        try:
+                            self._route.close()
+                        except Exception as cleanup:
+                            exc.add_note(f"Could not release Hue route: {cleanup}")
                     batch.set_exception(exc)
                 else:
+                    self._wanted = proposed
                     batch.set_result(None)
                 finally:
                     self._batch = None
-        batch.result()
+        try:
+            batch.result()
+        except Exception:
+            # An existing writer reconnecting in the same batch may have
+            # succeeded on the original route while new members were refused.
+            if not self.connected(light.id):
+                raise
 
     def leave(self, light_id: str) -> None:
         with self._lock:
@@ -123,6 +141,11 @@ class FixtureStream:
     @property
     def connected(self) -> bool:
         return self._light is not None and self._session.connected(self._light.id)
+
+    @property
+    def joined(self) -> bool:
+        """Retain per-light streaming state during shared transport reconnects."""
+        return self._light is not None
 
     def open(self, *, force: bool = False) -> None:
         light = self._resolve()

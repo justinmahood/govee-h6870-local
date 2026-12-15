@@ -150,7 +150,7 @@ Choose an ID from `GET /api/displays` → `items`. Use the display catalog's `re
 - `POST /api/displays/{id}/command` accepts the display `revision` and exactly one of `{"on":true}`, `{"brightness":70}` (integer 1–100) or `{"rgb":[255,120,30]}` (integer channels 0–255). Use `POST /api/spaces/{id}/command` with the space revision for a saved space. Every selected controller must be fully covered across the selection. A stale revision returns 409 and partial coverage returns 400 before any writes. The response lists controller IDs in `members.succeeded`, `members.failed` and `members.skipped`. HTTP 502 means incomplete delivery. Check the lists before retrying, since successful writes remain in effect.
 - `POST /api/displays/{id}/playback` with `revision` and `effect` starts live playback (202). For music include `"audio_source":"sendspin"` when listed in `audio_sources`. The same speed, pulse origin and partial-output consent rules apply as in [coordinated playback](#coordinated-playback). The URL supplies the entire selection.
 - `PATCH /api/playback` takes `session_id`, `effect`, optional `style` and optional Wave `speed_mps`. This replaces the manual animation settings on the original layout without reacquiring outputs. An expired session ID returns 409. For music, edit the Sendspin destination.
-- `GET /api/playback` reports the current manual session. `DELETE /api/playback` with only its `session_id` releases it. These routes and the existing space playback routes operate on the same session. The WebSocket event is still `space_playback_update`.
+- `GET /api/playback` reports all [manual playback sessions](#coordinated-playback). `DELETE /api/playback` with only a `session_id` releases that session. Both paths share the same sessions with the space playback routes.
 
 An unknown display returns 404. A stale display revision or competing playback returns 409. Space-only edits do not invalidate the display revision.
 
@@ -217,9 +217,13 @@ The wave name is the catalog identifier. The example overrides the default speed
 
 Start returns 202 with a `session_id`. Read `GET /api/spaces/playback` on reconnect and listen for `space_playback_update` WebSocket events on transitions. Status is `idle` before the first session. A session progresses from `starting` to `playing` once every device has received a frame, then through `stopping` to `stopped` or `failed`. Check `error` for a failure and `frames` for delivery counts keyed by device. The session keeps its original placement until stopped, even if the space is edited or deleted.
 
+Displays, temporary selections and saved spaces can run together on disjoint devices. Each session reserves its full set of physical writers through cleanup. Two names for the same strand conflict, as do two partial selections that each write black to other slots. Individual Hue lights can share a Bridge subject to its streaming limits.
+
+After the first start, both GET routes include `sessions` in start order and `recent` with up to eight finished sessions, newest result first. Top-level session fields describe the newest active session or the last result if none remain. Each row and each transition event carries `session_id`, the pinned `device_ids` and `display_ids`, and a `target_id` equal to the display ID, `space:<id>` for a saved space or `null` for a temporary selection. Match controls by `session_id`. Writes and WebSocket events describe just the affected session. Published Music Assistant destinations still report separately through `GET /api/sendspin/targets`.
+
 Space playback and each active Music Assistant destination report two more maps keyed by device ID. `first_frame_ms` measures from the latest worker launch to the first frame accepted by the driver, or is `null` until then. It excludes time waiting for audio and cannot measure when a lamp visibly changes. `delivery_errors` counts I/O failures across the session, including recovered attempts. A failed attempt adds no frame.
 
-Send `DELETE /api/spaces/playback` with `{"session_id":"space:…"}` to stop the session and wait for cleanup. A browser disconnect leaves playback running. Stop needs no catalog revision. An incorrect session ID, competing start, stale catalog or busy device returns 409. Invalid input returns 400 and a missing saved space returns 404. Driver failures after acceptance appear in session status. See [playback behavior](SPATIAL.md#placement-in-a-space) for takeover and restoration behavior.
+Send `DELETE /api/spaces/playback` with `{"session_id":"space:…"}` to stop the session and wait for cleanup. A browser disconnect leaves playback running. Stop needs no catalog revision. An expired or incorrect session ID, overlapping start, stale catalog or busy device returns 409. Invalid input returns 400 and a missing saved space returns 404. Driver failures after acceptance appear in session status. See [playback behavior](SPATIAL.md#placement-in-a-space) for takeover and restoration behavior.
 
 ### Sendspin playback
 
@@ -229,7 +233,7 @@ When the application has Sendspin enabled and a server URL, `GET /api/spaces` in
 {"revision":"space-catalog-revision","display_ids":["device:tree","device:strip"],"effect":"Bass Pulse","audio_source":"sendspin","origin_id":"device:tree","speed_mps":3}
 ```
 
-The response starts in `waiting` with no devices claimed. The session progresses through `starting` to `playing` when the bridge delivers audio. Release or timeout moves through `pausing` back to `waiting` with the same session ID. Frame counts accumulate across songs. Stop with the usual session-specific DELETE, even while waiting. An unavailable source or disabled device policy returns 409. Invalid origins or incompatible effect options return 400. Omit `audio_source` when submitting a synthetic preview.
+The response starts in `waiting`. This reserves the selection against other manual starts without opening device streams. Disjoint armed sessions receive the same input and render their own effects. The session progresses through `starting` to `playing` when the bridge delivers audio. Release or timeout moves through `pausing` back to `waiting` with the same session ID. Frame counts accumulate across songs. Stop with the usual session-specific DELETE, even while waiting. An unavailable source or disabled device policy returns 409. Invalid origins or incompatible effect options return 400. Omit `audio_source` when submitting a synthetic preview.
 
 ## Device registration and discovery
 

@@ -433,3 +433,120 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(d.has_lease(winner["session_id"]) for d in self.runtime.manager.ordered_devices()))
         for output in self.outputs:
             self.assertEqual(output.last_frame, ((0, 0, 0),))
+
+    async def test_independent_displays_update_stop_and_restore_only_their_outputs(self):
+        revision = (await self.runtime.display_catalog())["revision"]
+        await self.left.command({"rgb": [8, 12, 16], "brightness": 100})
+        before = await self.left.virtual_frame()
+        left, right = await asyncio.gather(
+            self.runtime.start_display("device:left", revision=revision, effect="3D: Gyroid"),
+            self.runtime.start_display("device:right", revision=revision, effect="Stream: Rainbow"),
+        )
+        a, b = left["session_id"], right["session_id"]
+        self.assertNotEqual(a, b)
+        status = await self.wait_for(lambda s: len(s["sessions"]) == 2 and
+                                     all(row["state"] == "playing" for row in s["sessions"]))
+        self.assertEqual({row["target_id"] for row in status["sessions"]}, set(self.selection["display_ids"]))
+        self.assertEqual([d._owner for d in self.runtime.manager.ordered_devices()], [a, b])
+        with self.assertRaises(LayoutConflictError):
+            await self.start()
+        edited = await self.runtime.update_animation(a, effect="3D: Spin", style={"palette": "Winter Ice"})
+        self.assertEqual(edited["device_ids"], ["left"])
+        self.assertEqual(edited["effect"], "3D: Spin")
+        frames = next(s["frames"]["right"] for s in status["sessions"] if s["session_id"] == b)
+        await self.runtime.stop_playback(a)
+        self.assertEqual(await self.left.virtual_frame(), before)
+        live = await self.wait_for(lambda s: s["frames"]["right"] > frames)
+        self.assertEqual([s["session_id"] for s in live["sessions"]], [b])
+        self.assertEqual((live["effect"], live["session_id"]), ("Stream: Rainbow", b))
+        self.assertEqual(live["recent"][0]["session_id"], a)
+        with self.assertRaises(LayoutConflictError):
+            await self.runtime.stop_playback(a)
+        with self.assertRaises(LayoutConflictError):
+            await self.runtime.update_animation(a, effect="3D: Rings")
+
+    async def test_disjoint_spaces_survive_failure_of_one_and_guard_group_aliases(self):
+        for key in ("shelf", "lamp"):
+            await self.runtime.add_device(dict(driver="virtual", device_id=key, pixel_count=1))
+        group = await self.runtime.create_group(name="Tree", member_ids=["left", "right"])
+        catalog = await self.runtime.space_catalog()
+        self.revision = catalog["revision"]
+        paired = dict(display_ids=["device:shelf", "device:lamp"])
+        tree = await self.start()
+        with self.assertRaises(LayoutConflictError):
+            await self.runtime.start_display("group:" + group.id, revision=catalog["display_revision"])
+        with self.assertRaises(LayoutConflictError):
+            await self.runtime.start_space(dict(display_ids=["device:lamp", "device:left"]), revision=self.revision)
+        self.assertIsNone(self.runtime.manager.devices["lamp"]._owner)
+        room = await self.runtime.start_space(paired, revision=self.revision)
+        await self.wait_for(lambda s: all(row["state"] == "playing" for row in s["sessions"]))
+        await self.right.command({"on": False})
+        result = await self.wait_for(lambda s: s["recent"] and s["recent"][0]["state"] == "failed")
+        self.assertEqual(result["recent"][0]["session_id"], tree["session_id"])
+        self.assertFalse((await self.right.snapshot())["on"])
+        self.assertIsNone(self.runtime.manager.devices["left"]._owner)
+        self.assertEqual([s["session_id"] for s in result["sessions"]], [room["session_id"]])
+        self.assertEqual(result["state"], "playing")
+
+    async def test_armed_sessions_hold_outputs_and_both_follow_sendspin(self):
+        revision = (await self.runtime.display_catalog())["revision"]
+        for key in self.selection["display_ids"]:
+            await self.runtime.start_display(key, revision=revision, effect="Bass Pulse", audio_source="sendspin")
+        with self.assertRaises(LayoutConflictError):
+            await self.start()
+        async with self.runtime.audio_input() as audio:
+            await audio.push(AudioState(playing=True, bass=1))
+            live = await self.wait_for(lambda s: all(row["state"] == "playing" for row in s["sessions"]))
+            self.assertEqual(len(live["sessions"]), 2)
+            for row in live["sessions"]:
+                device, = row["device_ids"]
+                self.assertEqual(self.runtime.manager.devices[device]._owner, row["session_id"])
+            await audio.release()
+            paused = await self.runtime.playback_status()
+            self.assertEqual([row["state"] for row in paused["sessions"]], ["waiting", "waiting"])
+            with self.assertRaises(LayoutConflictError):
+                await self.start()
+
+    async def test_stopping_session_reserves_entire_route_until_final_restore(self):
+        revision = (await self.runtime.display_catalog())["revision"]
+        live = await self.start()
+        await self.wait_for(lambda s: s["state"] == "playing")
+        blocked, resume = threading.Event(), threading.Event()
+        original = self.outputs[1].set_power
+
+        def slow_restore(on):
+            blocked.set()
+            if not resume.wait(3):
+                raise TimeoutError()
+            original(on)
+
+        # Compile the contender first so this tests reservation independently
+        # of the catalog snapshot lock on the stalled output.
+        plan = await self.runtime.compile_display("device:left")
+        with patch.object(self.outputs[1], "set_power", side_effect=slow_restore):
+            stopping = asyncio.create_task(self.runtime.stop_playback(live["session_id"]))
+            try:
+                self.assertTrue(await asyncio.to_thread(blocked.wait, 2))
+                await self.wait_for(lambda s: s["state"] == "stopping" and
+                                    self.runtime.manager.devices["left"]._owner is None)
+                with patch.object(self.runtime._spaces, "compile", return_value=plan):
+                    with self.assertRaises(LayoutConflictError):
+                        await self.runtime.start_display("device:left", revision=revision)
+            finally:
+                resume.set()
+                await stopping
+        await self.runtime.start_display("device:left", revision=revision)
+
+    async def test_retired_results_are_bounded_and_detached(self):
+        for _ in range(11):
+            armed = await self.arm()
+            await self.runtime.stop_playback(armed["session_id"])
+            self.assertEqual(self.runtime._playback._sessions, {})
+        result = await self.runtime.playback_status()
+        self.assertEqual(result["sessions"], [])
+        self.assertEqual(len(result["recent"]), 8)
+        result["recent"][0]["device_ids"].clear()
+        self.assertEqual((await self.runtime.playback_status())["recent"][0]["device_ids"], ["left", "right"])
+        await self.arm()
+        await asyncio.to_thread(self.runtime._playback.close)
+        self.assertEqual(self.runtime._playback._sessions, {})

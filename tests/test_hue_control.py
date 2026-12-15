@@ -91,6 +91,21 @@ class TestPairing(unittest.TestCase):
         self.assertEqual(self.conn.request.call_count, 3)
         self.assertEqual(self.conn.request.call_args.args[-1]["hue-application-key"], KEY.username)
 
+    def test_light_restore_rate_limit_rechecks_mode_before_retry(self):
+        light = hue.Fixture(BULB, "Desk", True, True)
+        bridge = hue.HueBridge(KEY)
+        normal = {"data": [{"id": BULB, "mode": "normal"}], "errors": []}
+        busy = {"data": [{"id": BULB, "mode": "streaming"}], "errors": []}
+        limited = Mock(status=429)
+        self.response.read.side_effect = [json.dumps(normal).encode(), json.dumps(busy).encode()]
+        self.conn.getresponse.side_effect = [self.response, limited, self.response]
+        with patch.object(hue.bridge, "time") as clock:
+            clock.monotonic.return_value = 0.0
+            with self.assertRaisesRegex(hue.HueError, "streaming"):
+                bridge.set_light(light, on=True)
+        clock.sleep.assert_called_once_with(0.25)
+        self.assertEqual([c.args[0] for c in self.conn.request.call_args_list], ["GET", "PUT", "GET"])
+
     def test_invalid_host_or_key(self):
         with self.assertRaises(ValueError):
             hue.pair("https://host:443/")
@@ -462,6 +477,26 @@ class TestFixtureRoutes(unittest.TestCase):
         self.assertEqual(self.writes, [("PUT", f"light/{BULB}", {
             "on": {"on": True}, "dimming": {"brightness": 30}, "color": {"xy": {"x": 0.1, "y": 0.4}},
         })])
+
+    def test_paced_light_commands_retry_only_explicit_rate_limits_with_a_bound(self):
+        limited = hue.bridge._RateLimited("429")
+        with patch.object(hue.bridge, "time") as clock, patch.object(self.bridge, "_resource") as resource:
+            clock.monotonic.return_value = 0.0
+            resource.side_effect = [[self.light], limited, [self.light], [], [self.light], []]
+            self.bridge.set_light(self.first, on=True)
+            self.bridge.set_light(self.first, on=False)
+            self.assertEqual(clock.sleep.call_args_list, [call(0.25), call(0.1)])
+            self.assertEqual(resource.call_args_list[1], resource.call_args_list[3])
+            resource.reset_mock()
+            resource.side_effect = limited
+            with self.assertRaisesRegex(hue.HueError, "429"):
+                self.bridge.set_light(self.first, on=False)
+            self.assertEqual(resource.call_count, 3)
+            resource.reset_mock()
+            resource.side_effect = [[self.light], hue.HueError("timeout")]
+            with self.assertRaisesRegex(hue.HueError, "timeout"):
+                self.bridge.set_light(self.first, on=False)
+            self.assertEqual(resource.call_count, 2)
 
     def test_conflicting_or_ambiguous_renderers_remain_static_only(self):
         for services in ([], [dict(self.renderer, owner={"rid": ROOM, "rtype": "device"})],

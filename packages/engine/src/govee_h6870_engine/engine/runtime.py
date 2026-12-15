@@ -718,7 +718,7 @@ class EngineRuntime:
         blackout_unselected: bool = False, audio_source: str | None = None, origin_id: str | None = None,
         style: dict | None = None,
     ) -> dict[str, Any]:
-        """Start one display using its display catalog revision and the shared playback session."""
+        """Start one display using its display catalog revision and a dedicated session."""
         return await self._start_playback(DisplaySelection(display_id), revision, effect, speed_mps,
                                           blackout_unselected, audio_source, origin_id, style)
 
@@ -846,7 +846,7 @@ class EngineRuntime:
         return await self._call(lambda: self._playback.set_animation(session_id, effect, speed_mps, settings))
 
     async def playback_status(self) -> dict[str, Any]:
-        """Read the most recent session, including asynchronous delivery failures."""
+        """Read live sessions and recent results, with the latest live session at the top level."""
         self.require_running()
         return self._playback.status()
 
@@ -854,7 +854,7 @@ class EngineRuntime:
         """Stop only this session and wait for all owned outputs to be released."""
         return await self._call(lambda: self._playback.stop(session_id))
 
-    # Existing space clients share the same session and cancellation checks.
+    # Existing space clients share the same session registry and cancellation checks.
     space_playback = playback_status
     stop_space = stop_playback
 

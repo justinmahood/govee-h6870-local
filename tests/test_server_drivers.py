@@ -229,6 +229,38 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status, expected)
             self.assertEqual((await response.json())["style"]["palette"], "Winter Ice")
 
+    async def test_display_and_saved_space_share_status_but_not_controls(self):
+        self.registry = DriverRegistry(builtins=("virtual",))
+        self.config.devices = [dict(driver="virtual", device_id=k, pixel_count=2) for k in ("a", "b", "c")]
+        async with self.client() as client:
+            catalog = await (await client.get("/api/spaces")).json()
+            room = await (await client.post("/api/spaces", json=dict(
+                name="Room", revision=catalog["revision"], display_ids=["device:b", "device:c"],
+            ))).json()
+            body = dict(revision=catalog["display_revision"], effect="3D: Gyroid")
+            first = await (await client.post("/api/displays/device:a/playback", json=body)).json()
+            other = await (await client.post("/api/spaces/playback", json=dict(
+                revision=room["revision"], space_id=room["space_id"], effect="Stream: Rainbow",
+            ))).json()
+            self.assertEqual(other["target_id"], "space:" + room["space_id"])
+            self.assertEqual(set(other["device_ids"]), {"b", "c"})
+            self.assertEqual((await client.post("/api/displays/device:c/playback", json=body)).status, 409)
+            first_id, other_id = first["session_id"], other["session_id"]
+            edit = dict(session_id=first_id, effect="3D: Spin")
+            self.assertEqual((await client.patch("/api/playback", json=edit)).status, 200)
+            for path in ("/api/playback", "/api/spaces/playback"):
+                result = await (await client.get(path)).json()
+                self.assertEqual(result["session_id"], other_id)
+                self.assertEqual({r["session_id"]: r["effect"] for r in result["sessions"]},
+                                 {first_id: "3D: Spin", other_id: "Stream: Rainbow"})
+            stop = dict(session_id=other_id)
+            self.assertEqual((await client.delete("/api/playback", json=stop)).status, 200)
+            self.assertEqual((await client.delete("/api/spaces/playback", json=stop)).status, 409)
+            result = await (await client.get("/api/playback")).json()
+            self.assertEqual(result["session_id"], first_id)
+            self.assertEqual([s["session_id"] for s in result["sessions"]], [first_id])
+            self.assertEqual(result["recent"][0]["session_id"], other_id)
+
     async def test_patch_playback_rejects_coordinated_sendspin_session(self):
         import asyncio
         from govee_h6870.bridges import SendspinVisualizerBridge

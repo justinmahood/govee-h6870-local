@@ -57,7 +57,9 @@ For unattended installations, `python -m govee_h6870.hue_control fixtures` lists
 
 ## Behavior and limits
 
-Power, brightness and solid color use local HTTPS. Starting an animation or live input can take a few seconds. Wavefront checks whether another controller is streaming, then borrows an idle Entertainment area only if the exact lights and channels match. Otherwise it creates a temporary area named `Wavefront …`. The Bridge decides which combinations it can stream. All participating Hue lights share one connection. Changes to the active set can briefly reconnect the other Hue lights.
+Power, brightness and solid color use local HTTPS. Starting an animation or live input can take a few seconds. Wavefront checks whether another controller is streaming, then borrows an idle Entertainment area only if the exact lights and channels match. Otherwise it creates a temporary area named `Wavefront …`. The Bridge decides which combinations it can stream. All participating Hue lights share one connection. Changes to the active set can briefly reconnect the other Hue lights. If the Bridge refuses to include a new display, Wavefront tries to reopen the previous set. If recovery also fails, check **Setup → Playback** before restarting the affected displays.
+
+When several lights stop together, Wavefront paces their direct restoration commands separately from the animation stream. It retries a rate-limited light command up to twice, checking each time that the light is still available for direct control.
 
 The driver removes its own temporary area on normal shutdown. It leaves externally edited areas alone. A crash or lost create response can leave an idle area. Inspect it in the Hue app before removing it.
 
