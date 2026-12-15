@@ -372,7 +372,8 @@
   syncTopbarOffset();
 
   // ---------- Tab Navigation ----------
-  function switchTab(tabName) {
+  function switchTab(tabName, display) {
+    if (tabName === 'spaces' && display && !spaces.canSelect()) return;
     const prevTab = document.querySelector('.tab.active')?.dataset.tab;
     document.querySelectorAll('.tab').forEach(b => {
       const isMatch = b.dataset.tab === tabName;
@@ -396,7 +397,7 @@
     if (tabName === 'mapper') loadCurrentMap();
     if (tabName === 'displays') displays.open(selectedId);
     else if (prevTab === 'displays') displays.stop();
-    if (tabName === 'spaces') spaces.open();
+    if (tabName === 'spaces') spaces.open(display);
     else if (prevTab === 'spaces') spaces.stop();
     if (tabName === 'designer') openDesigner();
     else if (prevTab === 'designer') closeDesigner();
@@ -1596,6 +1597,7 @@
       let msg;
       try { msg = JSON.parse(ev.data); } catch { return; }
       if (msg.type === 'snapshot') {
+        spaces.refreshPlayback();
         driverSetup.update(msg.drivers, true);
         if (msg.version) engineInfo.version = msg.version;
         devices = msg.devices || [];
@@ -1631,6 +1633,8 @@
         spaces.changed('display_revision', msg.revision);
       } else if (msg.type === 'spaces_update') {
         spaces.changed('revision', msg.revision);
+      } else if (msg.type === 'space_playback_update') {
+        spaces.refreshPlayback();
       } else if (msg.type === 'groups_update' && Array.isArray(msg.groups)) {
         groups = msg.groups;
         if (isGroupSelected() && !groups.some(g => 'group:' + g.id === selectedId)) {
@@ -3161,7 +3165,7 @@
   };
 
   // ---------- Boot ----------
-  const displays = createDisplays({ api, relUrl });
+  const displays = createDisplays({ api, relUrl, openPlayback: display => switchTab('spaces', display) });
   const spaces = createSpaces({ relUrl });
   initQuickSwatches();
   if (location.hash === '#mapper') switchTab('mapper');

@@ -596,7 +596,7 @@
         <section class="card" id="spaceEditor">
           <details id="spaceChoices" open>
             <summary><span id="spaceAction">Choose displays</span> <span class="count-badge" id="spaceCount"></span></summary>
-            <p class="card-sub">Pick two or more to try an effect. You can name this space or arrange it later.</p>
+            <p class="card-sub">Try one display or select several to play together. Save two or more as a space.</p>
             <fieldset id="spaceMembers" aria-label="Displays in this space" disabled></fieldset>
             <button class="ghost" data-jump="displays" type="button">Manage displays</button>
           </details>
@@ -613,7 +613,7 @@
         </section>
         <section class="card" id="spaceScene">
           <div class="card-hdr">
-            <h2>Preview only</h2>
+            <h2>Effect preview</h2>
             <div class="row" role="group" aria-label="Viewing angle">
               <button type="button" class="sec" id="spaceOrbit" aria-pressed="true">3D</button>
               <button type="button" class="sec" id="spaceTop" aria-pressed="false">Top view</button>
@@ -623,10 +623,23 @@
             <canvas id="spaceCanvas" width="800" height="500" aria-label="Space preview in meters"></canvas>
             <span id="spaceHint">Drag to rotate</span>
           </div>
-          <div class="row">
-            <select id="spaceEffect" aria-label="Space preview effect" disabled></select>
-            <button type="button" id="spacePlay" disabled>Play preview</button>
+          <div class="row space-effects">
+            <select id="spaceEffect" aria-label="Effect" disabled></select>
+            <label id="spaceSpeedLabel" hidden>
+              <input id="spaceSpeed" aria-label="Wave speed in meters per second" type="number" inputmode="decimal"
+                     step="any" min="0" max="100" value="1" required> m/s
+            </label>
           </div>
+          <label id="spacePartial" hidden>
+            <input type="checkbox" id="spaceBlackout" autocomplete="off">
+            <span id="spaceWarning"></span>
+          </label>
+          <div class="space-buttons">
+            <button type="button" id="spacePlay" class="sec" disabled>Play preview</button>
+            <button type="button" id="spaceStart" disabled>Play on lights</button>
+            <button type="button" id="spaceStop" class="warn" hidden>Stop live</button>
+          </div>
+          <p id="spaceLive" role="status" hidden></p>
           <p class="card-sub" id="spaceNote">Preview an effect without changing the lights.</p>
           <fieldset id="spacePlacement" hidden>
             <div class="row">
@@ -710,6 +723,7 @@
             <button type="button" id="displayPlay" disabled>Play preview</button>
           </div>
           <p id="displayPreviewHint" class="card-sub">Save a display to preview an effect without sending anything to the lights.</p>
+          <button type="button" id="displayPlayback" class="sec" hidden>Open playback controls</button>
           <fieldset id="displaySamples" disabled>
             <label>Display order<select id="displaySample"></select></label>
             <div class="row">

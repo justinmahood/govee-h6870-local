@@ -692,6 +692,22 @@ html, body {
 #spaceCanvas:active { cursor: grabbing; }
 #spaceStatus { overflow-wrap: anywhere; margin-bottom: 0; }
 #spaceStatus.problem { color: var(--warn-text); }
+#spaceSpeedLabel { display: flex; align-items: center; gap: 6px; font-size: .9rem; color: var(--text-secondary); }
+#tab-spaces #spaceSpeed { width: 74px; }
+.space-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.space-buttons button { min-height: 44px; }
+#spacePartial, #spaceLive {
+  margin: 10px 0 0; padding: 10px 12px; border-radius: var(--radius-md);
+  background: var(--warn-soft); color: var(--warn-text); font-size: .87rem; line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+#spacePartial { display: flex; cursor: pointer; gap: 9px; align-items: center; }
+#tab-spaces #spaceBlackout { width: 20px; height: 20px; margin: 0; flex: none; accent-color: var(--warn); }
+#spaceLive.active { background: var(--ok-soft); color: var(--ok-text); }
+#spaceLive.active::before {
+  content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+  margin-right: 7px; background: var(--ok);
+}
 #spacePlacement, .space-actions { margin-top: 10px; }
 #spacePlacement label { display: grid; gap: 5px; font-size: .83rem; color: var(--text-secondary); }
 #spacePlacement .display-xyz, #spaceShape { margin-top: 12px; }

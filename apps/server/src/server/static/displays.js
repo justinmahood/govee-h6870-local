@@ -1,7 +1,7 @@
 'use strict';
 
 // The editor never selects a live control target. Even the effect clip is read-only.
-function createDisplays({ api, relUrl }) {
+function createDisplays({ api, relUrl, openPlayback }) {
   const el = name => document.getElementById('display' + name);
   const library = el('Library'), source = el('Source'), sample = el('Sample');
   const name = el('Name'), kind = el('Kind'), roster = el('Outputs');
@@ -59,6 +59,7 @@ function createDisplays({ api, relUrl }) {
     el('Count').textContent = samples.length + ' selected';
     el('Title').textContent = samples.length ? 'Display preview' : 'Source layout';
     el('Play').disabled = !ready || !!missing || !previewId();
+    el('Playback').hidden = el('Play').disabled;
     el('PreviewHint').textContent = previewId()
       ? 'Four seconds of simulated output. The physical lights stay unchanged.'
       : 'Save the display to preview an effect. The physical lights stay unchanged.';
@@ -262,6 +263,7 @@ function createDisplays({ api, relUrl }) {
   el('Later').onclick = () => shift(1);
   el('Remove').onclick = () => remove(selected);
   el('Effect').onchange = stop;
+  el('Playback').onclick = () => openPlayback({ id: previewId(), effect: el('Effect').value });
   el('Play').onclick = async () => {
     if (clip) return stop();
     const controller = new AbortController();

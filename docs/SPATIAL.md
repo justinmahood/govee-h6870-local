@@ -6,7 +6,7 @@ The engine owns the positions that effects sample. A driver tells it which outpu
 
 ## Start with a single display
 
-The first four increments are available in this checkout. Place the channels of an existing Hue Entertainment area in the [visual editor](USER_GUIDE.md#place-individual-lights) or through the [layout API](API.md#display-geometry). Then [build a display](USER_GUIDE.md#build-a-display) from the lights you want to preview together. Other drivers can opt in by supplying stable output IDs. A position belongs to the physical output, even when two bulbs have identical default coordinates. Editing a position leaves color, power and transport settings alone.
+Place the channels of an existing Hue Entertainment area in the [visual editor](USER_GUIDE.md#place-individual-lights) or through the [layout API](API.md#display-geometry). Then [build a display](USER_GUIDE.md#build-a-display) from the lights you want to [play together](USER_GUIDE.md#play-on-lights). Other drivers can opt in by supplying stable output IDs. A position belongs to the physical output, even when two bulbs have identical default coordinates. Editing a position leaves color, power and transport settings alone.
 
 The engine keeps local coordinates in the existing rendering convention. X runs left to right and Y runs back to front, both from −1 to 1. Height Z spans 0 to 1. These are relative coordinates. A camera scan and a Hue area have independent origins and scales until someone places them in a common space.
 

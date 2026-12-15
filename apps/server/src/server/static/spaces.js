@@ -9,6 +9,7 @@ function createSpaces({ relUrl }) {
   const visible = () => document.getElementById('tab-spaces').classList.contains('active');
   let catalog, current, ids = [], placements = {}, layout, dirty = false, stale = false, busy = false;
   let pendingLayout, timer, playing, cancelFrames, invalid = false, ready = false;
+  let session, liveAction, liveError = '', poll, readVersion = 0, offline = false, initialEffect = true;
   const changes = new Map();
 
   function status(text, problem = false) {
@@ -40,16 +41,29 @@ function createSpaces({ relUrl }) {
     el('Delete').disabled = stale || busy;
     el('Save').disabled = locked || !dirty || !!issue || !name.value.trim() || ids.length < 2;
     el('Save').textContent = current ? 'Save changes' : 'Save space';
+    name.parentElement.hidden = !current && ids.length < 2;
+    if (initialEffect && session && ready && !busy) {
+      initialEffect = false;
+      if (['starting', 'playing'].includes(session.state) && session.display_ids.length === ids.length &&
+          session.display_ids.every((id, i) => ids[i] === id) && catalog.preview_effects.includes(session.effect)) {
+        el('Effect').value = session.effect;
+        if (session.speed_mps) el('Speed').value = session.speed_mps;
+      }
+    }
     el('Effect').disabled = locked || !ready;
-    el('Play').disabled = locked || !ready || !!issue;
+    el('SpeedLabel').hidden = !wave();
+    el('Speed').disabled = locked || !ready;
+    el('Play').disabled = locked || !ready || !!issue || badSpeed();
+    liveControls();
     el('Count').textContent = ids.length + (ids.length === 1 ? ' display' : ' displays');
     el('Editor').classList.toggle('edited', dirty || stale);
     el('Editor').classList.toggle('saved', !!current);
     if (issue) status(issue, true);
     else if (catalog && !busy) {
-      if (catalog.displays.length < 2) status('Add a second display to try a space.');
+      if (!catalog.displays.length) status('Add a display to try an effect.');
+      else if (ids.length === 1) status('Play this display or add another to save a space.');
       else if (dirty) status(current ? 'Unsaved changes' : 'Preview this selection or save it for later.');
-      else status(current ? 'Saved in this engine.' : 'Your lights stay unchanged.');
+      else status(current ? 'Saved in this engine.' : 'Choose a display to get started.');
     }
   }
 
@@ -94,6 +108,94 @@ function createSpaces({ relUrl }) {
     return { revision: catalog.revision, display_ids: ids, placements };
   }
 
+  const wave = () => !!catalog?.wave_effect && el('Effect').value === catalog.wave_effect;
+  const badSpeed = () => wave() && !(el('Speed').valueAsNumber > 0 && el('Speed').valueAsNumber <= 100);
+
+  function effectRequest() {
+    const body = { ...selection(), effect: el('Effect').value };
+    if (wave()) body.speed_mps = el('Speed').valueAsNumber;
+    return body;
+  }
+
+  function liveControls() {
+    // Stop belongs to the engine's session even if the user is editing another selection.
+    const active = ['starting', 'playing', 'stopping'].includes(session?.state);
+    const displayName = id => catalog?.displays.find(d => d.id === id)?.name || 'Unavailable display';
+    const partial = ready && layout.outputs?.filter(o => o.selected < o.total);
+    const needsConsent = !!partial?.length;
+    el('Partial').hidden = active || !needsConsent;
+    if (needsConsent) {
+      const excluded = partial.map(o => {
+        const n = o.total - o.selected;
+        return n + (n === 1 ? ' other light on ' : ' other lights on ') + displayName('device:' + o.device_id);
+      });
+      el('Warning').textContent = 'Allow ' + excluded.join(' and ') + ' to go dark during playback.';
+    }
+    el('Start').hidden = active;
+    el('Start').disabled = !session || offline || !!liveAction || el('Play').disabled || !layout?.outputs?.length ||
+      (needsConsent && !el('Blackout').checked);
+    el('Stop').hidden = !active;
+    el('Stop').disabled = !!liveAction || session?.state === 'stopping';
+    let text = offline ? 'Playback status unavailable' : liveError ||
+      (badSpeed() ? 'Enter a wave speed above 0 and up to 100 m/s.' : '');
+    if (active) {
+      const state = { starting: 'Connecting', playing: 'Live', stopping: 'Stopping' }[session.state];
+      const effect = session.speed_mps ? 'Wave · ' + session.speed_mps + ' m/s' : session.effect;
+      const names = session.display_ids.map(displayName).join(', ');
+      text = [state, effect, names].join(' · ') + (text ? ' — ' + text : '');
+    } else if (!text && session?.error) text = session.error;
+    el('Live').textContent = text;
+    el('Live').hidden = !text;
+    el('Live').classList.toggle('active', active && !liveError && !offline);
+  }
+
+  async function refreshPlayback() {
+    clearTimeout(poll);
+    if (!visible() || liveAction) return;
+    const version = ++readVersion;
+    try {
+      const result = await request('/playback', 'GET');
+      if (version !== readVersion) return;
+      session = result;
+      offline = false;
+    } catch {
+      if (version !== readVersion) return;
+      offline = true;
+    }
+    if (initialEffect && session && ready) controls();
+    else liveControls();
+    // Recover a missed transition even if the WebSocket disconnected during startup.
+    if (visible()) poll = setTimeout(refreshPlayback, ['starting', 'stopping'].includes(session?.state) ? 750 : 5000);
+  }
+
+  async function changePlayback(method, body) {
+    if (liveAction) return;
+    ++readVersion;
+    liveAction = method;
+    liveError = '';
+    el('Blackout').checked = false;
+    liveControls();
+    try {
+      session = await request('/playback', method, body);
+    } catch (error) {
+      liveError = error.message;
+    } finally {
+      liveAction = null;
+      liveControls();
+      // Another client or a fast worker can move past the response during a request.
+      refreshPlayback();
+    }
+  }
+
+  el('Blackout').onchange = liveControls;
+  el('Start').onclick = () => {
+    if (el('Start').disabled || el('Start').hidden) return;
+    const body = effectRequest();
+    if (!el('Partial').hidden && el('Blackout').checked) body.blackout_unselected = true;
+    changePlayback('POST', body);
+  };
+  el('Stop').onclick = () => changePlayback('DELETE', { session_id: session.session_id });
+
   function select(id) {
     const member = layout?.members.find(m => m.id === id);
     if (!member) return;
@@ -110,7 +212,7 @@ function createSpaces({ relUrl }) {
     stop();
     ready = false;
     controls();
-    if (!visible() || ids.length < 2 || problem()) return;
+    if (!visible() || !ids.length || problem()) return;
     const controller = new AbortController();
     pendingLayout = controller;
     async function load() {
@@ -188,6 +290,8 @@ function createSpaces({ relUrl }) {
     members.scrollTop = scroll;
     el('Summary').textContent = ids.map(k => all.find(d => d.id === k).name).join(' · ');
     invalid = false;
+    el('Blackout').checked = false;
+    liveError = '';
     layout = null;
     stage.set(null);
     el('Placement').hidden = true;
@@ -195,21 +299,21 @@ function createSpaces({ relUrl }) {
     preview();
   }
 
-  function openSpace(id) {
+  function openSpace(id, display) {
     const saved = catalog.spaces.find(s => s.id === id);
     current = library.value = saved?.id || '';
     name.value = saved?.name || '';
-    ids = [...(saved?.display_ids || [])];
+    ids = display ? [display.id] : [...(saved?.display_ids || [])];
     placements = { ...saved?.placements };
     el('Action').textContent = saved ? 'Edit space' : 'Choose displays';
-    el('Choices').open = !saved || !!saved.issue || matchMedia('(min-width: 821px)').matches;
+    el('Choices').open = (!saved && !display) || !!saved?.issue || matchMedia('(min-width: 821px)').matches;
     el('Shape').open = false;
     dirty = false;
     target.replaceChildren();
     roster();
   }
 
-  async function sync(method = 'GET', id = current) {
+  async function sync(method = 'GET', id = current, display) {
     if (busy) return;
     busy = true;
     stop();
@@ -224,10 +328,11 @@ function createSpaces({ relUrl }) {
       stale = false;
       library.replaceChildren(new Option('Try a selection', ''), ...catalog.spaces.map(s =>
         new Option(s.name + (s.issue ? ' · Needs attention' : ''), s.id)));
-      const effect = el('Effect').value;
-      el('Effect').replaceChildren(...catalog.preview_effects.map(k => new Option(k, k)));
+      const effect = display?.effect || el('Effect').value;
+      el('Effect').replaceChildren(...catalog.preview_effects.map(k => new Option(k === catalog.wave_effect ? 'Wave' : k, k)));
       if (catalog.preview_effects.includes(effect)) el('Effect').value = effect;
-      openSpace(read ? id ?? catalog.spaces[0]?.id : deleting ? '' : catalog.space_id);
+      openSpace(read ? id ?? catalog.spaces[0]?.id : deleting ? '' : catalog.space_id, display);
+      if (display && visible()) el('Scene').scrollIntoView({ block: 'center' });
     } catch (error) {
       busy = false;
       fail(error);
@@ -259,7 +364,7 @@ function createSpaces({ relUrl }) {
     if (stale) sync('GET', '');
     else openSpace('');
   };
-  el('Reload').onclick = () => { if (discardOK()) sync(); };
+  el('Reload').onclick = () => { refreshPlayback(); if (discardOK()) sync(); };
   el('Discard').onclick = () => stale ? sync() : openSpace(current);
   el('Delete').onclick = () => {
     if (window.confirm('Delete this space? Its displays and their maps will stay available.')) sync('DELETE');
@@ -301,7 +406,12 @@ function createSpaces({ relUrl }) {
   }
   el('Top').onclick = () => view(true);
   el('Orbit').onclick = () => view(false);
-  el('Effect').onchange = stopClip;
+  el('Effect').onchange = el('Speed').oninput = () => {
+    initialEffect = false;
+    stopClip();
+    liveError = '';
+    controls();
+  };
   el('Play').onclick = async () => {
     if (playing) return stopClip();
     const controller = new AbortController();
@@ -309,7 +419,7 @@ function createSpaces({ relUrl }) {
     el('Play').textContent = 'Stop preview';
     el('Hint').hidden = el('Top').getAttribute('aria-pressed') === 'true';
     try {
-      const body = { ...selection(), effect: el('Effect').value };
+      const body = effectRequest();
       const bytes = await request('/preview', 'POST', body, controller.signal, true);
       if (controller !== playing) return;
       cancelFrames = playDisplayClip(bytes, catalog.preview_fps, layout.points.length, stage.frame, stopClip);
@@ -321,11 +431,21 @@ function createSpaces({ relUrl }) {
   };
 
   return {
-    open() {
-      if (!dirty) sync();
+    canSelect: () => !busy && discardOK(),
+    open(display) {
+      refreshPlayback();
+      if (display) {
+        initialEffect = false;
+        sync('GET', '', display);
+      } else if (!dirty) sync();
       else if (!invalid && !stale) preview();
     },
-    stop,
+    stop() {
+      clearTimeout(poll);
+      ++readVersion;
+      stop();
+    },
+    refreshPlayback,
     changed(field, revision) {
       if (busy) changes.set(field, revision);
       else if (catalog && catalog[field] !== revision) invalidate();
@@ -386,7 +506,7 @@ function createSpaceStage(canvas, move, canMove) {
     ctx.textBaseline = 'middle';
     ctx.fillStyle = '#9aa7bd';
     if (!layout) {
-      ctx.fillText('Choose two displays to preview', w / 2, h / 2);
+      ctx.fillText('Choose a display to preview', w / 2, h / 2);
       return;
     }
     const { grid, points, scale, step } = projection;

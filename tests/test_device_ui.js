@@ -480,8 +480,20 @@ async function exerciseDisplays() {
       ],
       groups: [{ id: 'group:all', name: 'Joint scan', outputs: ['lamp', 'shelf', 'led'],
                  points: [[0, 0, 0], [0, 0, 0.5], [0, -1.08, 1]] }] };
-    let written, preview, reject = true;
+    let written, preview, playbackRequest, reject = true;
     window.fetch = async (url, options = {}) => {
+      if (url.includes('/api/spaces')) {
+        const reply = data => ({ ok: true, json: async () => data });
+        if (url.endsWith('/playback')) {
+          if (options.method === 'POST') playbackRequest = options.body;
+          return reply({ state: 'idle' });
+        }
+        if (url.endsWith('/preview')) return reply({ points: [[1, 0, 0], [0, 0, 0]], members: [
+          { id: 'saved', start: 0, count: 2, position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+        ] });
+        return reply({ spaces: [], displays: [{ id: 'saved', name: 'Desk and tree', count: 2, conflicts: [] }],
+          revision: 'fresh', preview_effects: ['Wave', '3D: Spin'] });
+      }
       if (url.includes('/preview?')) {
         preview = url;
         return { ok: true, arrayBuffer: async () => new ArrayBuffer(360) };
@@ -523,6 +535,14 @@ async function exerciseDisplays() {
     await tick();
     check(preview.includes('/saved/preview?') && preview.includes('revision=onex') &&
           el('Play').textContent.includes('Stop'), 'Wrong preview target');
+    check(!el('Playback').hidden, 'Saved display has no playback shortcut');
+    el('Playback').click();
+    await tick();
+    check(document.querySelector('#tab-spaces.active') && document.getElementById('spaceTarget').value === 'saved' &&
+          document.getElementById('spaceEffect').value === '3D: Spin' && !playbackRequest,
+          'Opening playback lost the display or effect, or turned on lights');
+    document.querySelector('[data-tab="displays"]').click();
+    await tick();
     el('New').click();
     change('Source', 'group:all');
     check(boxes()[2].disabled && boxes()[1].disabled && !boxes()[0].disabled, 'Assigned lights available');
@@ -555,17 +575,28 @@ async function exerciseSpaces() {
   }
   try {
     const fetch = window.fetch;
-    const catalog = { revision: 'one', display_revision: 'base', preview_effects: ['Wave'], preview_fps: 15,
+    const catalog = { revision: 'one', display_revision: 'base', preview_effects: ['Wave'], wave_effect: 'Wave', preview_fps: 15,
       spaces: [], displays: [
         { id: 'tree', name: 'Tree <b>outside</b>', count: 2, conflicts: ['device:a'] },
         { id: 'lamp', name: 'Lamp', count: 1, conflicts: [] },
         { id: 'device:a', automatic: true, name: 'Strand', count: 2, conflicts: ['tree'] },
       ] };
     let written, played, unblock, delay;
+    let live = { state: 'idle' }, started, stopped;
     window.fetch = async (url, options = {}) => {
       if (!url.includes('/api/spaces')) return fetch(url, options);
       const body = options.body && JSON.parse(options.body);
       const reply = data => ({ ok: true, json: async () => structuredClone(data) });
+      if (url.endsWith('/playback')) {
+        if (options.method === 'POST') {
+          started = body;
+          live = { ...body, session_id: 'session-1', state: 'playing' };
+        } else if (options.method === 'DELETE') {
+          stopped = body;
+          live = { state: 'stopped' };
+        }
+        return reply(live);
+      }
       if (url.endsWith('/preview')) {
         if (body.effect) {
           played = body;
@@ -573,6 +604,7 @@ async function exerciseSpaces() {
         }
         if (delay) await delay;
         return reply({ points: [[0, 0, 0], [0, 0, 1], [1, 0, 0]],
+          outputs: [{ device_id: 'a', selected: body.display_ids.length + 1, total: 3 }],
           members: body.display_ids.map((id, i) => ({
             id, start: i * 2, count: 2 - i, position: [i, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1],
             ...body.placements[id],
@@ -592,20 +624,54 @@ async function exerciseSpaces() {
     await tick();
     check(boxes().length === 3 && !el('Members').querySelector('b'), 'Unsafe or empty display list');
     boxes()[0].click();
-    check(boxes()[2].disabled && el('Play').disabled, 'Overlapping or incomplete selection allowed');
+    check(boxes()[2].disabled && el('Play').disabled, 'Overlapping or pending selection allowed');
+    await tick();
+    check(!el('Play').disabled && el('Start').disabled && !el('Partial').hidden, 'Single display coverage ignored');
+    check(el('Warning').textContent.includes('1 other light on Strand'), 'Missing unselected light warning');
+    el('Blackout').click();
+    check(!el('Start').disabled, 'Explicit consent did not enable partial playback');
     delay = new Promise(resolve => { unblock = resolve; });
     boxes()[1].click();
     boxes()[1].click();
     unblock();
     delay = null;
     await tick();
-    check(el('Play').disabled && el('Placement').hidden, 'Stale preview became active');
+    check(el('Target').options.length === 1 && el('Start').disabled && !el('Blackout').checked,
+          'Stale preview or previous consent became active');
     boxes()[1].click();
     await tick();
+    input('Speed', '0');
+    check(el('Play').disabled && el('Start').disabled, 'Invalid speed allowed');
+    input('Speed', '2.5');
     el('Play').click();
     await tick();
-    check(!written && played.effect === 'Wave' && played.display_ids.join() === 'tree,lamp', 'Temporary preview wrote data');
+    check(!written && !started && played.effect === 'Wave' && played.speed_mps === 2.5 &&
+          played.display_ids.join() === 'tree,lamp', 'Preview affected live lights or lost settings');
     check(el('Save').disabled && el('Play').textContent.includes('Stop'), 'Preview needs no saved name');
+    el('Start').click();
+    await tick();
+    check(JSON.stringify(started) === JSON.stringify(played) && !el('Stop').hidden, 'Live settings differ from preview');
+    check(el('Live').textContent.includes('Tree <b>outside</b>') && !el('Live').querySelector('b'), 'Unsafe live name');
+    document.querySelector('[data-tab="control"]').click();
+    live.session_id = 'replacement';
+    document.querySelector('[data-tab="spaces"]').click();
+    await tick();
+    check(!stopped && !el('Stop').disabled && !el('Stop').hidden, 'Session lost on tab change');
+    boxes()[1].click();
+    await tick();
+    el('Stop').click();
+    await tick();
+    check(stopped.session_id === 'replacement' && el('Stop').hidden, 'Stop targeted draft or old session');
+    el('Blackout').click();
+    el('Start').click();
+    await tick();
+    check(started.blackout_unselected && started.display_ids.length === 1, 'Partial output consent missing');
+    live = { state: 'failed', error: 'Control changed on Strand' };
+    socket.emit({ type: 'space_playback_update' });
+    await tick();
+    check(el('Live').textContent === live.error && el('Start').disabled, 'Missed takeover or retained consent');
+    boxes()[1].click();
+    await tick();
     el('Top').click();
     check(el('Top').getAttribute('aria-pressed') === 'true', 'No top view');
     input('Name', 'Front yard');
