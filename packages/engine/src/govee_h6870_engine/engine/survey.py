@@ -86,7 +86,7 @@ def bind(plan: DisplayPlan, targets: dict[str, RuntimeTarget]) -> tuple[list[Rou
 
 def replay_survey(data: dict) -> dict:
     """Reconstruct with anonymous display numbers in place of installation identifiers."""
-    if data.get("format") != "space_scan_v1":
+    if not isinstance(data, dict) or data.get("format") != "space_scan_v1":
         raise ValueError("Expected a space scan")
     models = {str(i): Model({int(k): tuple(v) for k, v in row["samples"].items()}, row["height"])
               for i, row in enumerate(data["models"])}
@@ -157,15 +157,27 @@ class SpaceSurvey(FixtureScan):
             raise self._error
         engine = self._target._engine
         await engine.compile_space(self._space, revision=self._revision)
-        if len(self._keyframes) >= 2:
-            data = {
-                "format": "space_scan_v1", "keyframes": self._keyframes,
-                "models": [dict(height=m.height, samples=m.samples) for m in self._models.values()],
-                "reference": list(self._models).index(self._reference), "height_m": self._height,
-            }
-            await engine._call(lambda: atomic_write_json(survey_file(engine, self._space), data))
-        draft = await self._solve(preview=False)
-        await engine.compile_space(self._space, revision=self._revision)
+
+        def archive() -> None:
+            with engine._spaces.displays.snapshot() as catalog:
+                rows = engine._spaces._read()
+                engine._spaces._check(catalog, rows, self._revision)
+                if not any(r["id"] == self._space for r in rows):
+                    raise KeyError(self._space)
+                if len(self._keyframes) >= 2:
+                    data = {
+                        "format": "space_scan_v1", "keyframes": self._keyframes,
+                        "models": [dict(height=m.height, samples=m.samples) for m in self._models.values()],
+                        "reference": list(self._models).index(self._reference), "height_m": self._height,
+                    }
+                    atomic_write_json(survey_file(engine, self._space), data)
+
+        try:
+            draft = await self._solve(preview=False)
+        except (ValueError, ArithmeticError):
+            await engine._call(archive)
+            raise
+        await engine._call(archive)
         return {**draft, "revision": self._revision, "space_id": self._space}
 
 
@@ -177,6 +189,9 @@ def survey_file(engine: EngineRuntime, space_id: str) -> Path:
 async def read_survey(engine: EngineRuntime, space_id: str) -> dict:
     await engine.compile_space(space_id)
     try:
-        return await engine._call(lambda: json.loads(survey_file(engine, space_id).read_bytes()))
+        data = await engine._call(lambda: json.loads(survey_file(engine, space_id).read_bytes()))
     except FileNotFoundError as exc:
         raise KeyError("No saved survey") from exc
+    if not isinstance(data, dict) or data.get("format") != "space_scan_v1":
+        raise ValueError("Invalid space survey")
+    return data

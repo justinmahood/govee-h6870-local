@@ -67,10 +67,10 @@ function createFixtureCapture(editor, showDraft) {
       stream.getVideoTracks()[0].onended = () => {
         if (token === generation) cancel('Camera stopped. Start a new scan.');
       };
+      el('Feed').hidden = false;
       await video.play();
       if (token !== generation) return;
       el('Progress').textContent = 'Camera ready · Lights unchanged';
-      el('Feed').hidden = false;
       el('Start').disabled = false;
     } catch {
       if (token === generation) cancel('Camera unavailable. Check camera permission and open Home over HTTPS.');

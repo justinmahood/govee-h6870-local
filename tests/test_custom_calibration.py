@@ -139,6 +139,22 @@ class TestCustomCameraScans(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["leds"], expected["leds"])
         self.assertEqual(result["stats"]["final_reproj_samples"], 8 * 60)
 
+    def test_isolated_camera_flip_refit_with_nonzero_burst_preserves_neighbor_confirmation(self):
+        angles = [-40, -30, -20, 140, 0, 10, 20, 30, 40]
+        views = walk_around(60, [range(60)] * len(angles), angles=angles)
+        for i, frame in enumerate(views):
+            frame["burst"] = 3 + i
+        # Address 0 in burst 4 is a 1-bit correction (conf=0.8) and absent in
+        # burst 5, so it depends on burst 3 (index 0) for adjacent confirmation.
+        # Rejecting view index 3 must not collide with burst 3.
+        views[1]["points"][0]["conf"] = 0.8
+        views[2]["points"] = [p for p in views[2]["points"] if p["index"] != 0]
+        layout = [CalibrationLayout.one_to_one(60)]
+        result = solve_sfm_keyframes(views, layouts=layout)
+        self.assertEqual(result["stats"]["pose_rejected_views"], [3])
+        self.assertEqual(result["stats"]["unconfirmed_corrections"], 0)
+        self.assertEqual(result["leds"][0]["observed_views"], 7)
+
     def test_sustained_camera_jump_distinguishes_missing_bursts(self):
         angles = [-20, -15, -10, -5, 0, 153, 158, 163, 168, 173]
         views = walk_around(60, [range(60)] * len(angles), angles=angles)

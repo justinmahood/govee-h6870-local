@@ -24,12 +24,18 @@ def _spread(points: list[list[float]]) -> list[float]:
     return values
 
 
-def _align(fit: Reconstruction, ids: list[int]) -> dict[int, list[float]]:
+def _align(fit: Reconstruction, ids: list[int], *, canonical_front: bool = True) -> dict[int, list[float]]:
     """Keep one scale for all axes. Positive Y faces the camera, Z points up."""
     up = fit.up
     right = [sum(fit.rotations[j][0][i] for j in fit.good_views) for i in range(3)]
     if _vec_norm(right) < .25 * len(fit.good_views):
-        raise ValueError("Scan from one side with the phone upright")
+        if canonical_front:
+            raise ValueError("Scan from one side with the phone upright")
+        first = fit.rotations[fit.good_views[0]][0]
+        dot = _vec_dot(first, up)
+        right = [first[i] - dot * up[i] for i in range(3)]
+        if _vec_norm(right) < 1e-6:
+            right = [1.0, 0.0, 0.0] if abs(up[0]) < 0.8 else [0.0, 1.0, 0.0]
     front = _vec_unit(_cross3(right, up))
     right = _cross3(up, front)
     rows = {i: [_vec_dot(fit.points[i], axis) for axis in (right, front, up)] for i in ids}
@@ -56,7 +62,7 @@ def solve_fixture_keyframes(
 
 
 def measure_channels(
-    frames: list[dict[str, Any]], count: int, *, fast_preview: bool = False,
+    frames: list[dict[str, Any]], count: int, *, fast_preview: bool = False, canonical_front: bool = True,
 ) -> dict[str, Any]:
     """Estimate a shared relative point cloud for a fixture or a whole installation."""
     views = []
@@ -94,7 +100,7 @@ def measure_channels(
                          median_error_pct=round(median(errors), 3) if errors else None))
     if len(accepted) < MIN_FIXTURES:
         raise ValueError("Move sideways for more depth and keep at least eight lights visible across views")
-    points = _align(fit, accepted)
+    points = _align(fit, accepted, canonical_front=canonical_front)
     for row in rows:
         row["point"] = points.get(row["index"])
     return {

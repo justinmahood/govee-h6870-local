@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 import time
 from typing import Any
 from uuid import uuid4
@@ -25,9 +26,9 @@ class MusicTargets:
 
     async def claim(self, channel: TargetAudioInput) -> None:
         async with self.lock:
-            if channel.closed or channel.failure:
+            if channel.closed or channel.failure or channel.claimed:
                 return
-            peers = [p for p in self.inputs.values() if p.claimed and p.outputs & channel.outputs]
+            peers = [p for p in self.inputs.values() if p.active() and p.outputs & channel.outputs]
             # A whole space interrupts its individual displays. Equal priority
             # follows the first listener until release. Never split a selection.
             if peers and (not channel.space or any(p.space for p in peers)):
@@ -64,7 +65,7 @@ class TargetAudioInput:
     """One stream with its own renderer and a fresh binding on each acquisition."""
 
     def __init__(self, router: MusicTargets, row: dict, effect: str, speed_mps: float | None,
-                 origin_id: str | None, style: dict) -> None:
+                 origin_id: str | None, style: dict, check: Callable[[], None] | None = None) -> None:
         self.router = router
         self.key = row["id"]
         self.space = row["kind"] == "space"
@@ -74,9 +75,19 @@ class TargetAudioInput:
         self.speed = speed_mps
         self.origin = origin_id
         self.style = style
+        self._check = check
         self.player = SpacePlayback(router.spaces, target_id=self.key)
         self.claimed = self.blocked = self.closed = False
         self.failure: str | None = None
+
+    def _require_open(self) -> None:
+        if self._check is not None:
+            self._check()
+        if self.closed:
+            raise RuntimeError("Audio input has closed")
+
+    def active(self) -> bool:
+        return self.claimed and self.player.active()
 
     def start(self) -> None:
         catalog = self.router.spaces.music_catalog()
@@ -102,16 +113,17 @@ class TargetAudioInput:
     async def set_effect(self, effect: str, *, speed_mps: float | None, origin_id: str | None,
                          style: dict | None = None) -> None:
         """Apply a validated preference without reacquiring any physical output."""
+        self._require_open()
         settings = self.style if style is None else EffectStyle.parse(style).as_dict()
         async with self.router.lock:
+            self._require_open()
             if self.claimed:
                 await asyncio.to_thread(self.player.set_music_effect, "sendspin", effect, speed_mps, origin_id, settings)
             self.style = settings
             self.effect, self.speed, self.origin = effect, speed_mps, origin_id
 
     async def push(self, audio: AudioState) -> None:
-        if self.closed:
-            raise RuntimeError("Audio input has closed")
+        self._require_open()
         sample = _sample(audio)
         if not sample.playing:
             await self.release()
@@ -120,7 +132,7 @@ class TargetAudioInput:
             return
         if not self.claimed:
             await drain(self.router.claim(self))
-        if self.claimed:
+        if self.claimed and not self.closed:
             # feed() only posts a sample and wakes writers. No hardware I/O.
             self.player.route_audio(sample, "sendspin", time.monotonic())
 
@@ -130,10 +142,13 @@ class TargetAudioInput:
             await asyncio.to_thread(self.player.close)
 
     async def release(self) -> None:
+        self._require_open()
         await drain(self.router.release(self))
 
     async def close(self) -> None:
-        if not self.closed:
-            self.closed = True
-            await self.release()
-            self.router.inputs.pop(self.key, None)
+        self.closed = True
+        try:
+            await drain(self.router.release(self))
+        finally:
+            if self.router.inputs.get(self.key) is self:
+                self.router.inputs.pop(self.key, None)

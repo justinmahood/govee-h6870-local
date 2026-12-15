@@ -51,7 +51,7 @@ class HueAreaDriver:
     def set_brightness(self, brightness: int) -> None:
         self._check_open()
         if not self._stream.connected:
-            self._bridge.set_lights(self._area, brightness=max(0.1, brightness * self._solid_value))
+            self._bridge.set_lights(self._area, brightness=min(100.0, max(0.1, brightness * self._solid_value)))
         self._brightness = brightness
 
     def set_rgb(self, rgb: RGB, *, brightness: int | None = None) -> None:
@@ -65,7 +65,9 @@ class HueAreaDriver:
         if value == 0:
             self._bridge.set_lights(self._area, on=False)
         else:
-            self._bridge.set_lights(self._area, on=True, brightness=max(0.1, level * value), xy=(x, y))
+            self._bridge.set_lights(
+                self._area, on=True, brightness=min(100.0, max(0.1, level * value)), xy=(x, y),
+            )
         self._solid_value = value
         self._brightness = level
 

@@ -138,7 +138,12 @@ class SendspinTargets:
             values = {k: v for k, v in change.items() if k not in ("id", "revision")}
             # Clients predating the style editor still update visibility and pulse settings.
             if "style" not in values and key in prefs and isinstance(prefs[key], dict):
-                values["style"] = prefs[key].get("style")
+                saved_style = prefs[key].get("style")
+                if saved_style is not None:
+                    try:
+                        values["style"] = self._runtime.normalize_effect_style(saved_style)
+                    except ValueError:
+                        pass
             prefs[key] = _settings(rows[key], values, data["effects"])
             await asyncio.to_thread(atomic_write_json, self._file, prefs)
             fingerprint = sha256(json.dumps([data["revision"], prefs], sort_keys=True).encode()).hexdigest()
@@ -163,7 +168,9 @@ class SendspinTargets:
             if key not in self._listeners:
                 try:
                     self._listeners[key] = await self._open(row, binding)
-                except (ValueError, KeyError, OSError):
+                except EngineNotRunningError:
+                    raise
+                except (ValueError, KeyError, OSError, RuntimeError):
                     row["issue"] = "Could not open this destination"
                     continue
             listener = self._listeners[key]

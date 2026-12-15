@@ -264,7 +264,9 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
                             if progress is not None:
                                 await send({"type": "keyframe_ack", **progress})
                     except KeyError:
-                        await send({"type": "error", "message": "Select a strand or unified group first."})
+                        message = ("Saved space not found." if operation == "start_space_scan"
+                                   else "Select a strand or unified group first.")
+                        await send({"type": "error", "message": message})
                     except ConnectionError:
                         raise
                     except (ValueError, OSError) as exc:
