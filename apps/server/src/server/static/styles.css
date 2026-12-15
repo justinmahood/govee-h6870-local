@@ -665,6 +665,7 @@ html, body {
 #spaceMembers details summary { padding: 10px; color: var(--text-secondary); }
 #spaceMembers details { border-top: 1px solid var(--border-subtle); padding: 4px 10px; }
 #spaceMembers details label { padding-inline: 0; }
+#spaceEditor.single #spaceSummary,
 #spaceEditor #spaceChoices[open] ~ #spaceSummary,
 #spaceEditor:not(.edited) #spaceChoices:not([open]) ~ .row,
 #spaceEditor:not(.edited) #spaceChoices:not([open]) ~ #spaceStatus:not(.problem),

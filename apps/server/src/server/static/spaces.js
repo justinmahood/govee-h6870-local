@@ -5,12 +5,16 @@ function createSpaces({ relUrl }) {
   const el = key => document.getElementById('space' + key);
   const library = el('Library'), name = el('Name'), members = el('Members'), target = el('Target');
   const fields = ['X', 'Y', 'Z', 'RX', 'RY', 'RZ', 'SX', 'SY', 'SZ'].map(el);
-  const stage = createSpaceStage(el('Canvas'), move, () => ready && !stale && !busy && !playing);
+  const stage = createSpaceStage(el('Canvas'), move, () => ready && !direct() && !stale && !busy && !playing);
   const visible = () => document.getElementById('tab-spaces').classList.contains('active');
   let catalog, current, ids = [], placements = {}, layout, dirty = false, stale = false, busy = false;
   let pendingLayout, timer, playing, cancelFrames, invalid = false, ready = false;
   let session, liveAction, liveError = '', poll, readVersion = 0, offline = false, initialEffect = true;
-  let music = false;
+  let music = false, single = '';
+  // A single display has its own revision. Adding members starts a draft
+  // and leaves the original display and any saved space untouched.
+  const direct = () => !!single && !dirty;
+  const choice = () => single ? 'display:' + single : current;
   const effects = new Map(), speeds = new Map();
   const activeSession = () => ['waiting', 'starting', 'playing', 'pausing', 'stopping'].includes(session?.state);
   const changes = new Map();
@@ -36,7 +40,10 @@ function createSpaces({ relUrl }) {
     const locked = !catalog || busy;
     library.disabled = el('New').disabled = locked;
     name.disabled = members.disabled = locked || stale;
-    el('Placement').disabled = busy || stale;
+    el('Placement').disabled = busy || stale || direct();
+    el('Editor').classList.toggle('single', direct());
+    el('Action').textContent = current ? 'Edit space' : direct() ? 'Add displays' : 'Choose displays';
+    if (catalog) library.value = dirty && single ? '' : choice() || '';
     el('Reset').disabled = !invalid && !placements[target.value];
     el('Reload').disabled = busy;
     el('Discard').disabled = busy || !(dirty || stale);
@@ -67,7 +74,9 @@ function createSpaces({ relUrl }) {
     el('Speed').disabled = locked || !ready;
     el('Play').disabled = locked || !ready || !!issue || badSpeed();
     liveControls();
-    el('Count').textContent = ids.length + (ids.length === 1 ? ' display' : ' displays');
+    const selected = direct() && catalog.displays.find(d => d.id === single);
+    el('Count').textContent = selected ? selected.count + (selected.count === 1 ? ' light' : ' lights')
+      : ids.length + (ids.length === 1 ? ' display' : ' displays');
     el('Editor').classList.toggle('edited', dirty || stale);
     el('Editor').classList.toggle('saved', !!current);
     if (issue) status(issue, true);
@@ -97,7 +106,12 @@ function createSpaces({ relUrl }) {
   }
 
   async function request(path, method, body, signal, binary = false) {
-    const response = await fetch(relUrl('./api/spaces' + path), {
+    let root = './api/spaces';
+    if (path === '/playback' && method !== 'POST') root = './api';
+    else if (direct() && method === 'POST' && (path === '/preview' || path === '/playback')) {
+      root = './api/displays/' + encodeURIComponent(single);
+    }
+    const response = await fetch(relUrl(root + path), {
       method, signal,
       headers: body ? { 'Content-Type': 'application/json' } : {},
       body: body && JSON.stringify(body),
@@ -117,6 +131,7 @@ function createSpaces({ relUrl }) {
   }
 
   function selection() {
+    if (direct()) return { revision: catalog.display_revision };
     return { revision: catalog.revision, display_ids: ids, placements };
   }
 
@@ -152,7 +167,8 @@ function createSpaces({ relUrl }) {
     if (needsConsent) {
       const excluded = partial.map(o => {
         const n = o.total - o.selected;
-        return n + (n === 1 ? ' other light on ' : ' other lights on ') + displayName('device:' + o.device_id);
+        const device = catalog.displays.find(d => d.source === 'device' && d.device_ids[0] === o.device_id);
+        return n + (n === 1 ? ' other light on ' : ' other lights on ') + (device?.name || 'this device');
       });
       el('Warning').textContent = 'Allow ' + excluded.join(' and ') + ' to go dark during playback.';
     }
@@ -257,8 +273,8 @@ function createSpaces({ relUrl }) {
         const options = layout.members.map((m, i) =>
           new Option((i + 1) + ' · ' + catalog.displays.find(d => d.id === m.id).name, m.id));
         target.replaceChildren(...options);
-        el('Placement').hidden = false;
-        stage.set(layout);
+        el('Placement').hidden = direct();
+        stage.set(layout, !direct());
         const id = ids.includes(prior) ? prior : ids[0];
         // Keep the caret and partially typed decimals during debounced placement edits.
         if (delay && id === prior) {
@@ -266,7 +282,8 @@ function createSpaces({ relUrl }) {
           stage.select(id);
           controls();
         } else select(id);
-        el('Note').textContent = ids.some(k => !placements[k])
+        el('Note').textContent = direct() ? 'Preview an effect without changing the lights.'
+          : ids.some(k => !placements[k])
           ? 'Unplaced displays start in a row. Drag a marker in Top view to move it.'
           : 'Positions are in meters. Your original display maps stay unchanged.';
       } catch (error) {
@@ -279,13 +296,13 @@ function createSpaces({ relUrl }) {
 
   function roster() {
     const list = document.createDocumentFragment();
-    const all = [...catalog.displays].sort((a, b) => Number(a.automatic) - Number(b.automatic));
+    const all = [...primaryDisplays(catalog.displays), ...catalog.displays.filter(d => !d.primary)];
     for (const id of ids) {
       if (!all.some(d => d.id === id)) all.unshift({ id, name: 'Unavailable display', missing: true });
     }
     const extra = document.createElement('details');
     const summary = document.createElement('summary');
-    summary.textContent = 'Whole devices';
+    summary.textContent = 'More displays';
     extra.append(summary);
     extra.open = !!members.querySelector('details[open]');
     for (const d of all) {
@@ -297,10 +314,9 @@ function createSpaces({ relUrl }) {
       tick.disabled = !tick.checked && (!!d.missing || overlap);
       const note = document.createElement('small');
       note.textContent = d.missing ? 'Unavailable' : overlap ? 'Shares lights' :
-        (d.id.startsWith('group:') ? 'Live group · ' : d.automatic ? 'Whole device · ' : '') + d.count + (d.count === 1 ? ' light' : ' lights');
+        d.count + (d.count === 1 ? ' light' : ' lights');
       label.append(tick, document.createTextNode(d.name), note);
-      // Keep the individual strands behind the tree out of the primary list.
-      if (d.id.startsWith('device:') && d.conflicts.length) {
+      if (d.primary === false) {
         extra.append(label);
         if (tick.checked) extra.open = true;
       } else list.append(label);
@@ -332,24 +348,27 @@ function createSpaces({ relUrl }) {
     stage.set(null);
     el('Placement').hidden = true;
     el('Note').textContent = 'Preview an effect without changing the lights.';
+    el('Hint').textContent = viewHint(el('Top').getAttribute('aria-pressed') === 'true');
     preview();
   }
 
-  function openSpace(id, display) {
+  function openSpace(id) {
+    // Prefix only the selector value. The underlying IDs are opaque and a
+    // saved display and a saved space can have the same identifier.
+    single = id.startsWith('display:') ? id.slice('display:'.length) : '';
     const saved = catalog.spaces.find(s => s.id === id);
-    current = library.value = saved?.id || '';
+    current = saved?.id || '';
     name.value = saved?.name || '';
-    ids = display ? [display.id] : [...(saved?.display_ids || [])];
+    ids = single ? [single] : [...(saved?.display_ids || [])];
     placements = { ...saved?.placements };
-    el('Action').textContent = saved ? 'Edit space' : 'Choose displays';
-    el('Choices').open = (!saved && !display) || !!saved?.issue || matchMedia('(min-width: 821px)').matches;
+    el('Choices').open = (!single && !saved) || !!saved?.issue || matchMedia('(min-width: 821px)').matches;
     el('Shape').open = false;
     dirty = false;
     target.replaceChildren();
     roster();
   }
 
-  async function sync(method = 'GET', id = current, display) {
+  async function sync(method = 'GET', id = choice(), display) {
     if (busy) return;
     busy = true;
     stop();
@@ -362,10 +381,13 @@ function createSpaces({ relUrl }) {
       catalog = await request(path, method, body);
       busy = false;
       stale = false;
-      library.replaceChildren(new Option('Try a selection', ''), ...catalog.spaces.map(s =>
-        new Option(s.name + (s.issue ? ' · Needs attention' : ''), s.id)));
+      library.replaceChildren(new Option('Choose displays', ''), ...displayOptions(catalog.displays,
+        d => new Option(d.name + (d.missing ? ' · Missing lights' : ''), 'display:' + d.id), catalog.spaces));
       showEffects(display ? false : music, display?.effect || el('Effect').value);
-      openSpace(read ? id ?? catalog.spaces[0]?.id : deleting ? '' : catalog.space_id, display);
+      const first = primaryDisplays(catalog.displays).find(d => d.complete);
+      const initial = first ? 'display:' + first.id : catalog.spaces[0]?.id || '';
+      const requested = display ? 'display:' + display.id : id ?? initial;
+      openSpace(read ? requested : deleting ? '' : catalog.space_id);
       if (display && visible()) el('Scene').scrollIntoView({ block: 'center' });
     } catch (error) {
       busy = false;
@@ -389,7 +411,7 @@ function createSpaces({ relUrl }) {
     return !dirty || window.confirm('Discard unsaved changes to this space?');
   }
   library.onchange = () => {
-    if (!discardOK()) library.value = current;
+    if (!discardOK()) library.value = dirty && single ? '' : choice();
     else if (stale) sync('GET', library.value);
     else openSpace(library.value);
   };
@@ -399,7 +421,7 @@ function createSpaces({ relUrl }) {
     else openSpace('');
   };
   el('Reload').onclick = () => { refreshPlayback(); if (discardOK()) sync(); };
-  el('Discard').onclick = () => stale ? sync() : openSpace(current);
+  el('Discard').onclick = () => stale ? sync() : openSpace(choice());
   el('Delete').onclick = () => {
     if (window.confirm('Delete this space? Its displays and their maps will stay available.')) sync('DELETE');
   };
@@ -416,7 +438,7 @@ function createSpaces({ relUrl }) {
     preview();
   };
   function move(id, x, y) {
-    if (!ready || invalid || stale || busy) return;
+    if (!ready || invalid || stale || busy || direct()) return;
     select(id);
     if (x === undefined) return;
     fields[0].value = x.toFixed(2);
@@ -431,10 +453,13 @@ function createSpaces({ relUrl }) {
     preview(130);
   }
   fields.forEach(f => { f.oninput = update; });
+  function viewHint(top) {
+    return top ? (direct() ? 'Top view' : 'Drag a marker to move') : 'Drag to rotate';
+  }
   function view(top) {
     el('Orbit').setAttribute('aria-pressed', String(!top));
     el('Top').setAttribute('aria-pressed', String(top));
-    el('Hint').textContent = top ? 'Drag a marker to move' : 'Drag to rotate';
+    el('Hint').textContent = viewHint(top);
     el('Hint').hidden = !!playing && top;
     stage.view(top);
   }
@@ -508,7 +533,7 @@ function createSpaceStage(canvas, move, canMove) {
   const ctx = canvas.getContext('2d');
   const w = canvas.width, h = canvas.height;
   let layout, selected, colors, drag, top = false, yaw = -0.42, pitch = 0.38;
-  let projection, markers = [];
+  let projection, markers = [], showMarkers = true;
   const hue = i => (185 + 103 * i) % 360;
 
   function camera() {
@@ -577,7 +602,7 @@ function createSpaceStage(canvas, move, canMove) {
         dot(u + dx, v + dy, r, color);
       }
     });
-    if (!colors) {
+    if (!colors && showMarkers) {
       ctx.font = 'bold 23px system-ui';
       markers.forEach(([x, y], i) => {
         const id = layout.members[i].id;
@@ -640,7 +665,13 @@ function createSpaceStage(canvas, move, canMove) {
   };
   canvas.onlostpointercapture = () => { if (drag) { drag = null; paint(); } };
   return {
-    set(value) { layout = value; drag = null; if (layout) camera(); paint(); },
+    set(value, editable = true) {
+      layout = value;
+      showMarkers = editable;
+      drag = null;
+      if (layout) camera();
+      paint();
+    },
     view(value) { top = value; drag = null; if (layout) camera(); paint(); },
     selected: () => selected,
     select(id) { selected = id; paint(); },

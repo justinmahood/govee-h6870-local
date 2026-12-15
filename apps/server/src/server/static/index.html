@@ -102,6 +102,7 @@
           <button class="tab active" role="tab" aria-selected="true" data-tab="control" type="button">
             Control
           </button>
+          <button class="tab" role="tab" aria-selected="false" data-tab="spaces" type="button">Playback</button>
           <button class="tab" role="tab" aria-selected="false" data-tab="scenes" type="button">
             Scenes <span id="tabSceneCount" class="tab-count"></span>
           </button>
@@ -112,7 +113,6 @@
             3D Map &amp; Setup
           </button>
           <button class="tab" role="tab" aria-selected="false" data-tab="displays" type="button">Displays</button>
-          <button class="tab" role="tab" aria-selected="false" data-tab="spaces" type="button">Spaces</button>
         </nav>
       </div>
     </header>
@@ -588,8 +588,8 @@
 
     <section id="tab-spaces" class="panel" role="tabpanel">
       <div class="display-toolbar row">
-        <h2>Spaces</h2>
-        <select id="spaceLibrary" aria-label="Saved spaces" disabled></select>
+        <h2>Playback</h2>
+        <select id="spaceLibrary" aria-label="Display or saved space" disabled></select>
         <button type="button" id="spaceNew" class="sec" disabled>New space</button>
         <button type="button" id="spaceReload" class="ghost">Reload</button>
       </div>

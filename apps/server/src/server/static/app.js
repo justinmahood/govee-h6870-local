@@ -3173,7 +3173,7 @@
   initQuickSwatches();
   if (location.hash === '#mapper') switchTab('mapper');
   if (location.hash === '#displays') switchTab('displays');
-  if (location.hash === '#spaces') switchTab('spaces');
+  if (location.hash === '#playback' || location.hash === '#spaces') switchTab('spaces');
 
   api('./api/scenes').then(r => {
     allScenes = r.scenes || [];

@@ -1,5 +1,27 @@
 'use strict';
 
+function primaryDisplays(items) {
+  return items.filter(d => d.primary).sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+}
+
+// Playback and the geometry editor use the engine's preferred displays. Keep
+// alternatives addressable by ID, including independent maps of the same lights.
+function displayOptions(items, option, spaces = []) {
+  function group(label, options) {
+    const section = document.createElement('optgroup');
+    section.label = label;
+    section.append(...options);
+    return section;
+  }
+  const primary = primaryDisplays(items);
+  const others = items.filter(d => !d.primary);
+  return [
+    group('Displays', primary.map(option)),
+    group('Saved spaces', spaces.map(s => new Option(s.name + (s.issue ? ' · Needs attention' : ''), s.id))),
+    group('More displays', others.map(option)),
+  ].filter(section => section.childElementCount);
+}
+
 // The editor never selects a live control target. Even the effect clip is read-only.
 function createDisplays({ api, relUrl, openPlayback }) {
   const el = name => document.getElementById('display' + name);
@@ -185,10 +207,8 @@ function createDisplays({ api, relUrl, openPlayback }) {
       (s.device_id ? '' : 'Group · ') + s.name + ' (' + s.points.length + ')', s.id)));
     if (sources.some(s => s.id === lastSource)) source.value = lastSource;
     library.replaceChildren(new Option('New display', ''),
-      ...catalog.groups.map(g => new Option(g.name + ' · Live group', g.id)),
-      ...catalog.devices.map(d => new Option(d.name + ' · Device', d.id)),
-      ...catalog.displays.map(
-      d => new Option(d.name + ' (' + d.outputs.length + ')' + (d.missing.length ? ' · Missing' : ''), d.id)));
+      ...displayOptions(catalog.items, d => new Option(d.name + ' · ' +
+        (d.missing ? 'Missing lights' : { group: 'Live group', device: 'Device', saved: 'Saved layout' }[d.source]), d.id)));
     el('Effect').replaceChildren(...catalog.preview_effects.map(effect => new Option(effect, effect)));
     if (catalog.preview_effects.includes(lastEffect)) el('Effect').value = lastEffect;
     openDisplay(preferred || id);
