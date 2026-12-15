@@ -1295,6 +1295,31 @@ class ManagedDevice:
         self._notify()
 
     @serialized
+    def fixture_outputs(self, revision: str | None = None) -> tuple[str, ...]:
+        """Private identities in logical frame order. Reversal belongs to the driver."""
+        if self._closed or not self._placement or self._placement.layout.kind != "area":
+            raise ValueError("Choose an area with editable light positions")
+        if self._placement.stale or (revision is not None and revision != self._placement.revision):
+            raise LayoutConflictError("Light positions changed. Reload before scanning.")
+        ids = self._placement.layout.output_ids
+        return ids[::-1] if self.reverse else ids
+
+    @serialized
+    def fixture_beacon(self, frame: list[RGB], revision: str, source: str, *, arm: bool) -> None:
+        self.fixture_outputs(revision)
+        if arm:
+            if self._owner is not None or self.mode == "stream":
+                raise LayoutConflictError("Pause playback before scanning the lights")
+        elif self._owner != source or not self._arbiter.has_lease(source):
+            raise LayoutConflictError("Light control changed. Start a new scan.")
+        request = FrameSource("mapper", source, override="mapper")
+        # Area drivers stream logical frames. Keep one connection for the entire
+        # scan and reduce beacon intensity without changing the user's brightness.
+        colors = [tuple(v // 2 for v in rgb) for rgb in frame]
+        if not self._push_live_frame(lambda: colors, request, "mapper", "", 5, allow_when_off=True):
+            raise LayoutConflictError("The lights are busy")
+
+    @serialized
     def begin_identification(self, revision: str, index: int) -> str:
         """Highlight one logical output and return its unique, expiring lease."""
         if self._closed or not self._placement:

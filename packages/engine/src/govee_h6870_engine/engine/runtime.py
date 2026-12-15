@@ -27,7 +27,7 @@ from .displays import DisplayPlan, DisplayStore
 from .driver_registry import DriverInfo, DriverRegistry
 from .groups import VALID_ARRANGEMENTS, GroupCommandError, StrandGroup
 from .inputs import AudioInput, AudioSource, PixelInput
-from .live_calibration import LiveCalibrationSession, read_replay
+from .live_calibration import FixtureScan, LiveCalibrationSession, read_replay
 from .maintenance import maintain_devices
 from .placement import LayoutConflictError
 from .playback import SpacePlayback
@@ -398,9 +398,21 @@ class RuntimeTarget:
     async def live_calibration(self, *, slot_ms: float = 185) -> AsyncIterator[LiveCalibrationSession]:
         """Start a live camera scan. Leaving the context releases the original strands."""
         scan = await LiveCalibrationSession._start(self, slot_ms)
+        async with self._track_scan(scan):
+            yield scan
+
+    @asynccontextmanager
+    async def fixture_scan(self, *, revision: str, slot_ms: float = 185) -> AsyncIterator[FixtureScan]:
+        """Scan an editable area. Finish returns a draft for review, never a layout edit."""
+        scan = await FixtureScan.start(self, revision, slot_ms)
+        async with self._track_scan(scan):
+            yield scan
+
+    @asynccontextmanager
+    async def _track_scan(self, scan: LiveCalibrationSession) -> AsyncIterator[None]:
         self._engine._scans.add(scan)
         try:
-            yield scan
+            yield
         finally:
             try:
                 await scan.cancel()

@@ -5,6 +5,7 @@ import itertools
 import math
 import unittest
 
+from govee_h6870.effects.fixtures import solve_fixture_keyframes
 from govee_h6870.effects.reconstruction import image_observations, reconstruct
 
 
@@ -26,6 +27,29 @@ def camera_walk(points=FIXTURES, angles=range(-60, 61, 15), aspect=4 / 3):
                              v=.5 + scale * (z - .85) / 2, conf=1.0))
         frames.append(dict(burst=i, aspect=aspect, points=view))
     return frames
+
+
+class TestFixtureSurvey(unittest.TestCase):
+    def test_normalization_preserves_shape_without_inventing_missing_positions(self):
+        frames = camera_walk()
+        for frame in frames[2:]:
+            frame["points"][-1]["conf"] = .7
+        result = solve_fixture_keyframes(frames, 11)
+        self.assertEqual(result["stats"], {"measured": 9, "unresolved": 2})
+        channels = result["channels"]
+        self.assertEqual([row["point"] for row in channels[-2:]], [None, None])
+        self.assertEqual([row["views"] for row in channels[-2:]], [2, 0])
+        # A single shared scale retains the aspect ratio. X is camera right,
+        # Y comes toward the viewer and Z goes up.
+        for row, (x, y, z) in zip(channels[:9], FIXTURES):
+            self.assertIsNone(row["reason"])
+            self.assertLess(math.dist(row["point"], ((x+.1)/1.55, (y-.125)/1.55, (z-.1)/1.55)), .03)
+
+    def test_walk_without_enough_baseline_or_3d_structure_is_refused(self):
+        for frames in (camera_walk()[:2], camera_walk(angles=[0]*6), camera_walk(angles=range(-3, 4)),
+                       camera_walk([(x, 0, z) for x, y, z in FIXTURES])):
+            with self.subTest(views=len(frames)), self.assertRaises(ValueError):
+                solve_fixture_keyframes(frames, 10)
 
 
 class TestReconstruction(unittest.TestCase):

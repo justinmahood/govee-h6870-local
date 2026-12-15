@@ -190,7 +190,7 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
 
         async def finish(session: LiveCalibrationSession) -> dict[str, Any]:
             try:
-                return {"type": "saved", "map": await session.finish()}
+                return {"type": session.result_type, "map": await session.finish()}
             except EngineNotRunningError:
                 raise
             except asyncio.CancelledError as exc:
@@ -221,7 +221,7 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
                         continue
                     operation = payload.get("type")
                     try:
-                        if operation == "start":
+                        if operation in ("start", "start_fixtures"):
                             await current.aclose()
                             scan = None
                             gid = str(payload.get("group_id") or "")
@@ -229,9 +229,10 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
                             if not gid and did.startswith("group:"):
                                 gid = did[6:]
                             target = runtime.groups[gid] if gid else runtime.devices[did]
-                            scan = await current.enter_async_context(
-                                target.live_calibration(slot_ms=payload.get("slot_ms", 185))
-                            )
+                            slot_ms = payload.get("slot_ms", 185)
+                            context = (target.fixture_scan(revision=payload.get("revision"), slot_ms=slot_ms)
+                                       if operation == "start_fixtures" else target.live_calibration(slot_ms=slot_ms))
+                            scan = await current.enter_async_context(context)
                             await send({"type": "started", **scan.info})
                             sender = asyncio.create_task(relay(scan), name="live-mapper-events")
                             current.push_async_callback(stop_relay, sender)

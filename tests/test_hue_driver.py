@@ -268,6 +268,99 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
         lan.get_status.return_value = {"onOff": 0, "brightness": 100}
         return create_app(self.config, drivers=drivers), lan
 
+    def scan_app(self):
+        channels = tuple(hue_control.Channel(i, (0, 0, 0), ((AREA.light_ids[0], i),)) for i in range(10))
+        self.bridge.area.return_value = replace(AREA, channels=channels)
+        self.bridge.channel_labels.return_value = tuple(f"Light {i}" for i in range(10))
+        return self.mixed_app()
+
+    async def test_scanned_area_is_a_draft_with_replay_and_revision_checked_save(self):
+        from test_reconstruction import camera_walk
+        from scripts.replay_mapper import replay
+
+        app, lan = self.scan_app()
+        url = "/api/devices/" + DEVICE_ID
+        async with TestClient(TestServer(app)) as client, client.ws_connect("/ws/mapper") as ws:
+            original = await (await client.get(url + "/map")).json()
+            revision = original["placement"]["revision"]
+            start = dict(type="start_fixtures", device_id=DEVICE_ID, revision=revision)
+            await ws.send_json({**start, "revision": "wrong"})
+            self.assertEqual((await ws.receive_json())["type"], "error")
+            self.bridge.start.assert_not_called()
+            await ws.send_json(start)
+            opened = await ws.receive_json()
+            self.assertEqual(opened["codebook"]["count"], 10)
+            async with asyncio.timeout(4):
+                while (event := await ws.receive_json())["type"] != "slot" or event["slot"] != 1:
+                    self.assertNotEqual(event["type"], "error", event)
+                codes = opened["codebook"]["codewords"]
+                sent = self.sender.send_colors.call_args.args[0]
+                self.assertEqual([int(b > r) for _, r, _, b in sent], [int(word[0]) for word in codes[::-1]])
+                for frame in camera_walk():
+                    await ws.send_json({"type": "keyframe", **frame})
+                await ws.send_json({"type": "finish"})
+                while (event := await ws.receive_json())["type"] != "draft":
+                    self.assertNotEqual(event["type"], "error", event)
+            draft = event["map"]
+            self.assertEqual(draft["revision"], revision)
+            self.assertEqual(draft["stats"]["measured"], 10)
+            self.bridge.start.assert_called_once()
+            self.bridge.stop.assert_called_once()
+            lan.razer_colors.assert_not_called()
+            self.assertEqual(await (await client.get(url + "/map")).json(), original)
+            exported = await (await client.get(url + "/map/replay")).json()
+            self.assertNotIn("outputs", exported)
+            self.assertEqual(replay(exported)["channels"], draft["channels"])
+            body = dict(revision=revision, points=[r["point"] for r in draft["channels"]])
+            self.assertEqual((await client.put(url + "/layout", json=body)).status, 200)
+            self.assertEqual((await client.put(url + "/layout", json=body)).status, 409)
+
+    async def test_rejected_scan_keeps_observations_and_disconnect_stops_beacons(self):
+        from test_reconstruction import camera_walk
+        app, _ = self.scan_app()
+        async with TestClient(TestServer(app)) as client:
+            target = app[KEY_RUNTIME].devices[DEVICE_ID]
+            original = await target.map_info()
+            revision = original["placement"]["revision"]
+            self.assertTrue(original["placement"]["fixture_scan"])
+            async with target.fixture_scan(revision=revision) as scan:
+                for frame in camera_walk(angles=[0, 0, 0, 0]):
+                    scan.submit_keyframe(**frame)
+                with self.assertRaises(ValueError):
+                    await scan.finish()
+            self.assertEqual((await target.calibration_replay())["outcome"], "rejected")
+            async with client.ws_connect("/ws/mapper") as ws:
+                await ws.send_json(dict(type="start_fixtures", device_id=DEVICE_ID, revision=revision))
+                self.assertEqual((await ws.receive_json())["type"], "started")
+                self.assertEqual((await ws.receive_json())["type"], "slot")
+            async with asyncio.timeout(3):
+                while (await target.snapshot())["mode"] == "mapper":
+                    await asyncio.sleep(.01)
+            self.assertFalse((await target.snapshot())["on"])
+            self.assertEqual(await target.map_info(), original)
+            self.assertEqual((await target.calibration_replay())["outcome"], "rejected")
+            await target.update_config({"reverse": False})
+            with self.assertRaises(ValueError):
+                await target.calibration_replay()
+
+    async def test_fixture_beacons_yield_on_takeover_and_reject_a_stale_revision(self):
+        app, _ = self.scan_app()
+        async with TestClient(TestServer(app)):
+            target = app[KEY_RUNTIME].devices[DEVICE_ID]
+            revision = (await target.map_info())["placement"]["revision"]
+            async with asyncio.timeout(4), target.fixture_scan(revision=revision) as scan:
+                self.assertEqual((await anext(scan.events()))["type"], "slot")
+                await target.command({"rgb": [77, 98, 90]})
+                events = [event async for event in scan.events()]
+                self.assertEqual(events[-1]["type"], "error")
+            self.assertEqual((await target.snapshot())["rgb"], [77, 98, 90])
+            async with target.fixture_scan(revision=revision) as scan:
+                await anext(scan.events())
+                await target.set_layout(None, revision=revision)
+                with self.assertRaisesRegex(ValueError, "changed"):
+                    await scan.finish()
+            self.assertEqual(self.bridge.stop.call_count, 2)
+
     async def test_identify_validates_revision_highlights_reversed_output_and_releases(self):
         channels = tuple(replace(ch, members=((AREA.light_ids[0], i),)) for i, ch in enumerate(AREA.channels))
         self.bridge.area.return_value = area = replace(AREA, channels=channels)
