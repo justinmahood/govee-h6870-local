@@ -240,7 +240,9 @@ function createSpaces({ relUrl }) {
     try {
       const result = await request('/playback', 'GET');
       if (version !== readVersion) return;
-      if (!keepError && (playback?.session_id !== result.session_id || playback?.state !== result.state)) {
+      const roster = value => (value?.sessions || []).map(row => row.session_id + ':' + row.state).join(',');
+      if (!keepError && (playback?.session_id !== result.session_id || playback?.state !== result.state ||
+          roster(playback) !== roster(result))) {
         liveError = '';
       }
       playback = result;

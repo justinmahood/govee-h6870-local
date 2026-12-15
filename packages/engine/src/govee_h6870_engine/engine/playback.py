@@ -488,7 +488,10 @@ class SpacePlayback:
     def stop(self, key: str) -> dict:
         session = self._lookup(key)
         session.request_stop().wait()
-        return session.status()
+        status = session.status()
+        with self._lock:
+            self._retire_finished()
+        return status
 
     def close(self, *, only: str | None = None) -> None:
         with self._lock:
@@ -497,3 +500,5 @@ class SpacePlayback:
         stopped = [s.request_stop() for s in sessions]
         for event in stopped:
             event.wait()
+        with self._lock:
+            self._retire_finished()

@@ -541,8 +541,12 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
         for _ in range(11):
             armed = await self.arm()
             await self.runtime.stop_playback(armed["session_id"])
+            self.assertEqual(self.runtime._playback._sessions, {})
         result = await self.runtime.playback_status()
         self.assertEqual(result["sessions"], [])
         self.assertEqual(len(result["recent"]), 8)
         result["recent"][0]["device_ids"].clear()
         self.assertEqual((await self.runtime.playback_status())["recent"][0]["device_ids"], ["left", "right"])
+        await self.arm()
+        await asyncio.to_thread(self.runtime._playback.close)
+        self.assertEqual(self.runtime._playback._sessions, {})
