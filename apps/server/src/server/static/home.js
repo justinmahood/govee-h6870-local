@@ -311,6 +311,7 @@
     ready = false;
     if (mode === 'color') {
       stage.show(null, 0, rgb());
+      if (!stale && online) notice('');
       ready = true;
     }
     render();
@@ -323,6 +324,7 @@
         if (token !== sequence) return;
         if (clip.length !== layout.points.length * 3 * 4 * catalog.preview_fps) throw new Error('Incomplete preview');
         stage.show(clip, catalog.preview_fps);
+        if (!stale && online) notice('');
         ready = true;
         render();
       } catch (error) {
@@ -390,9 +392,9 @@
       const issue = !status.music ? 'Music status unavailable.' : !status.music.enabled ? 'Sendspin is disabled.' :
         !row?.enabled ? 'Choose Manage to enable this destination.' : row.issue || row.settings_error ||
         (conflict ? 'Settings changed. Reopen Music to load them.' : '');
-      const connection = row?.streaming ? row.playback.state : row?.connected ? 'Connected' : 'Connecting…';
+      const connection = row?.streaming ? (row.playback?.state || 'Streaming') : row?.connected ? 'Connected' : 'Connecting…';
       get('destination').textContent = issue || (blocked ? 'Choose Manage to allow display input.' :
-        row.playback.error || row.client_name + ' · ' + connection + ' · ' + row.effect);
+        row.playback?.error || row.client_name + ' · ' + connection + ' · ' + row.effect);
       action.disabled ||= Boolean(issue);
       note = row?.streaming ? '' : 'Choose ' + selected.name + ' on your speaker in Music Assistant. This preview uses a sample beat.';
     } else if (mode === 'effects' && active()) {

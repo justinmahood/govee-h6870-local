@@ -215,6 +215,49 @@ class SendspinTargetsTest(unittest.IsolatedAsyncioTestCase):
             self.assertIsNone(rows["device:a"]["issue"])
             self.assertTrue(self.clients["device:a"].connected)
 
+    async def test_invalid_persisted_style_recovers_when_resaved_without_style(self):
+        settings_file = self.config.data_dir / "sendspin_targets" / "settings.json"
+        settings_file.parent.mkdir(parents=True, exist_ok=True)
+        valid_style = {"palette": "Winter Ice", "speed": 70, "custom_colors": []}
+        settings_file.write_text(json.dumps({
+            "device:lamp": {
+                "enabled": True, "effect": "3D Spectrum",
+                "style": {"palette": "Obsolete Palette", "speed": 50, "custom_colors": []},
+            },
+            "device:a": {"enabled": True, "effect": "3D Spectrum", "style": valid_style},
+        }))
+        async with TestClient(TestServer(create_app(self.config))) as web:
+            data = await self.catalog(web)
+            await asyncio.sleep(.01)
+            rows = {row["id"]: row for row in data["targets"]}
+            self.assertIn("Unknown palette", rows["device:lamp"].get("settings_error", ""))
+            self.assertFalse(rows["device:lamp"]["enabled"])
+            self.assertNotIn("device:lamp", self.clients)
+            self.assertEqual(rows["device:a"]["style"], valid_style)
+            self.assertNotIn("settings_error", rows["device:a"])
+
+            # Explicit invalid style in a PUT request is still rejected.
+            bad = dict(id="device:lamp", revision=data["revision"], enabled=True, effect="3D Spectrum",
+                       style={"palette": "Obsolete Palette"})
+            self.assertEqual((await web.put(self.path, json=bad)).status, 400)
+
+            # Re-saving without "style" (music_targets.js / older client path) drops the invalid style and recovers.
+            recover = dict(id="device:lamp", revision=data["revision"], enabled=True, effect="3D Spectrum")
+            reply = await web.put(self.path, json=recover)
+            self.assertEqual(reply.status, 200)
+            after = await reply.json()
+            await asyncio.sleep(.01)
+            recovered = {row["id"]: row for row in after["targets"]}
+            self.assertNotIn("settings_error", recovered["device:lamp"])
+            self.assertTrue(recovered["device:lamp"]["enabled"])
+            self.assertEqual(recovered["device:lamp"]["style"],
+                             {"speed": 50, "palette": "Default", "custom_colors": []})
+            self.assertTrue(self.clients["device:lamp"].connected)
+            persisted = json.loads(settings_file.read_text())
+            self.assertEqual(persisted["device:lamp"]["style"],
+                             {"speed": 50, "palette": "Default", "custom_colors": []})
+            self.assertEqual(persisted["device:a"]["style"], valid_style)
+
     async def test_globally_disabled_never_connects(self):
         self.config.sendspin_enabled = False
         async with TestClient(TestServer(create_app(self.config))) as web:

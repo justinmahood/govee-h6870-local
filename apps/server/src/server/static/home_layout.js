@@ -8,7 +8,7 @@ function createHomeLayout(api, saved, configure) {
   const editor = createPositionEditor({ api, refresh, redraw });
   const identifyHint = el('IdentifyHint');
   const explanation = identifyHint.textContent;
-  let device, base, revision, identifying = false, loading = false, generation = 0;
+  let device, base, revision = null, identifying = false, loading = false, generation = 0;
   const manual = document.getElementById('manual');
   const capture = createFixtureCapture(editor, () => { expand(); view(true); });
   let returnTo;
@@ -82,7 +82,7 @@ function createHomeLayout(api, saved, configure) {
     capture.clear();
     survey.clear();
     manual.hidden = true;
-    device = returnTo = null;
+    device = returnTo = revision = null;
     editor.select(null);
     dialog.close();
   }
@@ -141,7 +141,7 @@ function createHomeLayout(api, saved, configure) {
     sync(devices) {
       if (!dialog.open || !device || loading || identifying || editor.saving) return;
       const current = devices.find(d => d.id === device.id);
-      if (current?.layout_revision !== revision) {
+      if (revision && current?.layout_revision && current.layout_revision !== revision) {
         capture.clear();
         refresh();
       }

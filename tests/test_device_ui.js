@@ -1,8 +1,11 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
+const { execFile, execFileSync } = require('node:child_process');
+const { promisify } = require('node:util');
+const execFileAsync = promisify(execFile);
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
@@ -1230,6 +1233,289 @@ async function exerciseTargetLink() {
     document.getElementById('tab-scenes').classList.contains('active') ? 'pass' : 'wrong initial selection';
 }
 
+function homeEdgeTransport() {
+  const studioPath = new URL('./home', location.href).pathname;
+  localStorage.setItem(studioPath + ':looks', JSON.stringify([
+    { name: 'BadHex', effect: '3D: Spin', style: { palette: 'Default', speed: 50, custom_colors: ['#ff0000'] } },
+    { name: 'BadSpeed', effect: '3D: Spin', style: { palette: 'Default', speed: 50.5, custom_colors: [] } },
+    { name: 'BadRgb', effect: '3D: Spin', style: { palette: 'Default', speed: 50, custom_colors: [[256, 0, 0]] } },
+    { name: 'NoPalette', effect: '3D: Spin', style: { speed: 50, custom_colors: [] } },
+    { name: 'BadMps', effect: 'Wave', style: { palette: 'Default', speed: 50, custom_colors: [] }, speed_mps: 0 },
+    { name: 'ValidLook', effect: '3D: Spin', style: { palette: 'Default', speed: 60, custom_colors: [[10, 20, 30]] } },
+  ]));
+  const tree = { id: 'group:tree', primary: true, complete: true, name: 'Tree' };
+  const lamp = { id: 'device:lamp', primary: true, complete: true, name: 'Wall', source: 'device', device_ids: ['a'] };
+  const spaces = [{ id: 'test', display_ids: [tree.id, lamp.id], name: 'Test' }];
+  const devices = [{ id: 'a', brightness: 70, on: true, layout_revision: 'layout1' }, { id: 'b', brightness: 90, on: false }];
+  window.musicTarget = {
+    id: 'space:test', enabled: true, effect: 'Bass Pulse', connected: true, streaming: false, devices: [],
+    client_name: 'Test', speed_mps: 2, origin_id: lamp.id,
+  };
+  const music = { revision: 'music', display_revision: 'display', enabled: true, targets: [window.musicTarget] };
+  window.mapCalls = 0;
+  window.fetch = async (url, options = {}) => {
+    const body = options.body && JSON.parse(options.body);
+    const json = data => ({ ok: true, json: async () => data });
+    if (url.endsWith('/devices')) return json({ devices: window.hideDeviceA ? [devices[1]] : devices });
+    if (url.endsWith('/devices/a/map')) {
+      window.mapCalls++;
+      if (window.failMap) return { ok: false, status: 404, json: async () => ({ error: 'Device not found' }) };
+      return json({
+        leds: [0, 1].map(index => ({ x: 0, y: 0, z: 0.5, index })),
+        placement: { labels: ['Left', 'Right'], revision: 'layout1', stale: false, fixture_scan: true },
+      });
+    }
+    if (url.endsWith('/spaces')) return json({
+      displays: [lamp, tree], spaces, revision: 'spaces', display_revision: 'display',
+      preview_effects: ['Wave', '3D: Spin', '3D: Rings'],
+      music_effects: ['Bass Pulse', 'Album Pulse'],
+      palettes: { Default: [], Aurora: [[12, 34, 56], [78, 90, 123]] }, max_custom_colors: 15,
+      fixed_color_effects: [], stream_presets: [{ id: 'preset:123', name: 'My effect' }],
+      wave_effect: 'Wave', pulse_effect: 'Bass Pulse', preview_fps: 1,
+    });
+    if (url.endsWith('/preview')) {
+      if (body.effect) {
+        if (window.failPreviewOnce) {
+          window.failPreviewOnce = false;
+          return { ok: false, status: 500, json: async () => ({ error: 'Transient render error' }) };
+        }
+        return { ok: true, arrayBuffer: async () => new ArrayBuffer(body.space_id ? 120 : 12) };
+      }
+      const layout = { points: [[0, 0, 0]], outputs: [{ device_id: 'a', selected: 1, total: 1 }] };
+      if (body.space_id === 'test') {
+        layout.outputs.push({ device_id: 'b', selected: 1, total: 1 });
+        layout.points = Array.from({ length: 10 }, (_, i) => [i, 0, i]);
+        layout.members = [tree, lamp].map(({ id }, index) => ({
+          id, count: 5, start: index * 5, position: [0, 0, 0],
+        }));
+      }
+      return json(layout);
+    }
+    if (url.endsWith('/targets')) return json(music);
+    if (url.endsWith('/playback')) return json({ state: 'idle' });
+    return json({});
+  };
+}
+
+async function exerciseHomeEdgeCases() {
+  const el = id => document.getElementById(id);
+  const expect = (ok, message) => { if (!ok) throw Error(message); };
+  const wait = async check => {
+    for (let i = 0; i < 90; ++i) {
+      if (check()) return;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    throw Error('Timed out at ' + el('name').textContent + ' ' + el('notice').textContent);
+  };
+  const ready = () => wait(() => !el('action').disabled);
+  const choose = key => {
+    el('choose').click();
+    const row = [...el('targets').querySelectorAll('button')].find(b => b.dataset.key === key);
+    expect(row, 'missing picker item ' + key);
+    row.click();
+  };
+  const page = async name => {
+    document.querySelector('nav a[href="#' + name + '"]').click();
+    await wait(() => document.body.dataset.page === name);
+  };
+  try {
+    await ready();
+    // 1. Corrupted localStorage looks are filtered out; valid custom-color look recalls cleanly.
+    el('savedTab').click();
+    const savedText = el('savedLooks').textContent;
+    expect(savedText.includes('ValidLook'), 'valid persisted look missing');
+    for (const bad of ['BadHex', 'BadSpeed', 'BadRgb', 'NoPalette', 'BadMps']) {
+      expect(!savedText.includes(bad), 'corrupted saved look was not filtered: ' + bad);
+    }
+    el('savedLooks').querySelector('button').click();
+    await ready();
+    el('tune').click();
+    expect(el('paletteName').textContent === 'Custom', 'valid look custom palette not restored');
+    el('palette').click();
+    expect(el('paletteDialog').open, 'palette dialog threw on recalled saved look');
+    el('paletteDialog').querySelector('.close').click();
+
+    // 2. Quota-exceeded localStorage.setItem shows notice without mutating saved looks.
+    await page('create');
+    const origSetItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = () => { throw new DOMException('QuotaExceededError'); };
+    try {
+      el('lookName').value = 'OverflowLook';
+      el('saveLook').querySelector('button').click();
+      expect(el('saveHint').textContent.includes('Browser storage unavailable'), 'missing storage quota notice');
+    } finally {
+      Storage.prototype.setItem = origSetItem;
+    }
+    await page('control');
+    el('savedTab').click();
+    expect(el('savedLooks').textContent.includes('ValidLook') && !el('savedLooks').textContent.includes('OverflowLook'),
+      'failed save mutated saved looks');
+    document.querySelector('[data-mode=effects]').click();
+
+    // 3. Transient preview error banner clears after a later preview succeeds or on switching to color mode.
+    window.failPreviewOnce = true;
+    document.querySelectorAll('.tile')[2].click();
+    await wait(() => !el('notice').hidden);
+    expect(el('notice').textContent.includes('Transient render error'), 'missing transient preview error');
+    document.querySelectorAll('.tile')[1].click();
+    await ready();
+    expect(el('notice').hidden, 'transient preview error banner lingered after successful preview');
+    window.failPreviewOnce = true;
+    document.querySelectorAll('.tile')[2].click();
+    await wait(() => !el('notice').hidden);
+    document.querySelector('[data-mode=color]').click();
+    expect(el('notice').hidden && !el('action').disabled, 'transient preview error banner lingered in color mode');
+
+    // 4. Omitted row.playback renders safely in Music mode (connected and streaming).
+    choose('space:test');
+    await ready();
+    await page('music');
+    await ready();
+    expect(el('destination').textContent.includes('Test · Connected · Bass Pulse'), 'omitted playback failed when connected');
+    window.musicTarget.streaming = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await wait(() => el('destination').textContent.includes('Streaming'));
+    expect(el('destination').textContent.includes('Test · Streaming · Bass Pulse'), 'omitted playback failed when streaming');
+
+    // 5. Closing layoutDialog resets revision so opening a failing device does not loop /map polls on sync().
+    await page('control');
+    choose('device:lamp');
+    await ready();
+    el('positionOpen').click();
+    await wait(() => !el('scanTools').hidden);
+    expect(window.mapCalls === 1, 'expected initial /map call');
+    el('positionClose').click();
+    expect(!el('layoutDialog').open, 'layout dialog did not close');
+    window.failMap = true;
+    el('positionOpen').click();
+    await wait(() => el('positionLoading').textContent.includes('Device not found'));
+    expect(window.mapCalls === 2, 'expected second /map call');
+    document.dispatchEvent(new Event('visibilitychange'));
+    await new Promise(resolve => setTimeout(resolve, 25));
+    expect(window.mapCalls === 2, 'sync() looped /map after failed load while device present');
+    window.hideDeviceA = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await new Promise(resolve => setTimeout(resolve, 25));
+    expect(window.mapCalls === 2, 'sync() looped /map after failed load when device removed');
+    el('positionClose').click();
+    document.body.dataset.result = 'pass';
+  } catch (error) {
+    document.body.dataset.result = String(error);
+  }
+}
+
+async function exerciseHomeScanLifecycle() {
+  const el = id => document.getElementById(id);
+  const expect = (ok, message) => { if (!ok) throw Error(message); };
+  const wait = async check => {
+    for (let i = 0; i < 90; ++i) {
+      if (check()) return;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    throw Error('Timed out at ' + el('name').textContent + ' ' + el('notice').textContent);
+  };
+  const choose = key => {
+    el('choose').click();
+    const row = [...el('targets').querySelectorAll('button')].find(b => b.dataset.key === key);
+    expect(row, 'missing picker item ' + key);
+    row.click();
+  };
+  try {
+    window.finishOldSelection = () => {};
+    await wait(() => !el('action').disabled);
+    choose('device:lamp');
+    await wait(() => !el('action').disabled);
+    el('positionOpen').click();
+    await wait(() => !el('scanTools').hidden);
+
+    let feedHiddenDuringPlay = null, stopped = 0, lastTrack = null, pendingStream = null;
+    Object.defineProperty(el('scanVideo'), 'srcObject', { value: null, writable: true });
+    el('scanVideo').play = async () => { feedHiddenDuringPlay = el('scanFeed').hidden; };
+    Object.defineProperty(navigator, 'mediaDevices', { value: {
+      getUserMedia: () => {
+        if (pendingStream) return pendingStream;
+        const track = { stop() { stopped++; } };
+        lastTrack = track;
+        return Promise.resolve({ getTracks: () => [track], getVideoTracks: () => [track] });
+      },
+    } });
+
+    // #scanFeed is unhidden before video.play() is awaited.
+    el('scanOpen').click();
+    await wait(() => !el('scanStart').disabled);
+    expect(feedHiddenDuringPlay === false && !el('scanFeed').hidden, '#scanFeed was hidden during video.play()');
+
+    // track.onended stops tracks and cancels the scan.
+    lastTrack.onended();
+    expect(stopped === 1 && el('scanPanel').hidden && el('scanFeed').hidden &&
+      el('scanResult').textContent.includes('Camera stopped'), 'track.onended did not clean up scan');
+
+    // pagehide stops tracks and cancels the scan.
+    el('scanOpen').click();
+    await wait(() => !el('scanStart').disabled);
+    window.dispatchEvent(new Event('pagehide'));
+    expect(stopped === 2 && el('scanPanel').hidden && el('scanResult').textContent.includes('Scan stopped'),
+      'pagehide did not clean up scan');
+
+    // visibilitychange when hidden stops tracks and cancels the scan.
+    el('scanOpen').click();
+    await wait(() => !el('scanStart').disabled);
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    try {
+      document.dispatchEvent(new Event('visibilitychange'));
+    } finally {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+    }
+    expect(stopped === 3 && el('scanPanel').hidden && el('scanResult').textContent.includes('Scan stopped'),
+      'visibilitychange did not clean up scan');
+
+    // Post-cancel getUserMedia resolution stops tracks without reopening the camera feed.
+    let resolveLate, lateStopped = 0;
+    pendingStream = new Promise(resolve => { resolveLate = resolve; });
+    el('scanOpen').click();
+    expect(!el('scanPanel').hidden, 'scan panel did not open');
+    el('scanCancel').click();
+    expect(el('scanPanel').hidden, 'cancel did not hide scan panel');
+    const lateTrack = { stop() { lateStopped++; } };
+    resolveLate({ getTracks: () => [lateTrack], getVideoTracks: () => [lateTrack] });
+    await new Promise(resolve => setTimeout(resolve, 15));
+    expect(lateStopped === 1 && el('scanPanel').hidden && el('scanFeed').hidden,
+      'post-cancel getUserMedia leaked camera track or reopened feed');
+
+    document.body.dataset.result = 'pass';
+  } catch (error) {
+    document.body.dataset.result = String(error);
+  }
+}
+
+async function exerciseAddAndHomeLinks() {
+  const byId = id => document.getElementById(id);
+  const back = document.querySelector('.home-link').getAttribute('href');
+  const hash = location.hash;
+  let ok = false;
+  if (hash === '#add') {
+    const form = byId('driverSetup');
+    ok = byId('tab-mapper').classList.contains('active') &&
+      byId('driverDivider').hidden &&
+      form.classList.contains('card') &&
+      form.nextElementSibling === byId('mapGrid') &&
+      back === './home#setup';
+  } else if (hash === '#designer') {
+    ok = byId('tab-designer').classList.contains('active') && back === './home#create';
+  } else if (hash === '#destinations') {
+    ok = byId('tab-spaces').classList.contains('active') &&
+      byId('musicDestinations').open &&
+      back === (new URLSearchParams(location.search).has('destination') ? './home#music' : './home#setup');
+  } else if (hash === '#mapper') {
+    ok = byId('tab-mapper').classList.contains('active') && back === './home#setup';
+  } else if (hash === '#displays') {
+    ok = byId('tab-displays').classList.contains('active') && back === './home#setup';
+  } else if (hash === '#spaces') {
+    ok = byId('tab-spaces').classList.contains('active') && back === './home#setup';
+  }
+  document.body.dataset.result = ok ? 'pass' : 'failed for ' + location.search + hash + ' -> ' + back;
+}
+
 const browser = { skip: !chrome && 'Set CHROME_BIN to run the headless browser check' };
 test('direct display playback, space drafts, transforms, stale replies and revision conflicts',
      browser, t => runBrowser(t, exerciseSpaces));
@@ -1249,6 +1535,59 @@ test('the selected group and tab survive an early HTTP response before the inven
 
 test('Home previews, session ownership, selection races, space controls, music and stale layouts',
   browser, t => runBrowser(t, exerciseHome, false, 'home.html', homeTransport));
+
+test('Home filters corrupted saved looks, handles quota errors, clears transient preview errors, guards playback and resets layout revision',
+  browser, t => runBrowser(t, exerciseHomeEdgeCases, false, 'home.html', homeEdgeTransport));
+
+test('Home camera scan unhides feed before play and cleans up tracks on lifecycle events and late getUserMedia',
+  browser, t => runBrowser(t, exerciseHomeScanLifecycle, false, 'home.html', homeTransport));
+
+test('Advanced UI #add relocates driver form and .home-link targets the right Home tab', browser, t => {
+  for (const suffix of ['#add', '#designer', '?destination=space%3Atest#destinations', '#destinations']) {
+    runBrowser(t, exerciseAddAndHomeLinks, false, 'index.html', installTransport, suffix);
+  }
+});
+
+test('Home fragment forwarder redirects legacy bookmarks to ./advanced with return-tab targeting', browser, async t => {
+  const assets = path.resolve(__dirname, '../apps/server/src/server/static');
+  const mime = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css' };
+  const advancedHtml = fs.readFileSync(path.join(assets, 'index.html'), 'utf8')
+    .replace('<body>', '<body><script>(' + installTransport + ')(false)</script>')
+    .replace('</body>', '<script>(' + exerciseAddAndHomeLinks + ')()</script></body>');
+  const homeHtml = fs.readFileSync(path.join(assets, 'home.html'), 'utf8');
+  const server = http.createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/home') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(homeHtml);
+    }
+    if (pathname === '/advanced') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(advancedHtml);
+    }
+    if (pathname.startsWith('/static/')) {
+      const file = path.join(assets, pathname.slice('/static/'.length));
+      if (fs.existsSync(file)) {
+        res.writeHead(200, { 'Content-Type': mime[path.extname(file)] || 'application/octet-stream' });
+        return res.end(fs.readFileSync(file));
+      }
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const { port } = server.address();
+  for (const suffix of ['?target=a#mapper', '#displays', '#spaces']) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h6870-ui-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
+    const { stdout: dom } = await execFileAsync(chrome, [
+      '--headless', '--disable-background-networking', '--no-first-run', '--disable-gpu',
+      '--user-data-dir=' + path.join(dir, 'profile'), '--virtual-time-budget=1000',
+      '--dump-dom', `http://127.0.0.1:${port}/home${suffix}`,
+    ], { encoding: 'utf8', timeout: 20000 });
+    assert.equal(dom.match(/<body[^>]*data-result="([^"]+)"/)?.[1], 'pass', `forwarding failed for ${suffix}`);
+  }
+});
 
 function runBrowser(t, exercise, failInfo = false, pageName = 'index.html', transport = installTransport, suffix = '') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h6870-ui-'));

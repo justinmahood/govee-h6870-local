@@ -6,10 +6,16 @@ function createSavedLooks(studioPath, apply) {
   const get = id => document.getElementById(id);
   const key = studioPath + ':looks';
   let local = [];
+  const validColor = c => Array.isArray(c) && c.length === 3 &&
+    c.every(n => Number.isInteger(n) && n >= 0 && n <= 255);
+  const validLook = row => row && typeof row.name === 'string' && typeof row.effect === 'string' &&
+    row.style && typeof row.style === 'object' && typeof row.style.palette === 'string' &&
+    Number.isInteger(row.style.speed) && row.style.speed >= 0 && row.style.speed <= 100 &&
+    Array.isArray(row.style.custom_colors) && row.style.custom_colors.every(validColor) &&
+    (row.speed_mps == null || (typeof row.speed_mps === 'number' && Number.isFinite(row.speed_mps) && row.speed_mps > 0));
   try {
     const data = JSON.parse(localStorage.getItem(key));
-    if (Array.isArray(data)) local = data.filter(row => row && typeof row.name === 'string' &&
-      typeof row.effect === 'string' && row.style && Array.isArray(row.style.custom_colors));
+    if (Array.isArray(data)) local = data.filter(validLook);
   } catch {}
 
   function store(rows, notice) {
