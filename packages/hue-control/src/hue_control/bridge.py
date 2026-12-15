@@ -375,8 +375,48 @@ class HueBridge:
             raise ValueError("Missing light settings")
         return body
 
+    @staticmethod
+    def _restore_step(current: dict, target: dict) -> dict | None:
+        """Avoid a no-op when the Bridge still advertises the pre-stream color.
+
+        The lamp may be displaying the last Entertainment frame. Move a
+        small step toward an interior color before the exact command. Do
+        not wake an off light or touch an unrelated direct command.
+        """
+        if target.get("on") != {"on": True} or current.get("on") != {"on": True}:
+            return None
+        if "color" in target:
+            color = current.get("color")
+            xy = target["color"]["xy"]
+            if not isinstance(color, dict) or color.get("xy") != xy:
+                return None
+            x, y = xy["x"], xy["y"]
+            # Move at most .001 per axis toward the farther of two whites
+            # (D65 and illuminant A) so saturated primaries move inward.
+            whites = ((.3127, .3290), (.4476, .4074))
+            cx, cy = max(whites, key=lambda p: math.hypot(x - p[0], y - p[1]))
+            step = .001 / max(abs(cx - x), abs(cy - y))
+            settings = {"color": {"xy": {"x": x + step * (cx - x), "y": y + step * (cy - y)}}}
+        elif "color_temperature" in target:
+            temp = current.get("color_temperature")
+            mirek = target["color_temperature"]["mirek"]
+            if not isinstance(temp, dict) or temp.get("mirek") != mirek or not temp.get("mirek_valid"):
+                return None
+            bounds = temp.get("mirek_schema")
+            if not isinstance(bounds, dict):
+                return None
+            low, high = bounds.get("mirek_minimum"), bounds.get("mirek_maximum")
+            if type(low) is not int or type(high) is not int or not low <= mirek <= high or low == high:
+                return None
+            settings = {"color_temperature": {"mirek": mirek + (1 if mirek < high else -1)}}
+        else:
+            return None
+        settings["dynamics"] = {"duration": 0}
+        return settings
+
     def set_light(self, fixture: Fixture, *, on: bool | None = None, brightness: float | None = None,
-                  xy: tuple[float, float] | None = None, mirek: int | None = None) -> None:
+                  xy: tuple[float, float] | None = None, mirek: int | None = None,
+                  after_stream: bool = False) -> None:
         """Address one light directly. Leave lights controlled by Hue Sync alone."""
         body = self._settings(on, brightness, xy, mirek)
         if (brightness is not None and not fixture.dimmable) or (xy is not None and not fixture.color):
@@ -385,7 +425,8 @@ class HueBridge:
         # Many fixtures can release at once. Pace only direct light commands,
         # never Entertainment frames. Recheck ownership after each explicit 429.
         with self._light_lock:
-            for backoff in (0.25, 0.75, None):
+            retries = iter((0.25, 0.75, None))
+            while True:
                 delay = self._next_light - time.monotonic()
                 if delay > 0:
                     time.sleep(delay)
@@ -396,9 +437,16 @@ class HueBridge:
                         raise HueError("Hue light is unavailable or streaming")
                     if mirek is not None and not isinstance(current[0].get("color_temperature"), dict):
                         raise HueError("Hue light does not support white temperature")
+                    if after_stream:
+                        step = self._restore_step(current[0], body)
+                        if step:
+                            self._resource(path, step)
+                            after_stream = False
+                            continue
                     self._resource(path, body)
                     return
                 except _RateLimited:
+                    backoff = next(retries)
                     if backoff is None:
                         raise
                     self._next_light = time.monotonic() + backoff

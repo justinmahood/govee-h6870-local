@@ -122,6 +122,8 @@ class TestHueHost(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((packet[16:52], packet[52], len(packet)), (AREA.id.encode(), 9, 59))
             self.assertEqual((await client.post(path, json={"stop_effect": True})).status, 200)
             self.assertEqual(actions[1:3], [{"action": "start"}, {"action": "stop"}])
+            self.assertEqual(actions[3]["dynamics"], {"duration": 0})
+            self.assertNotEqual(actions[3]["color"], actions[0]["color"])
             self.assertEqual(actions[-1], actions[0])
 
 

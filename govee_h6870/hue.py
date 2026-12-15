@@ -143,7 +143,7 @@ class _HueDriver:
         self._stream.close()
 
     def restore_stream_state(self) -> dict | None:
-        """Release first, then restore native settings in one paced direct command."""
+        """Release first, then restore native settings with paced direct commands."""
         if not isinstance(self._stream, FixtureStream):
             return None
         brightness, self._restore_brightness = self._restore_brightness, None
@@ -153,9 +153,9 @@ class _HueDriver:
         if brightness is not None:
             state = replace(state, brightness=brightness)
         if state.mirek is not None:
-            self._set_lights(on=state.on, brightness=state.brightness, mirek=state.mirek)
+            self._set_lights(on=state.on, brightness=state.brightness, mirek=state.mirek, after_stream=True)
         else:
-            self._set_lights(on=state.on, brightness=state.brightness, xy=state.xy)
+            self._set_lights(on=state.on, brightness=state.brightness, xy=state.xy, after_stream=True)
         restored = _status(state)
         self._brightness = restored["brightness"]
         return restored
