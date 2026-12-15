@@ -1735,9 +1735,11 @@ function runBrowser(t, exercise, failInfo = false, pageName = 'index.html', tran
       : '<script>(' + exercise + ')()</script></body>');
   const page = path.join(dir, 'test.html');
   fs.writeFileSync(page, html);
+  // The space editor alone schedules 1,014 ms of timers before reporting
+  // its result. Give Chrome time to finish the assertions before dumping.
   const dom = execFileSync(chrome, [
     '--headless', '--disable-background-networking', '--no-first-run', '--disable-gpu',
-    '--user-data-dir=' + path.join(dir, 'profile'), '--virtual-time-budget=1000',
+    '--user-data-dir=' + path.join(dir, 'profile'), '--virtual-time-budget=2000',
     '--dump-dom', pathToFileURL(page).href + suffix,
   ], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] });
   assert.equal(dom.match(/<body[^>]*data-result="([^"]+)"/)?.[1], 'pass');
