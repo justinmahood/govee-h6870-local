@@ -213,6 +213,8 @@ finally:
     await engine.stop_playback(session["session_id"])
 ```
 
+For a manual change use `await engine.command_display(key, {"brightness": 65}, revision=plan.revision)` or `await engine.command_space(space_id, {"on": False}, revision=space_revision)`. Power, brightness and RGB affect entire controllers. The engine checks combined coverage first and sends each controller one command. Brightness changes persist across playback. Color and power off take manual control of the affected lights. On partial delivery, inspect `GroupCommandError.members` for succeeded, failed and skipped IDs.
+
 Use `effect="Bass Pulse", audio_source="sendspin"` to arm music playback instead. A `PlaybackPlan` uses the same transforms, effect, preview and routing code for a display or a space. The name `SpacePlan` remains available. Keep using `compile_displays` to access raw local coordinates for editing.
 
 ## Save a space

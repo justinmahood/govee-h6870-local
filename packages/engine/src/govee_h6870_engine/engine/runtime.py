@@ -17,15 +17,17 @@ from .._async import drain
 from ..devices import DeviceCapabilities
 from ..rendering import RGB
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
+from .commands import display_command
 from .config import EngineConfig
 from .designer import DEFAULT_PREVIEW_PIXELS, DesignerSession, LiveAudio
 from .device_manager import DeviceManager, ManagedDevice
 from .displays import DisplayPlan, DisplayStore
 from .driver_registry import DriverInfo, DriverRegistry
-from .groups import VALID_ARRANGEMENTS, StrandGroup
+from .groups import VALID_ARRANGEMENTS, GroupCommandError, StrandGroup
 from .inputs import AudioInput, AudioSource, PixelInput
 from .live_calibration import LiveCalibrationSession
 from .maintenance import maintain_devices
+from .placement import LayoutConflictError
 from .playback import SpacePlayback
 from .presets import PresetCatalog, PresetChange, PresetService
 from .registration import copy_config, validate_device_metadata
@@ -631,6 +633,58 @@ class EngineRuntime:
     async def compile_display(self, display_id: str, *, revision: str | None = None) -> PlaybackPlan:
         """Build an effect or music preview for one display without opening an output."""
         return await self._call(lambda: self._spaces.compile(DisplaySelection(display_id), revision))
+
+    async def command_display(
+        self, display_id: str, values: Mapping[str, Any], *, revision: str,
+    ) -> dict[str, list[str]]:
+        """Apply one power, brightness or color change to a complete display."""
+        return await self._command_selection(DisplaySelection(display_id), values, revision)
+
+    async def command_space(
+        self, space_id: str, values: Mapping[str, Any], *, revision: str,
+    ) -> dict[str, list[str]]:
+        """Control the combined outputs of a saved space, once per device."""
+        if not isinstance(space_id, str) or not space_id:
+            raise ValueError("Choose a saved space")
+        return await self._command_selection(space_id, values, revision)
+
+    async def _command_selection(
+        self, selection: DisplaySelection | str, values: Mapping[str, Any], revision: str,
+    ) -> dict[str, list[str]]:
+        if not isinstance(revision, str) or not revision:
+            raise ValueError("Provide the catalog revision")
+        if not isinstance(values, Mapping):
+            raise ValueError("Expected a light command")
+        command = display_command(dict(values))
+
+        def resolve() -> list[ManagedDevice]:
+            # Pin the same handles as playback. Never look up a replacement
+            # by ID after validating the selection or starting any writes.
+            devices = {d.id: d for d in self.manager.ordered_devices()}
+            plan = self._spaces.compile(selection, revision)
+            outputs = []
+            for key, count, pairs in plan.routes:
+                if len(pairs) != count:
+                    raise ValueError("Include every output of each device before controlling the lights")
+                if key not in devices or devices[key].capabilities.pixel_count != count:
+                    raise LayoutConflictError("Outputs changed. Reload before continuing.")
+                outputs.append(devices[key])
+            return outputs
+
+        def apply(device: ManagedDevice) -> str:
+            try:
+                return "succeeded" if device.apply_member_command(command) else "skipped"
+            except OSError:
+                return "failed"
+
+        devices = await self._call(resolve)
+        outcomes = await asyncio.gather(*(self._call(lambda d=d: apply(d)) for d in devices))
+        members = {key: [] for key in ("succeeded", "failed", "skipped")}
+        for device, result in zip(devices, outcomes):
+            members[result].append(device.id)
+        if members["failed"] or members["skipped"]:
+            raise GroupCommandError(members)
+        return members
 
     async def start_display(
         self, display_id: str, *, revision: str, effect: str = WAVE, speed_mps: float | None = None,

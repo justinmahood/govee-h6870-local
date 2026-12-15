@@ -160,6 +160,36 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(deleted["displays"], catalog["displays"])
             self.assertEqual((await client.delete(url, json={"revision": deleted["revision"]})).status, 404)
 
+    async def test_commands_require_revision_and_report_failures_without_repeating_writes(self):
+        self.registry = DriverRegistry(builtins=("virtual",))
+        self.config.devices = [{"driver": "virtual", "device_id": key, "pixel_count": 1}
+                               for key in ("left", "right")]
+        async with self.client() as client:
+            catalog = await (await client.get("/api/spaces")).json()
+            display = "/api/displays/device:left/command"
+            rev = catalog["display_revision"]
+            for bad in ({}, {"on": 1}, {"rgb": [1, False, 2]}, {"rgb": [12, 34, 256]}, {"brightness": 0},
+                        {"brightness": 1.2}, {"brightness": 101}, {"on": True, "brightness": 45},
+                        {"effect": "3D: Spin"}, {"on": True, "revision": None}):
+                response = await client.post(display, json={"revision": rev, **bad})
+                self.assertEqual(response.status, 400, bad)
+            stale = await client.post(display, json={"revision": "old", "on": True})
+            self.assertEqual(stale.status, 409)
+            result = await client.post(display, json={"revision": rev, "on": True})
+            self.assertEqual((await result.json())["members"]["succeeded"], ["left"])
+            saved = await (await client.post("/api/spaces", json=dict(revision=catalog["revision"], name="Test",
+                display_ids=["device:left", "device:right"]))).json()
+            url = "/api/spaces/" + saved["space_id"] + "/command"
+            first, second = client.app[KEY_RUNTIME].manager.ordered_devices()
+            with patch.object(first, "apply_member_command", return_value=True) as write, \
+                    patch.object(second, "apply_member_command", side_effect=OSError("secret driver detail")):
+                failed = await client.post(url, json=dict(revision=saved["revision"], brightness=75))
+                self.assertEqual(failed.status, 502)
+                data = await failed.json()
+                self.assertNotIn("secret", str(data))
+                self.assertEqual(data["members"], dict(succeeded=[first.id], failed=[second.id], skipped=[]))
+                write.assert_called_once_with({"brightness": 75})
+
     async def test_space_preview_is_revision_checked_and_never_starts_output(self):
         self.registry = DriverRegistry(builtins=("virtual",))
         self.config.devices = [{"driver": "virtual", "device_id": name, "pixel_count": 1}

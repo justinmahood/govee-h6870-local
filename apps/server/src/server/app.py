@@ -356,6 +356,26 @@ def create_app(
         except OSError:
             return web.json_response({"error": "Could not read or save the display catalog"}, status=500)
 
+    async def handle_selection_command(req: web.Request) -> web.Response:
+        display = req.match_info.route.name == "display-command"
+        try:
+            body = await _json_object(req)
+            revision = body.pop("revision", None)
+            command = runtime.command_display if display else runtime.command_space
+            members = await command(req.match_info["id"], body, revision=revision)
+            return web.json_response({"members": members}, headers={"Cache-Control": "no-store"})
+        except KeyError:
+            error = "Display not found" if display else "Saved space not found"
+            return web.json_response({"error": error}, status=404)
+        except LayoutConflictError as exc:
+            return web.json_response({"error": str(exc)}, status=409)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except GroupCommandError as exc:
+            return web.json_response({"error": str(exc), "members": exc.members}, status=502)
+        except OSError:
+            return web.json_response({"error": "Could not read the layout"}, status=500)
+
     async def handle_playback(req: web.Request) -> web.Response:
         """One session and one validation path for a display or a selection."""
         uncached = {"Cache-Control": "no-store"}
@@ -728,6 +748,7 @@ def create_app(
             web.get("/api/playback", handle_playback),
             web.delete("/api/playback", handle_playback),
             web.post("/api/displays", handle_displays),
+            web.post("/api/displays/{id}/command", handle_selection_command, name="display-command"),
             web.put("/api/displays/{id}", handle_displays),
             web.delete("/api/displays/{id}", handle_displays),
             web.get("/api/spaces", handle_spaces),
@@ -736,6 +757,7 @@ def create_app(
             web.get("/api/spaces/playback", handle_playback, name="space-playback"),
             web.post("/api/spaces/playback", handle_playback, name="space-playback"),
             web.delete("/api/spaces/playback", handle_playback, name="space-playback"),
+            web.post("/api/spaces/{id}/command", handle_selection_command, name="space-command"),
             web.put("/api/spaces/{id}", handle_spaces),
             web.delete("/api/spaces/{id}", handle_spaces),
             web.get("/api/groups", handle_groups),

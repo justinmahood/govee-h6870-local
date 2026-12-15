@@ -328,6 +328,45 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(playing["origin_id"], key)
                 await runtime.stop_playback(live["session_id"])
 
+    async def test_display_commands_use_complete_combined_coverage_once_per_device(self):
+        async with engine.EngineRuntime(self.config) as runtime:
+            catalog = await runtime.display_catalog()
+            device, = catalog["devices"]
+            keys = []
+            for i, part in enumerate((slice(0, 6), slice(6, 12))):
+                catalog = await runtime.save_display(dict(name=f"Half {i}", kind="cloud",
+                    outputs=device["outputs"][part], points=device["points"][part]), revision=catalog["revision"])
+                keys.append(catalog["display_id"])
+            with self.assertRaisesRegex(ValueError, "every output"):
+                await runtime.command_display(keys[0], {"rgb": [12, 14, 16]}, revision=catalog["revision"])
+            self.assertFalse(any(any(c) for c in await runtime.devices["desk"].virtual_frame()))
+            rev = (await runtime.space_catalog())["revision"]
+            saved = await runtime.save_space(dict(name="Both", display_ids=keys), revision=rev)
+            with self.assertRaises(engine.LayoutConflictError):
+                await runtime.command_space(saved["space_id"], {"on": True}, revision=rev)
+            result = await runtime.command_space(saved["space_id"], {"brightness": 100}, revision=saved["revision"])
+            self.assertEqual(result, {"succeeded": ["desk"], "failed": [], "skipped": []})
+            await runtime.command_space(saved["space_id"], {"rgb": [20, 40, 80]}, revision=saved["revision"])
+            self.assertEqual(await runtime.devices["desk"].virtual_frame(), ((20, 40, 80),) * 12)
+
+    async def test_display_commands_apply_to_both_strands_and_preserve_live_brightness(self):
+        self.config.devices.append({"driver": "virtual", "device_id": "wall", "pixel_count": 1})
+        async with engine.EngineRuntime(self.config) as runtime:
+            await runtime.create_group(name="Tree", member_ids=["desk", "wall"])
+            catalog = await runtime.display_catalog()
+            group = catalog["groups"][0]["id"]
+            revision = catalog["revision"]
+            await runtime.command_display(group, {"rgb": [18, 52, 86]}, revision=revision)
+            live = await runtime.start_display(group, revision=revision)
+            await self.wait_playback(runtime, "playing")
+            await runtime.command_display(group, {"brightness": 43}, revision=revision)
+            self.assertEqual((await runtime.playback_status())["state"], "playing")
+            await runtime.stop_playback(live["session_id"])
+            for row in await runtime.list_devices():
+                self.assertEqual((row["brightness"], row["rgb"]), (43, [18, 52, 86]))
+            await runtime.command_display(group, {"on": False}, revision=revision)
+            self.assertFalse(any(d["on"] for d in await runtime.list_devices()))
+
     async def test_single_display_plays_only_after_explicit_partial_output_consent(self):
         async with engine.EngineRuntime(self.config) as runtime:
             displays = await runtime.display_catalog()
