@@ -102,6 +102,7 @@ class TestBridgeIdentity(unittest.IsolatedAsyncioTestCase):
             original = bridges.WledBridge(engine)
             info = original.build_info()
             self.assertEqual((info["name"], info["product"]), ("Wavefront Engine", "Wavefront Engine"))
+            self.assertEqual(original.build_cfg()["id"]["mdns"], "govee-h6870")
             self.assertEqual(original.build_state()["seg"][0]["n"], "Christmas Tree")
             config = bridges.BridgeConfig(identity=self.identity, wled_enabled=True, wled_mdns=True,
                                           wled_fallback_port=8099)

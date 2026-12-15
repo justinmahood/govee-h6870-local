@@ -55,7 +55,7 @@ Clear any `H6870_IP` and `GOVEE_H6870_IP` environment variables first. Save the 
 govee-h6870-server --config demo.json
 ```
 
-Open [the Web UI](http://127.0.0.1:8099). You should see **Desk** and a **Live** connection. Turn the light on in the top bar. Under **Control**, choose **3D: Double Helix**. The preview strip shows 37 pixels. The **Scenes** tab is hidden because virtual strands have no onboard scenes.
+Open [the Web UI](http://127.0.0.1:8099). You should see **Desk** in **Control**. Turn the light on, choose **Effects** and **Wave**, then press **Play on lights**. Open **Setup → Advanced** to view the 37-pixel preview strip and advanced controls (the **Scenes** tab stays hidden because virtual strands have no onboard scenes).
 
 Open [the device inventory](http://127.0.0.1:8099/api/devices) in a browser or try the [API walkthrough](API.md#try-the-api-without-hardware) in a second terminal. Use **Ctrl+C** in the server terminal before starting another instance.
 

@@ -1,5 +1,5 @@
 name: "Wavefront Engine"
-version: "0.3.3"
+version: "0.3.4"
 slug: "govee_h6870_engine"
 description: "Map your lights in 3D, play effects across displays and sync them to music on your local network."
 url: "https://github.com/justinmahood/govee-h6870-local"

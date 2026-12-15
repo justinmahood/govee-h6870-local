@@ -156,6 +156,8 @@ class TestHomeAssistantHealth(unittest.TestCase):
         light1 = H6870Light(client, "s1")
         self.assertTrue(discover.available)
         self.assertEqual(device_info_field(discover, "name"), "Wavefront Engine")
+        self.assertEqual(device_info_field(discover, "manufacturer"), "Wavefront")
+        self.assertEqual(device_info_field(discover, "model"), "Engine")
         self.assertEqual(device_info_field(discover, "identifiers"), {client.hub_identifier})
         self.assertEqual(device_info_field(light1, "manufacturer"), "Govee")
         self.assertEqual(latency.native_value, 150.0)
@@ -195,7 +197,11 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertTrue(glight.is_on)
         self.assertEqual(glight.effect, "3D: Rings")
         self.assertEqual(glight.extra_state_attributes["led_count"], 500)
+        self.assertEqual(device_info_field(glight, "manufacturer"), "Wavefront")
         self.assertEqual(device_info_field(glight, "via_device"), client.hub_identifier)
+        client._handle_ws_message({"type": "groups_update", "groups": [{**grp, "name": ""}]})
+        self.assertEqual(device_info_field(glight, "name"), "Group (grp_tree)")
+        client._handle_ws_message({"type": "groups_update", "groups": [grp]})
 
         # Synthetic group music labels must be treated as external effects so turn_on won't HTTP 400
         from custom_components.govee_h6870.light import _EXTERNAL_EFFECT_PREFIXES
@@ -323,3 +329,17 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
             response.json = unittest.mock.AsyncMock(return_value={"error": message, "members": {"failed": ["left"]}})
             with self.assertRaisesRegex(HomeAssistantError, message):
                 await send("tree", {"brightness": 41})
+
+    async def test_config_flow_creates_wavefront_engine_entry_title(self):
+        from custom_components.govee_h6870.config_flow import GoveeH6870ConfigFlow
+        from custom_components.govee_h6870.const import CONF_URL
+
+        flow = GoveeH6870ConfigFlow()
+        flow.hass = unittest.mock.Mock()
+        flow._async_validate_url = unittest.mock.AsyncMock(return_value=None)
+        flow.async_set_unique_id = unittest.mock.AsyncMock()
+        flow._abort_if_unique_id_configured = unittest.mock.Mock()
+        result = await flow.async_step_user({CONF_URL: "http://localhost:8099/"})
+        self.assertEqual(result["type"], "create_entry")
+        self.assertEqual(result["title"], "Wavefront Engine (http://localhost:8099)")
+        self.assertEqual(result["data"], {CONF_URL: "http://localhost:8099"})
