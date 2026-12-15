@@ -710,8 +710,8 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         self.assertFalse(seen_zombie, "Deleted group resurrected via group_update")
         await ws.close()
 
-    async def test_ha_external_prefix_and_service_group_targeting(self) -> None:
-        # Exercise HA light external-prefix check and service group target resolution with lightweight HA stubs
+    async def test_ha_external_prefix_and_service_display_targeting(self) -> None:
+        # Exercise HA light external-prefix check and service display target resolution with lightweight HA stubs
         import importlib
         import types
 
@@ -859,20 +859,20 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
                 self.assertTrue("Speaking: santa".startswith(ha_light._EXTERNAL_EFFECT_PREFIXES))
                 self.assertTrue("Speaking (Giant Tree): santa".startswith(ha_light._EXTERNAL_EFFECT_PREFIXES))
 
-                # entity_id, device_id, and area_id resolve to unified group target
+                # entity_id, device_id, and area_id resolve to one assembled display
                 arm_calls: list[dict[str, object]] = []
 
-                async def _fake_arm(tid, *, is_group=False, mood="cheerful", ttl_s=25.0, disarm=False, token=None):
-                    arm_calls.append(
-                        {"tid": tid, "is_group": is_group, "mood": mood, "disarm": disarm, "token": token}
-                    )
+                async def _fake_arm(tid, *, mood="cheerful", ttl_s=25.0, disarm=False, token=None):
+                    arm_calls.append({"tid": tid, "mood": mood, "disarm": disarm, "token": token})
                     return {"token": "tok_1"}
 
-                fake_client = types.SimpleNamespace(
-                    devices={"s1": {"id": "s1"}, "s2": {"id": "s2"}},
-                    groups={"grp_tree": {"id": "grp_tree", "member_ids": ["s1", "s2"]}},
-                    async_arm_speech=_fake_arm,
-                )
+                fake_client = ha_init.GoveeH6870Client(None, "http://localhost")
+                fake_client._handle_ws_message({
+                    "type": "snapshot",
+                    "devices": [{"id": "s1"}, {"id": "s2"}],
+                    "groups": [{"id": "grp_tree", "member_ids": ["s1", "s2"]}],
+                })
+                fake_client.async_arm_speech = _fake_arm
                 registered_svcs: dict[str, object] = {}
                 ma_calls: list[tuple[str, str, dict[str, object]]] = []
                 created_tasks: list[asyncio.Task[object]] = []
@@ -893,15 +893,15 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
                 )
 
                 res_ent = ha_init._resolve_targets(fake_hass, types.SimpleNamespace(data={"entity_id": "light.megatree"}))
-                self.assertEqual(res_ent, [(fake_client, "group", "grp_tree")])
+                self.assertEqual(res_ent, [(fake_client, "group:grp_tree")])
 
                 res_dev = ha_init._resolve_targets(fake_hass, types.SimpleNamespace(data={"device_id": "ha_dev_grp_1"}))
-                self.assertEqual(res_dev, [(fake_client, "group", "grp_tree")])
+                self.assertEqual(res_dev, [(fake_client, "group:grp_tree")])
 
                 res_area = ha_init._resolve_targets(fake_hass, types.SimpleNamespace(data={"area_id": "living_room"}))
-                self.assertEqual(res_area, [(fake_client, "group", "grp_tree")])
+                self.assertEqual(res_area, [(fake_client, "group:grp_tree")])
 
-                # Register and invoke govee_h6870.speak targeting the HA group entity
+                # Register and invoke govee_h6870.speak targeting the existing HA light entity
                 ha_init._async_register_services(fake_hass)
                 speak_handler = registered_svcs["speak"]
                 await speak_handler(
@@ -916,8 +916,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
                         }
                     )
                 )
-                self.assertEqual(arm_calls[0]["tid"], "grp_tree")
-                self.assertTrue(arm_calls[0]["is_group"])
+                self.assertEqual([arm["tid"] for arm in arm_calls], ["group:grp_tree"])
                 self.assertEqual(arm_calls[0]["mood"], "santa")
                 fake_tts_ms.generate_media_source_id.assert_called_once()
                 self.assertEqual(ma_calls[0][0], "music_assistant")
