@@ -170,7 +170,8 @@ function setupMusicTargets(api) {
   panel.ontoggle = () => {
     clearInterval(poll);
     if (panel.open) {
-      request();
+      const destination = new URLSearchParams(location.search).get('destination');
+      request(path, null, 'GET', destination);
       poll = setInterval(() => request(path, null, 'GET', '', true), 4000);
     } else list.replaceChildren();
   };

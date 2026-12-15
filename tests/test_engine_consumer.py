@@ -314,6 +314,57 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(engine.LayoutConflictError):
                 await runtime.compile_display(saved["display_id"], revision=revision)
 
+    async def test_complete_stream_library_palettes_and_pinned_designer_effects(self):
+        async with engine.EngineRuntime(self.config) as runtime:
+            saved = await runtime.save_preset({"name": "Amber", "layers": [{"generator": "wave"}]})
+            catalog = await runtime.space_catalog()
+            self.assertEqual(set(catalog["preview_effects"]), set(STREAM_EFFECTS) | {catalog["wave_effect"]})
+            self.assertEqual(set(catalog["palettes"]), set((await runtime.list_devices())[0]["palettes"]))
+            preset, = catalog["stream_presets"]
+            plan = await runtime.compile_display("device:desk")
+            style = {"palette": "Candy Cane", "speed": 80}
+            for effect in ("3D: Double Helix", "3D: Gyroid", "Stream: Rainbow"):
+                rendered = plan.renderer(effect, style=style)
+                reference = STREAM_EFFECTS[effect](list(plan.points), lambda: 80,
+                    lambda: [tuple(c) for c in catalog["palettes"]["Candy Cane"]])
+                for tick in (0, .05, .1):
+                    self.assertEqual(rendered(tick), reference(tick))
+            clip = plan.preview(preset["id"], style=style)
+            self.assertEqual(len(clip), 4 * catalog["preview_fps"] * 12 * 3)
+            await runtime.delete_preset(saved["preset"]["id"])
+            self.assertEqual(plan.preview(preset["id"], style=style), clip)
+            with self.assertRaises(ValueError):
+                await runtime.start_display("device:desk", revision=plan.revision, effect=preset["id"])
+            self.assertEqual(await runtime.playback_status(), {"state": "idle"})
+
+    async def test_live_edits_preserve_session_and_previous_settings_on_error(self):
+        async with engine.EngineRuntime(self.config) as runtime:
+            plan = await runtime.compile_display("device:desk")
+            await runtime.devices["desk"].command({"brightness": 100})
+            style = {"custom_colors": ["#110055"], "speed": 0}
+            live = await runtime.start_display("device:desk", revision=plan.revision, effect="3D: Spin", style=style)
+            style["custom_colors"].clear()
+            key = live["session_id"]
+            active = await self.wait_playback(runtime, "playing")
+            self.assertEqual(await runtime.devices["desk"].virtual_frame(), ((17, 0, 85),) * 12)
+            with self.assertRaises(engine.LayoutConflictError):
+                await runtime.update_animation("expired", effect="3D: Snow")
+            with self.assertRaises(ValueError):
+                await runtime.update_animation(key, effect="3D: Spin", style={"speed": True})
+            self.assertEqual((await runtime.playback_status())["style"], active["style"])
+            for effect in ("3D: Spin", "Stream: Rainbow", "Wave · 1 m/s"):
+                updated = await runtime.update_animation(key, effect=effect, style={"custom_colors": [[29, 41, 53]]})
+                self.assertEqual(updated["session_id"], key)
+                self.assertEqual(updated["state"], "playing")
+                self.assertGreaterEqual(updated["frames"]["desk"], active["frames"]["desk"])
+                async with asyncio.timeout(2):
+                    while (await runtime.playback_status())["frames"]["desk"] <= updated["frames"]["desk"] + 1:
+                        await asyncio.sleep(.01)
+                self.assertEqual(await runtime.devices["desk"].virtual_frame(), ((29, 41, 53),) * 12)
+            await runtime.stop_playback(key)
+            with self.assertRaises(engine.LayoutConflictError):
+                await runtime.update_animation(key, effect="3D: Snow")
+
     async def test_one_display_accepts_music_without_a_space_catalog(self):
         async with engine.EngineRuntime(self.config) as runtime:
             catalog = await runtime.display_catalog()
@@ -537,6 +588,40 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             restored = await target.set_layout(None, revision=rev)
             self.assertFalse(restored["placement"]["stale"])
             self.assertFalse((self.config.data_dir / "layout_room.json").exists())
+
+    async def test_identification_yields_to_commands_and_refuses_active_playback(self):
+        registry = engine.DriverRegistry()
+        output = VirtualDriver(2, display_layout=engine.DisplayLayout("area", [(0, 0, 0.5)] * 2, ["a", "b"]))
+        registry.register("fixture", lambda cfg: output)
+        self.config.devices.append({"driver": "fixture", "device_id": "room"})
+        async with engine.EngineRuntime(self.config, drivers=registry) as runtime:
+            target = runtime.devices["room"]
+            revision = (await target.map_info())["placement"]["revision"]
+            identify = asyncio.create_task(target.identify_output(1, revision=revision))
+            async with asyncio.timeout(3):
+                while (await target.snapshot())["effect"] != "Identify":
+                    await asyncio.sleep(0.01)
+            with self.assertRaises(engine.LayoutConflictError):
+                await target.identify_output(0, revision=revision)
+            await target.command({"rgb": [50, 100, 150], "brightness": 100})
+            await identify
+            self.assertEqual(output.last_frame, ((50, 100, 150),) * 2)
+            await target.command({"effect": next(iter(STREAM_EFFECTS))})
+            with self.assertRaises(engine.LayoutConflictError):
+                await target.identify_output(0, revision=revision)
+            await target.command({"stop_effect": True})
+            await target.command({"on": False})
+            identify = asyncio.create_task(target.identify_output(0, revision=revision))
+            async with asyncio.timeout(3):
+                while (await target.snapshot())["effect"] != "Identify":
+                    await asyncio.sleep(0.01)
+            identify.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await identify
+            self.assertFalse((await target.snapshot())["on"])
+            await target.remove()
+            with self.assertRaises(KeyError):
+                await target.identify_output(0, revision=revision)
 
     async def test_running_device_and_group_pick_up_placement_without_restarting(self):
         registry = engine.DriverRegistry()

@@ -1,0 +1,86 @@
+"""Effect settings shared by local previews and the engine's playback clock."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+from ..rendering import PALETTES, Point3D, RGB
+from ..rendering.composer import ComposedEffectRenderer, EffectPreset
+from ..rendering.geometry import effect_coordinates
+from ..rendering.spatial import STREAM_EFFECTS, traveling_wave
+from .commands import MAX_CUSTOM_COLORS, custom_color
+
+WAVE = "Wave · 1 m/s"
+# Keep the familiar first choices and include the rest of the stream registry.
+STREAM_NAMES = tuple(dict.fromkeys(("3D: Spin", "3D: Rings", "Stream: Rainbow", *STREAM_EFFECTS)))
+FIXED_COLORS = ("3D: Aurora", "3D: Campfire", "3D: Matrix", "3D: Snow", "3D: Storm", "Stream: Fire")
+
+
+@dataclass(frozen=True, slots=True)
+class EffectStyle:
+    """Immutable settings detached from the caller before playback."""
+
+    speed: int = 50
+    palette: str = "Default"
+    custom: tuple[RGB, ...] = ()
+
+    @classmethod
+    def parse(cls, raw: dict | None) -> EffectStyle:
+        if raw is None:
+            return cls()
+        if not isinstance(raw, dict) or raw.keys() - {"speed", "palette", "custom_colors"}:
+            raise ValueError("Expected speed, palette or custom_colors in style")
+        speed = raw.get("speed", 50)
+        if type(speed) is not int or not 0 <= speed <= 100:
+            raise ValueError("Speed must be an integer between 0 and 100")
+        name = raw.get("palette", "Default")
+        if not isinstance(name, str) or name not in PALETTES:
+            raise ValueError("Unknown palette")
+        colors = raw.get("custom_colors", [])
+        if not isinstance(colors, list) or len(colors) > MAX_CUSTOM_COLORS:
+            raise ValueError(f"Choose up to {MAX_CUSTOM_COLORS} custom colors")
+        if colors and name != "Default":
+            raise ValueError("Choose a named palette or custom colors")
+        return cls(speed, name, tuple(tuple(custom_color(c)) for c in colors))
+
+    def as_dict(self) -> dict[str, Any]:
+        return {"speed": self.speed, "palette": self.palette, "custom_colors": [list(c) for c in self.custom]}
+
+    @property
+    def colors(self) -> tuple[RGB, ...]:
+        return self.custom or PALETTES[self.palette]
+
+
+class Animation:
+    """One stateful renderer. Stream callbacks read new settings without losing phase."""
+
+    def __init__(self, points: tuple[Point3D, ...], effect: str, style: EffectStyle,
+                 speed_mps: float | None = None, preset: EffectPreset | None = None) -> None:
+        self.effect = effect
+        self.style = style
+        self.speed_mps = speed_mps
+        self.name = preset.name if preset else effect
+        if effect == WAVE:
+            speed = 1.0 if speed_mps is None else speed_mps
+            if type(speed) not in (int, float) or not 0 < speed <= 100:
+                raise ValueError("Wave speed must be positive and at most 100 m/s")
+            self.speed_mps = speed
+            self.name = f"Wave · {speed:g} m/s"
+            self._render = traveling_wave(points, speed, palette=style.colors)
+        elif speed_mps is not None:
+            raise ValueError("Only Wave takes a speed in meters per second")
+        elif preset:
+            composed = ComposedEffectRenderer(preset)
+            geometry = effect_coordinates(points)
+            self._render = lambda t: composed.render(
+                geometry, t, palette=self.style.colors, speed_pct=self.style.speed,
+            )
+        elif isinstance(effect, str) and effect in STREAM_EFFECTS:
+            geometry = list(points) if effect in ("3D: Spin", "3D: Rings") else effect_coordinates(points)
+            self._render = STREAM_EFFECTS[effect](geometry, lambda: self.style.speed, lambda: self.style.colors)
+        else:
+            raise ValueError("Unknown animation or outdated Designer preset. Refresh the effect list.")
+
+    def __call__(self, t: float) -> list[RGB]:
+        return self._render(t)

@@ -132,6 +132,14 @@ html, body {
   white-space: nowrap;
 }
 
+.home-link {
+  color: #c4b5fd;
+  font-size: .86rem;
+  font-weight: 600;
+  padding: 6px;
+  text-underline-offset: 3px;
+}
+
 .ws-pill {
   display: inline-flex;
   align-items: center;

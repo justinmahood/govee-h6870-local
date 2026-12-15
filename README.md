@@ -33,7 +33,7 @@ The **engine** runs the lights and serves the Web UI. The optional **integration
 
 1. **Start the engine.** On Home Assistant OS, [add this repository](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjustinmahood%2Fgovee-h6870-local), install **Govee H6870 Local Engine**, and select **Start → Open Web UI**. With Home Assistant Container, [run the server separately](docs/STANDALONE.md#connect-from-another-host) and continue at step 2.
 
-2. **Check your lights.** Enable **LAN Control** in the strand's settings in Govee Home. In the Web UI, select **Discover LAN** or [add the strand by IP](docs/USER_GUIDE.md#connect-an-h6870). Turn on the strand and try a color. You can stop here if you only need the Web UI.
+2. **Check your lights.** Enable **LAN Control** in the strand's settings in Govee Home. In the Web UI, open **Setup → Add lights**. Select **Discover LAN** or [add the strand by IP](docs/USER_GUIDE.md#connect-an-h6870). Turn on the strand and try a color. You can stop here if you only need the Web UI.
 
 3. **Install the integration** [through HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=justinmahood&repository=govee-h6870-local&category=integration), then restart Home Assistant Core.
 
@@ -53,7 +53,7 @@ govee-h6870-server --host 127.0.0.1 --data-dir ./demo-state \
   --no-discover --no-sendspin --no-wled --ddp-port 0 --artnet-port 0
 ```
 
-Open [127.0.0.1:8099](http://127.0.0.1:8099). Under **3D Map & Setup → Add a device**, choose **Virtual RGB**, enter **500** pixels and select **Add Device**. Open **Designer** and choose **Northern Lights Sweep** to reproduce the preview above. Stop the server with **Ctrl+C**.
+Open [127.0.0.1:8099](http://127.0.0.1:8099). Under **Setup → Add lights**, choose **Virtual RGB**, enter **500** pixels and select **Add Device**. Open **Designer** and choose **Northern Lights Sweep** to reproduce the preview above. Stop the server with **Ctrl+C**.
 
 For a physical strand, follow the [standalone guide](docs/STANDALONE.md). It covers Windows, connecting by IP, virtual-only installations, storage and Music Assistant.
 

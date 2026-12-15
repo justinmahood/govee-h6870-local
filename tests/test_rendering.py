@@ -78,6 +78,16 @@ class TestRendering(unittest.TestCase):
             with self.assertRaises(ValueError):
                 traveling_wave([(0, 0, 0)], speed)
 
+    def test_complete_spatial_music_set_and_palette_override(self):
+        self.assertEqual(set(SpatialMusicRenderer.EFFECTS), set(MUSIC_VISUALIZERS) | {"Bass Pulse"})
+        sample = AudioState(playing=True, bass=1, album_colors=[(255, 0, 0)])
+        for name in SpatialMusicRenderer.EFFECTS:
+            renderer = SpatialMusicRenderer([(0, 0, -50), (2, 4, 100)], name, palette=[(0, 255, 0)])
+            frame = renderer.render(sample, 1)
+            self.assertEqual(len(frame), 2)
+            if name == "Bass Pulse":
+                self.assertEqual(frame[0], (0, 255, 0))
+
     def test_speech_takes_precedence_over_a_custom_music_preset(self):
         points = generate_cone_spiral(37)
         audio = AudioState(playing=True, mids=0.8, loudness=0.7)

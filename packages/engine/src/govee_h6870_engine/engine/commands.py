@@ -56,7 +56,7 @@ def _rgb(value: Any) -> list[int]:
     return channels
 
 
-def _custom_color(value: Any) -> list[int]:
+def custom_color(value: Any) -> list[int]:
     if isinstance(value, str):
         code = value.strip().removeprefix("#")
         if not re.fullmatch(r"[0-9a-fA-F]{6}", code):
@@ -125,7 +125,7 @@ def normalize_command(
             raise ValueError("Expected a list of custom colors")
         if len(cmd["custom_colors"]) > MAX_CUSTOM_COLORS:
             raise ValueError(f"Expected at most {MAX_CUSTOM_COLORS} custom colors")
-        cmd["custom_colors"] = [_custom_color(c) for c in cmd["custom_colors"]]
+        cmd["custom_colors"] = [custom_color(c) for c in cmd["custom_colors"]]
     if "palette" in cmd and (not isinstance(cmd["palette"], str) or cmd["palette"] not in PALETTES):
         raise ValueError("Unknown palette")
     if "music_visualizer" in cmd:

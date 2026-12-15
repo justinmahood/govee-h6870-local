@@ -386,7 +386,15 @@ function createSpaces({ relUrl }) {
       showEffects(display ? false : music, display?.effect || el('Effect').value);
       const first = primaryDisplays(catalog.displays).find(d => d.complete);
       const initial = first ? 'display:' + first.id : catalog.spaces[0]?.id || '';
-      const requested = display ? 'display:' + display.id : id ?? initial;
+      let requested = display ? 'display:' + display.id : id ?? initial;
+      if (read && id == null && !display) {
+        const destination = new URLSearchParams(location.search).get('destination');
+        if (location.hash === '#new-space') requested = '';
+        else if (location.hash === '#destinations' && destination) {
+          const key = destination.startsWith('space:') ? destination.slice(6) : 'display:' + destination;
+          if ([...library.options].some(option => option.value === key)) requested = key;
+        }
+      }
       openSpace(read ? requested : deleting ? '' : catalog.space_id);
       if (display && visible()) el('Scene').scrollIntoView({ block: 'center' });
     } catch (error) {

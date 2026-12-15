@@ -190,6 +190,29 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(data["members"], dict(succeeded=[first.id], failed=[second.id], skipped=[]))
                 write.assert_called_once_with({"brightness": 75})
 
+    async def test_animation_styles_apply_to_preview_and_in_place_updates(self):
+        self.registry = DriverRegistry(builtins=("virtual",))
+        self.config.devices = [dict(driver="virtual", device_id=k, pixel_count=2) for k in ("a", "b")]
+        async with self.client() as client:
+            catalog = await (await client.get("/api/spaces")).json()
+            body = dict(revision=catalog["revision"], display_ids=["device:a", "device:b"], effect="3D: Spin")
+            for style in (None, "Candy Cane", {"speed": 101}, {"speed": -1}, {"palette": "missing"},
+                          {"colors": []}, {"custom_colors": [[0, 0, 256]]}, {"custom_colors": ["#ff0044"] * 16},
+                          {"palette": "Winter Ice", "custom_colors": ["000000"]}):
+                response = await client.post("/api/spaces/playback", json=dict(body, style=style))
+                self.assertEqual(response.status, 400, style)
+            self.assertEqual((await (await client.get("/api/playback")).json())["state"], "idle")
+            body["style"] = {"custom_colors": ["#060a0e"]}
+            clip = await client.post("/api/spaces/preview", json=body)
+            self.assertEqual(await clip.read(), bytes([6, 10, 14]) * 4 * 4 * catalog["preview_fps"])
+            session = await (await client.post("/api/spaces/playback", json=body)).json()
+            edit = dict(session_id=session["session_id"], effect="3D: Metaballs", style={"palette": "Winter Ice"})
+            for args, expected in (({"session_id": "expired"}, 409), ({"speed_mps": 3}, 400),
+                                   ({"display_ids": ["device:a"]}, 400), ({}, 200)):
+                response = await client.patch("/api/playback", json={**edit, **args})
+                self.assertEqual(response.status, expected)
+            self.assertEqual((await response.json())["style"]["palette"], "Winter Ice")
+
     async def test_space_preview_is_revision_checked_and_never_starts_output(self):
         self.registry = DriverRegistry(builtins=("virtual",))
         self.config.devices = [{"driver": "virtual", "device_id": name, "pixel_count": 1}

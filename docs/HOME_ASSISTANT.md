@@ -10,7 +10,7 @@ The engine controls the lights and serves the Web UI. The integration adds entit
 
 1. [Add the repository](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjustinmahood%2Fgovee-h6870-local) to the app store. To add it manually, open **Settings → Apps**, open the app store and choose **⋮ → Repositories**. Older versions call [apps](https://www.home-assistant.io/docs/apps-and-integrations/) add-ons.
 2. Paste `https://github.com/justinmahood/govee-h6870-local` if adding manually. Install **Govee H6870 Local Engine**. Review the [app options and ports](../addon_h6870_engine/DOCS.md) and leave the API on 8099 for Ingress.
-3. Select **Start**, then **Open Web UI**. [Connect a strand](USER_GUIDE.md#connect-an-h6870) or [create a virtual device](../addon_h6870_engine/DOCS.md#virtual-device). Confirm you can set a solid color in the Web UI before proceeding.
+3. Select **Start**, then **Open Web UI**. The app opens on **Control**. Choose **Setup → Add lights** to [connect a strand](USER_GUIDE.md#connect-an-h6870) or [create a virtual device](../addon_h6870_engine/DOCS.md#virtual-device). Confirm you can set a solid color in the Web UI before proceeding.
 
 ### Home Assistant Container or a separate host
 

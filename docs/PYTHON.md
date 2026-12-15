@@ -169,6 +169,8 @@ if edit and not edit["stale"]:
     saved = await target.set_layout(points, revision=edit["revision"])
 ```
 
+For a physical identification check on an idle device, call `await target.identify_output(0, revision=saved["placement"]["revision"])`. This briefly lights the first channel and darkens the others. The engine releases that channel highlight even if the caller cancels.
+
 Use `await target.set_layout(None, revision=saved["placement"]["revision"])` to restore defaults. On `LayoutConflictError`, inspect the latest map before retrying. See [display geometry](API.md#display-geometry).
 
 ## Bind a logical display
@@ -214,6 +216,8 @@ finally:
 ```
 
 For a manual change use `await engine.command_display(key, {"brightness": 65}, revision=plan.revision)` or `await engine.command_space(space_id, {"on": False}, revision=space_revision)`. Power, brightness and RGB affect entire controllers. The engine checks combined coverage first and sends each controller one command. Brightness changes persist across playback. Color and power off take manual control of the affected lights. On partial delivery, inspect `GroupCommandError.members` for succeeded, failed and skipped IDs.
+
+Pass `style={"speed": 70, "palette": "Aurora"}` to `plan.preview`, `start_display` or `start_space`. Use `await engine.update_animation(session["session_id"], effect="3D: Gyroid", style={"custom_colors": ["#28d1ff", "#de42fb"]})` during manual playback to change the animation without releasing its writers. To change only speed or palette, supply the current effect and the complete new style.
 
 Use `effect="Bass Pulse", audio_source="sendspin"` to arm music playback instead. A `PlaybackPlan` uses the same transforms, effect, preview and routing code for a display or a space. The name `SpacePlan` remains available. Keep using `compile_displays` to access raw local coordinates for editing.
 
