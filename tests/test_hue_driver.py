@@ -59,7 +59,12 @@ class TestHueHost(unittest.IsolatedAsyncioTestCase):
             return {"errors": [], "data": [resource]}, KEY.fingerprint, None
 
         self.enterContext(patch.object(hue_control.bridge, "_request", side_effect=request))
-        transport = self.enterContext(patch("hue_entertainment.dtls._DtlsConnection"))
+        if hue_control.stream.version("hue-entertainment") == "0.7.0":
+            from govee_h6870.hue_control import _dtls
+
+            transport = self.enterContext(patch.object(_dtls, "_Connection"))
+        else:
+            transport = self.enterContext(patch("hue_entertainment.dtls._DtlsConnection"))
         encoded = asyncio.Event()
         loop = asyncio.get_running_loop()
         transport.return_value.send.side_effect = lambda _: loop.call_soon_threadsafe(encoded.set)
@@ -98,6 +103,7 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
         self.bridge.start.return_value = "our-app"
         self.sdk = Mock()
         self.sdk.LightColorCommand = lambda *args: args
+        self.enterContext(patch.object(hue_control.stream, "_sender_type", return_value=self.sdk.HueDtlsStreamer))
         self.sender = self.sdk.HueDtlsStreamer.return_value
         self.sender.is_connected = True
         self.color = Mock()

@@ -5,12 +5,13 @@ import http.client
 from importlib.util import find_spec
 import json
 import os
+import struct
 from pathlib import Path
 import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from uuid import UUID
 
 if find_spec("govee_h6870") is None:
@@ -181,7 +182,8 @@ class TestHueArea(unittest.TestCase):
         sdk.LightColorCommand = lambda *args: args
         self.sender = sdk.HueDtlsStreamer.return_value
         self.sender.is_connected = True
-        with patch.dict(sys.modules, {"hue_entertainment": sdk}):
+        with patch.dict(sys.modules, {"hue_entertainment": sdk}), \
+                patch.object(hue.stream, "_sender_type", return_value=sdk.HueDtlsStreamer):
             return hue.HueStream(self.bridge, self.bridge.area(ROOM))
 
     def test_stream_reuses_session_and_never_puts_frames(self):
@@ -205,7 +207,13 @@ class TestHueArea(unittest.TestCase):
     @unittest.skipUnless(find_spec("hue_entertainment"), "optional streaming extra")
     def test_real_encoder_with_in_memory_transport(self):
         delivered = threading.Event()
-        with patch("hue_entertainment.dtls._DtlsConnection") as transport:
+        from importlib import import_module
+
+        if hue.stream.version("hue-entertainment") == "0.7.0":
+            connection = patch.object(import_module(hue.__name__ + "._dtls"), "_Connection")
+        else:
+            connection = patch("hue_entertainment.dtls._DtlsConnection")
+        with connection as transport:
             transport.return_value.send.side_effect = lambda _: delivered.set()
             stream = hue.HueStream(self.bridge, self.bridge.area(ROOM))
             try:
@@ -218,6 +226,60 @@ class TestHueArea(unittest.TestCase):
                 self.assertEqual(packet[52:], bytes.fromhex("00 ffff00000000 02 000001010000 07 00000000ffff"))
             finally:
                 stream.close()
+
+    def test_other_sdk_versions_use_public_sender(self):
+        sdk = Mock()
+        with patch.dict(sys.modules, {"hue_entertainment": sdk}), \
+                patch.object(hue.stream, "version", return_value="0.7.1"):
+            self.assertIs(hue.stream._sender_type(), sdk.HueDtlsStreamer)
+
+    @unittest.skipUnless(find_spec("hue_entertainment"), "optional streaming extra")
+    def test_sdk_handshake_consumes_combined_and_separate_replies(self):
+        from importlib import import_module
+        from hue_entertainment import dtls
+
+        if hue.stream.version("hue-entertainment") != "0.7.0":
+            self.skipTest("Compatibility only needed with SDK 0.7.0")
+        adapter = import_module(hue.__name__ + "._dtls")
+
+        def record(kind, epoch, payload):
+            return struct.pack("!BHH6xH", kind, 0xFEFD, epoch, len(payload)) + payload
+
+        ccs = record(20, 0, bytes([1]))
+        finished = record(22, 1, bytes(48))
+        # The SDK already handles the two records in ServerHello + HelloDone.
+        hello = record(22, 0, bytes([2, 0, 0, 34]) + bytes(42)) + record(22, 0, bytes([14]) + bytes(11))
+        for final, reads in (([ccs + finished], 2), ([ccs, finished], 3),
+                             ([ccs, TimeoutError()], 3), ([ccs + finished[:-1], TimeoutError()], 3)):
+            with self.subTest(reads=reads, size=len(final[0])), patch.object(dtls, "socket") as net:
+                sock = net.socket.return_value
+                sock.recv.side_effect = [hello, *final]
+                sender = hue.stream._sender_type()()
+                self.assertIsInstance(sender, adapter.HueSender)
+                try:
+                    sender.connect(HOST, KEY.username, KEY.clientkey, ROOM)
+                    self.assertEqual(sock.recv.call_count, reads)
+                    self.assertTrue(sender.is_connected)
+                    self.assertIn(call(3.0), sock.settimeout.call_args_list)
+                finally:
+                    sender.disconnect()
+                sock.close.assert_called_once()
+
+    @unittest.skipUnless(find_spec("hue_entertainment"), "optional streaming extra")
+    def test_failed_sdk_handshake_closes_socket_before_releasing_area(self):
+        from hue_entertainment import dtls
+
+        if hue.stream.version("hue-entertainment") != "0.7.0":
+            self.skipTest("Compatibility only needed with SDK 0.7.0")
+        with patch.object(dtls, "socket") as net:
+            sock = net.socket.return_value
+            sock.recv.side_effect = TimeoutError()
+            stream = hue.HueStream(self.bridge, self.bridge.area(ROOM))
+            with self.assertRaisesRegex(hue.HueError, "handshake"):
+                stream.open()
+            self.assertFalse(stream.connected)
+            sock.close.assert_called_once()
+            self.assertEqual(self.puts[-1][1], {"action": "stop"})
 
     def test_failed_handshake_releases_our_stream(self):
         stream = self.stream()
