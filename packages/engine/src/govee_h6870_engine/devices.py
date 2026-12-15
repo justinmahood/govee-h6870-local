@@ -4,9 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Set
 from dataclasses import dataclass
-from typing import Any, Protocol, Sequence
+from typing import Any, Literal, Protocol, Sequence
 
-from .rendering import Frame, FrameOutput, RGB
+from .rendering import Frame, FrameOutput, Point3D, RGB
 
 
 def _ordered_items(items: Any) -> Iterable[Any]:
@@ -58,6 +58,32 @@ class CalibrationLayout:
         return cls(pixel_count, tuple((i,) for i in range(pixel_count)))
 
 
+@dataclass(frozen=True, slots=True)
+class DisplayLayout:
+    """Driver-provided points in logical frame order, independent of scan addresses."""
+
+    kind: Literal["point", "strip", "area"]
+    points: tuple[Point3D, ...]
+
+    def __post_init__(self) -> None:
+        if self.kind not in ("point", "strip", "area"):
+            raise ValueError("Expected a point, strip or area display")
+        if not isinstance(self.points, (tuple, list)) or not self.points:
+            raise ValueError("Expected an ordered, nonempty list of display points")
+        if self.kind == "point" and len(self.points) != 1:
+            raise ValueError("A point display has exactly one position")
+        points = []
+        for xyz in self.points:
+            if (not isinstance(xyz, (tuple, list)) or len(xyz) != 3
+                    or any(type(v) not in (int, float) for v in xyz)):
+                raise ValueError("Expected three numeric coordinates per display point")
+            x, y, z = xyz
+            if not (-1 <= x <= 1 and -1 <= y <= 1 and 0 <= z <= 1):
+                raise ValueError("Expected x and y in [-1, 1] and z in [0, 1]")
+            points.append((float(x), float(y), float(z)))
+        object.__setattr__(self, "points", tuple(points))
+
+
 class _Unset:
     """Distinguish an omitted scan count from an explicit zero."""
 
@@ -75,14 +101,20 @@ class DeviceCapabilities:
     onboard_scenes: bool
     status_readback: bool
     calibration_layout: CalibrationLayout | None
+    display_layout: DisplayLayout | None
 
     def __init__(
         self, pixel_count: int, calibration_pixel_count: int | _Unset = _UNSET,
         kelvin_range: tuple[int, int] | None = None, onboard_scenes: bool = False,
         status_readback: bool = False, calibration_layout: CalibrationLayout | None = None,
+        display_layout: DisplayLayout | None = None,
     ) -> None:
         if type(pixel_count) is not int or pixel_count < 1:
             raise ValueError("A device needs at least one logical pixel")
+        if display_layout is not None and (
+            not isinstance(display_layout, DisplayLayout) or len(display_layout.points) != pixel_count
+        ):
+            raise ValueError("Display layout must match the logical pixel count")
         if calibration_layout is not None and (
             not isinstance(calibration_layout, CalibrationLayout) or calibration_layout.pixel_count != pixel_count
         ):
@@ -106,6 +138,7 @@ class DeviceCapabilities:
         object.__setattr__(self, "onboard_scenes", onboard_scenes)
         object.__setattr__(self, "status_readback", status_readback)
         object.__setattr__(self, "calibration_layout", calibration_layout)
+        object.__setattr__(self, "display_layout", display_layout)
 
     def clamp_kelvin(self, value: int) -> int | None:
         """Return a supported temperature, or None when white is unavailable."""

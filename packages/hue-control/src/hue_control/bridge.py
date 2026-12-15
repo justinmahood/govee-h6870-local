@@ -1,0 +1,241 @@
+"""Synchronous local Hue Bridge control. No discovery, cloud or engine dependencies."""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass, field
+import hashlib
+import hmac
+import http.client
+from ipaddress import IPv4Address
+import json
+import math
+import os
+from pathlib import Path
+import re
+import ssl
+from typing import Any
+from uuid import UUID
+
+
+class HueError(OSError):
+    """Bridge operation failed. Messages are safe to include in driver status."""
+
+
+@dataclass(frozen=True)
+class Pairing:
+    host: str
+    fingerprint: str
+    username: str = field(repr=False)
+    clientkey: str = field(repr=False)
+
+    def __post_init__(self) -> None:
+        if (not isinstance(self.host, str) or str(IPv4Address(self.host)) != self.host
+                or not isinstance(self.username, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", self.username)
+                or not isinstance(self.clientkey, str) or not re.fullmatch(r"[a-fA-F0-9]{32}", self.clientkey)
+                or not isinstance(self.fingerprint, str) or not re.fullmatch(r"[a-f0-9]{64}", self.fingerprint)):
+            raise ValueError("Invalid Hue pairing")
+
+    def save(self, path: Path) -> None:
+        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        with os.fdopen(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as out:
+            json.dump(asdict(self), out)
+
+    @classmethod
+    def load(cls, path: Path) -> Pairing:
+        try:
+            return cls(**json.loads(path.read_bytes()))
+        except (TypeError, ValueError):
+            raise ValueError("Invalid Hue pairing file") from None
+
+
+def _request(host: str, method: str, path: str, body: dict | None = None,
+             pairing: Pairing | None = None) -> tuple[Any, str, str | None]:
+    # Trust the first, button-authorized connection. All subsequent requests
+    # must verify that same certificate before sending even the headers.
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.check_hostname = False
+    context.verify_mode = ssl.CERT_NONE
+    conn = http.client.HTTPSConnection(host, context=context, timeout=4)
+    conn.auto_open = False
+    try:
+        conn.connect()
+        cert = conn.sock.getpeercert(binary_form=True) if conn.sock is not None else None
+        if not cert:
+            raise HueError("Hue Bridge did not present a TLS certificate")
+        fingerprint = hashlib.sha256(cert).hexdigest()
+        headers = {"Content-Type": "application/json"}
+        if pairing is not None:
+            if not hmac.compare_digest(fingerprint, pairing.fingerprint):
+                raise HueError("Hue Bridge certificate changed. Verify the bridge before pairing again.")
+            headers["hue-application-key"] = pairing.username
+        conn.request(method, path, json.dumps(body) if body is not None else None, headers)
+        response = conn.getresponse()
+        if not 200 <= response.status < 300:
+            raise HueError(f"Hue Bridge returned HTTP {response.status}")
+        payload = response.read(2_000_000)
+        data = json.loads(payload) if payload and path != "/auth/v1" else None
+        return data, fingerprint, response.getheader("hue-application-id")
+    except HueError:
+        raise
+    except (OSError, http.client.HTTPException, ValueError):
+        raise HueError("Hue Bridge connection or response failed") from None
+    finally:
+        conn.close()
+
+
+def pair(host: str) -> Pairing:
+    """Create an application key and a streaming key after the link button is pressed."""
+    address = str(IPv4Address(host))
+    data, fingerprint, _ = _request(address, "POST", "/api", {
+        "devicetype": "govee_h6870#engine", "generateclientkey": True,
+    })
+    try:
+        result = data[0]
+        if result.get("error", {}).get("type") == 101:
+            raise HueError("Press the Hue Bridge link button, then retry pairing")
+        return Pairing(address, fingerprint, result["success"]["username"], result["success"]["clientkey"])
+    except (IndexError, KeyError, AttributeError, TypeError, ValueError):
+        raise HueError("Hue Bridge did not return valid pairing credentials") from None
+
+
+@dataclass(frozen=True)
+class Channel:
+    id: int
+    position: tuple[float, float, float]
+
+
+@dataclass(frozen=True)
+class Area:
+    id: str
+    name: str
+    channels: tuple[Channel, ...]
+    light_ids: tuple[str, ...]
+    active: bool
+    owner: str | None
+
+
+def _id(value: str) -> str:
+    return str(UUID(value))
+
+
+def _parse_area(raw: dict, service_lights: dict[str, str]) -> Area:
+    channels = []
+    ids = set()
+    for ch in raw["channels"]:
+        number = ch["channel_id"]
+        point = tuple(ch["position"][axis] for axis in "xyz")
+        if (type(number) is not int or not 0 <= number <= 255 or number in ids
+                or any(type(v) not in (float, int) or not math.isfinite(v) or abs(v) > 1 for v in point)):
+            raise ValueError
+        channels.append(Channel(number, point))
+        ids.add(number)
+    if raw.get("light_services"):
+        lights = [_id(ref["rid"]) for ref in raw["light_services"] if ref["rtype"] == "light"]
+    else:
+        lights = [service_lights[m["service"]["rid"]] for ch in raw["channels"] for m in ch["members"]]
+    name = raw["metadata"]["name"]
+    if not isinstance(name, str) or raw["status"] not in ("active", "inactive"):
+        raise ValueError
+    return Area(_id(raw["id"]), name, tuple(sorted(channels, key=lambda c: c.id)),
+                tuple(sorted(set(lights))), raw["status"] == "active", (raw.get("active_streamer") or {}).get("rid"))
+
+
+class HueBridge:
+    def __init__(self, pairing: Pairing):
+        self.pairing = pairing
+
+    def _resource(self, path: str, body: dict | None = None) -> list[dict]:
+        data, _, _ = _request(self.pairing.host, "GET" if body is None else "PUT",
+                              "/clip/v2/resource/" + path, body, self.pairing)
+        if (not isinstance(data, dict) or data.get("errors") != [] or not isinstance(data.get("data"), list)
+                or not all(isinstance(item, dict) for item in data["data"])):
+            raise HueError("Hue Bridge rejected the request or returned invalid resource data")
+        return data["data"]
+
+    def _service_lights(self) -> dict[str, str]:
+        # Older area responses omit light_services. Only bind an unambiguous
+        # entertainment service to the single light on its owning device.
+        result = {}
+        for device in self._resource("device"):
+            services = device["services"]
+            lights = [ref["rid"] for ref in services if ref["rtype"] == "light"]
+            if len(lights) == 1:
+                for ref in services:
+                    if ref["rtype"] == "entertainment":
+                        result[ref["rid"]] = _id(lights[0])
+        return result
+
+    def areas(self) -> tuple[Area, ...]:
+        resources = self._resource("entertainment_configuration")
+        try:
+            fallback = self._service_lights() if any(not r.get("light_services") for r in resources) else {}
+            return tuple(_parse_area(r, fallback) for r in resources)
+        except (AttributeError, TypeError, KeyError, ValueError, OverflowError):
+            raise HueError("Invalid Hue Entertainment area or light mapping") from None
+
+    def area(self, area_id: str, *, require_idle_bridge: bool = False) -> Area:
+        resources = self._resource("entertainment_configuration")
+        if require_idle_bridge and any(r.get("status") == "active" for r in resources):
+            raise HueError("Hue Entertainment is in use")
+        raw = next((r for r in resources if r.get("id") == area_id), None)
+        if raw is None:
+            raise HueError("Hue Entertainment area not found")
+        try:
+            fallback = self._service_lights() if not raw.get("light_services") else {}
+            parsed = _parse_area(raw, fallback)
+        except (AttributeError, TypeError, KeyError, ValueError, OverflowError):
+            raise HueError("Invalid Hue Entertainment area or light mapping") from None
+        if not parsed.channels or not parsed.light_ids:
+            raise HueError("Hue Entertainment area has no usable lights")
+        return parsed
+
+    def _check_idle(self, area: Area, *, streaming: bool = False) -> None:
+        current = self.area(area.id, require_idle_bridge=streaming)
+        if current.active:
+            raise HueError("Hue Entertainment area is in use")
+        if current.channels != area.channels or current.light_ids != area.light_ids:
+            raise HueError("Hue area layout changed. Reload the device before continuing.")
+
+    def set_lights(self, area: Area, *, on: bool | None = None, brightness: float | None = None,
+                   xy: tuple[float, float] | None = None) -> None:
+        """Apply a static command once per light, including multi-segment strips."""
+        body = {}
+        if on is not None:
+            body["on"] = {"on": on}
+        if brightness is not None:
+            if not 0 < brightness <= 100:
+                raise ValueError("Invalid Hue brightness")
+            body["dimming"] = {"brightness": brightness}
+        if xy is not None:
+            x, y = xy
+            if not (0 <= x <= 1 and 0 <= y <= 1):
+                raise ValueError("Invalid Hue xy color")
+            body["color"] = {"xy": {"x": x, "y": y}}
+        if not body:
+            raise ValueError("Missing light settings")
+        self._check_idle(area)
+        for light_id in area.light_ids:
+            self._resource(f"light/{_id(light_id)}", body)
+
+    def start(self, area: Area) -> str:
+        """Claim an idle area and return this key's application ID for release."""
+        _, _, owner = _request(self.pairing.host, "GET", "/auth/v1", pairing=self.pairing)
+        if not owner:
+            raise HueError("Could not determine Hue streaming identity")
+        self._check_idle(area, streaming=True)
+        self._resource(f"entertainment_configuration/{_id(area.id)}", {"action": "start"})
+        return owner
+
+    def stop(self, area: Area, owner: str) -> None:
+        area_id = _id(area.id)
+        resources = self._resource(f"entertainment_configuration/{area_id}")
+        if len(resources) != 1:
+            raise HueError("Hue Bridge returned invalid Entertainment area status")
+        raw = resources[0]
+        status = raw.get("status")
+        streamer = raw.get("active_streamer")
+        if status not in ("active", "inactive") or (streamer is not None and not isinstance(streamer, dict)):
+            raise HueError("Hue Bridge returned invalid Entertainment area status")
+        if owner and status == "active" and isinstance(streamer, dict) and streamer.get("rid") == owner:
+            self._resource(f"entertainment_configuration/{area_id}", {"action": "stop"})

@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 import errno
+from importlib import import_module
 import logging
+import os
 from pathlib import Path
 from uuid import uuid4
 from typing import Any, Mapping, Sequence
@@ -582,6 +584,26 @@ def create_app(
     return app
 
 
+def _host_drivers(env: Mapping[str, str]) -> DriverRegistry | None:
+    """Only the standalone host reads the private pairing file."""
+    path = env.get("H6870_HUE_PAIRING_FILE")
+    area_id = env.get("H6870_HUE_AREA_ID")
+    if not path and not area_id:
+        return None
+    if not path or not area_id:
+        raise ValueError("Set both H6870_HUE_PAIRING_FILE and H6870_HUE_AREA_ID to enable Hue")
+    try:
+        import_module("hue_entertainment")
+    except ImportError:
+        raise ValueError("Install the server and hue extras to enable Philips Hue") from None
+    from ..hue import register_hue_area
+    from ..hue_control import HueBridge, Pairing
+
+    drivers = DriverRegistry()
+    register_hue_area(drivers, HueBridge(Pairing.load(Path(path).expanduser())), area_id)
+    return drivers
+
+
 def main(argv: Sequence[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     cfg = parse_cli_args(argv)
@@ -591,4 +613,5 @@ def main(argv: Sequence[str] | None = None) -> None:
         cfg.api_port,
         cfg.data_dir,
     )
-    web.run_app(create_app(cfg), host=cfg.api_host, port=cfg.api_port, print=None)
+    app = create_app(cfg, drivers=_host_drivers(os.environ))
+    web.run_app(app, host=cfg.api_host, port=cfg.api_port, print=None)

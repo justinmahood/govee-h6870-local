@@ -14,9 +14,11 @@ cp -R "$tmp/bundle/packages/govee-h6870-control" "$tmp/control"
 cp -R "$tmp/bundle/packages/rendering" "$tmp/rendering"
 cp -R "$tmp/bundle/packages/engine" "$tmp/engine"
 cp -R "$tmp/bundle/packages/bridges" "$tmp/bridges"
+cp -R "$tmp/bundle/packages/hue-control" "$tmp/hue"
+cmp LICENSE "$tmp/hue/LICENSE"
 cmp LICENSE "$tmp/bridges/LICENSE"
 cp tests/test_bridge_consumer.py tests/test_bridge_identity.py "$tmp/tests/"
-cp tests/test_control.py tests/test_rendering.py tests/test_outputs.py tests/test_headless.py tests/test_engine_consumer.py \
+cp tests/test_hue_control.py tests/test_control.py tests/test_rendering.py tests/test_outputs.py tests/test_headless.py tests/test_engine_consumer.py \
   tests/test_events.py tests/test_inventory.py tests/test_driver_registry.py tests/test_runtime_drivers.py \
   tests/test_readback.py tests/test_readback_concurrency.py tests/test_recovery_policy.py \
   tests/test_driver_discovery.py tests/test_runtime_presets.py tests/test_runtime_calibration.py \
@@ -24,7 +26,7 @@ cp tests/test_control.py tests/test_rendering.py tests/test_outputs.py tests/tes
   tests/test_runtime_audio.py tests/test_runtime_pixels.py tests/test_runtime_controls.py "$tmp/tests/"
 cd "$tmp"
 
-for name in control rendering engine bridges bundle; do
+for name in control rendering engine bridges hue bundle; do
   python -m build --no-isolation --outdir "$name-dist" "$name"
   python -m venv "$name-env"
   # Resolve the standalone dependency graph entirely from local builds.
@@ -40,6 +42,7 @@ for name in control rendering engine bridges bundle; do
   "$name-env/bin/python" -I -m pip check
 done
 
+hue-env/bin/python -I -m unittest discover -s tests -p test_hue_control.py
 control-env/bin/python -I - <<'PY'
 from importlib.resources import files
 from importlib.util import find_spec
@@ -326,7 +329,7 @@ bundle-env/bin/python -I -m unittest discover -s tests
 bundle-env/bin/python -I rgb_output.py
 
 bundle-env/bin/python -I -m pip install --no-index --find-links control-dist --find-links rendering-dist \
-  --find-links engine-dist bridges-dist/*.whl 'govee-h6870-engine[h6870]'
+  --find-links engine-dist hue-dist/*.whl bridges-dist/*.whl 'govee-h6870-engine[h6870]'
 bundle-env/bin/python -I -m pip check
 bundle-env/bin/python -I - <<'PY'
 import asyncio
@@ -339,6 +342,8 @@ from tempfile import TemporaryDirectory
 import govee_h6870
 from govee_h6870 import bridges as bundled_bridges
 import govee_h6870_bridges as standalone_bridges
+import hue_area_control as standalone_hue
+from govee_h6870 import hue_control as bundled_hue
 import govee_h6870.protocol as bundled
 import govee_h6870_control as standalone
 from govee_h6870 import engine as bundled_engine
@@ -350,11 +355,11 @@ import govee_h6870_rendering as standalone_rendering
 from govee_h6870_rendering.audio_features import AudioState as StandaloneAudio
 from govee_h6870_rendering.spatial import STREAM_EFFECTS
 
-distributions = ("govee-h6870", "govee-h6870-control", "govee-h6870-rendering", "govee-h6870-engine", "govee-h6870-bridges")
+distributions = ("govee-h6870", "govee-h6870-control", "govee-h6870-rendering", "govee-h6870-engine", "govee-h6870-bridges", "hue-area-control")
 for a, b in combinations(distributions, 2):
     assert set(distribution_files(a)).isdisjoint(distribution_files(b)), (a, b)
 for package in (govee_h6870, bundled, standalone, bundled_rendering, standalone_rendering, bundled_engine,
-                standalone_engine, bundled_bridges, standalone_bridges):
+                standalone_engine, bundled_bridges, standalone_bridges, bundled_hue, standalone_hue):
     for name in ("pyproject.toml", "README.md", "LICENSE"):
         assert not files(package).joinpath(name).is_file(), (package.__name__, name)
 assert standalone_rendering.PALETTES == bundled_rendering.PALETTES == standalone.PALETTES == bundled.PALETTES
@@ -372,7 +377,7 @@ def payload(root, prefix=""):
             result.update(payload(entry, path + "/"))
     return result
 
-for library, packaged in ((standalone, bundled), (standalone_rendering, bundled_rendering)):
+for library, packaged in ((standalone, bundled), (standalone_rendering, bundled_rendering), (standalone_hue, bundled_hue)):
     assert payload(files(library)) == payload(files(packaged)), library.__name__
 
 assert bundled_engine.__all__ == standalone_engine.__all__
@@ -552,13 +557,16 @@ assert engine.DriverRegistry().enabled_builtins == {"virtual"}
 assert bridges._bindings.EngineRuntime is engine.EngineRuntime
 assert bridges._bindings.AudioState is engine.AudioState is AudioState
 PY
-  "$python_bin" -I -m pip install --no-index --find-links "$mode-dist" govee-h6870 'govee-h6870-engine[h6870]'
+  "$python_bin" -I -m pip install --no-index --find-links "$mode-dist" govee-h6870 hue-area-control 'govee-h6870-engine[h6870]'
   "$python_bin" -I -m pip check
   "$python_bin" -I - <<'PY'
 import govee_h6870_bridges as bridges
 import govee_h6870_control as control
 import govee_h6870_engine as engine
 from govee_h6870_engine import protocol
+import hue_area_control
+from govee_h6870 import hue_control
+assert hue_area_control.__all__ == hue_control.__all__
 from govee_h6870 import bridges as app_bridges, engine as app_engine, protocol as app_protocol
 
 assert engine.DriverRegistry().enabled_builtins == {"virtual", "h6870"}
@@ -572,4 +580,4 @@ assert bridges._bindings.AudioState is engine.AudioState
 assert app_engine.AudioState is not engine.AudioState
 PY
 done
-echo "Verified control, rendering, engine and bridges with and without H6870, and the application bundle."
+echo "Verified Hue and H6870 control, rendering, engine and bridges with and without H6870, and the application bundle."

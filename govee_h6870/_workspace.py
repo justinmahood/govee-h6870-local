@@ -5,6 +5,7 @@ from pathlib import Path
 # Each entry is a direct child of govee_h6870. Its directory must match
 # the child's name because checkout imports search the directory's parent.
 PACKAGE_DIRS = {
+    "govee_h6870.hue_control": "packages/hue-control/src/hue_control",
     "govee_h6870.protocol": "packages/govee-h6870-control/src/protocol",
     "govee_h6870.rendering": "packages/rendering/src/rendering",
     "govee_h6870.server": "apps/server/src/server",

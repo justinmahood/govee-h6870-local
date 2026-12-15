@@ -83,6 +83,10 @@ Strands and groups [validate a command](../packages/engine/src/govee_h6870_engin
 
 Use `{"stop_effect": true}` to restore the last solid color or white temperature. The aliases `{"effect": "Off"}` and `{"scene": null}` do the same. A stop command can include a new RGB or Kelvin value to use instead. A group remembers its last solid mode across restarts.
 
+## Display geometry
+
+A device snapshot's `display_type` is `strand`, `point`, `strip` or `area`. `GET /api/groups/{id}/map` reports a group's members' types in `member_display_types`. Read `GET /api/devices/{id}/map` for coordinates in frame order. A `source` of `driver` means the driver supplied the layout. For a [Hue Entertainment area](HUE.md) each pixel represents a channel, ordered by ascending channel ID.
+
 ## Device registration and discovery
 
 The `drivers` array in `GET /api/drivers`, `GET /api/info` and WebSocket snapshots

@@ -15,11 +15,13 @@ dependencies = []
 [project.optional-dependencies]
 server = ["aiohttp>=3.9,<4.0", "zeroconf>=0.131.0"]
 sendspin = ["aiosendspin>=13.0.0,<14.0"]
+hue = ["hue-entertainment>=0.7,<0.8"]
 ble = ["bleak>=0.22", "cryptography>=42.0"]
 all = [
     "aiohttp>=3.9,<4.0",
     "zeroconf>=0.131.0",
     "aiosendspin>=13.0.0,<14.0",
+    "hue-entertainment>=0.7,<0.8",
     "bleak>=0.22",
     "cryptography>=42.0",
 ]
@@ -48,7 +50,7 @@ cache-keys = [
 ]
 
 [tool.uv.workspace]
-members = ["packages/rendering", "packages/govee-h6870-control", "packages/engine", "packages/bridges"]
+members = ["packages/rendering", "packages/govee-h6870-control", "packages/engine", "packages/bridges", "packages/hue-control"]
 
 [tool.uv.sources]
 govee-h6870-engine = { workspace = true }
@@ -65,6 +67,7 @@ packages = [
     "govee_h6870.bridges",
     "govee_h6870.effects",
     "govee_h6870.engine",
+    "govee_h6870.hue_control",
     "govee_h6870.protocol",
     "govee_h6870.rendering",
     "govee_h6870.scenes",
@@ -75,4 +78,5 @@ packages = [
 govee_h6870 = ["py.typed", "bridges/py.typed"]
 "govee_h6870.server" = ["static/*.html", "static/*.css", "static/*.js", "static/*.svg"]
 "govee_h6870.protocol" = ["py.typed", "scenes_h6870_raw.json"]
+"govee_h6870.hue_control" = ["py.typed"]
 "govee_h6870.rendering" = ["py.typed"]

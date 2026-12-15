@@ -1,7 +1,7 @@
 """Headless lighting runtime, driver registration, configuration and arbitration."""
 
 from .._async import drain
-from ..devices import CalibrationLayout, DeviceCapabilities, DeviceDriver
+from ..devices import CalibrationLayout, DeviceCapabilities, DeviceDriver, DisplayLayout
 from ..rendering import Frame, FrameOutput, RGB, check_frame_size
 from ..rendering.audio_features import AudioState, SPECTRUM_BINS
 from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource, SourceLease
@@ -36,6 +36,7 @@ __all__ = [
     "DeviceControl",
     "DeviceDriver",
     "DeviceManager",
+    "DisplayLayout",
     "DriverConfig",
     "DriverDiscovery",
     "DriverFactory",

@@ -15,11 +15,11 @@ uv run --locked --all-packages ./scripts/check_packages.sh
 If your default interpreter is Python 3.11, select a newer one with
 `uv sync --locked --all-packages --python 3.12`.
 
-The workspace installs all five distributions in editable mode.
+The workspace installs all six distributions in editable mode.
 The development group includes the server extra and test and build tools. The lock covers
 all extras, including Sendspin, which requires Python 3.12 or newer. Run `uv lock` after
 changing dependencies or workspace members and commit `uv.lock` alongside the change.
-The package checks also build and test all five wheels in isolated environments. Home Assistant Core tests run when Core is installed.
+The package checks also build and test all six wheels in isolated environments. Home Assistant Core tests run when Core is installed.
 
 For a pip-only installation, the application and libraries still support Python 3.11+
 without Sendspin. Install the server extras to run the tests with unittest.
@@ -43,14 +43,14 @@ For WLED performance changes, run `PYTHONPATH=. python scripts/benchmark_wled.py
 
 Run `python -m unittest discover -s tests -p 'test_control.py' -v` for offline packet and catalog tests. Use `-p 'test_rendering.py'` for portable effects and layouts, or `-p 'test_outputs.py'` for bundled device capabilities and hardware mapping. Run `python -B -S -m unittest discover -s tests -p 'test_headless.py'` to exercise the embedded engine without site packages. Use `-p 'test_events.py'` for subscription delivery, slow readers and shutdown.
 
-For packaging changes, build all five wheels from their source distributions and test them in fresh environments.
+For packaging changes, build all six wheels from their source distributions and test them in fresh environments.
 
 ```bash
 python -m pip install build "setuptools>=77" wheel
 ./scripts/check_packages.sh
 ```
 
-The script uses the same [application staging script](scripts/stage_bundle.sh) as local Home Assistant deployment. It builds with the current Python tools and resolves dependencies from local wheels. It tests control and rendering separately and runs `test_engine_consumer.py` and the external RGB driver example against the standalone engine before and after installing its `h6870` extra, and against the application bundle. It checks for file collisions when all five distributions are installed together and runs the [standalone streaming example](examples/standalone_engine.py) in that environment too.
+The script uses the same [application staging script](scripts/stage_bundle.sh) as local Home Assistant deployment. It builds with the current Python tools and resolves dependencies from local wheels. It tests both control packages and rendering separately and runs `test_engine_consumer.py` and the external RGB driver example against the standalone engine before and after installing its `h6870` extra, and against the application bundle. It checks for file collisions when all six distributions are installed together and runs the [standalone streaming example](examples/standalone_engine.py) in that environment too.
 
 To inspect the Python build context, run `./scripts/stage_bundle.sh DEST`
 with a new or empty destination directory outside the source trees. Add
@@ -87,7 +87,7 @@ keeps the legacy server launcher and its own compatibility exports. Its
 [build command](setup.py) and [checkout imports](govee_h6870/_workspace.py) share a
 source map so they use the same runtime files. The packaging checks exercise
 both default and strict editable installs. They start with the application in
-one environment and the standalone bridges in another, then install all five
+one environment and the standalone bridges in another, then install all six
 projects together and check which engine each bridge uses.
 
 In a fresh environment use `python -m pip install -e ./packages/rendering -e ./packages/engine -e ./packages/bridges` to test the standalone engine and bridges without control. The root application still supports `pip install -e ".[server]"`.

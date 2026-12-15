@@ -162,7 +162,7 @@ class ManagedDevice:
         self._baseline: dict[str, Any] | None = None
         self._last_live_frame: float = 0.0
 
-        # 3D coordinates (camera map if present, else parametric cone spiral)
+        # Resolve the geometry once, outside the frame loop.
         self._captures: list[dict[str, Any]] = []
         self._calibration_revision = 0
         self._map_meta: dict[str, Any] = {}
@@ -225,8 +225,21 @@ class ManagedDevice:
     def map_file(self) -> Path:
         return self.data_dir / f"map_{self.id}.json"
 
+    @property
+    def display_type(self) -> str:
+        layout = self.capabilities.display_layout
+        return layout.kind if layout else "strand"
+
+    def _default_points(self) -> list[Point3D]:
+        layout = self.capabilities.display_layout
+        if layout is not None:
+            return list(layout.points)
+        return generate_cone_spiral(self._output.pixel_count, turns=self.turns, top_down=self.top_down)
+
     def _load_points_3d(self) -> list[Point3D]:
-        if self.map_file.is_file():
+        if self.map_file.is_file() and (
+            self.capabilities.display_layout is None or calibration_layout_for(self.capabilities) is not None
+        ):
             try:
                 data = json.loads(self.map_file.read_text(encoding="utf-8"))
                 layout = calibration_layout_for(self.capabilities)
@@ -239,7 +252,7 @@ class ManagedDevice:
                 _LOGGER.warning("Failed loading camera map %s: %s", self.map_file, exc)
         self.has_camera_map = False
         self._map_meta = {}
-        return generate_cone_spiral(self._output.pixel_count, turns=self.turns, top_down=self.top_down)
+        return self._default_points()
 
     @property
     def reachable(self) -> bool:
@@ -426,6 +439,7 @@ class ManagedDevice:
             "ip": self.ip,
             "sku": self.sku,
             "driver": self.driver_type,
+            "display_type": self.display_type,
             "capabilities": controls,
             "reachable": self.reachable,
             "last_seen": self.last_seen,
@@ -533,7 +547,12 @@ class ManagedDevice:
             with self._io_lock:
                 if not pacer.stopped:
                     self._output.ensure_stream(self.brightness)
-                    if not pacer.stopped:
+                    if pacer.stopped:
+                        try:
+                            self._output.stop_stream()
+                        except OSError as exc:
+                            _LOGGER.warning("Could not stop %s stream after cancel: %s", self.id, exc)
+                    else:
                         self._output.write_frame(leds)
             return 0.0
 
@@ -1233,7 +1252,7 @@ class ManagedDevice:
         if self.map_file.is_file():
             self.map_file.unlink()
         self._calibration_revision += 1
-        self.points_3d = generate_cone_spiral(self._output.pixel_count, turns=self.turns, top_down=self.top_down)
+        self.points_3d = self._default_points()
         self._map_meta = {}
         self.has_camera_map = False
         self._notify()
@@ -1254,7 +1273,8 @@ class ManagedDevice:
         return {
             "device_id": self.id,
             "name": self.name,
-            "source": "camera" if self.has_camera_map else "cone",
+            "display_type": self.display_type,
+            "source": "camera" if self.has_camera_map else ("driver" if self.capabilities.display_layout else "cone"),
             "has_camera_map": self.has_camera_map,
             "led_count": len(leds),
             **camera_metadata(self._map_meta),
@@ -1304,8 +1324,8 @@ class ManagedDevice:
             if td_val != self.top_down:
                 self.top_down = td_val
                 geometry_changed = True
-        if geometry_changed and not self.has_camera_map:
-            self.points_3d = generate_cone_spiral(self._output.pixel_count, turns=self.turns, top_down=self.top_down)
+        if geometry_changed and not self.has_camera_map and self.capabilities.display_layout is None:
+            self.points_3d = self._default_points()
             if self._owner is None and self.mode == "stream" and self.effect:
                 self._start_stream(self.effect)
         return self.to_dict()
@@ -1319,11 +1339,19 @@ class ManagedDevice:
         self._command_check = None
         self._speech_override = None
         self._clear_owner()
+        thread = self._stream_thread
         try:
             self._stop_stream()
+        except TimeoutError:
+            _LOGGER.warning("Timed out waiting for %s stream worker during close; waiting for I/O lock", self.id)
         finally:
-            with self._io_lock:
-                self._output.close()
+            try:
+                with self._io_lock:
+                    self._output.close()
+            finally:
+                if thread is not None and thread.is_alive():
+                    thread.join(timeout=1.5)
+                self._stream_thread = None
 
 
 # Preserve direct construction and isinstance checks for existing applications.

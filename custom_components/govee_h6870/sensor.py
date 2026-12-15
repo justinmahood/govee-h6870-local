@@ -191,11 +191,11 @@ class H6870MusicStatusSensor(H6870EngineEntity, SensorEntity):
 
 
 class H6870GeometryMapSensor(H6870EngineEntity, SensorEntity):
-    """Diagnostic sensor indicating whether 3D effects use a calibrated camera map or cone spiral."""
+    """Report the current source of the display's 3D coordinates."""
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_device_class = SensorDeviceClass.ENUM
-    _attr_options = ["cone", "camera"]
+    _attr_options = ["cone", "camera", "driver"]
     _attr_translation_key = "geometry_map"
 
     def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
@@ -204,8 +204,10 @@ class H6870GeometryMapSensor(H6870EngineEntity, SensorEntity):
 
     @property
     def icon(self) -> str:
-        return "mdi:camera-iris" if self.native_value == "camera" else "mdi:cone"
+        return {"camera": "mdi:camera-iris", "driver": "mdi:vector-polyline"}.get(self.native_value, "mdi:cone")
 
     @property
     def native_value(self) -> str:
-        return "camera" if self._dev.get("has_camera_map") else "cone"
+        if self._dev.get("has_camera_map"):
+            return "camera"
+        return "driver" if self._dev.get("display_type") in ("point", "strip", "area") else "cone"

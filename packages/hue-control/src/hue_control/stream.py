@@ -1,0 +1,67 @@
+"""One explicitly acquired Hue Entertainment session, for use from a worker thread."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+
+from .bridge import Area, HueBridge, HueError
+
+
+class HueStream:
+    """One RGB pixel per channel. The caller serializes open, write and close."""
+
+    def __init__(self, bridge: HueBridge, area: Area):
+        try:
+            from hue_entertainment import HueDtlsStreamer, LightColorCommand
+        except ImportError:
+            raise HueError("Hue streaming requires the hue-entertainment dependency") from None
+        self._bridge = bridge
+        self._area = area
+        self._command = LightColorCommand
+        self._sender = HueDtlsStreamer()
+        self._owner: str | None = None
+
+    @property
+    def connected(self) -> bool:
+        return self._owner is not None and self._sender.is_connected
+
+    def open(self, *, force: bool = False) -> None:
+        if self.connected and not force:
+            return
+        self.close()
+        key = self._bridge.pairing
+        self._owner = self._bridge.start(self._area)
+        try:
+            self._sender.connect(key.host, key.username, key.clientkey, self._area.id)
+        except Exception:
+            self.close()
+            raise HueError("Hue Entertainment handshake failed") from None
+
+    def write(self, frame: Sequence[tuple[int, int, int]], brightness: int = 100) -> None:
+        if not self.connected:
+            raise HueError("Hue Entertainment stream is not connected")
+        if len(frame) != len(self._area.channels) or type(brightness) is not int or not 1 <= brightness <= 100:
+            raise ValueError("Invalid Hue frame length or brightness")
+        commands = []
+        for channel, rgb in zip(self._area.channels, frame):
+            if len(rgb) != 3 or any(type(v) is not int or not 0 <= v <= 255 for v in rgb):
+                raise ValueError("Expected RGB bytes")
+            commands.append(self._command(channel.id, *((v * 257 * brightness + 50) // 100 for v in rgb)))
+        try:
+            self._sender.send_colors(commands)
+        except Exception:
+            raise HueError("Hue Entertainment frame send failed") from None
+
+    def close(self) -> None:
+        if self._owner is not None:
+            owner = self._owner
+            try:
+                try:
+                    self._sender.disconnect()
+                except Exception:
+                    raise HueError("Hue Entertainment disconnect failed") from None
+            finally:
+                try:
+                    self._bridge.stop(self._area, owner)
+                finally:
+                    self._owner = None

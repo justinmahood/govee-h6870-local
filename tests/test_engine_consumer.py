@@ -38,6 +38,53 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             devices=[{"driver": "virtual", "device_id": "desk", "pixel_count": 12}],
         )
 
+    def test_display_layouts_require_one_valid_position_per_pixel(self):
+        xyz = [[0, 0, 0.5]]
+        layout = engine.DisplayLayout("point", xyz)
+        xyz[0][0] = 1
+        self.assertEqual(layout.points, ((0, 0, 0.5),))
+        with self.assertRaises(ValueError):
+            engine.DeviceCapabilities(2, display_layout=layout)
+        for kind, points in (("tree", xyz), ("point", xyz * 2), ("area", []), ("strip", [(0, 1)]),
+                             ("area", [(True, 0, 0)]), ("area", [(0, 0, -1)]),
+                             ("area", [(float("nan"), 0, 1)]), ("area", [(0, float("inf"), 1)])):
+            with self.subTest(kind=kind, points=points), self.assertRaises(ValueError):
+                engine.DisplayLayout(kind, points)
+
+    async def test_display_geometry_survives_edits_restart_and_group_composition(self):
+        registry = engine.DriverRegistry()
+        layouts = {
+            "lamp": engine.DisplayLayout("point", ((0, 0, 0.5),)),
+            "shelf": engine.DisplayLayout("strip", ((-1, 0, 0), (1, 0, 0))),
+            "room": engine.DisplayLayout("area", ((-1, 1, 0), (0, 0, 0.5), (1, -1, 1))),
+        }
+
+        def create(config):
+            layout = layouts[config.device_id]
+            return VirtualDriver(len(layout.points), display_layout=layout)
+
+        registry.register("display", create)
+        self.config.devices.extend({"driver": "display", "device_id": key} for key in layouts)
+        async with engine.EngineRuntime(self.config, drivers=registry) as runtime:
+            self.assertEqual((await runtime.devices["desk"].map_info())["source"], "cone")
+            for key, layout in layouts.items():
+                target = runtime.devices[key]
+                self.assertEqual((await target.snapshot())["display_type"], layout.kind)
+                await target.update_config({"turns": 6, "top_down": True})
+                await target.reset_calibration(clear_saved=True)
+                info = await target.map_info()
+                self.assertEqual(info["source"], "driver")
+                self.assertEqual(tuple((p["x"], p["y"], p["z"]) for p in info["leds"]), layout.points)
+            group = await runtime.create_group(name="Mixed", member_ids=["lamp", "shelf", "room", "desk"])
+            info = await group.map_info()
+            self.assertEqual(info["member_display_types"], ["point", "strip", "area", "strand"])
+            self.assertEqual(info["led_count"], 18)
+            self.assertEqual(info["leds"][0]["z"], 0.125)
+            self.assertEqual(info["leds"][5]["z"], 0.75)
+        self.config.devices.clear()
+        async with engine.EngineRuntime(self.config, drivers=registry) as runtime:
+            self.assertEqual((await runtime.devices["room"].map_info())["leds"][2]["y"], -1.0)
+
     async def test_registration_fields_are_immutable_and_checked_before_callbacks(self):
         registry = engine.DriverRegistry()
         fields = [

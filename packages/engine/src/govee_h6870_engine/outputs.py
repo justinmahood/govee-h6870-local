@@ -5,7 +5,7 @@ from typing import Any
 
 from ._installation import CONTROL_AVAILABLE
 from ._legacy_calibration import calibration_layout_for as calibration_layout_for
-from .devices import DeviceCapabilities
+from .devices import DeviceCapabilities, DisplayLayout
 from .rendering import Frame, RGB, VirtualOutput, check_frame_size
 
 if CONTROL_AVAILABLE:
@@ -40,9 +40,11 @@ class VirtualDriver:
     Readers can sample the display concurrently with stream and control writes.
     """
 
-    def __init__(self, pixel_count: int, *, reverse: bool = False) -> None:
+    def __init__(
+        self, pixel_count: int, *, reverse: bool = False, display_layout: DisplayLayout | None = None,
+    ) -> None:
         self._lock = threading.Lock()
-        self._capabilities = DeviceCapabilities(pixel_count)
+        self._capabilities = DeviceCapabilities(pixel_count, display_layout=display_layout)
         self._reverse = bool(reverse)
         self._output = VirtualOutput(pixel_count)
         self._on = False

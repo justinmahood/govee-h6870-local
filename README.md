@@ -19,7 +19,9 @@ Control **Govee H6870 Christmas Sparkle String Lights** over your LAN with the s
 | Music and announcements | Use Music Assistant via Sendspin, WLED AudioSync, or [Talking Tree](docs/HOME_ASSISTANT.md#talking-tree) with a speaker and a text-to-speech voice. |
 | An external sequencer | Send DDP or Art-Net frames to the engine from tools such as xLights or LedFx. [Virtual WLED](docs/USER_GUIDE.md#connect-an-external-sender) lets WLED clients control the engine. |
 
-**Hardware support.** The built-in physical driver targets the H6870. Its 250 LEDs use 243 independent addresses during LAN streaming because seven pairs near the ends share colors. Send the engine **250 RGB pixels** per H6870. It handles the [mapping](docs/PROTOCOL.md#datagram-size-and-pixel-mapping).
+**Govee H6870.** The built-in physical driver targets the H6870. Its 250 LEDs use 243 independent addresses during LAN streaming because seven pairs near the ends share colors. Send the engine **250 RGB pixels** per H6870. It handles the [mapping](docs/PROTOCOL.md#datagram-size-and-pixel-mapping).
+
+**Philips Hue (experimental).** The [standalone Hue driver](docs/HUE.md) can treat color bulbs and strips in an existing Entertainment area as one display. The bridge supplies the positions and channel count. Static colors and live effects work through separate local connections.
 
 > **Network access** — Keep the engine on a trusted LAN. Direct HTTP and WebSocket connections have no built-in authentication, even when you use Home Assistant Ingress.
 
@@ -65,6 +67,7 @@ python examples/standalone_engine.py
 | Choose a component | Use it to |
 | --- | --- |
 | [Control](packages/govee-h6870-control/README.md) | Discover an H6870, send LAN commands, encode scenes or use optional BLE. |
+| [Hue area control](packages/hue-control/README.md) | Pair a Philips Hue Bridge, inspect Entertainment areas and send RGB frames. |
 | [Rendering](packages/rendering/README.md) | Generate RGB frames from geometry, audio and presets using the standard library. |
 | [Engine](packages/engine/README.md) | Manage devices, groups, timing, storage and [custom drivers](docs/ARCHITECTURE.md#register-an-application-driver). |
 | [Bridges](packages/bridges/README.md) | Add DDP, Art-Net, WLED and Sendspin to an embedded engine. |

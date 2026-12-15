@@ -17,6 +17,7 @@ members = [
     "govee-h6870-control",
     "govee-h6870-engine",
     "govee-h6870-rendering",
+    "hue-area-control",
 ]
 
 [[package]]
@@ -623,11 +624,15 @@ all = [
     { name = "aiosendspin" },
     { name = "bleak" },
     { name = "cryptography" },
+    { name = "hue-entertainment" },
     { name = "zeroconf" },
 ]
 ble = [
     { name = "bleak" },
     { name = "cryptography" },
+]
+hue = [
+    { name = "hue-entertainment" },
 ]
 sendspin = [
     { name = "aiosendspin" },
@@ -656,10 +661,12 @@ requires-dist = [
     { name = "bleak", marker = "extra == 'ble'", specifier = ">=0.22" },
     { name = "cryptography", marker = "extra == 'all'", specifier = ">=42.0" },
     { name = "cryptography", marker = "extra == 'ble'", specifier = ">=42.0" },
+    { name = "hue-entertainment", marker = "extra == 'all'", specifier = ">=0.7,<0.8" },
+    { name = "hue-entertainment", marker = "extra == 'hue'", specifier = ">=0.7,<0.8" },
     { name = "zeroconf", marker = "extra == 'all'", specifier = ">=0.131.0" },
     { name = "zeroconf", marker = "extra == 'server'", specifier = ">=0.131.0" },
 ]
-provides-extras = ["server", "sendspin", "ble", "all"]
+provides-extras = ["server", "sendspin", "hue", "ble", "all"]
 
 [package.metadata.requires-dev]
 dev = [
@@ -740,6 +747,34 @@ provides-extras = ["h6870"]
 name = "govee-h6870-rendering"
 version = "0.1.0"
 source = { editable = "packages/rendering" }
+
+[[package]]
+name = "hue-area-control"
+version = "0.1.0"
+source = { editable = "packages/hue-control" }
+
+[package.optional-dependencies]
+streaming = [
+    { name = "hue-entertainment" },
+]
+
+[package.metadata]
+requires-dist = [{ name = "hue-entertainment", marker = "extra == 'streaming'", specifier = ">=0.7,<0.8" }]
+provides-extras = ["streaming"]
+
+[[package]]
+name = "hue-entertainment"
+version = "0.7.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "aiohttp" },
+    { name = "cryptography" },
+    { name = "zeroconf" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/52/da/953a8ebf2056ee280162234d53565e57548e7e5fb97ace561be7ae6322c9/hue_entertainment-0.7.0.tar.gz", hash = "sha256:0e46fd2674518d4f8ac5e8a70a405a4007758a137a4e8d111efde984788dcfc1", size = 80258, upload-time = "2026-12-11T23:53:27.076Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/7c/db/39685df350d6663469042dac97c73a406abdaab014861ed9690dd1b9fa7f/hue_entertainment-0.7.0-py3-none-any.whl", hash = "sha256:fd02fde454ef33ed4cf29fc8bfb8b94d9dbfa8efb3edb2a4d2322ca370d84e15", size = 53935, upload-time = "2026-12-11T23:53:25.884Z" },
+]
 
 [[package]]
 name = "idna"

@@ -114,6 +114,29 @@ Use `options=[]` for a driver with no settings. Omit the declaration for drivers
 that accept arbitrary JSON objects, including nested data. Keep private credentials
 in the host. Persisted options are plain text.
 
+## Display layouts
+
+Use `DisplayLayout` to describe what a frame illuminates. A `point` has one
+position, a `strip` connects positions in order and an `area` can contain
+independent lights anywhere in a room. Pass one position per logical
+pixel in frame order. The renderer uses x and y from −1 to 1 and height z
+from 0 to 1. A strand without an explicit layout keeps the cone default.
+
+```python
+from govee_h6870_engine import DisplayLayout
+from govee_h6870_engine.outputs import VirtualDriver
+
+room = DisplayLayout("area", ((-1, 0, 0.3), (0, 1, 0.8), (1, 0, 0.3)))
+output = VirtualDriver(3, display_layout=room)
+```
+
+Other drivers supply the layout in `DeviceCapabilities(display_layout=...,
+pixel_count=...)`. The driver provides it again at startup. A saved camera
+map on a calibration-capable driver takes priority. Clearing that map
+restores the driver's positions. Snapshots expose `display_type` and the
+map endpoint returns coordinates. Groups compose these same points and
+preserve the frame ranges of the members.
+
 ## Camera support
 
 A driver that supports camera scans can declare its address order with
