@@ -563,3 +563,18 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
         driver.ensure_stream(80)
         self.bridge.start.assert_called_once_with(updated_area)
         driver.close()
+
+    async def test_set_rgb_keeps_brightness_independent_of_rgb_to_xy_value(self):
+        # Pure blue has low CIE luminance Y (~0.0722); readback fixtures keep brightness separate.
+        sys.modules["hue_entertainment.color"].rgb_to_xy.return_value = (0.15, 0.06, 0.0722)
+        app = self.app()
+        async with TestClient(TestServer(app)):
+            desk = next(d for d in app[KEY_RUNTIME].manager.devices.values() if d.name == "Desk")
+            async with asyncio.timeout(3):
+                while not desk.reachable:
+                    await asyncio.sleep(.01)
+            self.states[DESK.id] = hue.LightState(True, 80.0, (0.15, 0.06))
+            await asyncio.to_thread(desk.apply_command, {"brightness": 80, "rgb": [0, 0, 255]})
+            self.bridge.set_light.assert_called_with(DESK, on=True, brightness=80.0, xy=(0.15, 0.06))
+            await asyncio.to_thread(desk.poll_status_once)
+            self.assertEqual(desk.brightness, 80)

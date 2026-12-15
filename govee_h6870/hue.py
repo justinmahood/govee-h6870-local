@@ -157,8 +157,9 @@ class _HueDriver:
         if value == 0:
             self._set_lights(on=False)
         else:
+            bri = level if self._readback else level * value
             self._set_lights(
-                on=True, brightness=min(100.0, max(0.1, level * value)), xy=(x, y),
+                on=True, brightness=min(100.0, max(0.1, bri)), xy=(x, y),
             )
         self._solid_value = value
         self._brightness = level
