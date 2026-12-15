@@ -292,7 +292,6 @@ class TestHueArea(unittest.TestCase):
             self.assertIs(hue.stream._sender_type(), sdk.HueDtlsStreamer)
 
     def test_finish_native_xy_keeps_xy_mode_and_encoding_for_late_sender_ticks(self):
-        import importlib
         import types
 
         class FakeColorMode:
@@ -332,13 +331,16 @@ class TestHueArea(unittest.TestCase):
         fake_dtls._DtlsConnection = object
 
         mod_name = hue.__name__ + "._dtls"
-        prev = sys.modules.pop(mod_name, None)
-        try:
+        # A submodule import also assigns the child on the parent package.
+        # Restore both references so later tests patch the actual transport.
+        prev = sys.modules.get(mod_name)
+        with patch.object(hue, "_dtls", None, create=True):
             with patch.dict(sys.modules, {
                 "hue_entertainment": fake_sdk,
                 "hue_entertainment.constants": fake_constants,
                 "hue_entertainment.dtls": fake_dtls,
             }), patch("time.sleep"):
+                sys.modules.pop(mod_name, None)
                 adapter = importlib.import_module(mod_name)
                 sender = adapter.HueSender()
                 # Plain RGB commands always delegate to super(), even in XY mode.
@@ -355,10 +357,9 @@ class TestHueArea(unittest.TestCase):
                 encoded = b"".join(sender._encode_channel(cmd) for cmd in sender.sent[-1])
                 self.assertEqual(encoded, bytes.fromhex("00 800040008000 07 400080000000"))
                 self.assertEqual(sender.super_encoded, [rgb_cmd])
-        finally:
-            sys.modules.pop(mod_name, None)
-            if prev is not None:
-                sys.modules[mod_name] = prev
+        self.assertIs(sys.modules.get(mod_name), prev)
+        self.assertIs(getattr(hue, "_dtls", None), prev)
+        self.assertEqual(hasattr(hue, "_dtls"), prev is not None)
 
     def test_stream_refuses_writes_after_finish(self):
         stream = self.stream()
