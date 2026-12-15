@@ -12,6 +12,7 @@ from unittest.mock import Mock, patch
 from govee_h6870.devices import DeviceCapabilities
 from govee_h6870.effects.audio import AudioState, DEFAULT_VISUALIZER
 from govee_h6870.engine.device_manager import DeviceManager
+from govee_h6870.engine.display_assembly import DisplayAssembly, _sanitize_offsets
 from govee_h6870.outputs import H6870Output
 
 
@@ -121,15 +122,51 @@ class TestGroupRuntime(unittest.TestCase):
                 self.manager.update_group(self.gid, edit)
         self.assertIs(self.group.assembly, original)
         self.manager.update_group(self.gid, edit)
-        self.assertEqual(original.device_ids, self.ids)
+        self.assertEqual(original.device_ids, tuple(self.ids))
         self.assertEqual(self.group.assembly.storage_fields(), edit)
         self.assertEqual(self.group.layout_snapshot().devices, [self.right, self.left])
         self.group.to_storage_dict()["offsets"][self.left.id][0] = 7
+        self.group.to_dict()["offsets"][self.left.id][0] = 9
+        self.group.offsets[self.left.id][0] = 8
+        self.group.member_ids.append("extra")
         self.assertEqual(self.group.assembly.storage_fields(), edit)
+        with self.assertRaises(TypeError):
+            self.group.assembly.offsets["extra"] = (0.0, 0.0, 0.0)
+        with self.assertRaises(TypeError):
+            self.group.assembly.map_meta["extra"] = 1
         self.manager.close_all()
         restored = self.start().groups[self.gid]
         self.assertEqual(restored.assembly.storage_fields(), edit)
         self.assertEqual(restored.points_3d, self.group.assembly.layout([self.right, self.left]).points_3d())
+
+    def test_sanitize_offsets_rejects_non_finite_and_bool_values(self):
+        sanitized = _sanitize_offsets({
+            "valid": [25, -25, 1.2346],
+            "nan": [float("nan"), 0, 0],
+            "pos_inf": [0, float("inf"), 0],
+            "neg_inf": [0, 0, float("-inf")],
+            "str_nan": ["nan", 0, 0],
+            "bool_true": [True, 0, 0],
+            "bool_false": [0, False, 0],
+        })
+        self.assertEqual(sanitized, {"valid": (20.0, -20.0, 1.235)})
+
+    def test_display_assembly_layout_falls_back_when_devices_are_reordered(self):
+        total = self.left.capabilities.pixel_count + self.right.capabilities.pixel_count
+        joint = [(float(i), 1.0, 2.0) for i in range(total)]
+        meta = {"method": "test", "observed_views": [2] * total}
+        assembly = DisplayAssembly.build(
+            "pair", self.ids, "joint_camera_map", None, (joint, meta),
+        )
+        joint[0] = (99.0, 99.0, 99.0)
+        meta["observed_views"][0] = 99
+        self.assertEqual(assembly.joint_points[0], (0.0, 1.0, 2.0))
+        self.assertEqual(assembly.map_meta["observed_views"][0], 2)
+        self.assertEqual(assembly.layout([self.left, self.right]).points_3d(), list(assembly.joint_points))
+        reordered = assembly.layout([self.right, self.left])
+        self.assertIsNone(reordered.joint_points)
+        fallback = DisplayAssembly.build("pair", self.ids[::-1], "stacked", None, (None, {}))
+        self.assertEqual(reordered.points_3d(), fallback.layout([self.right, self.left]).points_3d())
 
     def test_solve_releases_group_lock_and_cannot_overwrite_a_new_scan(self):
         entered, release = threading.Event(), threading.Event()
