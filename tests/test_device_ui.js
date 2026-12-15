@@ -949,7 +949,9 @@ function homeTransport(editDisplays = false) {
     const json = data => ({ ok: true, json: async () => data });
     if (url.endsWith('/devices')) return json({ devices });
     if (editDisplays && url.endsWith('/displays') && !body) return json({
-      revision: 'v4', items: [tree, lamp], devices: ['a','b','c','d','e'].map(id => ({
+      revision: 'v4', items: [tree, lamp], devices: [
+        'a', 'b', 'c', 'd', 'e', ...Array.from({length: 20}, (_, i) => 'strip' + i),
+      ].map(id => ({
         name: id === 'b' ? '<strong>Strand</strong>' : id, device_id: id,
         outputs: ['d','e'].includes(id) ? [id] : [id + '0', id + '1'],
       })),
@@ -1880,6 +1882,30 @@ async function exerciseDisplaySetup() {
     check(writes.length === 4 && writes[3].method === 'DELETE' && writes[3].url === edit.url &&
       writes[3].body.revision === 'v4' && writes.every(w => w.url.startsWith('./api/displays')),
       'Expected only display writes');
+
+    // Automatic spacing can exceed the bounds for a manually entered offset.
+    el('combineLights').click();
+    await wait(ready);
+    setName('Outdoor lights');
+    for (let i = 0; i < 20; i++) light('strip' + i).click();
+    const secondX = () => el('assemblyOffsets').querySelectorAll('input')[3];
+    const automatic = secondX().value;
+    secondX().value = -15;
+    secondX().dispatchEvent(new Event('input'));
+    el('resetAssemblyOffsets').click();
+    check(secondX().value === automatic && el('resetAssemblyOffsets').hidden, 'Could not restore spacing');
+    const field = secondX();
+    field.value = 21;
+    field.dispatchEvent(new Event('input'));
+    save.click();
+    check(ready() && el('assemblyOffsets').open && writes.length === 4, 'Invalid manual offset accepted');
+    field.value = -17;
+    field.dispatchEvent(new Event('input'));
+    save.click();
+    await wait(() => !el('displayEditor').open);
+    const wide = writes[4].body.assembly;
+    check(wide.device_ids.length === 20 && Object.keys(wide.offsets).join() === 'strip1' &&
+      wide.offsets.strip1[0] === -17, 'Automatic offsets became manual overrides');
     document.body.dataset.result = 'pass';
   } catch (error) {
     document.body.dataset.result = String(error);

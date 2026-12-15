@@ -34,7 +34,10 @@ function createDisplayEditor(request, refresh, canScan) {
     else if (item && order.value === 'joint_camera_map') hint = 'Using the saved camera scan.';
     get('assemblyHint').textContent = hint;
     get('arrangementField').hidden = pointsOnly();
-    positions.hidden = pointsOnly() || order.value !== 'side_by_side' || !ids.length;
+    const custom = ids.some(id => offsets.has(id));
+    positions.hidden = pointsOnly() || !ids.length || order.value === 'joint_camera_map' ||
+      (order.value !== 'side_by_side' && !custom);
+    get('resetAssemblyOffsets').hidden = !custom;
     save.disabled = busy || !name.value.trim() || ids.length < (item ? 1 : 2) || missing ||
       needsLayout || !!duplicate;
   }
@@ -48,18 +51,23 @@ function createDisplayEditor(request, refresh, canScan) {
     // Automatic side-by-side positions follow ordering until explicitly edited.
     const box = positions.querySelector('div');
     box.replaceChildren();
+    if (pointsOnly()) return validate();
     ids.forEach((id, i) => {
       const row = document.createElement('div');
+      row.toggleAttribute('data-custom', offsets.has(id));
       const label = document.createElement('strong');
       label.textContent = devices.get(id)?.name || 'Missing light';
       row.append(label);
-      const initial = offsets.get(id) || [Number(((i - (ids.length - 1) / 2) * 2.2).toFixed(3)), 0, 0];
+      const x = order.value === 'side_by_side' ? Number(((i - (ids.length - 1) / 2) * 2.2).toFixed(3)) : 0;
+      const initial = offsets.get(id) || [x, 0, 0];
       for (const [axis, text] of ['X', 'Y', 'Z'].entries()) {
         const field = document.createElement('label'), input = document.createElement('input');
         Object.assign(input, {type: 'number', min: '-20', max: '20', step: 'any', required: true, value: initial[axis]});
         input.oninput = () => {
           const values = Array.from(row.querySelectorAll('input'), node => node.valueAsNumber);
           offsets.set(id, values);
+          row.setAttribute('data-custom', '');
+          get('resetAssemblyOffsets').hidden = false;
         };
         field.append(text, input);
         row.append(field);
@@ -131,9 +139,10 @@ function createDisplayEditor(request, refresh, canScan) {
       if (pointsOnly()) {
         Object.assign(data, pointRow(ids.map(id => devices.get(id).outputs[0])));
       } else {
-        const invalid = positions.querySelector('input:invalid');
+        // Only explicit offsets are sent. Automatic positions may exceed ±20.
+        const invalid = positions.querySelector('[data-custom] input:invalid');
         if (invalid) {
-          order.value = 'side_by_side';
+          if (order.value === 'joint_camera_map') order.value = 'side_by_side';
           validate();
           positions.open = true;
           invalid.reportValidity();
@@ -162,7 +171,9 @@ function createDisplayEditor(request, refresh, canScan) {
   get('combineLights').onclick = () => open();
   close.onclick = () => dialog.close();
   reload.onclick = () => open(editing);
-  name.oninput = order.onchange = validate;
+  name.oninput = validate;
+  order.onchange = render;
+  get('resetAssemblyOffsets').onclick = () => { offsets.clear(); render(); };
   save.onclick = () => commit(false);
   remove.onclick = () => commit(true);
   return open;

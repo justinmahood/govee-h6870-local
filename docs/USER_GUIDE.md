@@ -158,7 +158,7 @@ For an animation of your own, [start with a Designer template](PRESETS.md#try-a-
 
 Open **Setup → Devices & maps → Registered Strands & Segment Order**. Check each strand's direction and set **Turns** to the number of wraps on the tree. Use **Top-Down** for a strand wound from the top, or **Reverse** to flip the pixel order. Save the changes and test a moving effect. Use **Facing Angle** under **Control** to rotate the rendered view.
 
-In **Setup → Combine lights into one display**, name the tree and tap each strand in order. Choose a layout and tap **Save display**. For side-by-side strands, **Adjust positions** lets you override their automatic spacing.
+In **Setup → Combine lights into one display**, name the tree and tap each strand in order. Choose a layout and tap **Save display**. For side-by-side strands, **Adjust positions** lets you override their automatic spacing. To clear those adjustments, tap **Restore automatic positions** and save.
 
 | Arrangement | Use it for |
 | --- | --- |
