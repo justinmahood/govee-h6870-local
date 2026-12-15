@@ -31,7 +31,7 @@ Set these options on the add-on's **Configuration** tab.
 
 ### Virtual device
 
-To preview a strand without hardware, choose **Virtual RGB** under **3D Map & Setup**, then inspect the output under **Control**. To configure it here instead, supply a stable lowercase ID and 1–4096 pixels. Omit the IP address. Set `auto_discover: false` to skip startup discovery. Set `builtin_drivers: [virtual]` to disable the Govee driver entirely. If a saved or configured device needs a disabled driver, startup stops and preserves the inventory. Re-enable that driver to resume.
+To preview a strand without hardware, choose **Virtual RGB** under **Setup → Add lights**, then inspect the output under **Control**. To configure it here instead, supply a stable lowercase ID and 1–4096 pixels. Omit the IP address. Set `auto_discover: false` to skip startup discovery. Set `builtin_drivers: [virtual]` to disable the Govee driver entirely. If a saved or configured device needs a disabled driver, startup stops and preserves the inventory. Re-enable that driver to resume.
 
 ~~~yaml
 devices:

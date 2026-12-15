@@ -16,7 +16,10 @@
   let wledState = {};
   let engineInfo = { version: '', ddp_port: 4048, artnet_port: 6454 };
   let palettes = [];
-  let selectedId = null;
+  // A faster /info reply can render an empty picker before the first
+  // inventory snapshot. Resolve the requested target only against that snapshot.
+  let selectedId = new URLSearchParams(location.search).get('target');
+  let inventoryReady = false;
   let wsConnected = false;
   let yawDragging = false;
   let yawTimer = null;
@@ -902,7 +905,7 @@
 
     const scenes = document.querySelector('.tab[data-tab="scenes"]');
     scenes.hidden = !caps.onboard_scenes;
-    if (scenes.hidden && scenes.classList.contains('active')) switchTab('control');
+    if (inventoryReady && scenes.hidden && scenes.classList.contains('active')) switchTab('control');
     const canScan = caps.calibration_pixel_count > 0;
     $('mapGrid').hidden = !caps.pixel_count;
     $('mapGrid').classList.toggle('without-scanner', !canScan && !d?.layout_revision);
@@ -947,7 +950,7 @@
     if (validIds.size) {
       selectedId = validIds.has(prev) ? prev : (devices[0] ? devices[0].id : 'group:' + groups[0].id);
       sel.value = selectedId;
-    } else {
+    } else if (inventoryReady) {
       selectedId = null;
     }
 
@@ -1620,6 +1623,7 @@
         if (msg.version) engineInfo.version = msg.version;
         devices = msg.devices || [];
         groups = msg.groups || [];
+        inventoryReady = true;
         streamEffects = msg.stream_effects || [];
         musicVisualizers = msg.music_visualizers || [];
         sendspinState = msg.sendspin || {};
@@ -3216,9 +3220,26 @@
   const spaces = createSpaces({ relUrl });
   setupMusicTargets(api);
   initQuickSwatches();
-  if (location.hash === '#mapper') switchTab('mapper');
+  if (location.hash === '#designer') switchTab('designer');
+  if (location.hash === '#scenes') switchTab('scenes');
+  if (['#mapper', '#add'].includes(location.hash)) switchTab('mapper');
+  if (location.hash === '#add') {
+    // Keep the form in view as the inventory and map load above Diagnostics.
+    const form = $('driverSetup');
+    $('driverDivider').hidden = true;
+    form.classList.add('card');
+    $('mapGrid').before(form);
+  }
   if (location.hash === '#displays') switchTab('displays');
-  if (location.hash === '#playback' || location.hash === '#spaces') switchTab('spaces');
+  if (['#playback', '#spaces', '#destinations', '#new-space'].includes(location.hash)) switchTab('spaces');
+  if (location.hash === '#destinations') $('musicDestinations').open = true;
+  const back = document.querySelector('.home-link');
+  if (location.hash === '#designer') back.href = './home#create';
+  else if (location.hash === '#destinations' && new URLSearchParams(location.search).has('destination')) {
+    back.href = './home#music';
+  } else if (['#mapper', '#add', '#new-space', '#displays', '#destinations', '#playback', '#spaces'].includes(location.hash)) {
+    back.href = './home#setup';
+  }
 
   api('./api/scenes').then(r => {
     allScenes = r.scenes || [];

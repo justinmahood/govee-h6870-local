@@ -21,7 +21,7 @@ class TestServerUI(AioHTTPTestCase):
         from govee_h6870.engine import server as legacy
 
         self.assertIs(legacy.STATIC_DIR, STATIC_DIR)
-        index = await self.client.get("/")
+        index = await self.client.get("/advanced")
         self.assertEqual(index.status, 200)
         self.assertEqual(index.content_type, "text/html")
         self.assertEqual(index.headers["Cache-Control"], "no-cache")
@@ -36,6 +36,26 @@ class TestServerUI(AioHTTPTestCase):
                 expected = "text/css" if name.endswith(".css") else "application/javascript"
                 self.assertEqual(response.content_type, expected)
                 self.assertEqual(await response.read(), (STATIC_DIR / name).read_bytes())
+
+    async def test_home_uses_ingress_relative_assets_and_links(self):
+        page = await self.client.get("/")
+        self.assertEqual(page.content_type, "text/html")
+        html = await page.text()
+        self.assertEqual(html, await (await self.client.get("/home")).text())
+        self.assertIn('href="./advanced#playback"', html)
+        self.assertIn('href="#setup"', html)
+        self.assertIn('href="#music"', html)
+        self.assertNotIn('id="devSelect"', html)
+        advanced = await (await self.client.get("/?target=group%3Atree")).text()
+        self.assertEqual(advanced, await (await self.client.get("/advanced")).text())
+        self.assertIn('href="./home"', advanced)
+        for name in ("home.css", "home.js", "home_stage.js", "home_library.js", "position_editor.js",
+                     "mapper_live.js", "home_scan.js", "home_survey.js", "home_layout.js",
+                     "home_navigation.js", "home_looks.js"):
+            self.assertIn(f"./static/{name}", html)
+            response = await self.client.get("/static/" + name)
+            self.assertEqual(await response.read(), (STATIC_DIR / name).read_bytes())
+        self.assertEqual((await self.client.get("/static/home.html")).status, 404)
 
     async def test_ui_does_not_install_engine_routes(self):
         for path in ("/api/info", "/ws", "/json", "/static/missing.js", "/static/index.html"):

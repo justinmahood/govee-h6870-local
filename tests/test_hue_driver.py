@@ -477,6 +477,31 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
                     await scan.finish()
             self.assertEqual(self.bridge.stop.call_count, 2)
 
+    async def test_identify_validates_revision_highlights_reversed_output_and_releases(self):
+        channels = tuple(replace(ch, members=((AREA.light_ids[0], i),)) for i, ch in enumerate(AREA.channels))
+        self.bridge.area.return_value = area = replace(AREA, channels=channels)
+        self.bridge.channel_labels.return_value = ("Desk", "Shelf")
+        app, lan = self.mixed_app()
+        url = "/api/devices/" + DEVICE_ID
+        async with TestClient(TestServer(app)) as client:
+            await app[KEY_RUNTIME].devices[DEVICE_ID].command({"brightness": 100})
+            revision = (await (await client.get(url + "/map")).json())["placement"]["revision"]
+            for bad in (True, -1, 2, 0.0):
+                response = await client.post(url + "/identify", json=dict(revision=revision, index=bad))
+                self.assertEqual(response.status, 400)
+            self.assertEqual((await client.post(url + "/identify", json={})).status, 400)
+            stale = await client.post(url + "/identify", json=dict(revision="old", index=0))
+            self.assertEqual(stale.status, 409)
+            self.bridge.start.assert_not_called()
+            response = await client.post(url + "/identify", json=dict(revision=revision, index=0))
+            self.assertEqual(await response.json(), {"ok": True})
+            self.assertEqual(self.sender.send_colors.call_args.args[0], [
+                (2, 0, 0, 0), (9, 180 * 257, 180 * 257, 180 * 257),
+            ])
+            self.bridge.stop.assert_called_once_with(area, "our-app")
+            self.bridge.set_lights.assert_called_with(area, on=False)
+            lan.razer_colors.assert_not_called()
+
     async def test_sendspin_beat_through_bridge_clock_and_both_output_drivers(self):
         self.config.sendspin_enabled = True
         app, lan = self.mixed_app()

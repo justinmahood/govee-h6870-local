@@ -37,6 +37,8 @@ The first check runs roughly 200 ms after a command, with up to two follow-ups a
 
 If only the tree reacts after a restart, open **Playback → Music Assistant**. If your space is connected but idle, check which display the speaker is using in Music Assistant. Select the space again if the speaker reverted to the original whole-engine display. A saved pairing and a speaker assignment are separate settings.
 
+In Music Assistant 2.11.0rc6, [Sendspin visualizers are session-only](https://github.com/music-assistant/server/blob/2.11.0rc6/music_assistant/providers/sendspin/player.py#L3792-L3799). Music Assistant [unregisters the player when it disconnects](https://github.com/music-assistant/server/blob/2.11.0rc6/music_assistant/providers/sendspin/provider.py#L2485-L2499). After an engine restart, wait for the destination to reconnect, then check its speaker assignment during playback before changing pairing or recreating a space.
+
 Check the [Sendspin connection](../addon_h6870_engine/DOCS.md#sendspin), the address of the Music Assistant host and the speaker group. Play music through that group and check that the engine receives audio. If speech plays without animation, check that the selected speaker's audio reaches Sendspin. If the Web UI has no speaker or voice choices outside the Home Assistant app, use the [integration action](HOME_ASSISTANT.md#talking-tree).
 
 ## Camera access or mapping fails

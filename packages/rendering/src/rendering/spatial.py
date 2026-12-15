@@ -92,7 +92,8 @@ EffectRenderer = Callable[[float], list[RGB]]
 EffectBuilder = Callable[[list[Point3D], Callable[[], float], Callable[[], Sequence[RGB]]], EffectRenderer]
 
 
-def traveling_wave(points: Sequence[Point3D], speed_mps: float = 1.0) -> EffectRenderer:
+def traveling_wave(points: Sequence[Point3D], speed_mps: float = 1.0, *,
+                   palette: Sequence[RGB] = ()) -> EffectRenderer:
     """A four-meter repeating wave traveling along +X in shared metric coordinates."""
     if type(speed_mps) not in (int, float) or not 0 < speed_mps < math.inf:
         raise ValueError("Expected a positive speed in meters per second")
@@ -100,7 +101,7 @@ def traveling_wave(points: Sequence[Point3D], speed_mps: float = 1.0) -> EffectR
 
     def render(t: float) -> list[RGB]:
         offset = (t * speed_mps) % 4.0
-        return [lerp_palette((), (x - offset) * 0.25) for x in phases]
+        return [lerp_palette(palette, (x - offset) * 0.25) for x in phases]
 
     return render
 
@@ -1037,7 +1038,8 @@ def _eff_3d_tree_face(points: list[Point3D], get_speed, get_pal) -> EffectRender
 
 def _eff_2d_fire(points: list[Point3D], get_speed, _get_pal) -> EffectRenderer:
     n = len(points)
-    rng = random.Random()
+    # As with the particle effects, start each preview and live run from the same seed.
+    rng = random.Random(1041)
     heat = [0.0] * n
 
     def render(_t: float) -> list[RGB]:

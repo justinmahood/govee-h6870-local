@@ -1,8 +1,11 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
+const { execFile, execFileSync } = require('node:child_process');
+const { promisify } = require('node:util');
+const execFileAsync = promisify(execFile);
 const fs = require('node:fs');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
@@ -900,6 +903,619 @@ async function exerciseSpaces() {
   }
 }
 
+function homeTransport() {
+  const tree = { id: 'group:tree', primary: true, complete: true, name: 'Tree' };
+  const lamp = { id: 'device:lamp', primary: true, complete: true, name: 'Wall', source: 'device', device_ids: ['a'] };
+  const half = { id: 'half', primary: false, complete: false, name: 'Half' };
+  const spaces = [{ id: 'test', display_ids: [tree.id, lamp.id], name: 'Test' }];
+  const devices = [{ id: 'a', brightness: 70, on: true, layout_revision: 'layout1' }, { id: 'b', brightness: 90, on: false }];
+  const music = { revision: 'music', display_revision: 'display', enabled: true, targets: [{
+    id: 'space:test', enabled: true, effect: 'Bass Pulse', connected: true, playback: {}, devices: [],
+    client_name: 'Test', speed_mps: 2, origin_id: lamp.id,
+  }] };
+  let session = { state: 'idle' };
+  window.writes = [];
+  window.fetch = async (url, options) => {
+    const body = options.body && JSON.parse(options.body);
+    const json = data => ({ ok: true, json: async () => data });
+    if (url.endsWith('/devices')) return json({ devices });
+    if (url.endsWith('/devices/a/map')) return json({
+      leds: [0, 1].map(index => ({ x: 0, y: 0, z: 0.5, index })),
+      placement: { labels: ['Left', 'Right'], revision: 'layout1', stale: false, fixture_scan: true },
+    });
+    if (url.endsWith('/spaces')) return json({
+      displays: [lamp, half, tree], spaces, revision: 'spaces', display_revision: 'display',
+      preview_effects: ['Wave', '3D: Spin', '3D: Rings', 'Stream: Rainbow', '3D: Double Helix', '3D: Snow'],
+      music_effects: ['Bass Pulse', 'Album Pulse', '3D Candy Spin'],
+      palettes: {Default: [], Aurora: [[12, 34, 56], [78, 90, 123]]}, max_custom_colors: 15,
+      fixed_color_effects: ['3D: Snow'], stream_presets: [{id: 'preset:123', name: 'My effect'}],
+      wave_effect: 'Wave', pulse_effect: 'Bass Pulse', preview_fps: 1,
+    });
+    if (url.endsWith('/preview')) {
+      if (body.effect) return { ok: true, arrayBuffer: async () => new ArrayBuffer(body.space_id ? 120 : 12) };
+      const layout = { points: [[0,0,0]], outputs: [{ device_id: 'a', selected: 1, total: url.includes('half') ? 2 : 1 }] };
+      if (url.includes('lamp') && !window.finishOldSelection) {
+        return new Promise(resolve => { window.finishOldSelection = () => resolve(json(layout)); });
+      }
+      if (body.space_id === 'test' && body.revision === 'spaces') {
+        layout.outputs.push({ device_id: 'b', selected: 1, total: 1 });
+      }
+      if (body.space_id || body.placements) {
+        if (body.placements) {
+          window.proposed = body;
+          if (window.delaySurvey) await new Promise(resolve => { window.releasePreview = resolve; });
+        }
+        layout.points = Array.from({length: 10}, (_, i) => [i, 0, i]);
+        if (window.coincident) layout.points.fill([1, 2, 0], 5);
+        layout.members = [tree, lamp].map(({id}, index) => ({
+          id, count: 5, start: index * 5, position: body.placements?.[id].position || [0, 0, 0],
+        }));
+      }
+      return json(layout);
+    }
+    if (body) writes.push({ url, body, method: options.method });
+    if (url.endsWith('/devices/a/layout')) return json({ placement: { revision: 'layout2' } });
+    if (url.endsWith('/targets')) return json(music);
+    if (url.endsWith('/playback')) {
+      if (options.method === 'DELETE') session = { state: 'idle' };
+      else if (body) session = { state: 'playing', session_id: 'started', effect: body.effect, display_ids: [tree.id] };
+      return json(session);
+    }
+    if (window.stale) return { ok: false, status: 409, json: async () => ({ error: 'Layout changed' }) };
+    return json({});
+  };
+}
+
+async function exerciseHome() {
+  const el = id => document.getElementById(id);
+  const expect = (ok, message) => { if (!ok) throw Error(message); };
+  const wait = async check => {
+    for (let i = 0; i < 90; ++i) {
+      if (check()) return;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    throw Error('Timed out at ' + el('name').textContent + ' ' + el('notice').textContent);
+  };
+  const ready = () => wait(() => !el('action').disabled);
+  const choose = key => {
+    el('choose').click();
+    const row = [...el('targets').querySelectorAll('button')].find(b => b.dataset.key === key);
+    expect(row, 'missing picker item ' + key);
+    row.click();
+  };
+  try {
+    await ready();
+    expect(el('name').textContent === 'Tree', 'primary selection');
+    const page = async name => {
+      document.querySelector('nav a[href="#' + name + '"]').click();
+      await wait(() => document.body.dataset.page === name);
+    };
+    expect(document.body.dataset.page === 'control' && !el('workspace').hidden, 'wrong landing screen');
+    await page('setup');
+    expect(!el('setupView').hidden && el('player').hidden && el('setupDisplays').children.length === 2 &&
+      el('setupSpaces').children.length === 1, 'setup showed duplicate strands');
+    el('setupDisplays').querySelector('button').click();
+    await wait(() => !el('scanTools').hidden);
+    expect(el('positionEditor').hidden && el('name').textContent === 'Tree', 'opening setup changed playback selection');
+    el('positionClose').click();
+    await page('control');
+    await page('create');
+    el('lookName').value = 'Twilight';
+    el('saveLook').querySelector('button').click();
+    await page('control');
+    el('savedTab').click();
+    expect(el('savedLooks').textContent.includes('Twilight') && !writes.length, 'saving local look sent commands');
+    el('savedLooks').querySelector('button').click();
+    await ready();
+    expect(!el('tiles').hidden, 'saved look did not return to the controls');
+    document.querySelectorAll('.tile')[1].click();
+    await ready();
+    expect(!writes.length, 'preview changed hardware');
+    el('action').click();
+    await wait(() => !el('stop').hidden && !el('stop').disabled);
+    expect(writes[0].body.effect === '3D: Spin' && writes[0].body.revision === 'display', 'start effect');
+    el('allEffects').click();
+    expect(document.querySelectorAll('.effect-option').length === 7, 'complete library');
+    el('findEffect').value = 'helix';
+    el('findEffect').dispatchEvent(new Event('input'));
+    expect(document.querySelectorAll('.effect-option').length === 1, 'effect search');
+    document.querySelector('.effect-option').click();
+    await ready();
+    el('tune').click();
+    expect(!el('tuning').hidden, 'hidden palette controls');
+    el('palette').click();
+    document.querySelector('#paletteList [value=Aurora]').click();
+    await ready();
+    el('palette').click();
+    el('copyPalette').click();
+    el('moveRight').click();
+    el('useColors').click();
+    await ready();
+    el('speed').value = 89;
+    el('speed').dispatchEvent(new Event('input'));
+    await wait(() => !el('action').disabled);
+    expect(writes.length === 1, 'effect edits changed the output without Apply');
+    el('action').click();
+    await ready();
+    const patch = writes.pop();
+    expect(patch.method === 'PATCH' && patch.body.session_id === 'started' &&
+      patch.body.effect === '3D: Double Helix' && patch.body.style.speed === 89 &&
+      patch.body.style.custom_colors[0][0] === 78, 'live effect and custom palette');
+    el('browse').click();
+    document.querySelector('.effect-option[value="3D: Snow"]').click();
+    await ready();
+    expect(el('palette').disabled, 'fixed effect palette');
+    el('stop').click();
+    await ready();
+    expect(writes[1].method === 'DELETE' && writes[1].body.session_id === 'started', 'stop token');
+    choose('device:lamp');
+    expect(el('power').disabled && el('action').disabled, 'old controls while loading');
+    choose('space:test');
+    await ready();
+    finishOldSelection();
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(el('percent').textContent === '80%', 'stale reply changed coverage');
+    el('level').value = 36;
+    el('level').dispatchEvent(new Event('input'));
+    expect(writes.length === 2, 'sent while dragging');
+    el('level').dispatchEvent(new Event('change'));
+    await ready();
+    expect(writes[2].url === './api/spaces/test/command' && writes[2].body.revision === 'spaces' &&
+      writes[2].body.brightness === 36, 'space brightness');
+    await page('music');
+    await ready();
+    expect(new URL(el('manageMusic').href).searchParams.get('destination') === 'space:test',
+      'Manage lost the selected space');
+    el('action').click();
+    await ready();
+    expect(writes[3].method === 'PUT' && writes[3].body.revision === 'music' &&
+      writes[3].body.origin_id === 'device:lamp' && writes[3].body.id === 'space:test', 'named destination');
+    await page('control');
+    await ready();
+    expect(el('positionOpen').textContent === 'Scan space', 'space scan unavailable');
+    choose('device:lamp');
+    await ready();
+    expect(!el('positionOpen').hidden, 'missing device layout');
+    el('positionOpen').click();
+    await wait(() => !el('scanTools').hidden);
+    expect(!el('manual').hidden, 'missing manual option');
+    el('manual').click();
+    await wait(() => !el('positionEditor').hidden);
+    expect(document.querySelector('.position-dot.active').dataset.count === '2', 'overlap count');
+    const frames = [];
+    let socket, stopped = 0;
+    window.WebSocket = class {
+      constructor() { this.readyState = 1; socket = this; }
+      send(raw) { frames.push(JSON.parse(raw)); }
+      close() { this.readyState = 3; }
+      emit(data) { this.onmessage({data: JSON.stringify(data)}); }
+    };
+    const track = { stop() { stopped++; } };
+    Object.defineProperty(navigator, 'mediaDevices', {value: {
+      getUserMedia: async () => ({getTracks: () => [track], getVideoTracks: () => [track]}),
+    }});
+    Object.defineProperty(el('scanVideo'), 'srcObject', { value: null, writable: true });
+    el('scanVideo').play = async () => {};
+    el('scanOpen').click();
+    await wait(() => !el('scanStart').disabled);
+    expect(!socket && !frames.length, 'opening the camera started flashing');
+    el('scanStart').click();
+    socket.onopen();
+    expect(frames[0].type === 'start_fixtures' && frames[0].revision === 'layout1', 'wrong scan profile');
+    socket.emit({type: 'preview_3d', map: {stats: {measured: 1}}});
+    el('scanFinish').click();
+    expect(frames.at(-1).type === 'finish', 'no finish request');
+    socket.emit({type: 'draft', map: {
+      revision: 'layout1', stats: {measured: 1},
+      channels: [{index: 0, point: null}, {index: 1, point: [.3, .2, .7], views: 4}],
+    }});
+    expect(stopped === 1 && writes.length === 4 && !el('positionSpace').hidden, 'review leaked camera or saved draft');
+    expect(el('positionX').value === '0' && el('scanResult').textContent.includes('kept for 1'),
+      'unresolved channel was overwritten');
+    el('positionNext').click();
+    expect(el('positionX').value === '0.3' && el('scanOpen').disabled, 'draft not available for editing');
+    el('positionUndo').click();
+    expect(el('positionX').value === '0' && !el('scanOpen').disabled, 'scan discard failed');
+    el('scanOpen').click();
+    await wait(() => !el('scanStart').disabled);
+    el('scanCancel').click();
+    expect(stopped === 2 && el('scanPanel').hidden, 'cancel left camera open');
+    el('position3D').click();
+    el('positionHeight').value = 0.8;
+    el('positionHeight').dispatchEvent(new Event('input'));
+    expect(writes.length === 4 && !el('positionSave').disabled, 'preview touched output');
+    el('positionIdentify').click();
+    await wait(() => !el('positionIdentify').disabled);
+    const identify = writes.pop();
+    expect(identify.url.endsWith('/devices/a/identify') && identify.body.revision === 'layout1' &&
+      identify.body.index === 1 && identify.method === 'POST', 'identify wrong light');
+    el('positionSave').click();
+    await wait(() => !el('layoutDialog').open);
+    await ready();
+    const position = writes.pop();
+    expect(position.method === 'PUT' && position.body.points[1][2] === 0.8 &&
+      el('name').textContent === 'Wall', 'save lost revision or selection');
+    window.coincident = true;
+    choose('space:test');
+    await ready();
+    el('positionOpen').click();
+    expect(el('surveyForm').hidden && el('surveyIntro').textContent.includes('Wall'), 'missing local layout warning');
+    el('surveyFix').click();
+    await wait(() => !el('scanTools').hidden);
+    expect(el('name').textContent === 'Test', 'prerequisite changed current destination');
+    el('manual').click();
+    el('positionHeight').value = 0.6;
+    el('positionHeight').dispatchEvent(new Event('input'));
+    window.coincident = false;
+    el('positionSave').click();
+    await wait(() => !el('surveyPanel').hidden && !el('surveyForm').hidden);
+    expect(writes.pop().url.endsWith('/devices/a/layout'), 'prerequisite did not save the display');
+    el('positionClose').click();
+    await ready();
+    choose('space:test');
+    await ready();
+    const survey = async (delay = false) => {
+      window.delaySurvey = delay;
+      el('positionOpen').click();
+      expect(!el('surveyForm').hidden && el('positionEditor').hidden, 'wrong survey editor');
+      expect(!el('surveyHeight').checkValidity(), 'space accepted missing scale');
+      el('surveyHeight').value = '2.1';
+      el('surveyOpen').click();
+      await wait(() => !el('scanStart').disabled);
+      el('scanStart').click();
+      socket.onopen();
+      const start = frames.at(-1);
+      expect(start.type === 'start_space_scan' && start.space_id === 'test' && start.revision === 'spaces' &&
+        start.reference === 'group:tree' && start.height_m === 2.1, 'wrong space calibration');
+      socket.emit({type: 'preview_3d', map: {stats: {measured: 10}}});
+      el('scanFinish').click();
+      socket.emit({type: 'draft', map: {
+        revision: 'spaces', space_id: 'test', placements: {
+          'group:tree': {position: [0, 0, 0], mirror_depth: true}, 'device:lamp': {position: [2.3, 0, 0]},
+        }, quality: {
+          'group:tree': {matched: 5, median_error_m: .01}, 'device:lamp': {matched: 5, median_error_m: .02},
+        },
+      }});
+      if (delay) return;
+      await wait(() => !el('surveyReview').hidden && !el('surveySave').disabled);
+      expect(writes.length === 4 && proposed.placements['group:tree'].mirror_depth &&
+        el('surveyMatches').textContent.includes('2.30 m'), 'space preview wrote to hardware or lost placement');
+    };
+    await survey();
+    el('surveyDiscard').click();
+    expect(!el('layoutDialog').open && stopped === 3 && writes.length === 4, 'discard leaked camera or saved');
+    await survey(true);
+    el('positionClose').click();
+    el('positionOpen').click();
+    releasePreview();
+    await new Promise(resolve => setTimeout(resolve, 5));
+    expect(el('surveyReview').hidden && el('surveySave').disabled, 'late preview became a new draft');
+    el('positionClose').click();
+    await survey();
+    el('surveySave').click();
+    await wait(() => !el('layoutDialog').open);
+    await ready();
+    const save = writes.pop();
+    expect(save.method === 'PUT' && save.url === './api/spaces/test' && save.body.revision === 'spaces' &&
+      save.body.name === 'Test' && save.body.display_ids.join() === 'group:tree,device:lamp' &&
+      save.body.placements['group:tree'].mirror_depth && el('name').textContent === 'Test', 'space save');
+    await survey();
+    window.stale = true;
+    el('surveySave').click();
+    await wait(() => el('surveyStatus').textContent.includes('Layout changed'));
+    expect(el('layoutDialog').open && el('surveySave').disabled, 'stale draft still writable');
+    writes.pop();
+    window.stale = false;
+    el('surveyDiscard').click();
+    choose('half');
+    await wait(() => el('feedback').textContent.includes('Preview only'));
+    expect(el('action').disabled && el('power').disabled && el('level').disabled, 'partial device');
+    choose('group:tree');
+    await ready();
+    window.stale = true;
+    document.querySelector('[data-mode=color]').click();
+    el('action').click();
+    await wait(() => !el('notice').hidden);
+    expect(writes[4].body.rgb.length === 3 && el('power').disabled && el('action').disabled, 'stale controls');
+    document.body.dataset.result = 'pass';
+  } catch (error) {
+    document.body.dataset.result = String(error);
+  }
+}
+
+async function exerciseTargetLink() {
+  // Let /info finish with no devices before the full inventory arrives.
+  await new Promise(resolve => setTimeout(resolve, 10));
+  window.device = { id: 'first', name: 'First strand', mode: 'off' };
+  const tree = { id: 'tree', name: 'Tree', mode: 'off', led_count: 500, member_ids: ['first'] };
+  socket.emit({ type: 'snapshot', devices: [device], groups: [tree] });
+  document.body.dataset.result = document.getElementById('devSelect').value === 'group:tree' &&
+    document.getElementById('tab-scenes').classList.contains('active') ? 'pass' : 'wrong initial selection';
+}
+
+function homeEdgeTransport() {
+  const studioPath = new URL('./home', location.href).pathname;
+  localStorage.setItem(studioPath + ':looks', JSON.stringify([
+    { name: 'BadHex', effect: '3D: Spin', style: { palette: 'Default', speed: 50, custom_colors: ['#ff0000'] } },
+    { name: 'BadSpeed', effect: '3D: Spin', style: { palette: 'Default', speed: 50.5, custom_colors: [] } },
+    { name: 'BadRgb', effect: '3D: Spin', style: { palette: 'Default', speed: 50, custom_colors: [[256, 0, 0]] } },
+    { name: 'NoPalette', effect: '3D: Spin', style: { speed: 50, custom_colors: [] } },
+    { name: 'BadMps', effect: 'Wave', style: { palette: 'Default', speed: 50, custom_colors: [] }, speed_mps: 0 },
+    { name: 'ValidLook', effect: '3D: Spin', style: { palette: 'Default', speed: 60, custom_colors: [[10, 20, 30]] } },
+  ]));
+  const tree = { id: 'group:tree', primary: true, complete: true, name: 'Tree' };
+  const lamp = { id: 'device:lamp', primary: true, complete: true, name: 'Wall', source: 'device', device_ids: ['a'] };
+  const spaces = [{ id: 'test', display_ids: [tree.id, lamp.id], name: 'Test' }];
+  const devices = [{ id: 'a', brightness: 70, on: true, layout_revision: 'layout1' }, { id: 'b', brightness: 90, on: false }];
+  window.musicTarget = {
+    id: 'space:test', enabled: true, effect: 'Bass Pulse', connected: true, streaming: false, devices: [],
+    client_name: 'Test', speed_mps: 2, origin_id: lamp.id,
+  };
+  const music = { revision: 'music', display_revision: 'display', enabled: true, targets: [window.musicTarget] };
+  window.mapCalls = 0;
+  window.fetch = async (url, options = {}) => {
+    const body = options.body && JSON.parse(options.body);
+    const json = data => ({ ok: true, json: async () => data });
+    if (url.endsWith('/devices')) return json({ devices: window.hideDeviceA ? [devices[1]] : devices });
+    if (url.endsWith('/devices/a/map')) {
+      window.mapCalls++;
+      if (window.failMap) return { ok: false, status: 404, json: async () => ({ error: 'Device not found' }) };
+      return json({
+        leds: [0, 1].map(index => ({ x: 0, y: 0, z: 0.5, index })),
+        placement: { labels: ['Left', 'Right'], revision: 'layout1', stale: false, fixture_scan: true },
+      });
+    }
+    if (url.endsWith('/spaces')) return json({
+      displays: [lamp, tree], spaces, revision: 'spaces', display_revision: 'display',
+      preview_effects: ['Wave', '3D: Spin', '3D: Rings'],
+      music_effects: ['Bass Pulse', 'Album Pulse'],
+      palettes: { Default: [], Aurora: [[12, 34, 56], [78, 90, 123]] }, max_custom_colors: 15,
+      fixed_color_effects: [], stream_presets: [{ id: 'preset:123', name: 'My effect' }],
+      wave_effect: 'Wave', pulse_effect: 'Bass Pulse', preview_fps: 1,
+    });
+    if (url.endsWith('/preview')) {
+      if (body.effect) {
+        if (window.failPreviewOnce) {
+          window.failPreviewOnce = false;
+          return { ok: false, status: 500, json: async () => ({ error: 'Transient render error' }) };
+        }
+        return { ok: true, arrayBuffer: async () => new ArrayBuffer(body.space_id ? 120 : 12) };
+      }
+      const layout = { points: [[0, 0, 0]], outputs: [{ device_id: 'a', selected: 1, total: 1 }] };
+      if (body.space_id === 'test') {
+        layout.outputs.push({ device_id: 'b', selected: 1, total: 1 });
+        layout.points = Array.from({ length: 10 }, (_, i) => [i, 0, i]);
+        layout.members = [tree, lamp].map(({ id }, index) => ({
+          id, count: 5, start: index * 5, position: [0, 0, 0],
+        }));
+      }
+      return json(layout);
+    }
+    if (url.endsWith('/targets')) return json(music);
+    if (url.endsWith('/playback')) return json({ state: 'idle' });
+    return json({});
+  };
+}
+
+async function exerciseHomeEdgeCases() {
+  const el = id => document.getElementById(id);
+  const expect = (ok, message) => { if (!ok) throw Error(message); };
+  const wait = async check => {
+    for (let i = 0; i < 90; ++i) {
+      if (check()) return;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    throw Error('Timed out at ' + el('name').textContent + ' ' + el('notice').textContent);
+  };
+  const ready = () => wait(() => !el('action').disabled);
+  const choose = key => {
+    el('choose').click();
+    const row = [...el('targets').querySelectorAll('button')].find(b => b.dataset.key === key);
+    expect(row, 'missing picker item ' + key);
+    row.click();
+  };
+  const page = async name => {
+    document.querySelector('nav a[href="#' + name + '"]').click();
+    await wait(() => document.body.dataset.page === name);
+  };
+  try {
+    await ready();
+    // 1. Corrupted localStorage looks are filtered out; valid custom-color look recalls cleanly.
+    el('savedTab').click();
+    const savedText = el('savedLooks').textContent;
+    expect(savedText.includes('ValidLook'), 'valid persisted look missing');
+    for (const bad of ['BadHex', 'BadSpeed', 'BadRgb', 'NoPalette', 'BadMps']) {
+      expect(!savedText.includes(bad), 'corrupted saved look was not filtered: ' + bad);
+    }
+    el('savedLooks').querySelector('button').click();
+    await ready();
+    el('tune').click();
+    expect(el('paletteName').textContent === 'Custom', 'valid look custom palette not restored');
+    el('palette').click();
+    expect(el('paletteDialog').open, 'palette dialog threw on recalled saved look');
+    el('paletteDialog').querySelector('.close').click();
+
+    // 2. Quota-exceeded localStorage.setItem shows notice without mutating saved looks.
+    await page('create');
+    const origSetItem = Storage.prototype.setItem;
+    Storage.prototype.setItem = () => { throw new DOMException('QuotaExceededError'); };
+    try {
+      el('lookName').value = 'OverflowLook';
+      el('saveLook').querySelector('button').click();
+      expect(el('saveHint').textContent.includes('Browser storage unavailable'), 'missing storage quota notice');
+    } finally {
+      Storage.prototype.setItem = origSetItem;
+    }
+    await page('control');
+    el('savedTab').click();
+    expect(el('savedLooks').textContent.includes('ValidLook') && !el('savedLooks').textContent.includes('OverflowLook'),
+      'failed save mutated saved looks');
+    document.querySelector('[data-mode=effects]').click();
+
+    // 3. Transient preview error banner clears after a later preview succeeds or on switching to color mode.
+    window.failPreviewOnce = true;
+    document.querySelectorAll('.tile')[2].click();
+    await wait(() => !el('notice').hidden);
+    expect(el('notice').textContent.includes('Transient render error'), 'missing transient preview error');
+    document.querySelectorAll('.tile')[1].click();
+    await ready();
+    expect(el('notice').hidden, 'transient preview error banner lingered after successful preview');
+    window.failPreviewOnce = true;
+    document.querySelectorAll('.tile')[2].click();
+    await wait(() => !el('notice').hidden);
+    document.querySelector('[data-mode=color]').click();
+    expect(el('notice').hidden && !el('action').disabled, 'transient preview error banner lingered in color mode');
+
+    // 4. Omitted row.playback renders safely in Music mode (connected and streaming).
+    choose('space:test');
+    await ready();
+    await page('music');
+    await ready();
+    expect(el('destination').textContent.includes('Test · Connected · Bass Pulse'), 'omitted playback failed when connected');
+    window.musicTarget.streaming = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await wait(() => el('destination').textContent.includes('Streaming'));
+    expect(el('destination').textContent.includes('Test · Streaming · Bass Pulse'), 'omitted playback failed when streaming');
+
+    // 5. Closing layoutDialog resets revision so opening a failing device does not loop /map polls on sync().
+    await page('control');
+    choose('device:lamp');
+    await ready();
+    el('positionOpen').click();
+    await wait(() => !el('scanTools').hidden);
+    expect(window.mapCalls === 1, 'expected initial /map call');
+    el('positionClose').click();
+    expect(!el('layoutDialog').open, 'layout dialog did not close');
+    window.failMap = true;
+    el('positionOpen').click();
+    await wait(() => el('positionLoading').textContent.includes('Device not found'));
+    expect(window.mapCalls === 2, 'expected second /map call');
+    document.dispatchEvent(new Event('visibilitychange'));
+    await new Promise(resolve => setTimeout(resolve, 25));
+    expect(window.mapCalls === 2, 'sync() looped /map after failed load while device present');
+    window.hideDeviceA = true;
+    document.dispatchEvent(new Event('visibilitychange'));
+    await new Promise(resolve => setTimeout(resolve, 25));
+    expect(window.mapCalls === 2, 'sync() looped /map after failed load when device removed');
+    el('positionClose').click();
+    document.body.dataset.result = 'pass';
+  } catch (error) {
+    document.body.dataset.result = String(error);
+  }
+}
+
+async function exerciseHomeScanLifecycle() {
+  const el = id => document.getElementById(id);
+  const expect = (ok, message) => { if (!ok) throw Error(message); };
+  const wait = async check => {
+    for (let i = 0; i < 90; ++i) {
+      if (check()) return;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    throw Error('Timed out at ' + el('name').textContent + ' ' + el('notice').textContent);
+  };
+  const choose = key => {
+    el('choose').click();
+    const row = [...el('targets').querySelectorAll('button')].find(b => b.dataset.key === key);
+    expect(row, 'missing picker item ' + key);
+    row.click();
+  };
+  try {
+    window.finishOldSelection = () => {};
+    await wait(() => !el('action').disabled);
+    choose('device:lamp');
+    await wait(() => !el('action').disabled);
+    el('positionOpen').click();
+    await wait(() => !el('scanTools').hidden);
+
+    let feedHiddenDuringPlay = null, stopped = 0, lastTrack = null, pendingStream = null;
+    Object.defineProperty(el('scanVideo'), 'srcObject', { value: null, writable: true });
+    el('scanVideo').play = async () => { feedHiddenDuringPlay = el('scanFeed').hidden; };
+    Object.defineProperty(navigator, 'mediaDevices', { value: {
+      getUserMedia: () => {
+        if (pendingStream) return pendingStream;
+        const track = { stop() { stopped++; } };
+        lastTrack = track;
+        return Promise.resolve({ getTracks: () => [track], getVideoTracks: () => [track] });
+      },
+    } });
+
+    // #scanFeed is unhidden before video.play() is awaited.
+    el('scanOpen').click();
+    await wait(() => !el('scanStart').disabled);
+    expect(feedHiddenDuringPlay === false && !el('scanFeed').hidden, '#scanFeed was hidden during video.play()');
+
+    // track.onended stops tracks and cancels the scan.
+    lastTrack.onended();
+    expect(stopped === 1 && el('scanPanel').hidden && el('scanFeed').hidden &&
+      el('scanResult').textContent.includes('Camera stopped'), 'track.onended did not clean up scan');
+
+    // pagehide stops tracks and cancels the scan.
+    el('scanOpen').click();
+    await wait(() => !el('scanStart').disabled);
+    window.dispatchEvent(new Event('pagehide'));
+    expect(stopped === 2 && el('scanPanel').hidden && el('scanResult').textContent.includes('Scan stopped'),
+      'pagehide did not clean up scan');
+
+    // visibilitychange when hidden stops tracks and cancels the scan.
+    el('scanOpen').click();
+    await wait(() => !el('scanStart').disabled);
+    Object.defineProperty(document, 'hidden', { configurable: true, get: () => true });
+    try {
+      document.dispatchEvent(new Event('visibilitychange'));
+    } finally {
+      Object.defineProperty(document, 'hidden', { configurable: true, get: () => false });
+    }
+    expect(stopped === 3 && el('scanPanel').hidden && el('scanResult').textContent.includes('Scan stopped'),
+      'visibilitychange did not clean up scan');
+
+    // Post-cancel getUserMedia resolution stops tracks without reopening the camera feed.
+    let resolveLate, lateStopped = 0;
+    pendingStream = new Promise(resolve => { resolveLate = resolve; });
+    el('scanOpen').click();
+    expect(!el('scanPanel').hidden, 'scan panel did not open');
+    el('scanCancel').click();
+    expect(el('scanPanel').hidden, 'cancel did not hide scan panel');
+    const lateTrack = { stop() { lateStopped++; } };
+    resolveLate({ getTracks: () => [lateTrack], getVideoTracks: () => [lateTrack] });
+    await new Promise(resolve => setTimeout(resolve, 15));
+    expect(lateStopped === 1 && el('scanPanel').hidden && el('scanFeed').hidden,
+      'post-cancel getUserMedia leaked camera track or reopened feed');
+
+    document.body.dataset.result = 'pass';
+  } catch (error) {
+    document.body.dataset.result = String(error);
+  }
+}
+
+async function exerciseAddAndHomeLinks() {
+  const byId = id => document.getElementById(id);
+  const back = document.querySelector('.home-link').getAttribute('href');
+  const hash = location.hash;
+  let ok = false;
+  if (hash === '#add') {
+    const form = byId('driverSetup');
+    ok = byId('tab-mapper').classList.contains('active') &&
+      byId('driverDivider').hidden &&
+      form.classList.contains('card') &&
+      form.nextElementSibling === byId('mapGrid') &&
+      back === './home#setup';
+  } else if (hash === '#designer') {
+    ok = byId('tab-designer').classList.contains('active') && back === './home#create';
+  } else if (hash === '#destinations') {
+    ok = byId('tab-spaces').classList.contains('active') &&
+      byId('musicDestinations').open &&
+      back === (new URLSearchParams(location.search).has('destination') ? './home#music' : './home#setup');
+  } else if (hash === '#mapper') {
+    ok = byId('tab-mapper').classList.contains('active') && back === './home#setup';
+  } else if (hash === '#displays') {
+    ok = byId('tab-displays').classList.contains('active') && back === './home#setup';
+  } else if (hash === '#spaces') {
+    ok = byId('tab-spaces').classList.contains('active') && back === './home#setup';
+  }
+  document.body.dataset.result = ok ? 'pass' : 'failed for ' + location.search + hash + ' -> ' + back;
+}
+
 const browser = { skip: !chrome && 'Set CHROME_BIN to run the headless browser check' };
 test('direct display playback, space drafts, transforms, stale replies and revision conflicts',
      browser, t => runBrowser(t, exerciseSpaces));
@@ -914,20 +1530,81 @@ test('driver catalog, typed registration fields, validation and legacy fallback'
 test('failed boot waits for the WebSocket driver catalog',
      browser, t => runBrowser(t, exerciseFailedBoot, true));
 
-function runBrowser(t, exercise, failInfo = false) {
+test('the selected group and tab survive an early HTTP response before the inventory arrives',
+  browser, t => runBrowser(t, exerciseTargetLink, false, 'index.html', installTransport, '?target=group%3Atree#scenes'));
+
+test('Home previews, session ownership, selection races, space controls, music and stale layouts',
+  browser, t => runBrowser(t, exerciseHome, false, 'home.html', homeTransport));
+
+test('Home filters corrupted saved looks, handles quota errors, clears transient preview errors, guards playback and resets layout revision',
+  browser, t => runBrowser(t, exerciseHomeEdgeCases, false, 'home.html', homeEdgeTransport));
+
+test('Home camera scan unhides feed before play and cleans up tracks on lifecycle events and late getUserMedia',
+  browser, t => runBrowser(t, exerciseHomeScanLifecycle, false, 'home.html', homeTransport));
+
+test('Advanced UI #add relocates driver form and .home-link targets the right Home tab', browser, t => {
+  for (const suffix of ['#add', '#designer', '?destination=space%3Atest#destinations', '#destinations']) {
+    runBrowser(t, exerciseAddAndHomeLinks, false, 'index.html', installTransport, suffix);
+  }
+});
+
+test('Home fragment forwarder redirects legacy bookmarks to ./advanced with return-tab targeting', browser, async t => {
+  const assets = path.resolve(__dirname, '../apps/server/src/server/static');
+  const mime = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css' };
+  const advancedHtml = fs.readFileSync(path.join(assets, 'index.html'), 'utf8')
+    .replace('<body>', '<body><script>(' + installTransport + ')(false)</script>')
+    .replace('</body>', '<script>(' + exerciseAddAndHomeLinks + ')()</script></body>');
+  const homeHtml = fs.readFileSync(path.join(assets, 'home.html'), 'utf8');
+  const server = http.createServer((req, res) => {
+    const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
+    if (pathname === '/home') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(homeHtml);
+    }
+    if (pathname === '/advanced') {
+      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+      return res.end(advancedHtml);
+    }
+    if (pathname.startsWith('/static/')) {
+      const file = path.join(assets, pathname.slice('/static/'.length));
+      if (fs.existsSync(file)) {
+        res.writeHead(200, { 'Content-Type': mime[path.extname(file)] || 'application/octet-stream' });
+        return res.end(fs.readFileSync(file));
+      }
+    }
+    res.writeHead(404).end();
+  });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => server.close());
+  const { port } = server.address();
+  for (const suffix of ['?target=a#mapper', '#displays', '#spaces']) {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h6870-ui-'));
+    t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
+    const { stdout: dom } = await execFileAsync(chrome, [
+      '--headless', '--disable-background-networking', '--no-first-run', '--disable-gpu',
+      '--user-data-dir=' + path.join(dir, 'profile'), '--virtual-time-budget=1000',
+      '--dump-dom', `http://127.0.0.1:${port}/home${suffix}`,
+    ], { encoding: 'utf8', timeout: 20000 });
+    assert.equal(dom.match(/<body[^>]*data-result="([^"]+)"/)?.[1], 'pass', `forwarding failed for ${suffix}`);
+  }
+});
+
+function runBrowser(t, exercise, failInfo = false, pageName = 'index.html', transport = installTransport, suffix = '') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h6870-ui-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
   const assets = path.resolve(__dirname, '../apps/server/src/server/static');
   fs.cpSync(assets, path.join(dir, 'static'), { recursive: true });
-  const html = fs.readFileSync(path.join(assets, 'index.html'), 'utf8')
-    .replace('<body>', '<body><script>(' + installTransport + ')(' + failInfo + ')</script>')
-    .replace('</body>', '<script>(' + exercise + ')()</script></body>');
+  const html = fs.readFileSync(path.join(assets, pageName), 'utf8')
+    .replace('<body>', '<body><script>(' + transport + ')(' + failInfo + ')</script>')
+    .replace('</body>', pageName === 'home.html'
+      ? '<script>window.addEventListener("load", ' + exercise + ')</script></body>'
+      : '<script>(' + exercise + ')()</script></body>');
   const page = path.join(dir, 'test.html');
   fs.writeFileSync(page, html);
   const dom = execFileSync(chrome, [
     '--headless', '--disable-background-networking', '--no-first-run', '--disable-gpu',
     '--user-data-dir=' + path.join(dir, 'profile'), '--virtual-time-budget=1000',
-    '--dump-dom', pathToFileURL(page).href,
+    '--dump-dom', pathToFileURL(page).href + suffix,
   ], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] });
   assert.equal(dom.match(/<body[^>]*data-result="([^"]+)"/)?.[1], 'pass');
 }

@@ -35,7 +35,10 @@ function createPositionEditor({ api, refresh, redraw }) {
     el('Undo').disabled = pending || (!current.dirty && !conflict);
     el('Reset').disabled = pending || conflict || (!stale && map.source !== 'engine');
     el('Count').textContent = (index + 1) + ' / ' + leds.length;
-    const beside = leds.filter(p => p.x === point.x && p.y === point.y).length - 1;
+    const counts = new Map();
+    const spot = ({ x, y }) => x + ',' + y;
+    for (const led of leds) counts.set(spot(led), (counts.get(spot(led)) || 0) + 1);
+    const beside = counts.get(spot(point)) - 1;
     if (pending) message('Saving…');
     else if (conflict) message('The layout changed elsewhere. Discard edits to reload it.', true);
     else if (stale) message('Saved positions no longer match these outputs. Restore defaults to discard the incompatible layout.', true);
@@ -55,6 +58,8 @@ function createPositionEditor({ api, refresh, redraw }) {
       dot.style.top = ((1 + y) * 50) + '%';
       dot.dataset.index = i;
       dot.textContent = i + 1;
+      const count = counts.get(spot(leds[i]));
+      if (count > 1) dot.dataset.count = count;
       floor.append(dot);
     });
     document.getElementById('mapTitle').textContent = dirty && !conflict ? '3D placement preview' : 'Current 3D LED Map';
@@ -161,10 +166,29 @@ function createPositionEditor({ api, refresh, redraw }) {
     render();
   };
 
+  function useDraft({ revision, channels }) {
+    if (!current || current.dirty || current.pending || current.conflict || current.map.placement.stale ||
+        current.map.placement.revision !== revision || !Array.isArray(channels) ||
+        channels.length !== current.leds.length) return false;
+    const next = current.leds.map(p => ({ ...p }));
+    for (const [i, row] of channels.entries()) {
+      if (row.index !== i) return false;
+      if (row.point == null) continue;
+      if (!Array.isArray(row.point) || row.point.length !== 3 || row.point.some((v, axis) =>
+        !Number.isFinite(v) || v < (axis === 2 ? 0 : -1) || v > 1)) return false;
+      axes.forEach((key, axis) => { next[i][key] = row.point[axis]; });
+    }
+    current.leds = next;
+    index = Math.max(0, channels.findIndex(row => !row.point));
+    render();
+    return true;
+  }
+
   return {
-    load,
+    load, useDraft,
     select(base) { if (base !== current?.base) detach(); },
     get dirty() { return current?.dirty && !current.pending; },
+    get saving() { return !!current?.pending; },
     get preview() { return current && !current.conflict ? current.leds : null; },
     get selected() { return current && !current.conflict ? index : -1; },
   };

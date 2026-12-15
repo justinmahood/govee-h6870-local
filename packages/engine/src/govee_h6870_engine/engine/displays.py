@@ -13,10 +13,11 @@ from threading import Lock
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from ..rendering import Frame, Point3D, RGB
+from ..rendering import PALETTES, Frame, Point3D, RGB
 from ..rendering.audio import SpatialMusicRenderer
 from ..rendering.geometry import interleave
-from ..rendering.spatial import STREAM_EFFECTS, EffectRenderer
+from .animations import FIXED_COLORS, STREAM_NAMES, WAVE, Animation, EffectStyle
+from .commands import MAX_CUSTOM_COLORS
 from .config import atomic_write_json
 from .placement import LayoutConflictError
 
@@ -25,9 +26,8 @@ if TYPE_CHECKING:
 
 _LOGGER = logging.getLogger(__name__)
 _MAX_COORDINATE = 10_000
-WAVE = "Wave · 1 m/s"
 PREVIEW_FPS = 15
-PREVIEW_EFFECTS = ("3D: Spin", "3D: Rings", "Stream: Rainbow")
+PREVIEW_EFFECTS = STREAM_NAMES
 
 
 @dataclass(frozen=True, slots=True)
@@ -40,14 +40,12 @@ class DisplayPlan:
     # Device, logical frame length, then (sample, destination) pairs.
     routes: tuple[tuple[str, int, tuple[tuple[int, int], ...]], ...]
 
-    def renderer(self, effect: str) -> EffectRenderer:
-        if effect not in PREVIEW_EFFECTS:
-            raise ValueError("Choose a supported display preview effect")
-        return STREAM_EFFECTS[effect](list(self.points), lambda: 50, lambda: ())
+    def renderer(self, effect: str, *, style: dict | None = None) -> Animation:
+        return Animation(self.points, effect, EffectStyle.parse(style))
 
-    def preview(self, effect: str) -> bytes:
+    def preview(self, effect: str, *, style: dict | None = None) -> bytes:
         """Render a four-second RGB clip in sample order, without a device lease."""
-        return preview_clip(self.renderer(effect))
+        return preview_clip(self.renderer(effect, style=style))
 
     def scatter(self, frame: Frame, buffers: dict[str, list[RGB]]) -> None:
         """Fill assigned slots only. Check every buffer before touching any of them."""
@@ -249,6 +247,8 @@ class DisplayStore:
                 "devices": devices, "groups": groups, "displays": saved,
                 "preview_effects": list(PREVIEW_EFFECTS), "preview_fps": PREVIEW_FPS,
                 "playback_effects": [WAVE, *PREVIEW_EFFECTS], "wave_effect": WAVE,
+                "palettes": {k: [list(c) for c in v] for k, v in PALETTES.items()},
+                "fixed_color_effects": list(FIXED_COLORS), "max_custom_colors": MAX_CUSTOM_COLORS,
                 "music_effects": list(SpatialMusicRenderer.EFFECTS), "pulse_effect": SpatialMusicRenderer.PULSE}
 
     @contextmanager

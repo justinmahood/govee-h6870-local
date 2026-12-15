@@ -26,7 +26,7 @@ class _Listener:
 
 
 def _settings(row: dict, values: dict, effects: list[str]) -> dict:
-    if not isinstance(values, dict) or values.keys() - {"enabled", "effect", "speed_mps", "origin_id"}:
+    if not isinstance(values, dict) or values.keys() - {"enabled", "effect", "speed_mps", "origin_id", "style"}:
         raise ValueError("Unknown Music Assistant setting")
     enabled = values.get("enabled", row["default_enabled"])
     effect = values.get("effect", "Bass Pulse")
@@ -40,7 +40,8 @@ def _settings(row: dict, values: dict, effects: list[str]) -> dict:
         raise ValueError("Choose a pulse origin in this destination")
     if effect != "Bass Pulse" and (speed is not None or origin is not None):
         raise ValueError("Only Bass Pulse has a speed and origin")
-    return dict(enabled=enabled, effect=effect, speed_mps=speed, origin_id=origin)
+    style = EngineRuntime.normalize_effect_style(values.get("style"))
+    return dict(enabled=enabled, effect=effect, speed_mps=speed, origin_id=origin, style=style)
 
 
 class SendspinTargets:
@@ -109,7 +110,7 @@ class SendspinTargets:
         )
         async with AsyncExitStack() as stack:
             channel = await stack.enter_async_context(self._runtime.target_audio_input(
-                key, effect=row["effect"], origin_id=row["origin_id"], speed_mps=row["speed_mps"]))
+                key, effect=row["effect"], origin_id=row["origin_id"], speed_mps=row["speed_mps"], style=row["style"]))
             if channel.signature != row["signature"]:
                 raise ValueError("Destination changed during startup")
             bridge.audio_input = channel
@@ -135,6 +136,14 @@ class SendspinTargets:
             if not isinstance(key, str) or key not in rows:
                 raise KeyError("Unknown destination")
             values = {k: v for k, v in change.items() if k not in ("id", "revision")}
+            # Clients predating the style editor still update visibility and pulse settings.
+            if "style" not in values and key in prefs and isinstance(prefs[key], dict):
+                saved_style = prefs[key].get("style")
+                if saved_style is not None:
+                    try:
+                        values["style"] = self._runtime.normalize_effect_style(saved_style)
+                    except ValueError:
+                        pass
             prefs[key] = _settings(rows[key], values, data["effects"])
             await asyncio.to_thread(atomic_write_json, self._file, prefs)
             fingerprint = sha256(json.dumps([data["revision"], prefs], sort_keys=True).encode()).hexdigest()
@@ -167,8 +176,11 @@ class SendspinTargets:
             listener = self._listeners[key]
             # A reconnect can detach the display from its speaker group.
             channel = listener.channel
-            if (channel.effect, channel.speed, channel.origin) != (row["effect"], row["speed_mps"], row["origin_id"]):
-                await channel.set_effect(row["effect"], speed_mps=row["speed_mps"], origin_id=row["origin_id"])
+            if (channel.effect, channel.speed, channel.origin, channel.style) != (
+                row["effect"], row["speed_mps"], row["origin_id"], row["style"]
+            ):
+                await channel.set_effect(row["effect"], speed_mps=row["speed_mps"],
+                                         origin_id=row["origin_id"], style=row["style"])
             bridge = listener.bridge
             bridge.set_latency_ms(self._primary.latency_ms)
             if (channel.failure and channel.failure.startswith("Enable Sendspin")

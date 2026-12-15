@@ -394,7 +394,15 @@ function createSpaces({ relUrl }) {
       const raw = display ? 'display:' + display.id : id;
       const missingDisplay = raw?.startsWith('display:') &&
         !catalog.displays.some(d => d.id === raw.slice('display:'.length));
-      const requested = raw === undefined || missingDisplay ? initial : raw;
+      let requested = raw == null || missingDisplay ? initial : raw;
+      if (read && id == null && !display) {
+        const destination = new URLSearchParams(location.search).get('destination');
+        if (location.hash === '#new-space') requested = '';
+        else if (location.hash === '#destinations' && destination) {
+          const key = destination.startsWith('space:') ? destination.slice(6) : 'display:' + destination;
+          if ([...library.options].some(option => option.value === key)) requested = key;
+        }
+      }
       openSpace(read ? requested : deleting ? '' : catalog.space_id);
       if (display && visible()) el('Scene').scrollIntoView({ block: 'center' });
     } catch (error) {

@@ -52,6 +52,8 @@ PYTHONPATH=. python scripts/replay_mapper.py live-scan.json --output solved.json
 PYTHONPATH=. python scripts/replay_mapper.py solved.json --reference positions.json
 ```
 
+Use **Download scan** in Home to replay an area or space scan with the same `--output` command. Area results contain measured and unresolved channels. Space scans use anonymous display numbers in membership order and return placements and per-display fit errors. The independent pixel check below needs a wired tree map.
+
 For an independent check, measure lights from a fixed camera. Use one pixel location per zero-based raw controller address in original scan order across all strands. For example, the entry for address zero looks like `{"positions":{"0":{"x":140,"y":210}}}`. Include at least five addresses spread across the display, with enough depth variation to fit a camera after excluding any one address. Record a paired light once. The script averages the corresponding 3D coordinates.
 
 For each address the script fits an affine projection on the other addresses and measures the held-out distance in pixels. Compare the median and p95 using the same reference lights, camera and resolution. Perspective and measurement errors also affect this score. You can pass `--reference` directly on a replay or on a saved coordinate map. Add `--h6870` only for all-H6870 maps that lack wiring data. Coordinates alone cannot recover the original keyframes. For older camera trails, the tool assumes adjacent view numbers were consecutive bursts. Treat jump warnings on these exports as estimates. Keep personal captures and reference files out of commits.
