@@ -150,7 +150,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             item, = [i for i in result["items"] if i["id"] == key]
             self.assertEqual(item["device_ids"], ["panel", "desk"])
             self.assertTrue(item["complete"])
-            self.assertEqual(result["groups"][0]["outputs"], [])
+            self.assertEqual(result["displays"][0]["outputs"], [])
             self.assertEqual(result["devices"][1]["outputs"], [])
             self.assertNotIn("slot:", json.dumps(result))
             self.assertNotIn("slot:", (self.config.data_dir / "displays.json").read_text())
@@ -187,7 +187,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(stored["assemblies"][0]["device_ids"], assembly["device_ids"])
             self.assertEqual(stored["displays"], [])
             legacy, = runtime.groups.values()
-            self.assertEqual(key, "group:" + legacy.id)
+            self.assertEqual(key, "assembly:" + legacy.id)
             space = await runtime.save_space(dict(name="Yard", display_ids=[key, "device:path"]),
                                              revision=(await runtime.space_catalog())["revision"])
             await legacy.update_config({"name": "New name"})
@@ -205,7 +205,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             restored = await runtime.compile_space(space["space_id"])
             self.assertEqual((plan.routes, plan.points), (restored.routes, restored.points))
             target, = [t for t in (await runtime.music_catalog())["targets"] if t["id"] == key]
-            self.assertEqual((target["name"], target["kind"]), ("Evergreen", "group"))
+            self.assertEqual((target["name"], target["kind"]), ("Evergreen", "display"))
             catalog = await runtime.display_catalog()
             self.assertEqual(catalog["items"][-1]["assembly"], assembly)
             deleted = await runtime.delete_display(key, revision=catalog["revision"])
@@ -223,7 +223,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             created = await runtime.save_display({"name": "Tree", "assembly": assembly}, revision=initial["revision"])
             group_id = created["display_id"]
             item, = [row for row in created["items"] if row["id"] == group_id]
-            group, = created["groups"]
+            group, = created["displays"]
             expected = {"device_ids": ["desk", "star"], "arrangement": "side_by_side", "offsets": {"desk": [1.0, 0.0, 0.0]}}
             self.assertEqual(item["assembly"], expected)
             self.assertEqual(group["assembly"], expected)
@@ -238,13 +238,13 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                 display_id=group_id,
                 revision=created["revision"],
             )
-            self.assertEqual(preserved["groups"][0]["assembly"], expected)
+            self.assertEqual(preserved["displays"][0]["assembly"], expected)
             cleared = await runtime.save_display(
                 {"name": "Pine", "assembly": {"device_ids": ["desk", "star"], "offsets": {}}},
                 display_id=group_id,
                 revision=preserved["revision"],
             )
-            self.assertEqual(cleared["groups"][0]["assembly"]["offsets"], {})
+            self.assertEqual(cleared["displays"][0]["assembly"]["offsets"], {})
 
             fixed = await runtime.save_display(
                 {"name": "Tip", "kind": "point", "points": [[0, 0, 0]], "outputs": initial["devices"][1]["outputs"][:1]},
@@ -271,7 +271,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
         async with engine.EngineRuntime(self.config) as runtime:
             group = await runtime.create_group(name="Tree", member_ids=["desk", "other"])
             catalog = await runtime.display_catalog()
-            tree, = catalog["groups"]
+            tree, = catalog["displays"]
             saved = await runtime.save_display(dict(name="Older map", kind="cloud", outputs=tree["outputs"][::-1],
                                                     points=tree["points"][::-1]), revision=catalog["revision"])
             copy = saved["display_id"]
@@ -443,7 +443,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
         async with engine.EngineRuntime(self.config) as runtime:
             group = await runtime.create_group(name="Tree", member_ids=["desk", "other"])
             catalog = await runtime.display_catalog()
-            source, = catalog["groups"]
+            source, = catalog["displays"]
             saved = await runtime.save_display({k: source[k] for k in ("name", "kind", "points", "outputs")},
                                                revision=catalog["revision"])
             revision = saved["revision"]
@@ -562,7 +562,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
         async with engine.EngineRuntime(self.config) as runtime:
             await runtime.create_group(name="Tree", member_ids=["desk", "wall"])
             catalog = await runtime.display_catalog()
-            group = catalog["groups"][0]["id"]
+            group = catalog["displays"][0]["id"]
             revision = catalog["revision"]
             await runtime.command_display(group, {"rgb": [18, 52, 86]}, revision=revision)
             live = await runtime.start_display(group, revision=revision)
@@ -673,7 +673,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
         async with engine.EngineRuntime(self.config) as runtime:
             group = await runtime.create_group(name="Tree", member_ids=["desk", "star"], arrangement="interleaved")
             catalog = await runtime.display_catalog()
-            source, = catalog["groups"]
+            source, = catalog["displays"]
             desk, star = catalog["devices"]
             self.assertEqual(source["outputs"][:4], [desk["outputs"][0], star["outputs"][0],
                                                     desk["outputs"][1], star["outputs"][1]])
@@ -951,7 +951,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             await group.solve_calibration()
             self.assertTrue((await group.snapshot())["has_joint_camera_map"])
             catalog = await runtime.display_catalog()
-            source, = catalog["groups"]
+            source, = catalog["displays"]
             self.assertTrue(source["has_joint_camera_map"])
             self.assertEqual(source["assembly"]["arrangement"], "joint_camera_map")
             invalid = {**source["assembly"], "device_ids": ["right", "left"]}
@@ -960,8 +960,8 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                                            revision=catalog["revision"])
             catalog = await runtime.save_display(dict(name="Tree", assembly={"device_ids": ["left", "right"]}),
                                                  display_id=source["id"], revision=catalog["revision"])
-            self.assertEqual(catalog["groups"][0]["points"], source["points"])
-            self.assertEqual(catalog["groups"][0]["id"], source["id"])
+            self.assertEqual(catalog["displays"][0]["points"], source["points"])
+            self.assertEqual(catalog["displays"][0]["id"], source["id"])
             saved = await runtime.save_display(
                 {k: source[k] for k in ("name", "kind", "points", "outputs")},
                 revision=catalog["revision"],
@@ -976,7 +976,8 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                 {"index": 2, "u": 0.3, "v": 0.7}, {"index": 3, "u": 0.1, "v": 0.9},
             ])
             await group.solve_calibration()
-            rescanned, = (await runtime.display_catalog())["groups"]
+            rescanned, copy = (await runtime.display_catalog())["displays"]
+            self.assertEqual(copy["points"], source["points"])
             self.assertNotEqual(tuple(tuple(p) for p in rescanned["points"]), expected_points)
             await group.remove()
             plan = await runtime.compile_displays([saved["display_id"]])

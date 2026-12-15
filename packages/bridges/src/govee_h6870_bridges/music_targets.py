@@ -58,6 +58,7 @@ class SendspinTargets:
         self._listeners: dict[str, _Listener] = {}
         self._watcher: asyncio.Task | None = None
         self._closed = False
+        self._imported = False
 
     def _read(self) -> dict:
         try:
@@ -69,6 +70,32 @@ class SendspinTargets:
         if not isinstance(values, dict) or not all(isinstance(v, dict) for v in values.values()):
             raise OSError("Invalid Sendspin settings")
         return values
+
+    def _import_destinations(self, rows: dict) -> dict:
+        """Move each old pairing directory once, before opening any listeners."""
+        prefs = self._read()
+        for key in rows:
+            if not key.startswith("assembly:"):
+                continue
+            old = "group:" + key.removeprefix("assembly:")
+            source = self._root / sha256(old.encode()).hexdigest()
+            target = self._root / sha256(key.encode()).hexdigest()
+            if source.is_dir() and not target.exists():
+                source.rename(target)
+
+        def canonical(key: str) -> str:
+            return "assembly:" + key.removeprefix("group:") if key.startswith("group:") else key
+
+        imported = {}
+        for key, values in prefs.items():
+            if isinstance(values.get("origin_id"), str):
+                values = {**values, "origin_id": canonical(values["origin_id"])}
+            if canonical(key) in imported:
+                raise OSError("Conflicting Sendspin display settings")
+            imported[canonical(key)] = values
+        if imported != prefs:
+            atomic_write_json(self._file, imported)
+        return imported
 
     @property
     def enabled(self) -> bool:
@@ -127,7 +154,11 @@ class SendspinTargets:
     async def _refresh(self, change: dict | None) -> dict:
         data = await self._runtime.music_catalog()
         rows = {r["id"]: r for r in data["targets"]}
-        prefs = await asyncio.to_thread(self._read)
+        if self._imported:
+            prefs = await asyncio.to_thread(self._read)
+        else:
+            prefs = await asyncio.to_thread(self._import_destinations, rows)
+            self._imported = True
         fingerprint = sha256(json.dumps([data["revision"], prefs], sort_keys=True).encode()).hexdigest()
         if change is not None:
             if change.get("revision") != fingerprint:

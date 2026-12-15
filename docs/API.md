@@ -73,9 +73,9 @@ For an editable multi-output area, check `placement.fixture_scan` and `placement
 
 The draft includes the original `revision`, `captures_used` and `channels` in logical order. Each row has an index, accepted view count, ray angle in degrees, median reprojection error as a percentage of image height and either a local XYZ `point` or a null point with a reason. Keep previous positions for unresolved channels. After review use the [layout endpoint](#display-geometry) with the exact original revision. A new scan, cancel or disconnect releases the previous session. A manual command takes priority.
 
-For a saved space send `{"type":"start_space_scan","space_id":"…","revision":"…","reference":"group:tree","height_m":2.1}`. Use the space catalog revision and one member display ID. Measure its vertical span from the lowest to the highest light. The scan requires idle, complete outputs with distinct local positions. All members flash together. Finish returns a draft with `placements`, `quality` per display, `space_id` and the original revision. Preview and save with the ordinary space endpoints. Only placements change. Download the last observation set with `GET /api/spaces/{id}/scan`. Its `space_scan_v1` models use anonymous indices in membership order.
+For a saved space send `{"type":"start_space_scan","space_id":"…","revision":"…","reference":"assembly:tree","height_m":2.1}`. Use the space catalog revision and one member display ID. Measure its vertical span from the lowest to the highest light. The scan requires idle, complete outputs with distinct local positions. All members flash together. Finish returns a draft with `placements`, `quality` per display, `space_id` and the original revision. Preview and save with the ordinary space endpoints. Only placements change. Download the last observation set with `GET /api/spaces/{id}/scan`. Its `space_scan_v1` models use anonymous indices in membership order.
 
-The browser sends `{"type":"start","display_id":"group:tree"}` on `/ws/mapper`. Use the full display ID. Older clients can still pass `device_id` or `group_id`. The server replies with `started` and the codebook before forwarding timing and preview events. Send `keyframe` for each decoded view, `set_speed` to change the slot interval and `finish` to solve and save. A new `start` or `cancel` releases the previous scan before acknowledging the request. The [runtime session](../packages/engine/src/govee_h6870_engine/engine/live_calibration.py) owns the beacon timing, lease and map checks for both the WebSocket and embedded Python clients.
+The browser sends `{"type":"start","display_id":"assembly:tree"}` on `/ws/mapper`. Use the full display ID. Older clients can still pass `device_id` or `group_id`. The server replies with `started` and the codebook before forwarding timing and preview events. Send `keyframe` for each decoded view, `set_speed` to change the slot interval and `finish` to solve and save. A new `start` or `cancel` releases the previous scan before acknowledging the request. The [runtime session](../packages/engine/src/govee_h6870_engine/engine/live_calibration.py) owns the beacon timing, lease and map checks for both the WebSocket and embedded Python clients.
 
 A `preview_status` with `reason: "camera_path"` warns about a sudden change in camera position. A later `preview_3d` clears the warning. A rejected final solve leaves the active map unchanged.
 
@@ -127,11 +127,10 @@ To identify a light on an idle device with editable positions, post `{"revision"
 | `revision` | Opaque token for the current inventory, source geometry and saved displays. |
 | `items` | All displays in a common format. This is the same list as `GET /api/spaces` → `displays`. |
 | `devices` | Automatic layouts named `device:<id>`. The arrays `outputs`, `points` and `labels` follow device frame order. An empty `outputs` array means the driver lacks stable bindings. |
-| `groups` | Live displays keyed by `group:<id>` in render order, including any active joint camera map. Use these IDs directly for preview, playback and space membership. |
-| `displays` | Saved layouts with IDs and zero-based `missing` indices for unresolved outputs. |
+| `displays` | Whole-device assemblies and fixed layouts in render order. Assemblies carry `assembly` and any joint camera map. Fixed layouts carry zero-based `missing` indices for unresolved outputs. |
 | `preview_effects`, `preview_fps` | Available preview names and the playback rate of a preview clip. |
 
-Use `items` to build a picker. Each entry includes `id`, `name`, geometry `kind`, sample `count`, `source` (device, group or saved), `automatic`, ordered `device_ids`, a `missing` count and conflicting display IDs in `conflicts`. The `complete` flag means the display covers every output on the devices it uses. Automatic music requires complete coverage across its selection and permission from each device.
+Use `items` to build a picker. Each entry includes `id`, `name`, geometry `kind`, sample `count`, `source` (device, assembly or saved), `automatic`, ordered `device_ids`, a `missing` count and conflicting display IDs in `conflicts`. The `complete` flag means the display covers every output on the devices it uses. Automatic music requires complete coverage across its selection and permission from each device.
 
 Show `primary` entries first. An assembled display takes precedence over an exact copy and its individual devices. A complete saved layout can also stand in for its devices. Keep the other entries available, especially when editing a space. Always resolve saved references by ID, even when the display is secondary. The three detailed arrays remain available for editing geometry.
 
@@ -155,11 +154,11 @@ To keep a tree connected to its live strand layouts and joint camera map, send t
 {"revision":"catalog-revision","name":"Tree","assembly":{"device_ids":["lower","upper"],"arrangement":"stacked"}}
 ```
 
-The response includes `display_id`. Look up that ID in `items` to read its `assembly` and `has_joint_camera_map`. Existing multi-strand groups already have these fields. Edit them in place with `PUT /api/displays/{id}`. Send the name, revision and assembly with the complete ordered membership. Omitted arrangement and offsets preserve existing choices on edit. For new displays the defaults are `stacked` and no explicit offsets. Each entry in `offsets` maps a selected device ID to three numbers from −20 to 20. Send an empty object to clear offsets.
+The response includes `display_id`. Look up that ID in `items` to read its `assembly` and `has_joint_camera_map`. Edit them in place with `PUT /api/displays/{id}`. Send the name, revision and assembly with the complete ordered membership. Omitted arrangement and offsets preserve existing choices on edit. For new displays the defaults are `stacked` and no explicit offsets. Each entry in `offsets` maps a selected device ID to three numbers from −20 to 20. Send an empty object to clear offsets.
 
 Choose `stacked`, `interleaved`, or `side_by_side`. Use `joint_camera_map` only with the original ordered devices of a scanned display. Choose another arrangement before changing that order. Keep fixed point layouts separate from whole-device displays.
 
-Treat IDs as opaque, including existing `group:` prefixes. The group endpoints remain compatible views of the same registrations. Deleting a whole-device display removes its group registration too. It leaves the physical devices and independently saved layouts in place. Spaces referencing a deleted ID require repair.
+Treat display IDs as opaque. Deleting a display leaves physical devices and independently saved layouts in place. Spaces referencing a deleted ID require repair.
 
 ### Play one display
 
@@ -304,10 +303,10 @@ Deleting an assembled display keeps the strands. Deleting a device removes it fr
 Replace one destination's preferences with `PUT /api/sendspin/targets`. Use the latest revision and include the full preferences. Omitting a setting restores its default, except that clients omitting `style` retain the current style. Pass `style: {}` to reset it. Use `speed_mps` and `origin_id` only with Bass Pulse.
 
 ```json
-{"id":"group:tree","revision":"current-target-revision","enabled":true,"effect":"Bass Pulse","speed_mps":3}
+{"id":"assembly:tree","revision":"current-target-revision","enabled":true,"effect":"Bass Pulse","speed_mps":3}
 ```
 
-A stale revision or invalid setting returns 400. Reload before retrying. Unknown destinations return 404. Changing an effect, speed or pulse origin updates the active renderer in place. Renaming or hiding the destination changes the connection. Membership or geometry changes are reconciled within a few seconds. A separate `POST /api/sendspin/targets/pairing` with only `{"id":"group:tree"}` returns its private pairing token when available. The catalog and broadcast status never include pairing tokens.
+A stale revision or invalid setting returns 400. Reload before retrying. Unknown destinations return 404. Changing an effect, speed or pulse origin updates the active renderer in place. Renaming or hiding the destination changes the connection. Membership or geometry changes are reconciled within a few seconds. A separate `POST /api/sendspin/targets/pairing` with only `{"id":"assembly:tree"}` returns its private pairing token when available. The catalog and broadcast status never include pairing tokens.
 
 Each targeted stream uses its own renderer. At a visualizer stream boundary, a playing destination keeps its writers open for up to 650 ms for the next track. An explicit group stop, pause or disconnect skips this delay. A shared space takes precedence over its member displays, and an explicit playback request takes precedence over automatic music. An invalid or incomplete layout cannot silently take over the rest of a device. `sync_source: "sendspin_targets"` admits only coordinated Sendspin, including explicitly armed selections. `off` blocks automatic sources.
 

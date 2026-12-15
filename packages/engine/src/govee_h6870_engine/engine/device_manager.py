@@ -1542,7 +1542,7 @@ class _LegacyGroups(Mapping[str, ManagedDisplay]):
     def __getitem__(self, key: str) -> ManagedDisplay:
         if not isinstance(key, str):
             raise KeyError(key)
-        return self._displays["group:" + key]
+        return self._displays["assembly:" + key]
 
     def __iter__(self) -> Iterator[str]:
         return (display.id for display in tuple(self._displays.values()))
@@ -1979,7 +1979,7 @@ class DeviceManager:
             if not isinstance(row, dict):
                 continue
             gid = slugify_id(str(row.get("id") or row.get("name") or ""))
-            if not gid or "group:" + gid in self.displays:
+            if not gid or "assembly:" + gid in self.displays:
                 continue
             name = str(row.get("name") or gid).strip()[:80]
             if not isinstance(row.get(membership), list):
@@ -2034,7 +2034,7 @@ class DeviceManager:
         stem = slugify_id(raw)[:80].rstrip("_") or "grp_canvas"
         gid = stem
         idx = 2
-        while "group:" + gid in self.displays:
+        while "assembly:" + gid in self.displays:
             suffix = f"_{idx}"
             gid = stem[:80 - len(suffix)].rstrip("_") + suffix
             idx += 1
@@ -2106,10 +2106,10 @@ class DeviceManager:
                                      offsets=offsets, local_id=group_id).to_dict()
 
     def update_group(self, group_id: str, changes: dict[str, Any]) -> dict[str, Any]:
-        return self.update_display("group:" + group_id, changes)
+        return self.update_display("assembly:" + group_id, changes)
 
     def remove_group(self, group_id: str) -> list[dict[str, Any]]:
-        return self.remove_display("group:" + group_id)
+        return self.remove_display("assembly:" + group_id)
 
     def list_groups(self) -> list[dict[str, Any]]:
         return [g.to_dict() for g in self.ordered_displays()]

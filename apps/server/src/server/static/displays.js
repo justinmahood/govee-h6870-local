@@ -168,7 +168,7 @@ function createDisplays({ relUrl, openPlayback }) {
   }
 
   function openDisplay(id) {
-    const row = catalog.displays.find(d => d.id === id);
+    const row = catalog.displays.find(d => !d.assembly && d.id === id);
     const automatic = sources.find(d => d.id === id);
     current = row?.id || '';
     library.value = current || automatic?.id || '';
@@ -180,9 +180,9 @@ function createDisplays({ relUrl, openPlayback }) {
     dirty = false;
     owners.clear();
     for (const d of catalog.displays) {
-      if (d.id !== current) d.outputs.forEach(key => owners.set(key, d.name));
+      if (!d.assembly && d.id !== current) d.outputs.forEach(key => owners.set(key, d.name));
     }
-    const match = catalog.groups.find(g => samples.length && g.outputs.length === samples.length &&
+    const match = catalog.displays.find(g => g.assembly && samples.length && g.outputs.length === samples.length &&
       g.outputs.every((key, i) => key === samples[i].key));
     const first = match || catalog.devices.find(d => d.outputs.includes(samples[0]?.key));
     if (first) source.value = first.id;
@@ -202,13 +202,13 @@ function createDisplays({ relUrl, openPlayback }) {
     for (const d of catalog.devices) {
       d.outputs.forEach((key, i) => labels.set(key, d.name + ' · ' + d.labels[i]));
     }
-    sources = [...catalog.devices, ...catalog.groups];
+    sources = [...catalog.devices, ...catalog.displays.filter(d => d.assembly)];
     source.replaceChildren(...sources.map(s => new Option(
       (s.device_id ? '' : 'Display · ') + s.name + ' (' + s.points.length + ')', s.id)));
     if (sources.some(s => s.id === lastSource)) source.value = lastSource;
     library.replaceChildren(new Option('New display', ''),
       ...displayOptions(catalog.items, d => new Option(d.name + ' · ' +
-        (d.missing ? 'Missing lights' : { group: 'Live display', device: 'Device', saved: 'Saved layout' }[d.source]), d.id)));
+        (d.missing ? 'Missing lights' : { assembly: 'Live display', device: 'Device', saved: 'Saved layout' }[d.source]), d.id)));
     el('Effect').replaceChildren(...catalog.preview_effects.map(effect => new Option(effect, effect)));
     if (catalog.preview_effects.includes(lastEffect)) el('Effect').value = lastEffect;
     openDisplay(preferred || id);
@@ -351,7 +351,7 @@ function createDisplays({ relUrl, openPlayback }) {
   };
   return {
     open(target, displayId) {
-      const sourceId = target && (target.startsWith('group:') ? target : 'device:' + target);
+      const sourceId = target && (target.startsWith('assembly:') ? target : 'device:' + target);
       if (!dirty) request('GET', displayId || sourceId);
     },
     changed,

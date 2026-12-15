@@ -36,8 +36,8 @@ def _designer_changes(runtime: EngineRuntime, payload: dict[str, Any]) -> dict[s
         if not isinstance(device_id, str) or not isinstance(group_id, str):
             raise ValueError("Expected string device and group IDs")
         # An explicit missing ID must never route live frames to another device.
-        if group_id or device_id.startswith("group:"):
-            changes["target"] = runtime.groups.get(group_id or device_id[6:])
+        if group_id or device_id.startswith("assembly:"):
+            changes["target"] = runtime.groups.get(group_id or device_id.removeprefix("assembly:"))
         elif device_id:
             changes["target"] = runtime.devices.get(device_id)
         else:
@@ -242,8 +242,8 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
                                 else:
                                     gid = str(payload.get("group_id") or "")
                                     did = str(payload.get("device_id") or "")
-                                    if not gid and did.startswith("group:"):
-                                        gid = did[6:]
+                                    if not gid and did.startswith("assembly:"):
+                                        gid = did.removeprefix("assembly:")
                                     target = runtime.groups[gid] if gid else runtime.devices[did]
                                 context = (target.fixture_scan(revision=payload.get("revision"), slot_ms=slot_ms)
                                            if operation == "start_fixtures" else target.live_calibration(slot_ms=slot_ms))
@@ -289,7 +289,7 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
         displays = req.query.get("inventory") == "displays"
         command_fields = {
             "command": ("device_id", "device:"),
-            "group_command": ("group_id", "group:"),
+            "group_command": ("group_id", "assembly:"),
             "display_command": ("display_id", ""),
         }
         # Compression and transport draining may yield mid-frame. Serialize

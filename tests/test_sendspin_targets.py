@@ -43,6 +43,26 @@ class SendspinTargetsTest(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn("secret", json.dumps(data))
         return data
 
+    async def test_import_display_pairing_and_pulse_origin(self):
+        from hashlib import sha256
+
+        root = self.config.data_dir / "sendspin_targets"
+        old = root / sha256(b"group:pine").hexdigest()
+        old.mkdir(parents=True)
+        (old / "sendspin_identity").write_text("test identity")
+        (root / "settings.json").write_text(json.dumps({"group:pine": {"origin_id": "group:pine"}}))
+        (self.config.data_dir / "groups.json").write_text(json.dumps([
+            {"id": "pine", "name": "Pine", "member_ids": ["a", "b"]},
+        ]))
+        async with TestClient(TestServer(create_app(self.config))) as web:
+            data = await self.catalog(web)
+            tree, = [d for d in data["targets"] if d["id"] == "assembly:pine"]
+            self.assertEqual(tree["kind"], "display")
+            self.assertEqual(tree["origin_id"], tree["id"])
+            self.assertNotIn("group:", (root / "settings.json").read_text())
+            folder = root / sha256(b"assembly:pine").hexdigest()
+            self.assertEqual((folder / "sendspin_identity").read_text(), "test identity")
+
     async def test_reconcile_names_pairing_effects_visibility_removal_and_restart(self):
         key = "device:lamp"
         async with TestClient(TestServer(app := create_app(self.config))) as web:
@@ -69,7 +89,7 @@ class SendspinTargetsTest(unittest.IsolatedAsyncioTestCase):
             self.assertIs(self.clients[key], lamp)
             self.assertTrue(lamp.connected)
             self.assertEqual(lamp.audio_input.effect, "3D Spectrum")
-            group_key = "group:" + group.id
+            group_key = "assembly:" + group.id
             active = self.clients[group_key]
             await group.remove()
             after = await self.catalog(web)
