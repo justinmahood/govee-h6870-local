@@ -39,7 +39,7 @@ from .display_storage import DisplayFile
 from .pacing import FramePacer
 from .placement import DisplayPlacement, LayoutConflictError
 from .presets import PresetStore
-from .readback import ReadbackState, read_status
+from .readback import ReadbackState, read_status, validated_status
 from .recovery import RecoveryEdit, RecoveryPlan, RecoveryPolicy, observe_reply, plan_edit, valid_deadline
 from .registration import (
     DriverConfig, discovery_registration, inventory_entry, lan_registration, match_registration,
@@ -133,7 +133,7 @@ class ManagedDevice:
         # Authoritative state exposed to Home Assistant & Ingress UI
         # A write-only device is available immediately, but its first power-on
         # still needs to activate the output. Later commands can trust local state.
-        self.on: bool = self.capabilities.status_readback
+        self.on: bool = self.capabilities.status_readback and not self.capabilities.follow_external_state
         self.brightness: int = 100
         self.mode: str = "color" if self.on else "off"
         self.rgb: list[int] = [255, 180, 100]
@@ -191,7 +191,8 @@ class ManagedDevice:
                         self.front_yaw_deg = self._normalize_yaw_deg(settings["front_yaw_deg"])
             except (OSError, ValueError, OverflowError) as exc:
                 _LOGGER.warning("Could not read preferences for %s: %s", self.id, exc)
-        self.poll_status_once(initial=True)
+        if not self.capabilities.follow_external_state:
+            self.poll_status_once(initial=True)
 
     @staticmethod
     def _normalize_yaw_deg(raw: Any) -> int:
@@ -333,6 +334,24 @@ class ManagedDevice:
         # Verification has its own generation and cannot arm another recovery.
         self._queue_readback(check.field, edit=replace(edit, sent_at=time.monotonic()))
 
+    def _adopt_status(self, reported: dict[str, Any]) -> bool:
+        before = (self.on, self.brightness, self.rgb, self.kelvin, self.mode)
+        self.on = reported["on"]
+        self.brightness = reported.get("brightness", self.brightness)
+        self.rgb = reported.get("rgb", self.rgb)
+        kelvin = reported.get("kelvin", 0)
+        white = self.capabilities.clamp_kelvin(kelvin) if kelvin > 0 else None
+        self._last_solid_mode = "white" if white is not None else "color"
+        if white is not None:
+            self.kelvin = white
+        if self.on:
+            self._manual_off = False
+        if self.on or self._pre_off_mode != "stream":
+            self._pre_off_mode = self._last_solid_mode
+        self.mode = self._last_solid_mode if self.on else "off"
+        self.effect = ""
+        return before != (self.on, self.brightness, self.rgb, self.kelvin, self.mode)
+
     def poll_status_once(
         self, *, initial: bool = False, after_command: bool = False, address_changed: bool = False,
         final_attempt: bool = False, expected_generation: int | None = None,
@@ -354,10 +373,14 @@ class ManagedDevice:
                         self._notify()
                     return
                 pending = self._pending_edit if after_command else None
+                follow = self.capabilities.follow_external_state
+                if follow and (self._owner is not None or self.mode not in ("off", "color", "white")):
+                    return
+                revision = self._control_revision
             reported = read_status(self._output)
 
             with self._state_lock:
-                if self._closed:
+                if self._closed or (follow and revision != self._control_revision):
                     return
                 result = self._readback.record(
                     generation, reported, self, after_command=after_command, final_attempt=final_attempt,
@@ -373,6 +396,13 @@ class ManagedDevice:
                     if address_changed:
                         self._notify()
                     return
+                # Only a current, idle observation may finish a native restore.
+                # Keep read_status() read-only, even if a command races the read.
+                if follow and self._owner is None and self.mode in ("off", "color", "white"):
+                    settle = getattr(self._output, "settle_stream_restore", None)
+                    if callable(settle):
+                        with self._io_lock:
+                            settle(reported)
                 if reported is None:
                     if after_command and final_attempt:
                         self._command_check = None
@@ -384,18 +414,10 @@ class ManagedDevice:
                     self._command_check, reported, command=after_command, final=final_attempt,
                 ):
                     self._command_check = None
-                if initial:
-                    self.on = reported["on"]
-                    self.brightness = reported.get("brightness", self.brightness)
-                    self.rgb = reported.get("rgb", self.rgb)
-                    kelvin = reported.get("kelvin", 0)
-                    white = self.capabilities.clamp_kelvin(kelvin) if kelvin > 0 else None
-                    self._last_solid_mode = "white" if white is not None else "color"
-                    if white is not None:
-                        self.kelvin = white
-                    self._pre_off_mode = self._last_solid_mode
-                    self.mode = self._last_solid_mode if self.on else "off"
-                elif result.changed or address_changed:
+                adopted = False
+                if initial or (follow and (not after_command or result.settled or final_attempt)):
+                    adopted = self._adopt_status(reported)
+                if not initial and (adopted or result.changed or address_changed):
                     self._notify()
                 if result.settled:
                     self._command_check = None
@@ -544,7 +566,8 @@ class ManagedDevice:
                 self.effect = ""
                 self.mode = self._last_solid_mode
                 try:
-                    self._write_solid_color()
+                    if not self._restore_native_state():
+                        self._write_solid_color()
                 except OSError as exc:
                     self._stream_status.last_error = f"{self._stream_status.last_error}. Restore failed: {exc}"
                     _LOGGER.warning("Could not restore %s after stream failure: %s", self.id, exc)
@@ -706,18 +729,28 @@ class ManagedDevice:
             r, g, b = cmd["rgb"]
             self._stop_stream()
             with self._io_lock:
-                self._output.set_rgb((r, g, b))
+                if self.capabilities.follow_external_state:
+                    self._output.set_rgb((r, g, b), brightness=self.brightness)
+                else:
+                    self._output.set_rgb((r, g, b))
             self.on = True
             self.rgb = [r, g, b]
             self._last_solid_mode = "color"
             self.mode = "color"
             self.effect = ""
         elif cmd.get("stop_effect"):
-            self._apply_solid_color()
+            self._stop_stream()
+            if not self._restore_native_state():
+                self._write_solid_color()
         elif "on" in cmd and bool(cmd["on"]) and not self.on:
             if self._pre_off_mode == "stream" and self._pre_off_effect in self.stream_effect_names():
                 self._start_stream(self._pre_off_effect)
                 self.on, self.mode, self.effect = True, "stream", self._pre_off_effect
+            elif self.capabilities.follow_external_state:
+                # The light retains its native color even when powered off.
+                with self._io_lock:
+                    self._output.set_power(True)
+                self.on, self.mode = True, self._last_solid_mode
             elif self.capabilities.onboard_scenes and self._pre_off_mode == "scene" and self._pre_off_effect:
                 scene = self.catalog.find(self._pre_off_effect)
                 if scene:
@@ -1115,9 +1148,29 @@ class ManagedDevice:
         if self._pre_off_mode == "stream" and self._pre_off_effect == name:
             self._pre_off_mode, self._pre_off_effect = self._last_solid_mode, ""
 
+    def _restore_native_state(self) -> bool:
+        """Let opt-in drivers restore what the hardware held at acquisition."""
+        if not self.capabilities.follow_external_state:
+            return False
+        restore = getattr(self._output, "restore_stream_state", None)
+        if not callable(restore):
+            return False
+        with self._io_lock:
+            restored = restore()
+        # Never push a guessed solid color after a refused acquisition. A
+        # successful write is a target until the next read confirms it.
+        target = validated_status(restored) if restored is not None else self.reported_state
+        self._adopt_status(target or {"on": False})
+        return True
+
     def _restore_saved_state(self, prev: dict[str, Any] | None) -> None:
         if not prev:
             self._restore_dimmed_brightness()
+            return
+        if prev.get("mode") != "stream" and self._restore_native_state():
+            self._manual_off = prev["manual_off"] and not self.on
+            self._queue_readback("on", "brightness", "solid")
+            self._notify()
             return
         if prev.get("brightness"):
             target_bri = max(1, min(100, int(prev["brightness"])))

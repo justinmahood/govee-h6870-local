@@ -64,7 +64,8 @@ class TestHueHost(unittest.IsolatedAsyncioTestCase):
         renderer = str(UUID(int=3))
         owner = {"rtype": "device", "rid": str(UUID(int=4))}
         light = {"id": AREA.light_ids[0], "owner": owner, "metadata": {"name": "Shelf"},
-                 "color": {}, "dimming": {}, "mode": "normal"}
+                 "on": {"on": False}, "color": {"xy": {"x": .4, "y": .3}},
+                 "dimming": {"brightness": 47.83}, "mode": "normal"}
         service = {"id": renderer, "renderer": True, "owner": owner, "segments": {"max_segments": 1},
                    "renderer_reference": {"rtype": "light", "rid": light["id"]}}
         resource = {
@@ -84,6 +85,8 @@ class TestHueHost(unittest.IsolatedAsyncioTestCase):
                 if "action" in body:
                     resource["status"] = "active" if body["action"] == "start" else "inactive"
                     resource["active_streamer"] = {"rid": "controller"}
+                else:
+                    light.update(body)
             result = light if "/resource/light" in path else service if path.endswith("/entertainment") else resource
             return {"errors": [], "data": [result]}, KEY.fingerprint, None
 

@@ -5,7 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 import math
 from pathlib import Path
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 from .._legacy_calibration import LEGACY_LAYOUT
 from ..devices import CalibrationLayout
@@ -25,7 +25,7 @@ def replay_path(map_file: Path) -> Path:
     return map_file.with_name(f"scan_{map_file.name}")
 
 
-def camera_metadata(data: dict[str, Any]) -> dict[str, Any]:
+def camera_metadata(data: Mapping[str, Any]) -> dict[str, Any]:
     """Detach the public metadata without duplicating the per-LED observations."""
     return {key: deepcopy(data.get(key)) for key in _METADATA_KEYS}
 

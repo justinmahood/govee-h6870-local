@@ -205,7 +205,7 @@ class ManagedDisplay:
 
     @property
     def member_ids(self) -> list[str]:
-        return self.assembly.device_ids
+        return list(self.assembly.device_ids)
 
     @property
     def arrangement(self) -> str:
@@ -213,14 +213,14 @@ class ManagedDisplay:
 
     @property
     def offsets(self) -> dict[str, list[float]]:
-        return self.assembly.offsets
+        return {k: list(v) for k, v in self.assembly.offsets.items()}
 
     @property
     def has_joint_camera_map(self) -> bool:
         return self.assembly.joint_points is not None
 
     def members(self) -> list[ManagedDevice]:
-        return [d for mid in self.member_ids if (d := self._manager.devices.get(mid)) is not None]
+        return [d for mid in self.assembly.device_ids if (d := self._manager.devices.get(mid)) is not None]
 
     @staticmethod
     def _control_capabilities(devs: list[ManagedDevice]) -> DeviceCapabilities | None:
@@ -253,7 +253,9 @@ class ManagedDisplay:
     def layout_snapshot(self) -> AssemblyLayout:
         # Copy references only. Point lists, maps and offsets are replaced on edit.
         with self._geometry_lock:
-            return self.assembly.layout(self.members())
+            assembly = self.assembly
+            devs = [d for mid in assembly.device_ids if (d := self._manager.devices.get(mid)) is not None]
+            return assembly.layout(devs)
 
     @property
     def points_3d(self) -> list[Point3D]:
@@ -1183,10 +1185,9 @@ class ManagedDisplay:
 
     def to_dict(self) -> dict[str, Any]:
         with self._geometry_lock:
-            devs = self.members()
-            member_ids = list(self.member_ids)
-            arrangement, calibrated = self.arrangement, self.has_joint_camera_map
-            offsets = self.offsets
+            assembly = self.assembly
+            devs = [d for mid in assembly.device_ids if (d := self._manager.devices.get(mid)) is not None]
+        member_ids = list(assembly.device_ids)
         mood = speech_mood(self._speech_override) or ""
         capabilities = DeviceCapabilities.combined([d.capabilities for d in devs])
         calibration_size = self._calibration_size(devs, len(member_ids))
@@ -1197,7 +1198,7 @@ class ManagedDisplay:
         any_on = any(d.on for d in devs) if devs else self.on
         return {
             "id": self.id,
-            "name": self.name,
+            "name": assembly.name,
             "display_id": self.display_id,
             "kind": "unified_group",
             "capabilities": capabilities.to_dict() if capabilities else None,
@@ -1207,9 +1208,9 @@ class ManagedDisplay:
             "led_count": capabilities.pixel_count if capabilities else 0,
             "razer_count": calibration_size,
             "calibration_counts": [d.capabilities.calibration_pixel_count for d in devs] if calibration_size else [],
-            "arrangement": arrangement,
-            "offsets": offsets,
-            "has_joint_camera_map": calibrated,
+            "arrangement": assembly.arrangement,
+            "offsets": {k: list(v) for k, v in assembly.offsets.items()},
+            "has_joint_camera_map": assembly.joint_points is not None,
             "reachable": any_reachable,
             "all_reachable": all_reachable,
             "on": self.on and any_on if devs else self.on,

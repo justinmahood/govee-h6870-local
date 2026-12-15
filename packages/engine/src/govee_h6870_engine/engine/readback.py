@@ -35,12 +35,12 @@ class ReadbackResult:
 def read_status(driver: DeviceDriver) -> dict[str, Any] | None:
     """Read outside the device state and write locks. Discard invalid replies in full."""
     try:
-        return _validated_status(driver.read_status())
+        return validated_status(driver.read_status())
     except (OSError, ValueError, TypeError, KeyError, OverflowError):
         return None
 
 
-def _validated_status(raw: dict[str, Any]) -> dict[str, Any]:
+def validated_status(raw: dict[str, Any]) -> dict[str, Any]:
     """Check the whole driver observation before publishing any of it."""
     if not isinstance(raw, dict) or not isinstance(raw.get("on"), bool):
         raise ValueError("Expected a boolean power state")

@@ -97,10 +97,37 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             request.update(name="Pine", revision=catalog["revision"])
             edited = await (await client.put(url, json=request)).json()
             self.assertEqual(edited["display_id"], catalog["display_id"])
+            with_offsets = await (await client.put(url, json={
+                "name": "Pine", "revision": edited["revision"],
+                "assembly": {"device_ids": ["a", "b"], "offsets": {"a": [1, 0, 0]}},
+            })).json()
+            self.assertEqual(with_offsets["groups"][0]["assembly"]["offsets"], {"a": [1.0, 0.0, 0.0]})
+            kept_offsets = await (await client.put(url, json={
+                "name": "Pine", "revision": with_offsets["revision"],
+                "assembly": {"device_ids": ["a", "b"]},
+            })).json()
+            self.assertEqual(kept_offsets["groups"][0]["assembly"]["offsets"], {"a": [1.0, 0.0, 0.0]})
+            cleared_offsets = await (await client.put(url, json={
+                "name": "Pine", "revision": kept_offsets["revision"],
+                "assembly": {"device_ids": ["a", "b"], "offsets": {}},
+            })).json()
+            self.assertEqual(cleared_offsets["groups"][0]["assembly"]["offsets"], {})
+            fixed = await (await client.post(path, json={
+                "name": "Tip", "revision": cleared_offsets["revision"], "kind": "point",
+                "points": [[0, 0, 0]], "outputs": initial["devices"][0]["outputs"][:1],
+            })).json()
+            fixed_id = fixed["display_id"]
+            stale_assembly = {"name": "Bad", "revision": cleared_offsets["revision"], "assembly": {"device_ids": ["a"]}}
+            fresh_assembly = {**stale_assembly, "revision": fixed["revision"]}
+            for target_id in ("device:a", "missing", fixed_id):
+                self.assertEqual((await client.put(f"{path}/{target_id}", json=stale_assembly)).status, 409)
+            for target_id in ("device:a", "missing"):
+                self.assertEqual((await client.put(f"{path}/{target_id}", json=fresh_assembly)).status, 404)
+            self.assertEqual((await client.put(f"{path}/{fixed_id}", json=fresh_assembly)).status, 400)
             legacy, = (await (await client.get("/api/groups")).json())["groups"]
             self.assertEqual(legacy["name"], "Pine")
             self.assertEqual("group:" + legacy["id"], catalog["display_id"])
-            removed = await client.delete(url, json={"revision": edited["revision"]})
+            removed = await client.delete(url, json={"revision": fixed["revision"]})
             self.assertEqual((await removed.json())["groups"], [])
             self.assertEqual((await (await client.get("/api/groups")).json())["groups"], [])
 
