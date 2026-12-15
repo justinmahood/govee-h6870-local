@@ -1,4 +1,4 @@
-"""Light platform for Govee H6870 Local (On/Off, Brightness, RGB, Kelvin, 3D/Scene Effects)."""
+"""Light platform for Wavefront (On/Off, Brightness, RGB, Kelvin, 3D/Scene Effects)."""
 
 from __future__ import annotations
 

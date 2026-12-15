@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, cast
 
 from ._bindings import VERSION, EngineRuntime, PixelInput, PixelTarget, pixel_spans
 from ._host import EMPTY_INVENTORY_PIXELS, resolve_runtime
-from .identity import BridgeIdentity, check_identity
+from .identity import DEFAULT_MANUFACTURER, DEFAULT_MODEL, BridgeIdentity, check_identity
 
 if TYPE_CHECKING:
     from ._bindings import DeviceManager
@@ -56,8 +56,8 @@ class DdpArtnetReceiver:
         *, identity: BridgeIdentity | None = None,
     ) -> None:
         check_identity(identity)
-        self._manufacturer = identity.manufacturer if identity else "GoveeH6870Addon"
-        self._model = identity.model if identity else "H6870"
+        self._manufacturer = identity.manufacturer if identity else DEFAULT_MANUFACTURER
+        self._model = identity.model if identity else DEFAULT_MODEL
         runtime = resolve_runtime(manager, "DdpArtnetReceiver")
         self.pixel_input = None if runtime is not None else PixelInput(cast("DeviceManager", manager))
         self.ddp_port = ddp_port

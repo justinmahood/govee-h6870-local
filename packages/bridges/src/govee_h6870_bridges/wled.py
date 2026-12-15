@@ -32,7 +32,7 @@ from ._bindings import (
     DeviceControl, EngineNotRunningError, EngineRuntime, atomic_write_json, drain, pixel_spans,
 )
 from ._host import EMPTY_INVENTORY_PIXELS, resolve_runtime, status_publisher
-from .identity import BridgeIdentity, check_identity
+from .identity import DEFAULT_MODEL, BridgeIdentity, check_identity
 
 if TYPE_CHECKING:
     from aiohttp import web
@@ -232,7 +232,7 @@ class WledBridge:
     def _controller_name(self, devices: Sequence[DeviceControl | ManagedDevice]) -> str:
         if self._identity:
             return self._identity.name
-        return devices[0].name if devices else "Govee H6870 Tree"
+        return devices[0].name if devices else DEFAULT_MODEL
 
     def _controller_mac(self) -> str:
         # Load before binding listeners. Standalone synchronous builders can
@@ -340,7 +340,7 @@ class WledBridge:
             "uptime": int(time.monotonic() - self._started_at),
             "opt": 79,
             "brand": "WLED",
-            "product": self._identity.model if self._identity else "Govee H6870 Local Engine",
+            "product": self._identity.model if self._identity else DEFAULT_MODEL,
             "mac": mac,
             "ip": local_ip,
         }

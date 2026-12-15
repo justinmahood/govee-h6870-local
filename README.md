@@ -1,12 +1,14 @@
-# Govee H6870 Local
+# Wavefront
 
-Control **Govee H6870 Christmas Sparkle String Lights** over your LAN with the stock controller. Choose an onboard scene, design a 3D animation, or sync the lights to music. Run the engine on its own or connect it to Home Assistant.
+Wavefront is a spatial lighting platform that runs on your local network. Map lights in 3D, animate a single display or send a pulse of light across a space in time with your music. Run Wavefront on its own or connect it to Home Assistant.
+
+Start with a virtual display, Govee H6870 strands or a [Philips Hue Entertainment area](docs/HUE.md). Hue support is experimental.
 
 [Home Assistant](#run-with-home-assistant) · [Standalone setup](#run-standalone) · [Python libraries](#embed-the-engine-in-python) · [Documentation](docs/README.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
 
-[![Add the engine app repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjustinmahood%2Fgovee-h6870-local) [![Open Govee H6870 Local in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=justinmahood&repository=govee-h6870-local&category=integration) [![Add the Govee H6870 Local integration](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=govee_h6870)
+[![Add the engine app repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjustinmahood%2Fgovee-h6870-local) [![Open Wavefront in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=justinmahood&repository=govee-h6870-local&category=integration) [![Add the Wavefront integration](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=govee_h6870)
 
-![The Designer showing the Northern Lights Sweep preset on a virtual tree, with three layers and a live 3D preview](docs/images/designer.png)
+![Wavefront previewing a wave of color on a virtual tree, with brightness and effect controls](docs/images/wavefront.png)
 
 *You can try this preview with [a virtual strand](#run-standalone). No lights, Home Assistant, or music server required.*
 
@@ -21,7 +23,7 @@ Control **Govee H6870 Christmas Sparkle String Lights** over your LAN with the s
 | Music and announcements | Use Music Assistant via Sendspin, WLED AudioSync, or [Talking Tree](docs/HOME_ASSISTANT.md#talking-tree) with a speaker and a text-to-speech voice. |
 | An external sequencer | Send DDP or Art-Net frames to the engine from tools such as xLights or LedFx. [Virtual WLED](docs/USER_GUIDE.md#connect-an-external-sender) lets WLED clients control the engine. |
 
-**Govee H6870.** The built-in physical driver targets the H6870. Its 250 LEDs use 243 independent addresses during LAN streaming because seven pairs near the ends share colors. Send the engine **250 RGB pixels** per H6870. It handles the [mapping](docs/PROTOCOL.md#datagram-size-and-pixel-mapping).
+**Govee H6870.** Each strand’s 250 LEDs use 243 independent addresses during LAN streaming because seven pairs near the ends share colors. Send the engine **250 RGB pixels** per H6870. It handles the [mapping](docs/PROTOCOL.md#datagram-size-and-pixel-mapping).
 
 **Philips Hue (experimental).** The [standalone Hue driver](docs/HUE.md) treats color bulbs and strips in one Entertainment area as a display. Start from the Bridge positions or [place the lights yourself](docs/USER_GUIDE.md#place-individual-lights) for spatial effects. The engine saves your layout locally and leaves the Hue app settings alone.
 
@@ -29,15 +31,15 @@ Control **Govee H6870 Christmas Sparkle String Lights** over your LAN with the s
 
 ## Run with Home Assistant
 
-The **engine** runs the lights and serves the Web UI. The optional **integration** adds entities and actions to Home Assistant. Use one engine to drive a given strand and point all clients at it.
+**Wavefront Engine** runs the lights and serves the Web UI. The optional **integration** adds entities and actions to Home Assistant. Use one engine to drive a given strand and point all clients at it.
 
-1. **Start the engine.** On Home Assistant OS, [add this repository](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjustinmahood%2Fgovee-h6870-local), install **Govee H6870 Local Engine**, and select **Start → Open Web UI**. With Home Assistant Container, [run the server separately](docs/STANDALONE.md#connect-from-another-host) and continue at step 2.
+1. **Start the engine.** On Home Assistant OS, [add this repository](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjustinmahood%2Fgovee-h6870-local), install **Wavefront Engine**, and select **Start → Open Web UI**. With Home Assistant Container, [run the server separately](docs/STANDALONE.md#connect-from-another-host) and continue at step 2.
 
 2. **Check your lights.** Enable **LAN Control** in the strand's settings in Govee Home. In the Web UI, open **Setup → Add lights**. Select **Discover LAN** or [add the strand by IP](docs/USER_GUIDE.md#connect-an-h6870). Turn on the strand and try a color. You can stop here if you only need the Web UI.
 
 3. **Install the integration** [through HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=justinmahood&repository=govee-h6870-local&category=integration), then restart Home Assistant Core.
 
-4. **Connect the integration.** [Add **Govee H6870 Local**](https://my.home-assistant.io/redirect/config_flow_start/?domain=govee_h6870). Use `http://localhost:8099` for the Home Assistant OS app or the [engine address reachable from Home Assistant](docs/HOME_ASSISTANT.md#choose-the-engine-url).
+4. **Connect the integration.** [Add Wavefront](https://my.home-assistant.io/redirect/config_flow_start/?domain=govee_h6870). Use `http://localhost:8099` for the Home Assistant OS app or the [engine address reachable from Home Assistant](docs/HOME_ASSISTANT.md#choose-the-engine-url).
 
 [Manual installation and automation examples](docs/HOME_ASSISTANT.md) · [App settings and ports](addon_h6870_engine/DOCS.md)
 
@@ -53,7 +55,7 @@ govee-h6870-server --host 127.0.0.1 --data-dir ./demo-state \
   --no-discover --no-sendspin --no-wled --ddp-port 0 --artnet-port 0
 ```
 
-Open [127.0.0.1:8099](http://127.0.0.1:8099). Under **Setup → Add lights**, choose **Virtual RGB**, enter **500** pixels and select **Add Device**. Open **Designer** and choose **Northern Lights Sweep** to reproduce the preview above. Stop the server with **Ctrl+C**.
+Open [127.0.0.1:8099](http://127.0.0.1:8099). Under **Setup → Add lights**, choose **Virtual RGB**, enter **500** pixels and select **Add Device**. Return to **Wavefront** and open **Control → Effects → Wave** to reproduce the preview above. For layered effects, try the [Designer walkthrough](docs/PRESETS.md#try-a-starter-template). Stop the server with **Ctrl+C**.
 
 For a physical strand, follow the [standalone guide](docs/STANDALONE.md). It covers Windows, connecting by IP, virtual-only installations, storage and Music Assistant.
 

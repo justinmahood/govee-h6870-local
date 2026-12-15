@@ -1,4 +1,4 @@
-"""Button platform for Govee H6870 Local (Stop Effect, LAN Discovery, Reconnect Sendspin)."""
+"""Button platform for Wavefront (Stop Effect, LAN Discovery, Reconnect Sendspin)."""
 
 from __future__ import annotations
 

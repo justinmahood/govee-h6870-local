@@ -22,7 +22,7 @@ from ._bindings import (
     EngineRuntime, atomic_write_text, drain,
 )
 from ._host import resolve_runtime, status_publisher
-from .identity import BridgeIdentity, check_identity
+from .identity import DEFAULT_MANUFACTURER, DEFAULT_MODEL, BridgeIdentity, check_identity
 
 if TYPE_CHECKING:
     from aiosendspin.noise import Identity
@@ -115,8 +115,8 @@ class SendspinVisualizerBridge:
         *, identity: BridgeIdentity | None = None, target_id: str | None = None,
     ) -> None:
         check_identity(identity)
-        self._product_name = identity.model if identity else "Govee H6870 Tree"
-        self._manufacturer = identity.manufacturer if identity else "Govee Local Engine"
+        self._product_name = identity.model if identity else DEFAULT_MODEL
+        self._manufacturer = identity.manufacturer if identity else DEFAULT_MANUFACTURER
         runtime = resolve_runtime(manager, "SendspinVisualizerBridge")
         self.target_id = target_id
         self._publish = status_publisher(manager, "sendspin_target" if target_id else "sendspin")

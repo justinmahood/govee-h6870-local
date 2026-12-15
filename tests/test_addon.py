@@ -329,14 +329,14 @@ class TestAddonServerAPI(AioHTTPTestCase):
         self.assertEqual(resp.status, 200)
         self.assertEqual(resp.headers.get("Cache-Control"), "no-cache")
         studio = await resp.text()
-        self.assertIn("<title>Light studio</title>", studio)
+        self.assertIn("<title>Wavefront</title>", studio)
         self.assertIn("./static/home.js", studio)
         self.assertIn('href="#control"', studio)
         resp = await self.client.get("/advanced")
         self.assertEqual(resp.status, 200)
         self.assertEqual(resp.headers.get("Cache-Control"), "no-cache")
         text = await resp.text()
-        self.assertIn("Govee H6870 Local Engine", text)
+        self.assertIn("<title>Wavefront · Advanced controls</title>", text)
         self.assertIn("./static/styles.css", text)
         self.assertIn("./static/app.js", text)
         self.assertLess(text.index("./static/light_commands.js"), text.index("./static/app.js"))
@@ -359,6 +359,7 @@ class TestAddonServerAPI(AioHTTPTestCase):
 
         # 2. Info & scenes
         info = await (await self.client.get("/api/info")).json()
+        self.assertEqual(info["name"], "Wavefront Engine")
         self.assertEqual(info["scene_count"], 161)
         self.assertEqual(len(info["devices"]), 1)
         dev_id = info["devices"][0]["id"]

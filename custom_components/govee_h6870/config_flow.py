@@ -1,4 +1,4 @@
-"""Config flow for the Govee H6870 Local integration."""
+"""Config flow for the Wavefront integration."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ def _normalize_url(raw: str) -> str:
 
 
 class GoveeH6870ConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Handle UI configuration and reconfiguration for the Govee H6870 Local Engine."""
+    """Handle UI configuration and reconfiguration for Wavefront Engine."""
 
     VERSION = 1
 
@@ -43,7 +43,7 @@ class GoveeH6870ConfigFlow(ConfigFlow, domain=DOMAIN):
                 if not isinstance(info, dict) or "devices" not in info:
                     return "invalid_response"
         except Exception as exc:
-            _LOGGER.warning("Cannot connect to Govee H6870 Engine at %s: %s", url, exc)
+            _LOGGER.warning("Cannot connect to Wavefront Engine at %s: %s", url, exc)
             return "cannot_connect"
         return None
 
@@ -61,7 +61,7 @@ class GoveeH6870ConfigFlow(ConfigFlow, domain=DOMAIN):
                 await self.async_set_unique_id(url)
                 self._abort_if_unique_id_configured()
                 return self.async_create_entry(
-                    title=f"Govee H6870 Engine ({url})",
+                    title=f"Wavefront Engine ({url})",
                     data={CONF_URL: url},
                 )
 
@@ -91,7 +91,7 @@ class GoveeH6870ConfigFlow(ConfigFlow, domain=DOMAIN):
                 return self.async_update_reload_and_abort(
                     reconfigure_entry,
                     unique_id=url,
-                    title=f"Govee H6870 Engine ({url})",
+                    title=f"Wavefront Engine ({url})",
                     data_updates={CONF_URL: url},
                 )
 

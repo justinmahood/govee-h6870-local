@@ -2,7 +2,9 @@
 
 [Documentation](README.md) / Designer
 
-Open **Designer** to build an effect from layers, preview it with synthetic or live audio, and import or export it as JSON. Use `stream` to add the preset to the effect picker, `music` to add it to the music visualizer picker, or `both` to put it in both. Saved presets are stored in `<data_dir>/custom_effects.json`.
+Open **Create → Open Effect Designer** to build an effect from layers, preview it with synthetic or live audio, and import or export it as JSON. Use `stream` to add the preset to the effect picker, `music` to add it to the music visualizer picker, or `both` to put it in both. Saved presets are stored in `<data_dir>/custom_effects.json`.
+
+![The Designer showing the Northern Lights Sweep preset on a virtual tree with three layers and a live 3D preview](images/designer.png)
 
 ## Try a starter template
 

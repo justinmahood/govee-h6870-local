@@ -259,7 +259,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     """Create the CLI argument parser for ``govee-h6870-server``."""
     p = argparse.ArgumentParser(
         prog="govee-h6870-server",
-        description="100% local HTTP/WS/DDP/Art-Net/WLED/Sendspin engine for Govee H6870 lights.",
+        description="Wavefront Engine for local spatial lighting, effects and music sync.",
     )
     p.add_argument("--config", metavar="PATH", help="JSON options file (default: H6870_OPTIONS_FILE or /data/options.json)")
     p.add_argument("--data-dir", metavar="DIR", help="Directory for persistent devices.json, 3D maps, and pairing state")

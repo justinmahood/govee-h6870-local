@@ -1,4 +1,4 @@
-"""The Govee H6870 Local integration (thin local-push client for the H6870 Engine Add-on)."""
+"""Home Assistant integration for Wavefront."""
 
 from __future__ import annotations
 
@@ -40,12 +40,12 @@ _RGB_COLOR_VALIDATOR = vol.All(
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Set up Govee H6870 Local from a config entry."""
+    """Set up Wavefront from a config entry."""
     client = GoveeH6870Client(hass, entry.data[CONF_URL], entry_id=entry.entry_id)
     try:
         await client.async_fetch_initial()
     except Exception as exc:
-        raise ConfigEntryNotReady(f"Could not reach H6870 Engine at {entry.data[CONF_URL]}: {exc}") from exc
+        raise ConfigEntryNotReady(f"Could not reach Wavefront Engine at {entry.data[CONF_URL]}: {exc}") from exc
 
     client.start_ws()
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = client

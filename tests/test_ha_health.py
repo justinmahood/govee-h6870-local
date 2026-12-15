@@ -103,7 +103,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertEqual(light.supported_color_modes, {ColorMode.RGB})
         self.assertIsNone(light.min_color_temp_kelvin)
         self.assertTrue(light.available)
-        self.assertEqual(device_info_field(light, "manufacturer"), "Govee H6870 Local")
+        self.assertEqual(device_info_field(light, "manufacturer"), "Wavefront")
         self.assertEqual(device_info_field(light, "model"), "Virtual RGB")
         client.connected = False
         self.assertFalse(light.available)
@@ -155,6 +155,9 @@ class TestHomeAssistantHealth(unittest.TestCase):
         latency = H6870MusicLatencyNumber(client, "entry_1")
         light1 = H6870Light(client, "s1")
         self.assertTrue(discover.available)
+        self.assertEqual(device_info_field(discover, "name"), "Wavefront Engine")
+        self.assertEqual(device_info_field(discover, "identifiers"), {client.hub_identifier})
+        self.assertEqual(device_info_field(light1, "manufacturer"), "Govee")
         self.assertEqual(latency.native_value, 150.0)
         self.assertEqual(device_info_field(light1, "via_device"), client.hub_identifier)
 
