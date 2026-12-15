@@ -23,7 +23,7 @@ from ..engine import (
 )
 from ..rendering.audio import SPEECH_MOODS
 from ..rendering.composer import STARTER_TEMPLATES, designer_schema_dict
-from .catalog import catalog_fields, driver_catalog
+from .catalog import catalog_fields, driver_catalog, live_display, live_inventory
 from .ui import attach_ui
 from .websockets import attach_websockets
 
@@ -201,19 +201,20 @@ def create_app(
     attach_ui(app)
     attach_websockets(app, runtime, bridges)
 
-    async def handle_info(_req: web.Request) -> web.Response:
-        return web.json_response(
-            {
-                "name": "Wavefront Engine",
-                "ddp_port": bridges.ddp.ddp_port,
-                "artnet_port": bridges.ddp.artnet_port,
-                **await catalog_fields(runtime, all_scenes=False),
-                "speech_moods": list(SPEECH_MOODS),
-                "ha_speech_available": await speech.available(),
-                **bridges.status(),
-                **await runtime.snapshot(),
-            }
-        )
+    async def handle_info(req: web.Request) -> web.Response:
+        metadata = {
+            "name": "Wavefront Engine",
+            "ddp_port": bridges.ddp.ddp_port,
+            "artnet_port": bridges.ddp.artnet_port,
+            **await catalog_fields(runtime, all_scenes=False),
+            "speech_moods": list(SPEECH_MOODS),
+            "ha_speech_available": await speech.available(),
+            **bridges.status(),
+        }
+        snapshot = await runtime.snapshot()
+        if req.query.get("inventory") == "displays":
+            snapshot = live_inventory(snapshot)
+        return web.json_response({**metadata, **snapshot})
 
     async def handle_scenes(_req: web.Request) -> web.Response:
         catalog = await runtime.scene_catalog()
@@ -561,7 +562,7 @@ def create_app(
             # command intended for the previous registration of the same ID.
             target = live_target(req)
             state = await target.command(await _command_body(req))
-            return web.json_response({kind: state})
+            return web.json_response({kind: live_display(state) if kind == "display" else state})
         except KeyError:
             return web.json_response({"error": f"Unknown {kind} {key}"}, status=404)
         except ValueError as exc:
@@ -733,6 +734,8 @@ def create_app(
                     "cheerful" if mood is None else mood, 25.0 if ttl is None else ttl,
                 )
                 state, token = activation["state"], activation["token"]
+            if kind == "display":
+                state = live_display(state)
             return web.json_response({kind: state, "moods": list(SPEECH_MOODS), "token": token})
         except KeyError:
             return web.json_response({"error": f"{kind.title()} not found"}, status=404)

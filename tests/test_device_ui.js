@@ -18,6 +18,7 @@ const chrome = process.env.CHROME_BIN || [
 
 // Run the shipped DOM and scripts with deterministic WebSocket vs HTTP ordering.
 function installTransport(failInfo) {
+  window.asDisplay = d => ({ ...d, kind: 'device', id: 'device:' + d.id, local_id: d.id });
   window.WebSocket = class {
     constructor() { window.socket = this; }
     emit(msg) { this.onmessage({ data: JSON.stringify(msg) }); }
@@ -37,7 +38,7 @@ function installTransport(failInfo) {
         devices: [{...row, id: 'device:lamps', device_id: 'lamps', labels: ['Left', 'Right']}],
         groups: [], displays: [row], items: [{...row, source: 'saved', primary: true}]});
     }
-    if (failInfo && url.endsWith('/api/info')) {
+    if (failInfo && url.endsWith('/api/info?inventory=displays')) {
       return { ok: false, status: 503, json: async () => ({ error: 'The engine is not running' }) };
     }
     if (url.endsWith('/api/discover')) {
@@ -65,11 +66,11 @@ function installTransport(failInfo) {
                         calibration_pixel_count: 0, kelvin_range: null, status_readback: false },
       };
       window.device = device;
-      socket.emit({ type: 'device_update', device });
+      socket.emit({ type: 'live_display_update', display: asDisplay(device) });
       return reply({ device, devices: [device] });
     }
     if (options.method === 'DELETE') {
-      socket.emit({ type: 'devices_update', devices: [] });
+      socket.emit({ type: 'live_displays_update', scope: 'device', live_displays: [] });
       return reply({ devices: [] });
     }
     if (url.endsWith('/map') && window.editMap) return reply(structuredClone(window.editMap));
@@ -107,7 +108,7 @@ async function exerciseControls() {
     if (!value) throw new Error(message);
   }
   try {
-    socket.emit({ type: 'snapshot', devices: [] });
+    socket.emit({ type: 'snapshot', live_displays: [] });
     tab('mapper').click();
     byId('addDriver').value = 'virtual';
     byId('addDriver').dispatchEvent(new Event('change'));
@@ -130,13 +131,13 @@ async function exerciseControls() {
     check(!strip.hidden && strip.width === 37, 'Initial preview');
     device.sku = 'Virtual RGB';
     device.capabilities.pixel_count = 12;
-    socket.emit({ type: 'snapshot', devices: [device] });
+    socket.emit({ type: 'snapshot', live_displays: [asDisplay(device)] });
     await tick();
     check(!strip.hidden && strip.width === 12 && mapRequests.at(-1) === 12, 'Preview after resize');
     check(byId('diagHw').textContent.includes('Virtual RGB') && !byId('diagHw').textContent.includes('Model / SKU'),
           'Redundant virtual model in diagnostics');
     window.device = { id: 'tree', name: 'Tree', ip: '192.0.2.1', mode: 'off' };
-    socket.emit({ type: 'snapshot', devices: [device] });
+    socket.emit({ type: 'snapshot', live_displays: [asDisplay(device)] });
     check(!byId('devSelect').value && strip.hidden, 'A replacement inventory silently retargeted the controls');
     byId('devSelect').value = device.id;
     byId('devSelect').dispatchEvent(new Event('change'));
@@ -152,12 +153,12 @@ async function exerciseControls() {
     tab('mapper').click();
     await tick();
     device.capabilities = { pixel_count: 5, calibration_pixel_count: 5 };
-    socket.emit({ type: 'snapshot', devices: [device] });
+    socket.emit({ type: 'snapshot', live_displays: [asDisplay(device)] });
     check(!byId('scannerCard').hidden && byId('btnScanReplay').hidden && !byId('btnLiveStart').getClientRects().length &&
           byId('btnLiveStart').closest('.scan-hero').hidden, 'Small strips support fixed scans only');
     check(byId('scannerCard').querySelector('.legacy-mapper').open, 'Missing tripod controls');
     delete device.capabilities;
-    socket.emit({ type: 'snapshot', devices: [device] });
+    socket.emit({ type: 'snapshot', live_displays: [asDisplay(device)] });
     check(!byId('btnLiveStart').closest('.scan-hero').hidden &&
           byId('btnLiveStart').getClientRects().length > 0, 'Live scan restored');
     check(!byId('btnScanReplay').hidden, 'Missing scan download');
@@ -258,7 +259,7 @@ async function exerciseDrivers() {
         { name: 'address', label: 'Address', kind: 'string', required: false },
       ],
     };
-    const panelSnapshot = { type: 'snapshot', devices: [], drivers: [panel] };
+    const panelSnapshot = { type: 'snapshot', live_displays: [], drivers: [panel] };
     socket.emit(panelSnapshot);
     document.querySelector('[data-tab="mapper"]').click();
     await tick();
@@ -298,13 +299,13 @@ async function exerciseDrivers() {
     check(byId('whiteControls').hidden && byId('scannerCard').hidden && byId('virtualStrip').hidden,
           'Write-only RGB panel offered unsupported controls');
     device.display_type = 'area';
-    socket.emit({ type: 'device_update', device });
+    socket.emit({ type: 'live_display_update', display: asDisplay(device) });
     check(byId('pillMapText').textContent === 'Spatial area' && !document.querySelector('.sm-turns') &&
           !document.querySelector('.sm-topdown'), 'Room layout offered cone controls');
     device.capabilities.kelvin_range = [2435, 6375];
     device.capabilities.status_readback = true;
     device.reachable = false;
-    socket.emit({ type: 'device_update', device });
+    socket.emit({ type: 'live_display_update', display: asDisplay(device) });
     check(!byId('whiteControls').hidden && byId('rngKelvin').min === '2435' && byId('rngKelvin').max === '6375' &&
           byId('rngKelvin').step === '1' && document.querySelector('[data-k="6500"]').disabled &&
           byId('diagHw').textContent.includes('Unavailable'), 'Device capability change ignored');
@@ -317,7 +318,7 @@ async function exerciseDrivers() {
         { name: 'address', label: 'Address', kind: 'string', required: true },
       ],
     };
-    socket.emit({ ...panelSnapshot, devices: [device], drivers: [panel, { ...panel, name: 'strip' }, local] });
+    socket.emit({ ...panelSnapshot, live_displays: [asDisplay(device)], drivers: [panel, { ...panel, name: 'strip' }, local] });
     check(!byId('btnScanDriver').hidden, 'Scoped discovery hidden');
     window.scanError = true;
     byId('btnScanDriver').click();
@@ -361,7 +362,7 @@ async function exerciseDrivers() {
     check(!picker.options.length && byId('btnAddDevice').matches(':disabled'), 'Empty catalog had fallback drivers');
     check(!byId('btnDiscover').getClientRects().length && byId('ownerLabel').textContent.includes('No device drivers'),
           'Discovery offered for empty catalog');
-    socket.emit({ type: 'snapshot', devices: [] });
+    socket.emit({ type: 'snapshot', live_displays: [] });
     byId('txtAddIp').value = '192.0.2.1';
     byId('btnAddDevice').click();
     await tick();
@@ -380,7 +381,7 @@ async function exerciseFailedBoot() {
     document.body.dataset.result = 'Failed HTTP boot reported an empty catalog';
     return;
   }
-  socket.emit({ type: 'snapshot', devices: [], drivers: [] });
+  socket.emit({ type: 'snapshot', live_displays: [], drivers: [] });
   document.body.dataset.result = text('ownerLabel').includes('No device drivers') ? 'pass' : 'Snapshot ignored';
 }
 
@@ -402,7 +403,7 @@ async function exercisePlacement() {
     window.editMap = { device_id: 'room', display_type: 'area', source: 'driver', led_count: 2,
       leds: [0, 1].map(index => ({ x: 0, y: 0, z: 0.5, index })),
       placement: { labels: ['Lamp <b>X</b>', 'Lamp 2'], revision: 'a', stale: false } };
-    socket.emit({ type: 'snapshot', devices: [device] });
+    socket.emit({ type: 'snapshot', live_displays: [asDisplay(device)] });
     document.querySelector('[data-tab="mapper"]').click();
     await tick();
     check(!el('Editor').hidden && el('Light').options.length === 2, 'No light picker');
@@ -427,7 +428,7 @@ async function exercisePlacement() {
     el('Light').selectedIndex = 0;
     el('Light').dispatchEvent(new Event('change'));
     check(el('X').value === '0', 'Overlapping outputs moved together');
-    socket.emit({ type: 'device_update', device });
+    socket.emit({ type: 'live_display_update', display: asDisplay(device) });
     document.querySelector('[data-tab="mapper"]').click();
     await tick();
     el('Next').click();
@@ -448,7 +449,7 @@ async function exercisePlacement() {
           'Reset did not restore positions');
     input('Y', 1);
     editMap.placement.revision = device.layout_revision = 'other';
-    socket.emit({ type: 'device_update', device });
+    socket.emit({ type: 'live_display_update', display: asDisplay(device) });
     await tick();
     check(el('Status').textContent.includes('elsewhere') && el('Save').disabled, 'Overwrite allowed');
     el('Undo').click();
@@ -456,7 +457,7 @@ async function exercisePlacement() {
     check(el('Y').value === '0' && !el('Y').disabled, 'Reload did not replace stale draft');
     editMap.placement.stale = true;
     editMap.placement.revision = device.layout_revision = 'incompatible';
-    socket.emit({ type: 'device_update', device });
+    socket.emit({ type: 'live_display_update', display: asDisplay(device) });
     await tick();
     check(el('X').disabled && !el('Reset').disabled, 'Incompatible layout can be overwritten');
     editMap.placement.stale = false;
@@ -471,7 +472,7 @@ async function exercisePlacement() {
     el('Save').click();
     check(el('Save').disabled && el('Y').disabled, 'Pending save can be edited');
     device.layout_revision = editMap.placement.revision;
-    socket.emit({ type: 'device_update', device });
+    socket.emit({ type: 'live_display_update', display: asDisplay(device) });
     await tick();
     check(el('Y').disabled, 'Socket update unlocked a pending save');
     finish();
@@ -480,7 +481,7 @@ async function exercisePlacement() {
     input('X', -0.6);
     window.layoutDelay = new Promise(resolve => { finish = resolve; });
     el('Save').click();
-    socket.emit({ type: 'snapshot', devices: [] });
+    socket.emit({ type: 'snapshot', live_displays: [] });
     finish();
     await tick();
     check(el('Editor').hidden, 'Late response reopened a removed device');
@@ -553,7 +554,7 @@ async function exerciseDisplays() {
       }));
       return { ok: true, json: async () => structuredClone(catalog) };
     };
-    socket.emit({ type: 'snapshot', devices: [] });
+    socket.emit({ type: 'snapshot', live_displays: [] });
     document.querySelector('[data-tab="displays"]').click();
     await tick();
     check(!el('All').disabled && boxes().length === 2 && !el('Outputs').querySelector('b'), 'Unsafe or empty source');
@@ -595,7 +596,7 @@ async function exerciseDisplays() {
     document.querySelector('[data-tab="displays"]').click();
     await tick();
     const getsBeforeDeviceUpdate = gets;
-    socket.emit({ type: 'devices_update', devices: [] });
+    socket.emit({ type: 'live_displays_update', scope: 'device', live_displays: [] });
     await tick();
     check(gets === getsBeforeDeviceUpdate + 1, 'Device inventory change did not refresh displays');
     change('Name', 'Conflict edit', 'input');
@@ -715,7 +716,7 @@ async function exerciseSpaces() {
       }
       return reply(catalog);
     };
-    socket.emit({ type: 'snapshot', devices: [] });
+    socket.emit({ type: 'snapshot', live_displays: [] });
     document.querySelector('[data-tab="spaces"]').click();
     await tick();
     check(el('Library').value === 'display:lamp' && el('Placement').hidden,
@@ -1340,10 +1341,10 @@ async function exerciseTargetLink() {
   // Let /info finish with no devices before the full inventory arrives.
   await new Promise(resolve => setTimeout(resolve, 10));
   window.device = { id: 'first', name: 'First strand', mode: 'off' };
-  const tree = { id: 'tree', name: 'Tree', mode: 'off', led_count: 500, member_ids: ['first'] };
-  socket.emit({ type: 'snapshot', devices: [device], groups: [tree] });
+  const tree = { id: 'group:tree', local_id: 'tree', kind: 'assembly', name: 'Tree', mode: 'off', led_count: 500, member_ids: ['first'] };
+  socket.emit({ type: 'snapshot', live_displays: [asDisplay(device), tree] });
   const selector = document.getElementById('devSelect');
-  socket.emit({type: 'group_update', group: {...tree, display_id: 'group:tree', name: 'New Tree'}});
+  socket.emit({type: 'live_display_update', display: {...tree, name: 'New Tree'}});
   document.getElementById('btnOn').click();
   await new Promise(resolve => setTimeout(resolve, 10));
   const base = '/api/displays/group:tree/live/';
@@ -1352,7 +1353,7 @@ async function exerciseTargetLink() {
     document.getElementById('tab-scenes').classList.contains('active') &&
     controlPaths.some(url => url.endsWith(base + 'map')) && controlPaths.some(url => url.endsWith(base + 'command'));
   const previous = controlPaths.length;
-  socket.emit({type: 'groups_update', groups: []});
+  socket.emit({type: 'live_displays_update', scope: 'assembly', live_displays: []});
   document.getElementById('btnOn').click();
   await new Promise(resolve => setTimeout(resolve, 10));
   document.body.dataset.result = selected && !selector.value && previous === controlPaths.length ?

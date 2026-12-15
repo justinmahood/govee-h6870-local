@@ -106,14 +106,14 @@
     return result;
   }
 
-  // Normalize the compatibility inventory once at the WebSocket boundary.
-  function liveDisplay(row) {
-    return { ...row, kind: 'display', id: row.display_id || 'group:' + row.id };
+  // Strand management and existing deep links still use local device IDs.
+  function controlTarget(row) {
+    return row.kind === 'device' ? { ...row, id: row.local_id } : row;
   }
 
   function liveId(target) {
     if (!target) return '';
-    return target.kind === 'display' ? target.id : 'device:' + target.id;
+    return target.kind === 'assembly' ? target.id : 'device:' + target.id;
   }
 
   function currentDev() {
@@ -158,7 +158,7 @@
   }
 
   function deviceApiBase(target) {
-    return target && target.kind !== 'display' ? `./api/devices/${encodeURIComponent(target.id)}` : '';
+    return target && target.kind !== 'assembly' ? `./api/devices/${encodeURIComponent(target.id)}` : '';
   }
 
   const lightCommands = createLightCommands({
@@ -470,7 +470,7 @@
       side_by_side: 'Side-by-Side',
       joint_camera_map: 'Joint Camera 3D',
     };
-    const assembled = d && d.kind === 'display';
+    const assembled = d && d.kind === 'assembly';
     const caps = capabilities(d);
     const driverLabel = driverSetup.lookup(d?.driver)?.label || d?.driver || 'H6870 LAN';
     const countLabel = `${caps.pixel_count ?? 0} logical` +
@@ -884,7 +884,7 @@
     $('btnExitScene').disabled = !(d.on && d.mode === 'scene');
 
     // Compact Health Pills
-    const isCamMap = d.kind === 'display'
+    const isCamMap = d.kind === 'assembly'
       ? (d.arrangement === 'joint_camera_map' && d.has_joint_camera_map)
       : !!d.has_camera_map;
     const arrShort = {
@@ -893,12 +893,12 @@
       side_by_side: 'Side-by-Side',
       joint_camera_map: 'Joint 3D',
     };
-    const mapBadgeText = d.kind === 'display'
+    const mapBadgeText = d.kind === 'assembly'
       ? `${d.led_count || 0} LEDs · ${isCamMap ? 'Joint 3D' : (arrShort[d.arrangement] || 'Unified')}`
       : (isCamMap ? 'Camera 3D' : layoutLabel(d) || 'Cone 3D');
     $('pillMapText').textContent = mapBadgeText;
-    $('pillMap').className = 'pill-btn' + (isCamMap || d.kind === 'display' ? ' live' : '');
-    $('pillMapDot').className = 'dot' + (isCamMap || d.kind === 'display' ? ' ok' : '');
+    $('pillMap').className = 'pill-btn' + (isCamMap || d.kind === 'assembly' ? ' live' : '');
+    $('pillMapDot').className = 'dot' + (isCamMap || d.kind === 'assembly' ? ' ok' : '');
     if ($('desGeoTag')) $('desGeoTag').textContent = mapBadgeText;
 
     if (sendspinState.streaming) {
@@ -987,7 +987,7 @@
     $('syncSourceGroup').querySelectorAll('button').forEach(b => {
       b.classList.toggle('selected', b.dataset.src === syncSrc);
     });
-    const hints = d.kind === 'display' ? {
+    const hints = d.kind === 'assembly' ? {
       sendspin_targets: 'Play via this display or a space. Member devices control which streams they accept.',
       off: 'Music is off for this display. Strands can still follow other displays or direct inputs, including DDP. Turn Live Sync off on each strand to block automatic input.',
       sendspin: 'This display uses Sendspin first, then WLED AudioSync. Each strand must also allow the input. DDP goes directly to each strand.',
@@ -1495,7 +1495,7 @@
   }
 
   function connectWS() {
-    const ws = new WebSocket(relWsUrl('./ws'));
+    const ws = new WebSocket(relWsUrl('./ws?inventory=displays'));
     ws.onopen = () => { wsConnected = true; renderWsPill(); };
     ws.onmessage = ev => {
       let msg;
@@ -1504,8 +1504,8 @@
         spaces.refreshPlayback();
         driverSetup.update(msg.drivers, true);
         if (msg.version) engineInfo.version = msg.version;
-        devices = msg.devices || [];
-        liveDisplays = (msg.groups || []).map(liveDisplay);
+        devices = msg.live_displays.filter(d => d.kind === 'device').map(controlTarget);
+        liveDisplays = msg.live_displays.filter(d => d.kind === 'assembly');
         inventoryReady = true;
         streamEffects = msg.stream_effects || [];
         musicVisualizers = msg.music_visualizers || [];
@@ -1541,30 +1541,26 @@
         spaces.changed('revision', msg.revision);
       } else if (msg.type === 'space_playback_update') {
         spaces.refreshPlayback();
-      } else if (msg.type === 'groups_update' && Array.isArray(msg.groups)) {
-        liveDisplays = msg.groups.map(liveDisplay);
+      } else if (msg.type === 'live_displays_update') {
+        if (msg.scope === 'device') {
+          devices = msg.live_displays.map(controlTarget);
+          renderStrandManagement(true);
+        } else if (msg.scope === 'assembly') {
+          liveDisplays = msg.live_displays;
+        }
         renderUI();
         displays.changed();
-      } else if (msg.type === 'group_update' && msg.group) {
-        const display = liveDisplay(msg.group);
-        const idx = liveDisplays.findIndex(d => d.id === display.id);
-        const prev = liveDisplays[idx];
-        if (idx >= 0) liveDisplays[idx] = display;
-        else liveDisplays.push(display);
+      } else if (msg.type === 'live_display_update') {
+        const row = controlTarget(msg.display);
+        const isDevice = row.kind === 'device';
+        const targets = isDevice ? devices : liveDisplays;
+        const catalogKey = isDevice ? deviceCatalogKey : displayCatalogKey;
+        const idx = targets.findIndex(d => d.id === row.id);
+        const prev = targets[idx];
+        if (idx >= 0) targets[idx] = row;
+        else targets.push(row);
         renderUI();
-        if (displayCatalogKey(prev) !== displayCatalogKey(display)) displays.changed();
-      } else if (msg.type === 'devices_update' && Array.isArray(msg.devices)) {
-        devices = msg.devices;
-        renderStrandManagement(true);
-        renderUI();
-        displays.changed();
-      } else if ((msg.type === 'device_update' || msg.type === 'state') && msg.device) {
-        const idx = devices.findIndex(d => d.id === msg.device.id);
-        const prev = idx >= 0 ? devices[idx] : null;
-        if (idx >= 0) devices[idx] = msg.device;
-        else devices.push(msg.device);
-        renderUI();
-        if (deviceCatalogKey(prev) !== deviceCatalogKey(msg.device)) displays.changed();
+        if (catalogKey(prev) !== catalogKey(row)) displays.changed();
       } else if (msg.type === 'mapper_status') {
         loadCurrentMap();
         displays.changed();
@@ -2382,7 +2378,7 @@
     const d = currentDev();
     if (!d) return;
     await api(`${targetApiBase(d)}/mapper/reset`, { clear_saved: true });
-    mlog(d.kind === 'display' ? 'Restored composed layout.' : 'Restored default layout.');
+    mlog(d.kind === 'assembly' ? 'Restored composed layout.' : 'Restored default layout.');
     loadCurrentMap();
   };
 
@@ -3128,7 +3124,7 @@
     renderScenes();
   }).catch(() => {});
 
-  api('./api/info').then(info => {
+  api('./api/info?inventory=displays').then(info => {
     if (info.error) return;
     driverSetup.update(info.drivers);
     engineInfo = {

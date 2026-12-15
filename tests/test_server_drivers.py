@@ -143,13 +143,16 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                 base = "/api/displays/" + key + "/live"
                 response = await client.post(base + "/command", json={"rgb": [12, 34, 56]})
                 self.assertEqual(response.status, 200)
-                self.assertEqual((await response.json())["display"]["rgb"], [12, 34, 56])
+                display = (await response.json())["display"]
+                self.assertEqual(display["rgb"], [12, 34, 56])
+                self.assertEqual((display["id"], display["local_id"]), (key, "tree"))
+                self.assertEqual(display["kind"], "device" if len(ids) == 1 else "assembly")
                 for device_id in ids:
                     self.assertEqual((await engine.devices[device_id].snapshot())["rgb"], [12, 34, 56])
                 if key == tree.display_id:
                     self.assertNotEqual((await engine.devices["tree"].snapshot())["rgb"], [12, 34, 56])
                 speech = await client.post(base + "/speech/arm", json={"disarm": True})
-                self.assertIn("display", await speech.json())
+                self.assertEqual((await speech.json())["display"]["id"], key)
             catalog = await engine.display_catalog()
             row = catalog["devices"][0]
             fixed = await engine.save_display(dict(name="Fixed", kind="strip", points=row["points"],
@@ -160,6 +163,44 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await client.post(base + "/command", json={"on": False})).status, 404)
                 self.assertEqual((await client.post(base + "/speech/arm", json={})).status, 404)
             self.assertTrue((await engine.devices["tree"].snapshot())["on"])
+
+    async def test_live_inventory_and_legacy_clients_share_the_same_updates(self):
+        async def receive(ws, kind):
+            for _ in range(20):
+                event = await ws.receive_json(timeout=2)
+                if event["type"] == kind:
+                    return event
+            self.fail(f"Missing {kind}")
+
+        self.registry = DriverRegistry(builtins=("virtual",))
+        self.config.devices = [{"driver": "virtual", "device_id": k, "pixel_count": 3} for k in ("a", "b")]
+        async with self.client() as client, client.ws_connect("/ws") as old, client.ws_connect(
+            "/ws?inventory=displays"
+        ) as live:
+            engine = client.app[KEY_RUNTIME]
+            self.assertIn("groups", await old.receive_json())
+            snapshot = await live.receive_json()
+            self.assertNotIn("devices", snapshot)
+            self.assertNotIn("groups", snapshot)
+            self.assertEqual({d["id"] for d in snapshot["live_displays"]}, {"device:a", "device:b"})
+            tree = await engine.create_group(name="Tree", group_id="tree", member_ids=["a", "b"])
+            change = await receive(live, "live_displays_update")
+            self.assertEqual(change["scope"], "assembly")
+            self.assertEqual([d["id"] for d in change["live_displays"]], [tree.display_id])
+            self.assertEqual((await receive(old, "groups_update"))["groups"][0]["id"], "tree")
+            info = await (await client.get("/api/info?inventory=displays")).json()
+            self.assertNotIn("groups", info)
+            self.assertEqual([d["id"] for d in info["live_displays"] if d["kind"] == "assembly"], [tree.display_id])
+            command = {"type": "display_command", "display_id": tree.display_id, "data": {"on": True}}
+            await live.send_json(command)
+            self.assertTrue((await receive(old, "group_update"))["group"]["on"])
+            row = (await receive(live, "live_display_update"))["display"]
+            self.assertIn(row["id"], {tree.display_id, "device:a", "device:b"})
+            self.assertTrue(row["on"])
+            await engine.delete_display(tree.display_id, revision=(await engine.display_catalog())["revision"])
+            self.assertEqual((await receive(live, "live_displays_update"))["live_displays"], [])
+            await live.send_json(command)
+            self.assertEqual((await receive(live, "error"))["message"], "Unknown command target")
 
     async def test_display_edits_are_atomic_and_require_current_revision(self):
         self.registry = DriverRegistry(builtins=("virtual",))
