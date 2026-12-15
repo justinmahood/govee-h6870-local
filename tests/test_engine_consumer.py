@@ -150,6 +150,56 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             self.assertNotEqual(again["display_id"], key)
             self.assertTrue((await runtime.space_catalog())["spaces"][0]["issue"])
 
+    async def test_whole_device_display_detaches_catalog_preserves_offsets_and_orders_edit_errors(self):
+        self.config.devices.append({"driver": "virtual", "device_id": "star", "pixel_count": 2})
+        async with engine.EngineRuntime(self.config) as runtime:
+            initial = await runtime.display_catalog()
+            assembly = {"device_ids": ["desk", "star"], "arrangement": "side_by_side", "offsets": {"desk": [1, 0, 0]}}
+            created = await runtime.save_display({"name": "Tree", "assembly": assembly}, revision=initial["revision"])
+            group_id = created["display_id"]
+            item, = [row for row in created["items"] if row["id"] == group_id]
+            group, = created["groups"]
+            expected = {"device_ids": ["desk", "star"], "arrangement": "side_by_side", "offsets": {"desk": [1.0, 0.0, 0.0]}}
+            self.assertEqual(item["assembly"], expected)
+            self.assertEqual(group["assembly"], expected)
+            item["assembly"]["device_ids"].append("extra")
+            item["assembly"]["arrangement"] = "stacked"
+            item["assembly"]["offsets"]["desk"][0] = 9.0
+            item["assembly"]["offsets"]["star"] = [2.0, 2.0, 2.0]
+            self.assertEqual(group["assembly"], expected)
+
+            preserved = await runtime.save_display(
+                {"name": "Pine", "assembly": {"device_ids": ["desk", "star"]}},
+                display_id=group_id,
+                revision=created["revision"],
+            )
+            self.assertEqual(preserved["groups"][0]["assembly"], expected)
+            cleared = await runtime.save_display(
+                {"name": "Pine", "assembly": {"device_ids": ["desk", "star"], "offsets": {}}},
+                display_id=group_id,
+                revision=preserved["revision"],
+            )
+            self.assertEqual(cleared["groups"][0]["assembly"]["offsets"], {})
+
+            fixed = await runtime.save_display(
+                {"name": "Tip", "kind": "point", "points": [[0, 0, 0]], "outputs": initial["devices"][1]["outputs"][:1]},
+                revision=cleared["revision"],
+            )
+            fixed_id = fixed["display_id"]
+            payload = {"name": "Replacement", "assembly": {"device_ids": ["desk"]}}
+            for target_id in ("device:desk", "unknown", fixed_id):
+                with self.subTest(stale_target=target_id), self.assertRaises(engine.LayoutConflictError):
+                    await runtime.save_display(payload, display_id=target_id, revision=cleared["revision"])
+            for target_id in ("device:desk", "unknown"):
+                with self.subTest(missing_target=target_id), self.assertRaises(KeyError):
+                    await runtime.save_display(payload, display_id=target_id, revision=fixed["revision"])
+            with self.assertRaisesRegex(ValueError, "fixed layout"):
+                await runtime.save_display(payload, display_id=fixed_id, revision=fixed["revision"])
+            for target_id in (None, fixed_id, group_id):
+                for bad_values in (123, "assembly"):
+                    with self.subTest(target_id=target_id, bad_values=bad_values), self.assertRaises(ValueError):
+                        runtime._displays.edit(fixed["revision"], target_id, bad_values)
+
     async def test_display_list_is_shared_by_spaces_and_music_and_preserves_alternate_geometry(self):
         self.config.devices.extend({"driver": "virtual", "device_id": key, "pixel_count": n}
                                    for key, n in (("other", 3), ("area", 10)))
