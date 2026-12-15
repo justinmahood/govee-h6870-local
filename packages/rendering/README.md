@@ -1,4 +1,4 @@
-# Govee H6870 rendering
+# Spatial rendering
 
 Render RGB frames for any ordered collection of 3D points. The package runs on Python 3.11 or later using only the standard library. It includes spatial effects, audio visualizers, layered presets, geometry helpers and xLights export. It opens no sockets and requires no controller.
 

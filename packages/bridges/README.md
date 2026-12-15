@@ -84,9 +84,9 @@ Use a host label of at most 56 ASCII letters, digits and internal hyphens.
 The other fields accept nonblank printable text up to 128 UTF-8 bytes each,
 without leading or trailing whitespace.
 
-Omit `identity` to retain the existing Govee metadata and WLED naming by the
-first registered device. Changing these labels preserves the saved WLED MAC
-and Sendspin pairing identity. Direct bridge constructors also accept `identity=`.
+By default, the bridges report Wavefront as the manufacturer and Wavefront Engine
+as the product. WLED uses the first registered device’s name when available.
+Changing these labels preserves the saved WLED MAC and Sendspin pairing identity. Direct bridge constructors also accept `identity=`.
 
 ## Lifecycle
 

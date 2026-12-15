@@ -4,6 +4,10 @@ from dataclasses import dataclass
 import re
 
 
+DEFAULT_MANUFACTURER = "Wavefront"
+DEFAULT_MODEL = "Wavefront Engine"
+
+
 @dataclass(frozen=True, slots=True, kw_only=True)
 class BridgeIdentity:
     """Presentation only. Stored controller and pairing identifiers stay unchanged."""

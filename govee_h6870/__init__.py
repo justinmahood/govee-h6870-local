@@ -1,4 +1,4 @@
-"""Govee H6870 local control library, 3D/audio engine, and bridges."""
+"""Wavefront spatial lighting engine, device control and network bridges."""
 
 from typing import TYPE_CHECKING
 

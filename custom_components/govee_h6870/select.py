@@ -1,4 +1,4 @@
-"""Select platform for Govee H6870 Local (Palette, 161 Onboard Scenes, Sync Priority, Visualizers)."""
+"""Select platform for Wavefront (Palette, 161 Onboard Scenes, Sync Priority, Visualizers)."""
 
 from __future__ import annotations
 

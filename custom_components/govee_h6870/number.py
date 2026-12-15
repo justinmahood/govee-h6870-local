@@ -1,4 +1,4 @@
-"""Number platform for Govee H6870 Local (Effect Speed, Stream FPS, and Audio Reactivity Tuning)."""
+"""Number platform for Wavefront (Effect Speed, Stream FPS, and Audio Reactivity Tuning)."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""Sensor platform for Govee H6870 Local (Active Mode, Live Sync Status, DDP FPS, 3D Map)."""
+"""Sensor platform for Wavefront (Active Mode, Live Sync Status, DDP FPS, 3D Map)."""
 
 from __future__ import annotations
 

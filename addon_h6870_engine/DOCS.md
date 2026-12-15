@@ -1,10 +1,10 @@
-# Govee H6870 Local Engine add-on
+# Wavefront Engine
 
 This Home Assistant app (formerly an add-on) runs the engine and Web UI. Use one engine per strand. To use a Govee strand, enable **LAN Control** in Govee Home and make sure the engine can reach the strand over the LAN.
 
-Start the add-on and select **Open Web UI**. Enable **Show in sidebar** to open it from **H6870 Tree**. For camera capture on a phone, use an HTTPS Home Assistant URL. In **Control → Music & External Sync**, switch each strand to **Off (Manual)** while capturing so automatic live inputs stay out of the way.
+Start the add-on and select **Open Web UI**. Enable **Show in sidebar** to open it from **Wavefront**. For camera capture on a phone, use an HTTPS Home Assistant URL. In **Control → Music & External Sync**, switch each strand to **Off (Manual)** while capturing so automatic live inputs stay out of the way.
 
-Install the [separate HACS integration](https://github.com/justinmahood/govee-h6870-local/blob/main/docs/HOME_ASSISTANT.md#install-the-integration) if you want Home Assistant entities and actions. Restart Home Assistant Core, add **Govee H6870 Local** under **Settings → Devices & services**, and enter `http://localhost:8099` for an engine on the same host. Use the engine's LAN address and port for a remote install.
+Install the [separate HACS integration](https://github.com/justinmahood/govee-h6870-local/blob/main/docs/HOME_ASSISTANT.md#install-the-integration) if you want Home Assistant entities and actions. Restart Home Assistant Core, add **Wavefront** under **Settings → Devices & services**, and enter `http://localhost:8099` for an engine on the same host. Use the engine's LAN address and port for a remote install.
 
 ## Configuration Options
 

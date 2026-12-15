@@ -1,4 +1,4 @@
-"""WebSocket local-push client & REST command coordinator for the Govee H6870 Engine Add-on."""
+"""WebSocket client and REST command coordinator for Wavefront Engine."""
 
 from __future__ import annotations
 
@@ -25,7 +25,7 @@ def supports_onboard_scenes(target: dict[str, Any]) -> bool:
 
 
 class GoveeH6870Client:
-    """Maintains a persistent WebSocket to the H6870 Add-on and notifies HA entities on push."""
+    """Maintains a persistent WebSocket to Wavefront Engine and notifies HA entities on push."""
 
     def __init__(self, hass: HomeAssistant, base_url: str, entry_id: str | None = None) -> None:
         self.hass = hass
@@ -124,13 +124,13 @@ class GoveeH6870Client:
                         txt = (await resp.text()).strip()
                         if txt:
                             detail = txt[:200]
-                    raise HomeAssistantError(f"Govee H6870 Engine rejected command: {detail}")
+                    raise HomeAssistantError(f"Wavefront Engine rejected command: {detail}")
                 return await resp.json()
         except HomeAssistantError:
             raise
         except (aiohttp.ClientError, TimeoutError) as exc:
             raise HomeAssistantError(
-                f"Could not communicate with Govee H6870 Engine at {self.base_url}: {exc}"
+                f"Could not communicate with Wavefront Engine at {self.base_url}: {exc}"
             ) from exc
 
     async def async_fetch_initial(self) -> dict[str, Any]:
@@ -189,7 +189,7 @@ class GoveeH6870Client:
         while not self._stopping:
             try:
                 async with self.session.ws_connect(ws_url, heartbeat=30.0) as ws:
-                    _LOGGER.info("Connected to Govee H6870 Engine WS at %s", ws_url)
+                    _LOGGER.info("Connected to Wavefront Engine WS at %s", ws_url)
                     backoff = 2.0
                     async for msg in ws:
                         if msg.type == aiohttp.WSMsgType.TEXT:
@@ -199,7 +199,7 @@ class GoveeH6870Client:
             except asyncio.CancelledError:
                 return
             except Exception as exc:
-                _LOGGER.debug("H6870 WS disconnected (%s); retrying in %.0fs", exc, backoff)
+                _LOGGER.debug("Wavefront WebSocket disconnected (%s), retrying in %.0fs", exc, backoff)
             self.connected = False
             self._notify_all()
             if self._stopping:

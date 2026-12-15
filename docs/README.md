@@ -1,4 +1,4 @@
-# Govee H6870 Local documentation
+# Wavefront documentation
 
 The engine owns the lights. The Web UI, Home Assistant and external senders can all share it. For a direct script that controls the same strand, stop the engine first.
 

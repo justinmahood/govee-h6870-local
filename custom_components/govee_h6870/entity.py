@@ -1,4 +1,4 @@
-"""Shared base entity for Govee H6870 Local integration."""
+"""Shared base entity for the Wavefront integration."""
 
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ class H6870BaseEntity(Entity):
         kwargs: dict[str, Any] = {
             "identifiers": {(DOMAIN, self._device_id)},
             "name": d.get("name", f"{label} ({self._device_id})"),
-            "manufacturer": {"virtual": "Govee H6870 Local", "h6870": "Govee"}.get(driver),
+            "manufacturer": {"virtual": "Wavefront", "h6870": "Govee"}.get(driver),
             "model": str(label if model == driver else model),
             "sw_version": self._client.version or None,
             "configuration_url": _public_configuration_url(self._client.base_url),
@@ -91,7 +91,7 @@ class H6870EngineEntity(H6870BaseEntity):
 
 
 class H6870HubEntity(Entity):
-    """Engine-wide entity (LAN discovery, Sendspin clock/reconnect) on the Local Engine hub device."""
+    """Engine-wide entity (LAN discovery, Sendspin clock/reconnect) on the Wavefront Engine hub."""
 
     _attr_should_poll = False
     _attr_has_entity_name = True
@@ -109,9 +109,9 @@ class H6870HubEntity(Entity):
         ident = self._client.hub_identifier or (DOMAIN, "engine")
         return DeviceInfo(
             identifiers={ident},
-            name="Govee H6870 Local Engine",
-            manufacturer="Govee H6870 Local",
-            model="Local Engine",
+            name="Wavefront Engine",
+            manufacturer="Wavefront",
+            model="Engine",
             sw_version=self._client.version or None,
             configuration_url=_public_configuration_url(self._client.base_url),
         )
@@ -159,8 +159,8 @@ class H6870GroupBaseEntity(Entity):
         hub_id = self._client.hub_identifier
         kwargs: dict[str, Any] = {
             "identifiers": {(DOMAIN, f"group_{self._group_id}")},
-            "name": g.get("name", f"Govee H6870 Group ({self._group_id})"),
-            "manufacturer": "Govee H6870 Local",
+            "name": g.get("name", f"Group ({self._group_id})"),
+            "manufacturer": "Wavefront",
             "model": f"Unified {led_count}-LED Canvas" if led_count else "Unified Canvas",
             "sw_version": self._client.version or None,
             "configuration_url": _public_configuration_url(self._client.base_url),

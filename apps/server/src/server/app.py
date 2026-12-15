@@ -204,7 +204,7 @@ def create_app(
     async def handle_info(_req: web.Request) -> web.Response:
         return web.json_response(
             {
-                "name": "Govee H6870 Local Engine",
+                "name": "Wavefront Engine",
                 "ddp_port": bridges.ddp.ddp_port,
                 "artnet_port": bridges.ddp.artnet_port,
                 **await catalog_fields(runtime, all_scenes=False),
@@ -885,7 +885,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s [%(levelname)s] %(name)s: %(message)s")
     cfg = parse_cli_args(argv)
     _LOGGER.info(
-        "Starting Govee H6870 Local Engine on http://%s:%d (data_dir=%s)",
+        "Starting Wavefront Engine on http://%s:%d (data_dir=%s)",
         cfg.api_host,
         cfg.api_port,
         cfg.data_dir,

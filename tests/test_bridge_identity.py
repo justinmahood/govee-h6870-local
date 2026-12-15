@@ -101,7 +101,8 @@ class TestBridgeIdentity(unittest.IsolatedAsyncioTestCase):
         async with EngineRuntime(self.cfg) as engine:
             original = bridges.WledBridge(engine)
             info = original.build_info()
-            self.assertEqual((info["name"], info["product"]), ("Govee H6870 Tree", "Govee H6870 Local Engine"))
+            self.assertEqual((info["name"], info["product"]), ("Wavefront Engine", "Wavefront Engine"))
+            self.assertEqual(original.build_cfg()["id"]["mdns"], "govee-h6870")
             self.assertEqual(original.build_state()["seg"][0]["n"], "Christmas Tree")
             config = bridges.BridgeConfig(identity=self.identity, wled_enabled=True, wled_mdns=True,
                                           wled_fallback_port=8099)
@@ -126,7 +127,7 @@ class TestBridgeIdentity(unittest.IsolatedAsyncioTestCase):
     async def test_ddp_status_query_uses_host_manufacturer_and_model(self):
         async with EngineRuntime(self.cfg) as engine:
             await engine.add_device(dict(driver="virtual", device_id="left", pixel_count=3))
-            for identity, manufacturer, model in ((None, "GoveeH6870Addon", "H6870"), (self.identity, "Example", "Panel")):
+            for identity, manufacturer, model in ((None, "Wavefront", "Wavefront Engine"), (self.identity, "Example", "Panel")):
                 config = bridges.BridgeConfig(identity=identity, ddp_port=4048)
                 services = bridges.BridgeServices(engine, config)
                 services.ddp.start = Mock()
@@ -153,7 +154,7 @@ class TestBridgeIdentity(unittest.IsolatedAsyncioTestCase):
         peer = Mock()
         async with EngineRuntime(self.cfg) as engine:
             for identity, manufacturer, model in (
-                (None, "Govee Local Engine", "Govee H6870 Tree"), (self.identity, "Example", "Panel"),
+                (None, "Wavefront", "Wavefront Engine"), (self.identity, "Example", "Panel"),
             ):
                 config = bridges.BridgeConfig(identity=identity, sendspin_name="Visualizer")
                 bridge = bridges.BridgeServices(engine, config).sendspin

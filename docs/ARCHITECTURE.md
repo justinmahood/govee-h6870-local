@@ -401,7 +401,7 @@ During direct DDP or Art-Net playback, a brightness-only edit has a separate, on
 
 ### Virtual WLED
 
-Python hosts can pass a [BridgeIdentity](../packages/bridges/README.md#controller-identification) to `BridgeConfig` or directly to a bridge to set DDP and Sendspin product metadata, WLED name and product, and the mDNS hostname prefix. The default application keeps the existing identifiers. WLED chooses a local IPv4 address independently of the device drivers. DDP and WLED use the logical pixel counts of the registered devices and keep a 250-pixel placeholder when the inventory is empty.
+Python hosts can pass a [BridgeIdentity](../packages/bridges/README.md#controller-identification) to `BridgeConfig` or directly to a bridge to set DDP and Sendspin product metadata, WLED name and product, and the mDNS hostname prefix. The default product label is Wavefront Engine. The existing WLED hostname prefix, saved MAC and Sendspin pairing identities stay the same. WLED chooses a local IPv4 address independently of the device drivers. DDP and WLED use the logical pixel counts of the registered devices and keep a 250-pixel placeholder when the inventory is empty.
 
 With Virtual WLED enabled, its `/json` routes are available on the engine port and, when configured, a separate HTTP port. Use `GET /json/info` for device information and `GET /json/state` or `POST /json/state` to read or change state. See [wled.py](../packages/bridges/src/govee_h6870_bridges/wled.py) for the compatibility routes.
 

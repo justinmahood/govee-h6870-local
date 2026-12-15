@@ -212,7 +212,7 @@
       html: 'Generates speech using your Home Assistant TTS engine and plays it as a Music Assistant announcement.<span class="dir"><strong>Tip:</strong> Pick your Music Assistant <em>Sync Group</em> (e.g. Main Floor) so the tree lights sync tightly with the speaker without clearing your music queue.</span>'
     },
     type5Studio: {
-      title: 'Palette Override Studio (type=5)',
+      title: 'Palette override (type=5)',
       html: 'Scenes marked <em>Colorable</em> use Govee\'s type=5 synthesis format. Pick any 3 colors below to re-color the onboard firmware animation without streaming.'
     },
     desTree: {

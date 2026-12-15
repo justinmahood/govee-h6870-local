@@ -1,4 +1,4 @@
-# Govee H6870 engine
+# Wavefront Engine
 
 Embed the lighting runtime in a Python 3.11+ application. The base installation
 includes virtual outputs, custom drivers, groups, presets, mapping, events and

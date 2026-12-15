@@ -1,4 +1,4 @@
-"""Constants for the Govee H6870 Local integration."""
+"""Constants for the Wavefront integration."""
 
 from homeassistant.const import Platform
 

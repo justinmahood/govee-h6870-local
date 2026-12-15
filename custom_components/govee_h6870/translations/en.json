@@ -2,27 +2,27 @@
   "config": {
     "step": {
       "user": {
-        "title": "Connect to Govee H6870 Local Engine",
-        "description": "Enter the URL of the Govee H6870 Local Engine Add-on (default http://localhost:8099 when running on the same HAOS host).",
+        "title": "Connect to Wavefront Engine",
+        "description": "Enter the Wavefront Engine URL. Use http://localhost:8099 if the app runs on this Home Assistant OS host.",
         "data": {
-          "url": "Engine Add-on URL"
+          "url": "Engine URL"
         }
       },
       "reconfigure": {
-        "title": "Reconfigure Govee H6870 Local Engine",
-        "description": "Update the URL of your Govee H6870 Local Engine without removing existing devices or automations.",
+        "title": "Reconfigure Wavefront Engine",
+        "description": "Update the engine URL without removing existing devices or automations.",
         "data": {
-          "url": "Engine Add-on URL"
+          "url": "Engine URL"
         }
       }
     },
     "error": {
-      "cannot_connect": "Could not connect to the Govee H6870 Local Engine. Verify the Add-on is started and reachable.",
-      "invalid_response": "Connected, but the endpoint did not return a valid H6870 Engine status."
+      "cannot_connect": "Could not connect to Wavefront Engine. Check that it is running and reachable.",
+      "invalid_response": "The server did not return a valid Wavefront Engine status."
     },
     "abort": {
-      "already_configured": "This Govee H6870 Engine URL is already configured.",
-      "reconfigure_successful": "Updated Govee H6870 Local Engine connection."
+      "already_configured": "This Wavefront Engine URL is already configured.",
+      "reconfigure_successful": "Updated the Wavefront Engine connection."
     }
   },
   "entity": {

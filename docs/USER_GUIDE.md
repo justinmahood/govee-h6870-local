@@ -11,7 +11,7 @@ Open the Web UI through [Home Assistant](HOME_ASSISTANT.md) or the [standalone s
 - **Create** lets you choose an effect, adjust its palette and speed where supported, and name the result. **Save look** adds it to **Control → Saved** in this browser. Open **Effect Designer** for layered presets.
 - **Setup** lists displays and spaces. Tap one to map it without changing which lights you control. Use **Add lights** to connect hardware or **New space** to coordinate displays.
 
-Control, Music and Create share your selection. This browser remembers it when you return. If you need white temperature, speech, stream rate or advanced sync settings, open **Setup → Advanced controls**. Check the device or group in the top bar before sending commands. Use **Light studio** to return. Existing `/home` bookmarks open the same studio, and `/advanced` opens the device console.
+Control, Music and Create share your selection. This browser remembers it when you return. If you need white temperature, speech, stream rate or advanced sync settings, open **Setup → Advanced controls**. Check the device or group in the top bar before sending commands. Use **← Wavefront** to return. Existing `/home` bookmarks still work, and `/advanced` opens the device console.
 
 ## Control a display
 
@@ -66,7 +66,7 @@ Open **Setup** and tap **Map lights** beside a display with identifiable outputs
 
 1. Choose the light by name. If several share one spot, use **Next** to step through them. The number inside the dot matches the menu. A badge such as ×3 counts the lights at that spot.
 2. Tap the grid to place the selected light, or drag an existing dot. The top is the back of the display. Move the height slider from floor to ceiling. For exact placement use X and Y from −1 to 1 and Z from 0 to 1.
-3. Switch to **3D preview** and drag to rotate. A gold ring marks the selected light in the studio. The original map uses a white ring. Edits stay in this browser until you choose **Save positions**. **Discard edits** returns to the last saved layout.
+3. Switch to **3D preview** and drag to rotate. A gold ring marks the selected light in the preview. The original map uses a white ring. Edits stay in this browser until you choose **Save positions**. **Discard edits** returns to the last saved layout.
 4. Save to update the layout. Effects started from the original device controls pick up edits immediately. A manual display or space session keeps its starting layout, so stop and restart it to use the new positions. **Restore defaults** removes the local override after confirmation. Neither operation changes the vendor's configuration or the order of external RGB frames.
 
 **Identify** is optional. Pause playback first. This button turns the selected channel white and the other channels on that device black for about 1.2 seconds. The engine restores its previous state unless another command takes over. The engine cannot reconstruct individual colors set separately in the Hue app. Opening the editor and moving lights only change the preview.

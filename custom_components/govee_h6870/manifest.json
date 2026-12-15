@@ -1,6 +1,6 @@
 {
   "domain": "govee_h6870",
-  "name": "Govee H6870 Local",
+  "name": "Wavefront",
   "codeowners": ["@justinmahood"],
   "config_flow": true,
   "documentation": "https://github.com/justinmahood/govee-h6870-local",
