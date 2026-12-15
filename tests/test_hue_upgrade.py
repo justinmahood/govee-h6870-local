@@ -55,6 +55,20 @@ class TestAreaUpgrade(unittest.TestCase):
         with patch.object(hue_upgrade, "atomic_write_json", side_effect=AssertionError):
             hue_upgrade.retire_area_devices(self.config)
 
+    def test_migrated_catalog_ignores_the_legacy_backup(self):
+        catalog = {"version": 2, "displays": [{"id": "fixed"}], "assemblies": [
+            {"id": "mixed", "device_ids": ["tree", "hue_123"]},
+            {"id": "hue_only", "device_ids": ["hue_123"]},
+        ]}
+        (self.root / "displays.json").write_text(json.dumps(catalog))
+        hue_upgrade.retire_area_devices(self.config)
+        self.assertEqual(self.read("groups.json"), self.original["groups.json"])
+        self.assertEqual(self.read("displays.json"), {**catalog, "assemblies": [
+            {"id": "mixed", "device_ids": ["tree"], "offsets": {}},
+        ]})
+        self.assertEqual(self.read("hue-area-backup.json")["displays.json"], catalog)
+        self.assertEqual(self.read("spaces.json")["spaces"][-1]["display_ids"], ["xmas", "device:another"])
+
     def test_failed_archive_leaves_original_inventory(self):
         with patch.object(hue_upgrade, "atomic_write_json", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
@@ -88,3 +102,15 @@ class TestAreaUpgrade(unittest.TestCase):
         hue_upgrade.retire_area_devices(self.config)
         self.assertEqual(self.read("groups.json")[1]["offsets"], {})
         self.assertEqual(self.read("spaces.json")["spaces"][1]["placements"], {})
+
+    def test_rejects_malformed_v2_or_unknown_displays_version_without_fallback(self):
+        for bad in (
+            {"version": 2, "displays": []},
+            {"version": 2, "displays": [], "assemblies": {}},
+            {"version": 3, "displays": [], "assemblies": []},
+        ):
+            (self.root / "displays.json").write_text(json.dumps(bad))
+            with self.assertRaisesRegex(ValueError, r"Cannot upgrade this version of displays\.json"):
+                hue_upgrade.retire_area_devices(self.config)
+            for name, value in self.original.items():
+                self.assertEqual(self.read(name), value)

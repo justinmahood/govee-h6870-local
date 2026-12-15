@@ -26,7 +26,7 @@ def validate_assembly_fields(values: dict[str, Any]) -> None:
         raise ValueError("Display name is required")
     if "member_ids" in values:
         members = values["member_ids"]
-        if not isinstance(members, list) or not members or not all(isinstance(m, str) for m in members):
+        if not isinstance(members, list) or not members or not all(isinstance(m, str) and m for m in members):
             raise ValueError("Expected a nonempty list of device IDs")
     if "arrangement" in values and values["arrangement"] not in VALID_ARRANGEMENTS:
         raise ValueError(f"Expected one of {VALID_ARRANGEMENTS}")
@@ -116,8 +116,8 @@ class DisplayAssembly:
         return replace(self, joint_points=frozen_points, map_meta=_freeze_meta(meta), arrangement=arrangement)
 
     def storage_fields(self) -> dict[str, Any]:
-        """Keep the existing on-disk member keys for older installations."""
-        return {"name": self.name, "member_ids": list(self.device_ids),
+        """Return a detached version 2 assembly definition."""
+        return {"name": self.name, "device_ids": list(self.device_ids),
                 "arrangement": self.arrangement, "offsets": {k: list(v) for k, v in self.offsets.items()}}
 
     def layout(self, devices: list[ManagedDevice]) -> AssemblyLayout:

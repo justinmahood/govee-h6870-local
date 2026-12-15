@@ -7,8 +7,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 import hashlib
 import json
-import logging
-import re
 from threading import Lock
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -17,15 +15,13 @@ from ..rendering import PALETTES, Frame, Point3D, RGB
 from ..rendering.audio import SpatialMusicRenderer
 from .animations import FIXED_COLORS, STREAM_NAMES, WAVE, Animation, EffectStyle
 from .commands import MAX_CUSTOM_COLORS
-from .config import atomic_write_json
 from .display_assembly import DisplayAssembly, validate_assembly_fields
+from .display_storage import fixed_definition, validate_unique
 from .placement import LayoutConflictError
 
 if TYPE_CHECKING:
     from .device_manager import DeviceManager, ManagedDevice
 
-_LOGGER = logging.getLogger(__name__)
-_MAX_COORDINATE = 10_000
 PREVIEW_FPS = 15
 PREVIEW_EFFECTS = STREAM_NAMES
 
@@ -119,48 +115,6 @@ def _sources(manager: DeviceManager) -> tuple[list[dict], list[dict]]:
                 row["has_joint_camera_map"] = display.has_joint_camera_map
                 groups.append(row)
     return list(devices.values()), groups
-
-
-def _definition(raw: dict) -> dict:
-    if not isinstance(raw, dict) or raw.keys() != {"id", "name", "kind", "points", "outputs"}:
-        raise ValueError("Expected a name, kind, points and outputs")
-    key, name, kind = raw["id"], raw["name"], raw["kind"]
-    if not isinstance(key, str) or not re.fullmatch("[0-9a-f]{32}", key):
-        raise ValueError("Invalid display ID")
-    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 80:
-        raise ValueError("Use a display name of 1 to 80 characters")
-    if kind not in ("point", "strip", "cloud"):
-        raise ValueError("Choose a point, strip or cloud")
-    outputs, points = raw["outputs"], raw["points"]
-    if not isinstance(outputs, list) or not outputs or not isinstance(points, list) or len(outputs) != len(points):
-        raise ValueError("Provide a position for each selected output")
-    if kind == "point" and len(points) != 1:
-        raise ValueError("A point display needs exactly one output")
-    if any(not isinstance(k, str) or not re.fullmatch("[0-9a-f]{64}", k) for k in outputs):
-        raise ValueError("Invalid output ID")
-    if len(set(outputs)) != len(outputs):
-        raise ValueError("Each output can only be selected once")
-    # Scans and multi-strand arrangements can exceed the normalized driver bounds.
-    for xyz in points:
-        if not isinstance(xyz, (list, tuple)) or len(xyz) != 3 or any(
-            type(v) not in (int, float) or not -_MAX_COORDINATE <= v <= _MAX_COORDINATE for v in xyz
-        ):
-            raise ValueError(f"Expected three finite coordinates between -{_MAX_COORDINATE} and {_MAX_COORDINATE} per position")
-    coordinates = [list(map(float, xyz)) for xyz in points]
-    return {"id": key, "name": name.strip(), "kind": kind, "outputs": outputs, "points": coordinates}
-
-
-def _validate_unique(rows: list[dict]) -> None:
-    owned: dict[str, str] = {}
-    ids: set[str] = set()
-    for row in rows:
-        if row["id"] in ids:
-            raise ValueError("Duplicate display ID")
-        ids.add(row["id"])
-        for key in row["outputs"]:
-            if key in owned:
-                raise ValueError(f"Output assigned to both {owned[key]} and {row['name']}")
-            owned[key] = row["name"]
 
 
 def display_definitions(catalog: dict) -> dict[str, dict]:
@@ -257,24 +211,11 @@ class DisplayStore:
 
     def __init__(self, manager: DeviceManager) -> None:
         self.manager = manager
-        self.path = manager.data_dir / "displays.json"
         self._lock = Lock()
         self._generation = uuid4().hex
 
     def _read(self) -> list[dict]:
-        try:
-            data = json.loads(self.path.read_bytes())
-            if (not isinstance(data, dict) or type(data.get("version")) is not int
-                    or data["version"] != 1 or not isinstance(data.get("displays"), list)):
-                raise ValueError("Expected a version 1 display catalog")
-            rows = [_definition(row) for row in data["displays"]]
-            _validate_unique(rows)
-            return rows
-        except FileNotFoundError:
-            return []
-        except (ValueError, RecursionError) as exc:
-            _LOGGER.warning("Cannot read display catalog %s: %s", self.path.name, exc)
-            raise OSError("Cannot read displays.json") from exc
+        return self.manager.display_file.read().fixed
 
     def _catalog(self, devices: list[dict], groups: list[dict], rows: list[dict]) -> dict:
         revision = catalog_digest([self._generation, devices, groups, rows])
@@ -360,13 +301,15 @@ class DisplayStore:
                     raise ValueError("The engine assigns display IDs")
                 if "assembly" in values:
                     raise ValueError("A fixed layout cannot be replaced with a device assembly")
-                row = _definition({**values, "id": display_id})
+                row = fixed_definition({**values, "id": display_id})
                 available = {key for d in devices for key in d["outputs"]}
                 if not available.issuperset(row["outputs"]):
                     raise ValueError("Replace or remove missing outputs before saving")
                 rows[index:index + 1] = [row]
-                _validate_unique(rows)
-            atomic_write_json(self.path, {"version": 1, "displays": rows})
+                validate_unique(rows)
+            # Preserve a concurrent brightness or playback preference change.
+            with self.manager.display_file.lock:
+                self.manager.display_file.write(fixed=rows)
             self._generation = uuid4().hex
             result = self._catalog(devices, groups, rows)
             self.manager.broadcast("displays_update", {"revision": result["revision"]})
@@ -381,7 +324,7 @@ def resolve_displays(catalog: dict, ids: list[str]) -> list[dict]:
         raise ValueError("Select at least one display")
     choices = display_definitions(catalog)
     selected = [choices[k] for k in ids]
-    _validate_unique(selected)
+    validate_unique(selected)
     for row in selected:
         if row.get("missing"):
             raise ValueError(f"Missing output at sample {row['missing'][0] + 1} of {row['name']}")

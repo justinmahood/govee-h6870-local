@@ -20,7 +20,7 @@ from govee_h6870.outputs import H6870Output
 class TestGroupRuntime(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.file = self.folder / "groups.json"
+        self.file = self.folder / "displays.json"
         clients = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
         self.enterContext(patch("govee_h6870._h6870_output.time.sleep"))
         self.clients = []
@@ -83,7 +83,8 @@ class TestGroupRuntime(unittest.TestCase):
             for kind, members in (("rgb", self.ids), ("empty", ["gone"]))
             for i, (value, _) in enumerate(cases)
         ]
-        self.file.write_text(json.dumps(rows))
+        self.file.unlink()
+        (self.folder / "groups.json").write_text(json.dumps(rows))
         with patch.object(H6870Output, "capabilities", DeviceCapabilities(250)):
             groups = self.start().groups
             for kind in ("rgb", "empty"):
@@ -118,26 +119,28 @@ class TestGroupRuntime(unittest.TestCase):
         original = self.group.assembly
         edit = {"name": "Tree", "member_ids": self.ids[::-1], "arrangement": "side_by_side",
                 "offsets": {self.left.id: [1, 0, 0]}}
-        with patch("govee_h6870.engine.device_manager.atomic_write_json", side_effect=OSError("full")):
+        with patch("govee_h6870.engine.display_storage.atomic_write_json", side_effect=OSError("full")):
             with self.assertRaises(OSError):
                 self.manager.update_group(self.gid, edit)
         self.assertIs(self.group.assembly, original)
         self.manager.update_group(self.gid, edit)
+        stored = dict(edit)
+        stored["device_ids"] = stored.pop("member_ids")
         self.assertEqual(original.device_ids, tuple(self.ids))
-        self.assertEqual(self.group.assembly.storage_fields(), edit)
+        self.assertEqual(self.group.assembly.storage_fields(), stored)
         self.assertEqual(self.group.layout_snapshot().devices, [self.right, self.left])
         self.group.to_storage_dict()["offsets"][self.left.id][0] = 7
         self.group.to_dict()["offsets"][self.left.id][0] = 9
         self.group.offsets[self.left.id][0] = 8
         self.group.member_ids.append("extra")
-        self.assertEqual(self.group.assembly.storage_fields(), edit)
+        self.assertEqual(self.group.assembly.storage_fields(), stored)
         with self.assertRaises(TypeError):
             self.group.assembly.offsets["extra"] = (0.0, 0.0, 0.0)
         with self.assertRaises(TypeError):
             self.group.assembly.map_meta["extra"] = 1
         self.manager.close_all()
         restored = self.start().groups[self.gid]
-        self.assertEqual(restored.assembly.storage_fields(), edit)
+        self.assertEqual(restored.assembly.storage_fields(), stored)
         self.assertEqual(restored.points_3d, self.group.assembly.layout([self.right, self.left]).points_3d())
 
     def test_sanitize_offsets_rejects_non_finite_and_bool_values(self):
@@ -258,14 +261,15 @@ class TestGroupRuntime(unittest.TestCase):
             self.assertEqual(self.group.mode, "music")
             save.assert_not_called()
             self.group.apply_command({"speed": 80})
-            state = json.loads(self.file.read_text())[0]["state"]
+            state = json.loads(self.file.read_text())["assemblies"][0]["state"]
             self.assertEqual((state["on"], state["mode"], state["effect"]), (False, "off", ""))
             self.assertEqual(state["speed"], 80)
             self.manager.release_source("sendspin")
             save.assert_called_once()
 
     def test_legacy_activity_and_bad_settings_do_not_block_later_groups(self):
-        row = json.loads(self.file.read_text())[0]
+        row = json.loads(self.file.read_text())["assemblies"][0]
+        row["member_ids"] = row.pop("device_ids")
         rows = [{**row, "id": mode, "state": {"on": True, "mode": mode, "effect": "stale", "speed": 65}}
                 for mode in ("stream", "music", "mapper", "ddp", "designer", "unknown")]
         rows += [
@@ -276,7 +280,8 @@ class TestGroupRuntime(unittest.TestCase):
                                               "brightness": True, "rgb": [True, False, True], "music_visualizer": None}},
             {**row, "id": "last", "state": {"on": True, "mode": "color", "rgb": [4, 5, 6]}},
         ]
-        self.file.write_text(json.dumps(rows))
+        self.file.unlink()
+        (self.folder / "groups.json").write_text(json.dumps(rows))
         groups = self.start().groups
         for entry in rows[:6]:
             current = groups[entry["id"]]
@@ -306,7 +311,7 @@ class TestGroupRuntime(unittest.TestCase):
         self.assertEqual(len(self.clients[1].razer_colors.call_args.args[0]), 243)
         self.assertEqual(self.right.brightness, 51)
         self.clients[1].set_brightness.assert_called_with(51)
-        self.assertEqual(json.loads(self.file.read_text())[0]["state"]["brightness"], 51)
+        self.assertEqual(json.loads(self.file.read_text())["assemblies"][0]["state"]["brightness"], 51)
         self.assertFalse(original.is_alive())
         self.assertEqual(self.group.member_ids, [self.right.id])
         self.assertEqual(list(self.group.offsets), [self.right.id])
@@ -315,7 +320,7 @@ class TestGroupRuntime(unittest.TestCase):
         self.manager.remove_device(self.right.id)
         self.assertTrue(self.group._closed)
         self.assertEqual(self.manager.list_groups(), [])
-        self.assertEqual(json.loads(self.file.read_text()), [])
+        self.assertEqual(json.loads(self.file.read_text())["assemblies"], [])
 
     def test_renamed_preset_cannot_abort_removal_or_resurrect_empty_group(self):
         store = self.manager.preset_store
@@ -329,13 +334,13 @@ class TestGroupRuntime(unittest.TestCase):
 
         def check_close():
             self.assertNotIn(removed, self.manager.ordered_groups())
-            self.assertEqual([r["id"] for r in json.loads(self.file.read_text())], [self.gid])
+            self.assertEqual([r["id"] for r in json.loads(self.file.read_text())["assemblies"]], [self.gid])
             close()
 
         with patch.object(removed, "close", side_effect=check_close):
             self.manager.remove_device(self.left.id)
         self.assertEqual((self.group.mode, self.group.effect), ("white", ""))
-        self.assertEqual(json.loads(self.file.read_text())[0]["member_ids"], [self.right.id])
+        self.assertEqual(json.loads(self.file.read_text())["assemblies"][0]["device_ids"], [self.right.id])
 
     def test_live_brightness_survives_release_and_group_rebuild_resyncs(self):
         self.left.push_external_ddp_frame([(1, 2, 3)] * 250)

@@ -35,6 +35,7 @@ from .config import atomic_write_json
 from .driver_registry import DriverDiscovery, DriverRegistry, close_after_failure, discovery_replies
 from .events import EventBuffer
 from .display_runtime import DisplayEdit, ManagedDisplay
+from .display_storage import DisplayFile
 from .pacing import FramePacer
 from .placement import DisplayPlacement, LayoutConflictError
 from .presets import PresetStore
@@ -1573,7 +1574,7 @@ class DeviceManager:
         self.displays: dict[str, ManagedDisplay] = {}
         self.groups: Mapping[str, ManagedDisplay] = _LegacyGroups(self.displays)
         self._state_lock = threading.RLock()  # Serialize device and display registration.
-        self._display_io_lock = threading.Lock()  # Serialize groups.json persistence across threads.
+        self.display_file = DisplayFile(self.data_dir)
         self.request_readback: Callable[[ManagedDevice], None] | None = None
         self.route_audio: Callable[[AudioState, str, float], set[str]] | None = None
         self.pause_audio: Callable[[str], None] | None = None
@@ -1657,7 +1658,7 @@ class DeviceManager:
         try:
             self._save_displays()
         except OSError as exc:
-            _LOGGER.warning("Could not persist groups.json: %s", exc)
+            _LOGGER.warning("Could not persist displays.json: %s", exc)
         self._publish_display(grp)
 
     def _publish_display(self, grp: ManagedDisplay) -> None:
@@ -1942,16 +1943,13 @@ class DeviceManager:
         self.broadcast("devices_update", {"devices": payload})
         return payload
 
-    def _groups_file(self) -> Path:
-        return self.data_dir / "groups.json"
-
     def _save_displays(
         self, displays: tuple[ManagedDisplay, ...] | None = None, *, added: ManagedDisplay | None = None,
         edits: dict[ManagedDisplay, DisplayEdit] | None = None,
     ) -> None:
         # Read and publish the order under the same lock as the file. A delayed
         # preference save must never resurrect a removed display.
-        with self._display_io_lock:
+        with self.display_file.lock:
             if displays is None:
                 displays = self._display_order
             changes = edits or {}
@@ -1959,7 +1957,7 @@ class DeviceManager:
             for display, row in zip(displays, rows):
                 if display in changes:
                     row.update(changes[display].assembly.storage_fields())
-            atomic_write_json(self._groups_file(), rows)
+            self.display_file.write(assemblies=rows)
             # No delayed preference save can write the previous layout back
             # between the file replacement and the in-memory swap.
             for display, edit in changes.items():
@@ -1972,27 +1970,27 @@ class DeviceManager:
 
     @serialized
     def _load_displays(self) -> None:
-        path = self._groups_file()
-        if not path.is_file():
-            return
         try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError) as exc:
-            _LOGGER.warning("Cannot load %s: %s", path, exc)
+            catalog = self.display_file.read()
+        except OSError as exc:
+            # Damaged catalogs must never be overwritten. Devices can still
+            # be operated separately while the user repairs the file.
+            _LOGGER.warning("Cannot load displays: %s", exc)
             return
-        if not isinstance(raw, list):
-            return
-        for row in raw:
+        membership = "member_ids" if catalog.legacy else "device_ids"
+        for row in catalog.assemblies:
             if not isinstance(row, dict):
                 continue
             gid = slugify_id(str(row.get("id") or row.get("name") or ""))
+            while gid != (normalized := slugify_id(gid)):
+                gid = normalized
             if not gid or "group:" + gid in self.displays:
                 continue
-            name = str(row.get("name") or gid).strip()[:80]
-            if not isinstance(row.get("member_ids"), list):
+            name = str(row.get("name") or "").strip()[:80] or gid
+            if not isinstance(row.get(membership), list):
                 _LOGGER.warning("Skipping group %s with malformed member IDs", gid)
                 continue
-            members = [m for m in row["member_ids"] if isinstance(m, str) and m]
+            members = list(dict.fromkeys(m for m in row[membership] if isinstance(m, str) and m))
             if not members:
                 continue
             grp = ManagedDisplay(
@@ -2012,6 +2010,9 @@ class DeviceManager:
             self.displays[grp.display_id] = grp
             # Failed startup must still close every group constructed so far.
             self._display_order = (*self._display_order, grp)
+
+        if catalog.legacy:
+            self._save_displays()
 
     @serialized
     def register_display(

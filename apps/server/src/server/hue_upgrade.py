@@ -31,17 +31,31 @@ def retire_area_devices(config: EngineConfig) -> None:
     if not removed:
         return
     obsolete = {"device:" + key for key in removed}
-    groups = read("groups.json", [])
+    # The original groups.json can be an old rollback copy. Once the engine
+    # has migrated it, only edit the live rows of the consolidated catalog.
+    try:
+        catalog = read("displays.json", None)
+    except (ValueError, RecursionError):
+        # Preserve the previous behavior for unreadable fixed point layouts.
+        catalog = None
+    version = catalog.get("version") if isinstance(catalog, dict) else None
+    if type(version) is int and (
+        version not in (1, 2) or (version == 2 and not isinstance(catalog.get("assemblies"), list))
+    ):
+        raise ValueError("Cannot upgrade this version of displays.json")
+    migrated = type(version) is int and version == 2
+    membership = "device_ids" if migrated else "member_ids"
+    assemblies = catalog["assemblies"] if migrated else read("groups.json", [])
     remaining = []
-    for group in groups:
-        members = [key for key in group["member_ids"] if key not in removed]
-        if members == group["member_ids"]:
-            remaining.append(group)
+    for assembly in assemblies:
+        members = [key for key in assembly[membership] if key not in removed]
+        if members == assembly[membership]:
+            remaining.append(assembly)
         elif members:
-            offsets = {k: v for k, v in (group.get("offsets") or {}).items() if k in members}
-            remaining.append({**group, "member_ids": members, "offsets": offsets})
+            offsets = {k: v for k, v in (assembly.get("offsets") or {}).items() if k in members}
+            remaining.append({**assembly, membership: members, "offsets": offsets})
         else:
-            obsolete.add("group:" + group["id"])
+            obsolete.add("group:" + assembly["id"])
 
     spaces = read("spaces.json", {"version": 1, "spaces": []})
     if spaces.get("version") != 1 or not isinstance(spaces.get("spaces"), list):
@@ -57,7 +71,8 @@ def retire_area_devices(config: EngineConfig) -> None:
 
     changes = [
         ("spaces.json", spaces, {**spaces, "spaces": kept}),
-        ("groups.json", groups, remaining),
+        (("displays.json", catalog, {**catalog, "assemblies": remaining}) if migrated else
+         ("groups.json", assemblies, remaining)),
         ("devices.json", saved, [d for d in saved if d.get("driver") != "hue_area"]),
     ]
     originals = {name: old for name, old, new in changes if old != new}

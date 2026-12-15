@@ -79,7 +79,7 @@ class TestInventory(unittest.IsolatedAsyncioTestCase):
         await self.engine.create_group(name="Solo", member_ids=["desk"])
         points = device.points_3d
         before = await self.engine.snapshot()
-        files = [manager._devices_file(), manager._groups_file()]
+        files = [manager._devices_file(), manager.display_file.path]
         contents = [p.read_bytes() for p in files]
         for method, op in (
             ("_save_inventory", self.desk.update_config({"name": "New", "reverse": True, "turns": 7})),

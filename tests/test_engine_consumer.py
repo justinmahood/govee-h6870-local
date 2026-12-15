@@ -151,7 +151,10 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(runtime.display_target(key).display_id, key)
             self.assertTrue(item["primary"])
             self.assertFalse(item["has_joint_camera_map"])
-            self.assertFalse((self.config.data_dir / "displays.json").exists())
+            self.assertFalse((self.config.data_dir / "groups.json").exists())
+            stored = json.loads((self.config.data_dir / "displays.json").read_text())
+            self.assertEqual(stored["assemblies"][0]["device_ids"], assembly["device_ids"])
+            self.assertEqual(stored["displays"], [])
             legacy, = runtime.groups.values()
             self.assertEqual(key, "group:" + legacy.id)
             space = await runtime.save_space(dict(name="Yard", display_ids=[key, "device:path"]),
@@ -1371,7 +1374,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
         async with engine.EngineRuntime(config, drivers=registry) as runtime:
             group = await runtime.create_group(name="Pair", member_ids=["left", "right"])
             await group.command({"scene": "Classic Christmas"})
-        saved, = json.loads((config.data_dir / "groups.json").read_text())
+        saved, = json.loads((config.data_dir / "displays.json").read_text())["assemblies"]
         self.assertEqual(saved["state"]["mode"], "scene")
         for panel in panels:
             panel.play_scene.assert_called_once()
