@@ -1,7 +1,7 @@
 'use strict';
 
 // A space draft owns only display transforms. The local maps never enter a save request.
-function createSpaceSurvey({ api, capture, saved, close }) {
+function createSpaceSurvey({ api, capture, saved, close, configure }) {
   const el = name => document.getElementById('survey' + name);
   const stage = createHomeStage(el('Canvas'), null, el('Reset'));
   const colors = [[149, 137, 255], [66, 235, 218], [255, 185, 90], [255, 129, 190], [112, 191, 255]];
@@ -20,22 +20,33 @@ function createSpaceSurvey({ api, capture, saved, close }) {
     el('Height').value = status.textContent = '';
     const reference = el('Reference');
     reference.replaceChildren();
-    const missing = [];
+    let missing;
     let largest = 0;
     for (const { id, count, start } of layout.members) {
       const name = choices.get(id).name;
       if (count === 1) continue;
       const points = layout.points.slice(start, start + count);
-      if (new Set(points.map(p => p.join(','))).size < 4) missing.push(name);
+      if (new Set(points.map(p => p.join(','))).size < 4) missing ??= choices.get(id);
       reference.add(new Option(name, id));
       if (count > largest) {
         largest = count;
         reference.value = id;
       }
     }
-    el('Form').hidden = !!missing.length || !largest;
-    el('Intro').textContent = missing.length ?
-      'Map ' + missing.join(', ') + ' first. Each multi-light display needs at least four distinct positions. Open the display in Home and check its layout.' :
+    el('Form').hidden = !!missing || !largest;
+    const fix = el('Fix');
+    fix.hidden = !missing;
+    if (missing) {
+      fix.textContent = 'Set up ' + missing.name;
+      fix.onclick = () => {
+        close();
+        if (missing.source === 'device' && context.editable.has(missing.device_ids[0])) configure(missing, space.key);
+        else location.href = missing.source === 'saved' ? './advanced#displays' :
+          './advanced?target=' + encodeURIComponent(missing.source === 'group' ? missing.id : missing.device_ids[0]) + '#mapper';
+      };
+    }
+    el('Intro').textContent = missing ?
+      'First, map ' + missing.name + '. We need at least four distinct light positions to place it in ' + space.name + '.' :
       !largest ? 'Add a display with lights at different heights to set the scale.' :
       'Pause playback and check that each display has a layout. Scan all displays in ' + space.name +
       ' together to measure their spacing and orientation.';
@@ -140,6 +151,5 @@ function createSpaceSurvey({ api, capture, saved, close }) {
     },
     get saving() { return saving; },
     get dirty() { return !!draft; },
-    get active() { return !!active; },
   };
 }

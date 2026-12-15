@@ -34,8 +34,16 @@ async def _serve_asset(filename: str, content_type: str) -> web.Response:
     return web.Response(text=text, content_type=content_type, headers={"Cache-Control": "no-cache"})
 
 
-async def handle_index(_req: web.Request) -> web.Response:
+async def handle_advanced(_req: web.Request) -> web.Response:
     return await _serve_asset("index.html", "text/html")
+
+
+async def handle_index(req: web.Request) -> web.Response:
+    # Keep existing device and group links. A normal launch goes straight
+    # to the compact UI, including inside the Home Assistant ingress iframe.
+    if "target" in req.query:
+        return await handle_advanced(req)
+    return await handle_home(req)
 
 
 async def handle_home(_req: web.Request) -> web.Response:
@@ -57,5 +65,6 @@ def attach_ui(app: web.Application) -> None:
     app.add_routes([
         web.get("/", handle_index),
         web.get("/home", handle_home),
+        web.get("/advanced", handle_advanced),
         web.get("/static/{filename}", handle_static),
     ])

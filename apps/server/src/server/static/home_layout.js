@@ -1,7 +1,7 @@
 'use strict';
 
 // Reuse the same position draft, stale-output checks and save semantics as Map.
-function createHomeLayout(api, saved) {
+function createHomeLayout(api, saved, configure) {
   const el = name => document.getElementById('position' + name);
   const dialog = document.getElementById('layoutDialog');
   const stage = createHomeStage(el('Canvas'), null, el('Camera'));
@@ -9,10 +9,17 @@ function createHomeLayout(api, saved) {
   const identifyHint = el('IdentifyHint');
   const explanation = identifyHint.textContent;
   let device, base, revision, identifying = false, loading = false, generation = 0;
-  const capture = createFixtureCapture(editor, () => view(true));
+  const manual = document.getElementById('manual');
+  const capture = createFixtureCapture(editor, () => { expand(); view(true); });
+  let returnTo;
+  const survey = createSpaceSurvey({ api, capture, saved, close, configure });
 
-  let spaceInfo;
-  const survey = createSpaceSurvey({ api, capture, saved, close });
+  function expand() {
+    manual.hidden = true;
+    el('Editor').hidden = false;
+    el('Count').hidden = false;
+  }
+  manual.onclick = expand;
 
   function redraw() {
     const points = editor.preview;
@@ -20,6 +27,7 @@ function createHomeLayout(api, saved) {
     el('Identify').disabled = identifying || !points || el('X').disabled || el('Light').disabled;
     el('Close').disabled = identifying || editor.saving;
     if (!identifying) identifyHint.textContent = explanation;
+    if (!manual.hidden && !editor.preview) expand();
     if (el('Space').hidden) return;
     stage.layout(points?.map(p => [p.x, p.y, p.z]) || [], [], true);
     stage.show(new Uint8Array(points?.flatMap((_, i) =>
@@ -37,8 +45,9 @@ function createHomeLayout(api, saved) {
 
   async function refresh(result) {
     if (result) {
+      const next = returnTo;
       close();
-      await saved();
+      await saved(next);
       return;
     }
     const token = ++generation;
@@ -52,6 +61,11 @@ function createHomeLayout(api, saved) {
       revision = map.placement.revision;
       editor.load(map, base);
       capture.configure(map, device, base);
+      const guided = !document.getElementById('scanTools').hidden && !editor.dirty && !!editor.preview;
+      manual.hidden = !guided;
+      el('Editor').hidden = el('Count').hidden = guided;
+      document.getElementById('scanIntro').textContent =
+        'Map ' + map.leds.length + ' lights with your phone. You can review the result before saving.';
       el('Loading').hidden = true;
     } catch (error) {
       if (token === generation) el('Loading').textContent = error.message;
@@ -67,14 +81,17 @@ function createHomeLayout(api, saved) {
     ++generation;
     capture.clear();
     survey.clear();
+    manual.hidden = true;
+    device = returnTo = null;
     editor.select(null);
     dialog.close();
   }
 
-  el('Open').onclick = () => {
+  function open(spaceInfo) {
+    if (dialog.open) return;
     el('Count').textContent = '';
     el('Close').disabled = false;
-    document.getElementById('layoutTitle').textContent = spaceInfo ? 'Scan space' : 'Light positions';
+    document.getElementById('layoutTitle').textContent = spaceInfo ? 'Scan ' + spaceInfo.space.name : device.name;
     el('Loading').hidden = true;
     if (spaceInfo) survey.setup(spaceInfo);
     dialog.showModal();
@@ -84,7 +101,7 @@ function createHomeLayout(api, saved) {
     view(false);
     el('Camera').click();
     refresh();
-  };
+  }
   el('Close').onclick = close;
   dialog.oncancel = event => { event.preventDefault(); close(); };
   window.addEventListener('beforeunload', event => {
@@ -115,14 +132,16 @@ function createHomeLayout(api, saved) {
   };
 
   return {
-    sync(current, disabled = false, space = null) {
-      spaceInfo = space;
+    openSpace: open,
+    openDevice(current, next) {
       device = current;
-      el('Open').textContent = space ? 'Scan space' : 'Layout';
-      el('Open').hidden = !space && !device?.layout_revision;
-      el('Open').disabled = disabled;
-      if (dialog.open && !survey.active && !loading && !identifying && !editor.saving &&
-          (!device || device.layout_revision !== revision)) {
+      returnTo = next;
+      open();
+    },
+    sync(devices) {
+      if (!dialog.open || !device || loading || identifying || editor.saving) return;
+      const current = devices.find(d => d.id === device.id);
+      if (current?.layout_revision !== revision) {
         capture.clear();
         refresh();
       }

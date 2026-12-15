@@ -3,7 +3,8 @@
 (() => {
   const get = id => document.getElementById(id);
   const stage = createHomeStage(get('points'), get('motion'), get('reset'));
-  const placement = createHomeLayout(request, reloadLayout);
+  const placement = createHomeLayout(request, reloadLayout, configure);
+  const navigation = createHomeNavigation({ changePage, select, configure });
   const library = createEffectLibrary(name => {
     effect = name;
     drawTiles();
@@ -14,13 +15,16 @@
     ['Rose', '#ff407b'], ['Violet', '#9952ff'], ['Ocean', '#1254fa'],
     ['Coral', '#ff4937'], ['Mint', '#0ae5ad'], ['Forest', '#00a553'],
   ];
-  const storageKey = location.pathname + ':selection';
+  const studioPath = new URL('./home', location.href).pathname;
+  const storageKey = studioPath + ':selection';
   let catalog, choices, selected, layout, status, musicRevision, mode, effect, color;
   let changing = false, online = false, stale = false, dragging = false, ready = false;
   let sequence = 0, clipRequest, statusRequest = 0, polling = false;
   let timer, started, signature;
-  const ownerKey = location.pathname + ':playback';
+  const ownerKey = studioPath + ':playback';
   const animationDrafts = new Map();
+  let layoutRequest = 0, savedOnly = false;
+  const looks = createSavedLooks(studioPath, applyLook);
   try { started = JSON.parse(sessionStorage.getItem(ownerKey)); } catch {}
 
   async function request(path, body, method = 'POST', signal, binary = false) {
@@ -94,22 +98,13 @@
     const primary = catalog.displays.filter(d => d.primary).sort((a,b) => a.name.localeCompare(b.name));
     const other = catalog.displays.filter(d => !d.primary);
     choices = new Map();
-    get('choose').replaceChildren();
-    function group(title, rows, space = false) {
-      if (!rows.length) return;
-      const options = document.createElement('optgroup');
-      options.label = title;
-      for (const row of rows) {
-        const key = space ? 'space:' + row.id : row.id;
-        const item = { ...row, key, space, ids: space ? row.display_ids : [row.id] };
-        choices.set(key, item);
-        options.append(new Option(row.name, key));
-      }
-      get('choose').append(options);
+    for (const row of [...primary, ...other]) {
+      choices.set(row.id, { ...row, key: row.id, ids: [row.id] });
     }
-    group('Displays', primary);
-    group('Spaces', catalog.spaces, true);
-    group('More displays', other);
+    for (const row of catalog.spaces) {
+      const key = 'space:' + row.id;
+      choices.set(key, { ...row, key, space: true, ids: row.display_ids });
+    }
     let remembered;
     try { remembered = localStorage.getItem(storageKey); } catch {}
     const playing = status?.music?.targets.find(t => t.playback?.state === 'playing');
@@ -117,31 +112,43 @@
       [...choices.values()].find(d => d.primary && d.complete) || choices.values().next().value;
     if (!initial) {
       get('name').textContent = 'No displays yet';
-      get('detail').textContent = 'Add a device in Controls to get started.';
+      get('detail').textContent = 'Connect your lights to get started.';
+      get('choose').classList.add('single');
+      get('power').hidden = true;
+      navigation.update(choices, status.devices, null);
+      get('setupStart').hidden = false;
       return;
     }
-    get('choose').value = initial.key;
     get('choose').disabled = choices.size < 2;
-    get('name').nextElementSibling.hidden = choices.size < 2;
-    choose();
+    get('choose').classList.toggle('single', choices.size < 2);
+    choose(initial);
   }
 
-  async function choose() {
+  function select(item) {
+    if (changing) return;
+    try { localStorage.setItem(storageKey, item.key); } catch {}
+    choose(item);
+  }
+
+  async function choose(item) {
     const token = ++sequence;
     clipRequest?.abort();
     clearTimeout(timer);
     saveDraft();
     mode = null;
-    selected = choices.get(get('choose').value);
+    selected = item;
+    navigation.update(choices, status.devices, selected);
+    get('choose').setAttribute('aria-label', 'Choose lights · ' + item.name);
     signature = target()?.signature;
     const raw = selected.source === 'device' ? selected.device_ids[0] : selected.source === 'group' ? selected.id : '';
-    const base = raw ? './?target=' + encodeURIComponent(raw) : './';
+    const base = raw ? './advanced?target=' + encodeURIComponent(raw) : './advanced';
     for (const section of ['designer', 'scenes', 'mapper', 'controls']) {
-      get(section + 'Link').href = base + (section === 'controls' ? '' : '#' + section);
+      get(section + 'Link').href = base + '#' + (section === 'controls' ? 'control' : section);
     }
-    document.querySelector('header a').href = get('mapperLink').href;
+    get('manageMusic').href = './advanced?destination=' + encodeURIComponent(selected.key) + '#destinations';
+    get('scenesLink').hidden = true;
     layout = null;
-    placement.sync(null);
+    get('positionOpen').hidden = true;
     dragging = false;
     get('action').disabled = get('stop').disabled = get('level').disabled = true;
     stage.layout([]);
@@ -157,13 +164,16 @@
       const plan = await request(route('preview'), selection());
       if (sequence !== token) return;
       if (!plan.points?.length) throw new Error('This layout has no lights.');
-      layout = { ...plan, positions: new Set(plan.points.map(point => point.join(','))).size };
+      layout = plan;
       modes.forEach(button => { button.disabled = false; });
       get('workspace').hidden = false;
       stage.layout(plan.points, plan.members);
       const destination = target();
       const source = destination?.streaming ? destination : sameSelection() ? status.playback : null;
-      switchMode(source && catalog.music_effects.includes(source.effect) ? 'music' : 'effects', source?.effect);
+      const music = navigation.page === 'music';
+      const activeEffect = source?.effect;
+      switchMode(music ? 'music' : 'effects',
+        activeEffect && catalog.music_effects.includes(activeEffect) === music ? activeEffect : null);
     } catch (error) {
       if (sequence !== token) return;
       layout = null;
@@ -181,14 +191,51 @@
     }
   }
 
+  function changePage(page) {
+    ++layoutRequest;
+    get('createTools').hidden = page !== 'create';
+    get('power').hidden = page !== 'control' || !get('setupStart').hidden;
+    get('brightness').hidden = page === 'create';
+    document.querySelector('.modes').hidden = page !== 'control';
+    if (page === 'setup' || !layout) return;
+    if (page === 'music' && mode !== 'music') switchMode('music');
+    else if (page !== 'music' && (mode === 'music' || page === 'create' && mode === 'color')) switchMode('effects');
+    else {
+      showCollection(false);
+      render();
+    }
+  }
+
+  function showCollection(saved) {
+    savedOnly = saved;
+    const create = navigation.page === 'create';
+    const canTune = mode !== 'color' && !saved;
+    get('tune').hidden = !canTune || create;
+    get('tune').setAttribute('aria-expanded', 'false');
+    get('tuning').hidden = !create;
+    get('savedTab').setAttribute('aria-pressed', String(saved));
+    get('savedLooks').hidden = !saved;
+    get('tiles').hidden = saved || create;
+    get('allEffects').hidden = saved || create || !canTune;
+    get('allEffects').textContent = mode === 'music' ? 'All visualizers' : 'All effects';
+    get('custom').hidden = mode !== 'color' || saved || create;
+    modes.forEach(button => button.setAttribute('aria-pressed', String(!saved && button.dataset.mode === mode)));
+    if (saved) looks.show(catalog);
+  }
+
+  function applyLook(settings) {
+    animationDrafts.set(selected.key, settings);
+    mode = null;
+    switchMode('effects');
+  }
+
   function switchMode(next, preferred) {
     saveDraft();
     mode = next;
-    modes.forEach(button => button.setAttribute('aria-pressed', String(button.dataset.mode === mode)));
+    showCollection(false);
     const music = mode === 'music';
     if (music) musicRevision = status?.music?.revision;
-    get('music').hidden = !music;
-    get('custom').hidden = mode !== 'color';
+    get('musicStatus').hidden = !music;
     const source = music ? target() : animationDrafts.get(selected.key) ||
       (sameSelection() && !status.playback.audio_source ? status.playback : null);
     library.configure(catalog, mode, source?.style);
@@ -199,7 +246,7 @@
   }
 
   function drawTiles() {
-    const names = (mode === 'music' ? catalog.music_effects : catalog.preview_effects).slice(0, mode === 'music' ? 3 : 4);
+    const names = (mode === 'music' ? catalog.music_effects : catalog.preview_effects).slice(0, 6);
     if (!names.includes(effect)) names.splice(0, 1, effect);
     const tiles = get('tiles');
     tiles.replaceChildren();
@@ -283,7 +330,7 @@
       }
     }, delay);
   }
-function showLevel(value) {
+  function showLevel(value) {
     get('percent').textContent = value + '%';
     get('brightness').style.setProperty('--fill', value + '%');
   }
@@ -294,8 +341,13 @@ function showLevel(value) {
     const count = devices.filter(d => d.on).length;
     const partial = layout.outputs.some(o => o.selected !== o.total);
     const unavailable = !online || stale || changing || partial || devices.length !== layout.outputs.length;
-    placement.sync(selected.source === 'device' && devices.length === 1 ? devices[0] : null, unavailable,
-      selected.space ? { space: selected, layout, revision: catalog.revision, choices } : null);
+    const single = selected.source === 'device' && devices.length === 1;
+    get('positionOpen').hidden = navigation.page !== 'control' || !(selected.space || single && devices[0].layout_revision);
+    get('positionOpen').textContent = selected.space ? 'Scan space' : 'Layout';
+    get('positionOpen').disabled = unavailable;
+    get('scenesLink').hidden = navigation.page !== 'control' || savedOnly || mode !== 'color' ||
+      !(single || selected.source === 'group') || !devices.every(d => d.capabilities?.onboard_scenes);
+    placement.sync(status.devices);
     const row = target();
     const music = mode === 'music';
     const state = status.playback;
@@ -303,15 +355,13 @@ function showLevel(value) {
       t.devices.some(d => devices.some(device => device.id === d.id)));
     const source = sameSelection() ? state : playing;
     const power = count === 0 ? 'Off' : count === devices.length ? 'On' : 'Partly on';
-    const description = selected.space ? selected.ids.map(id => choices.get(id)?.name).join(' · ') :
-      layout.points.length + (layout.points.length === 1 ? ' light' : ' lights') +
-      (layout.positions === layout.points.length ? '' : ' · ' + layout.positions +
-        (layout.positions === 1 ? ' position' : ' positions'));
-    get('detail').textContent = power + ' · ' + (playing ? 'Music · ' + playing.name :
-      sameSelection() ? state.state + ' · ' + label(state.effect) : description);
+    const description = selected.ids.map(id => choices.get(id)?.name).join(' · ');
+    get('detail').textContent = playing ? 'Music · ' + playing.name :
+      sameSelection() ? state.state + ' · ' + label(state.effect) : selected.space ? description : power;
     get('power').setAttribute('aria-pressed', power === 'Partly on' ? 'mixed' : String(count > 0));
     get('power').setAttribute('aria-label', 'Turn ' + selected.name + (power === 'On' ? ' off' : ' on'));
     get('power').disabled = get('level').disabled = unavailable;
+    get('saveLook').querySelector('button').disabled = !ready || stale || !online;
     if (!dragging && devices.length) {
       get('level').value = Math.round(devices.reduce((total, d) => total + d.brightness, 0) / devices.length);
       showLevel(get('level').value);
@@ -338,16 +388,16 @@ function showLevel(value) {
       const blocked = row?.devices.some(d => !['sendspin', 'sendspin_targets'].includes(d.sync_source));
       const conflict = musicRevision !== status.music?.revision;
       const issue = !status.music ? 'Music status unavailable.' : !status.music.enabled ? 'Sendspin is disabled.' :
-        !row?.enabled ? 'Enable this destination in Playback.' : row.issue || row.settings_error ||
+        !row?.enabled ? 'Choose Manage to enable this destination.' : row.issue || row.settings_error ||
         (conflict ? 'Settings changed. Reopen Music to load them.' : '');
       const connection = row?.streaming ? row.playback.state : row?.connected ? 'Connected' : 'Connecting…';
-      get('destination').textContent = issue || (blocked ? 'Allow display input in Playback.' :
+      get('destination').textContent = issue || (blocked ? 'Choose Manage to allow display input.' :
         row.playback.error || row.client_name + ' · ' + connection + ' · ' + row.effect);
       action.disabled ||= Boolean(issue);
-      note = 'Choose this display or space on your speaker in Music Assistant. The sample beat only plays here.';
+      note = row?.streaming ? '' : 'Choose ' + selected.name + ' on your speaker in Music Assistant. This preview uses a sample beat.';
     } else if (mode === 'effects' && active()) {
       action.disabled ||= !own || !['starting', 'playing'].includes(state.state);
-      note = own ? 'Apply to update this session without stopping the lights.' : 'Another session is active. Manage it in Playback.';
+      note = own ? 'Apply to update this session without stopping the lights.' : 'Another session is active. Open Setup → Playback to manage it.';
     } else if (mode === 'effects' && playing) {
       action.disabled = true;
       note = 'Music is using these lights. Pause it in Music Assistant to play an effect.';
@@ -405,14 +455,53 @@ function showLevel(value) {
       change('playback', { session_id: started.id, ...effectSettings() }, 'PATCH');
     } else change(route('playback'), { ...selection(), ...effectSettings() });
   };
-  modes.forEach(button => { button.onclick = () => switchMode(button.dataset.mode); });
-  get('choose').onchange = event => {
-    try { localStorage.setItem(storageKey, event.target.value); } catch {}
-    choose();
+  modes.forEach(button => {
+    button.onclick = () => {
+      if (button.dataset.mode !== mode) switchMode(button.dataset.mode);
+      else showCollection(false);
+    };
+  });
+  get('savedTab').onclick = () => {
+    if (mode !== 'effects') switchMode('effects');
+    showCollection(true);
   };
+  get('saveLook').onsubmit = event => {
+    event.preventDefault();
+    if (!ready || mode !== 'effects') return;
+    looks.save(effectSettings());
+  };
+  get('allEffects').onclick = () => get('browse').click();
+  get('tune').onclick = () => {
+    const panel = get('tuning');
+    panel.hidden = !panel.hidden;
+    get('tune').setAttribute('aria-expanded', String(!panel.hidden));
+    if (!panel.hidden) panel.scrollIntoView({ block: 'nearest' });
+  };
+  get('positionOpen').onclick = () => configure(selected);
+
+  async function configure(item, returnTo) {
+    if (!item || changing || stale || !online) return;
+    const token = ++layoutRequest;
+    try {
+      if (item.space) {
+        const plan = item.key === selected.key && layout || await request('spaces/preview',
+          { space_id: item.id, revision: catalog.revision });
+        if (token !== layoutRequest || document.getElementById('layoutDialog').open) return;
+        if (plan.outputs.some(o => o.selected !== o.total)) throw new Error('Include every light on each device to scan a space.');
+        const editable = new Set(status.devices.filter(d => d.layout_revision).map(d => d.id));
+        placement.openSpace({ space: item, layout: plan, revision: catalog.revision, choices, editable });
+      } else {
+        const device = status.devices.find(d => d.id === item.device_ids[0]);
+        if (!device?.layout_revision) throw new Error('This layout is no longer available. Refresh to check the lights.');
+        placement.openDevice(device, returnTo);
+      }
+    } catch (error) {
+      if (token === layoutRequest) fail(error);
+    }
+  }
   get('retry').onclick = () => location.reload();
 
-  async function reloadLayout() {
+  async function reloadLayout(returnTo) {
     // Recompile the selected display after saving without losing effect drafts.
     changing = true;
     render();
@@ -429,6 +518,7 @@ function showLevel(value) {
       changing = false;
       render();
     }
+    if (returnTo && !stale) configure(choices.get(returnTo));
   }
 
   async function poll() {
@@ -452,5 +542,6 @@ function showLevel(value) {
       fail(error);
     }
   }
+  navigation.navigate();
   start();
 })();

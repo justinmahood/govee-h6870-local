@@ -21,7 +21,7 @@ class TestServerUI(AioHTTPTestCase):
         from govee_h6870.engine import server as legacy
 
         self.assertIs(legacy.STATIC_DIR, STATIC_DIR)
-        index = await self.client.get("/")
+        index = await self.client.get("/advanced")
         self.assertEqual(index.status, 200)
         self.assertEqual(index.content_type, "text/html")
         self.assertEqual(index.headers["Cache-Control"], "no-cache")
@@ -38,13 +38,20 @@ class TestServerUI(AioHTTPTestCase):
                 self.assertEqual(await response.read(), (STATIC_DIR / name).read_bytes())
 
     async def test_home_uses_ingress_relative_assets_and_links(self):
-        self.assertIn('href="./home"', await (await self.client.get("/")).text())
-        page = await self.client.get("/home")
+        page = await self.client.get("/")
         self.assertEqual(page.content_type, "text/html")
         html = await page.text()
-        self.assertIn('href="./#playback"', html)
+        self.assertEqual(html, await (await self.client.get("/home")).text())
+        self.assertIn('href="./advanced#playback"', html)
+        self.assertIn('href="#setup"', html)
+        self.assertIn('href="#music"', html)
+        self.assertNotIn('id="devSelect"', html)
+        advanced = await (await self.client.get("/?target=group%3Atree")).text()
+        self.assertEqual(advanced, await (await self.client.get("/advanced")).text())
+        self.assertIn('href="./home"', advanced)
         for name in ("home.css", "home.js", "home_stage.js", "home_library.js", "position_editor.js",
-                     "mapper_live.js", "home_scan.js", "home_survey.js", "home_layout.js"):
+                     "mapper_live.js", "home_scan.js", "home_survey.js", "home_layout.js",
+                     "home_navigation.js", "home_looks.js"):
             self.assertIn(f"./static/{name}", html)
             response = await self.client.get("/static/" + name)
             self.assertEqual(await response.read(), (STATIC_DIR / name).read_bytes())

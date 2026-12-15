@@ -869,25 +869,51 @@ async function exerciseHome() {
   };
   const ready = () => wait(() => !el('action').disabled);
   const choose = key => {
-    el('choose').value = key;
-    el('choose').dispatchEvent(new Event('change'));
+    el('choose').click();
+    const row = [...el('targets').querySelectorAll('button')].find(b => b.dataset.key === key);
+    expect(row, 'missing picker item ' + key);
+    row.click();
   };
   try {
     await ready();
     expect(el('name').textContent === 'Tree', 'primary selection');
+    const page = async name => {
+      document.querySelector('nav a[href="#' + name + '"]').click();
+      await wait(() => document.body.dataset.page === name);
+    };
+    expect(document.body.dataset.page === 'control' && !el('workspace').hidden, 'wrong landing screen');
+    await page('setup');
+    expect(!el('setupView').hidden && el('player').hidden && el('setupDisplays').children.length === 2 &&
+      el('setupSpaces').children.length === 1, 'setup showed duplicate strands');
+    el('setupDisplays').querySelector('button').click();
+    await wait(() => !el('scanTools').hidden);
+    expect(el('positionEditor').hidden && el('name').textContent === 'Tree', 'opening setup changed playback selection');
+    el('positionClose').click();
+    await page('control');
+    await page('create');
+    el('lookName').value = 'Twilight';
+    el('saveLook').querySelector('button').click();
+    await page('control');
+    el('savedTab').click();
+    expect(el('savedLooks').textContent.includes('Twilight') && !writes.length, 'saving local look sent commands');
+    el('savedLooks').querySelector('button').click();
+    await ready();
+    expect(!el('tiles').hidden, 'saved look did not return to the controls');
     document.querySelectorAll('.tile')[1].click();
     await ready();
     expect(!writes.length, 'preview changed hardware');
     el('action').click();
     await wait(() => !el('stop').hidden && !el('stop').disabled);
     expect(writes[0].body.effect === '3D: Spin' && writes[0].body.revision === 'display', 'start effect');
-    el('browse').click();
+    el('allEffects').click();
     expect(document.querySelectorAll('.effect-option').length === 7, 'complete library');
     el('findEffect').value = 'helix';
     el('findEffect').dispatchEvent(new Event('input'));
     expect(document.querySelectorAll('.effect-option').length === 1, 'effect search');
     document.querySelector('.effect-option').click();
     await ready();
+    el('tune').click();
+    expect(!el('tuning').hidden, 'hidden palette controls');
     el('palette').click();
     document.querySelector('#paletteList [value=Aurora]').click();
     await ready();
@@ -927,17 +953,24 @@ async function exerciseHome() {
     await ready();
     expect(writes[2].url === './api/spaces/test/command' && writes[2].body.revision === 'spaces' &&
       writes[2].body.brightness === 36, 'space brightness');
-    document.querySelector('[data-mode=music]').click();
+    await page('music');
     await ready();
+    expect(new URL(el('manageMusic').href).searchParams.get('destination') === 'space:test',
+      'Manage lost the selected space');
     el('action').click();
     await ready();
     expect(writes[3].method === 'PUT' && writes[3].body.revision === 'music' &&
       writes[3].body.origin_id === 'device:lamp' && writes[3].body.id === 'space:test', 'named destination');
+    await page('control');
+    await ready();
     expect(el('positionOpen').textContent === 'Scan space', 'space scan unavailable');
     choose('device:lamp');
     await ready();
     expect(!el('positionOpen').hidden, 'missing device layout');
     el('positionOpen').click();
+    await wait(() => !el('scanTools').hidden);
+    expect(!el('manual').hidden, 'missing manual option');
+    el('manual').click();
     await wait(() => !el('positionEditor').hidden);
     expect(document.querySelector('.position-dot.active').dataset.count === '2', 'overlap count');
     const frames = [];
@@ -992,14 +1025,24 @@ async function exerciseHome() {
     await ready();
     const position = writes.pop();
     expect(position.method === 'PUT' && position.body.points[1][2] === 0.8 &&
-      el('choose').value === 'device:lamp', 'save lost revision or selection');
+      el('name').textContent === 'Wall', 'save lost revision or selection');
     window.coincident = true;
     choose('space:test');
     await ready();
     el('positionOpen').click();
     expect(el('surveyForm').hidden && el('surveyIntro').textContent.includes('Wall'), 'missing local layout warning');
-    el('positionClose').click();
+    el('surveyFix').click();
+    await wait(() => !el('scanTools').hidden);
+    expect(el('name').textContent === 'Test', 'prerequisite changed current destination');
+    el('manual').click();
+    el('positionHeight').value = 0.6;
+    el('positionHeight').dispatchEvent(new Event('input'));
     window.coincident = false;
+    el('positionSave').click();
+    await wait(() => !el('surveyPanel').hidden && !el('surveyForm').hidden);
+    expect(writes.pop().url.endsWith('/devices/a/layout'), 'prerequisite did not save the display');
+    el('positionClose').click();
+    await ready();
     choose('space:test');
     await ready();
     const survey = async (delay = false) => {
@@ -1046,7 +1089,7 @@ async function exerciseHome() {
     const save = writes.pop();
     expect(save.method === 'PUT' && save.url === './api/spaces/test' && save.body.revision === 'spaces' &&
       save.body.name === 'Test' && save.body.display_ids.join() === 'group:tree,device:lamp' &&
-      save.body.placements['group:tree'].mirror_depth && el('choose').value === 'space:test', 'space save');
+      save.body.placements['group:tree'].mirror_depth && el('name').textContent === 'Test', 'space save');
     await survey();
     window.stale = true;
     el('surveySave').click();
@@ -1071,6 +1114,16 @@ async function exerciseHome() {
   }
 }
 
+async function exerciseTargetLink() {
+  // Let /info finish with no devices before the full inventory arrives.
+  await new Promise(resolve => setTimeout(resolve, 10));
+  window.device = { id: 'first', name: 'First strand', mode: 'off' };
+  const tree = { id: 'tree', name: 'Tree', mode: 'off', led_count: 500, member_ids: ['first'] };
+  socket.emit({ type: 'snapshot', devices: [device], groups: [tree] });
+  document.body.dataset.result = document.getElementById('devSelect').value === 'group:tree' &&
+    document.getElementById('tab-scenes').classList.contains('active') ? 'pass' : 'wrong initial selection';
+}
+
 const browser = { skip: !chrome && 'Set CHROME_BIN to run the headless browser check' };
 test('direct display playback, space drafts, transforms, stale replies and revision conflicts',
      browser, t => runBrowser(t, exerciseSpaces));
@@ -1085,10 +1138,13 @@ test('driver catalog, typed registration fields, validation and legacy fallback'
 test('failed boot waits for the WebSocket driver catalog',
      browser, t => runBrowser(t, exerciseFailedBoot, true));
 
+test('the selected group and tab survive an early HTTP response before the inventory arrives',
+  browser, t => runBrowser(t, exerciseTargetLink, false, 'index.html', installTransport, '?target=group%3Atree#scenes'));
+
 test('Home previews, session ownership, selection races, space controls, music and stale layouts',
   browser, t => runBrowser(t, exerciseHome, false, 'home.html', homeTransport));
 
-function runBrowser(t, exercise, failInfo = false, pageName = 'index.html', transport = installTransport) {
+function runBrowser(t, exercise, failInfo = false, pageName = 'index.html', transport = installTransport, suffix = '') {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h6870-ui-'));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
   const assets = path.resolve(__dirname, '../apps/server/src/server/static');
@@ -1103,7 +1159,7 @@ function runBrowser(t, exercise, failInfo = false, pageName = 'index.html', tran
   const dom = execFileSync(chrome, [
     '--headless', '--disable-background-networking', '--no-first-run', '--disable-gpu',
     '--user-data-dir=' + path.join(dir, 'profile'), '--virtual-time-budget=1000',
-    '--dump-dom', pathToFileURL(page).href,
+    '--dump-dom', pathToFileURL(page).href + suffix,
   ], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] });
   assert.equal(dom.match(/<body[^>]*data-result="([^"]+)"/)?.[1], 'pass');
 }

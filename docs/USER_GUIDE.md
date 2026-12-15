@@ -2,27 +2,32 @@
 
 [Documentation](README.md) / Web UI
 
-Open the engine's Web UI through [Home Assistant](HOME_ASSISTANT.md) or the [standalone server](STANDALONE.md). Open **Playback** to choose a display or saved space for an effect or music. The selector in the top bar independently chooses the strand or group for direct commands and scans.
+Open the Web UI through [Home Assistant](HOME_ASSISTANT.md) or the [standalone server](STANDALONE.md). **Control** opens first. Tap the name at the top to switch displays or choose a saved space. A grouped tree appears as one display. Its individual strands and alternative layouts are under **More displays**.
 
-## Control a display from Home
+## Find your way around
 
-Choose **Home** in the header, or open `/home` on the engine. Tap the name to switch displays or choose a saved space. A grouped tree appears as one display. Its individual strands and alternative layouts are under **More displays**. Home remembers the selection in this browser.
+- **Control** lets you change brightness, play an effect, set a color or recall a saved look.
+- **Music** previews visualizers for the selected lights. Choose **Manage** for Music Assistant destinations and pairing.
+- **Create** lets you choose an effect, adjust its palette and speed where supported, and name the result. **Save look** adds it to **Control → Saved** in this browser. Open **Effect Designer** for layered presets.
+- **Setup** lists displays and spaces. Tap one to map it without changing which lights you control. Use **Add lights** to connect hardware or **New space** to coordinate displays.
+
+Control, Music and Create share your selection. This browser remembers it when you return. If you need white temperature, speech, stream rate or advanced sync settings, open **Setup → Advanced controls**. Check the device or group in the top bar before sending commands. Use **Light studio** to return. Existing `/home` bookmarks open the same studio, and `/advanced` opens the device console.
+
+## Control a display
 
 - Power and brightness control the selected lights directly. For mixed power states, tap power to turn everything on. The brightness slider shows the average and sets a common level when released.
-- **Effects** shows a 3D view of the mapped lights. Drag to turn the view. Open **All effects** to search spatial animations, strand effects and saved Designer streams. Tap **Play on lights** to start. While playing, preview changes and tap **Apply** to update the same session. The pause icon pauses the preview. **Stop** ends the session you started here. Use **Playback** to manage sessions started elsewhere.
-- **Color** previews a swatch or a custom color. **Set color** takes manual control of the selected lights.
-- **Music** previews a sample beat. **Save visualizer** updates the enabled Music Assistant destination. Choose that destination on your speaker in Music Assistant. Use **Playback** for pairing, input settings, pulse origins and whole-engine sync.
+- **Effects** shows a 3D view of the mapped lights. Drag to turn the view. Open **All effects** to search spatial animations, strand effects and saved Designer streams. Tap **Play on lights** to start. While playing, preview changes and tap **Apply** to update the same session. The pause icon pauses the preview. **Stop** ends the session you started here. Use **Setup → Playback** to manage sessions started elsewhere.
+- **Color** previews a swatch or a custom color. **Set color** takes manual control of the selected lights. Choose **Device scenes** for supported onboard scenes.
+- **Music** previews a sample beat. **Save visualizer** updates the enabled Music Assistant destination. Choose that destination on your speaker in Music Assistant. Use **Setup → Playback** for input settings, pulse origins and whole-engine sync.
 
-Tap the color strip beside **All effects** or **Visualizers** to choose a palette. **Copy selected** starts a custom palette from the selected colors. Tap a swatch to edit it, reorder with the arrows, and add up to 15 colors. Choose **Preview custom palette** before applying it. **Default** follows each effect’s original colors. **Album art** follows the track when available. Some animations and Designer presets provide their own fixed colors.
+Tap the sliders beside the play or save button, then tap the color strip to choose a palette. **Copy selected** starts a custom palette from the selected colors. Tap a swatch to edit it, reorder with the arrows, and add up to 15 colors. Choose **Preview custom palette** before applying it. **Default** follows each effect’s original colors. **Album art** follows the track when available. Some animations and Designer presets provide their own fixed colors.
 
-Use **Effect Designer** to edit layered presets and **Device scenes** for onboard scenes. **Controls** retains the original interface, including white temperature, speech, calibration, stream rate, music sensitivity, smoothing and custom music presets. Check the selected device or group when moving from a saved display or space to these controls.
-
-The preview is a simulation. If multiple lights share coordinates, Home also shows the number of distinct positions. Choose **Layout** on a compatible display to [place individual lights](#place-individual-lights). A selection that covers only part of a controller stays in preview mode. To control it, select a display or space covering all its outputs. **Controls** returns to the device and group view.
+The preview is a simulation. A selection that covers only part of a controller stays in preview mode. To control it, select a display or space covering all its outputs.
 
 ## Connect an H6870
 
 1. Enable **LAN Control** for the strand in Govee Home. Stop other controllers that are sending it commands.
-2. Select **Discover LAN**. If the strand doesn't appear, open **3D Map & Setup → Add a device**, choose **H6870 LAN**, enter the strand's IP address and select **Add Device**.
+2. Open **Setup → Add lights** and select **Discover LAN**. If the strand doesn't appear, open **3D Map & Setup → Add a device**, choose **H6870 LAN**, enter the strand's IP address and select **Add Device**.
 3. Select the strand and turn it on in the top bar. Under **Control → Music & External Sync**, choose **Off (Manual)** while testing.
 4. Pick a color, select **Apply RGB** and adjust brightness. For white light, set a temperature between 2000 and 9000 K and select **Apply White**. Both controls apply to the entire strand.
 
@@ -34,7 +39,7 @@ If you have a [virtual tree](STANDALONE.md#try-a-virtual-tree), start at step 3 
 
 ## Scan an area with your phone
 
-From **Home**, choose an area such as a Hue Entertainment area. Open **Layout → Scan with phone** over HTTPS and allow the camera. Opening the camera leaves the lights alone. Finish or discard pending manual edits first.
+Open **Setup** over HTTPS. Under **Your displays**, tap **Map lights** beside the area you want to scan. Choose **Scan with phone** and allow the camera. Opening the camera leaves the lights alone. Finish or discard pending manual edits first.
 
 1. Pause playback. Frame at least eight individually visible lights at a range of heights and depths. One channel is one point, even when it lights a whole strip. Diffuse wall reflections, flat rows and hidden bulbs can be hard to locate. Manual placement remains available.
 2. **Start light scan** cycles the area through flashing red, green and blue patterns for up to two minutes. Keep the phone level, hold still for the first pattern and walk slowly sideways. Keep most of the lights in frame from several angles. Turning in place gives little depth information.
@@ -47,7 +52,7 @@ The engine restores its last known light state, which may differ from settings m
 
 Use a space scan to measure the relative placement of upright displays. Map the tree and area individually first. If you saved a copy of a tree, check that it has the map you want. It keeps its own geometry when the original is rescanned.
 
-1. Save a space in **Playback** with every light on the devices you want to include. Pause effects and music. Open **Home** over HTTPS, choose the space, then tap **Scan space**.
+1. Open **Setup** over HTTPS. Use **New space** if needed and include every light on each device. Pause effects and music. Tap **Scan space** beside the space. If a display needs a map first, follow the shortcut to map it. Saving the positions returns you to the space scan.
 2. Pick a tall reference display. Enter the vertical distance in meters from its lowest light to its highest. The bottom center becomes the origin. A wrong measurement changes all distances and the speed of meter-based effects.
 3. Tap **Open camera**. Frame the displays together, then tap **Start light scan**. Every member flashes red, green and blue for up to two minutes. Keep the phone level and walk slowly sideways. Show the top and bottom of the reference. Keep at least four lights on each multi-light display visible in overlapping views.
 4. Tap **Review placements**. Rotate the preview and check the spacing. The median fit error measures how closely the existing display shape matches the observed lights. A low error alone cannot verify the height you entered. Use **Download scan** for offline replay.
@@ -57,11 +62,11 @@ A scan supports 8–900 independently controlled channels across all displays, w
 
 ## Place individual lights
 
-Select a display with identifiable outputs, such as a [Hue Entertainment area](HUE.md). Choose **Layout** beside its name on Home. The same positions are available under **3D Map & Setup → Light positions** at `/#mapper`. Camera-calibrated devices keep their existing scan controls.
+Open **Setup** and tap **Map lights** beside a display with identifiable outputs, such as a [Hue Entertainment area](HUE.md). If offered a phone scan, choose **Adjust by hand**. The same positions are available under **3D Map & Setup → Light positions** at `/#mapper`. Camera-calibrated devices keep their existing scan controls.
 
 1. Choose the light by name. If several share one spot, use **Next** to step through them. The number inside the dot matches the menu. A badge such as ×3 counts the lights at that spot.
 2. Tap the grid to place the selected light, or drag an existing dot. The top is the back of the display. Move the height slider from floor to ceiling. For exact placement use X and Y from −1 to 1 and Z from 0 to 1.
-3. Switch to **3D preview** and drag to rotate. A gold ring marks the selected light on Home. The original map uses a white ring. Edits stay in this browser until you choose **Save positions**. **Discard edits** returns to the last saved layout.
+3. Switch to **3D preview** and drag to rotate. A gold ring marks the selected light in the studio. The original map uses a white ring. Edits stay in this browser until you choose **Save positions**. **Discard edits** returns to the last saved layout.
 4. Save to update the layout. Effects started from the original device controls pick up edits immediately. A manual display or space session keeps its starting layout, so stop and restart it to use the new positions. **Restore defaults** removes the local override after confirmation. Neither operation changes the vendor's configuration or the order of external RGB frames.
 
 **Identify** is optional. Pause playback first. This button turns the selected channel white and the other channels on that device black for about 1.2 seconds. The engine restores its previous state unless another command takes over. The engine cannot reconstruct individual colors set separately in the Hue app. Opening the editor and moving lights only change the preview.
@@ -70,7 +75,7 @@ If another editor saved first, discard your draft to reload its layout. If the s
 
 ## Build a display
 
-Open **Displays** or add `/#displays` to the server URL. A display is a set of lights with its own positions and order. Previewing a display leaves the physical lights alone. The power, brightness and stop controls in the top bar still act on the selected device or group.
+Open **Setup → Combine lights into one display** or add `/#displays` to the server URL. A display is a set of lights with its own positions and order. Previewing a display leaves the physical lights alone. The power, brightness and stop controls in the top bar still act on the selected device or group.
 
 1. Choose **New display** and name it. Pick **Single light** for a bulb, **Ordered strip** for a path or **Point cloud** for a tree or cluster of lights.
 2. Select a **Source device or group**. Check the lights you want or choose **Add available**. Switch sources to add lights from another device. A greyed-out light belongs to the display named beside it.
@@ -83,7 +88,7 @@ Saved displays retain their positions when you change the original device or gro
 
 ## Arrange a space
 
-Open **Playback** or go to `/#playback`. Existing `/#spaces` links still work. The picker lists displays first, followed by saved spaces and **More displays**. The first complete display in alphabetical order is selected initially. Choosing one opens a preview without changing the lights.
+Open **Setup → Playback** or go to `/#playback`. Existing `/#spaces` links still work. The picker lists displays first, followed by saved spaces and **More displays**. The first complete display in alphabetical order is selected initially. Choosing one opens a preview without changing the lights.
 
 1. Select your tree, expand **Add displays** and select a porch lamp. Or choose **New space** to start with an empty selection. Look under **More displays** for individual strands and alternative layouts. Choices that share lights with a selected display are disabled.
 2. Choose **Wave** and tap **Play preview**. A four-second wave travels left to right. It starts at 1 m/s. Try 2 m/s to see it cross the same distance in half the time. Displays start in a row. Automatic positions can shift when you change the selection.
@@ -95,7 +100,7 @@ Each space stores its own placements. A display can belong to several spaces. If
 
 ## Play on lights
 
-Open **Playback**, choose a display and select an effect. Tap **Play preview** for a simulation or **Play on lights** for live output. You can also choose **Open playback controls** in **Displays** to carry your display and effect over without starting anything. The engine runs one coordinated effect at a time. If a device was manually switched off, turn it on in **Control** first.
+Open **Setup → Playback**, choose a display and select an effect. Tap **Play preview** for a simulation or **Play on lights** for live output. You can also choose **Open playback controls** in **Displays** to carry your display and effect over without starting anything. The engine runs one coordinated effect at a time. If a device was manually switched off, turn it on in **Control** first.
 
 **Check partial selections.** A strand or Hue Entertainment area receives a complete frame. If you select only the path lights in an area that includes a porch lamp, the app asks before sending black to that lamp during playback. Add the lamp to the selection if you want it to participate instead.
 
@@ -107,7 +112,7 @@ If a device disconnects, a manual color change takes over or another input wins 
 
 ### Choose lights from Music Assistant
 
-Open **Playback → Music Assistant**. With Sendspin enabled, the server publishes each live group, standalone device, complete named display and saved space as a separate Music Assistant display. For a two-strand tree, select the tree group directly. Both strands follow one coordinated animation using the current group map.
+Open **Setup → Music Assistant**. With Sendspin enabled, the server publishes each live group, standalone device, complete named display and saved space as a separate Music Assistant display. For a two-strand tree, select the tree group directly. Both strands follow one coordinated animation using the current group map.
 
 1. Expand a destination. Choose **Bass Pulse**, **3D Spectrum** or **Album Pulse** and save. For Bass Pulse you can also set the starting display and travel speed.
 2. If a device blocks music, select **Allow displays & spaces** for that device. This permits targeted sync while keeping automatic whole-engine music, WLED and DDP off. Manual off still takes priority.
@@ -143,7 +148,7 @@ For an animation of your own, [start with a Designer template](PRESETS.md#try-a-
 
 ## Combine strands
 
-Open **3D Map & Setup → Registered Strands & Segment Order**. Check each strand's direction and set **Turns** to the number of wraps on the tree. Use **Top-Down** for a strand wound from the top, or **Reverse** to flip the pixel order. Save the changes and test a moving effect. Use **Facing Angle** under **Control** to rotate the rendered view.
+Open **Setup → Devices & maps → Registered Strands & Segment Order**. Check each strand's direction and set **Turns** to the number of wraps on the tree. Use **Top-Down** for a strand wound from the top, or **Reverse** to flip the pixel order. Save the changes and test a moving effect. Use **Facing Angle** under **Control** to rotate the rendered view.
 
 Under **Unified 3D Canvas Groups**, name the group, select the strands to combine, choose one of the first three layouts and select **Create Unified Canvas**.
 
@@ -161,7 +166,7 @@ Select the group at the top and start a stream. The engine renders one effect ac
 A camera map helps when the lights are unevenly spaced or the display isn't cone-shaped. The scan flashes the LEDs in patterns. Choose a time when those flashes won't disturb anyone. For a phone, open the UI over HTTPS and allow camera access.
 
 1. Choose the physical strand or group. First set each member to **Off (Manual)** under **Music & External Sync**. Leave power on and make sure the intended target is still selected.
-2. Open **3D Map & Setup → Scan Tree in 3D**. Keep the tree in view and move slowly around it, overlapping consecutive views. Watch the tracking indicators and pause to let the camera pick up more lights.
+2. Open **Setup**, tap **Map** beside your tree and choose **Scan Tree in 3D**. Keep the tree in view and move slowly around it, overlapping consecutive views. Watch the tracking indicators and pause to let the camera pick up more lights.
 3. When **Done** becomes available and you have covered the tree, select it to solve and save the map.
 4. Inspect **Current 3D LED Map** from the front, side and top. Run a stream to check the result. Use **Download .xmodel** for xLights or **Download .json** for the coordinates.
 

@@ -40,7 +40,7 @@ govee-h6870-server --host 127.0.0.1 --config ./hue-test/options.json \
 
 Open [the local UI](http://127.0.0.1:8099). The area should appear under its Hue name after startup discovery. If you disabled startup discovery, use **Discover devices** or send `POST /api/discover` with `{"driver":"hue_area"}`. The server reads the selected area from the paired bridge. HTTP clients cannot supply another address, key or area.
 
-1. Check the point count and positions under **3D Map & Setup**. Several channels can share one position. A spatial effect can then give them the same color even though each channel is independently addressable. Use [Scan with phone](USER_GUIDE.md#scan-an-area-with-your-phone) for areas with eight or more directly visible channels, or [place individual lights](USER_GUIDE.md#place-individual-lights).
+1. Check the point count and positions under **Setup → Devices & maps**. Several channels can share one position. A spatial effect can then give them the same color even though each channel is independently addressable. Use [Scan with phone](USER_GUIDE.md#scan-an-area-with-your-phone) for areas with eight or more directly visible channels, or [place individual lights](USER_GUIDE.md#place-individual-lights).
 2. Set a low brightness and a solid color. Confirm that only the selected lights respond.
 3. Start a slow animation, then stop it. Verify the solid color returns, power off, and check that `list` reports the area idle.
 
