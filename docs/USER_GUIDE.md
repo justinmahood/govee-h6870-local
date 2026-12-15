@@ -32,6 +32,17 @@ If you have a [virtual tree](STANDALONE.md#try-a-virtual-tree), start at step 3 
 
 **Add a device** lists the drivers enabled by the host. If the host provides an [application driver](../apps/server/README.md#register-a-custom-driver), enter a stable device ID and the settings it requests. Some drivers accept a JSON object. The engine stores options in plain text, so keep credentials out of the form. If several drivers support discovery, use **Scan selected driver** for one or **Discover devices** for all.
 
+## Scan an area with your phone
+
+From **Home**, choose an area such as a Hue Entertainment area. Open **Layout → Scan with phone** over HTTPS and allow the camera. Opening the camera leaves the lights alone. Finish or discard pending manual edits first.
+
+1. Pause playback. Frame at least eight individually visible lights at a range of heights and depths. One channel is one point, even when it lights a whole strip. Diffuse wall reflections, flat rows and hidden bulbs can be hard to locate. Manual placement remains available.
+2. **Start light scan** cycles the area through flashing red, green and blue patterns for up to two minutes. Keep the phone level, hold still for the first pattern and walk slowly sideways. Keep most of the lights in frame from several angles. Turning in place gives little depth information.
+3. Choose **Review positions** when the camera has at least four usable views and enough depth. This stops the patterns. Check the result in 3D. Unresolved channels retain their previous positions and are listed for review. Use **Next** to check each one.
+4. **Save positions** applies the draft. **Discard edits** restores the previous layout. **Download scan** exports decoded observations for [offline replay](../CONTRIBUTING.md#replay-a-live-scan). Camera images stay in the browser.
+
+The engine restores its last known light state, which may differ from settings made in the Hue app. Leaving the page stops an active scan. This scan measures relative positions within an area. It does not establish the distance to another display.
+
 ## Place individual lights
 
 Select a display with identifiable outputs, such as a [Hue Entertainment area](HUE.md). Choose **Layout** beside its name on Home. The same positions are available under **3D Map & Setup → Light positions** at `/#mapper`. Camera-calibrated devices keep their existing scan controls.

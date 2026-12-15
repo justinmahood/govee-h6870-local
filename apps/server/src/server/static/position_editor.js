@@ -166,8 +166,26 @@ function createPositionEditor({ api, refresh, redraw }) {
     render();
   };
 
+  function useDraft({ revision, channels }) {
+    if (!current || current.dirty || current.pending || current.conflict || current.map.placement.stale ||
+        current.map.placement.revision !== revision || !Array.isArray(channels) ||
+        channels.length !== current.leds.length) return false;
+    const next = current.leds.map(p => ({ ...p }));
+    for (const [i, row] of channels.entries()) {
+      if (row.index !== i) return false;
+      if (row.point == null) continue;
+      if (!Array.isArray(row.point) || row.point.length !== 3 || row.point.some((v, axis) =>
+        !Number.isFinite(v) || v < (axis === 2 ? 0 : -1) || v > 1)) return false;
+      axes.forEach((key, axis) => { next[i][key] = row.point[axis]; });
+    }
+    current.leds = next;
+    index = Math.max(0, channels.findIndex(row => !row.point));
+    render();
+    return true;
+  }
+
   return {
-    load,
+    load, useDraft,
     select(base) { if (base !== current?.base) detach(); },
     get dirty() { return current?.dirty && !current.pending; },
     get saving() { return !!current?.pending; },

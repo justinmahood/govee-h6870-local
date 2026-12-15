@@ -241,3 +241,23 @@ dialog button[aria-pressed=true] { box-shadow: inset 0 0 0 1.5px var(--accent); 
   border-radius: 12px; background: #373750; border: 1px solid #8484ae; color: #fff;
   font-weight: 600; font-size: .67rem; pointer-events: none;
 }
+/* Guided area scan */
+#scanPanel:not([hidden]) ~ #positionEditor { display: none }
+#scanTools { margin-bottom: 14px }
+#scanTools button, #scanPanel button { min-height: 44px; padding: 0 14px }
+#scanOpen, #scanStart, #scanFinish { background: var(--accent); color: #19142d; flex: 1 }
+#scanOpen { width: 100%; font-size: .94rem }
+#positionEditor .placement-row:has(#positionSave) {
+  position: sticky; bottom: -20px; z-index: 1; padding: 10px 0 max(14px, env(safe-area-inset-bottom));
+  background: #181923; box-shadow: 0 -6px 16px #181923;
+}
+#scanResult:not(:empty), #scanReplay { display: block; margin-top: 8px; font-size: .82rem }
+#scanResult { color: #dbd7ff }
+#scanFeed { position: relative; overflow: hidden; border-radius: 16px; background: #0b0c13 }
+#scanVideo, #scanOverlay { display: block; width: 100%; height: min(44dvh, 390px); object-fit: contain }
+#scanOverlay { position: absolute; inset: 0; pointer-events: none }
+#scanPanel:has(#scanHelp:not([hidden])) #scanVideo { height: min(32dvh, 300px) }
+#scanProgress { font-size: .98rem; font-weight: 600; color: #eeeaff; margin: 13px 0 }
+#scanHelp h3 { font-size: 1rem; color: inherit }
+#scanHelp p { margin: 8px 0 16px }
+#scanDetail { text-align: center }

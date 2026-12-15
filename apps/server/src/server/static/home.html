@@ -9,6 +9,8 @@
   <script defer src="./static/home_stage.js"></script>
   <script defer src="./static/home_library.js"></script>
   <script defer src="./static/position_editor.js"></script>
+  <script defer src="./static/mapper_live.js"></script>
+  <script defer src="./static/home_scan.js"></script>
   <script defer src="./static/home_layout.js"></script>
   <script defer src="./static/home.js"></script>
 </head>
@@ -80,6 +82,29 @@
       <button id="positionClose" aria-label="Close layout">×</button>
     </div>
     <p id="positionLoading" role="status"></p>
+    <section id="scanPanel" hidden aria-label="Camera scan">
+      <div id="scanFeed" hidden>
+        <video id="scanVideo" autoplay muted playsinline></video>
+        <canvas id="scanOverlay" aria-hidden="true"></canvas>
+      </div>
+      <p id="scanProgress" role="status"></p>
+      <div id="scanHelp">
+        <h3>Capture the light positions</h3>
+        <p>Frame eight or more lights at different depths and heights. Keep the phone level and move slowly from one side to the other.</p>
+        <p>The scan flashes red, green and blue for up to two minutes. Pause playback first. Camera images stay on this phone.</p>
+      </div>
+      <div class="placement-row">
+        <button id="scanCancel">Cancel</button>
+        <button id="scanStart" disabled>Start light scan</button>
+        <button id="scanFinish" hidden disabled>Review positions</button>
+      </div>
+      <small id="scanDetail"></small>
+    </section>
+    <div id="scanTools" hidden>
+      <button id="scanOpen">Scan with phone</button>
+      <small id="scanResult" role="status"></small>
+      <a id="scanReplay" download="area-scan.json" hidden>Download scan</a>
+    </div>
     <fieldset id="positionEditor" hidden>
       <div class="placement-row">
         <select id="positionLight" aria-label="Light to position"></select>

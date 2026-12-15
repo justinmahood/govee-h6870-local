@@ -9,9 +9,11 @@ function createHomeLayout(api, saved) {
   const identifyHint = el('IdentifyHint');
   const explanation = identifyHint.textContent;
   let device, base, revision, identifying = false, loading = false, generation = 0;
+  const capture = createFixtureCapture(editor, () => view(true));
 
   function redraw() {
     const points = editor.preview;
+    capture.update(identifying || !points || el('X').disabled || editor.dirty);
     el('Identify').disabled = identifying || !points || el('X').disabled || el('Light').disabled;
     el('Close').disabled = identifying || editor.saving;
     if (!identifying) identifyHint.textContent = explanation;
@@ -46,6 +48,7 @@ function createHomeLayout(api, saved) {
       if (!map.placement) throw new Error('This display no longer has editable positions.');
       revision = map.placement.revision;
       editor.load(map, base);
+      capture.configure(map, device, base);
       el('Loading').hidden = true;
     } catch (error) {
       if (token === generation) el('Loading').textContent = error.message;
@@ -58,6 +61,7 @@ function createHomeLayout(api, saved) {
     if (identifying || editor.saving) return;
     if (editor.dirty && !window.confirm('Discard unsaved light positions?')) return;
     ++generation;
+    capture.clear();
     editor.select(null);
     dialog.close();
   }
@@ -73,7 +77,7 @@ function createHomeLayout(api, saved) {
   el('Close').onclick = close;
   dialog.oncancel = event => { event.preventDefault(); close(); };
   window.addEventListener('beforeunload', event => {
-    if (!editor.dirty && !editor.saving && !identifying) return;
+    if (!editor.dirty && !editor.saving && !identifying && !capture.active) return;
     event.preventDefault();
     event.returnValue = true;
   });
@@ -105,7 +109,10 @@ function createHomeLayout(api, saved) {
       el('Open').hidden = !device?.layout_revision;
       el('Open').disabled = disabled;
       if (dialog.open && !loading && !identifying && !editor.saving &&
-          device?.layout_revision && device.layout_revision !== revision) refresh();
+          (!device || device.layout_revision !== revision)) {
+        capture.clear();
+        refresh();
+      }
     },
   };
 }

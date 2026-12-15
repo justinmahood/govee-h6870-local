@@ -812,7 +812,7 @@ function homeTransport() {
     if (url.endsWith('/devices')) return json({ devices });
     if (url.endsWith('/devices/a/map')) return json({
       leds: [0, 1].map(index => ({ x: 0, y: 0, z: 0.5, index })),
-      placement: { labels: ['Left', 'Right'], revision: 'layout1', stale: false },
+      placement: { labels: ['Left', 'Right'], revision: 'layout1', stale: false, fixture_scan: true },
     });
     if (url.endsWith('/spaces')) return json({
       displays: [lamp, half, tree], spaces, revision: 'spaces', display_revision: 'display',
@@ -929,7 +929,44 @@ async function exerciseHome() {
     el('positionOpen').click();
     await wait(() => !el('positionEditor').hidden);
     expect(document.querySelector('.position-dot.active').dataset.count === '2', 'overlap count');
+    const frames = [];
+    let socket, stopped = 0;
+    window.WebSocket = class {
+      constructor() { this.readyState = 1; socket = this; }
+      send(raw) { frames.push(JSON.parse(raw)); }
+      close() { this.readyState = 3; }
+      emit(data) { this.onmessage({data: JSON.stringify(data)}); }
+    };
+    const track = { stop() { stopped++; } };
+    Object.defineProperty(navigator, 'mediaDevices', {value: {
+      getUserMedia: async () => ({getTracks: () => [track], getVideoTracks: () => [track]}),
+    }});
+    Object.defineProperty(el('scanVideo'), 'srcObject', { value: null, writable: true });
+    el('scanVideo').play = async () => {};
+    el('scanOpen').click();
+    await wait(() => !el('scanStart').disabled);
+    expect(!socket && !frames.length, 'opening the camera started flashing');
+    el('scanStart').click();
+    socket.onopen();
+    expect(frames[0].type === 'start_fixtures' && frames[0].revision === 'layout1', 'wrong scan profile');
+    socket.emit({type: 'preview_3d', map: {stats: {measured: 1}}});
+    el('scanFinish').click();
+    expect(frames.at(-1).type === 'finish', 'no finish request');
+    socket.emit({type: 'draft', map: {
+      revision: 'layout1', stats: {measured: 1},
+      channels: [{index: 0, point: null}, {index: 1, point: [.3, .2, .7], views: 4}],
+    }});
+    expect(stopped === 1 && writes.length === 4 && !el('positionSpace').hidden, 'review leaked camera or saved draft');
+    expect(el('positionX').value === '0' && el('scanResult').textContent.includes('kept for 1'),
+      'unresolved channel was overwritten');
     el('positionNext').click();
+    expect(el('positionX').value === '0.3' && el('scanOpen').disabled, 'draft not available for editing');
+    el('positionUndo').click();
+    expect(el('positionX').value === '0' && !el('scanOpen').disabled, 'scan discard failed');
+    el('scanOpen').click();
+    await wait(() => !el('scanStart').disabled);
+    el('scanCancel').click();
+    expect(stopped === 2 && el('scanPanel').hidden, 'cancel left camera open');
     el('position3D').click();
     el('positionHeight').value = 0.8;
     el('positionHeight').dispatchEvent(new Event('input'));

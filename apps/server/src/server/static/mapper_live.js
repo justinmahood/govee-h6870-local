@@ -419,6 +419,10 @@
       onStateChange,
     } = opts;
 
+    // Fixture captures use the same optical tracker and synchronization,
+    // while the server alone decides which channels have reliable depth.
+    const fixtures = Boolean(opts.onDraft);
+    let measured = 0, guidance = '';
     const lctx = liveCanvas.getContext('2d', { willReadFrequently: true });
     const grabCanvas = document.createElement('canvas');
     const gctx = grabCanvas.getContext('2d', { willReadFrequently: true });
@@ -709,7 +713,7 @@
       }
 
       const decoded = Array.from(bestByIndex.values());
-      if (decoded.length >= Math.min(8, totalRazer)) {
+      if (decoded.length >= (fixtures ? 6 : Math.min(8, totalRazer))) {
         totalKeyframes++;
         lastKeyframeSentAt = now;
         flowAccumX = 0;
@@ -736,6 +740,14 @@
       const locked = Math.max(latestMultiView, seenTwice);
       const seenAny = ledViews.size;
       const pct = Math.min(100, Math.round(100 * seenTwice / totalRazer));
+      if (fixtures) {
+        const ready = measured > 0;
+        const label = curSlot < 0 ? 'Connecting to lights…' : ready
+          ? measured + ' of ' + totalRazer + ' positions ready'
+          : guidance || (seenAny ? 'Move sideways and keep the lights in view' : 'Hold still for the first pattern');
+        return { phase: ready ? 'ready' : 'scanning', label, pct: Math.round(100 * measured / totalRazer),
+          ready, keyframes, seenAny, totalRazer, measured };
+      }
       // SfM needs at least ten multi-view LEDs. One raw address can light several LEDs.
       const minReady = Math.max(Math.min(totalRazer, 10), Math.round(totalRazer * 0.28));
       const ready = !cameraWarning && keyframes >= 3 && (locked >= minReady || (latestArcDeg >= 30 && locked >= 35));
@@ -789,7 +801,7 @@
         if (views >= 2) visibleById.set(id, tr);
       }
 
-      if (visibleById.size >= 4) {
+      if (!fixtures && visibleById.size >= 4) {
         lctx.save();
         lctx.strokeStyle = 'rgba(16, 185, 129, 0.28)';
         lctx.lineWidth = 1.1;
@@ -952,6 +964,8 @@
         finalizedBursts.clear();
         ledViews.clear();
         totalKeyframes = 0;
+        measured = 0;
+        guidance = '';
         latestArcDeg = 0;
         cameraWarning = false;
         latestMultiView = 0;
@@ -974,15 +988,18 @@
 
         ws = new WebSocket(relWsUrl('./ws/mapper'));
         ws.onopen = () => {
+          if (!running || !ws) return;
           const isGrp = target.kind === 'unified_group';
           ws.send(JSON.stringify({
-            type: 'start',
+            type: fixtures ? 'start_fixtures' : 'start',
+            ...(fixtures ? { revision: target.revision } : {}),
             device_id: isGrp ? '' : target.id,
             group_id: isGrp ? target.id : '',
             slot_ms: curSlotMs,
           }));
         };
         ws.onmessage = ev => {
+          if (!running || !ws) return;
           let msg;
           try { msg = JSON.parse(ev.data); } catch { return; }
           if (msg.type === 'started') {
@@ -1029,6 +1046,10 @@
             const info = computeProgressInfo(dynCount, msg.keyframes);
             onProgress?.(info);
             onStateChange?.({ running: true, keyframes: info.keyframes, ready: info.ready });
+          } else if (fixtures && msg.type === 'preview_status') {
+            guidance = msg.message;
+            measured = 0;
+            onProgress?.(computeProgressInfo(0));
           } else if (msg.type === 'preview_status' && msg.reason === 'camera_path') {
             cameraWarning = true;
             onLog?.(msg.message);
@@ -1037,6 +1058,7 @@
           } else if (msg.type === 'preview_3d' && msg.map) {
             cameraWarning = false;
             const st = msg.map.stats || {};
+            if (fixtures) measured = Number(st.measured || 0);
             latestArcDeg = Number(st.arc_deg || 0);
             latestMultiView = Number(st.multi_view_leds || 0);
             const dynCount = tracks.reduce((acc, tr) => acc + (tr.isDynamic && tr.missed <= 2 ? 1 : 0), 0);
@@ -1044,6 +1066,9 @@
             onProgress?.(info);
             onStateChange?.({ running: true, keyframes: totalKeyframes, ready: info.ready });
             onPreviewMap?.(msg.map);
+          } else if (fixtures && msg.type === 'draft' && msg.map) {
+            opts.onDraft(msg.map);
+            cleanup();
           } else if (msg.type === 'saved' && msg.map) {
             const st = msg.map.stats || {};
             onLog?.(
@@ -1060,6 +1085,7 @@
           }
         };
         ws.onerror = () => {
+          if (!running) return;
           onLog?.('Live scan connection failed.');
           cleanup();
         };
