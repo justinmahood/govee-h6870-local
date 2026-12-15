@@ -32,7 +32,7 @@ Call from a worker thread and serialize access per bridge. Streams require an id
 
 ## Individual lights
 
-`bridge.fixtures()` returns all lights, including ones outside any area. `bridge.light_states()` reads idle color lights in one request keyed by light UUID. Each `LightState` includes power, fractional brightness, xy and the active white temperature in mirek when valid. Streaming lights, duplicate IDs and incomplete states are omitted. Use `bridge.set_light(fixture, on=True)` for a static command. For live playback choose specific fixtures marked `streamable`. Currently these must be dimmable color lights with one unambiguous single-segment renderer.
+`bridge.fixtures()` returns all lights, including ones outside any area. `bridge.light_states()` reads idle color lights in one request keyed by light UUID. Each `LightState` includes power, fractional brightness, xy and the active white temperature in mirek when valid. Streaming lights, duplicate IDs and incomplete states are omitted. Use `bridge.set_light(fixture, on=True)` for a static command. To restore a white setting on a supported light, pass `mirek=state.mirek` and omit `xy` when the snapshot has an active white temperature. For live playback choose specific fixtures marked `streamable`. Currently these must be dimmable color lights with one unambiguous single-segment renderer.
 
 ```python
 from hue_area_control import FixtureRoute

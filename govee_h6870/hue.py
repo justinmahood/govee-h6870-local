@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from dataclasses import replace
 import hashlib
 import re
 from threading import Event, Lock
@@ -67,6 +68,7 @@ class _HueDriver:
         self._stream = stream
         self._set_lights = set_lights
         self._brightness = 100
+        self._restore_brightness: int | None = None
         self._solid_value = 1.0
         self._closed = False
         self.reverse = reverse
@@ -98,7 +100,9 @@ class _HueDriver:
         # A peer leaving can disconnect the shared transport before this
         # fixture closes. Its final RGB restore already includes brightness.
         streaming = self._stream.joined if isinstance(self._stream, FixtureStream) else self._stream.connected
-        if not streaming:
+        if streaming:
+            self._restore_brightness = brightness
+        else:
             level = brightness if self._readback else brightness * self._solid_value
             self._set_lights(brightness=min(100.0, max(0.1, level)))
         self._brightness = brightness
@@ -134,11 +138,34 @@ class _HueDriver:
         self._stream.write(frame[::-1] if self.reverse else frame, self._brightness)
 
     def stop_stream(self) -> None:
+        # Explicit power/color commands replace the old state unconditionally.
+        self._restore_brightness = None
         self._stream.close()
+
+    def restore_stream_state(self) -> dict | None:
+        """Release first, then restore native settings in one paced direct command."""
+        if not isinstance(self._stream, FixtureStream):
+            return None
+        brightness, self._restore_brightness = self._restore_brightness, None
+        state = self._stream.close()
+        if state is None:
+            return None
+        if brightness is not None:
+            state = replace(state, brightness=brightness)
+        if state.mirek is not None:
+            self._set_lights(on=state.on, brightness=state.brightness, mirek=state.mirek)
+        else:
+            self._set_lights(on=state.on, brightness=state.brightness, xy=state.xy)
+        restored = _status(state)
+        self._brightness = restored["brightness"]
+        return restored
 
     def close(self) -> None:
         self._closed = True
-        self.stop_stream()
+        if isinstance(self._stream, FixtureStream):
+            self.restore_stream_state()
+        else:
+            self.stop_stream()
 
 
 def parse_light_ids(value: str) -> tuple[str, ...]:

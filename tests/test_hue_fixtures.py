@@ -262,7 +262,7 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
             await until(lambda s: len(self.sender.send_colors.call_args.args[0]) == 2)
             self.assertEqual([c[0] for c in self.sender.send_colors.call_args.args[0]], [3, 9])
             await engine.stop_playback(shelf)
-            self.bridge.set_light.assert_called_once_with(SHELF, on=False)
+            self.bridge.set_light.assert_called_once_with(SHELF, on=False, brightness=100, xy=(.3, .4))
             delivered = self.sender.send_colors.call_count
             remaining = await until(lambda s: self.sender.send_colors.call_count > delivered)
             self.assertEqual(remaining["session_id"], desk)
@@ -277,6 +277,9 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
             engine = app[KEY_RUNTIME]
             for device in engine.devices.values():
                 await device.command({"rgb": [112, 144, 206]})
+            # An external controller changed both lights after our last command.
+            self.states[DESK.id] = hue.LightState(True, 12.34, (.5423, .3082))
+            self.states[SHELF.id] = hue.LightState(False, 31.28, (.4462, .4086), 348)
             self.bridge.set_light.reset_mock()
             row = await engine.start_space({"display_ids": ["device:" + key for key in engine.devices]},
                                            revision=(await engine.space_catalog())["revision"])
@@ -286,8 +289,12 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
             stopped = await engine.stop_playback(row["session_id"])
             self.assertEqual(stopped["state"], "stopped")
             self.assertEqual(self.bridge.set_light.call_count, 2)
-            self.assertTrue(all(c.kwargs.keys() == {"on", "brightness", "xy"}
-                                for c in self.bridge.set_light.call_args_list))
+            self.assertEqual({c.args[0].id: c.kwargs for c in self.bridge.set_light.call_args_list}, {
+                DESK.id: {"on": True, "brightness": 12.34, "xy": (.5423, .3082)},
+                SHELF.id: {"on": False, "brightness": 31.28, "mirek": 348},
+            })
+            desk, shelf = sorted(engine.manager.devices.values(), key=lambda d: d.name)
+            self.assertEqual((desk.on, desk.brightness, shelf.on, shelf.brightness), (True, 12, False, 31))
 
     async def test_external_stream_refusal_does_not_send_restore_commands(self):
         self.bridge.areas.return_value = (replace(AREA, active=True, owner="someone-else"),)
@@ -316,8 +323,11 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
         desk.write([(255, 0, 0)], 100)
         self.sender.send_colors.assert_called_with([(3, 0, 65535, 0), (9, 65535, 0, 0)])
         self.assertEqual(self.sender.send_colors.call_count, 2)
+        self.bridge.light_states.assert_called_once()
         self.bridge.start.assert_called_once()
-        shelf.close()
+        original = self.states.copy()
+        self.states.clear()  # All lights are streaming. Reconnect must not sample them.
+        self.assertEqual(shelf.close(), original[SHELF.id])
         self.assertFalse(shelf.connected)
         self.assertFalse(desk.connected)
         self.bridge.stop.assert_called_once()
@@ -328,9 +338,62 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
         self.sender.send_colors.assert_called_with([(9, 65535, 0, 0)])
         with self.assertRaises(hue.HueError):
             shelf.write([(0, 0, 0)], 100)
-        desk.close()
+        self.assertEqual(desk.close(), original[DESK.id])
+        self.bridge.light_states.assert_called_once()
         self.assertEqual(self.bridge.start.call_count, 2)
         self.assertEqual(self.bridge.stop.call_count, 2)
+
+    async def test_missing_snapshot_refuses_join_without_disturbing_existing_writer(self):
+        self.bridge.areas.return_value = (replace(AREA, channels=AREA.channels[1:], light_ids=(DESK.id,)),)
+        session = HueSession(self.bridge)
+        desk, shelf = FixtureStream(session, lambda: DESK), FixtureStream(session, lambda: SHELF)
+        await asyncio.to_thread(desk.open)
+        self.states.clear()
+        with self.assertRaisesRegex(hue.HueError, "capture"):
+            await asyncio.to_thread(shelf.open)
+        self.assertFalse(shelf.joined)
+        self.assertTrue(desk.connected)
+        self.bridge.stop.assert_not_called()
+        self.bridge.start.assert_called_once()
+        desk.write([(32, 64, 128)], 50)
+        self.sender.send_colors.assert_called_once()
+        self.assertIsNotNone(desk.close())
+        self.bridge.set_light.assert_not_called()
+
+    async def test_restore_keeps_brightness_edits_and_yields_to_manual_takeover(self):
+        self.bridge.areas.return_value = (replace(AREA, channels=AREA.channels[1:], light_ids=(DESK.id,)),)
+        self.states[DESK.id] = hue.LightState(True, 22.42, (.436, .384), 317)
+        app = self.app()
+        async with TestClient(TestServer(app)):
+            desk = next(d for d in app[KEY_RUNTIME].manager.devices.values() if d.name == "Desk")
+            await asyncio.to_thread(desk.push_designer_frame, [(210, 80, 64)])
+            self.states[DESK.id] = hue.LightState(False, 1, (.25, .5))
+            await asyncio.to_thread(desk.poll_status_once)
+            self.assertEqual(desk.mode, "designer")
+            await asyncio.to_thread(desk.apply_command, {"brightness": 48})
+            self.bridge.set_light.assert_not_called()
+            await asyncio.to_thread(desk.release_realtime_source, "designer")
+            self.bridge.set_light.assert_called_once_with(DESK, on=True, brightness=48, mirek=317)
+            self.assertEqual((desk.on, desk.mode, desk.brightness), (True, "color", 48))
+            self.bridge.set_light.reset_mock()
+            await asyncio.to_thread(desk.push_designer_frame, [(112, 144, 206)])
+            await asyncio.to_thread(desk.apply_command, {"on": False})
+            await asyncio.to_thread(desk.release_realtime_source, "designer")
+        self.bridge.set_light.assert_called_once_with(DESK, on=False)
+
+    async def test_local_effect_refused_without_snapshot_never_writes_guessed_color(self):
+        self.states.clear()
+        app = self.app()
+        async with TestClient(TestServer(app)):
+            desk = next(d for d in app[KEY_RUNTIME].manager.devices.values() if d.name == "Desk")
+            await asyncio.to_thread(desk.apply_command, {"effect": "Stream: Rainbow"})
+            async with asyncio.timeout(3):
+                while desk.mode == "stream":
+                    await asyncio.sleep(.01)
+            self.assertFalse(desk.on)
+            self.assertTrue(desk.to_dict()["last_stream_error"])
+        self.bridge.start.assert_not_called()
+        self.bridge.set_light.assert_not_called()
 
     async def test_failed_handshake_releases_new_area_and_can_retry(self):
         session = HueSession(self.bridge)

@@ -331,7 +331,8 @@ class HueBridge:
             raise HueError("Hue area layout changed. Reload the device before continuing.")
 
     @staticmethod
-    def _settings(on: bool | None, brightness: float | None, xy: tuple[float, float] | None) -> dict:
+    def _settings(on: bool | None, brightness: float | None, xy: tuple[float, float] | None,
+                  mirek: int | None = None) -> dict:
         body = {}
         if on is not None:
             body["on"] = {"on": on}
@@ -344,14 +345,18 @@ class HueBridge:
             if not (0 <= x <= 1 and 0 <= y <= 1):
                 raise ValueError("Invalid Hue xy color")
             body["color"] = {"xy": {"x": x, "y": y}}
+        if mirek is not None:
+            if xy is not None or type(mirek) is not int or not 1 <= mirek <= 1000:
+                raise ValueError("Expected a Hue white temperature without an xy color")
+            body["color_temperature"] = {"mirek": mirek}
         if not body:
             raise ValueError("Missing light settings")
         return body
 
     def set_light(self, fixture: Fixture, *, on: bool | None = None, brightness: float | None = None,
-                  xy: tuple[float, float] | None = None) -> None:
+                  xy: tuple[float, float] | None = None, mirek: int | None = None) -> None:
         """Address one light directly. Leave lights controlled by Hue Sync alone."""
-        body = self._settings(on, brightness, xy)
+        body = self._settings(on, brightness, xy, mirek)
         if (brightness is not None and not fixture.dimmable) or (xy is not None and not fixture.color):
             raise ValueError("Unsupported Hue light setting")
         path = f"light/{_id(fixture.id)}"
@@ -367,6 +372,8 @@ class HueBridge:
                     current = self._resource(path)
                     if len(current) != 1 or current[0].get("id") != fixture.id or current[0].get("mode") != "normal":
                         raise HueError("Hue light is unavailable or streaming")
+                    if mirek is not None and not isinstance(current[0].get("color_temperature"), dict):
+                        raise HueError("Hue light does not support white temperature")
                     self._resource(path, body)
                     return
                 except _RateLimited:

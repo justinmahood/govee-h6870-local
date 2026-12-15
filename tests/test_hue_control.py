@@ -497,6 +497,20 @@ class TestFixtureRoutes(unittest.TestCase):
             "on": {"on": True}, "dimming": {"brightness": 30}, "color": {"xy": {"x": 0.1, "y": 0.4}},
         })])
 
+    def test_native_white_restore_requires_a_supported_idle_light_and_excludes_xy(self):
+        self.light["color_temperature"] = {"mirek_valid": False}
+        self.bridge.set_light(self.first, on=False, brightness=12.34, mirek=348)
+        self.assertEqual(self.writes, [("PUT", f"light/{BULB}", {
+            "on": {"on": False}, "dimming": {"brightness": 12.34}, "color_temperature": {"mirek": 348},
+        })])
+        for settings in ({"mirek": True}, {"mirek": 0}, {"mirek": 300, "xy": (.4, .3)}):
+            with self.assertRaises(ValueError):
+                self.bridge.set_light(self.first, **settings)
+        del self.light["color_temperature"]
+        with self.assertRaises(hue.HueError):
+            self.bridge.set_light(self.first, mirek=348)
+        self.assertEqual(len(self.writes), 1)
+
     def test_paced_light_commands_retry_only_explicit_rate_limits_with_a_bound(self):
         limited = hue.bridge._RateLimited("429")
         with patch.object(hue.bridge, "time") as clock, patch.object(self.bridge, "_resource") as resource:

@@ -65,6 +65,8 @@ The driver removes its own temporary area on normal shutdown. It leaves external
 
 Wavefront reads the Bridge when it starts and checks idle lights about every two seconds. Switch a light or change its brightness in the Hue app and Wavefront follows. Color swatches approximate the Bridge’s color in RGB. Reachability reflects the Bridge’s ability to report an idle light, so a physically disconnected bulb can still show its last state. If the Bridge is offline, other displays can start and Hue reads resume automatically when it returns.
 
-During playback the last static observation stays separate from the animation. When playback ends, Wavefront restores the last state it knows. Save a scene in Hue first if you need to restore exact colors. White-temperature control and Hue scene selection are unavailable.
+Before playback, Wavefront takes a fresh snapshot of each participating light’s power, brightness and color or white temperature. A missing or busy light blocks acquisition. While an animation runs, the app keeps its last static reading separate from the effect. Stopping restores each light individually, including lights that were off. Brightness changes made in Wavefront during playback carry through. A direct power-off or color command takes precedence over restoration.
+
+Snapshots live in memory. A crash or a Bridge outage during release can prevent restoration. Wavefront restores static settings only. Hue scenes and dynamic effects do not resume. The Wavefront controls still offer RGB for these lights.
 
 [Standalone client library](../packages/hue-control/README.md) · [Engine API](API.md) · [Live inputs](USER_GUIDE.md#choose-a-live-input)
