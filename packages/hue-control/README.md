@@ -54,4 +54,6 @@ finally:
 
 Before closing, `stream.finish(states)` can send a final native xy frame for the lights being released. Pass one `LightState` per channel in frame order or `None` for continuing channels. This best-effort step uses the version-specific encoder on hue-entertainment 0.7.0. Follow up with the direct setting after closing the stream on every SDK version.
 
+For a delayed write, `bridge.set_light(fixture, mirek=state.mirek, expected=state)` checks the latest idle v2 reading against the supplied `LightState` before each attempt, including after rate limiting. A changed reading skips the write. Unavailable or streaming lights still raise `HueError`. The read and write are separate Bridge requests, so another controller can still intervene between them.
+
 Selection can borrow an idle area with exactly those lights and channels. Otherwise it creates a temporary area with neutral positions. Stop the stream before selecting a different set. Only the originating route may resize or remove its own area. If the process crashes or a create response is lost, an idle temporary area may remain. Inspect it in the Hue app before removing it. Future sessions never assume ownership from the name.

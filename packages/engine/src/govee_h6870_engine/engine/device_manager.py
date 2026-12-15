@@ -394,6 +394,13 @@ class ManagedDevice:
                     if address_changed:
                         self._notify()
                     return
+                # Only a current, idle observation may finish a native restore.
+                # Keep read_status() read-only, even if a command races the read.
+                if follow and self._owner is None and self.mode in ("off", "color", "white"):
+                    settle = getattr(self._output, "settle_stream_restore", None)
+                    if callable(settle):
+                        with self._io_lock:
+                            settle(reported)
                 if reported is None:
                     if after_command and final_attempt:
                         self._command_check = None

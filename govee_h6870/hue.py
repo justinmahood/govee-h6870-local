@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Sequence
 import hashlib
+import logging
 import re
 from threading import Event, Lock
 import time
@@ -12,6 +13,12 @@ from uuid import UUID
 from .engine import DeviceCapabilities, DisplayLayout, DriverConfig, DriverRegistry, Frame, RGB, StreamUnavailableError
 from .hue_control import Fixture, HueBridge, HueError, HueStream, LightState
 from ._hue_session import FixtureStream, HueSession
+
+
+# A Bridge can accept the first static command while the lamp is still
+# leaving Entertainment. Its cached white can look correct for over a minute.
+_WHITE_SETTLE_DELAY = 7.0
+_WHITE_SETTLE_LIMIT = 15.0
 
 
 def _status(state: LightState) -> dict:
@@ -44,7 +51,7 @@ class _BridgeReadback:
         self._expires = 0.0
         self._states: dict[str, LightState] = {}
 
-    def read(self, device_id: str) -> dict:
+    def read(self, device_id: str) -> LightState:
         if self.invalid.is_set() or time.monotonic() >= self._expires:
             self.invalid.clear()
             try:
@@ -56,7 +63,7 @@ class _BridgeReadback:
             self._expires = time.monotonic() + 0.15
         if device_id not in self._states:
             raise HueError("No idle Hue light state available")
-        return _status(self._states[device_id])
+        return self._states[device_id]
 
 
 class _HueDriver:
@@ -68,6 +75,8 @@ class _HueDriver:
         self._set_lights = set_lights
         self._brightness = 100
         self._restore_brightness: int | None = None
+        self._pending_white: tuple[float, LightState, bool] | None = None
+        self._observed: LightState | None = None
         self._solid_value = 1.0
         self._closed = False
         self.reverse = reverse
@@ -83,7 +92,8 @@ class _HueDriver:
         self._check_open()
         if self._readback is None:
             raise HueError("This Hue output has no individual light state")
-        return self._readback.read(self.capabilities.display_layout.output_ids[0])
+        self._observed = self._readback.read(self.capabilities.display_layout.output_ids[0])
+        return _status(self._observed)
 
     def _check_open(self) -> None:
         if self._closed:
@@ -96,6 +106,7 @@ class _HueDriver:
 
     def set_brightness(self, brightness: int) -> None:
         self._check_open()
+        self._pending_white = None
         # A peer leaving can disconnect the shared transport before this
         # fixture closes. Its final RGB restore already includes brightness.
         streaming = self._stream.joined if isinstance(self._stream, FixtureStream) else self._stream.connected
@@ -126,6 +137,7 @@ class _HueDriver:
     def ensure_stream(self, brightness: int, *, force: bool = False) -> None:
         self._check_open()
         if force or not self._stream.connected:
+            self._pending_white = None
             try:
                 self._stream.open(force=force)
             except OSError as exc:
@@ -138,11 +150,12 @@ class _HueDriver:
 
     def stop_stream(self) -> None:
         # Explicit power/color commands replace the old state unconditionally.
+        self._pending_white = None
         self._restore_brightness = None
         self._stream.close()
 
     def restore_stream_state(self) -> dict | None:
-        """Release first, then restore native settings in one paced direct command."""
+        """Release first, then restore native settings without delaying the next stream."""
         if not isinstance(self._stream, FixtureStream):
             return None
         brightness, self._restore_brightness = self._restore_brightness, None
@@ -151,14 +164,40 @@ class _HueDriver:
             return None
         if state.mirek is not None:
             self._set_lights(on=state.on, brightness=state.brightness, mirek=state.mirek)
+            if state.on and not self._closed:
+                self._pending_white = (time.monotonic(), state, brightness is not None)
         else:
             self._set_lights(on=state.on, brightness=state.brightness, xy=state.xy)
         restored = _status(state)
         self._brightness = restored["brightness"]
         return restored
 
+    def settle_stream_restore(self, reported: dict | None) -> None:
+        """Reassert only white temperature once, while the original target still holds."""
+        if self._pending_white is None:
+            return
+        sent, target, edited_brightness = self._pending_white
+        elapsed = time.monotonic() - sent
+        observed = self._observed
+        # Only the first observation of an explicit brightness edit can
+        # differ through Bridge quantization. Pin the exact value thereafter.
+        if (reported is None or observed is None or elapsed > _WHITE_SETTLE_LIMIT
+                or not observed.on or observed.mirek != target.mirek or observed.xy != target.xy
+                or (round(observed.brightness) if edited_brightness else observed.brightness) != target.brightness):
+            self._pending_white = None
+            return
+        if elapsed < _WHITE_SETTLE_DELAY:
+            self._pending_white = (sent, observed, False)
+            return
+        self._pending_white = None
+        try:
+            self._set_lights(mirek=target.mirek, expected=observed)
+        except OSError:
+            logging.getLogger(__name__).warning("Could not confirm Hue white temperature after playback")
+
     def close(self) -> None:
         self._closed = True
+        self._pending_white = None
         if isinstance(self._stream, FixtureStream):
             self.restore_stream_state()
         else:

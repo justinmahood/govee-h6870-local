@@ -396,6 +396,70 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
             await asyncio.to_thread(desk.release_realtime_source, "designer")
         self.bridge.set_light.assert_called_once_with(DESK, on=False)
 
+    async def test_idle_checks_reassert_only_temperature_once_after_cached_success(self):
+        self.bridge.areas.return_value = (replace(AREA, channels=AREA.channels[1:], light_ids=(DESK.id,)),)
+        white = hue.LightState(True, 22.42, (.436, .384), 317)
+        self.states[DESK.id] = white
+        app = self.app()
+        with patch("govee_h6870.hue.time") as clock:
+            clock.monotonic.return_value = 10
+            async with TestClient(TestServer(app)):
+                desk = next(d for d in app[KEY_RUNTIME].manager.devices.values() if d.name == "Desk")
+                await asyncio.to_thread(desk.push_designer_frame, [(210, 80, 64)])
+                await asyncio.to_thread(desk.apply_command, {"brightness": 48})
+                observed = self.states[DESK.id] = replace(white, brightness=48.03)
+                await asyncio.to_thread(desk.release_realtime_source, "designer")
+                for now in (10.2, 12, 16):
+                    clock.monotonic.return_value = now
+                    await asyncio.to_thread(desk.poll_status_once)
+                self.bridge.set_light.assert_called_once_with(DESK, on=True, brightness=48, mirek=317)
+                self.bridge.set_light.reset_mock()
+                for now in (18, 20, 22):
+                    clock.monotonic.return_value = now
+                    await asyncio.to_thread(desk.poll_status_once)
+                self.bridge.set_light.assert_called_once_with(DESK, mirek=317, expected=observed)
+
+    def test_white_follow_up_yields_to_new_owners_edits_misses_and_expiry(self):
+        from govee_h6870.engine import DriverConfig, DriverRegistry
+        from govee_h6870.hue import _device_id, register_hue_fixtures
+
+        self.bridge.areas.return_value = (replace(AREA, channels=AREA.channels[1:], light_ids=(DESK.id,)),)
+        registry = DriverRegistry()
+        register_hue_fixtures(registry, self.bridge, [DESK.id])
+        create = registry._lookup("hue_light")[0]
+        white = hue.LightState(True, 22.42, (.436, .384), 317)
+        for case in ("off", "xy", "brightness", "color", "missing", "external", "dim", "rejoin", "expired", "close"):
+            with self.subTest(case=case), patch("govee_h6870.hue.time") as clock:
+                driver = create(DriverConfig(driver="hue_light", device_id=_device_id(DESK.id), name="Desk", sku=""))
+                saved = self.states[DESK.id] = replace(white, on=case != "off", mirek=None if case == "xy" else 317)
+                clock.monotonic.return_value = 0
+                driver.ensure_stream(50)
+                driver.restore_stream_state()
+                clock.monotonic.return_value = 2
+                if case == "brightness":
+                    driver.set_brightness(22)
+                elif case == "color":
+                    driver.set_rgb((240, 60, 20))
+                elif case == "missing":
+                    driver.settle_stream_restore(None)
+                elif case in ("external", "dim"):
+                    self.states[DESK.id] = (replace(white, xy=(.4361, .384)) if case == "external"
+                                            else replace(white, brightness=22.4))
+                    driver.settle_stream_restore(driver.read_status())
+                    self.states[DESK.id] = saved
+                elif case == "rejoin":
+                    driver.ensure_stream(70)
+                elif case == "close":
+                    driver.close()
+                self.bridge.set_light.reset_mock()
+                clock.monotonic.return_value = 30 if case == "expired" else 8
+                if case == "close":
+                    driver.settle_stream_restore(None)
+                else:
+                    driver.settle_stream_restore(driver.read_status())
+                self.bridge.set_light.assert_not_called()
+                driver.stop_stream()
+
     async def test_local_effect_refused_without_snapshot_never_writes_guessed_color(self):
         self.states.clear()
         app = self.app()

@@ -538,6 +538,30 @@ class TestFixtureRoutes(unittest.TestCase):
             self.bridge.set_light(self.first, mirek=348)
         self.assertEqual(len(self.writes), 1)
 
+    def test_conditional_restore_rechecks_native_state_even_after_rate_limit(self):
+        state = hue.LightState(True, 45.25, (.4462, .4086), 348)
+        white = dict(self.light, on={"on": True}, dimming={"brightness": 45.25},
+                     color={"xy": {"x": .4462, "y": .4086}},
+                     color_temperature={"mirek": 348, "mirek_valid": True})
+        path = f"light/{BULB}"
+        body = {"color_temperature": {"mirek": 348}}
+        with patch.object(hue.bridge, "time") as clock, patch.object(self.bridge, "_resource") as resource:
+            clock.monotonic.return_value = 0.0
+            resource.side_effect = [[white], [], [white], hue.bridge._RateLimited("429"),
+                                    [dict(white, dimming={"brightness": 45.24})]]
+            self.bridge.set_light(self.first, mirek=348, expected=state)
+            self.bridge.set_light(self.first, mirek=348, expected=state)
+            self.assertEqual(resource.call_args_list,
+                             [call(path), call(path, body), call(path), call(path, body), call(path)])
+            resource.reset_mock()
+            resource.side_effect = [[dict(white, on={"on": False})], [self.light],
+                                    [dict(white, mode="streaming")]]
+            self.bridge.set_light(self.first, mirek=348, expected=state)
+            for _ in range(2):
+                with self.assertRaises(hue.HueError):
+                    self.bridge.set_light(self.first, mirek=348, expected=state)
+            self.assertEqual(resource.call_args_list, [call(path)] * 3)
+
     def test_paced_light_commands_retry_only_explicit_rate_limits_with_a_bound(self):
         limited = hue.bridge._RateLimited("429")
         with patch.object(hue.bridge, "time") as clock, patch.object(self.bridge, "_resource") as resource:

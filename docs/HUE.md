@@ -67,6 +67,8 @@ Wavefront reads the Bridge when it starts and checks idle lights about every two
 
 Before playback, Wavefront takes a fresh snapshot of each participating light’s power, brightness and color or white temperature. For near-white colors, the Bridge can report both a color and a valid white temperature. Wavefront checks the Bridge’s color mode once for the joining lights to preserve that choice. If the optional mode lookup is unavailable, it uses the valid white temperature, which can shift the RGB swatch slightly. A missing or busy light blocks acquisition. While an animation runs, the app keeps its last static reading separate from the effect. Stopping restores each light individually, including lights that were off. Brightness changes made in Wavefront during playback carry through. A direct power-off or color command takes precedence over restoration.
 
+Some bulbs can stay in color mode even when the Bridge initially reports that warm or cool white was restored. For lights that were on in white-temperature mode, Wavefront repeats just the temperature once during an idle check 7–15 seconds after release. A new command, another stream, a missing reading or a changed setting cancels that follow-up. You can start another effect immediately.
+
 Snapshots live in memory. A crash or a Bridge outage during release can prevent restoration. Wavefront restores static settings only. Hue scenes and dynamic effects do not resume. The Wavefront controls still offer RGB for these lights.
 
 [Standalone client library](../packages/hue-control/README.md) · [Engine API](API.md) · [Live inputs](USER_GUIDE.md#choose-a-live-input)

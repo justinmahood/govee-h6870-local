@@ -376,8 +376,9 @@ class HueBridge:
         return body
 
     def set_light(self, fixture: Fixture, *, on: bool | None = None, brightness: float | None = None,
-                  xy: tuple[float, float] | None = None, mirek: int | None = None) -> None:
-        """Address one light directly. Leave lights controlled by Hue Sync alone."""
+                  xy: tuple[float, float] | None = None, mirek: int | None = None,
+                  expected: LightState | None = None) -> None:
+        """Address one idle light. Skip a conditional write if its native state has changed."""
         body = self._settings(on, brightness, xy, mirek)
         if (brightness is not None and not fixture.dimmable) or (xy is not None and not fixture.color):
             raise ValueError("Unsupported Hue light setting")
@@ -394,6 +395,14 @@ class HueBridge:
                     current = self._resource(path)
                     if len(current) != 1 or current[0].get("id") != fixture.id or current[0].get("mode") != "normal":
                         raise HueError("Hue light is unavailable or streaming")
+                    if expected is not None:
+                        # A controller can take over while a restore waits for
+                        # pacing or a 429 retry. Check again just before PUT.
+                        try:
+                            if LightState.from_resource(current[0]) != expected:
+                                return
+                        except (ValueError, KeyError, TypeError, AttributeError):
+                            raise HueError("Could not confirm the current Hue light state") from None
                     if mirek is not None and not isinstance(current[0].get("color_temperature"), dict):
                         raise HueError("Hue light does not support white temperature")
                     self._resource(path, body)
