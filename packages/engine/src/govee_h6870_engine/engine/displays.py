@@ -18,6 +18,7 @@ from ..rendering.audio import SpatialMusicRenderer
 from .animations import FIXED_COLORS, STREAM_NAMES, WAVE, Animation, EffectStyle
 from .commands import MAX_CUSTOM_COLORS
 from .config import atomic_write_json
+from .display_assembly import DisplayAssembly, validate_assembly_fields
 from .placement import LayoutConflictError
 
 if TYPE_CHECKING:
@@ -110,7 +111,13 @@ def _sources(manager: DeviceManager) -> tuple[list[dict], list[dict]]:
                 members = [devices[d.id] for d in layout.devices]
                 if not members or any(not m["outputs"] for m in members):
                     continue
-                groups.append(layout.definition("group:" + group.id, group.name, members))
+                row = layout.definition("group:" + group.id, group.name, members)
+                row["assembly"] = {
+                    "device_ids": list(group.member_ids), "arrangement": group.arrangement,
+                    "offsets": {k: list(v) for k, v in group.offsets.items()},
+                }
+                row["has_joint_camera_map"] = group.has_joint_camera_map
+                groups.append(row)
     return list(devices.values()), groups
 
 
@@ -199,11 +206,50 @@ def _items(devices: list[dict], groups: list[dict], saved: list[dict]) -> list[d
                           "count": len(row["points"]), "automatic": source != "saved",
                           "device_ids": list(counts), "missing": missing, "complete": complete,
                           "primary": source != "saved" or frozenset(row["outputs"]) not in grouped})
+            if "assembly" in row:
+                a = row["assembly"]
+                items[-1].update(
+                    assembly={"device_ids": list(a["device_ids"]), "arrangement": a["arrangement"],
+                              "offsets": {k: list(v) for k, v in a["offsets"].items()}},
+                    has_joint_camera_map=row["has_joint_camera_map"],
+                )
     for item in items:
         item["conflicts"] = sorted(conflicts[item["id"]])
         if item["source"] == "device":
             item["primary"] = item["device_ids"][0] not in covered
     return items
+
+
+def _assembly_fields(values: dict, devices: list[dict], previous: DisplayAssembly | None) -> dict:
+    if not isinstance(values, dict):
+        raise ValueError("Provide a display name and an assembly of whole devices")
+    data = values.get("assembly")
+    if (values.keys() != {"name", "assembly"} or not isinstance(data, dict)
+            or data.keys() - {"device_ids", "arrangement", "offsets"}):
+        raise ValueError("Provide a display name and an assembly of whole devices")
+    fields = {"name": values["name"], "member_ids": data.get("device_ids"),
+              "arrangement": data.get("arrangement", previous.arrangement if previous else "stacked")}
+    if "offsets" in data:
+        fields["offsets"] = data["offsets"]
+    validate_assembly_fields(fields)
+    if len(fields["name"].strip()) > 80:
+        raise ValueError("Use a display name of 1 to 80 characters")
+    ids = fields["member_ids"]
+    if len(set(ids)) != len(ids):
+        raise ValueError("Choose each device only once")
+    if not set(ids).issubset(d["device_id"] for d in devices if d["outputs"]):
+        raise ValueError("Choose registered devices with stable outputs")
+    if fields.get("offsets", {}).keys() - set(ids):
+        raise ValueError("Only selected devices can have offsets")
+    if fields["arrangement"] == "joint_camera_map" and (
+        previous is None or previous.joint_points is None or tuple(ids) != previous.device_ids
+    ):
+        raise ValueError("Scan these devices in this order before using their joint map")
+    if previous and "offsets" in fields and {
+        k: tuple(round(float(c), 3) for c in v) for k, v in fields["offsets"].items()
+    } == dict(previous.offsets):
+        del fields["offsets"]
+    return fields
 
 
 class DisplayStore:
@@ -253,9 +299,47 @@ class DisplayStore:
         with self.snapshot() as catalog:
             return catalog
 
+    def _edit_assembly(self, revision: str, key: str | None, values: dict | None) -> dict:
+        # Share the existing registration and persistence transaction. Keep the
+        # catalog → inventory lock order used by snapshots and space editing.
+        manager = self.manager
+        with self._lock, manager._state_lock:
+            target = manager.groups.get(key.removeprefix("group:")) if key else None
+            previous = target.assembly if target else None
+            devices, groups = _sources(manager)
+            rows = self._read()
+            if revision != catalog_digest([self._generation, devices, groups, rows]):
+                raise LayoutConflictError("Displays or outputs changed. Reload before saving.")
+            if key is not None and (not target or not any(row["id"] == key for row in groups)):
+                raise KeyError(key)
+            if target is None:
+                if values is None:
+                    raise ValueError("Expected a new display")
+                # Never bind an old space, pairing or orphaned camera map by name.
+                fields = _assembly_fields(values, devices, None)
+                created = manager.create_group(group_id="grp_" + uuid4().hex, **fields)
+                key = "group:" + created["id"]
+            else:
+                with target._state_lock:
+                    # A scan can commit independently of the inventory lock.
+                    if target.assembly is not previous:
+                        raise LayoutConflictError("The display changed. Reload before saving.")
+                    if values is None:
+                        manager.remove_group(target.id)
+                    else:
+                        manager.update_group(target.id, _assembly_fields(values, devices, previous))
+            self._generation = uuid4().hex
+            result = self._catalog(*_sources(manager), rows)
+            manager.broadcast("displays_update", {"revision": result["revision"]})
+            return {**result, "display_id": key}
+
     def edit(self, revision: str, display_id: str | None, values: dict | None) -> dict:
         if not isinstance(revision, str) or not revision:
             raise ValueError("Provide the display catalog revision")
+        if isinstance(display_id, str) and display_id.startswith("group:"):
+            return self._edit_assembly(revision, display_id, values)
+        if display_id is None and isinstance(values, dict) and "assembly" in values:
+            return self._edit_assembly(revision, None, values)
         with self._lock:
             devices, groups = _sources(self.manager)
             rows = self._read()
@@ -274,6 +358,8 @@ class DisplayStore:
             else:
                 if not isinstance(values, dict) or "id" in values:
                     raise ValueError("The engine assigns display IDs")
+                if "assembly" in values:
+                    raise ValueError("A fixed layout cannot be replaced with a device assembly")
                 row = _definition({**values, "id": display_id})
                 available = {key for d in devices for key in d["outputs"]}
                 if not available.issuperset(row["outputs"]):

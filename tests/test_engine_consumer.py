@@ -108,6 +108,98 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             await runtime.delete_display(key, revision=missing["revision"])
             self.assertIn("wall", runtime.devices)
 
+    async def test_whole_device_display_keeps_its_identity_across_legacy_edits_and_restart(self):
+        self.config.devices.extend({"driver": "virtual", "device_id": k, "pixel_count": 2}
+                                   for k in ("star", "path"))
+        assembly = dict(device_ids=["desk", "star"], arrangement="interleaved", offsets={})
+        async with engine.EngineRuntime(self.config) as runtime:
+            catalog = await runtime.save_display(dict(name="Tree", assembly=assembly),
+                                                 revision=(await runtime.display_catalog())["revision"])
+            key = catalog["display_id"]
+            item, = [i for i in catalog["items"] if i["id"] == key]
+            self.assertEqual(item["assembly"], assembly)
+            self.assertTrue(item["primary"])
+            self.assertFalse(item["has_joint_camera_map"])
+            self.assertFalse((self.config.data_dir / "displays.json").exists())
+            legacy, = runtime.groups.values()
+            self.assertEqual(key, "group:" + legacy.id)
+            space = await runtime.save_space(dict(name="Yard", display_ids=[key, "device:path"]),
+                                             revision=(await runtime.space_catalog())["revision"])
+            await legacy.update_config({"name": "New name"})
+            with self.assertRaises(engine.LayoutConflictError):
+                await runtime.delete_display(key, revision=catalog["revision"])
+            catalog = await runtime.display_catalog()
+            assembly.update(device_ids=["star", "desk"], arrangement="side_by_side", offsets={"desk": [1, 0, 0]})
+            edit = await runtime.save_display(dict(name="Evergreen", assembly=assembly), display_id=key,
+                                              revision=catalog["revision"])
+            self.assertEqual(edit["display_id"], key)
+            self.assertEqual((await legacy.snapshot())["member_ids"], ["star", "desk"])
+            plan = await runtime.compile_space(space["space_id"])
+            edit["items"][-1]["assembly"]["offsets"]["desk"][0] = 9
+        async with engine.EngineRuntime(self.config) as runtime:
+            restored = await runtime.compile_space(space["space_id"])
+            self.assertEqual((plan.routes, plan.points), (restored.routes, restored.points))
+            target, = [t for t in (await runtime.music_catalog())["targets"] if t["id"] == key]
+            self.assertEqual((target["name"], target["kind"]), ("Evergreen", "group"))
+            catalog = await runtime.display_catalog()
+            self.assertEqual(catalog["items"][-1]["assembly"], assembly)
+            deleted = await runtime.delete_display(key, revision=catalog["revision"])
+            self.assertFalse(runtime.groups)
+            self.assertEqual(len(deleted["devices"]), 3)
+            again = await runtime.save_display(dict(name="Evergreen", assembly=assembly), revision=deleted["revision"])
+            self.assertNotEqual(again["display_id"], key)
+            self.assertTrue((await runtime.space_catalog())["spaces"][0]["issue"])
+
+    async def test_whole_device_display_detaches_catalog_preserves_offsets_and_orders_edit_errors(self):
+        self.config.devices.append({"driver": "virtual", "device_id": "star", "pixel_count": 2})
+        async with engine.EngineRuntime(self.config) as runtime:
+            initial = await runtime.display_catalog()
+            assembly = {"device_ids": ["desk", "star"], "arrangement": "side_by_side", "offsets": {"desk": [1, 0, 0]}}
+            created = await runtime.save_display({"name": "Tree", "assembly": assembly}, revision=initial["revision"])
+            group_id = created["display_id"]
+            item, = [row for row in created["items"] if row["id"] == group_id]
+            group, = created["groups"]
+            expected = {"device_ids": ["desk", "star"], "arrangement": "side_by_side", "offsets": {"desk": [1.0, 0.0, 0.0]}}
+            self.assertEqual(item["assembly"], expected)
+            self.assertEqual(group["assembly"], expected)
+            item["assembly"]["device_ids"].append("extra")
+            item["assembly"]["arrangement"] = "stacked"
+            item["assembly"]["offsets"]["desk"][0] = 9.0
+            item["assembly"]["offsets"]["star"] = [2.0, 2.0, 2.0]
+            self.assertEqual(group["assembly"], expected)
+
+            preserved = await runtime.save_display(
+                {"name": "Pine", "assembly": {"device_ids": ["desk", "star"]}},
+                display_id=group_id,
+                revision=created["revision"],
+            )
+            self.assertEqual(preserved["groups"][0]["assembly"], expected)
+            cleared = await runtime.save_display(
+                {"name": "Pine", "assembly": {"device_ids": ["desk", "star"], "offsets": {}}},
+                display_id=group_id,
+                revision=preserved["revision"],
+            )
+            self.assertEqual(cleared["groups"][0]["assembly"]["offsets"], {})
+
+            fixed = await runtime.save_display(
+                {"name": "Tip", "kind": "point", "points": [[0, 0, 0]], "outputs": initial["devices"][1]["outputs"][:1]},
+                revision=cleared["revision"],
+            )
+            fixed_id = fixed["display_id"]
+            payload = {"name": "Replacement", "assembly": {"device_ids": ["desk"]}}
+            for target_id in ("device:desk", "unknown", fixed_id):
+                with self.subTest(stale_target=target_id), self.assertRaises(engine.LayoutConflictError):
+                    await runtime.save_display(payload, display_id=target_id, revision=cleared["revision"])
+            for target_id in ("device:desk", "unknown"):
+                with self.subTest(missing_target=target_id), self.assertRaises(KeyError):
+                    await runtime.save_display(payload, display_id=target_id, revision=fixed["revision"])
+            with self.assertRaisesRegex(ValueError, "fixed layout"):
+                await runtime.save_display(payload, display_id=fixed_id, revision=fixed["revision"])
+            for target_id in (None, fixed_id, group_id):
+                for bad_values in (123, "assembly"):
+                    with self.subTest(target_id=target_id, bad_values=bad_values), self.assertRaises(ValueError):
+                        runtime._displays.edit(fixed["revision"], target_id, bad_values)
+
     async def test_display_list_is_shared_by_spaces_and_music_and_preserves_alternate_geometry(self):
         self.config.devices.extend({"driver": "virtual", "device_id": key, "pixel_count": n}
                                    for key, n in (("other", 3), ("area", 10)))
@@ -795,6 +887,16 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             self.assertTrue((await group.snapshot())["has_joint_camera_map"])
             catalog = await runtime.display_catalog()
             source, = catalog["groups"]
+            self.assertTrue(source["has_joint_camera_map"])
+            self.assertEqual(source["assembly"]["arrangement"], "joint_camera_map")
+            invalid = {**source["assembly"], "device_ids": ["right", "left"]}
+            with self.assertRaisesRegex(ValueError, "joint map"):
+                await runtime.save_display(dict(name="Tree", assembly=invalid), display_id=source["id"],
+                                           revision=catalog["revision"])
+            catalog = await runtime.save_display(dict(name="Tree", assembly={"device_ids": ["left", "right"]}),
+                                                 display_id=source["id"], revision=catalog["revision"])
+            self.assertEqual(catalog["groups"][0]["points"], source["points"])
+            self.assertEqual(catalog["groups"][0]["id"], source["id"])
             saved = await runtime.save_display(
                 {k: source[k] for k in ("name", "kind", "points", "outputs")},
                 revision=catalog["revision"],

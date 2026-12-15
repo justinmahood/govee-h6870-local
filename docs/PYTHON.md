@@ -195,6 +195,17 @@ plan.scatter([(255, 0, 0), (0, 0, 255)], frames)
 
 Use `save_display(values, revision=..., display_id=...)` to replace a saved definition or `delete_display(display_id, revision=...)` to remove it. Read the [display catalog](API.md#logical-displays) again after a conflict. A plan is an immutable snapshot and keeps no device handles.
 
+For a live multi-strand display, pass whole devices in physical order. Existing trees already appear in `catalog["items"]` with an `assembly` field. Reuse their IDs to preserve references and calibration.
+
+```python
+catalog = await engine.display_catalog()
+tree = await engine.save_display({
+    "name": "Tree",
+    "assembly": {"device_ids": ["lower", "upper"], "arrangement": "stacked"},
+}, revision=catalog["revision"])
+plan = await engine.compile_display(tree["display_id"], revision=tree["revision"])
+```
+
 ## Play one display
 
 Pick a primary display with complete output coverage. A live group and a saved layout work the same way as a single controller. The display revision covers its layout independently of saved spaces.
