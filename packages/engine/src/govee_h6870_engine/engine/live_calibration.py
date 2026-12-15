@@ -14,7 +14,8 @@ from uuid import uuid4
 
 from .._async import drain
 from ..devices import CalibrationLayout
-from ..effects.mapper_sfm import CameraPathError, RedBlueCodebook, solve_sfm_keyframes
+from ..effects.beacons import RedBlueCodebook
+from ..effects.mapper_sfm import CameraPathError, solve_sfm_keyframes
 from ..rendering import RGB
 from .camera_map import encode_layouts, replay_path
 from .config import atomic_write_text

@@ -254,6 +254,8 @@ Designer ownership belongs to the preview session on its selected strand. Camera
 
 ### Camera calibration
 
+The engine separates camera geometry from display assumptions. `effects/beacons.py` generates and decodes the identification patterns. `effects/reconstruction.py` takes indexed image observations and estimates camera poses, focal length, depth and support in a common frame with arbitrary scale. It only reports observed points. `effects/mapper_sfm.py` handles strand wiring, the tree axis, interpolation along the wire and normalization of the tree model. The original mapper imports remain available for existing callers.
+
 The [live mapper](../apps/server/src/server/static/mapper_live.js) requests a 1080p camera feed. It finds peaks before scaling to the 640-pixel tracking coordinates. Close peaks must have a dip in brightness between them. The browser reads at most one image per sample, up to 1920 pixels on the long edge and about two megapixels. Three consecutive samples over 25 ms reduce the processing limit to 1280 and then 640 pixels. The overlay and the coordinates sent to the engine stay in the same frame of reference. Camera images stay in the browser.
 
 The red/blue code has a minimum distance of four. With no missing slots the decoder can correct one flipped bit. With gaps it accepts only a unique exact completion. With two or three gaps the browser requires clear separation between colors and rejects a result that conflicts with the track's ID. With three gaps the track must already have an ID. The engine gives those recoveries lower weight. Where the solver has enough anchors to filter depth outliers, a two-view point relying on a low-confidence recovery needs a third inlier before it can guide strand interpolation.
