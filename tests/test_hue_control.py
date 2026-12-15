@@ -497,6 +497,26 @@ class TestFixtureRoutes(unittest.TestCase):
             "on": {"on": True}, "dimming": {"brightness": 30}, "color": {"xy": {"x": 0.1, "y": 0.4}},
         })])
 
+    def test_only_acquisition_resolves_near_white_xy_with_one_pinned_mode_lookup(self):
+        white = dict(self.light, on={"on": True}, dimming={"brightness": 45.25},
+                     color={"xy": {"x": .4462, "y": .4086}},
+                     color_temperature={"mirek": 348, "mirek_valid": True})
+        self.gets["light"] = [dict(white, id_v1="/lights/1"), dict(white, id=STRIP, id_v1="/lights/2")]
+        normal = self.bridge.light_states()
+        self.assertEqual(normal[BULB].mirek, 348)
+        hue.bridge._request.assert_called_once()
+        modes = {"1": {"state": {"colormode": "xy", "bri": 0}}, "2": {"state": {"colormode": "ct"}}}
+        with patch.object(self.bridge, "_resource", return_value=self.gets["light"]):
+            hue.bridge._request.reset_mock()
+            hue.bridge._request.side_effect = [(modes, KEY.fingerprint, None), hue.HueError("unavailable"),
+                                               ([{"error": {}}], KEY.fingerprint, None)]
+            saved = self.bridge.light_states(resolve_modes_for={BULB, STRIP})
+            hue.bridge._request.assert_called_once_with(HOST, "GET", f"/api/{KEY.username}/lights", pairing=KEY)
+            self.assertEqual(saved[BULB], hue.LightState(True, 45.25, (.4462, .4086)))
+            self.assertEqual(saved[STRIP], normal[STRIP])
+            for _ in range(2):
+                self.assertEqual(self.bridge.light_states(resolve_modes_for={BULB}), normal)
+
     def test_native_white_restore_requires_a_supported_idle_light_and_excludes_xy(self):
         self.light["color_temperature"] = {"mirek_valid": False}
         self.bridge.set_light(self.first, on=False, brightness=12.34, mirek=348)

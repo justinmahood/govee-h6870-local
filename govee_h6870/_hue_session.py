@@ -67,7 +67,7 @@ class HueSession:
                     # Take a fresh snapshot for new lights only. A reconnect
                     # must never replace an incumbent's original color.
                     added = proposed.keys() - self._saved.keys()
-                    states = self._bridge.light_states() if added else {}
+                    states = self._bridge.light_states(resolve_modes_for=added) if added else {}
                     if not added.issubset(states):
                         raise HueError("Could not capture the selected Hue lights before playback")
                     self._connect(proposed)

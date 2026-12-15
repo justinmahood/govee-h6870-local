@@ -323,7 +323,7 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
         desk.write([(255, 0, 0)], 100)
         self.sender.send_colors.assert_called_with([(3, 0, 65535, 0), (9, 65535, 0, 0)])
         self.assertEqual(self.sender.send_colors.call_count, 2)
-        self.bridge.light_states.assert_called_once()
+        self.bridge.light_states.assert_called_once_with(resolve_modes_for={DESK.id, SHELF.id})
         self.bridge.start.assert_called_once()
         original = self.states.copy()
         self.states.clear()  # All lights are streaming. Reconnect must not sample them.

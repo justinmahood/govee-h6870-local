@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
+from collections.abc import Collection
+from dataclasses import asdict, dataclass, field, replace
 import hashlib
 import hmac
 import http.client
@@ -218,20 +219,41 @@ class HueBridge:
             raise HueError("Hue Bridge rejected the request or returned invalid resource data")
         return data["data"]
 
-    def light_states(self) -> dict[str, LightState]:
-        """Read all idle color lights in one call. Omit ambiguous or incomplete rows."""
+    def light_states(self, *, resolve_modes_for: Collection[str] = ()) -> dict[str, LightState]:
+        """Read idle color lights. Optionally disambiguate near-white xy for restoration."""
         states: dict[str, LightState] = {}
+        ambiguous: dict[str, str] = {}
         seen: set[str] = set()
         for light in self._resource("light"):
             try:
                 key = _id(light["id"])
                 if key in seen:
                     states.pop(key, None)
+                    ambiguous.pop(key, None)
                     continue
                 seen.add(key)
                 states[key] = LightState.from_resource(light)
+                if key in resolve_modes_for and states[key].mirek is not None:
+                    legacy = light.get("id_v1")
+                    if isinstance(legacy, str) and re.fullmatch(r"/lights/[0-9]+", legacy):
+                        ambiguous[key] = legacy.removeprefix("/lights/")
             except (ValueError, KeyError, TypeError, AttributeError):
                 continue
+        if ambiguous:
+            # CLIP v2 can report valid mirek for an xy color close to white.
+            # Use one optional v1 read for the mode only. All values and
+            # write targets still come from the v2 light resource.
+            try:
+                modes, _, _ = _request(self.pairing.host, "GET", f"/api/{self.pairing.username}/lights",
+                                       pairing=self.pairing)
+            except HueError:
+                return states
+            if isinstance(modes, dict):
+                for key, number in ambiguous.items():
+                    row = modes.get(number)
+                    info = row.get("state") if isinstance(row, dict) else None
+                    if isinstance(info, dict) and info.get("colormode") in ("xy", "hs"):
+                        states[key] = replace(states[key], mirek=None)
         return states
 
     def fixtures(self) -> tuple[Fixture, ...]:
