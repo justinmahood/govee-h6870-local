@@ -184,6 +184,33 @@ class SendspinTargetsTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(bridge._frame_heap)
             self.assertTrue(bridge.streaming)
 
+    async def test_reserved_target_runtime_error_is_isolated_during_refresh(self):
+        async with TestClient(TestServer(app := create_app(self.config))) as web:
+            runtime = app[KEY_RUNTIME]
+            await self.catalog(web)
+            await asyncio.sleep(.01)
+            group = await runtime.create_group(name="Tree", member_ids=["a", "b"])
+            await self.catalog(web)
+            await asyncio.sleep(.01)
+            self.assertFalse(self.clients["device:a"].connected)
+            self.assertFalse(self.clients["device:b"].connected)
+            # Reserve device:a directly so SendspinTargets._open() hits RuntimeError.
+            async with runtime.target_audio_input("device:a"):
+                await group.remove()
+                data = await self.catalog(web)
+                await asyncio.sleep(.01)
+                rows = {row["id"]: row for row in data["targets"]}
+                self.assertEqual(rows["device:a"]["issue"], "Could not open this destination")
+                self.assertIsNone(rows["device:b"]["issue"])
+                self.assertTrue(self.clients["device:b"].connected)
+                self.assertTrue(self.clients["device:lamp"].connected)
+            # Once released, the previously reserved destination reconciles cleanly.
+            recovered = await self.catalog(web)
+            await asyncio.sleep(.01)
+            rows = {row["id"]: row for row in recovered["targets"]}
+            self.assertIsNone(rows["device:a"]["issue"])
+            self.assertTrue(self.clients["device:a"].connected)
+
     async def test_globally_disabled_never_connects(self):
         self.config.sendspin_enabled = False
         async with TestClient(TestServer(create_app(self.config))) as web:

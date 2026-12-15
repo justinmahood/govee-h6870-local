@@ -280,6 +280,7 @@ class RuntimeTarget:
 
     async def set_layout(self, points: list | tuple | None, *, revision: str) -> dict[str, Any]:
         """Save positions in map order. Pass None to restore driver defaults."""
+        self._engine.require_running()
         if not isinstance(revision, str) or not revision:
             raise ValueError("Expected a layout revision from the device map")
         if isinstance(self._target, StrandGroup):
@@ -633,6 +634,7 @@ class EngineRuntime:
 
     async def compile_displays(self, display_ids: list[str]) -> DisplayPlan:
         """Resolve selected defaults and named displays before rendering any frames."""
+        self.require_running()
         ids = copy_config(display_ids)
         return await self._call(lambda: self._displays.compile(ids))
 
@@ -717,11 +719,17 @@ class EngineRuntime:
             raise ValueError(row["issue"])
         if effect not in catalog["effects"]:
             raise ValueError("Unknown music effect")
+        if speed_mps is not None and (type(speed_mps) not in (int, float) or not 0 < speed_mps <= 100):
+            raise ValueError("Pulse speed must be positive and at most 100 m/s")
+        if origin_id is not None and (not isinstance(origin_id, str) or origin_id not in row["display_ids"]):
+            raise ValueError("Choose a pulse origin from the selected displays")
+        if effect != "Bass Pulse" and (speed_mps is not None or origin_id is not None):
+            raise ValueError("Only Bass Pulse takes a music origin or speed")
         self.require_running()
         router = self._music_targets
         if target_id in router.inputs:
             raise RuntimeError("Music target already has a producer")
-        channel = TargetAudioInput(router, row, effect, speed_mps, origin_id)
+        channel = TargetAudioInput(router, row, effect, speed_mps, origin_id, self.require_running)
         router.inputs[target_id] = channel
         try:
             yield channel

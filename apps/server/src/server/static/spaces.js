@@ -117,7 +117,8 @@ function createSpaces({ relUrl }) {
       body: body && JSON.stringify(body),
     });
     if (!response.ok) {
-      const error = new Error((await response.json()).error || 'Request failed');
+      const payload = await response.json().catch(() => ({}));
+      const error = new Error(payload?.error || (response.status ? `Request failed (HTTP ${response.status})` : 'Request failed'));
       error.conflict = response.status === 409;
       throw error;
     }
@@ -195,13 +196,16 @@ function createSpaces({ relUrl }) {
     el('Live').classList.toggle('waiting', active && session.state !== 'playing' && !liveError && !offline);
   }
 
-  async function refreshPlayback() {
+  async function refreshPlayback(keepError = false) {
     clearTimeout(poll);
     if (!visible() || liveAction) return;
     const version = ++readVersion;
     try {
       const result = await request('/playback', 'GET');
       if (version !== readVersion) return;
+      if (!keepError && (session?.session_id !== result.session_id || session?.state !== result.state)) {
+        liveError = '';
+      }
       session = result;
       offline = false;
     } catch {
@@ -211,7 +215,7 @@ function createSpaces({ relUrl }) {
     if (initialEffect && session && ready) controls();
     else liveControls();
     // Recover a missed transition even if the WebSocket disconnected during startup.
-    if (visible()) poll = setTimeout(refreshPlayback, ['starting', 'stopping'].includes(session?.state) ? 750 : 5000);
+    if (visible()) poll = setTimeout(() => refreshPlayback(), ['starting', 'stopping'].includes(session?.state) ? 750 : 5000);
   }
 
   async function changePlayback(method, body) {
@@ -230,7 +234,7 @@ function createSpaces({ relUrl }) {
       liveControls();
       if (visible() && !el('Live').hidden) el('Live').scrollIntoView({ block: 'nearest' });
       // Another client or a fast worker can move past the response during a request.
-      refreshPlayback();
+      refreshPlayback(!!liveError);
     }
   }
 
@@ -355,7 +359,8 @@ function createSpaces({ relUrl }) {
   function openSpace(id) {
     // Prefix only the selector value. The underlying IDs are opaque and a
     // saved display and a saved space can have the same identifier.
-    single = id.startsWith('display:') ? id.slice('display:'.length) : '';
+    const candidate = id.startsWith('display:') ? id.slice('display:'.length) : '';
+    single = catalog.displays.some(d => d.id === candidate) ? candidate : '';
     const saved = catalog.spaces.find(s => s.id === id);
     current = saved?.id || '';
     name.value = saved?.name || '';
@@ -386,7 +391,10 @@ function createSpaces({ relUrl }) {
       showEffects(display ? false : music, display?.effect || el('Effect').value);
       const first = primaryDisplays(catalog.displays).find(d => d.complete);
       const initial = first ? 'display:' + first.id : catalog.spaces[0]?.id || '';
-      const requested = display ? 'display:' + display.id : id ?? initial;
+      const raw = display ? 'display:' + display.id : id;
+      const missingDisplay = raw?.startsWith('display:') &&
+        !catalog.displays.some(d => d.id === raw.slice('display:'.length));
+      const requested = raw === undefined || missingDisplay ? initial : raw;
       openSpace(read ? requested : deleting ? '' : catalog.space_id);
       if (display && visible()) el('Scene').scrollIntoView({ block: 'center' });
     } catch (error) {

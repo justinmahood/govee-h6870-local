@@ -492,7 +492,7 @@ async function exerciseDisplays() {
       ],
       groups: [{ id: 'group:all', name: 'Joint scan', outputs: ['lamp', 'shelf', 'led'],
                  points: [[0, 0, 0], [0, 0, 0.5], [0, -1.08, 1]] }] };
-    let written, preview, playbackRequest, reject = true;
+    let written, preview, playbackRequest, reject = true, rejectStatus = 400, delay = null, failGet = false, gets = 0;
     window.fetch = async (url, options = {}) => {
       if (url.includes('/api/spaces') || url.includes('/api/playback') ||
           url.endsWith('/api/displays/saved/preview')) {
@@ -514,10 +514,18 @@ async function exerciseDisplays() {
       if (!url.includes('/api/displays')) return fetch(url, options);
       if (options.body) {
         written = JSON.parse(options.body);
-        if (reject) return { ok: false, json: async () => ({ error: 'Cannot save' }) };
+        if (delay) {
+          const wait = delay;
+          delay = null;
+          await wait;
+        }
+        if (reject) return { ok: false, status: rejectStatus, json: async () => ({ error: 'Cannot save' }) };
         catalog.revision += 'x';
         catalog.display_id = 'saved';
         catalog.displays = options.method === 'DELETE' ? [] : [{ ...written, id: 'saved', missing: [] }];
+      } else {
+        gets++;
+        if (failGet) return { ok: false, status: 500, json: async () => ({ error: 'Read failed' }) };
       }
       catalog.items = [...catalog.devices, ...catalog.groups, ...catalog.displays].map(d => ({
         id: d.id, name: d.name, source: d.device_id ? 'device' : d.id === 'saved' ? 'saved' : 'group',
@@ -545,8 +553,14 @@ async function exerciseDisplays() {
     check(el('Status').textContent.includes('Cannot save') && !el('Save').disabled, 'Failed save dropped edits');
     check(written.outputs.join() === 'led,shelf' && written.points[0][1] === -1.08, 'Wrong order or points');
     reject = false;
+    let finishSave;
+    delay = new Promise(resolve => { finishSave = resolve; });
+    const getsBeforeSave = gets;
     el('Save').click();
+    socket.emit({ type: 'displays_update', revision: 'concurrent' });
+    finishSave();
     await tick();
+    check(gets === getsBeforeSave + 1, 'Update during busy save was dropped');
     check(el('Library').value === 'saved' && !el('Play').disabled, 'Missing saved preview');
     el('Play').click();
     await tick();
@@ -560,6 +574,27 @@ async function exerciseDisplays() {
           'Opening playback lost the display or effect, or turned on lights');
     document.querySelector('[data-tab="displays"]').click();
     await tick();
+    const getsBeforeDeviceUpdate = gets;
+    socket.emit({ type: 'devices_update', devices: [] });
+    await tick();
+    check(gets === getsBeforeDeviceUpdate + 1, 'Device inventory change did not refresh displays');
+    change('Name', 'Conflict edit', 'input');
+    reject = true;
+    rejectStatus = 409;
+    el('Save').click();
+    await tick();
+    check(el('Save').disabled && !el('Discard').disabled && el('Status').textContent.includes('Cannot save'),
+          '409 response did not mark displays stale');
+    failGet = true;
+    change('Library', '');
+    await tick();
+    check(el('Library').value === 'saved' && el('Status').textContent.includes('Read failed'),
+          'Failed GET while stale corrupted current selection');
+    failGet = false;
+    el('Discard').click();
+    await tick();
+    check(el('Library').value === 'saved' && el('Name').value === 'Desk and tree', 'Discard after 409 did not reload');
+    reject = false;
     el('New').click();
     change('Source', 'group:all');
     check(boxes()[2].disabled && boxes()[1].disabled && !boxes()[0].disabled, 'Assigned lights available');
@@ -600,21 +635,35 @@ async function exerciseSpaces() {
         { id: 'device:a', source: 'device', device_ids: ['a'], primary: false, automatic: true,
           name: 'Strand', count: 2, conflicts: ['tree'] },
       ] };
-    let written, played, unblock, delay;
+    let written, played, unblock, delay, playbackFailure = null;
     let live = { state: 'idle' }, started, stopped;
     window.fetch = async (url, options = {}) => {
-      const direct = url.includes('/api/displays/lamp/');
+      const directMatch = url.match(/\/api\/displays\/([^/]+)\//);
+      const direct = !!directMatch;
+      const directId = directMatch?.[1];
       if (!direct && !url.includes('/api/spaces') && !url.endsWith('/api/playback')) return fetch(url, options);
       const body = options.body && JSON.parse(options.body);
       const reply = data => ({ ok: true, json: async () => structuredClone(data) });
       if (direct) {
-        check(body.revision === 'base' && !body.display_ids && !body.placements, 'Display used space settings');
+        check(body.revision === catalog.display_revision && !body.display_ids && !body.placements,
+              'Display used space settings');
         if (url.endsWith('/preview') && !body.effect) return reply({ points: [[0, 0, 1]],
-          outputs: [{ device_id: 'lamp', selected: 1, total: 1 }],
-          members: [{ id: 'lamp', start: 0, count: 1, position: [0, 0, 1], rotation: [0, 0, 0], scale: [1, 1, 1] }] });
+          outputs: [{ device_id: directId, selected: 1, total: 1 }],
+          members: [{ id: directId, start: 0, count: 1, position: [0, 0, 1], rotation: [0, 0, 0], scale: [1, 1, 1] }] });
       }
       if (url.endsWith('/playback')) {
         if (options.method === 'POST') {
+          if (playbackFailure) {
+            const failure = playbackFailure;
+            playbackFailure = null;
+            return {
+              ok: false, status: failure.status,
+              json: async () => {
+                if (failure.nonJson) throw new SyntaxError("Unexpected token '<'");
+                return { error: failure.error };
+              },
+            };
+          }
           started = body;
           live = { ...body, display_ids: direct ? ['lamp'] : body.display_ids,
             session_id: 'session-1', state: body.audio_source ? 'waiting' : 'playing' };
@@ -754,6 +803,21 @@ async function exerciseSpaces() {
     check(el('Live').textContent === live.error && el('Start').disabled, 'Missed takeover or retained consent');
     boxes()[1].click();
     await tick();
+    playbackFailure = { status: 502, nonJson: true };
+    el('Start').click();
+    await tick();
+    check(el('Live').textContent.includes('HTTP 502') && !el('Live').textContent.includes('SyntaxError'),
+          'Non-JSON 502 error leaked SyntaxError or lost HTTP status');
+    live = { state: 'playing', session_id: 'other-tab', effect: 'Wave', display_ids: ['tree', 'lamp'] };
+    playbackFailure = { status: 409, error: 'Stop the current playback first' };
+    el('Start').click();
+    await tick();
+    check(el('Live').textContent.includes('Stop the current playback first') && !el('Stop').hidden,
+          '409 playback conflict banner missing');
+    live = { state: 'stopped', session_id: 'other-tab' };
+    socket.emit({ type: 'space_playback_update' });
+    await tick();
+    check(el('Live').hidden && !el('Live').textContent, 'Stale 409 conflict banner lingered after stop');
     el('Top').click();
     check(el('Top').getAttribute('aria-pressed') === 'true', 'No top view');
     input('Name', 'Front yard');
@@ -788,6 +852,29 @@ async function exerciseSpaces() {
     el('Music').click();
     check(el('Start').disabled && !el('Play').disabled && el('MusicNote').textContent.includes('Enable Sendspin'),
           'A disabled bridge should only support the test beat');
+    // Deleting an open direct display falls back cleanly on reload and tab switch.
+    el('Library').value = 'display:lamp';
+    el('Library').dispatchEvent(new Event('change'));
+    await tick();
+    check(el('Library').value === 'display:lamp' && !el('Play').disabled, 'Could not reopen direct display');
+    catalog.displays = [
+      ...catalog.displays.filter(d => d.id !== 'lamp'),
+      { id: 'porch', name: 'Porch', primary: true, complete: true, count: 1, conflicts: [] },
+    ];
+    catalog.display_revision = 'after-lamp-delete';
+    catalog.revision = 'after-lamp-delete';
+    el('Reload').click();
+    await tick();
+    check(el('Library').value === 'display:porch' && !el('Status').classList.contains('problem') && !el('Play').disabled,
+          'Deleted direct display stranded Playback after reload');
+    catalog.displays = catalog.displays.filter(d => d.id !== 'porch');
+    catalog.display_revision = 'after-porch-delete';
+    catalog.revision = 'after-porch-delete';
+    document.querySelector('[data-tab="control"]').click();
+    document.querySelector('[data-tab="spaces"]').click();
+    await tick();
+    check(el('Library').value === '' && !el('Status').classList.contains('problem'),
+          'Deleted direct display stranded Playback across tab switch');
     document.body.dataset.result = 'pass';
   } catch (err) {
     document.body.dataset.result = String(err);
