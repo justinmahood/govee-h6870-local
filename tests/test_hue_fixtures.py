@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import threading
 import unittest
 from unittest.mock import Mock, patch
 from uuid import UUID
@@ -42,6 +43,8 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
         )
         self.bridge = Mock(spec=hue.HueBridge, pairing=KEY)
         self.bridge.fixtures.return_value = (DESK, SHELF, HALL, LAMP)
+        self.states = {f.id: hue.LightState(False, 100, (.3, .4)) for f in (DESK, SHELF, HALL)}
+        self.bridge.light_states.return_value = self.states
         self.bridge.areas.return_value = (AREA,)
         self.bridge.start.return_value = "ours"
         self.enterContext(patch.object(hue, "HueBridge", return_value=self.bridge))
@@ -55,6 +58,65 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
 
     def app(self):
         return create_app(self.config, drivers=_host_drivers(self.env))
+
+    async def test_startup_and_external_edits_share_one_read_per_pass(self):
+        self.states[DESK.id] = hue.LightState(True, 31.27, (.4462, .4086), 348)
+        app = self.app()
+        async with TestClient(TestServer(app)):
+            desk, shelf = sorted(app[KEY_RUNTIME].manager.devices.values(), key=lambda d: d.name)
+            async with asyncio.timeout(3):
+                while not (desk.reachable and shelf.reachable):
+                    await asyncio.sleep(.01)
+            self.bridge.light_states.assert_called_once_with()
+            self.assertIs(desk._readback_lock, shelf._readback_lock)
+            self.assertEqual((desk.on, desk.mode, desk.brightness), (True, "color", 31))
+            self.assertEqual(desk.reported_state["kelvin"], 2874)
+            self.assertEqual(desk.reported_state["rgb"], desk.rgb)
+            self.assertFalse(shelf.on)
+            self.states[DESK.id] = hue.LightState(False, 55, (.64, .33))
+            self.states[SHELF.id] = hue.LightState(True, 18, (.3, .6))
+            async with asyncio.timeout(4):
+                while desk.on or not shelf.on:
+                    await asyncio.sleep(.01)
+            self.assertEqual(self.bridge.light_states.call_count, 2)
+            self.assertEqual((desk.mode, desk.brightness, desk.rgb[0]), ("off", 55, 255))
+            self.assertEqual((shelf.mode, shelf.brightness, shelf.rgb[1]), ("color", 18, 255))
+            self.bridge.set_light.assert_not_called()
+            await asyncio.to_thread(desk.apply_command, {"on": True})
+            self.bridge.set_light.assert_called_once_with(DESK, on=True)
+            await asyncio.to_thread(shelf.apply_command, {"rgb": [255, 0, 0]})
+            self.bridge.set_light.assert_called_with(SHELF, on=True, brightness=18, xy=(.3, .4))
+
+    async def test_offline_bridge_recovers_and_slow_read_cannot_undo_a_command(self):
+        started, release = threading.Event(), threading.Event()
+
+        def delayed():
+            started.set()
+            release.wait(3)
+            return {DESK.id: hue.LightState(True, 9, (.25, .5))}
+
+        self.bridge.light_states.side_effect = [OSError("offline"), self.states]
+        app = self.app()
+        async with TestClient(TestServer(app)):
+            desk, shelf = sorted(app[KEY_RUNTIME].manager.devices.values(), key=lambda d: d.name)
+            async with asyncio.timeout(4):
+                while not shelf.reachable:
+                    await asyncio.sleep(.01)
+            self.assertTrue(desk.reachable)
+            self.assertEqual(self.bridge.light_states.call_count, 2)
+            self.bridge.light_states.side_effect = delayed
+            await asyncio.to_thread(desk.apply_command, {"on": True})
+            self.assertTrue(await asyncio.to_thread(started.wait, 2))
+            try:
+                async with asyncio.timeout(1):
+                    await asyncio.to_thread(desk.apply_command, {"on": False})
+            finally:
+                release.set()
+            await asyncio.to_thread(desk._readback_lock.acquire)
+            desk._readback_lock.release()
+            self.assertFalse(desk.on)
+            self.assertFalse(desk.reported_state["on"])
+            self.assertEqual(desk.brightness, 100)
 
     def test_selection_must_be_explicit_and_exclusive(self):
         for variables in ({"H6870_HUE_AREA_ID": AREA.id}, {"H6870_HUE_LIGHT_IDS": f"{DESK.id},{DESK.id}"},
@@ -312,3 +374,18 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
         driver.ensure_stream(80)
         self.bridge.start.assert_called_once_with(updated_area)
         driver.close()
+
+    async def test_set_rgb_keeps_brightness_independent_of_rgb_to_xy_value(self):
+        # Pure blue has low CIE luminance Y (~0.0722); readback fixtures keep brightness separate.
+        sys.modules["hue_entertainment.color"].rgb_to_xy.return_value = (0.15, 0.06, 0.0722)
+        app = self.app()
+        async with TestClient(TestServer(app)):
+            desk = next(d for d in app[KEY_RUNTIME].manager.devices.values() if d.name == "Desk")
+            async with asyncio.timeout(3):
+                while not desk.reachable:
+                    await asyncio.sleep(.01)
+            self.states[DESK.id] = hue.LightState(True, 80.0, (0.15, 0.06))
+            await asyncio.to_thread(desk.apply_command, {"brightness": 80, "rgb": [0, 0, 255]})
+            self.bridge.set_light.assert_called_with(DESK, on=True, brightness=80.0, xy=(0.15, 0.06))
+            await asyncio.to_thread(desk.poll_status_once)
+            self.assertEqual(desk.brightness, 80)

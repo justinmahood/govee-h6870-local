@@ -5,19 +5,65 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 import hashlib
 import re
-from threading import Lock
+from threading import Event, Lock
+import time
 from uuid import UUID
 
 from .engine import DeviceCapabilities, DisplayLayout, DriverConfig, DriverRegistry, Frame, RGB, StreamUnavailableError
-from .hue_control import Fixture, HueBridge, HueError, HueStream
+from .hue_control import Fixture, HueBridge, HueError, HueStream, LightState
 from ._hue_session import FixtureStream, HueSession
+
+
+def _status(state: LightState) -> dict:
+    # CIE xy to sRGB (D65). Normalize before encoding so the swatch
+    # describes chromaticity and brightness stays a separate control.
+    x, y = state.xy
+    z = 1 - x - y
+    linear = (3.2406 * x - 1.5372 * y - 0.4986 * z,
+              -0.9689 * x + 1.8758 * y + 0.0415 * z,
+              0.0557 * x - 0.2040 * y + 1.0570 * z)
+    peak = max(linear)
+
+    def encode(channel: float) -> int:
+        v = max(0, channel / peak)
+        return round(255 * (12.92 * v if v <= 0.0031308 else 1.055 * v ** (1 / 2.4) - 0.055))
+
+    result = {"on": state.on, "brightness": max(1, round(state.brightness)), "rgb": list(map(encode, linear))}
+    if state.mirek is not None:
+        result["kelvin"] = round(1_000_000 / state.mirek)
+    return result
+
+
+class _BridgeReadback:
+    """One short-lived observation per bridge, including when it is offline."""
+
+    def __init__(self, bridge: HueBridge):
+        self.bridge = bridge
+        self.lock = Lock()  # Held by the engine while reading, never by the frame path.
+        self.invalid = Event()
+        self._expires = 0.0
+        self._states: dict[str, LightState] = {}
+
+    def read(self, device_id: str) -> dict:
+        if self.invalid.is_set() or time.monotonic() >= self._expires:
+            self.invalid.clear()
+            try:
+                self._states = {_device_id(key): value for key, value in self.bridge.light_states().items()}
+            except OSError:
+                self._states = {}
+                self._expires = time.monotonic() + 1
+                raise
+            self._expires = time.monotonic() + 0.15
+        if device_id not in self._states:
+            raise HueError("No idle Hue light state available")
+        return _status(self._states[device_id])
 
 
 class _HueDriver:
     """Common power, color and brightness semantics across both transports."""
 
     def __init__(self, stream: HueStream | FixtureStream, set_lights: Callable[..., None],
-                 layout: DisplayLayout, reverse: bool):
+                 layout: DisplayLayout, reverse: bool, *, readback: _BridgeReadback | None = None):
         self._stream = stream
         self._set_lights = set_lights
         self._brightness = 100
@@ -25,7 +71,18 @@ class _HueDriver:
         self._closed = False
         self.reverse = reverse
         self.pixel_count = len(layout.points)
-        self.capabilities = DeviceCapabilities(self.pixel_count, display_layout=layout)
+        self._readback = readback
+        self.readback_lock = readback.lock if readback else None
+        self.capabilities = DeviceCapabilities(
+            self.pixel_count, display_layout=layout,
+            status_readback=readback is not None, follow_external_state=readback is not None,
+        )
+
+    def read_status(self) -> dict:
+        self._check_open()
+        if self._readback is None:
+            raise HueError("This Hue output has no individual light state")
+        return self._readback.read(self.capabilities.display_layout.output_ids[0])
 
     def _check_open(self) -> None:
         if self._closed:
@@ -42,7 +99,8 @@ class _HueDriver:
         # fixture closes. Its final RGB restore already includes brightness.
         streaming = self._stream.joined if isinstance(self._stream, FixtureStream) else self._stream.connected
         if not streaming:
-            self._set_lights(brightness=min(100.0, max(0.1, brightness * self._solid_value)))
+            level = brightness if self._readback else brightness * self._solid_value
+            self._set_lights(brightness=min(100.0, max(0.1, level)))
         self._brightness = brightness
 
     def set_rgb(self, rgb: RGB, *, brightness: int | None = None) -> None:
@@ -56,8 +114,9 @@ class _HueDriver:
         if value == 0:
             self._set_lights(on=False)
         else:
+            bri = level if self._readback else level * value
             self._set_lights(
-                on=True, brightness=min(100.0, max(0.1, level * value)), xy=(x, y),
+                on=True, brightness=min(100.0, max(0.1, bri)), xy=(x, y),
             )
         self._solid_value = value
         self._brightness = level
@@ -106,6 +165,7 @@ def register_hue_fixtures(
         raise ValueError("Expected a sequence of Hue light UUIDs")
     allowed = None if light_ids is None else {_device_id(k) for k in parse_light_ids(",".join(light_ids))}
     session = HueSession(bridge)
+    readback = _BridgeReadback(bridge)
     lock = Lock()
     inventory: dict[str, Fixture] = {}
 
@@ -139,14 +199,18 @@ def register_hue_fixtures(
                 inventory.pop(config.device_id, None)
 
         def set_light(**settings) -> None:
-            bridge.set_light(resolve(), **settings)
+            try:
+                bridge.set_light(resolve(), **settings)
+            finally:
+                readback.invalid.set()
 
         # A disconnected Bridge must not prevent unrelated displays starting.
         # Check new registrations immediately and saved bindings on first use.
         if not config.restored:
             resolve()
         layout = DisplayLayout("point", ((0, 0, 0.5),), output_ids=(config.device_id,), labels=(config.name,))
-        return _HueDriver(FixtureStream(session, resolve, invalidate=invalidate), set_light, layout, config.reverse)
+        return _HueDriver(FixtureStream(session, resolve, invalidate=invalidate), set_light, layout,
+                          config.reverse, readback=readback)
 
     registry.register("hue_light", create, label="Philips Hue", validate=validate, candidates=candidates,
                       default_sync_source="sendspin_targets",

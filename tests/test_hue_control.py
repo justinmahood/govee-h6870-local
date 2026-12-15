@@ -420,6 +420,25 @@ class TestHueArea(unittest.TestCase):
 
 
 class TestFixtureRoutes(unittest.TestCase):
+    def test_bulk_idle_states_preserve_native_values_and_isolate_bad_rows(self):
+        bulb = dict(self.light, on={"on": False}, dimming={"brightness": 31.27},
+                    color={"xy": {"x": .42, "y": .35}},
+                    color_temperature={"mirek": 344, "mirek_valid": True})
+        strip = dict(bulb, id=STRIP, color_temperature={"mirek": 344, "mirek_valid": False})
+        good = hue.LightState(False, 31.27, (.42, .35))
+        self.gets["light"] = [bulb, strip, {"id": OTHER}]
+        self.assertEqual(self.bridge.light_states(), {BULB: hue.LightState(False, 31.27, (.42, .35), 344),
+                                                     STRIP: good})
+        self.assertEqual(hue.bridge._request.call_count, 1)
+        for change in ({"mode": "streaming"}, {"on": {"on": 1}}, {"color": {}},
+                       {"dimming": {"brightness": float("nan")}}, {"dimming": {"brightness": True}},
+                       {"color_temperature": {"mirek": None, "mirek_valid": True}}):
+            self.gets["light"] = [dict(bulb, **change), strip]
+            self.assertEqual(self.bridge.light_states(), {STRIP: good})
+        self.gets["light"] = [bulb, strip, bulb]
+        self.assertEqual(self.bridge.light_states(), {STRIP: good})
+        self.assertEqual(self.writes, [])
+
     def setUp(self):
         self.bridge = hue.HueBridge(KEY)
         self.route = hue.FixtureRoute(self.bridge)
