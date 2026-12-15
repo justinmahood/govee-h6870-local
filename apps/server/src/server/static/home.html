@@ -8,6 +8,8 @@
   <link rel="stylesheet" href="./static/home.css">
   <script defer src="./static/home_stage.js"></script>
   <script defer src="./static/home_library.js"></script>
+  <script defer src="./static/position_editor.js"></script>
+  <script defer src="./static/home_layout.js"></script>
   <script defer src="./static/home.js"></script>
 </head>
 <body>
@@ -23,6 +25,7 @@
         <select id="choose" aria-label="Choose a display or space" disabled></select>
         <div id="detail"></div>
       </div>
+      <button id="positionOpen" aria-haspopup="dialog" hidden>Layout</button>
       <button id="power" aria-label="Power" aria-pressed="false" disabled><svg viewBox="0 0 24 24"><path d="M18 5.5a9 9 0 1 1-12 0 M12 2v10"/></svg></button>
     </div>
     <div id="notice" role="alert" hidden><span></span> <button id="retry">Refresh</button></div>
@@ -70,6 +73,49 @@
       </section>
     </div>
   </main>
+  <dialog id="layoutDialog" aria-labelledby="layoutTitle">
+    <div class="sheet-heading">
+      <h2 id="layoutTitle">Light positions</h2>
+      <span id="positionCount"></span>
+      <button id="positionClose" aria-label="Close layout">×</button>
+    </div>
+    <p id="positionLoading" role="status"></p>
+    <fieldset id="positionEditor" hidden>
+      <div class="placement-row">
+        <select id="positionLight" aria-label="Light to position"></select>
+        <button id="positionNext">Next</button>
+        <button id="positionIdentify" aria-describedby="positionIdentifyHint">Identify</button>
+      </div>
+      <small id="positionIdentifyHint" role="status">Identify briefly lights one channel in white and darkens the others, then restores the engine state.</small>
+      <div class="placement-row">
+        <button id="positionTop" aria-pressed="true">Top view</button>
+        <button id="position3D" aria-pressed="false">3D preview</button>
+      </div>
+      <div id="positionPlan">
+        <small>Back</small>
+        <div id="positionFloor" role="img" aria-label="Top view of the display"></div>
+        <small>Front</small>
+      </div>
+      <div id="positionSpace" hidden>
+        <canvas id="positionCanvas" tabindex="0" aria-labelledby="mapTitle"></canvas>
+        <button id="positionCamera">Reset view</button>
+        <span id="mapTitle" hidden></span>
+      </div>
+      <small id="positionHint">Drag a light or tap to place it.</small>
+      <label class="placement-row">Height<input id="positionHeight" type="range" min="0" max="1" step="0.01"></label>
+      <div class="placement-row coordinates">
+        <label>Left / right · X<input id="positionX" type="number" min="-1" max="1" step="any" required></label>
+        <label>Back / front · Y<input id="positionY" type="number" min="-1" max="1" step="any" required></label>
+        <label>Height · Z<input id="positionZ" type="number" min="0" max="1" step="any" required></label>
+      </div>
+      <small id="positionStatus" role="status"></small>
+      <div class="placement-row">
+        <button id="positionUndo" disabled>Discard edits</button>
+        <button id="positionSave" disabled>Save positions</button>
+      </div>
+      <button id="positionReset">Restore defaults</button>
+    </fieldset>
+  </dialog>
   <dialog id="libraryDialog" aria-labelledby="libraryTitle">
     <div class="sheet-heading"><h2 id="libraryTitle">Effects</h2><button class="close" aria-label="Close effects">×</button></div>
     <input id="findEffect" type="search" aria-label="Search effects" placeholder="Search effects">

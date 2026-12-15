@@ -169,6 +169,8 @@ if edit and not edit["stale"]:
     saved = await target.set_layout(points, revision=edit["revision"])
 ```
 
+For a physical identification check on an idle device, call `await target.identify_output(0, revision=saved["placement"]["revision"])`. This briefly lights the first channel and darkens the others. The engine releases that channel highlight even if the caller cancels.
+
 Use `await target.set_layout(None, revision=saved["placement"]["revision"])` to restore defaults. On `LayoutConflictError`, inspect the latest map before retrying. See [display geometry](API.md#display-geometry).
 
 ## Bind a logical display

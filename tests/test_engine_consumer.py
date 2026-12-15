@@ -589,6 +589,40 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(restored["placement"]["stale"])
             self.assertFalse((self.config.data_dir / "layout_room.json").exists())
 
+    async def test_identification_yields_to_commands_and_refuses_active_playback(self):
+        registry = engine.DriverRegistry()
+        output = VirtualDriver(2, display_layout=engine.DisplayLayout("area", [(0, 0, 0.5)] * 2, ["a", "b"]))
+        registry.register("fixture", lambda cfg: output)
+        self.config.devices.append({"driver": "fixture", "device_id": "room"})
+        async with engine.EngineRuntime(self.config, drivers=registry) as runtime:
+            target = runtime.devices["room"]
+            revision = (await target.map_info())["placement"]["revision"]
+            identify = asyncio.create_task(target.identify_output(1, revision=revision))
+            async with asyncio.timeout(3):
+                while (await target.snapshot())["effect"] != "Identify":
+                    await asyncio.sleep(0.01)
+            with self.assertRaises(engine.LayoutConflictError):
+                await target.identify_output(0, revision=revision)
+            await target.command({"rgb": [50, 100, 150], "brightness": 100})
+            await identify
+            self.assertEqual(output.last_frame, ((50, 100, 150),) * 2)
+            await target.command({"effect": next(iter(STREAM_EFFECTS))})
+            with self.assertRaises(engine.LayoutConflictError):
+                await target.identify_output(0, revision=revision)
+            await target.command({"stop_effect": True})
+            await target.command({"on": False})
+            identify = asyncio.create_task(target.identify_output(0, revision=revision))
+            async with asyncio.timeout(3):
+                while (await target.snapshot())["effect"] != "Identify":
+                    await asyncio.sleep(0.01)
+            identify.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await identify
+            self.assertFalse((await target.snapshot())["on"])
+            await target.remove()
+            with self.assertRaises(KeyError):
+                await target.identify_output(0, revision=revision)
+
     async def test_running_device_and_group_pick_up_placement_without_restarting(self):
         registry = engine.DriverRegistry()
         output = VirtualDriver(1, display_layout=engine.DisplayLayout("point", [(0, 0, 0.5)], ["bulb"]))

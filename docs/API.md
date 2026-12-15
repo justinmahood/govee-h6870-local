@@ -47,6 +47,7 @@ Use `Content-Type: application/json` for JSON bodies. Replace `{id}` with the id
 | `POST /api/groups/{id}/command` | Apply the same command to a unified canvas |
 | `GET /api/devices/{id}/map`, `GET /api/devices/{id}/xmodel` | Read the geometry or download an xLights model |
 | `PUT /api/devices/{id}/layout` | [Save or restore editable output positions](#display-geometry) |
+| `POST /api/devices/{id}/identify` | [Briefly light one editable output](#display-geometry) |
 | `GET /api/groups/{id}/map`, `GET /api/groups/{id}/xmodel` | Read the [group layout](PYTHON.md#inspect-a-layout-and-export-it-to-xlights) or download a unified xLights model |
 | `POST /api/{devices,groups}/{id}/mapper/{pattern,capture,reset,solve}` | Run [fixed-angle calibration](PYTHON.md#calibrate-from-fixed-camera-angles) on a strand or group |
 | `POST /api/{devices,groups}/{id}/speech/arm` | Arm a speech visualizer or release it by token |
@@ -95,6 +96,8 @@ An editable map includes `placement` with `labels` in map order, an opaque `revi
 ```
 
 X and Y range from −1 to 1 and Z from 0 to 1. Success returns the updated map with `source` set to `engine` and a fresh revision. Send `"points": null` with that revision to delete the override and restore `source` to `driver`. Both operations affect only the local engine. Invalid coordinates return 400. On 409, reload the map. If `stale` is true, the engine is using defaults because it could not apply the saved file. Restore the original device configuration or explicitly reset the override before saving new positions.
+
+To identify a light on an idle device with editable positions, post `{"revision":"revision-from-map","index":0}` to `/api/devices/{id}/identify`. Use the zero-based index in the map. This sends a white highlight with all other channels on the same device dark for about 1.2 seconds. The engine then restores its last known state unless another command has taken control. Success returns `{"ok":true}`. A stale map or active stream returns 409. Invalid input returns 400 and device communication failures return 502. This operation does not edit positions.
 
 ## Logical displays
 

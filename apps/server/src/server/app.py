@@ -540,6 +540,23 @@ def create_app(
     async def handle_device_map(req: web.Request) -> web.Response:
         return await _target_map(req, "device")
 
+    async def handle_identify(req: web.Request) -> web.Response:
+        try:
+            target = runtime.devices[req.match_info["id"]]
+            body = await _json_object(req)
+            if body.keys() != {"revision", "index"}:
+                raise ValueError("Expected the layout revision and light index")
+            await target.identify_output(body["index"], revision=body["revision"])
+            return web.json_response({"ok": True})
+        except KeyError:
+            return web.json_response({"error": "Device not found"}, status=404)
+        except LayoutConflictError as exc:
+            return web.json_response({"error": str(exc)}, status=409)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except OSError:
+            return web.json_response({"error": "Could not identify or restore the lights"}, status=502)
+
     async def handle_device_layout(req: web.Request) -> web.Response:
         try:
             target = runtime.devices[req.match_info["id"]]
@@ -796,6 +813,7 @@ def create_app(
             web.post("/api/devices/{id}/command", handle_command),
             web.get("/api/devices/{id}/map", handle_device_map),
             web.put("/api/devices/{id}/layout", handle_device_layout),
+            web.post("/api/devices/{id}/identify", handle_identify),
             web.get("/api/devices/{id}/xmodel", handle_xmodel),
         ]
     )

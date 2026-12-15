@@ -107,7 +107,7 @@ function sprinkle(ctx, x, y, w, h, count) {
 function createHomeStage(canvas, motion, reset) {
   const ctx = canvas.getContext('2d');
   const background = document.createElement('canvas');
-  let points = [], counts = [], projected = [], clip, solid, fps, frame = 0, timer;
+  let points = [], counts = [], projected = [], clip, solid, fps, frame = 0, timer, highlight;
   let yaw = 0, pitch = .2, drag;
   let paused = matchMedia('(prefers-reduced-motion: reduce)').matches;
 
@@ -183,10 +183,21 @@ function createHomeStage(canvas, motion, reset) {
     }
     ctx.globalAlpha = 1;
     ctx.globalCompositeOperation = 'source-over';
+    if (highlight != null) {
+      const point = projected.find(p => p.index === highlight);
+      if (point) {
+        ctx.beginPath();
+        ctx.arc(point.x, point.y, point.r + 6, 0, Math.PI * 2);
+        ctx.strokeStyle = '#ffcf7d';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+    }
   }
 
   function schedule() {
     clearInterval(timer);
+    if (!motion) return; // Static placement preview.
     motion.hidden = !clip;
     motion.setAttribute('aria-label', paused ? 'Resume preview' : 'Pause preview');
     motion.querySelector('path').setAttribute('d', paused ? 'M7 4l12 8-12 8Z' : 'M8 5v14M16 5v14');
@@ -198,7 +209,7 @@ function createHomeStage(canvas, motion, reset) {
   }
   document.addEventListener('visibilitychange', schedule);
   new ResizeObserver(project).observe(canvas);
-  motion.onclick = () => { paused = !paused; schedule(); };
+  if (motion) motion.onclick = () => { paused = !paused; schedule(); };
   reset.onclick = () => { yaw = 0; pitch = .2; project(); };
   canvas.onkeydown = event => {
     if (!['ArrowRight', 'ArrowLeft', 'ArrowUp', 'ArrowDown'].includes(event.key)) return;
@@ -220,7 +231,7 @@ function createHomeStage(canvas, motion, reset) {
   canvas.onlostpointercapture = () => { drag = null; };
 
   return {
-    layout(samples, members = []) {
+    layout(samples, members = [], preserveView = false) {
       points = samples;
       counts = new Array(samples.length).fill(samples.length);
       for (const m of members) counts.fill(m.count, m.start, m.start + m.count);
@@ -228,9 +239,11 @@ function createHomeStage(canvas, motion, reset) {
       clip = null;
       solid = [124, 129, 193];
       schedule();
-      reset.click();
+      if (preserveView) project();
+      else reset.click();
     },
-    show(bytes, rate, color) {
+    show(bytes, rate, color, selected) {
+      highlight = selected;
       clip = bytes;
       solid = color;
       frame = 0;

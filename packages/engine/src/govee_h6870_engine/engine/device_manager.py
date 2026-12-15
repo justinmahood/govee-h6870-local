@@ -36,7 +36,7 @@ from .driver_registry import DriverDiscovery, DriverRegistry, close_after_failur
 from .events import EventBuffer
 from .groups import GroupEdit, StrandGroup
 from .pacing import FramePacer
-from .placement import DisplayPlacement
+from .placement import DisplayPlacement, LayoutConflictError
 from .presets import PresetStore
 from .readback import ReadbackState, read_status
 from .recovery import RecoveryEdit, RecoveryPlan, RecoveryPolicy, observe_reply, plan_edit, valid_deadline
@@ -1292,6 +1292,25 @@ class ManagedDevice:
         self._map_meta = {}
         self.has_camera_map = False
         self._notify()
+
+    @serialized
+    def begin_identification(self, revision: str, index: int) -> str:
+        """Highlight one logical output and return its unique, expiring lease."""
+        if self._closed or not self._placement:
+            raise ValueError("Choose a device with editable light positions")
+        if self._placement.revision != revision or self._placement.stale:
+            raise LayoutConflictError("Light positions changed. Reload before identifying.")
+        if type(index) is not int or not 0 <= index < self.capabilities.pixel_count:
+            raise ValueError("Choose a light in this layout")
+        if self._owner is not None or self.mode == "stream":
+            raise LayoutConflictError("Pause playback before identifying a light")
+        key = "identify:" + uuid4().hex
+        request = FrameSource("identify", key, override="stream")
+        frame = [(0, 0, 0)] * self.capabilities.pixel_count
+        frame[index] = (180, 180, 180)
+        if not self._push_live_frame(lambda: frame, request, "stream", "Identify", 2.5, allow_when_off=True):
+            raise LayoutConflictError("The lights are busy")
+        return key
 
     @serialized
     def set_layout(self, revision: str, points: list | tuple | None) -> dict[str, Any]:

@@ -17,7 +17,7 @@ Tap the color strip beside **All effects** or **Visualizers** to choose a palett
 
 Use **Effect Designer** to edit layered presets and **Device scenes** for onboard scenes. **Controls** retains the original interface, including white temperature, speech, calibration, stream rate, music sensitivity, smoothing and custom music presets. Check the selected device or group when moving from a saved display or space to these controls.
 
-The preview is a simulation. If multiple lights share coordinates, Home also shows the number of distinct positions. Use **3D Map & Setup** to place individual lights. A selection that covers only part of a controller stays in preview mode. To control it, select a display or space covering all its outputs. **Controls** returns to the device and group view.
+The preview is a simulation. If multiple lights share coordinates, Home also shows the number of distinct positions. Choose **Layout** on a compatible display to [place individual lights](#place-individual-lights). A selection that covers only part of a controller stays in preview mode. To control it, select a display or space covering all its outputs. **Controls** returns to the device and group view.
 
 ## Connect an H6870
 
@@ -34,12 +34,14 @@ If you have a [virtual tree](STANDALONE.md#try-a-virtual-tree), start at step 3 
 
 ## Place individual lights
 
-Select a display with identifiable outputs, such as a [Hue Entertainment area](HUE.md). Open **3D Map & Setup → Light positions**. You can also open the server URL with `/#mapper` at the end. Camera-calibrated devices keep their existing scan controls.
+Select a display with identifiable outputs, such as a [Hue Entertainment area](HUE.md). Choose **Layout** beside its name on Home. The same positions are available under **3D Map & Setup → Light positions** at `/#mapper`. Camera-calibrated devices keep their existing scan controls.
 
-1. Choose the light by name. If several share one spot, use **Next light** to step through them. Each number in the grid matches the number in the menu.
+1. Choose the light by name. If several share one spot, use **Next** to step through them. The number inside the dot matches the menu. A badge such as ×3 counts the lights at that spot.
 2. Tap the grid to place the selected light, or drag an existing dot. The top is the back of the display. Move the height slider from floor to ceiling. For exact placement use X and Y from −1 to 1 and Z from 0 to 1.
-3. Check the white ring around the selected light in the 3D preview. Edits stay in this browser until you choose **Save positions**. **Discard edits** returns to the last saved layout.
-4. Save to apply the positions to engine effects, including a running spatial effect. **Restore defaults** removes the local override after confirmation. Neither operation changes the vendor's configuration or the order of external RGB frames.
+3. Switch to **3D preview** and drag to rotate. A gold ring marks the selected light on Home. The original map uses a white ring. Edits stay in this browser until you choose **Save positions**. **Discard edits** returns to the last saved layout.
+4. Save to update the layout. Effects started from the original device controls pick up edits immediately. A manual display or space session keeps its starting layout, so stop and restart it to use the new positions. **Restore defaults** removes the local override after confirmation. Neither operation changes the vendor's configuration or the order of external RGB frames.
+
+**Identify** is optional. Pause playback first. This button turns the selected channel white and the other channels on that device black for about 1.2 seconds. The engine restores its previous state unless another command takes over. The engine cannot reconstruct individual colors set separately in the Hue app. Opening the editor and moving lights only change the preview.
 
 If another editor saved first, discard your draft to reload its layout. If the set of physical outputs changed, the engine uses the driver defaults and retains the incompatible file until you explicitly reset it.
 

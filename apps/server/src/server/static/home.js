@@ -3,6 +3,7 @@
 (() => {
   const get = id => document.getElementById(id);
   const stage = createHomeStage(get('points'), get('motion'), get('reset'));
+  const placement = createHomeLayout(request, reloadLayout);
   const library = createEffectLibrary(name => {
     effect = name;
     drawTiles();
@@ -89,7 +90,7 @@
   const members = () => layout?.outputs.map(output => status?.devices.find(d => d.id === output.device_id)).filter(Boolean) || [];
   const rgb = () => color.slice(1).match(/../g).map(hex => parseInt(hex, 16));
 
-  function chooser() {
+  function chooser(preferred) {
     const primary = catalog.displays.filter(d => d.primary).sort((a,b) => a.name.localeCompare(b.name));
     const other = catalog.displays.filter(d => !d.primary);
     choices = new Map();
@@ -112,7 +113,7 @@
     let remembered;
     try { remembered = localStorage.getItem(storageKey); } catch {}
     const playing = status?.music?.targets.find(t => t.playback?.state === 'playing');
-    const initial = choices.get(remembered) || choices.get(playing?.id) ||
+    const initial = choices.get(preferred) || choices.get(remembered) || choices.get(playing?.id) ||
       [...choices.values()].find(d => d.primary && d.complete) || choices.values().next().value;
     if (!initial) {
       get('name').textContent = 'No displays yet';
@@ -140,6 +141,7 @@
     }
     document.querySelector('header a').href = get('mapperLink').href;
     layout = null;
+    placement.sync(null);
     dragging = false;
     get('action').disabled = get('stop').disabled = get('level').disabled = true;
     stage.layout([]);
@@ -292,6 +294,7 @@ function showLevel(value) {
     const count = devices.filter(d => d.on).length;
     const partial = layout.outputs.some(o => o.selected !== o.total);
     const unavailable = !online || stale || changing || partial || devices.length !== layout.outputs.length;
+    placement.sync(selected.source === 'device' && devices.length === 1 ? devices[0] : null, unavailable);
     const row = target();
     const music = mode === 'music';
     const state = status.playback;
@@ -407,6 +410,25 @@ function showLevel(value) {
     choose();
   };
   get('retry').onclick = () => location.reload();
+
+  async function reloadLayout() {
+    // Recompile the selected display after saving without losing effect drafts.
+    changing = true;
+    render();
+    try {
+      catalog = await request('spaces');
+      stale = false;
+      signature = null;
+      await refresh();
+      chooser(selected.key);
+    } catch (error) {
+      stale = true;
+      fail(error);
+    } finally {
+      changing = false;
+      render();
+    }
+  }
 
   async function poll() {
     if (!catalog || changing || polling || document.hidden || stale || !selected) return;

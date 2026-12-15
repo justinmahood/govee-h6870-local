@@ -39,7 +39,7 @@ header .icon { margin-right: -10px }
 h1 { gap: 8px; margin: 0; letter-spacing: -.045em; font-size: 1.65rem }
 h1 svg { width: 19px; color: var(--muted) }
 #name, #detail, .now strong, .now small { text-overflow: ellipsis; white-space: nowrap; overflow: hidden }
-select { position: absolute; inset: 0; width: 100%; opacity: 0 }
+#choose { position: absolute; inset: 0; width: 100%; opacity: 0 }
 small, #detail, p { display: block; color: var(--muted); font-size: .83rem; line-height: 1.45 }
 #power { width: 48px; height: 48px; flex-shrink: 0; background: var(--surface); border-radius: 50% }
 #power[aria-pressed=true], #power[aria-pressed=mixed], #action { color: #19142d; background: var(--accent); box-shadow: inset 0 1px #ffffff60, 0 0 24px #9f87ff15 }
@@ -193,4 +193,51 @@ dialog button[aria-pressed=true] { box-shadow: inset 0 0 0 1.5px var(--accent); 
 }
 @media (min-width: 800px) {
   #tiles.effects .tile { height: clamp(106px, 14vh, 150px) }
+}
+/* Light placement */
+#positionOpen { margin-left: auto; min-height: 42px; padding-inline: 12px; color: var(--accent); font-size: .86rem }
+#layoutDialog { max-height: 95dvh }
+#positionCount { color: var(--muted); margin-right: auto; font-size: .82rem }
+#positionEditor { border: 0; min-width: 0; padding: 0; margin: 0 }
+#positionEditor small, #positionEditor label { font-size: .78rem; color: var(--muted) }
+#positionEditor small { text-align: center }
+#positionEditor button { min-height: 40px; padding: 0 10px; border-radius: 12px; flex: 1 }
+#positionLight, .coordinates input {
+  background: #10111a; border: 1px solid #ffffff20; color: inherit;
+  border-radius: 12px; min-height: 42px; font-size: 1rem; padding: 6px 8px; min-width: 0;
+}
+#positionLight { width: 100% }
+#positionEditor #positionNext, #positionEditor #positionIdentify { flex: none }
+#positionIdentify { color: var(--accent) }
+.placement-row { display: flex; gap: 8px; align-items: center; margin-bottom: 9px }
+#positionEditor #positionIdentifyHint { text-align: left; margin: 0 0 12px; min-height: 2.9em }
+#positionPlan { padding: 0 16px }
+#positionPlan small { font-size: .7rem; letter-spacing: .08em; text-transform: uppercase }
+#positionFloor {
+  position: relative; touch-action: none; cursor: crosshair; user-select: none; aspect-ratio: 1;
+  width: min(100%, 32dvh, 310px); margin: 12px auto; border: 1px solid #ffffff25; border-radius: 5px;
+  background: linear-gradient(90deg,#ffffff10 1px, transparent 1px) center / 25% 100%,
+              linear-gradient(#ffffff10 1px, transparent 1px) center / 100% 25%, #0e0f1a;
+}
+.position-dot {
+  display: grid; place-items: center; position: absolute; transform: translate(-50%, -50%);
+  width: 26px; height: 26px; background: #444575; border: 1px solid #c1c5ff;
+  border-radius: 50%; color: #fff; font-size: .75rem; cursor: grab;
+}
+.position-dot.active { background: #ffcf7d; color: #342809; border-color: #ffe9bd; box-shadow: 0 0 18px #ffbe6666; z-index: 1 }
+#positionSpace { position: relative; background: #0e0f19; border-radius: 14px; overflow: hidden }
+#positionCanvas { display: block; width: 100%; height: min(38dvh, 365px); touch-action: none; cursor: grab }
+#positionCamera { position: absolute; bottom: 8px; right: 8px }
+#positionHint { margin: 8px 0 3px }
+#positionEditor #positionHeight { flex: 1; min-width: 0; padding: 0; cursor: pointer }
+.coordinates label { display: grid; gap: 4px; flex: 1; min-width: 0 }
+.coordinates input { width: 100%; color: #fff }
+#positionEditor #positionStatus { margin: 12px 0 }
+#positionEditor #positionStatus.problem { color: #ffb499 }
+#positionEditor #positionSave { background: var(--accent); color: #19142d; flex: 1.25 }
+#positionEditor #positionReset { width: 100%; background: transparent; color: var(--muted) }
+.position-dot[data-count]::after {
+  content: "×" attr(data-count); position: absolute; left: 78%; top: -9px; padding: 2px 5px;
+  border-radius: 12px; background: #373750; border: 1px solid #8484ae; color: #fff;
+  font-weight: 600; font-size: .67rem; pointer-events: none;
 }

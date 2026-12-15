@@ -784,10 +784,10 @@ async function exerciseSpaces() {
 
 function homeTransport() {
   const tree = { id: 'group:tree', primary: true, complete: true, name: 'Tree' };
-  const lamp = { id: 'device:lamp', primary: true, complete: true, name: 'Wall' };
+  const lamp = { id: 'device:lamp', primary: true, complete: true, name: 'Wall', source: 'device', device_ids: ['a'] };
   const half = { id: 'half', primary: false, complete: false, name: 'Half' };
   const spaces = [{ id: 'test', display_ids: [tree.id, lamp.id], name: 'Test' }];
-  const devices = [{ id: 'a', brightness: 70, on: true }, { id: 'b', brightness: 90, on: false }];
+  const devices = [{ id: 'a', brightness: 70, on: true, layout_revision: 'layout1' }, { id: 'b', brightness: 90, on: false }];
   const music = { revision: 'music', display_revision: 'display', enabled: true, targets: [{
     id: 'space:test', enabled: true, effect: 'Bass Pulse', connected: true, playback: {}, devices: [],
     client_name: 'Test', speed_mps: 2, origin_id: lamp.id,
@@ -798,6 +798,10 @@ function homeTransport() {
     const body = options.body && JSON.parse(options.body);
     const json = data => ({ ok: true, json: async () => data });
     if (url.endsWith('/devices')) return json({ devices });
+    if (url.endsWith('/devices/a/map')) return json({
+      leds: [0, 1].map(index => ({ x: 0, y: 0, z: 0.5, index })),
+      placement: { labels: ['Left', 'Right'], revision: 'layout1', stale: false },
+    });
     if (url.endsWith('/spaces')) return json({
       displays: [lamp, half, tree], spaces, revision: 'spaces', display_revision: 'display',
       preview_effects: ['Wave', '3D: Spin', '3D: Rings', 'Stream: Rainbow', '3D: Double Helix', '3D: Snow'],
@@ -809,7 +813,7 @@ function homeTransport() {
     if (url.endsWith('/preview')) {
       if (body.effect) return { ok: true, arrayBuffer: async () => new ArrayBuffer(12) };
       const layout = { points: [[0,0,0]], outputs: [{ device_id: 'a', selected: 1, total: url.includes('half') ? 2 : 1 }] };
-      if (url.includes('lamp')) {
+      if (url.includes('lamp') && !window.finishOldSelection) {
         return new Promise(resolve => { window.finishOldSelection = () => resolve(json(layout)); });
       }
       if (body.space_id === 'test' && body.revision === 'spaces') {
@@ -818,6 +822,7 @@ function homeTransport() {
       return json(layout);
     }
     if (body) writes.push({ url, body, method: options.method });
+    if (url.endsWith('/devices/a/layout')) return json({ placement: { revision: 'layout2' } });
     if (url.endsWith('/targets')) return json(music);
     if (url.endsWith('/playback')) {
       if (options.method === 'DELETE') session = { state: 'idle' };
@@ -905,6 +910,29 @@ async function exerciseHome() {
     await ready();
     expect(writes[3].method === 'PUT' && writes[3].body.revision === 'music' &&
       writes[3].body.origin_id === 'device:lamp' && writes[3].body.id === 'space:test', 'named destination');
+    expect(el('positionOpen').hidden, 'space offered device layout');
+    choose('device:lamp');
+    await ready();
+    expect(!el('positionOpen').hidden, 'missing device layout');
+    el('positionOpen').click();
+    await wait(() => !el('positionEditor').hidden);
+    expect(document.querySelector('.position-dot.active').dataset.count === '2', 'overlap count');
+    el('positionNext').click();
+    el('position3D').click();
+    el('positionHeight').value = 0.8;
+    el('positionHeight').dispatchEvent(new Event('input'));
+    expect(writes.length === 4 && !el('positionSave').disabled, 'preview touched output');
+    el('positionIdentify').click();
+    await wait(() => !el('positionIdentify').disabled);
+    const identify = writes.pop();
+    expect(identify.url.endsWith('/devices/a/identify') && identify.body.revision === 'layout1' &&
+      identify.body.index === 1 && identify.method === 'POST', 'identify wrong light');
+    el('positionSave').click();
+    await wait(() => !el('layoutDialog').open);
+    await ready();
+    const position = writes.pop();
+    expect(position.method === 'PUT' && position.body.points[1][2] === 0.8 &&
+      el('choose').value === 'device:lamp', 'save lost revision or selection');
     choose('half');
     await wait(() => el('feedback').textContent.includes('Preview only'));
     expect(el('action').disabled && el('power').disabled && el('level').disabled, 'partial device');

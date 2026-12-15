@@ -9,6 +9,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 import math
 from pathlib import Path
+import time
 from types import MappingProxyType
 from typing import Any, Self, TypedDict, TypeVar
 from uuid import uuid4
@@ -277,6 +278,23 @@ class RuntimeTarget:
     async def map_info(self) -> dict[str, Any]:
         """Read a detached layout in physical LED order, including calibration metadata."""
         return await self._run(lambda target: target.get_map_info())
+
+    async def identify_output(self, index: int, *, revision: str) -> None:
+        """Hold a short identification frame and restore the device even on cancellation."""
+        if not isinstance(self._target, ManagedDevice) or not isinstance(revision, str) or not revision:
+            raise ValueError("Choose a device and its current layout revision")
+        target = self._target
+
+        def identify() -> None:
+            key = self._locked(lambda _: target.begin_identification(revision, index))
+            try:
+                # Hold on the tracked worker without holding a device lock.
+                # A new owner can take over, and cleanup releases only our lease.
+                time.sleep(1.2)
+            finally:
+                target.release_realtime_source(key)
+
+        await self._engine._call(identify)
 
     async def set_layout(self, points: list | tuple | None, *, revision: str) -> dict[str, Any]:
         """Save positions in map order. Pass None to restore driver defaults."""
