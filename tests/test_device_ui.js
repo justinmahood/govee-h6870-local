@@ -1661,6 +1661,9 @@ async function exerciseLightSetup() {
     expect(!el('lightChoices').querySelector('em'), 'name treated as HTML');
     const choose = name => [...rows].find(row => row.textContent === name).querySelector('input').click();
     choose('Lamp 5');
+    el('lightFilter').value = 'added';
+    el('lightFilter').dispatchEvent(new Event('input'));
+    expect([...rows].filter(row => !row.hidden).length === 0, 'search matched Added badge');
     el('lightFilter').value = 'lamp 2';
     el('lightFilter').dispatchEvent(new Event('input'));
     expect([...rows].filter(row => !row.hidden).length === 1, 'search');

@@ -503,6 +503,14 @@ class TestFixtureRoutes(unittest.TestCase):
         self.route.close()
         self.assertEqual(self.areas, [])
 
+    def test_pending_area_with_edited_position_is_left_intact(self):
+        with patch.object(self.bridge, "area", side_effect=hue.HueError("timeout")):
+            with self.assertRaisesRegex(hue.HueError, "timeout"):
+                self.route.select([self.first])
+        self.areas[0]["channels"][0]["position"]["x"] = 0.5
+        self.route.close()
+        self.assertEqual(len(self.areas), 1)
+
     def test_misrouted_area_is_never_returned_for_playback(self):
         with patch.object(self.bridge, "area", wraps=self.bridge.area) as read:
             def wrong(area_id):

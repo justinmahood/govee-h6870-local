@@ -77,3 +77,14 @@ class TestAreaUpgrade(unittest.TestCase):
         hue_upgrade.retire_area_devices(self.config)
         self.assertEqual(self.read("devices.json"), [self.tree, self.other])
         self.assertEqual(self.read("hue-area-backup.json"), self.original)
+
+    def test_null_offsets_and_placements_do_not_abort_upgrade(self):
+        groups = [dict(g, offsets=None) if g["id"] == "mixed" else g for g in self.original["groups.json"]]
+        spaces = {"version": 1, "spaces": [
+            dict(s, placements=None) if s["name"] == "Show" else s for s in self.original["spaces.json"]["spaces"]
+        ]}
+        (self.root / "groups.json").write_text(json.dumps(groups))
+        (self.root / "spaces.json").write_text(json.dumps(spaces))
+        hue_upgrade.retire_area_devices(self.config)
+        self.assertEqual(self.read("groups.json")[1]["offsets"], {})
+        self.assertEqual(self.read("spaces.json")["spaces"][1]["placements"], {})

@@ -38,7 +38,7 @@ def retire_area_devices(config: EngineConfig) -> None:
         if members == group["member_ids"]:
             remaining.append(group)
         elif members:
-            offsets = {k: v for k, v in group.get("offsets", {}).items() if k in members}
+            offsets = {k: v for k, v in (group.get("offsets") or {}).items() if k in members}
             remaining.append({**group, "member_ids": members, "offsets": offsets})
         else:
             obsolete.add("group:" + group["id"])
@@ -52,7 +52,7 @@ def retire_area_devices(config: EngineConfig) -> None:
         if ids == space["display_ids"]:
             kept.append(space)
         elif len(ids) >= 2:
-            placements = {k: v for k, v in space.get("placements", {}).items() if k in ids}
+            placements = {k: v for k, v in (space.get("placements") or {}).items() if k in ids}
             kept.append({**space, "display_ids": ids, "placements": placements})
 
     changes = [
