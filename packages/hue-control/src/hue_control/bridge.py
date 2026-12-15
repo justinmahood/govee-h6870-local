@@ -53,13 +53,17 @@ def _request(host: str, method: str, path: str, body: dict | None = None,
     # Trust the first, button-authorized connection. All subsequent requests
     # must verify that same certificate before sending even the headers.
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
     conn = http.client.HTTPSConnection(host, context=context, timeout=4)
     conn.auto_open = False
     try:
         conn.connect()
-        fingerprint = hashlib.sha256(conn.sock.getpeercert(binary_form=True)).hexdigest()
+        cert = conn.sock.getpeercert(binary_form=True) if conn.sock is not None else None
+        if not cert:
+            raise HueError("Hue Bridge did not present a TLS certificate")
+        fingerprint = hashlib.sha256(cert).hexdigest()
         headers = {"Content-Type": "application/json"}
         if pairing is not None:
             if not hmac.compare_digest(fingerprint, pairing.fingerprint):
@@ -171,15 +175,20 @@ class HueBridge:
             raise HueError("Invalid Hue Entertainment area or light mapping") from None
 
     def area(self, area_id: str, *, require_idle_bridge: bool = False) -> Area:
-        areas = self.areas()
-        if require_idle_bridge and any(area.active for area in areas):
+        resources = self._resource("entertainment_configuration")
+        if require_idle_bridge and any(r.get("status") == "active" for r in resources):
             raise HueError("Hue Entertainment is in use")
-        for area in areas:
-            if area.id == area_id:
-                if not area.channels or not area.light_ids:
-                    raise HueError("Hue Entertainment area has no usable lights")
-                return area
-        raise HueError("Hue Entertainment area not found")
+        raw = next((r for r in resources if r.get("id") == area_id), None)
+        if raw is None:
+            raise HueError("Hue Entertainment area not found")
+        try:
+            fallback = self._service_lights() if not raw.get("light_services") else {}
+            parsed = _parse_area(raw, fallback)
+        except (AttributeError, TypeError, KeyError, ValueError, OverflowError):
+            raise HueError("Invalid Hue Entertainment area or light mapping") from None
+        if not parsed.channels or not parsed.light_ids:
+            raise HueError("Hue Entertainment area has no usable lights")
+        return parsed
 
     def _check_idle(self, area: Area, *, streaming: bool = False) -> None:
         current = self.area(area.id, require_idle_bridge=streaming)
@@ -219,6 +228,14 @@ class HueBridge:
         return owner
 
     def stop(self, area: Area, owner: str) -> None:
-        current = self.area(area.id)
-        if current.active and current.owner and current.owner == owner:
-            self._resource(f"entertainment_configuration/{_id(area.id)}", {"action": "stop"})
+        area_id = _id(area.id)
+        resources = self._resource(f"entertainment_configuration/{area_id}")
+        if len(resources) != 1:
+            raise HueError("Hue Bridge returned invalid Entertainment area status")
+        raw = resources[0]
+        status = raw.get("status")
+        streamer = raw.get("active_streamer")
+        if status not in ("active", "inactive") or (streamer is not None and not isinstance(streamer, dict)):
+            raise HueError("Hue Bridge returned invalid Entertainment area status")
+        if owner and status == "active" and isinstance(streamer, dict) and streamer.get("rid") == owner:
+            self._resource(f"entertainment_configuration/{area_id}", {"action": "stop"})

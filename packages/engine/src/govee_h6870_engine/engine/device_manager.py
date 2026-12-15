@@ -547,7 +547,12 @@ class ManagedDevice:
             with self._io_lock:
                 if not pacer.stopped:
                     self._output.ensure_stream(self.brightness)
-                    if not pacer.stopped:
+                    if pacer.stopped:
+                        try:
+                            self._output.stop_stream()
+                        except OSError as exc:
+                            _LOGGER.warning("Could not stop %s stream after cancel: %s", self.id, exc)
+                    else:
                         self._output.write_frame(leds)
             return 0.0
 
@@ -1334,11 +1339,19 @@ class ManagedDevice:
         self._command_check = None
         self._speech_override = None
         self._clear_owner()
+        thread = self._stream_thread
         try:
             self._stop_stream()
+        except TimeoutError:
+            _LOGGER.warning("Timed out waiting for %s stream worker during close; waiting for I/O lock", self.id)
         finally:
-            with self._io_lock:
-                self._output.close()
+            try:
+                with self._io_lock:
+                    self._output.close()
+            finally:
+                if thread is not None and thread.is_alive():
+                    thread.join(timeout=1.5)
+                self._stream_thread = None
 
 
 # Preserve direct construction and isinstance checks for existing applications.

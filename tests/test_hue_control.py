@@ -2,10 +2,13 @@
 
 import hashlib
 import http.client
+import importlib
 from importlib.util import find_spec
+import io
 import json
 import os
 from pathlib import Path
+import ssl
 import sys
 import tempfile
 import threading
@@ -94,6 +97,32 @@ class TestPairing(unittest.TestCase):
             hue.Pairing(HOST, KEY.fingerprint, "key\r\n", KEY.clientkey)
         self.conn.connect.assert_not_called()
 
+    def test_tls_floor_and_missing_peer_certificate(self):
+        https = http.client.HTTPSConnection
+        for cert in (None, b""):
+            self.conn.sock.getpeercert.return_value = cert
+            with self.assertRaisesRegex(hue.HueError, "certificate"):
+                hue.HueBridge(KEY).areas()
+            context = https.call_args.kwargs["context"]
+            self.assertEqual(context.minimum_version, ssl.TLSVersion.TLSv1_2)
+        self.conn.request.assert_not_called()
+
+    def test_cli_pair_prints_fingerprint_without_secrets(self):
+        self.response.read.return_value = json.dumps([{"success": {
+            "username": KEY.username, "clientkey": KEY.clientkey,
+        }}]).encode()
+        cli = importlib.import_module(f"{hue.__name__}.__main__")
+        path = Path(self.enterContext(tempfile.TemporaryDirectory())) / "hue-pairing.json"
+        stdout = io.StringIO()
+        with patch.object(sys, "argv", ["hue_control", "--file", str(path), "pair", HOST]), \
+                patch.object(sys, "stdout", stdout):
+            cli.main()
+        output = stdout.getvalue()
+        self.assertIn(str(path), output)
+        self.assertIn(KEY.fingerprint, output)
+        self.assertNotIn(KEY.username, output)
+        self.assertNotIn(KEY.clientkey, output)
+
 
 class TestHueArea(unittest.TestCase):
     def setUp(self):
@@ -112,6 +141,9 @@ class TestHueArea(unittest.TestCase):
             if "action" in body:
                 self.resources[0].update(status="active", active_streamer={"rid": "ours"})
             data = [{"rid": path.split("/")[-1]}]
+        elif path.startswith("/clip/v2/resource/entertainment_configuration/"):
+            area_id = path.rsplit("/", 1)[-1]
+            data = [r for r in self.resources if r.get("id") == area_id]
         else:
             data = self.devices if path.endswith("/device") else self.resources
         return {"errors": [], "data": data}, KEY.fingerprint, None
@@ -218,3 +250,74 @@ class TestHueArea(unittest.TestCase):
         self.resources[0]["active_streamer"]["rid"] = "someone else"
         stream.close()
         self.assertEqual(len(self.puts), 1)
+
+    def test_area_ignores_unrelated_broken_areas(self):
+        broken_unmappable = {
+            "id": OTHER, "metadata": {"name": "Broken"}, "status": "inactive",
+            "channels": [
+                {"channel_id": 0, "position": {"x": float("nan"), "y": 0, "z": 0},
+                 "members": [{"service": {"rid": "multi-light-svc", "rtype": "entertainment"}}]},
+            ],
+        }
+        self.resources = [room(), broken_unmappable]
+        area = self.bridge.area(ROOM, require_idle_bridge=True)
+        self.assertEqual(area.id, ROOM)
+        self.assertEqual(area.light_ids, (BULB, STRIP))
+        broken_unmappable["status"] = "active"
+        with self.assertRaisesRegex(hue.HueError, "in use"):
+            self.bridge.area(ROOM, require_idle_bridge=True)
+        self.assertEqual(self.bridge.area(ROOM).id, ROOM)
+
+        # Target area using device-service fallback still succeeds alongside a broken unrelated area.
+        broken_unmappable["status"] = "inactive"
+        del self.resources[0]["light_services"]
+        self.devices = [
+            {"services": [{"rtype": "entertainment", "rid": "lamp"}, {"rtype": "light", "rid": BULB}]},
+            {"services": [{"rtype": "entertainment", "rid": "bar"}, {"rtype": "light", "rid": STRIP}]},
+            {"services": [{"rtype": "entertainment", "rid": "multi-light-svc"},
+                          {"rtype": "light", "rid": BULB}, {"rtype": "light", "rid": STRIP}]},
+        ]
+        self.assertEqual(self.bridge.area(ROOM).light_ids, (BULB, STRIP))
+
+    def test_stop_ignores_removed_lights_and_unrelated_areas(self):
+        stream = self.stream()
+        area = self.bridge.area(ROOM)
+        stream.open()
+        self.resources[0]["channels"] = []
+        self.resources[0]["light_services"] = []
+        self.resources.append({
+            "id": OTHER, "metadata": {"name": "Broken"}, "status": "inactive",
+            "channels": [{"channel_id": -1, "position": {"x": 2, "y": 0, "z": 0}, "members": []}],
+        })
+        stream.close()
+        self.assertEqual(self.puts, [
+            (f"/clip/v2/resource/entertainment_configuration/{ROOM}", {"action": "start"}),
+            (f"/clip/v2/resource/entertainment_configuration/{ROOM}", {"action": "stop"}),
+        ])
+        self.puts.clear()
+        self.resources[0]["status"] = "inactive"
+        self.bridge.stop(area, "ours")
+        self.assertEqual(self.puts, [])
+        self.resources[0]["status"] = "active"
+        self.resources[0]["active_streamer"] = {"rid": "someone else"}
+        self.bridge.stop(area, "ours")
+        self.assertEqual(self.puts, [])
+        self.resources.clear()
+        with self.assertRaisesRegex(hue.HueError, "invalid Entertainment area status"):
+            self.bridge.stop(area, "ours")
+
+    def test_stream_write_and_close_sanitize_sender_errors(self):
+        stream = self.stream()
+        stream.open()
+        self.sender.send_colors.side_effect = RuntimeError(f"dtls failure {KEY.clientkey}")
+        with self.assertRaisesRegex(hue.HueError, "frame send") as raised:
+            stream.write([(255, 0, 0), (0, 255, 0), (0, 0, 255)])
+        self.assertNotIn(KEY.clientkey, str(raised.exception))
+        self.sender.disconnect.side_effect = RuntimeError(f"disconnect failure {KEY.username}")
+        with self.assertRaisesRegex(hue.HueError, "disconnect") as raised:
+            stream.close()
+        self.assertNotIn(KEY.username, str(raised.exception))
+        self.assertFalse(stream.connected)
+        self.assertEqual([body for _, body in self.puts], [{"action": "start"}, {"action": "stop"}])
+        stream.close()
+        self.assertEqual(self.sender.disconnect.call_count, 1)
