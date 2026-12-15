@@ -79,6 +79,8 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
         path = "/api/displays"
         async with self.client() as client:
             initial = await (await client.get(path)).json()
+            self.assertEqual(initial["items"], (await (await client.get("/api/spaces")).json())["displays"])
+            self.assertEqual(initial["items"][0]["source"], "device")
             keys = initial["devices"][0]["outputs"]
             request = dict(revision=initial["revision"], name="Left", kind="point",
                            outputs=keys[:1], points=[[0, 0, 0]])

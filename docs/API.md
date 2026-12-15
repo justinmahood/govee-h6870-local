@@ -103,10 +103,15 @@ X and Y range from −1 to 1 and Z from 0 to 1. Success returns the updated map 
 | Field | Meaning |
 | --- | --- |
 | `revision` | Opaque token for the current inventory, source geometry and saved displays. |
+| `items` | All displays in a common format. This is the same list as `GET /api/spaces` → `displays`. |
 | `devices` | Automatic layouts named `device:<id>`. The arrays `outputs`, `points` and `labels` follow device frame order. An empty `outputs` array means the driver lacks stable bindings. |
 | `groups` | Live displays keyed by `group:<id>` in render order, including any active joint camera map. Use these IDs directly for preview, playback and space membership. |
 | `displays` | Saved layouts with IDs and zero-based `missing` indices for unresolved outputs. |
 | `preview_effects`, `preview_fps` | Available preview names and the playback rate of a preview clip. |
+
+Use `items` to build a picker. Each entry includes `id`, `name`, geometry `kind`, sample `count`, `source` (device, group or saved), `automatic`, ordered `device_ids`, a `missing` count and conflicting display IDs in `conflicts`. The `complete` flag means the display covers every output on the devices it uses. Automatic music requires complete coverage across its selection and permission from each device.
+
+Show `primary` entries first. A live group takes precedence over an exact copy and its individual devices. A complete saved layout can also stand in for its devices. Keep the other entries available, especially when editing a space. Always resolve saved references by ID, even when the display is secondary. The three detailed arrays remain available for editing geometry.
 
 Create with `POST /api/displays`. The request below uses placeholders for the catalog revision and one opaque output ID. Take both from the same catalog.
 

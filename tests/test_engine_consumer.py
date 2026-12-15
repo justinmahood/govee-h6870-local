@@ -108,6 +108,55 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             await runtime.delete_display(key, revision=missing["revision"])
             self.assertIn("wall", runtime.devices)
 
+    async def test_display_list_is_shared_by_spaces_and_music_and_preserves_alternate_geometry(self):
+        self.config.devices.extend({"driver": "virtual", "device_id": key, "pixel_count": n}
+                                   for key, n in (("other", 3), ("area", 10)))
+        async with engine.EngineRuntime(self.config) as runtime:
+            group = await runtime.create_group(name="Tree", member_ids=["desk", "other"])
+            catalog = await runtime.display_catalog()
+            tree, = catalog["groups"]
+            saved = await runtime.save_display(dict(name="Older map", kind="cloud", outputs=tree["outputs"][::-1],
+                                                    points=tree["points"][::-1]), revision=catalog["revision"])
+            copy = saved["display_id"]
+            items = {d["id"]: d for d in saved["items"]}
+            self.assertEqual(items[tree["id"]]["device_ids"], ["desk", "other"])
+            self.assertEqual(items[copy]["source"], "saved")
+            self.assertEqual(items[copy]["device_ids"], ["other", "desk"])
+            self.assertTrue(items[copy]["complete"])
+            self.assertEqual({k for k, d in items.items() if d["primary"]}, {tree["id"], "device:area"})
+            self.assertEqual(set(items[tree["id"]]["conflicts"]), {"device:other", "device:desk", copy})
+            spaces = await runtime.space_catalog()
+            self.assertEqual(spaces["displays"], saved["items"])
+            music = await runtime.music_catalog()
+            self.assertEqual({r["id"] for r in music["targets"] if r["default_enabled"]},
+                             {tree["id"], "device:area"})
+            test = await runtime.save_space(dict(name="Test", display_ids=[copy, "device:area"]),
+                                            revision=spaces["revision"])
+            before = await runtime.compile_space(test["space_id"])
+            await group.remove()
+            after = await runtime.compile_space(test["space_id"])
+            self.assertEqual((before.routes, before.points), (after.routes, after.points))
+            self.assertEqual(after.spans[0][0], copy)
+            primary = {d["id"] for d in (await runtime.display_catalog())["items"] if d["primary"]}
+            self.assertEqual(primary, {copy, "device:area"})
+
+    async def test_partial_or_missing_display_never_hides_the_whole_device(self):
+        async with engine.EngineRuntime(self.config) as runtime:
+            catalog = await runtime.display_catalog()
+            outputs = catalog["devices"][0]["outputs"]
+            saved = await runtime.save_display(dict(name="Tip", kind="point", outputs=outputs[:1],
+                                                    points=[[0, 0, 0]]), revision=catalog["revision"])
+            device, tip = saved["items"]
+            self.assertTrue(device["primary"] and device["complete"])
+            self.assertTrue(tip["primary"])
+            self.assertFalse(tip["complete"])
+            self.assertEqual(tip["conflicts"], [device["id"]])
+            await runtime.devices["desk"].remove()
+            missing, = (await runtime.display_catalog())["items"]
+            self.assertEqual(missing["missing"], 1)
+            self.assertFalse(missing["complete"])
+            self.assertEqual(missing["device_ids"], [])
+
     async def test_spaces_keep_ordered_references_and_do_not_claim_light_outputs(self):
         self.config.devices.append({"driver": "virtual", "device_id": "wall", "pixel_count": 3})
         path = self.config.data_dir / "spaces.json"

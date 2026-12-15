@@ -15,7 +15,7 @@ from ..rendering.spatial import EffectRenderer, traveling_wave
 from .config import atomic_write_json
 from .displays import (
     PREVIEW_EFFECTS, PREVIEW_FPS, DisplayPlan, DisplayStore, catalog_digest, compile_plan, preview_clip,
-    resolve_displays,
+    display_definitions, resolve_displays,
 )
 from .placement import LayoutConflictError
 
@@ -128,23 +128,6 @@ def _status(catalog: dict, row: dict) -> dict:
     return {**row, "issue": None}
 
 
-def _choices(catalog: dict) -> list[dict]:
-    """Report physical overlap across devices, live groups and independent copies."""
-    choices = catalog["devices"] + catalog["groups"] + catalog["displays"]
-    owners: dict[str, list[str]] = {}
-    conflicts: dict[str, set[str]] = {d["id"]: set() for d in choices}
-    for d in choices:
-        for key in d["outputs"]:
-            peers = owners.setdefault(key, [])
-            for other in peers:
-                conflicts[d["id"]].add(other)
-                conflicts[other].add(d["id"])
-            peers.append(d["id"])
-    return [{"id": d["id"], "name": d["name"], "kind": d["kind"], "count": len(d["points"]),
-             "automatic": ":" in d["id"], "missing": len(d.get("missing", [])),
-             "conflicts": sorted(conflicts[d["id"]])} for d in choices]
-
-
 class SpaceStore:
     """The display store serializes both catalogs. Space writes never rewrite a display."""
 
@@ -175,7 +158,7 @@ class SpaceStore:
         return {"revision": self._revision(catalog, rows), "display_revision": catalog["revision"],
                 "preview_effects": [WAVE, *PREVIEW_EFFECTS], "wave_effect": WAVE, "preview_fps": PREVIEW_FPS,
                 "music_effects": list(SpatialMusicRenderer.EFFECTS), "pulse_effect": SpatialMusicRenderer.PULSE,
-                "displays": _choices(catalog), "spaces": [_status(catalog, row) for row in rows]}
+                "displays": catalog["items"], "spaces": [_status(catalog, row) for row in rows]}
 
     def catalog(self) -> dict:
         with self.displays.snapshot() as catalog:
@@ -187,13 +170,7 @@ class SpaceStore:
             spaces = self._read()
             revision = self._revision(catalog, spaces)
         devices = catalog["devices"]
-        groups = catalog["groups"]
-        named = catalog["displays"]
-        by_id = {d["id"]: d for d in devices + groups + named}
-        # A live group takes precedence over an exact copy, but a saved space
-        # still resolves its original display ID and saved coordinates.
-        grouped = {frozenset(d["outputs"]) for d in groups}
-        assigned = {k for d in groups for k in d["outputs"]}
+        by_id = display_definitions(catalog)
         modes = {d.id: d.sync_source for d in self.displays.manager.ordered_devices()}
         names = {d["device_id"]: d["name"] for d in devices}
         targets = []
@@ -213,19 +190,17 @@ class SpaceStore:
                                     "sync_source": modes.get(device_id, "off")})
             except ValueError as exc:
                 issue = str(exc)
-            if not issue and kind == "display":
-                assigned.update(row["outputs"])
             targets.append({"id": key, "name": row["name"], "kind": kind,
                             "default_enabled": visible and not issue, "issue": issue, "devices": members,
                             "display_ids": ids, "signature": catalog_digest(
                                 [selection, [by_id.get(k) for k in ids]])})
 
-        for group in groups:
-            append(group, "group", True)
-        for display in named:
-            append(display, "display", frozenset(display["outputs"]) not in grouped)
-        for device in devices:
-            append(device, "device", assigned.isdisjoint(device["outputs"]))
+        # Keep legacy music kinds and ordering for paired clients. Eligibility
+        # still depends on the whole selection, including partial displays in spaces.
+        for source, kind in (("group", "group"), ("saved", "display"), ("device", "device")):
+            for item in catalog["items"]:
+                if item["source"] == source:
+                    append(item, kind, item["primary"])
         for space in spaces:
             append(space, "space", True)
         return {"targets": targets, "revision": revision, "effects": list(SpatialMusicRenderer.EFFECTS)}
