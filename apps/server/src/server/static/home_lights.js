@@ -30,7 +30,8 @@ async function setupLightPicker(request, refresh) {
     const value = filter.value.trim().toLocaleLowerCase();
     let found = false;
     for (const row of list.children) {
-      row.hidden = !row.textContent.toLocaleLowerCase().includes(value);
+      const label = (row.querySelector('span')?.textContent || '').toLocaleLowerCase();
+      row.hidden = !label.includes(value);
       if (!row.hidden) found = true;
     }
     message.textContent = found ? '' : 'No lights match your search.';

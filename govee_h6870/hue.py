@@ -134,6 +134,10 @@ def register_hue_fixtures(
                     raise HueError("Selected Hue light has no verified single-channel color renderer")
                 return light
 
+        def invalidate() -> None:
+            with lock:
+                inventory.pop(config.device_id, None)
+
         def set_light(**settings) -> None:
             bridge.set_light(resolve(), **settings)
 
@@ -142,7 +146,7 @@ def register_hue_fixtures(
         if not config.restored:
             resolve()
         layout = DisplayLayout("point", ((0, 0, 0.5),), output_ids=(config.device_id,), labels=(config.name,))
-        return _HueDriver(FixtureStream(session, resolve), set_light, layout, config.reverse)
+        return _HueDriver(FixtureStream(session, resolve, invalidate=invalidate), set_light, layout, config.reverse)
 
     registry.register("hue_light", create, label="Philips Hue", validate=validate, candidates=candidates,
                       default_sync_source="sendspin_targets",

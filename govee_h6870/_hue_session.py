@@ -131,9 +131,11 @@ class HueSession:
 class FixtureStream:
     """Per-device view of the bridge session. The engine serializes this handle."""
 
-    def __init__(self, session: HueSession, resolve: Callable[[], Fixture]):
+    def __init__(self, session: HueSession, resolve: Callable[[], Fixture],
+                 invalidate: Callable[[], None] | None = None):
         self._session = session
         self._resolve = resolve
+        self._invalidate = invalidate
         self._light: Fixture | None = None
 
     @property
@@ -147,7 +149,12 @@ class FixtureStream:
 
     def open(self, *, force: bool = False) -> None:
         light = self._resolve()
-        self._session.join(light, force)
+        try:
+            self._session.join(light, force)
+        except HueError:
+            if self._invalidate is not None:
+                self._invalidate()
+            raise
         self._light = light
 
     def write(self, frame: Frame, brightness: int) -> None:

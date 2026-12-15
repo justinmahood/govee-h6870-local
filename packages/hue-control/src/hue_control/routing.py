@@ -47,7 +47,8 @@ class FixtureRoute:
             if current is not None:
                 if current.active:
                     raise HueError("Managed Hue area is still in use")
-                if current.name == name and _order(current, lights):
+                if (current.name == name and _order(current, lights)
+                        and all(ch.position == (0.0, 0.0, 0.0) for ch in current.channels)):
                     self._owned = current
             self._pending = None
         if self._owned is None:

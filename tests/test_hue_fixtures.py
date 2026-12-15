@@ -287,3 +287,28 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(desk.connected)
         desk.close()
         self.assertEqual(session._route.close.call_count, 2)
+
+    async def test_stale_renderer_cache_invalidates_and_recovers_on_retry(self):
+        from govee_h6870.engine import DriverConfig, DriverRegistry, StreamUnavailableError
+        from govee_h6870.hue import _device_id, register_hue_fixtures
+
+        updated_desk = replace(DESK, renderer=str(UUID(int=99)))
+        updated_area = hue.Area(
+            str(UUID(int=89)), "Updated",
+            (hue.Channel(0, (0, 0, 0), ((updated_desk.renderer, 0),)),),
+            (DESK.id,), False, None,
+        )
+        registry = DriverRegistry()
+        register_hue_fixtures(registry, self.bridge, [DESK.id])
+        driver = registry._lookup("hue_light")[0](
+            DriverConfig(driver="hue_light", device_id=_device_id(DESK.id), name="Desk", sku="")
+        )
+        # Simulate the Bridge changing the light's entertainment renderer UUID.
+        self.bridge.fixtures.return_value = (updated_desk,)
+        self.bridge.areas.return_value = (updated_area,)
+        with self.assertRaises(StreamUnavailableError):
+            driver.ensure_stream(80)
+        # Cache was invalidated on failure so the next retry picks up the new renderer.
+        driver.ensure_stream(80)
+        self.bridge.start.assert_called_once_with(updated_area)
+        driver.close()
