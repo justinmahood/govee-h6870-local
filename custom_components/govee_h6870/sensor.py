@@ -11,12 +11,12 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import EntityCategory
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
 from .coordinator import GoveeH6870Client
-from .entity import H6870EngineEntity
+from .entity import H6870EngineEntity, register_display_entities
 
 _MODE_OPTIONS = ["off", "color", "white", "scene", "stream", "music", "ddp", "designer", "mapper"]
 _MODE_ICONS = {
@@ -59,28 +59,19 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     client: GoveeH6870Client = hass.data[DOMAIN][entry.entry_id]
-    known: set[str] = set()
 
-    def _add_for_device(dev_id: str) -> None:
-        if dev_id not in known:
-            known.add(dev_id)
-            async_add_entities(
-                [
-                    H6870ModeSensor(client, dev_id),
-                    H6870DdpFpsSensor(client, dev_id),
-                    H6870MusicStatusSensor(client, dev_id),
-                    H6870GeometryMapSensor(client, dev_id),
-                ]
-            )
+    def sensors(row: dict[str, Any]) -> list[SensorEntity]:
+        if row["kind"] != "device":
+            return []
+        key = row["id"]
+        return [
+            H6870ModeSensor(client, key),
+            H6870DdpFpsSensor(client, key),
+            H6870MusicStatusSensor(client, key),
+            H6870GeometryMapSensor(client, key),
+        ]
 
-    for dev_id in list(client.devices):
-        _add_for_device(dev_id)
-
-    @callback
-    def _on_new_device(dev: dict[str, Any]) -> None:
-        _add_for_device(dev["id"])
-
-    entry.async_on_unload(client.add_new_device_listener(_on_new_device))
+    register_display_entities(client, entry, async_add_entities, sensors)
 
 
 class H6870ModeSensor(H6870EngineEntity, SensorEntity):
@@ -90,9 +81,9 @@ class H6870ModeSensor(H6870EngineEntity, SensorEntity):
     _attr_options = _MODE_OPTIONS
     _attr_translation_key = "active_mode"
 
-    def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
-        super().__init__(client, device_id)
-        self._attr_unique_id = f"{device_id}_mode"
+    def __init__(self, client: GoveeH6870Client, display_id: str) -> None:
+        super().__init__(client, display_id)
+        self._attr_unique_id = f"{self._registry_id}_mode"
 
     @property
     def icon(self) -> str:
@@ -100,14 +91,14 @@ class H6870ModeSensor(H6870EngineEntity, SensorEntity):
 
     @property
     def native_value(self) -> str | None:
-        mode = self._dev.get("mode")
+        mode = self._display.get("mode")
         return str(mode) if mode in _MODE_OPTIONS else None
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         return {
-            "effect": self._dev.get("effect") or None,
-            "ip": self._dev.get("ip"),
+            "effect": self._display.get("effect") or None,
+            "ip": self._display.get("ip"),
         }
 
 
@@ -121,13 +112,13 @@ class H6870DdpFpsSensor(H6870EngineEntity, SensorEntity):
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_suggested_display_precision = 1
 
-    def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
-        super().__init__(client, device_id)
-        self._attr_unique_id = f"{device_id}_ddp_fps"
+    def __init__(self, client: GoveeH6870Client, display_id: str) -> None:
+        super().__init__(client, display_id)
+        self._attr_unique_id = f"{self._registry_id}_ddp_fps"
 
     @property
     def native_value(self) -> float:
-        return float(self._dev.get("ddp_fps", 0.0))
+        return float(self._display.get("ddp_fps", 0.0))
 
 
 class H6870MusicStatusSensor(H6870EngineEntity, SensorEntity):
@@ -137,9 +128,9 @@ class H6870MusicStatusSensor(H6870EngineEntity, SensorEntity):
     _attr_options = _SYNC_STATUS_OPTIONS
     _attr_translation_key = "live_sync_status"
 
-    def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
-        super().__init__(client, device_id)
-        self._attr_unique_id = f"{device_id}_music_status"
+    def __init__(self, client: GoveeH6870Client, display_id: str) -> None:
+        super().__init__(client, display_id)
+        self._attr_unique_id = f"{self._registry_id}_music_status"
 
     @property
     def icon(self) -> str:
@@ -147,21 +138,21 @@ class H6870MusicStatusSensor(H6870EngineEntity, SensorEntity):
 
     @property
     def native_value(self) -> str:
-        sync_source = str(self._dev.get("sync_source") or "sendspin")
+        sync_source = str(self._display.get("sync_source") or "sendspin")
         if sync_source == "off":
             return "disabled"
         sp = self._client.sendspin
         wled = self._client.wled
-        if float(self._dev.get("ddp_fps", 0.0)) > 0:
+        if float(self._display.get("ddp_fps", 0.0)) > 0:
             return "ddp_live"
-        if self._dev.get("mode") == "music" and str(self._dev.get("effect", "")).startswith("Sendspin · "):
+        if self._display.get("mode") == "music" and str(self._display.get("effect", "")).startswith("Sendspin · "):
             return "sendspin_streaming"
         if sync_source == "sendspin_targets":
             return "sendspin_ready" if sp.get("enabled") else "disabled"
         if sync_source == "sendspin" and sp.get("streaming"):
             return "sendspin_streaming"
         if wled.get("audiosync_streaming") or (
-            self._dev.get("mode") == "music" and str(self._dev.get("effect", "")).startswith("WLED Sync:")
+            self._display.get("mode") == "music" and str(self._display.get("effect", "")).startswith("WLED Sync:")
         ):
             return "wled_audiosync"
         if sync_source == "sendspin" and sp.get("connected"):
@@ -189,8 +180,8 @@ class H6870MusicStatusSensor(H6870EngineEntity, SensorEntity):
             "wled_enabled": bool(wled.get("enabled", False)),
             "wled_http_port": wled.get("http_port"),
             "audiosync_streaming": bool(wled.get("audiosync_streaming", False)),
-            "ddp_fps": float(self._dev.get("ddp_fps", 0.0)),
-            "sync_source": self._dev.get("sync_source"),
+            "ddp_fps": float(self._display.get("ddp_fps", 0.0)),
+            "sync_source": self._display.get("sync_source"),
         }
 
 
@@ -202,9 +193,9 @@ class H6870GeometryMapSensor(H6870EngineEntity, SensorEntity):
     _attr_options = ["cone", "camera", "driver"]
     _attr_translation_key = "geometry_map"
 
-    def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
-        super().__init__(client, device_id)
-        self._attr_unique_id = f"{device_id}_geometry_map"
+    def __init__(self, client: GoveeH6870Client, display_id: str) -> None:
+        super().__init__(client, display_id)
+        self._attr_unique_id = f"{self._registry_id}_geometry_map"
 
     @property
     def icon(self) -> str:
@@ -212,6 +203,6 @@ class H6870GeometryMapSensor(H6870EngineEntity, SensorEntity):
 
     @property
     def native_value(self) -> str:
-        if self._dev.get("has_camera_map"):
+        if self._display.get("has_camera_map"):
             return "camera"
-        return "driver" if self._dev.get("display_type") in ("point", "strip", "area") else "cone"
+        return "driver" if self._display.get("display_type") in ("point", "strip", "area") else "cone"

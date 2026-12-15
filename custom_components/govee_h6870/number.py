@@ -7,12 +7,12 @@ from typing import Any
 from homeassistant.components.number import NumberEntity, NumberMode
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import PERCENTAGE, EntityCategory, UnitOfTime
-from homeassistant.core import HomeAssistant, callback
+from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
 from .coordinator import GoveeH6870Client
-from .entity import H6870BaseEntity, H6870GroupBaseEntity, H6870HubEntity
+from .entity import H6870BaseEntity, H6870HubEntity, register_display_entities
 
 
 async def async_setup_entry(
@@ -23,41 +23,18 @@ async def async_setup_entry(
     client: GoveeH6870Client = hass.data[DOMAIN][entry.entry_id]
     async_add_entities([H6870MusicLatencyNumber(client, entry.entry_id)])
 
-    known: set[str] = set()
-    known_groups: set[str] = set()
+    def numbers(row: dict[str, Any]) -> list[NumberEntity]:
+        key = row["id"]
+        entities: list[NumberEntity] = [H6870SpeedNumber(client, key)]
+        if row["kind"] == "device":
+            entities.extend([
+                H6870FpsNumber(client, key),
+                H6870MusicSensitivityNumber(client, key),
+                H6870MusicSmoothingNumber(client, key),
+            ])
+        return entities
 
-    def _add_for_device(dev_id: str) -> None:
-        if dev_id not in known:
-            known.add(dev_id)
-            async_add_entities(
-                [
-                    H6870SpeedNumber(client, dev_id),
-                    H6870FpsNumber(client, dev_id),
-                    H6870MusicSensitivityNumber(client, dev_id),
-                    H6870MusicSmoothingNumber(client, dev_id),
-                ]
-            )
-
-    def _add_for_group(grp_id: str) -> None:
-        if grp_id not in known_groups:
-            known_groups.add(grp_id)
-            async_add_entities([H6870GroupSpeedNumber(client, grp_id)])
-
-    for dev_id in list(client.devices):
-        _add_for_device(dev_id)
-    for grp_id in list(client.groups):
-        _add_for_group(grp_id)
-
-    @callback
-    def _on_new_device(dev: dict[str, Any]) -> None:
-        _add_for_device(dev["id"])
-
-    @callback
-    def _on_new_group(grp: dict[str, Any]) -> None:
-        _add_for_group(grp["id"])
-
-    entry.async_on_unload(client.add_new_device_listener(_on_new_device))
-    entry.async_on_unload(client.add_new_group_listener(_on_new_group))
+    register_display_entities(client, entry, async_add_entities, numbers)
 
 
 class H6870SpeedNumber(H6870BaseEntity, NumberEntity):
@@ -70,16 +47,16 @@ class H6870SpeedNumber(H6870BaseEntity, NumberEntity):
     _attr_native_step = 1
     _attr_mode = NumberMode.SLIDER
 
-    def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
-        super().__init__(client, device_id)
-        self._attr_unique_id = f"{device_id}_speed"
+    def __init__(self, client: GoveeH6870Client, display_id: str) -> None:
+        super().__init__(client, display_id)
+        self._attr_unique_id = f"{self._registry_id}_speed"
 
     @property
     def native_value(self) -> float:
-        return float(self._dev.get("speed", 50))
+        return float(self._display.get("speed", 50))
 
     async def async_set_native_value(self, value: float) -> None:
-        await self._client.async_send_command(self._device_id, {"speed": int(value)})
+        await self._client.async_send_display_command(self._display_id, {"speed": int(value)})
 
 
 class H6870FpsNumber(H6870BaseEntity, NumberEntity):
@@ -94,16 +71,16 @@ class H6870FpsNumber(H6870BaseEntity, NumberEntity):
     _attr_native_unit_of_measurement = "FPS"
     _attr_mode = NumberMode.SLIDER
 
-    def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
-        super().__init__(client, device_id)
-        self._attr_unique_id = f"{device_id}_stream_fps"
+    def __init__(self, client: GoveeH6870Client, display_id: str) -> None:
+        super().__init__(client, display_id)
+        self._attr_unique_id = f"{self._registry_id}_stream_fps"
 
     @property
     def native_value(self) -> float:
-        return float(self._dev.get("stream_fps", 30))
+        return float(self._display.get("stream_fps", 30))
 
     async def async_set_native_value(self, value: float) -> None:
-        await self._client.async_send_command(self._device_id, {"stream_fps": int(value)})
+        await self._client.async_send_display_command(self._display_id, {"stream_fps": int(value)})
 
 
 class H6870MusicSensitivityNumber(H6870BaseEntity, NumberEntity):
@@ -118,16 +95,16 @@ class H6870MusicSensitivityNumber(H6870BaseEntity, NumberEntity):
     _attr_native_unit_of_measurement = PERCENTAGE
     _attr_mode = NumberMode.SLIDER
 
-    def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
-        super().__init__(client, device_id)
-        self._attr_unique_id = f"{device_id}_music_sensitivity"
+    def __init__(self, client: GoveeH6870Client, display_id: str) -> None:
+        super().__init__(client, display_id)
+        self._attr_unique_id = f"{self._registry_id}_music_sensitivity"
 
     @property
     def native_value(self) -> float:
-        return float(self._dev.get("music_sensitivity", 100))
+        return float(self._display.get("music_sensitivity", 100))
 
     async def async_set_native_value(self, value: float) -> None:
-        await self._client.async_send_command(self._device_id, {"music_sensitivity": int(value)})
+        await self._client.async_send_display_command(self._display_id, {"music_sensitivity": int(value)})
 
 
 class H6870MusicSmoothingNumber(H6870BaseEntity, NumberEntity):
@@ -142,16 +119,16 @@ class H6870MusicSmoothingNumber(H6870BaseEntity, NumberEntity):
     _attr_native_unit_of_measurement = PERCENTAGE
     _attr_mode = NumberMode.SLIDER
 
-    def __init__(self, client: GoveeH6870Client, device_id: str) -> None:
-        super().__init__(client, device_id)
-        self._attr_unique_id = f"{device_id}_music_smoothing"
+    def __init__(self, client: GoveeH6870Client, display_id: str) -> None:
+        super().__init__(client, display_id)
+        self._attr_unique_id = f"{self._registry_id}_music_smoothing"
 
     @property
     def native_value(self) -> float:
-        return float(self._dev.get("music_smoothing", 35))
+        return float(self._display.get("music_smoothing", 35))
 
     async def async_set_native_value(self, value: float) -> None:
-        await self._client.async_send_command(self._device_id, {"music_smoothing": int(value)})
+        await self._client.async_send_display_command(self._display_id, {"music_smoothing": int(value)})
 
 
 class H6870MusicLatencyNumber(H6870HubEntity, NumberEntity):
@@ -181,25 +158,3 @@ class H6870MusicLatencyNumber(H6870HubEntity, NumberEntity):
 
     async def async_set_native_value(self, value: float) -> None:
         await self._client.async_set_sendspin_latency(int(value))
-
-
-class H6870GroupSpeedNumber(H6870GroupBaseEntity, NumberEntity):
-    """Controls animation speed (0-100) for a unified multi-strand group."""
-
-    _attr_translation_key = "effect_speed"
-    _attr_icon = "mdi:speedometer"
-    _attr_native_min_value = 0
-    _attr_native_max_value = 100
-    _attr_native_step = 1
-    _attr_mode = NumberMode.SLIDER
-
-    def __init__(self, client: GoveeH6870Client, group_id: str) -> None:
-        super().__init__(client, group_id)
-        self._attr_unique_id = f"group_{group_id}_speed"
-
-    @property
-    def native_value(self) -> float:
-        return float(self._grp.get("speed", 50))
-
-    async def async_set_native_value(self, value: float) -> None:
-        await self._client.async_send_group_command(self._group_id, {"speed": int(value)})

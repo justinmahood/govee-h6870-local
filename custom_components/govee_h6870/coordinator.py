@@ -13,7 +13,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import DOMAIN
-from .displays import control_endpoint, device_display_id, display_event, inventory, legacy_display
+from .displays import control_endpoint, display_event, inventory, legacy_display
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -74,24 +74,6 @@ class GoveeH6870Client:
     def add_new_display_listener(self, cb: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
         self._new_display_listeners.add(cb)
         return lambda: self._new_display_listeners.discard(cb)
-
-    # Compatibility views for the entity platforms until they use full IDs.
-    def _local_rows(self, kind: str) -> dict[str, dict[str, Any]]:
-        return {d["local_id"]: {**d, "id": d["local_id"]} for d in self.displays.values() if d["kind"] == kind}
-
-    @property
-    def devices(self) -> dict[str, dict[str, Any]]:
-        return self._local_rows("device")
-
-    @property
-    def groups(self) -> dict[str, dict[str, Any]]:
-        return self._local_rows("assembly")
-
-    def add_new_device_listener(self, cb: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
-        return self.add_new_display_listener(lambda d: cb({**d, "id": d["local_id"]}) if d["kind"] == "device" else None)
-
-    def add_new_group_listener(self, cb: Callable[[dict[str, Any]], None]) -> Callable[[], None]:
-        return self.add_new_display_listener(lambda d: cb({**d, "id": d["local_id"]}) if d["kind"] == "assembly" else None)
 
     def _notify_all(self) -> None:
         for cb in list(self._listeners):
@@ -293,12 +275,6 @@ class GoveeH6870Client:
 
     async def async_send_display_command(self, display_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         return await self._async_control(display_id, "command", payload)
-
-    async def async_send_command(self, device_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        return await self.async_send_display_command(device_display_id(device_id), payload)
-
-    async def async_send_group_command(self, group_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        return await self.async_send_display_command("group:" + group_id, payload)
 
     async def async_discover(self) -> list[dict[str, Any]]:
         data = await self._async_post_json("/api/discover", {}, timeout_s=15.0)
