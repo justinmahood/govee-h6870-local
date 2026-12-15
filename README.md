@@ -1,4 +1,4 @@
-# Wavefront
+<h1><img src="docs/images/wavefront-logo.png" alt="Wavefront logo" width="42" align="absmiddle">&nbsp; Wavefront</h1>
 
 Wavefront is a spatial lighting platform that runs on your local network. Map lights in 3D, animate a single display or send a pulse of light across a space in time with your music. Run Wavefront on its own or connect it to Home Assistant.
 
