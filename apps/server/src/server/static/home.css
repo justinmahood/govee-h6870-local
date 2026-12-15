@@ -101,6 +101,7 @@ small, #detail, p { display: block; color: var(--muted); font-size: .83rem; line
 #musicStatus { display: flex; align-items: center; justify-content: space-between; margin: 0 0 14px }
 #musicStatus small { margin-top: 3px; overflow-wrap: anywhere; font-weight: 400 }
 #musicStatus a { font-size: .82rem; line-height: 40px }
+#managePlayback { display: inline-block; margin-top: 8px; color: var(--accent); text-decoration: underline }
 #feedback:empty { display: none }
 #feedback { margin-top: 11px }
 #notice { margin: 0 0 15px; justify-content: space-between; color: #ffc6b4; overflow-wrap: anywhere }

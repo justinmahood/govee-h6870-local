@@ -100,9 +100,11 @@ Each space stores its own placements. A display can belong to several spaces. If
 
 ## Play on lights
 
-Open **Setup → Playback**, choose a display and select an effect. Tap **Play preview** for a simulation or **Play on lights** for live output. You can also choose **Open playback controls** in **Displays** to carry your display and effect over without starting anything. The engine runs one coordinated effect at a time. If a device was manually switched off, turn it on in **Control** first.
+Open **Setup → Playback**, choose a display and select an effect. Tap **Play preview** for a simulation or **Play on lights** for live output. You can also choose **Open playback controls** in **Displays** to carry your display and effect over without starting anything. If a device was manually switched off, turn it on in **Control** first.
 
-**Check partial selections.** In [individual Hue light mode](HUE.md#choose-individual-lights), only the selected lights participate in playback. A strand receives a complete frame. If you select part of a strand, the app asks before sending black to the other pixels.
+To run **independent animations**, start an effect on the tree, switch to a display such as Family Room and start a different effect there. Switch back to the tree to apply changes or stop just that animation. Spaces work the same way. If a space includes lights already in use, **Manage playback** shows which sessions to stop first. You can still preview the space.
+
+**Check partial selections.** In [individual Hue light mode](HUE.md#choose-individual-lights), only the selected lights participate in playback. A strand receives a complete frame. If you select part of a strand, the app asks before sending black to the other pixels. That reserves the whole strand for this session.
 
 The live status names the displays that are actually playing. Editing the layout or playing a preview leaves that session alone. Use **Stop live** and start again to apply changes. You can close the browser and return to **Playback** to stop playback later.
 

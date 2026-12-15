@@ -710,6 +710,12 @@ html, body {
 #spaceModes button[aria-pressed=true] { color: var(--text-primary); background: var(--accent-soft); border-color: var(--accent-border); }
 #spaceSource { margin-top: 8px; font-size: .9rem; color: var(--text-secondary); }
 #spaceSource select { flex: 1; min-width: 0; }
+#spaceSessions > div {
+  display: flex; align-items: center; gap: 10px; margin-top: 10px; padding-top: 10px;
+  border-top: 1px solid var(--border-subtle); font-size: .87rem; line-height: 1.45;
+}
+#spaceSessions span { flex: 1; overflow-wrap: anywhere; }
+#spaceSessions button { flex: none; }
 #spaceLive.waiting { background: var(--accent-soft); color: var(--text-primary); }
 #spacePartial, #spaceLive {
   margin: 10px 0 0; padding: 10px 12px; border-radius: var(--radius-md);

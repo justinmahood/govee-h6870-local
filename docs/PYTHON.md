@@ -268,7 +268,7 @@ finally:
     await engine.stop_space(session["session_id"])
 ```
 
-Start returns while outputs connect. Check `state` for `playing` or `failed` and `frames` for per-device delivery counts. The runtime owns one coordinated session at a time. Stop waits for each worker to release its lease. A stale session ID cannot stop a newer run. Runtime shutdown stops playback too.
+Start returns while outputs connect. Check `state` for `playing` or `failed` and `frames` for per-device delivery counts. Start additional displays or spaces independently when they use different devices. The engine raises `LayoutConflictError` for an overlapping selection. Read `(await engine.playback_status()).get("sessions", [])` and match each `session_id`. The top-level fields show the most recently started active session or the last result when all have finished. The `recent` list holds up to eight terminal results. Stop waits for each worker to release its lease. A stale session ID cannot stop a newer run. Runtime shutdown stops playback too.
 
 Inspect `plan.layout()["outputs"]` before starting a subset. If `selected` is less than `total` for any device, the engine rejects playback unless you explicitly pass `blackout_unselected=True`. That sends black to all unselected slots on the affected controllers. An unrelated controller receives no commands.
 

@@ -706,6 +706,25 @@ async function exerciseSpaces() {
     check(el('Library').querySelector('optgroup[label="More displays"] option').value === 'display:device:a' &&
           !el('Library').querySelector('b'), 'Unsafe or duplicate display list');
     check(!started && !written && !el('Start').disabled, 'Browsing started playback or failed to load');
+    const treeSession = { session_id: 'tree-live', target_id: 'tree', display_ids: ['tree'],
+      device_ids: ['a'], state: 'playing', effect: 'Wave' };
+    const lampSession = { session_id: 'lamp-live', target_id: 'lamp', display_ids: ['lamp'],
+      device_ids: ['lamp'], state: 'playing', effect: 'Wave' };
+    live = { ...treeSession, sessions: [treeSession] };
+    socket.emit({ type: 'space_playback_update' });
+    await tick();
+    check(!el('Start').hidden && !el('Start').disabled && el('Stop').hidden &&
+      el('Sessions').textContent.includes('Tree <b>outside</b>') && !el('Sessions').querySelector('b'),
+      'Unrelated session blocked the selected lamp or used unsafe markup');
+    live = { ...treeSession, sessions: [lampSession, treeSession] };
+    socket.emit({ type: 'space_playback_update' });
+    await tick();
+    check(el('Start').hidden && el('Stop').dataset.session === 'lamp-live' &&
+      el('Sessions').children.length === 1, 'Wrong selected session');
+    el('Sessions').querySelector('button').click();
+    await tick();
+    check(stopped.session_id === 'tree-live', 'Other session Stop used the selected display');
+    stopped = undefined;
     el('Music').click();
     el('Start').click();
     await tick();
@@ -913,7 +932,7 @@ function homeTransport() {
     id: 'space:test', enabled: true, effect: 'Bass Pulse', connected: true, playback: {}, devices: [],
     client_name: 'Test', speed_mps: 2, origin_id: lamp.id,
   }] };
-  let session = { state: 'idle' };
+  const sessions = [];
   window.writes = [];
   window.fetch = async (url, options) => {
     const body = options.body && JSON.parse(options.body);
@@ -933,7 +952,7 @@ function homeTransport() {
     });
     if (url.endsWith('/preview')) {
       if (body.effect) return { ok: true, arrayBuffer: async () => new ArrayBuffer(body.space_id ? 120 : 12) };
-      const layout = { points: [[0,0,0]], outputs: [{ device_id: 'a', selected: 1, total: url.includes('half') ? 2 : 1 }] };
+      const layout = { points: [[0,0,0]], outputs: [{ device_id: url.includes('tree') ? 'b' : 'a', selected: 1, total: url.includes('half') ? 2 : 1 }] };
       if (url.includes('lamp') && !window.finishOldSelection) {
         return new Promise(resolve => { window.finishOldSelection = () => resolve(json(layout)); });
       }
@@ -957,13 +976,74 @@ function homeTransport() {
     if (url.endsWith('/devices/a/layout')) return json({ placement: { revision: 'layout2' } });
     if (url.endsWith('/targets')) return json(music);
     if (url.endsWith('/playback')) {
-      if (options.method === 'DELETE') session = { state: 'idle' };
-      else if (body) session = { state: 'playing', session_id: 'started', effect: body.effect, display_ids: [tree.id] };
-      return json(session);
+      if (options.method === 'DELETE') {
+        const index = sessions.findIndex(s => s.session_id === body.session_id);
+        if (index < 0) throw Error('stale session');
+        return json({ ...sessions.splice(index, 1)[0], state: 'stopped' });
+      }
+      if (options.method === 'PATCH') {
+        const edited = Object.assign(sessions.find(s => s.session_id === body.session_id), body);
+        return json(edited);
+      }
+      if (body) {
+        const wall = url.includes('lamp');
+        const id = wall ? lamp.id : tree.id;
+        const row = { ...body, state: 'playing', target_id: id, display_ids: [id],
+          session_id: wall ? 'wall-live' : 'started', device_ids: [wall ? 'a' : 'b'] };
+        sessions.push(row);
+        return json(row);
+      }
+      return json(sessions.length ? { ...sessions.at(-1), sessions: structuredClone(sessions) } : { state: 'idle' });
     }
     if (window.stale) return { ok: false, status: 409, json: async () => ({ error: 'Layout changed' }) };
     return json({});
   };
+}
+
+async function exerciseConcurrentHome() {
+  const el = id => document.getElementById(id);
+  const check = (ok, message) => { if (!ok) throw Error(message); };
+  async function wait(condition) {
+    for (let i = 0; i < 60; i++) {
+      if (condition()) return;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    throw Error('Waiting on ' + el('name').textContent + ' ' + el('feedback').textContent);
+  }
+  async function choose(key) {
+    el('choose').click();
+    el('targets').querySelector('[data-key="' + key + '"]').click();
+    await wait(() => !el('power').disabled && !el('caption').textContent.includes('Rendering'));
+  }
+  try {
+    window.finishOldSelection = true;
+    await wait(() => !el('action').disabled);
+    el('action').click();
+    await wait(() => !el('stop').hidden && !el('stop').disabled);
+    await choose('device:lamp');
+    check(!el('action').hidden && el('action').textContent === 'Play on lights' && el('stop').hidden,
+      'The tree blocked an unrelated lamp');
+    el('action').click();
+    await wait(() => el('stop').dataset.session === 'wall-live' && !el('stop').disabled);
+    await choose('space:test');
+    check(el('action').hidden && el('stop').hidden && !el('managePlayback').hidden &&
+      el('feedback').textContent.includes('Tree') && el('feedback').textContent.includes('Wall'),
+      'The overlapping space did not identify both active displays');
+    await choose('group:tree');
+    check(el('action').textContent === 'Apply' && el('stop').dataset.session === 'started',
+      'Starting the lamp lost ownership of the tree');
+    el('action').click();
+    await wait(() => !el('stop').disabled);
+    check(writes.at(-1).method === 'PATCH' && writes.at(-1).body.session_id === 'started', 'Wrong edit');
+    el('stop').click();
+    await wait(() => el('stop').hidden);
+    await choose('device:lamp');
+    check(el('stop').dataset.session === 'wall-live' && el('action').textContent === 'Apply',
+      'Stopping the tree also released the lamp');
+    document.body.dataset.result = 'pass';
+  } catch (err) {
+    document.body.dataset.result = String(err);
+  }
 }
 
 async function exerciseHome() {
@@ -1532,6 +1612,9 @@ test('failed boot waits for the WebSocket driver catalog',
 
 test('the selected group and tab survive an early HTTP response before the inventory arrives',
   browser, t => runBrowser(t, exerciseTargetLink, false, 'index.html', installTransport, '?target=group%3Atree#scenes'));
+
+test('Home runs independent displays and explains why a space using both is busy',
+  browser, t => runBrowser(t, exerciseConcurrentHome, false, 'home.html', homeTransport));
 
 test('Home previews, session ownership, selection races, space controls, music and stale layouts',
   browser, t => runBrowser(t, exerciseHome, false, 'home.html', homeTransport));

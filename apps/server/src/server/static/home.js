@@ -20,12 +20,20 @@
   let catalog, choices, selected, layout, status, musicRevision, mode, effect, color;
   let changing = false, online = false, stale = false, dragging = false, ready = false;
   let sequence = 0, clipRequest, statusRequest = 0, polling = false;
-  let timer, started, signature;
+  let timer, signature;
   const ownerKey = studioPath + ':playback';
   const animationDrafts = new Map();
   let layoutRequest = 0, savedOnly = false;
   const looks = createSavedLooks(studioPath, applyLook);
-  try { started = JSON.parse(sessionStorage.getItem(ownerKey)); } catch {}
+  const started = new Map();
+  try {
+    const stored = JSON.parse(sessionStorage.getItem(ownerKey));
+    if (stored?.key) started.set(stored.key, stored.id);
+    else if (Array.isArray(stored)) for (const [key, id] of stored) started.set(key, id);
+  } catch {}
+  function rememberSessions() {
+    try { sessionStorage.setItem(ownerKey, JSON.stringify([...started])); } catch {}
+  }
 
   async function request(path, body, method = 'POST', signal, binary = false) {
     const options = { signal, cache: 'no-store' };
@@ -67,6 +75,12 @@
       ]);
       if (token !== statusRequest) return;
       status = { devices: inventory.devices, playback, music };
+      const live = playback.sessions ?? [playback];
+      const previous = started.size;
+      for (const [key, id] of started) {
+        if (!live.some(row => row.session_id === id)) started.delete(key);
+      }
+      if (previous !== started.size) rememberSessions();
       connected(true);
       if (catalog && music && (music.display_revision !== catalog.display_revision ||
           (signature && target()?.signature !== signature))) {
@@ -82,10 +96,11 @@
   }
 
   const target = () => status?.music?.targets.find(t => t.id === selected?.key);
-  const active = () => ['waiting', 'starting', 'playing', 'pausing', 'stopping'].includes(status?.playback.state);
-  const sameSelection = () => active() && JSON.stringify(status.playback.display_ids) === JSON.stringify(selected.ids);
+  const playback = () => playbackSelection(status?.playback, layout, selected.ids, selected.key);
   const label = library.label;
-  const ownSession = () => sameSelection() && started?.key === selected.key && started.id === status.playback.session_id;
+  const ownSession = row => !!row && !row.audio_source && started.get(selected.key) === row.session_id;
+  const sessionName = row => choices.get(row.target_id)?.name ||
+    row.display_ids.map(id => choices.get(id)?.name || 'another display').join(', ');
   const metric = () => effect === catalog.wave_effect || effect === catalog.pulse_effect;
   const revision = () => selected.space ? catalog.revision : catalog.display_revision;
   const path = () => (selected.space ? 'spaces/' : 'displays/') + encodeURIComponent(selected.id);
@@ -170,7 +185,7 @@
       get('workspace').hidden = false;
       stage.layout(plan.points, plan.members);
       const destination = target();
-      const source = destination?.streaming ? destination : sameSelection() ? status.playback : null;
+      const source = destination?.streaming ? destination : playback().match;
       const music = navigation.page === 'music';
       const activeEffect = source?.effect;
       switchMode(music ? 'music' : 'effects',
@@ -237,8 +252,8 @@
     const music = mode === 'music';
     if (music) musicRevision = status?.music?.revision;
     get('musicStatus').hidden = !music;
-    const source = music ? target() : animationDrafts.get(selected.key) ||
-      (sameSelection() && !status.playback.audio_source ? status.playback : null);
+    const active = playback().match;
+    const source = music ? target() : animationDrafts.get(selected.key) || (!active?.audio_source && active);
     library.configure(catalog, mode, source?.style);
     const names = music ? catalog.music_effects : catalog.preview_effects;
     effect = source?.effect || preferred || names[0];
@@ -284,8 +299,9 @@
       tile.setAttribute('aria-pressed', String(tile.value === (mode === 'color' ? color : effect))));
     library.setEffect(effect);
     const pulse = effect === catalog.pulse_effect;
+    const active = playback().match;
     const speed = pulse ? target()?.speed_mps ?? 3 : animationDrafts.get(selected.key)?.speed_mps ??
-      (sameSelection() && status.playback.effect === effect ? status.playback.speed_mps ?? 1 : 1);
+      (active?.effect === effect ? active.speed_mps ?? 1 : 1);
     get('rate').hidden = mode === 'color' || (!metric() && mode === 'music' &&
       !['3D Singing Tree', 'Beat Scroll', 'Center Burst', '3D Bass Ripples', '3D Candy Spin',
         '3D Rotating Radar', 'Beat Strobe & Glow'].includes(effect));
@@ -353,14 +369,15 @@
     placement.sync(status.devices);
     const row = target();
     const music = mode === 'music';
-    const state = status.playback;
+    const { match: state, conflicts, failure } = playback();
+    const blocked = conflicts.length > 0 || !!state;
     const playing = status.music?.targets.find(t => t.streaming &&
       t.devices.some(d => devices.some(device => device.id === d.id)));
-    const source = sameSelection() ? state : playing;
+    const source = state || conflicts[0] || playing;
     const power = count === 0 ? 'Off' : count === devices.length ? 'On' : 'Partly on';
     const description = selected.ids.map(id => choices.get(id)?.name).join(' · ');
     get('detail').textContent = playing ? 'Music · ' + playing.name :
-      sameSelection() ? state.state + ' · ' + label(state.effect) : selected.space ? description : power;
+      state ? state.state + ' · ' + label(state.effect) : selected.space ? description : power;
     get('power').setAttribute('aria-pressed', power === 'Partly on' ? 'mixed' : String(count > 0));
     get('power').setAttribute('aria-label', 'Turn ' + selected.name + (power === 'On' ? ' off' : ' on'));
     get('power').disabled = get('level').disabled = unavailable;
@@ -378,12 +395,12 @@
       mode === 'color' ? 'Solid color' : get('rate').hidden ? 'Effect preview' : 'Speed · ' + get('units').textContent;
     // Two saved spaces can contain the same displays in different positions.
     // Offer Stop only for the exact session launched here on this identity.
-    const own = ownSession();
+    const own = ownSession(state);
     const stop = get('stop'), action = get('action');
     stop.hidden = !own;
-    stop.disabled = !online || changing || stale || state.state === 'stopping';
+    stop.disabled = !online || changing || stale || state?.state === 'stopping';
     stop.dataset.session = own ? state.session_id : '';
-    action.hidden = mode === 'effects' && active() && !own;
+    action.hidden = mode === 'effects' && blocked && !own;
     action.textContent = music ? 'Save visualizer' : mode === 'color' ? 'Set color' : own ? 'Apply' : 'Play on lights';
     action.disabled = unavailable || !ready;
     let note = '';
@@ -398,17 +415,20 @@
         row.playback?.error || row.client_name + ' · ' + connection + ' · ' + row.effect);
       action.disabled ||= Boolean(issue);
       note = row?.streaming ? '' : 'Choose ' + selected.name + ' on your speaker in Music Assistant. This preview uses a sample beat.';
-    } else if (mode === 'effects' && active()) {
+    } else if (mode === 'effects' && blocked) {
       action.disabled ||= !own || !['starting', 'playing'].includes(state.state);
-      note = own ? 'Apply to update this session without stopping the lights.' : 'Another session is active. Open Setup → Playback to manage it.';
+      const names = conflicts.map(sessionName).join(' and ');
+      note = own ? 'Apply to update this session without stopping the lights.' :
+        state ? 'Already playing on ' + selected.name + '.' : 'These lights are in use by ' + names + '.';
     } else if (mode === 'effects' && playing) {
       action.disabled = true;
       note = 'Music is using these lights. Pause it in Music Assistant to play an effect.';
     } else if (mode === 'color' && source) {
       note = 'Setting a color takes manual control of these lights.';
-    } else if (state.state === 'failed' && JSON.stringify(state.display_ids) === JSON.stringify(selected.ids)) {
-      note = state.error || 'Playback stopped.';
+    } else if (failure) {
+      note = failure.error || 'Playback stopped.';
     }
+    get('managePlayback').hidden = partial || mode !== 'effects' || !blocked || own;
     get('feedback').textContent = partial ? 'Preview only. This selection covers part of a device.' : note;
   }
 
@@ -423,8 +443,8 @@
       const result = await request(path, body, method);
       if (method === 'PUT') musicRevision = result.revision;
       if (result.session_id && method === 'POST') {
-        started = { key: selected.key, id: result.session_id };
-        try { sessionStorage.setItem(ownerKey, JSON.stringify(started)); } catch {}
+        started.set(selected.key, result.session_id);
+        rememberSessions();
       }
     } catch (error) {
       fail(error, path.endsWith('/playback') || path === 'playback');
@@ -454,8 +474,8 @@
     if (mode === 'color') command({ rgb: rgb() });
     else if (mode === 'music') {
       change('sendspin/targets', { id: selected.key, revision: musicRevision, enabled: true, ...effectSettings() }, 'PUT');
-    } else if (ownSession()) {
-      change('playback', { session_id: started.id, ...effectSettings() }, 'PATCH');
+    } else if (ownSession(playback().match)) {
+      change('playback', { session_id: started.get(selected.key), ...effectSettings() }, 'PATCH');
     } else change(route('playback'), { ...selection(), ...effectSettings() });
   };
   modes.forEach(button => {

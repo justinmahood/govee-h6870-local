@@ -407,7 +407,7 @@ def create_app(
             return web.json_response({"error": "Could not read the layout"}, status=500)
 
     async def _handle_playback(req: web.Request, *, playback: bool) -> web.Response:
-        """One session and one validation path for a display or a selection."""
+        """Validate playback and previews for displays, spaces and temporary selections."""
         uncached = {"Cache-Control": "no-store"}
         display_id = req.match_info.get("id")
         try:

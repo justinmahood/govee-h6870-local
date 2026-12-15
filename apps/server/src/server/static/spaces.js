@@ -9,14 +9,15 @@ function createSpaces({ relUrl }) {
   const visible = () => document.getElementById('tab-spaces').classList.contains('active');
   let catalog, current, ids = [], placements = {}, layout, dirty = false, stale = false, busy = false;
   let pendingLayout, timer, playing, cancelFrames, invalid = false, ready = false;
-  let session, liveAction, liveError = '', poll, readVersion = 0, offline = false, initialEffect = true;
+  let playback, liveAction, liveError = '', poll, readVersion = 0, offline = false, initialEffect = true;
   let music = false, single = '';
   // A single display has its own revision. Adding members starts a draft
   // and leaves the original display and any saved space untouched.
   const direct = () => !!single && !dirty;
   const choice = () => single ? 'display:' + single : current;
   const effects = new Map(), speeds = new Map();
-  const activeSession = () => ['waiting', 'starting', 'playing', 'pausing', 'stopping'].includes(session?.state);
+  const selectedPlayback = () => playbackSelection(playback, layout, ids,
+    direct() ? single : current && !dirty ? 'space:' + current : null);
   const changes = new Map();
 
   function status(text, problem = false) {
@@ -52,10 +53,10 @@ function createSpaces({ relUrl }) {
     el('Save').disabled = locked || !dirty || !!issue || !name.value.trim() || ids.length < 2;
     el('Save').textContent = current ? 'Save changes' : 'Save space';
     name.parentElement.hidden = !current && ids.length < 2;
-    if (initialEffect && session && ready && !busy) {
+    if (initialEffect && playback && ready && !busy) {
       initialEffect = false;
-      if (activeSession() && session.display_ids.length === ids.length &&
-          session.display_ids.every((id, i) => ids[i] === id)) {
+      const session = selectedPlayback().match;
+      if (session) {
         if (session.speed_mps) speeds.set(session.effect, session.speed_mps);
         showEffects(!!session.audio_source, session.effect);
         if (session.origin_id && ids.includes(session.origin_id)) el('Origin').value = session.origin_id;
@@ -158,13 +159,53 @@ function createSpaces({ relUrl }) {
     return body;
   }
 
+  function describe(row) {
+    const state = { waiting: 'Waiting for Sendspin', starting: 'Connecting', pausing: 'Pausing',
+      playing: row.audio_source ? 'Sendspin live' : 'Live', stopping: 'Stopping' }[row.state];
+    const label = row.effect === catalog?.wave_effect ? 'Wave' : row.effect;
+    const effect = row.speed_mps ? label + ' · ' + row.speed_mps + ' m/s' : label;
+    const space = catalog?.spaces.find(s => 'space:' + s.id === row.target_id);
+    const names = space?.name || row.display_ids.map(id =>
+      catalog?.displays.find(d => d.id === id)?.name || 'Unavailable display').join(', ');
+    return [names, effect, state].join(' · ');
+  }
+
+  function otherSessions(rows) {
+    const box = el('Sessions');
+    box.hidden = !rows.length;
+    // Keep button focus and touch targets stable across status polls.
+    const old = new Map([...box.children].map(node => [node.dataset.session, node]));
+    for (const row of rows) {
+      const key = row.session_id;
+      let node = old.get(key);
+      if (!node) {
+        node = document.createElement('div');
+        node.dataset.session = key;
+        const stop = document.createElement('button');
+        stop.type = 'button';
+        stop.className = 'warn';
+        stop.onclick = () => changePlayback('DELETE', { session_id: key });
+        node.append(document.createElement('span'), stop);
+        box.append(node);
+      }
+      old.delete(key);
+      node.firstChild.textContent = describe(row);
+      const stop = node.lastChild;
+      stop.textContent = row.audio_source ? 'Stop sync' : 'Stop live';
+      stop.setAttribute('aria-label', stop.textContent + ' · ' + node.firstChild.textContent);
+      stop.disabled = !!liveAction || row.state === 'stopping';
+    }
+    for (const node of old.values()) node.remove();
+  }
+
   function liveControls() {
-    // Stop belongs to the engine's session even if the user is editing another selection.
-    const active = activeSession();
-    const displayName = id => catalog?.displays.find(d => d.id === id)?.name || 'Unavailable display';
+    const { sessions, match, conflicts, failure } = selectedPlayback();
+    const session = match || (!playback?.sessions && conflicts[0]);
+    const blocked = !!session || conflicts.length > 0;
+    otherSessions(sessions.filter(row => row !== session));
     const partial = ready && layout.outputs?.filter(o => o.selected < o.total);
     const needsConsent = !!partial?.length;
-    el('Partial').hidden = active || !needsConsent;
+    el('Partial').hidden = blocked || !needsConsent;
     if (needsConsent) {
       const excluded = partial.map(o => {
         const n = o.total - o.selected;
@@ -173,27 +214,23 @@ function createSpaces({ relUrl }) {
       });
       el('Warning').textContent = 'Allow ' + excluded.join(' and ') + ' to go dark during playback.';
     }
-    el('Start').hidden = active;
+    el('Start').hidden = blocked;
     el('Start').textContent = music ? 'Sync lights' : 'Play on lights';
-    el('Start').disabled = !session || offline || !!liveAction || el('Play').disabled || !layout?.outputs?.length ||
+    el('Start').disabled = blocked || !playback || offline || !!liveAction || el('Play').disabled || !layout?.outputs?.length ||
       (music && !canSync()) || (needsConsent && !el('Blackout').checked);
-    el('Stop').hidden = !active;
+    el('Stop').hidden = !session;
+    el('Stop').dataset.session = session?.session_id || '';
     el('Stop').textContent = session?.audio_source ? 'Stop sync' : 'Stop live';
     el('Stop').disabled = !!liveAction || session?.state === 'stopping';
     let text = offline ? 'Playback status unavailable' : liveError ||
       (badSpeed() ? 'Enter a speed above 0 and up to 100 m/s.' : '');
-    if (active) {
-      const state = { waiting: 'Waiting for Sendspin', starting: 'Connecting', pausing: 'Pausing',
-        playing: session.audio_source ? 'Sendspin live' : 'Live', stopping: 'Stopping' }[session.state];
-      const label = session.effect === catalog?.wave_effect ? 'Wave' : session.effect;
-      const effect = session.speed_mps ? label + ' · ' + session.speed_mps + ' m/s' : label;
-      const names = session.display_ids.map(displayName).join(', ');
-      text = [state, effect, names].join(' · ') + (text ? ' — ' + text : '');
-    } else if (!text && session?.error) text = session.error;
+    if (session) text = describe(session) + (text ? ' — ' + text : '');
+    else if (!text && blocked) text = 'Some of these lights are already in use by ' + conflicts.map(describe).join(' and ') + '.';
+    else if (!text) text = failure?.error || (!playback?.sessions && playback?.error) || '';
     el('Live').textContent = text;
     el('Live').hidden = !text;
     el('Live').classList.toggle('active', session?.state === 'playing' && !liveError && !offline);
-    el('Live').classList.toggle('waiting', active && session.state !== 'playing' && !liveError && !offline);
+    el('Live').classList.toggle('waiting', !!session && session.state !== 'playing' && !liveError && !offline);
   }
 
   async function refreshPlayback(keepError = false) {
@@ -203,19 +240,20 @@ function createSpaces({ relUrl }) {
     try {
       const result = await request('/playback', 'GET');
       if (version !== readVersion) return;
-      if (!keepError && (session?.session_id !== result.session_id || session?.state !== result.state)) {
+      if (!keepError && (playback?.session_id !== result.session_id || playback?.state !== result.state)) {
         liveError = '';
       }
-      session = result;
+      playback = result;
       offline = false;
     } catch {
       if (version !== readVersion) return;
       offline = true;
     }
-    if (initialEffect && session && ready) controls();
+    if (initialEffect && playback && ready) controls();
     else liveControls();
     // Recover a missed transition even if the WebSocket disconnected during startup.
-    if (visible()) poll = setTimeout(() => refreshPlayback(), ['starting', 'stopping'].includes(session?.state) ? 750 : 5000);
+    const pending = selectedPlayback().sessions.some(row => ['starting', 'stopping'].includes(row.state));
+    if (visible()) poll = setTimeout(() => refreshPlayback(), pending ? 750 : 5000);
   }
 
   async function changePlayback(method, body) {
@@ -226,15 +264,14 @@ function createSpaces({ relUrl }) {
     el('Blackout').checked = false;
     liveControls();
     try {
-      session = await request('/playback', method, body);
+      await request('/playback', method, body);
     } catch (error) {
       liveError = error.message;
     } finally {
       liveAction = null;
-      liveControls();
+      // A write returns one session. Refresh the entire roster before re-enabling actions.
+      await refreshPlayback(!!liveError);
       if (visible() && !el('Live').hidden) el('Live').scrollIntoView({ block: 'nearest' });
-      // Another client or a fast worker can move past the response during a request.
-      refreshPlayback(!!liveError);
     }
   }
 
@@ -242,11 +279,16 @@ function createSpaces({ relUrl }) {
   el('Start').onclick = () => {
     if (el('Start').disabled || el('Start').hidden) return;
     const body = effectRequest();
+    if (current && !dirty) {
+      delete body.display_ids;
+      delete body.placements;
+      body.space_id = current;
+    }
     if (music) body.audio_source = 'sendspin';
     if (!el('Partial').hidden && el('Blackout').checked) body.blackout_unselected = true;
     changePlayback('POST', body);
   };
-  el('Stop').onclick = () => changePlayback('DELETE', { session_id: session.session_id });
+  el('Stop').onclick = event => changePlayback('DELETE', { session_id: event.currentTarget.dataset.session });
 
   function select(id) {
     const member = layout?.members.find(m => m.id === id);

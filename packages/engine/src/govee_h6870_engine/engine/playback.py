@@ -1,8 +1,11 @@
-"""One shared animation clock, with independently paced physical outputs."""
+"""One animation clock per selection, with independently paced physical outputs."""
 
 from __future__ import annotations
 
+from collections import deque
+from copy import deepcopy
 from dataclasses import dataclass
+from time import monotonic_ns
 import threading
 import time
 
@@ -99,13 +102,16 @@ class _Output:
 class _Session:
     def __init__(self, spaces: SpaceStore, source: FrameSource, plan: PlaybackPlan, outputs: list[_Output],
                  effect: str, speed_mps: float | None, render: EffectRenderer | SpatialMusicRenderer,
-                 origin_id: str | None, style: dict | None) -> None:
+                 origin_id: str | None, style: dict | None, target_id: str | None) -> None:
+        self._target_id = target_id
+        self.device_ids = frozenset(o.device.id for o in outputs)
         self._manager = spaces.displays.manager
         self.source = source
         self._outputs = outputs
         self._timeline = _Timeline(render, max(o.device.max_fps for o in outputs))
         self._lock = threading.RLock()
         self.done = threading.Event()
+        self.finished_at = 0
         self._paused = threading.Event()
         self._last_audio = 0.0
         self._launched_at = 0.0
@@ -161,6 +167,7 @@ class _Session:
     def status(self) -> dict:
         with self._lock:
             return {"state": self._state, "session_id": self.source.session_id,
+                    "target_id": self._target_id, "device_ids": [o.device.id for o in self._outputs],
                     "display_ids": [key for key, _ in self._plan.spans], "effect": self._effect,
                     "audio_source": self.source.kind if self.source.coordinated else None,
                     "origin_id": self._origin_id,
@@ -186,7 +193,7 @@ class _Session:
         with self._lock:
             if self._state in ("stopped", "stopping", "failed"):
                 return set()
-            reserved = {o.device.id for o in self._outputs}
+            reserved = set(self.device_ids)
             if not audio.playing:
                 self._pause()
             elif self._state != "pausing":
@@ -234,10 +241,10 @@ class _Session:
             for output in self._outputs:
                 output.pacer.stop()
 
-    def pause(self) -> None:
+    def request_pause(self) -> threading.Event:
         with self._lock:
             self._pause()
-        self._paused.wait()
+            return self._paused
 
     def _cancel(self, error: str | None = None) -> None:
         with self._lock:
@@ -252,10 +259,9 @@ class _Session:
                     output.pacer.stop()
                 self._publish("stopping")
 
-    def stop(self) -> dict:
+    def request_stop(self) -> threading.Event:
         self._cancel()
-        self.done.wait()
-        return self.status()
+        return self.done
 
     def _finish(self) -> None:
         self._paused.set()
@@ -264,6 +270,7 @@ class _Session:
             self._publish("waiting")
             return
         self._publish("failed" if self._error else "stopped")
+        self.finished_at = monotonic_ns()
         self.done.set()
 
     def _run(self, output: _Output) -> None:
@@ -344,25 +351,46 @@ class _Session:
 
 
 class SpacePlayback:
-    """Own the current session independently of any one client or browser tab."""
+    """Reserve complete physical writers from admission through final restoration."""
 
     def __init__(self, spaces: SpaceStore, *, target_id: str | None = None) -> None:
         self._spaces = spaces
         self._target_id = target_id
         self._lock = threading.Lock()
-        self._session: _Session | None = None
+        self._sessions: dict[str, _Session] = {}
+        # Keep terminal diagnostics for polling clients, never old plans or devices.
+        self._recent: deque[dict] = deque(maxlen=8)
 
     def active(self) -> bool:
         with self._lock:
-            return bool(self._session and not self._session.done.is_set())
+            return any(not s.done.is_set() for s in self._sessions.values())
+
+    def _retire_finished(self) -> None:
+        ended = (s for s in self._sessions.values() if s.done.is_set())
+        for session in sorted(ended, key=lambda s: s.finished_at):
+            self._recent.appendleft(session.status())
+            del self._sessions[session.source.session_id]
 
     def status(self) -> dict:
         with self._lock:
-            return self._session.status() if self._session else {"state": "idle"}
+            # Read each state before checking done. A writer may finish during
+            # the snapshot, but a terminal row must never appear as active.
+            rows = {key: s.status() for key, s in self._sessions.items()}
+            self._retire_finished()
+            active = [rows[key] for key in self._sessions]
+            if not active and not self._recent:
+                return {"state": "idle"}
+            # Keep the single-session view for existing clients and published
+            # Sendspin targets. Each target already has its own player.
+            latest = active[-1] if active else deepcopy(self._recent[0])
+            if self._target_id is not None:
+                return latest
+            return {**latest, "sessions": active, "recent": deepcopy(list(self._recent))}
 
-    def _check_idle(self) -> None:
-        if self._session and not self._session.done.is_set():
-            raise LayoutConflictError("Stop the current playback first")
+    def _check_available(self, devices: set[str]) -> None:
+        for session in self._sessions.values():
+            if not session.done.is_set() and not session.device_ids.isdisjoint(devices):
+                raise LayoutConflictError("Another playback session is using some of these lights")
 
     def start(self, key: str, selection: DisplaySelection | str | dict, revision: str, effect: str,
               speed_mps: float | None, blackout_unselected: bool, audio_source: str | None,
@@ -371,8 +399,6 @@ class SpacePlayback:
             raise ValueError("Provide the catalog revision")
         if type(blackout_unselected) is not bool:
             raise ValueError("Expected a boolean for blackout_unselected")
-        with self._lock:
-            self._check_idle()
         # Pin the original handles before compilation. Removal closes the old
         # handle, even if a different controller is given the same ID.
         devices = {d.id: (d, d._control_revision) for d in self._spaces.displays.manager.ordered_devices()}
@@ -387,6 +413,11 @@ class SpacePlayback:
             source = FrameSource(audio_source, key, coordinated=True, target_id=self._target_id)
         else:
             raise ValueError("Choose Sendspin for spatial music playback")
+        # Even a partial selection writes a full device frame (black elsewhere).
+        # Distinct Hue fixtures have independent writers on one shared Bridge.
+        required = {device_id for device_id, _, _ in plan.routes}
+        with self._lock:
+            self._check_available(required)
         outputs = []
         for device_id, count, pairs in plan.routes:
             if len(pairs) != count and not blackout_unselected:
@@ -403,53 +434,66 @@ class SpacePlayback:
                 for sample, slot in pairs:
                     slots[slot] = sample
                 outputs.append(_Output(device, stamp, FramePacer(device.stream_fps), slots))
+        target = selection.id if isinstance(selection, DisplaySelection) else (
+            "space:" + selection if isinstance(selection, str) else None
+        )
+        session = _Session(self._spaces, source, plan, outputs, effect, speed_mps, render, origin_id, style, target)
+        # Admission is atomic even if two plans passed preflight together.
+        # No device locks, driver calls or worker joins under the registry lock.
         with self._lock:
-            self._check_idle()
-            self._session = _Session(self._spaces, source, plan, outputs, effect, speed_mps, render, origin_id, style)
-            return self._session.start()
+            self._retire_finished()
+            self._check_available(required)
+            self._sessions[key] = session
+            return session.start()
 
-    def _listener(self, source: str) -> _Session | None:
+    def _listeners(self, source: str) -> list[_Session]:
         with self._lock:
-            session = self._session
-            return session if session and session.source.coordinated and session.source.kind == source else None
+            return [s for s in self._sessions.values()
+                    if s.source.coordinated and s.source.kind == source and not s.done.is_set()]
 
     def route_audio(self, audio: AudioState, source: str, now: float) -> set[str]:
-        session = self._listener(source)
-        return session.feed(audio, now) if session else set()
+        reserved: set[str] = set()
+        for session in self._listeners(source):
+            reserved.update(session.feed(audio, now))
+        return reserved
 
     def reset_track(self, source: str) -> bool:
-        session = self._listener(source)
-        return session.reset_track() if session else False
+        reset = False
+        for session in self._listeners(source):
+            reset |= session.reset_track()
+        return reset
 
-    def set_animation(self, key: str, effect: str, speed_mps: float | None, style: dict | None) -> dict:
-        with self._lock:
-            session = self._session
-            if not session or key != session.source.session_id:
-                raise LayoutConflictError("Playback changed. Refresh before editing.")
-        return session.set_animation(effect, speed_mps, style)
-
-    def set_music_effect(self, source: str, effect: str, speed_mps: float | None, origin_id: str | None,
-                         style: dict | None = None) -> None:
-        session = self._listener(source)
-        if session:
-            session.set_music_effect(effect, speed_mps, origin_id, style)
-
-    def pause_audio(self, source: str) -> None:
-        session = self._listener(source)
-        if session:
-            session.pause()
-
-    def stop(self, key: str) -> dict:
+    def _lookup(self, key: str) -> _Session:
         if not isinstance(key, str) or not key:
             raise ValueError("Provide a playback session ID")
         with self._lock:
-            session = self._session
-            if not session or key != session.source.session_id:
-                raise LayoutConflictError("Playback changed. Refresh before stopping.")
-        return session.stop()
+            session = self._sessions.get(key)
+            if not session or session.done.is_set():
+                raise LayoutConflictError("Playback changed. Refresh before continuing.")
+            return session
+
+    def set_animation(self, key: str, effect: str, speed_mps: float | None, style: dict | None) -> dict:
+        return self._lookup(key).set_animation(effect, speed_mps, style)
+
+    def set_music_effect(self, source: str, effect: str, speed_mps: float | None, origin_id: str | None,
+                         style: dict | None = None) -> None:
+        for session in self._listeners(source):
+            session.set_music_effect(effect, speed_mps, origin_id, style)
+
+    def pause_audio(self, source: str) -> None:
+        paused = [s.request_pause() for s in self._listeners(source)]
+        for event in paused:
+            event.wait()
+
+    def stop(self, key: str) -> dict:
+        session = self._lookup(key)
+        session.request_stop().wait()
+        return session.status()
 
     def close(self, *, only: str | None = None) -> None:
         with self._lock:
-            session = self._session
-        if session and (only is None or session.source.session_id == only):
-            session.stop()
+            sessions = [s for key, s in self._sessions.items() if only is None or key == only]
+        # Signal every worker first so a slow restore cannot delay other stops.
+        stopped = [s.request_stop() for s in sessions]
+        for event in stopped:
+            event.wait()
