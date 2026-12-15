@@ -832,6 +832,25 @@ async function exerciseSpaces() {
     check(written.placements.tree.position[0] === -2.5 && written.placements.tree.rotation[2] === 90 &&
           written.placements.tree.scale[0] === 0.75, 'Incorrect transform');
     check(el('Library').value === 'saved' && !el('Play').disabled, 'Save event invalidated own edit');
+    // Saved mirror_depth survives transform edits and clears on Reset.
+    catalog.spaces[0].placements.tree.mirror_depth = true;
+    el('Reload').click();
+    await tick();
+    input('X', '-1.5');
+    await new Promise(resolve => setTimeout(resolve, 170));
+    el('Save').click();
+    await tick();
+    check(written.placements.tree.position[0] === -1.5 && written.placements.tree.mirror_depth === true,
+          'Transform edit dropped mirror_depth');
+    el('Reset').click();
+    await tick();
+    check(el('X').value === '0', 'Position did not reset');
+    input('X', '-2.5');
+    await new Promise(resolve => setTimeout(resolve, 170));
+    el('Save').click();
+    await tick();
+    check(written.placements.tree.position[0] === -2.5 && !written.placements.tree.mirror_depth,
+          'Reset did not clear mirror_depth');
     el('Reset').click();
     await tick();
     check(el('X').value === '0', 'Position did not reset');
@@ -842,7 +861,7 @@ async function exerciseSpaces() {
     check(el('X').value === '-2.5', 'Discard lost saved position');
     el('Delete').click();
     await tick();
-    check(catalog.spaces.length === 0 && written.revision === 'onex' && boxes().length === 3, 'Delete affected displays');
+    check(catalog.spaces.length === 0 && written.revision === 'onexxx' && boxes().length === 3, 'Delete affected displays');
     catalog.audio_sources = [];
     el('Reload').click();
     await tick();

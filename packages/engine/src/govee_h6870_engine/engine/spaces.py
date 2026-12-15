@@ -285,6 +285,8 @@ class SpaceStore:
                 _compile(catalog, row, revision)
                 rows[index:index + 1] = [row]
             atomic_write_json(self.path, {"version": 1, "spaces": rows})
+            if values is None:
+                (self.displays.manager.data_dir / f"scan_space_{space_id}.json").unlink(missing_ok=True)
             self._generation = uuid4().hex
             result = self._catalog(catalog, rows)
             self.displays.manager.broadcast("spaces_update", {"revision": result["revision"]})
