@@ -85,16 +85,18 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             request = dict(revision=initial["revision"], name="Left", kind="point",
                            outputs=keys[:1], points=[[0, 0, 0]])
             for invalid in ({"revision": None}, {"name": " "}, {"kind": "bad"}, {"kind": []},
-                            {"points": [[True, 1, 2]]}, {"outputs": ["0" * 64]}, {"points": []},
-                            {"points": [[0, 0, 0]] * 2, "outputs": keys[:2]},
+                            {"points": [[True, 1, 2]]}, {"points": [[1e308, 0, 0]]}, {"outputs": ["0" * 64]},
+                            {"points": []}, {"points": [[0, 0, 0]] * 2, "outputs": keys[:2]},
                             {"outputs": [keys[0]] * 2, "points": [[0, 0, 0]] * 2, "kind": "strip"},
                             {"id": "device:desk"}, {"extra": True}):
                 with self.subTest(invalid=invalid):
                     self.assertEqual((await client.post(path, json={**request, **invalid})).status, 400)
-            with patch("govee_h6870.engine.displays.atomic_write_json", side_effect=OSError("private path")):
+            with (patch("govee_h6870.engine.displays.atomic_write_json", side_effect=OSError("private path")),
+                  self.assertLogs("h6870.server", level="WARNING") as logs):
                 failure = await client.post(path, json=request)
                 self.assertEqual(failure.status, 500)
                 self.assertNotIn("private path", await failure.text())
+            self.assertNotIn("private path", logs.output[0])
             self.assertEqual(await (await client.get(path)).json(), initial)
             async with client.ws_connect("/ws") as ws:
                 await ws.receive_json()
@@ -283,6 +285,9 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                                for name in ("path", "arch")]
         url = "/api/spaces/playback"
         async with self.client() as client:
+            named = [route.name for route in client.app.router.routes() if route.name is not None]
+            self.assertEqual(len(named), len(set(named)))
+            self.assertEqual((await client.head(url)).status, 200)
             catalog = await (await client.get("/api/spaces")).json()
             self.assertEqual(await (await client.get(url)).json(), {"state": "idle"})
             ids = [d["id"] for d in catalog["displays"]]
@@ -333,12 +338,62 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
 
     async def test_bad_display_file_does_not_block_devices_or_get_overwritten(self):
         path = self.config.data_dir / "displays.json"
-        path.write_text("corrupt")
+        for payload in ("corrupt", json.dumps({"version": True, "displays": []})):
+            path.write_text(payload)
+            async with self.client() as client:
+                self.assertEqual((await client.get("/api/info")).status, 200)
+                with self.assertLogs("h6870.server", level="WARNING"):
+                    self.assertEqual((await client.get("/api/displays")).status, 500)
+                self.assertEqual((await client.post("/api/displays", json={"revision": "old"})).status, 500)
+            self.assertEqual(path.read_text(), payload)
+
+    async def test_display_preview_conflict_layout_errors_and_shutdown_503(self):
+        from govee_h6870.engine import DisplayLayout
+
+        self.registry.register("lamp", lambda cfg: VirtualDriver(
+            1, display_layout=DisplayLayout("point", ((0.0, 0.0, 0.5),), ("bulb",)),
+        ))
+        self.config.devices = [{"driver": "lamp", "device_id": "lamp"}]
         async with self.client() as client:
-            self.assertEqual((await client.get("/api/info")).status, 200)
-            self.assertEqual((await client.get("/api/displays")).status, 500)
-            self.assertEqual((await client.post("/api/displays", json={"revision": "old"})).status, 500)
-        self.assertEqual(path.read_text(), "corrupt")
+            info = await (await client.get("/api/devices/lamp/map")).json()
+            rev = info["placement"]["revision"]
+            with (patch("govee_h6870.engine.placement.atomic_write_json", side_effect=OSError("private layout")),
+                  self.assertLogs("h6870.server", level="WARNING") as logs):
+                failed = await client.put("/api/devices/lamp/layout", json={"revision": rev, "points": [[0, 0, 0.2]]})
+            self.assertEqual(failed.status, 500)
+            self.assertNotIn("private layout", await failed.text())
+            self.assertNotIn("private layout", logs.output[0])
+
+            catalog = await (await client.get("/api/displays")).json()
+            key = catalog["devices"][0]["outputs"][0]
+            created = await (await client.post("/api/displays", json={
+                "revision": catalog["revision"], "name": "Bulb", "kind": "point",
+                "outputs": [key], "points": [[0, 0, 0.5]],
+            })).json()
+            display_id = created["display_id"]
+            self.assertEqual((await client.delete("/api/devices/lamp")).status, 200)
+            stale_preview = await client.get(
+                f"/api/displays/{display_id}/preview",
+                params={"revision": created["revision"], "effect": "3D: Spin"},
+            )
+            self.assertEqual(stale_preview.status, 409)
+            after_remove = await (await client.get("/api/displays")).json()
+            missing_preview = await client.get(
+                f"/api/displays/{display_id}/preview",
+                params={"revision": after_remove["revision"], "effect": "3D: Spin"},
+            )
+            self.assertEqual(missing_preview.status, 400)
+
+            await client.app[KEY_RUNTIME].stop()
+            self.assertEqual((await client.get("/api/displays")).status, 503)
+            self.assertEqual((await client.get(
+                f"/api/displays/{display_id}/preview",
+                params={"revision": after_remove["revision"], "effect": "3D: Spin"},
+            )).status, 503)
+            self.assertEqual((await client.post("/api/displays", json={"revision": "old"})).status, 503)
+            self.assertEqual((await client.put(
+                "/api/devices/lamp/layout", json={"revision": rev, "points": None},
+            )).status, 503)
 
     def test_registry_must_match_the_server_installation(self):
         invalid = [object()]

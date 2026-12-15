@@ -66,13 +66,22 @@ class HueStream:
                 raise ValueError("Expected RGB bytes")
             commands.append(self._command(channel.id, *((v * 257 * brightness + 50) // 100 for v in rgb)))
         assert self._sender is not None
-        self._sender.send_colors(commands)
+        try:
+            self._sender.send_colors(commands)
+        except Exception:
+            raise HueError("Hue Entertainment frame send failed") from None
 
     def close(self) -> None:
         if self._owner is not None:
+            owner = self._owner
             try:
                 assert self._sender is not None
-                self._sender.disconnect()
+                try:
+                    self._sender.disconnect()
+                except Exception:
+                    raise HueError("Hue Entertainment disconnect failed") from None
             finally:
-                self._bridge.stop(self._area, self._owner)
-                self._owner = None
+                try:
+                    self._bridge.stop(self._area, owner)
+                finally:
+                    self._owner = None

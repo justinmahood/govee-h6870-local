@@ -1592,6 +1592,21 @@
     customPresetNames = new Set((list || []).map(p => p.name));
   }
 
+  function deviceCatalogKey(d) {
+    if (!d) return '';
+    return JSON.stringify([
+      d.id, d.name, d.display_type, d.reverse, d.layout_revision,
+      d.turns, d.top_down, d.has_camera_map, capabilities(d).pixel_count,
+    ]);
+  }
+
+  function groupCatalogKey(g) {
+    if (!g) return '';
+    return JSON.stringify([
+      g.id, g.name, g.member_ids, g.arrangement, g.offsets, g.has_joint_camera_map,
+    ]);
+  }
+
   function connectWS() {
     const ws = new WebSocket(relWsUrl('./ws'));
     ws.onopen = () => { wsConnected = true; renderWsPill(); };
@@ -1615,6 +1630,7 @@
           renderDesPresetPicker();
         }
         renderUI();
+        displays.changed();
       } else if ((msg.type === 'sendspin_status' || msg.type === 'music_status') && msg.sendspin) {
         sendspinState = msg.sendspin;
         renderUI();
@@ -1644,11 +1660,14 @@
         }
         renderGroupManagement(true);
         renderUI();
+        displays.changed();
       } else if (msg.type === 'group_update' && msg.group) {
         const idx = groups.findIndex(g => g.id === msg.group.id);
+        const prev = idx >= 0 ? groups[idx] : null;
         if (idx >= 0) groups[idx] = msg.group;
         else groups.push(msg.group);
         renderUI();
+        if (groupCatalogKey(prev) !== groupCatalogKey(msg.group)) displays.changed();
       } else if (msg.type === 'devices_update' && Array.isArray(msg.devices)) {
         devices = msg.devices;
         if (!isGroupSelected() && selectedId && !devices.some(d => d.id === selectedId)) {
@@ -1656,13 +1675,17 @@
         }
         renderStrandManagement(true);
         renderUI();
+        displays.changed();
       } else if ((msg.type === 'device_update' || msg.type === 'state') && msg.device) {
         const idx = devices.findIndex(d => d.id === msg.device.id);
+        const prev = idx >= 0 ? devices[idx] : null;
         if (idx >= 0) devices[idx] = msg.device;
         else devices.push(msg.device);
         renderUI();
+        if (deviceCatalogKey(prev) !== deviceCatalogKey(msg.device)) displays.changed();
       } else if (msg.type === 'mapper_status') {
         loadCurrentMap();
+        displays.changed();
       }
     };
     ws.onclose = () => {
@@ -3167,7 +3190,7 @@
   };
 
   // ---------- Boot ----------
-  const displays = createDisplays({ api, relUrl, openPlayback: display => switchTab('spaces', display) });
+  const displays = createDisplays({ relUrl, openPlayback: display => switchTab('spaces', display) });
   const spaces = createSpaces({ relUrl });
   setupMusicTargets(api);
   initQuickSwatches();

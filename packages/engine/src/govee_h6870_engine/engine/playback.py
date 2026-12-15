@@ -276,8 +276,9 @@ class _Session:
                 # to reopen a lost stream also ends the session immediately.
                 if output.active and not isinstance(exc, StreamUnavailableError):
                     raise
-                action = "resume" if output.active else "start"
-                self._cancel(f"Could not {action} playback on {device.name}")
+                if not pacer.stopped:
+                    action = "resume" if output.active else "start"
+                    self._cancel(f"Could not {action} playback on {device.name}")
                 return None
             if delivered is None:
                 if not pacer.stopped:

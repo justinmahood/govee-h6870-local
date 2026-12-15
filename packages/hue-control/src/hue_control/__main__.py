@@ -17,8 +17,10 @@ def main() -> None:
         if args.action == "pair":
             if args.file.exists():
                 parser.error("Pairing file already exists. Use another --file path.")
-            pair(args.host).save(args.file)
+            pairing = pair(args.host)
+            pairing.save(args.file)
             print(f"Saved Hue pairing to {args.file}")
+            print(f"Pinned bridge certificate SHA-256: {pairing.fingerprint}")
         else:
             areas = HueBridge(Pairing.load(args.file)).areas()
             if not areas:
