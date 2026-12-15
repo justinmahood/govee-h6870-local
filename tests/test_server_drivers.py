@@ -131,6 +131,36 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await removed.json())["groups"], [])
             self.assertEqual((await (await client.get("/api/groups")).json())["groups"], [])
 
+    async def test_live_control_uses_exact_display_ids_including_when_local_names_collide(self):
+        self.registry = DriverRegistry(builtins=("virtual",))
+        self.config.devices = [{"driver": "virtual", "device_id": k, "pixel_count": 3} for k in ("tree", "a", "b")]
+        async with self.client() as client:
+            engine = client.app[KEY_RUNTIME]
+            tree = await engine.create_group(name="Tree", group_id="tree", member_ids=["a", "b"])
+            state = await tree.snapshot()
+            self.assertEqual(state["display_id"], tree.display_id)
+            for key, ids in ((tree.display_id, ["a", "b"]), ("device:tree", ["tree"])):
+                base = "/api/displays/" + key + "/live"
+                response = await client.post(base + "/command", json={"rgb": [12, 34, 56]})
+                self.assertEqual(response.status, 200)
+                self.assertEqual((await response.json())["display"]["rgb"], [12, 34, 56])
+                for device_id in ids:
+                    self.assertEqual((await engine.devices[device_id].snapshot())["rgb"], [12, 34, 56])
+                if key == tree.display_id:
+                    self.assertNotEqual((await engine.devices["tree"].snapshot())["rgb"], [12, 34, 56])
+                speech = await client.post(base + "/speech/arm", json={"disarm": True})
+                self.assertIn("display", await speech.json())
+            catalog = await engine.display_catalog()
+            row = catalog["devices"][0]
+            fixed = await engine.save_display(dict(name="Fixed", kind="strip", points=row["points"],
+                                                   outputs=row["outputs"]), revision=catalog["revision"])
+            for key in ("tree", "group:missing", fixed["display_id"]):
+                base = "/api/displays/" + key + "/live"
+                self.assertEqual((await client.get(base + "/map")).status, 404)
+                self.assertEqual((await client.post(base + "/command", json={"on": False})).status, 404)
+                self.assertEqual((await client.post(base + "/speech/arm", json={})).status, 404)
+            self.assertTrue((await engine.devices["tree"].snapshot())["on"])
+
     async def test_display_edits_are_atomic_and_require_current_revision(self):
         self.registry = DriverRegistry(builtins=("virtual",))
         self.config.devices = [{"driver": "virtual", "device_id": "desk", "pixel_count": 3}]

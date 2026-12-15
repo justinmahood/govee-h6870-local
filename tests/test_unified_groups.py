@@ -546,7 +546,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
 
         # Designer WS streams 1500-byte (500-LED) frames for the unified group
         dws = await self.client.ws_connect("/ws/designer")
-        await dws.send_json({"type": "config", "group_id": gid, "audio_mode": "beat_120", "paused": False})
+        await dws.send_json({"type": "config", "display_id": "group:" + gid, "audio_mode": "beat_120", "paused": False})
         got_1500 = False
         for _ in range(10):
             msg = await asyncio.wait_for(dws.receive(), timeout=2.0)

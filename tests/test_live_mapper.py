@@ -652,7 +652,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
             await ws.send_json({"type": "set_speed", "slot_ms": 1})
             while (await ws.receive_json())["slot_ms"] != 110:
                 pass
-            await ws.send_json({"type": "start", "device_id": "missing"})
+            await ws.send_json({"type": "start", "display_id": "missing", "device_id": next(iter(engine.devices))})
             self.assertIn("Select a strand", (await self._next_result(ws))["message"])
             self.assertTrue(all(d._owner is None for d in engine.manager.ordered_devices()))
             self.assertFalse(engine._scans)
@@ -905,7 +905,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
         keyframes = _simulate_corner_walk_keyframes(gt, num_views=5, arc_deg=90.0, seed=19)
 
         async with self.client.ws_connect("/ws/mapper") as ws:
-            await ws.send_json({"type": "start", "group_id": gid, "slot_ms": 120})
+            await ws.send_json({"type": "start", "display_id": "group:" + gid, "slot_ms": 120})
             started = await ws.receive_json(timeout=5.0)
             self.assertEqual(started["type"], "started", started)
             self.assertEqual(started["led_count"], 500)
@@ -962,7 +962,9 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
         self.assertEqual(gmap["method"], "live_video_sfm")
         self.assertEqual(gmap["stats"]["final_reproj_p95_pct"], smap["stats"]["final_reproj_p95_pct"])
         self.assertNotIn("keyframes", gmap)
-        replay_response = await self.client.get(f"/api/groups/{gid}/map/replay")
+        replay_response = await self.client.get(f"/api/displays/group:{gid}/live/map/replay")
+        legacy = await self.client.get(f"/api/groups/{gid}/map/replay")
+        self.assertEqual(await legacy.read(), await replay_response.read())
         self.assertEqual(replay_response.status, 200)
         self.assertEqual(replay_response.headers["Cache-Control"], "no-store")
         exported = await replay_response.json()

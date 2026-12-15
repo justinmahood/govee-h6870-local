@@ -40,25 +40,30 @@ Use `Content-Type: application/json` for JSON bodies. Replace `{id}` with the id
 | `GET /api/devices`, `POST /api/devices` | List strands or register a device using an enabled driver |
 | `PATCH /api/devices/{id}`, `DELETE /api/devices/{id}` | Edit settings or remove a device |
 | `POST /api/devices/reorder` | Set the leading device order for segments and pixel inputs |
-| `GET /api/groups`, `POST /api/groups` | List or create unified canvases |
-| `PATCH /api/groups/{id}`, `DELETE /api/groups/{id}` | Edit a group or remove it while keeping its devices |
+| `GET /api/displays`, `POST /api/displays` | List displays or [build one from whole devices](#build-a-display-from-whole-devices) or fixed points |
+| `PUT /api/displays/{id}`, `DELETE /api/displays/{id}` | Edit or remove a display while keeping its devices |
+| `POST /api/displays/{id}/command` | Apply a revision-checked power, brightness or color change to a complete selection |
 | `GET /api/devices/{id}/frame` | Inspect the latest displayed RGB pixels of a virtual device |
 | `POST /api/discover` | Run one or all discovery providers and return the full device inventory |
 | `POST /api/devices/{id}/command` | Set power, brightness, RGB, white temperature, scene, effect, palette, speed, or sync settings |
-| `POST /api/groups/{id}/command` | Apply the same command to a unified canvas |
+| `POST /api/displays/{id}/live/command` | Apply a direct command to one live display |
 | `GET /api/devices/{id}/map`, `GET /api/devices/{id}/xmodel` | Read the geometry or download an xLights model |
 | `PUT /api/devices/{id}/layout` | [Save or restore editable output positions](#display-geometry) |
 | `POST /api/devices/{id}/identify` | [Briefly light one editable output](#display-geometry) |
-| `GET /api/groups/{id}/map`, `GET /api/groups/{id}/xmodel` | Read the [group layout](PYTHON.md#inspect-a-layout-and-export-it-to-xlights) or download a unified xLights model |
-| `GET /api/{devices,groups}/{id}/map/replay` | Download the [last finished live scan](#live-mapping) for offline reconstruction |
-| `POST /api/{devices,groups}/{id}/mapper/{pattern,capture,reset,solve}` | Run [fixed-angle calibration](PYTHON.md#calibrate-from-fixed-camera-angles) on a strand or group |
-| `POST /api/{devices,groups}/{id}/speech/arm` | Arm a speech visualizer or release it by token |
+| `GET /api/displays/{id}/live/map`, `GET /api/displays/{id}/live/xmodel` | Read the [display layout](PYTHON.md#inspect-a-layout-and-export-it-to-xlights) or download an xLights model |
+| `GET /api/displays/{id}/live/map/replay` | Download the [last finished live scan](#live-mapping) for offline reconstruction |
+| `POST /api/displays/{id}/live/mapper/{pattern,capture,reset,solve}` | Run [fixed-angle calibration](PYTHON.md#calibrate-from-fixed-camera-angles) on a live display |
+| `POST /api/displays/{id}/live/speech/arm` | Arm a speech visualizer or release it by token |
 | `GET /api/speech/options`, `POST /api/speech/say` | Look up Home Assistant voices and speakers or play an announcement |
 | `GET /api/sendspin`, `POST /api/sendspin` | Read bridge status, change latency, or reconnect |
 | `GET /api/presets`, `POST /api/presets`, `DELETE /api/presets/{id}` | List, save, or delete user presets |
 | `WS /ws` | Initial snapshot, update events, and device commands |
 | `WS /ws/designer` | Designer controls, RGB preview, and meters |
 | `WS /ws/mapper` | [Live camera calibration](PYTHON.md#calibrate-from-live-video), preview, and map capture |
+
+For live controls, use the full, URL-encoded display ID from `items`. A live display is a single device or an assembly of whole devices. A direct command returns the target state under `display`. A missing registration or a fixed layout returns HTTP 404. Use the revisioned command or playback API for fixed layouts and spaces.
+
+Older clients can still use `/api/devices/{local_id}` and `/api/groups/{local_id}` with the same live operation suffixes, response keys and local IDs as before. The legacy `GET` and `POST /api/groups` and `PATCH` and `DELETE /api/groups/{local_id}` routes share the live display registry. The compatibility snapshot and update events include `display_id` on each assembly.
 
 For WLED compatibility routes see [Virtual WLED](ARCHITECTURE.md#virtual-wled). For preview messages and preset fields see the [Designer API](PRESETS.md#designer-api).
 
@@ -70,17 +75,17 @@ The draft includes the original `revision`, `captures_used` and `channels` in lo
 
 For a saved space send `{"type":"start_space_scan","space_id":"…","revision":"…","reference":"group:tree","height_m":2.1}`. Use the space catalog revision and one member display ID. Measure its vertical span from the lowest to the highest light. The scan requires idle, complete outputs with distinct local positions. All members flash together. Finish returns a draft with `placements`, `quality` per display, `space_id` and the original revision. Preview and save with the ordinary space endpoints. Only placements change. Download the last observation set with `GET /api/spaces/{id}/scan`. Its `space_scan_v1` models use anonymous indices in membership order.
 
-The browser sends `start` with a `device_id` or `group_id` on `/ws/mapper`. The server replies with `started` and the codebook before forwarding timing and preview events. Send `keyframe` for each decoded view, `set_speed` to change the slot interval and `finish` to solve and save. A new `start` or `cancel` releases the previous scan before acknowledging the request. The [runtime session](../packages/engine/src/govee_h6870_engine/engine/live_calibration.py) owns the beacon timing, lease and map checks for both the WebSocket and embedded Python clients.
+The browser sends `{"type":"start","display_id":"group:tree"}` on `/ws/mapper`. Use the full display ID. Older clients can still pass `device_id` or `group_id`. The server replies with `started` and the codebook before forwarding timing and preview events. Send `keyframe` for each decoded view, `set_speed` to change the slot interval and `finish` to solve and save. A new `start` or `cancel` releases the previous scan before acknowledging the request. The [runtime session](../packages/engine/src/govee_h6870_engine/engine/live_calibration.py) owns the beacon timing, lease and map checks for both the WebSocket and embedded Python clients.
 
 A `preview_status` with `reason: "camera_path"` warns about a sudden change in camera position. A later `preview_3d` clears the warning. A rejected final solve leaves the active map unchanged.
 
 The area replay at `GET /api/devices/{id}/map/replay` uses `fixture_scan_v1` with a logical channel count, timestamp, outcome and indexed keyframes. Private output identities remain local. A failed finish with at least two accepted views retains observations for offline diagnosis. Run `python -m scripts.replay_mapper scan.json` to re-solve an exported scan.
 
-For strands, `GET /api/devices/{id}/map/replay` and `GET /api/groups/{id}/map/replay` return a JSON attachment with `format: "live_video_sfm_v1"`, UTC `captured_at`, solver `outcome` (`solved` or `rejected`), ordered `calibration_layouts` and up to 36 decoded `keyframes`. Each keyframe contains `burst`, `aspect` and raw address observations (`index`, `u`, `v`, `conf`). The export omits device IDs and camera images. HTTP 404 means there is no target or saved scan. HTTP 409 means the file is unreadable or incompatible with the current strand order or wiring. See [offline replay](../CONTRIBUTING.md#replay-a-live-scan).
+For strands, `GET /api/displays/{id}/live/map/replay` returns a JSON attachment with `format: "live_video_sfm_v1"`, UTC `captured_at`, solver `outcome` (`solved` or `rejected`), ordered `calibration_layouts` and up to 36 decoded `keyframes`. Each keyframe contains `burst`, `aspect` and raw address observations (`index`, `u`, `v`, `conf`). The export omits device IDs and camera images. HTTP 404 means there is no target or saved scan. HTTP 409 means the file is unreadable or incompatible with the current strand order or wiring. See [offline replay](../CONTRIBUTING.md#replay-a-live-scan).
 
 ## Light commands
 
-Send the same command body to a device or a group. Check the target's `capabilities` before exposing white temperature or onboard scenes.
+Send the same direct command body to a device or an assembled display. Check the target's `capabilities` before exposing white temperature or onboard scenes.
 
 | Field | Value |
 | --- | --- |
@@ -95,13 +100,13 @@ Send the same command body to a device or a group. Check the target's `capabilit
 
 For compatibility, `ddp_enabled` and `music_sync_enabled` also accept booleans. A supplied `sync_source` takes precedence over both.
 
-Strands and groups [validate a command](../packages/engine/src/govee_h6870_engine/engine/commands.py) before changing settings, stopping streams or writing to controllers. Send a JSON object with at most one of `effect`, `scene`, `rgb` and `kelvin`. The engine rejects unknown fields, unknown effects, conflicting actions and malformed colors with HTTP 400 or a WebSocket `error`. Brightness, speed and other slider values retain their range limits. RGB channels must be integers from 0 to 255. A custom palette accepts up to 15 RGB triples or six-digit hex strings. An explicit `scene` selects an onboard scene. Use `effect` for a stream, custom preset or onboard scene. Non-numeric yaw values are rejected, except that booleans and non-finite values retain the legacy reset to zero.
+Live displays [validate a command](../packages/engine/src/govee_h6870_engine/engine/commands.py) before changing settings, stopping streams or writing to controllers. Send a JSON object with at most one of `effect`, `scene`, `rgb` and `kelvin`. The engine rejects unknown fields, unknown effects, conflicting actions and malformed colors with HTTP 400 or a WebSocket `error`. Brightness, speed and other slider values retain their range limits. RGB channels must be integers from 0 to 255. A custom palette accepts up to 15 RGB triples or six-digit hex strings. An explicit `scene` selects an onboard scene. Use `effect` for a stream, custom preset or onboard scene. Non-numeric yaw values are rejected, except that booleans and non-finite values retain the legacy reset to zero.
 
 Use `{"stop_effect": true}` to restore the last solid color or white temperature. The aliases `{"effect": "Off"}` and `{"scene": null}` do the same. A stop command can include a new RGB or Kelvin value to use instead. A group remembers its last solid mode across restarts.
 
 ## Display geometry
 
-A device snapshot's `display_type` is `strand`, `point`, `strip` or `area`. `GET /api/groups/{id}/map` reports a group's members' types in `member_display_types`. Read `GET /api/devices/{id}/map` for coordinates in frame order. A [Hue light](HUE.md) is a single point. Streaming channel IDs are internal to the driver.
+A device snapshot's `display_type` is `strand`, `point`, `strip` or `area`. `GET /api/displays/{id}/live/map` reports each member’s type in `member_display_types`. Read `GET /api/devices/{id}/map` for coordinates in frame order. A [Hue light](HUE.md) is a single point. Streaming channel IDs are internal to the driver.
 
 An editable map includes `placement` with `labels` in map order, an opaque `revision` and a `stale` flag. Send the current revision and a full list of coordinates to `PUT /api/devices/{id}/layout`. For example, a two-light display accepts the following body after you substitute its revision.
 
@@ -128,7 +133,7 @@ To identify a light on an idle device with editable positions, post `{"revision"
 
 Use `items` to build a picker. Each entry includes `id`, `name`, geometry `kind`, sample `count`, `source` (device, group or saved), `automatic`, ordered `device_ids`, a `missing` count and conflicting display IDs in `conflicts`. The `complete` flag means the display covers every output on the devices it uses. Automatic music requires complete coverage across its selection and permission from each device.
 
-Show `primary` entries first. A live group takes precedence over an exact copy and its individual devices. A complete saved layout can also stand in for its devices. Keep the other entries available, especially when editing a space. Always resolve saved references by ID, even when the display is secondary. The three detailed arrays remain available for editing geometry.
+Show `primary` entries first. An assembled display takes precedence over an exact copy and its individual devices. A complete saved layout can also stand in for its devices. Keep the other entries available, especially when editing a space. Always resolve saved references by ID, even when the display is secondary. The three detailed arrays remain available for editing geometry.
 
 Create with `POST /api/displays`. The request below uses placeholders for the catalog revision and one opaque output ID. Take both from the same catalog.
 
@@ -144,7 +149,7 @@ Replace with `PUT /api/displays/{id}` using the same fields. Delete with `DELETE
 
 ### Build a display from whole devices
 
-To keep a tree connected to its live strand layouts and joint camera map, send the following fields to `POST /api/displays`. Use the ordered device IDs from the catalog. Each member needs stable outputs.
+To keep a tree connected to its live strand layouts and joint camera map, send the following fields to `POST /api/displays`. Use the ordered device IDs from the catalog. Drivers without stable output IDs can participate as whole devices. For these displays the catalog returns an empty `outputs` list. Only the ordered devices are saved, and frame positions resolve from the current layout at playback.
 
 ```json
 {"revision":"catalog-revision","name":"Tree","assembly":{"device_ids":["lower","upper"],"arrangement":"stacked"}}
@@ -274,20 +279,21 @@ an empty body or `{}` to scan all enabled providers. An unsupported provider
 returns HTTP 400 without scanning. The response includes the complete inventory,
 including previously registered devices.
 
-## Inventory and groups
+## Inventory and displays
 
-With the virtual demo running, send these requests once in order. Device and group registrations persist in the [data directory](ARCHITECTURE.md#runtime-and-storage).
+With the virtual demo running, send these requests once in order. Devices and displays persist in the [data directory](ARCHITECTURE.md#runtime-and-storage).
 
 | Request | JSON body |
 | --- | --- |
 | `POST /api/devices` | `{"driver":"virtual","device_id":"shelf","pixel_count":12}` |
 | `PATCH /api/devices/shelf` | `{"name":"Shelf","reverse":true}` |
 | `POST /api/devices/reorder` | `{"device_ids":["desk","shelf"]}` |
-| `POST /api/groups` | `{"id":"room","name":"Room","member_ids":["desk","shelf"],"arrangement":"interleaved"}` |
+| `GET /api/displays` | Read the current `revision` for the next request |
+| `POST /api/displays` | `{"revision":"current-revision","name":"Tree","assembly":{"device_ids":["desk","shelf"],"arrangement":"interleaved"}}` |
 
-Use the returned `group.id` for subsequent requests. If it is `room`, send `{"effect":"3D: Double Helix"}` to `POST /api/groups/room/command` to animate 49 pixels. Send `{"stop_effect":true}` to the same endpoint to stop.
+Substitute the returned `display_id` for `{id}` in `POST /api/displays/{id}/live/command`. Send `{"effect":"3D: Double Helix"}` to animate 49 pixels. Send `{"stop_effect":true}` to the same endpoint to stop.
 
-Deleting a group keeps the strands. Deleting a device removes it from groups and drops groups left empty. Devices listed in startup configuration return on the next launch. See [editable settings](PYTHON.md#devices-and-groups).
+Deleting an assembled display keeps the strands. Deleting a device removes it from assemblies and drops any that become empty. Devices listed in startup configuration return on the next launch. See [editable settings](PYTHON.md#devices-and-groups).
 
 ## Sendspin
 
@@ -311,13 +317,13 @@ Each targeted stream uses its own renderer. At a visualizer stream boundary, a p
 
 ## Speech controls
 
-Post `{"mood": "santa", "ttl_s": 25}` to a device or group speech endpoint. An empty body uses the defaults. The response contains `device` or `group`, the supported `moods` and the opaque `token` from the [runtime](PYTHON.md#arm-the-speech-visualizer). Send `{"disarm": true, "token": "..."}` to release just that announcement. Disarming returns a null token. The speech controls work without Home Assistant.
+Post `{"mood": "santa", "ttl_s": 25}` to `POST /api/displays/{id}/live/speech/arm`. An empty body uses the defaults. The response contains `display`, the supported `moods` and the opaque `token` from the [runtime](PYTHON.md#arm-the-speech-visualizer). Send `{"disarm": true, "token": "..."}` to release just that announcement. Disarming returns a null token. The speech controls work without Home Assistant.
 
 The HTTP host starts the [Home Assistant speech adapter](../govee_h6870/bridges/ha_speech.py) with one shared HTTP session. It reads Supervisor credentials and local preferences off the event loop. The headless engine has no dependency on the adapter. `GET /api/speech/options` returns `available`, `media_players`, `tts_entities`, `moods` and `prefs`. A failed entity lookup includes an `error` and reports `available: false`. A host without credentials returns empty choices and reports speech playback as unavailable.
 
 `POST /api/speech/say` accepts a message of up to 800 characters. Supply `media_player_entity_id` and `tts_entity_id` on first use. The optional `announcement_volume` (0–100) applies only to a Music Assistant announcement. The adapter saves the speaker, voice, mood and `use_pre_announce` setting. Use a boolean for the chime setting. A missing or null value keeps the saved choice. Messages, volume and credentials stay out of the preferences file.
 
-For `/api/speech/say`, use a device ID or `group:<id>` as `target_id`. A bare group ID takes precedence over a device ID for compatibility. An unknown explicit target returns HTTP 404 before playback. An empty selection uses the first group, then the first device, or plays audio alone if the inventory is empty. After Music Assistant finishes, the server allows 1.2 seconds of trailing audio before releasing the matching override. The `tts.speak` fallback leaves it active until expiry.
+For `/api/speech/say`, pass the full live display ID as `target_id`. A bare group ID takes precedence over a device ID for compatibility. An unknown explicit target returns HTTP 404 before playback. An empty selection uses the first group, then the first device, or plays audio alone if the inventory is empty. After Music Assistant finishes, the server allows 1.2 seconds of trailing audio before releasing the matching override. The `tts.speak` fallback leaves it active until expiry.
 
 The speech adapter uses `tts.speak` when the TTS service supplies no audio URL or the URL or Music Assistant request returns HTTP 400 or 404. A timeout, lost connection, redirect, permission failure or server error returns HTTP 502 to the caller. Check whether the speaker already played the announcement before trying again.
 

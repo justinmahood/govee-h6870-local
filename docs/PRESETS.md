@@ -8,7 +8,7 @@ Open **Create → Open Effect Designer** to build an effect from layers, preview
 
 ## Try a starter template
 
-1. Choose a strand or group and open **Designer**. Keep **Send Live to Tree** off to preview changes without driving the lights.
+1. Choose a live display and open **Designer**. Keep **Send Live to Tree** off to preview changes without driving the lights.
 2. Choose **Northern Lights Sweep**. Toggle its sparkle layer off and on, then adjust its opacity to see how it changes the layers below. Try the front, side and top views on the **Live 3D Stage**.
 3. To try music without a speaker, choose **Cozy Holiday Beats** and switch the **Audio Test Bench** between **Beat Loop** and **Heavy Bass Drop**. Use **Manual Sliders** to isolate one audio input.
 4. Give the preset a unique name and choose its category. **Save Preset** stores it. **Save & Apply** also starts a stream for a stream or dual-purpose preset. For a music-only preset it selects the visualizer, which needs [live audio](USER_GUIDE.md#choose-a-live-input).
@@ -304,7 +304,7 @@ The value of `live_source` is `synth`, `sendspin`, `wled`, or `idle`. Send a `co
 ```json
 {
   "type": "config",
-  "device_id": "h6870_tree",
+  "display_id": "device:h6870_tree",
   "audio_mode": "beat_120",
   "bpm": 120,
   "send_to_tree": false,
@@ -315,6 +315,6 @@ The value of `live_source` is `synth`, `sendspin`, `wled`, or `idle`. Send a `co
 
 Include a `preset` object to replace the preview's preset. Audio modes are `beat_120`, `bass_drop`, `treble_sparkle`, `calm`, `manual`, and `live`. In manual mode, a `manual` object supplies the `bass`, `mids`, `highs`, and `loudness` levels. Live mode reads Sendspin or WLED AudioSync. The messages `{"type": "tap_beat"}` and `{"type": "tap_downbeat"}` inject an audio peak or downbeat for testing.
 
-On connection the first available strand supplies the layout. Select a strand with `device_id` or a group with `group_id`. The older `"device_id": "group:room"` form also works. Invalid settings return an `error` message and leave the previous configuration intact.
+On connection the first available strand supplies the layout. Select a live display with its full `display_id`. A missing display disconnects live output. Earlier clients can still use `device_id` or `group_id`. Invalid settings return an `error` message and leave the previous configuration intact.
 
-With `send_to_tree: true`, Designer sends frames to the selected strand or group and takes priority over automatic sync sources. Switching targets, pausing, disabling output or closing the socket releases the previous output. If a selected target is off, missing or removed, the server sends `tree_output` with `enabled: false`. The preview continues. Select an available target and enable output again to send frames. See [source arbitration](ARCHITECTURE.md#live-input-priority) for how live inputs interact.
+With `send_to_tree: true`, Designer sends frames to the selected display and takes priority over automatic sync sources. Switching targets, pausing, disabling output or closing the socket releases the previous output. If a selected target is off, missing or removed, the server sends `tree_output` with `enabled: false`. The preview continues. Select an available target and enable output again to send frames. See [source arbitration](ARCHITECTURE.md#live-input-priority) for how live inputs interact.

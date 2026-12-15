@@ -15,7 +15,7 @@ from ..rendering import PALETTES, Frame, Point3D, RGB
 from ..rendering.audio import SpatialMusicRenderer
 from .animations import FIXED_COLORS, STREAM_NAMES, WAVE, Animation, EffectStyle
 from .commands import MAX_CUSTOM_COLORS
-from .display_assembly import DisplayAssembly, validate_assembly_fields
+from .display_assembly import DisplayAssembly, assembly_outputs, validate_assembly_fields
 from .display_storage import fixed_definition, validate_unique
 from .placement import LayoutConflictError
 
@@ -105,7 +105,7 @@ def _sources(manager: DeviceManager) -> tuple[list[dict], list[dict]]:
             with display._state_lock:
                 layout = display.layout_snapshot()
                 members = [devices[d.id] for d in layout.devices]
-                if not members or any(not m["outputs"] for m in members):
+                if not members or len(members) != len(display.member_ids):
                     continue
                 row = layout.definition(display.display_id, display.name, members)
                 row["assembly"] = {
@@ -122,12 +122,37 @@ def display_definitions(catalog: dict) -> dict[str, dict]:
     return {row["id"]: row for key in ("devices", "groups", "displays") for row in catalog[key]}
 
 
+def _routing_sources(devices: list[dict], assemblies: list[dict]) -> tuple[list[dict], list[dict]]:
+    """Address anonymous channels only within a detached catalog snapshot.
+
+    These keys cannot be saved as output IDs. Rebuild them with the current
+    membership and strand sizes when checking overlaps or compiling a plan.
+    """
+    if all(d["outputs"] for d in devices):
+        return devices, assemblies
+    routed = {}
+    for d in devices:
+        key = d["device_id"]
+        routed[key] = d if d["outputs"] else {
+            **d, "outputs": [f"slot:{key}:{i}" for i in range(len(d["points"]))],
+        }
+    rows = []
+    for row in assemblies:
+        if not row["outputs"]:
+            spec = row["assembly"]
+            members = [routed[key] for key in spec["device_ids"]]
+            row = {**row, "outputs": assembly_outputs(members, spec["arrangement"])}
+        rows.append(row)
+    return list(routed.values()), rows
+
+
 def _items(devices: list[dict], groups: list[dict], saved: list[dict]) -> list[dict]:
     """Build the small display list used by playback, spaces and music.
 
     Source describes where geometry is edited. It never changes the display
     identity or redirects an existing reference to a different coordinate set.
     """
+    devices, groups = _routing_sources(devices, groups)
     sizes = {d["device_id"]: len(d["points"]) for d in devices}
     bindings = {output: d["device_id"] for d in devices for output in d["outputs"]}
     grouped = {frozenset(d["outputs"]) for d in groups}
@@ -149,9 +174,6 @@ def _items(devices: list[dict], groups: list[dict], saved: list[dict]) -> list[d
                 if output in bindings:
                     device = bindings[output]
                     counts[device] = counts.get(device, 0) + 1
-            if source == "device" and not counts:
-                # Drivers without stable channel IDs still support whole-device playback.
-                counts[row["device_id"]] = sizes[row["device_id"]]
             missing = len(row.get("missing", ()))
             complete = not missing and all(size == sizes[device] for device, size in counts.items())
             if source != "device" and complete:
@@ -191,8 +213,8 @@ def _assembly_fields(values: dict, devices: list[dict], previous: DisplayAssembl
     ids = fields["member_ids"]
     if len(set(ids)) != len(ids):
         raise ValueError("Choose each device only once")
-    if not set(ids).issubset(d["device_id"] for d in devices if d["outputs"]):
-        raise ValueError("Choose registered devices with stable outputs")
+    if not set(ids).issubset(d["device_id"] for d in devices):
+        raise ValueError("Choose registered devices")
     if fields.get("offsets", {}).keys() - set(ids):
         raise ValueError("Only selected devices can have offsets")
     if fields["arrangement"] == "joint_camera_map" and (
@@ -320,34 +342,35 @@ class DisplayStore:
 
 
 def resolve_displays(catalog: dict, ids: list[str]) -> list[dict]:
+    return _resolve_routes(catalog, ids)[1]
+
+
+def _resolve_routes(catalog: dict, ids: list[str]) -> tuple[list[dict], list[dict]]:
     if not isinstance(ids, list) or not ids or not all(isinstance(k, str) and k for k in ids):
         raise ValueError("Select at least one display")
-    choices = display_definitions(catalog)
+    devices, assemblies = _routing_sources(catalog["devices"], catalog["groups"])
+    choices = display_definitions({**catalog, "devices": devices, "groups": assemblies})
     selected = [choices[k] for k in ids]
     validate_unique(selected)
     for row in selected:
         if row.get("missing"):
             raise ValueError(f"Missing output at sample {row['missing'][0] + 1} of {row['name']}")
-    return selected
+    return devices, selected
 
 
 def compile_plan(catalog: dict, ids: list[str]) -> DisplayPlan:
-    selected = resolve_displays(catalog, ids)
-    slots = {key: (d["device_id"], i) for d in catalog["devices"] for i, key in enumerate(d["outputs"])}
+    devices, selected = _resolve_routes(catalog, ids)
+    slots = {key: (d["device_id"], i) for d in devices for i, key in enumerate(d["outputs"])}
     sizes = {d["device_id"]: len(d["points"]) for d in catalog["devices"]}
     points, spans = [], []
     routes: dict[str, list[tuple[int, int]]] = {}
     for d in selected:
         start = len(points)
         for i, point in enumerate(d["points"]):
-            if d["outputs"]:
-                address = slots.get(d["outputs"][i])
-                if address is None:
-                    raise ValueError(f"Missing output at sample {i + 1} of {d['name']}")
-                device_id, index = address
-            else:
-                # A read-only default can still address the complete device in frame order.
-                device_id, index = d["device_id"], i
+            address = slots.get(d["outputs"][i])
+            if address is None:
+                raise ValueError(f"Missing output at sample {i + 1} of {d['name']}")
+            device_id, index = address
             routes.setdefault(device_id, []).append((len(points), index))
             points.append(tuple(point))
         spans.append((d["id"], slice(start, len(points))))

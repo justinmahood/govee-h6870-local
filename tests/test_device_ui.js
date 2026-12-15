@@ -24,10 +24,12 @@ function installTransport(failInfo) {
   };
   window.confirm = () => true;
   window.mapRequests = [];
+  window.controlPaths = [];
   window.registrations = [];
   window.speechFailure = { available: false, error: 'Initial lookup failed' };
   window.fetch = async (url, options = {}) => {
     const reply = data => ({ ok: true, json: async () => data });
+    if (url.endsWith('/map') || url.endsWith('/command')) controlPaths.push(decodeURIComponent(url));
     if (url.endsWith('/api/displays') && new URLSearchParams(location.search).has('display')) {
       const row = {id: 'mantle', name: 'Mantle', kind: 'cloud', outputs: ['left', 'right'],
         points: [[-1, 0, 0.5], [1, 0, 0.5]]};
@@ -135,6 +137,9 @@ async function exerciseControls() {
           'Redundant virtual model in diagnostics');
     window.device = { id: 'tree', name: 'Tree', ip: '192.0.2.1', mode: 'off' };
     socket.emit({ type: 'snapshot', devices: [device] });
+    check(!byId('devSelect').value && strip.hidden, 'A replacement inventory silently retargeted the controls');
+    byId('devSelect').value = device.id;
+    byId('devSelect').dispatchEvent(new Event('change'));
     check(strip.hidden && !tab('scenes').hidden && !byId('scannerCard').hidden &&
           !byId('whiteControls').hidden && byId('rngKelvin').max === '9000', 'Legacy H6870 controls');
     const mixed = window.calibrationSpans({ strand_count: 3, calibration_counts: [7, 243, 4] }, 254);
@@ -163,10 +168,15 @@ async function exerciseControls() {
     let progress;
     const mapper = window.createLiveVideoMapper({
       video: { srcObject: {} }, liveCanvas: document.createElement('canvas'), relWsUrl: url => url,
-      getTarget: () => ({ id: 'strip', name: 'Strip', capabilities: { calibration_pixel_count: 13 } }),
+      getTarget: () => ({ id: 'strip', display_id: 'device:strip', name: 'Strip', capabilities: { calibration_pixel_count: 13 } }),
       onProgress: state => { progress = state; },
     });
     mapper.start();
+    let start;
+    socket.send = data => { start = JSON.parse(data); };
+    socket.onopen();
+    check(start.display_id === 'device:strip' && !('group_id' in start) && !('device_id' in start),
+          'Mapper did not use the live display ID');
     socket.emit({ type: 'slot', burst: 0, slot: 0 });
     const ack = n => socket.emit({
       type: 'keyframe_ack', keyframes: 3,
@@ -953,7 +963,7 @@ function homeTransport(editDisplays = false) {
         'a', 'b', 'c', 'd', 'e', ...Array.from({length: 20}, (_, i) => 'strip' + i),
       ].map(id => ({
         name: id === 'b' ? '<strong>Strand</strong>' : id, device_id: id,
-        outputs: ['d','e'].includes(id) ? [id] : [id + '0', id + '1'],
+        outputs: id === 'c' ? [] : ['d','e'].includes(id) ? [id] : [id + '0', id + '1'],
       })),
     });
     if (url.endsWith('/devices/a/map')) return json({
@@ -1327,13 +1337,118 @@ async function exerciseHome() {
 }
 
 async function exerciseTargetLink() {
-  // Let /info finish with no devices before the full inventory arrives.
-  await new Promise(resolve => setTimeout(resolve, 10));
-  window.device = { id: 'first', name: 'First strand', mode: 'off' };
-  const tree = { id: 'tree', name: 'Tree', mode: 'off', led_count: 500, member_ids: ['first'] };
-  socket.emit({ type: 'snapshot', devices: [device], groups: [tree] });
-  document.body.dataset.result = document.getElementById('devSelect').value === 'group:tree' &&
-    document.getElementById('tab-scenes').classList.contains('active') ? 'pass' : 'wrong initial selection';
+  const byId = id => document.getElementById(id);
+  const check = (ok, message) => { if (!ok) throw Error(message); };
+  const chipIds = ['streamChips', 'paletteChips', 'musicChips', 'syncSourceGroup'];
+  try {
+    // Let /info finish with no devices before the full inventory arrives.
+    await new Promise(resolve => setTimeout(resolve, 10));
+    window.device = { id: 'first', name: 'First strand', mode: 'off' };
+    const tree = {
+      id: 'tree', name: 'Tree', on: true, mode: 'stream', effect: '3D: Spin', palette: 'Aurora',
+      sync_source: 'sendspin', music_visualizer: 'Bass Pulse', speech_active: true, speech_mood: 'santa',
+      arrangement: 'joint_camera_map', has_joint_camera_map: true, led_count: 500, member_ids: ['first'],
+    };
+    socket.emit({
+      type: 'snapshot', devices: [device], groups: [tree],
+      stream_effects: ['3D: Spin'], palettes: ['Default', 'Aurora'], music_visualizers: ['Bass Pulse'],
+    });
+    const selector = byId('devSelect');
+    socket.emit({ type: 'group_update', group: { ...tree, display_id: 'group:tree', name: 'New Tree' } });
+    byId('btnOn').click();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    const base = '/api/displays/group:tree/live/';
+    check(selector.value === 'group:tree' && selector.options.length === 2 &&
+      selector.selectedOptions[0].text.includes('New Tree') && !byId('legacyDisplays') &&
+      byId('tab-scenes').classList.contains('active') &&
+      controlPaths.some(url => url.endsWith(base + 'map')) && controlPaths.some(url => url.endsWith(base + 'command')),
+      'wrong display selection or control request: ' + controlPaths.join());
+    check(byId('talkStatusBadge').style.display !== 'none' &&
+      byId('pillMapText').textContent.includes('Joint 3D') &&
+      byId('pillMap').classList.contains('live') &&
+      byId('desGeoTag').textContent.includes('Joint 3D') &&
+      chipIds.every(id => byId(id).querySelector('.selected')),
+      'active badges or chips missing before removal');
+
+    const previous = controlPaths.length;
+    socket.emit({ type: 'groups_update', groups: [] });
+    byId('btnOn').click();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    check(!selector.value && previous === controlPaths.length, 'removed display kept selection or sent command');
+    check(byId('talkStatusBadge').style.display === 'none' &&
+      byId('pillMapText').textContent === 'No display' &&
+      !byId('pillMap').classList.contains('live') &&
+      !byId('pillMapDot').classList.contains('ok') &&
+      byId('desGeoTag').textContent === 'No display' &&
+      chipIds.every(id => !byId(id).querySelector('.selected')),
+      'stale badges or active chip highlights lingered after removal');
+
+    // Recreating a display with the same ID must not silently rebind live controls.
+    socket.emit({ type: 'groups_update', groups: [{ ...tree, display_id: 'group:tree', name: 'Recreated Tree' }] });
+    byId('btnOn').click();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    check(!selector.value && previous === controlPaths.length, 'recreated display silently rebound live controls');
+
+    // Explicitly choosing the recreated display re-enables live control.
+    selector.value = 'group:tree';
+    selector.dispatchEvent(new Event('change'));
+    byId('btnOn').click();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    check(selector.value === 'group:tree' && controlPaths.length > previous,
+      'explicit re-selection of recreated display failed');
+    document.body.dataset.result = 'pass';
+  } catch (error) {
+    document.body.dataset.result = String(error);
+  }
+}
+
+async function exerciseDeviceTargetLink() {
+  const byId = id => document.getElementById(id);
+  const check = (ok, message) => { if (!ok) throw Error(message); };
+  const chipIds = ['streamChips', 'paletteChips', 'musicChips', 'syncSourceGroup'];
+  try {
+    await new Promise(resolve => setTimeout(resolve, 10));
+    const first = { id: 'first', name: 'First strand', mode: 'off' };
+    const tree = {
+      id: 'tree', name: 'Tree', on: true, mode: 'stream', effect: '3D: Spin', palette: 'Aurora',
+      sync_source: 'sendspin', music_visualizer: 'Bass Pulse', speech_active: true, has_camera_map: true,
+    };
+    window.device = tree;
+    socket.emit({
+      type: 'snapshot', devices: [first, tree],
+      stream_effects: ['3D: Spin'], palettes: ['Default', 'Aurora'], music_visualizers: ['Bass Pulse'],
+    });
+    const selector = byId('devSelect');
+    const rawTarget = new URLSearchParams(location.search).get('target');
+    if (rawTarget === 'device:') {
+      check(!selector.value && byId('ownerLabel').textContent.includes('Display unavailable'),
+        'malformed device: target did not resolve as unavailable');
+      document.body.dataset.result = 'pass';
+      return;
+    }
+    byId('btnOn').click();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    const base = '/api/displays/device:tree/live/';
+    check(selector.value === 'tree' && byId('tab-mapper').classList.contains('active') &&
+      controlPaths.some(url => url.endsWith(base + 'map')) && controlPaths.some(url => url.endsWith(base + 'command')),
+      'canonical device: target failed: ' + controlPaths.join());
+
+    const previous = controlPaths.length;
+    socket.emit({ type: 'devices_update', devices: [first] });
+    check(!selector.value && byId('talkStatusBadge').style.display === 'none' &&
+      byId('pillMapText').textContent === 'No display' &&
+      byId('desGeoTag').textContent === 'No display' &&
+      chipIds.every(id => !byId(id).querySelector('.selected')),
+      'removing device left stale UI state');
+    socket.emit({ type: 'device_update', device: { ...tree, name: 'Recreated Tree' } });
+    byId('btnOn').click();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    check(!selector.value && previous === controlPaths.length,
+      'recreating removed device silently rebound live controls');
+    document.body.dataset.result = 'pass';
+  } catch (error) {
+    document.body.dataset.result = String(error);
+  }
 }
 
 function homeEdgeTransport() {
@@ -1638,8 +1753,13 @@ test('driver catalog, typed registration fields, validation and legacy fallback'
 test('failed boot waits for the WebSocket driver catalog',
      browser, t => runBrowser(t, exerciseFailedBoot, true));
 
-test('the selected group and tab survive an early HTTP response before the inventory arrives',
+test('a display link and live controls survive an early HTTP response and an inventory rename',
   browser, t => runBrowser(t, exerciseTargetLink, false, 'index.html', installTransport, '?target=group%3Atree#scenes'));
+
+test('canonical device: deep links resolve, reject malformed empty IDs, and do not silently rebind after removal', browser, t => {
+  runBrowser(t, exerciseDeviceTargetLink, false, 'index.html', installTransport, '?target=device%3Atree#mapper');
+  runBrowser(t, exerciseDeviceTargetLink, false, 'index.html', installTransport, '?target=device%3A#mapper');
+});
 
 test('Home runs independent displays and explains why a space using both is busy',
   browser, t => runBrowser(t, exerciseConcurrentHome, false, 'home.html', homeTransport));
@@ -1713,9 +1833,11 @@ function runBrowser(t, exercise, failInfo = false, pageName = 'index.html', tran
       : '<script>(' + exercise + ')()</script></body>');
   const page = path.join(dir, 'test.html');
   fs.writeFileSync(page, html);
+  // The space editor alone schedules 1,014 ms of timers before reporting
+  // its result. Give Chrome time to finish the assertions before dumping.
   const dom = execFileSync(chrome, [
     '--headless', '--disable-background-networking', '--no-first-run', '--disable-gpu',
-    '--user-data-dir=' + path.join(dir, 'profile'), '--virtual-time-budget=1000',
+    '--user-data-dir=' + path.join(dir, 'profile'), '--virtual-time-budget=2000',
     '--dump-dom', pathToFileURL(page).href + suffix,
   ], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] });
   assert.equal(dom.match(/<body[^>]*data-result="([^"]+)"/)?.[1], 'pass');

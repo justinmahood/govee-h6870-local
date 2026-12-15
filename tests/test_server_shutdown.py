@@ -37,6 +37,8 @@ class TestServerShutdown(AioHTTPTestCase):
         room = await engine.create_group(name="Room", member_ids=["desk"])
         paths = [
             ("/api/devices/desk", desk, "desk_3d.xmodel"),
+            ("/api/displays/device%3Adesk/live", desk, "desk_3d.xmodel"),
+            (f"/api/displays/{room.display_id}/live", room, f"{room.id}_unified_3d.xmodel"),
             (f"/api/groups/{room.id}", room, f"{room.id}_unified_3d.xmodel"),
         ]
         for path, target, filename in paths:
@@ -92,7 +94,8 @@ class TestServerShutdown(AioHTTPTestCase):
     async def test_mapper_routes_share_runtime_errors_and_lifetime(self):
         engine = self.app[KEY_RUNTIME]
         await engine.create_group(name="Room", member_ids=["desk"], group_id="room")
-        paths = ["/api/devices/desk/mapper/", "/api/groups/room/mapper/"]
+        paths = ["/api/devices/desk/mapper/", "/api/groups/room/mapper/",
+                 "/api/displays/device:desk/live/mapper/", "/api/displays/group:room/live/mapper/"]
         for path in paths:
             for operation, body, status in (
                 ("pattern", [], 400), ("pattern", {"arm": True}, 409),
