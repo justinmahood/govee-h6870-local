@@ -73,10 +73,13 @@ async def _json_object(request: web.Request, *, allow_empty: bool = False) -> di
     return body
 
 
+def _os_error_reason(exc: OSError) -> str:
+    return errno.errorcode.get(exc.errno, type(exc).__name__) if isinstance(exc.errno, int) else type(exc).__name__
+
+
 def _registration_error(message: str, exc: OSError) -> web.Response:
     # Driver exception text can contain private registration options or file paths.
-    reason = errno.errorcode.get(exc.errno, type(exc).__name__) if isinstance(exc.errno, int) else type(exc).__name__
-    _LOGGER.warning("%s (%s)", message, reason)
+    _LOGGER.warning("%s (%s)", message, _os_error_reason(exc))
     return web.json_response({"error": message}, status=502)
 
 
@@ -327,8 +330,12 @@ def create_app(
             if req.method in ("GET", "HEAD"):
                 if "id" in req.match_info:
                     async with preview_slot:
+                        revision = req.query.get("revision")
+                        catalog = await runtime.display_catalog()
+                        if catalog["revision"] != revision:
+                            raise LayoutConflictError("Displays or outputs changed. Reload before previewing.")
                         plan = await runtime.compile_displays([req.match_info["id"]])
-                        if plan.revision != req.query.get("revision"):
+                        if plan.revision != revision:
                             raise LayoutConflictError("Displays or outputs changed. Reload before previewing.")
                         clip = await drain(asyncio.to_thread(plan.preview, req.query.get("effect", "")))
                     return web.Response(body=clip, content_type="application/octet-stream",
@@ -349,7 +356,8 @@ def create_app(
             return web.json_response({"error": str(exc)}, status=409)
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
-        except OSError:
+        except OSError as exc:
+            _LOGGER.warning("Display catalog %s failed (%s)", req.method, _os_error_reason(exc))
             return web.json_response({"error": "Could not read or save the display catalog"}, status=500)
 
     async def handle_spaces(req: web.Request) -> web.Response:
@@ -484,7 +492,8 @@ def create_app(
             return web.json_response({"error": str(exc)}, status=409)
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
-        except OSError:
+        except OSError as exc:
+            _LOGGER.warning("Could not save layout for %s (%s)", req.match_info["id"], _os_error_reason(exc))
             return web.json_response({"error": "Could not save the device layout"}, status=500)
 
     async def handle_mapper(req: web.Request) -> web.Response:

@@ -276,6 +276,7 @@ class RuntimeTarget:
 
     async def set_layout(self, points: list | tuple | None, *, revision: str) -> dict[str, Any]:
         """Save positions in map order. Pass None to restore driver defaults."""
+        self._engine.require_running()
         if not isinstance(revision, str) or not revision:
             raise ValueError("Expected a layout revision from the device map")
         if isinstance(self._target, StrandGroup):
@@ -621,6 +622,7 @@ class EngineRuntime:
 
     async def compile_displays(self, display_ids: list[str]) -> DisplayPlan:
         """Resolve selected defaults and named displays before rendering any frames."""
+        self.require_running()
         ids = copy_config(display_ids)
         return await self._call(lambda: self._displays.compile(ids))
 

@@ -7,7 +7,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 import hashlib
 import json
-import math
+import logging
 import re
 from threading import Lock
 from typing import TYPE_CHECKING, Any
@@ -22,6 +22,8 @@ from .placement import LayoutConflictError
 if TYPE_CHECKING:
     from .device_manager import DeviceManager, ManagedDevice
 
+_LOGGER = logging.getLogger(__name__)
+_MAX_COORDINATE = 10_000
 PREVIEW_FPS = 15
 PREVIEW_EFFECTS = ("3D: Spin", "3D: Rings", "Stream: Rainbow")
 
@@ -142,13 +144,10 @@ def _definition(raw: dict) -> dict:
     # Scans and multi-strand arrangements can exceed the normalized driver bounds.
     for xyz in points:
         if not isinstance(xyz, (list, tuple)) or len(xyz) != 3 or any(
-            type(v) not in (int, float) or not -math.inf < v < math.inf for v in xyz
+            type(v) not in (int, float) or not -_MAX_COORDINATE <= v <= _MAX_COORDINATE for v in xyz
         ):
-            raise ValueError("Expected three finite coordinates per position")
-    try:
-        coordinates = [list(map(float, xyz)) for xyz in points]
-    except OverflowError:
-        raise ValueError("Coordinates are too large") from None
+            raise ValueError(f"Expected three finite coordinates between -{_MAX_COORDINATE} and {_MAX_COORDINATE} per position")
+    coordinates = [list(map(float, xyz)) for xyz in points]
     return {"id": key, "name": name.strip(), "kind": kind, "outputs": outputs, "points": coordinates}
 
 
@@ -177,7 +176,8 @@ class DisplayStore:
     def _read(self) -> list[dict]:
         try:
             data = json.loads(self.path.read_bytes())
-            if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("displays"), list):
+            if (not isinstance(data, dict) or type(data.get("version")) is not int
+                    or data["version"] != 1 or not isinstance(data.get("displays"), list)):
                 raise ValueError("Expected a version 1 display catalog")
             rows = [_definition(row) for row in data["displays"]]
             _validate_unique(rows)
@@ -185,6 +185,7 @@ class DisplayStore:
         except FileNotFoundError:
             return []
         except (ValueError, RecursionError) as exc:
+            _LOGGER.warning("Cannot read display catalog %s: %s", self.path.name, exc)
             raise OSError("Cannot read displays.json") from exc
 
     def _catalog(self, devices: list[dict], groups: list[dict], rows: list[dict]) -> dict:
