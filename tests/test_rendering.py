@@ -9,15 +9,15 @@ if find_spec("govee_h6870") is None:
     from govee_h6870_rendering.audio import MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
     from govee_h6870_rendering.composer import GENERATOR_SCHEMA, ComposedEffectRenderer, EffectPreset
     from govee_h6870_rendering.composer import STARTER_TEMPLATES, SyntheticAudioGenerator
-    from govee_h6870_rendering.geometry import deinterleave, interleave, pixel_spans
-    from govee_h6870_rendering.spatial import STREAM_EFFECTS, export_xlights_xml
+    from govee_h6870_rendering.geometry import SpaceTransform, deinterleave, interleave, pixel_spans
+    from govee_h6870_rendering.spatial import STREAM_EFFECTS, export_xlights_xml, traveling_wave
 else:
     from govee_h6870.rendering import PALETTES, VirtualOutput, generate_cone_spiral
     from govee_h6870.rendering.audio import MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
     from govee_h6870.rendering.composer import GENERATOR_SCHEMA, ComposedEffectRenderer, EffectPreset
     from govee_h6870.rendering.composer import STARTER_TEMPLATES, SyntheticAudioGenerator
-    from govee_h6870.rendering.geometry import deinterleave, interleave, pixel_spans
-    from govee_h6870.rendering.spatial import STREAM_EFFECTS, export_xlights_xml
+    from govee_h6870.rendering.geometry import SpaceTransform, deinterleave, interleave, pixel_spans
+    from govee_h6870.rendering.spatial import STREAM_EFFECTS, export_xlights_xml, traveling_wave
 
 
 class TestRendering(unittest.TestCase):
@@ -29,6 +29,27 @@ class TestRendering(unittest.TestCase):
             for channel in pixel:
                 self.assertIs(type(channel), int)
                 self.assertTrue(0 <= channel <= 255, pixel)
+
+    def test_space_transform_uses_bottom_center_and_keeps_point_order(self):
+        points = [(1, 1, 0.2), (3, 1, 1.2)]
+        transform = SpaceTransform((5, -1, 0.25), (0, 0, 90), (2, 1, 3))
+        a, b = transform.place(points)
+        self.assertEqual(a, (5, -3, 0.25))
+        self.assertEqual(b, (5, 1, 3.25))
+        self.assertEqual(points[0], (1, 1, 0.2))
+        self.assertEqual(transform.place(points[:1]), (transform.position,))
+        rotated = SpaceTransform((0, 0, 0), (90, 90, 0)).place([(0, 0, 0), (0, 0, 1)])[1]
+        for v, expected in zip(rotated, (0, -1, 0)):
+            self.assertAlmostEqual(v, expected)
+
+    def test_metric_wave_time_depends_on_distance_and_speed(self):
+        wave = traveling_wave([(0, 0, 0), (1, -3, 1), (0, 2, 4)], speed_mps=2)
+        self.assertEqual(wave(0)[0], wave(0.5)[1])
+        self.assertEqual(wave(0)[0], wave(0)[2])
+        self.assertNotEqual(wave(0)[0], wave(0)[1])
+        for speed in (True, 0, -1, float("inf")):
+            with self.assertRaises(ValueError):
+                traveling_wave([(0, 0, 0)], speed)
 
     def test_speech_takes_precedence_over_a_custom_music_preset(self):
         points = generate_cone_spiral(37)

@@ -6,7 +6,7 @@ import hashlib
 import json
 from uuid import UUID
 
-from .engine import DeviceCapabilities, DisplayLayout, DriverConfig, DriverRegistry, Frame, RGB
+from .engine import DeviceCapabilities, DisplayLayout, DriverConfig, DriverRegistry, Frame, RGB, StreamUnavailableError
 from .hue_control import Area, HueBridge, HueStream
 
 
@@ -74,7 +74,10 @@ class HueAreaDriver:
     def ensure_stream(self, brightness: int, *, force: bool = False) -> None:
         self._check_open()
         if force or not self._stream.connected:
-            self._stream.open(force=force)
+            try:
+                self._stream.open(force=force)
+            except OSError as exc:
+                raise StreamUnavailableError("Could not acquire Hue Entertainment area") from exc
             self._brightness = brightness
 
     def write_frame(self, frame: Frame) -> None:

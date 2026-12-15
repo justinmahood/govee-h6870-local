@@ -1,7 +1,7 @@
 'use strict';
 
 // The editor never selects a live control target. Even the effect clip is read-only.
-function createDisplays({ relUrl }) {
+function createDisplays({ relUrl, openPlayback }) {
   const el = name => document.getElementById('display' + name);
   const library = el('Library'), source = el('Source'), sample = el('Sample');
   const name = el('Name'), kind = el('Kind'), roster = el('Outputs');
@@ -59,6 +59,7 @@ function createDisplays({ relUrl }) {
     el('Count').textContent = samples.length + ' selected';
     el('Title').textContent = samples.length ? 'Display preview' : 'Source layout';
     el('Play').disabled = !ready || !!missing || !previewId();
+    el('Playback').hidden = el('Play').disabled;
     el('PreviewHint').textContent = previewId()
       ? 'Four seconds of simulated output. The physical lights stay unchanged.'
       : 'Save the display to preview an effect. The physical lights stay unchanged.';
@@ -294,6 +295,7 @@ function createDisplays({ relUrl }) {
   el('Later').onclick = () => shift(1);
   el('Remove').onclick = () => remove(selected);
   el('Effect').onchange = stop;
+  el('Playback').onclick = () => openPlayback({ id: previewId(), effect: el('Effect').value });
   el('Play').onclick = async () => {
     if (clip) return stop();
     const controller = new AbortController();
@@ -332,7 +334,7 @@ function createDisplayStage(canvas) {
   let points = [], kind, selected, projected = [], grid = [];
   let locations = new Map();
   let yaw = -0.48, pitch = 0.42, drag;
-  let animation = 0, frame = null;
+  let cancelFrames, frame = null;
 
   function project() {
     const sy = Math.sin(yaw), cy = Math.cos(yaw), sp = Math.sin(pitch), cp = Math.cos(pitch);
@@ -435,25 +437,30 @@ function createDisplayStage(canvas) {
       project();
     },
     stop() {
-      cancelAnimationFrame(animation);
+      cancelFrames?.();
       if (frame) { frame = null; paint(); }
     },
     play(bytes, fps, end) {
-      const stride = points.length * 3;
-      if (!stride || !bytes.length || bytes.length % stride) throw new Error('Unexpected preview size');
-      const start = performance.now();
-      let previous = -1;
-      function next(now) {
-        const offset = Math.floor(Math.max(0, now - start) / 1000 * fps) * stride;
-        if (offset >= bytes.length) return end();
-        if (offset !== previous) {
-          previous = offset;
-          frame = bytes.subarray(offset, offset + stride);
-          paint();
-        }
-        animation = requestAnimationFrame(next);
-      }
-      next(start);
+      cancelFrames = playDisplayClip(bytes, fps, points.length, rgb => { frame = rgb; paint(); }, end);
     },
   };
+}
+
+// Both workspaces consume the same packed RGB frames from the engine.
+function playDisplayClip(bytes, fps, count, paint, end) {
+  const stride = count * 3;
+  if (!stride || !bytes.length || bytes.length % stride) throw new Error('Unexpected preview size');
+  const start = performance.now();
+  let previous = -1, animation;
+  function next(now) {
+    const offset = Math.floor(Math.max(0, now - start) / 1000 * fps) * stride;
+    if (offset >= bytes.length) return end();
+    if (offset !== previous) {
+      previous = offset;
+      paint(bytes.subarray(offset, offset + stride));
+    }
+    animation = requestAnimationFrame(next);
+  }
+  next(start);
+  return () => cancelAnimationFrame(animation);
 }

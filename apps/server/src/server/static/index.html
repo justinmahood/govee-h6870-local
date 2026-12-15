@@ -112,6 +112,7 @@
             3D Map &amp; Setup
           </button>
           <button class="tab" role="tab" aria-selected="false" data-tab="displays" type="button">Displays</button>
+          <button class="tab" role="tab" aria-selected="false" data-tab="spaces" type="button">Spaces</button>
         </nav>
       </div>
     </header>
@@ -584,6 +585,92 @@
       </div>
     </section>
 
+    <section id="tab-spaces" class="panel" role="tabpanel">
+      <div class="display-toolbar row">
+        <h2>Spaces</h2>
+        <select id="spaceLibrary" aria-label="Saved spaces" disabled></select>
+        <button type="button" id="spaceNew" class="sec" disabled>New space</button>
+        <button type="button" id="spaceReload" class="ghost">Reload</button>
+      </div>
+      <div class="grid-2">
+        <section class="card" id="spaceEditor">
+          <details id="spaceChoices" open>
+            <summary><span id="spaceAction">Choose displays</span> <span class="count-badge" id="spaceCount"></span></summary>
+            <p class="card-sub">Try one display or select several to play together. Save two or more as a space.</p>
+            <fieldset id="spaceMembers" aria-label="Displays in this space" disabled></fieldset>
+            <button class="ghost" data-jump="displays" type="button">Manage displays</button>
+          </details>
+          <p class="card-sub" id="spaceSummary"></p>
+          <div class="row space-actions">
+            <input id="spaceName" type="text" placeholder="Name, e.g. Front yard" maxlength="80" aria-label="Space name" disabled>
+            <button type="button" id="spaceSave" disabled>Save space</button>
+          </div>
+          <div class="row">
+            <button type="button" id="spaceDiscard" class="sec" disabled>Discard edits</button>
+            <button type="button" id="spaceDelete" class="warn" hidden>Delete space</button>
+          </div>
+          <p id="spaceStatus" class="status-line" role="status"></p>
+        </section>
+        <section class="card" id="spaceScene">
+          <div class="card-hdr">
+            <h2>Effect preview</h2>
+            <div class="row" role="group" aria-label="Viewing angle">
+              <button type="button" class="sec" id="spaceOrbit" aria-pressed="true">3D</button>
+              <button type="button" class="sec" id="spaceTop" aria-pressed="false">Top view</button>
+            </div>
+          </div>
+          <div class="display-stage">
+            <canvas id="spaceCanvas" width="800" height="500" aria-label="Space preview in meters"></canvas>
+            <span id="spaceHint">Drag to rotate</span>
+          </div>
+          <div class="row space-effects">
+            <select id="spaceEffect" aria-label="Effect" disabled></select>
+            <label id="spaceSpeedLabel" hidden>
+              <input id="spaceSpeed" aria-label="Wave speed in meters per second" type="number" inputmode="decimal"
+                     step="any" min="0" max="100" value="1" required> m/s
+            </label>
+          </div>
+          <label id="spacePartial" hidden>
+            <input type="checkbox" id="spaceBlackout" autocomplete="off">
+            <span id="spaceWarning"></span>
+          </label>
+          <div class="space-buttons">
+            <button type="button" id="spacePlay" class="sec" disabled>Play preview</button>
+            <button type="button" id="spaceStart" disabled>Play on lights</button>
+            <button type="button" id="spaceStop" class="warn" hidden>Stop live</button>
+          </div>
+          <p id="spaceLive" role="status" hidden></p>
+          <p class="card-sub" id="spaceNote">Preview an effect without changing the lights.</p>
+          <fieldset id="spacePlacement" hidden>
+            <div class="row">
+              <label for="spaceTarget">Move</label>
+              <select id="spaceTarget" aria-label="Display to move"></select>
+              <button type="button" id="spaceReset" class="ghost">Reset position</button>
+            </div>
+            <div class="display-xyz">
+              <label>Right · m<input type="number" step="any" id="spaceX" required></label>
+              <label>Front · m<input type="number" step="any" id="spaceY" required></label>
+              <label>Height · m<input type="number" step="any" id="spaceZ" required></label>
+            </div>
+            <details id="spaceShape">
+              <summary>Orientation and size</summary>
+              <div class="display-xyz">
+                <label>Tilt X · °<input type="number" step="any" id="spaceRX" required></label>
+                <label>Tilt Y · °<input type="number" step="any" id="spaceRY" required></label>
+                <label>Turn Z · °<input type="number" step="any" id="spaceRZ" required></label>
+              </div>
+              <p class="card-sub">Meters per local unit, measured before rotation.</p>
+              <div class="display-xyz">
+                <label>Scale X<input type="number" min="0" step="any" id="spaceSX" required></label>
+                <label>Scale Y<input type="number" min="0" step="any" id="spaceSY" required></label>
+                <label>Scale Z<input type="number" min="0" step="any" id="spaceSZ" required></label>
+              </div>
+            </details>
+          </fieldset>
+        </section>
+      </div>
+    </section>
+
     <section id="tab-displays" class="panel" role="tabpanel">
       <div class="display-toolbar row">
         <h2>Displays</h2>
@@ -636,6 +723,7 @@
             <button type="button" id="displayPlay" disabled>Play preview</button>
           </div>
           <p id="displayPreviewHint" class="card-sub">Save a display to preview an effect without sending anything to the lights.</p>
+          <button type="button" id="displayPlayback" class="sec" hidden>Open playback controls</button>
           <fieldset id="displaySamples" disabled>
             <label>Display order<select id="displaySample"></select></label>
             <div class="row">
@@ -916,6 +1004,7 @@
   <script src="./static/driver_setup.js"></script>
   <script src="./static/position_editor.js"></script>
   <script src="./static/displays.js"></script>
+  <script src="./static/spaces.js"></script>
   <script src="./static/app.js"></script>
 </body>
 </html>

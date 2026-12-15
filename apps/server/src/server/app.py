@@ -360,6 +360,71 @@ def create_app(
             _LOGGER.warning("Display catalog %s failed (%s)", req.method, _os_error_reason(exc))
             return web.json_response({"error": "Could not read or save the display catalog"}, status=500)
 
+    async def _handle_spaces(req: web.Request, *, mode: str = "") -> web.Response:
+        playback = mode == "playback"
+        uncached = {"Cache-Control": "no-store"}
+        try:
+            if req.method in ("GET", "HEAD"):
+                if playback:
+                    return web.json_response(await runtime.space_playback(), headers=uncached)
+                return web.json_response(await runtime.space_catalog())
+            body = await _json_object(req)
+            if playback and req.method == "DELETE":
+                if body.keys() != {"session_id"}:
+                    raise ValueError("Expected only the playback session ID")
+                return web.json_response(await runtime.stop_space(body["session_id"]), headers=uncached)
+            revision = body.pop("revision", None)
+            if playback or mode == "preview":
+                if not revision:
+                    raise ValueError("Provide the space catalog revision")
+                effect = body.pop("effect", None)
+                if playback and not isinstance(effect, str):
+                    raise ValueError("Choose an effect for playback")
+                if "speed_mps" in body and (not effect or body["speed_mps"] is None):
+                    raise ValueError("Specify a numeric speed with a wave effect")
+                speed = body.pop("speed_mps", None)
+                blackout = body.pop("blackout_unselected", False) if playback else False
+                selection = body
+                if "space_id" in body:
+                    if len(body) != 1 or not isinstance(body["space_id"], str):
+                        raise ValueError("Choose a saved space or a temporary selection")
+                    selection = body["space_id"]
+                if playback:
+                    session = await runtime.start_space(selection, revision=revision, effect=effect,
+                                                        speed_mps=speed, blackout_unselected=blackout)
+                    return web.json_response(session, status=202, headers=uncached)
+                async with preview_slot:
+                    plan = await runtime.compile_space(selection, revision=revision)
+                    if effect is None:
+                        return web.json_response(plan.layout())
+                    clip = await drain(asyncio.to_thread(plan.preview, effect, speed_mps=speed))
+                return web.Response(body=clip, content_type="application/octet-stream",
+                                    headers=uncached)
+            if req.method == "DELETE":
+                if body:
+                    raise ValueError("Expected only the space catalog revision")
+                result = await runtime.delete_space(req.match_info["id"], revision=revision)
+            else:
+                result = await runtime.save_space(body, revision=revision, space_id=req.match_info.get("id"))
+            return web.json_response(result, status=201 if req.method == "POST" else 200)
+        except KeyError:
+            return web.json_response({"error": "Saved space not found"}, status=404)
+        except LayoutConflictError as exc:
+            return web.json_response({"error": str(exc)}, status=409)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+        except OSError:
+            return web.json_response({"error": "Could not read or save the space catalog"}, status=500)
+
+    async def handle_spaces(req: web.Request) -> web.Response:
+        return await _handle_spaces(req)
+
+    async def handle_space_preview(req: web.Request) -> web.Response:
+        return await _handle_spaces(req, mode="preview")
+
+    async def handle_space_playback(req: web.Request) -> web.Response:
+        return await _handle_spaces(req, mode="playback")
+
     async def handle_groups(_req: web.Request) -> web.Response:
         return web.json_response({"groups": await runtime.list_groups()})
 
@@ -622,6 +687,14 @@ def create_app(
             web.post("/api/displays", handle_displays),
             web.put("/api/displays/{id}", handle_displays),
             web.delete("/api/displays/{id}", handle_displays),
+            web.get("/api/spaces", handle_spaces),
+            web.post("/api/spaces", handle_spaces),
+            web.post("/api/spaces/preview", handle_space_preview),
+            web.get("/api/spaces/playback", handle_space_playback),
+            web.post("/api/spaces/playback", handle_space_playback),
+            web.delete("/api/spaces/playback", handle_space_playback),
+            web.put("/api/spaces/{id}", handle_spaces),
+            web.delete("/api/spaces/{id}", handle_spaces),
             web.get("/api/groups", handle_groups),
             web.post("/api/groups", handle_create_group),
             web.patch("/api/groups/{id}", handle_edit_group),

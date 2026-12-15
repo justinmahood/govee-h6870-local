@@ -123,6 +123,135 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(deleted["devices"], initial["devices"])
             self.assertEqual((await client.delete(url, json={"revision": deleted["revision"]})).status, 404)
 
+    async def test_spaces_api_rejects_invalid_members_and_stale_edits(self):
+        self.registry = DriverRegistry(builtins=("virtual",))
+        self.config.devices = [{"driver": "virtual", "device_id": name, "pixel_count": 4}
+                               for name in ("tree", "strip")]
+        path = "/api/spaces"
+        async with self.client() as client:
+            catalog = await (await client.get(path)).json()
+            ids = [d["id"] for d in catalog["displays"]]
+            values = dict(revision=catalog["revision"], name="Patio", display_ids=ids)
+            for invalid in ({"id": "fake"}, {"name": " "}, {"name": "X" * 81}, {"revision": None},
+                            {"display_ids": ids[:1]}, {"display_ids": ids * 2}, {"display_ids": [ids[0], []]},
+                            {"display_ids": [ids[0], "ghost"]}, {"unexpected": True}):
+                with self.subTest(invalid=invalid):
+                    self.assertEqual((await client.post(path, json={**values, **invalid})).status, 400)
+            with patch("govee_h6870.engine.spaces.atomic_write_json", side_effect=OSError("private path")):
+                failed = await client.post(path, json=values)
+                self.assertEqual(failed.status, 500)
+                self.assertNotIn("private path", await failed.text())
+            self.assertEqual(await (await client.get(path)).json(), catalog)
+            async with client.ws_connect("/ws") as ws:
+                await ws.receive_json()
+                response = await client.post(path, json=values)
+                self.assertEqual(response.status, 201)
+                saved = await response.json()
+                event = await ws.receive_json(timeout=3)
+                self.assertEqual(event, {"type": "spaces_update", "revision": saved["revision"]})
+            url = path + "/" + saved["space_id"]
+            self.assertEqual((await client.put(url, json=values)).status, 409)
+            values.update(revision=saved["revision"], name=" Front yard ")
+            edited = await (await client.put(url, json=values)).json()
+            self.assertEqual(edited["spaces"][0]["name"], "Front yard")
+            self.assertEqual((await client.delete(url, json={"revision": saved["revision"]})).status, 409)
+            deleted = await (await client.delete(url, json={"revision": edited["revision"]})).json()
+            self.assertEqual(deleted["spaces"], [])
+            self.assertEqual(deleted["displays"], catalog["displays"])
+            self.assertEqual((await client.delete(url, json={"revision": deleted["revision"]})).status, 404)
+
+    async def test_space_preview_is_revision_checked_and_never_starts_output(self):
+        self.registry = DriverRegistry(builtins=("virtual",))
+        self.config.devices = [{"driver": "virtual", "device_id": name, "pixel_count": 1}
+                               for name in ("path", "arch")]
+        url = "/api/spaces/preview"
+        async with self.client() as client:
+            catalog = await (await client.get("/api/spaces")).json()
+            ids = [d["id"] for d in catalog["displays"]]
+            draft = dict(display_ids=ids, revision=catalog["revision"],
+                         placements={ids[0]: {"position": [0, 0, 1]}, ids[1]: {"position": [1, 0, 1]}})
+            layout = await (await client.post(url, json=draft)).json()
+            self.assertEqual(layout["points"], [[0, 0, 1], [1, 0, 1]])
+            self.assertEqual([m["start"] for m in layout["members"]], [0, 1])
+            request = dict(draft, effect=catalog["preview_effects"][0])
+            preview = await client.post(url, json=request)
+            self.assertEqual(preview.content_type, "application/octet-stream")
+            clip = await preview.read()
+            fps = catalog["preview_fps"]
+            self.assertEqual(len(clip), 4 * fps * 6)
+            self.assertEqual(clip[:3], clip[fps * 6 + 3:fps * 6 + 6])
+            self.assertNotEqual(clip[:3], clip[3:6])
+            self.assertFalse((self.config.data_dir / "spaces.json").exists())
+            for bad in (dict(draft, space_id="fake"), dict(draft, revision=None), dict(draft, effect="unknown")):
+                self.assertEqual((await client.post(url, json=bad)).status, 400)
+            saved = await (await client.post("/api/spaces", json=dict(draft, name="Holiday lights"))).json()
+            self.assertEqual((await client.post(url, json=request)).status, 409)
+            target = dict(space_id=saved["space_id"], revision=saved["revision"])
+            self.assertEqual((await client.post(url, json=dict(target, space_id="unknown"))).status, 404)
+            for effect in catalog["preview_effects"]:
+                rendered = await (await client.post(url, json=dict(target, effect=effect))).read()
+                self.assertEqual(len(rendered), len(clip))
+                if effect == request["effect"]:
+                    self.assertEqual(rendered, clip)
+            self.assertFalse(any(d["on"] for d in (await (await client.get("/api/info")).json())["devices"]))
+
+    async def test_space_playback_rejects_stale_clients_and_keeps_stop_available(self):
+        self.registry = DriverRegistry(builtins=("virtual",))
+        self.config.devices = [{"driver": "virtual", "device_id": name, "pixel_count": 1}
+                               for name in ("path", "arch")]
+        url = "/api/spaces/playback"
+        async with self.client() as client:
+            named = [route.name for route in client.app.router.routes() if route.name is not None]
+            self.assertEqual(len(named), len(set(named)))
+            self.assertEqual((await client.head(url)).status, 200)
+            catalog = await (await client.get("/api/spaces")).json()
+            self.assertEqual(await (await client.get(url)).json(), {"state": "idle"})
+            ids = [d["id"] for d in catalog["displays"]]
+            draft = dict(display_ids=ids, revision=catalog["revision"],
+                         placements={ids[0]: {"position": [0, 0, 1]}, ids[1]: {"position": [1, 0, 1]}})
+            layout = await (await client.post("/api/spaces/preview", json=draft)).json()
+            self.assertEqual(layout["outputs"], [dict(device_id=k, selected=1, total=1) for k in ("path", "arch")])
+            body = dict(draft, effect=catalog["wave_effect"], speed_mps=2)
+            clip = await (await client.post("/api/spaces/preview", json=body)).read()
+            for bad in (draft, dict(body, effect="3D: Spin"), dict(body, revision=None),
+                        dict(body, speed_mps=None), dict(body, speed_mps=True), dict(body, space_id="fake"),
+                        dict(body, blackout_unselected="true"), dict(body, bad=1)):
+                self.assertEqual((await client.post(url, json=bad)).status, 400)
+            self.assertEqual((await client.post(url, json=dict(body, revision="old"))).status, 409)
+            saved = await (await client.post("/api/spaces", json=dict(draft, name="Yard"))).json()
+            target = dict(space_id=saved["space_id"], revision=saved["revision"], effect=body["effect"])
+            self.assertEqual((await client.post(url, json=dict(target, space_id="missing"))).status, 404)
+            slower = await (await client.post("/api/spaces/preview", json=target)).read()
+            self.assertNotEqual(slower, clip)
+            self.assertEqual(clip[6:12], slower[12:18])
+            async with client.ws_connect("/ws") as ws:
+                await ws.receive_json()
+                response = await client.post(url, json=target)
+                self.assertEqual(response.status, 202)
+                session = await response.json()
+                for state in ("starting", "playing"):
+                    while (event := await ws.receive_json(timeout=3))["type"] != "space_playback_update":
+                        pass
+                    self.assertEqual((event["state"], event["session_id"]), (state, session["session_id"]))
+                self.assertEqual((await client.post(url, json=target)).status, 409)
+                self.assertEqual((await client.delete(url, json={"session_id": "old"})).status, 409)
+                self.assertEqual((await client.delete(url, json=target)).status, 400)
+                (self.config.data_dir / "spaces.json").write_text("broken catalog")
+                active = await (await client.get(url)).json()
+                self.assertEqual(active["state"], "playing")
+                self.assertEqual(active["display_ids"], ids)
+                stopped = await client.delete(url, json={"session_id": active["session_id"]})
+                self.assertEqual((await stopped.json())["state"], "stopped")
+
+    async def test_bad_space_file_is_isolated_from_displays(self):
+        path = self.config.data_dir / "spaces.json"
+        path.write_text('{"version":2,"spaces":[]}')
+        async with self.client() as client:
+            self.assertEqual((await client.get("/api/displays")).status, 200)
+            self.assertEqual((await client.get("/api/spaces")).status, 500)
+            self.assertEqual((await client.post("/api/spaces", json={})).status, 500)
+        self.assertEqual(path.read_text(), '{"version":2,"spaces":[]}')
+
     async def test_bad_display_file_does_not_block_devices_or_get_overwritten(self):
         path = self.config.data_dir / "displays.json"
         for payload in ("corrupt", json.dumps({"version": True, "displays": []})):

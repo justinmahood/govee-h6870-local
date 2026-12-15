@@ -480,8 +480,20 @@ async function exerciseDisplays() {
       ],
       groups: [{ id: 'group:all', name: 'Joint scan', outputs: ['lamp', 'shelf', 'led'],
                  points: [[0, 0, 0], [0, 0, 0.5], [0, -1.08, 1]] }] };
-    let written, preview, reject = true, rejectStatus = 400, delay = null, failGet = false, gets = 0;
+    let written, preview, playbackRequest, reject = true, rejectStatus = 400, delay = null, failGet = false, gets = 0;
     window.fetch = async (url, options = {}) => {
+      if (url.includes('/api/spaces')) {
+        const reply = data => ({ ok: true, json: async () => data });
+        if (url.endsWith('/playback')) {
+          if (options.method === 'POST') playbackRequest = options.body;
+          return reply({ state: 'idle' });
+        }
+        if (url.endsWith('/preview')) return reply({ points: [[1, 0, 0], [0, 0, 0]], members: [
+          { id: 'saved', start: 0, count: 2, position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+        ] });
+        return reply({ spaces: [], displays: [{ id: 'saved', name: 'Desk and tree', count: 2, conflicts: [] }],
+          revision: 'fresh', preview_effects: ['Wave', '3D: Spin'] });
+      }
       if (url.includes('/preview?')) {
         preview = url;
         return { ok: true, arrayBuffer: async () => new ArrayBuffer(360) };
@@ -537,6 +549,14 @@ async function exerciseDisplays() {
     await tick();
     check(preview.includes('/saved/preview?') && preview.includes('revision=onex') &&
           el('Play').textContent.includes('Stop'), 'Wrong preview target');
+    check(!el('Playback').hidden, 'Saved display has no playback shortcut');
+    el('Playback').click();
+    await tick();
+    check(document.querySelector('#tab-spaces.active') && document.getElementById('spaceTarget').value === 'saved' &&
+          document.getElementById('spaceEffect').value === '3D: Spin' && !playbackRequest,
+          'Opening playback lost the display or effect, or turned on lights');
+    document.querySelector('[data-tab="displays"]').click();
+    await tick();
     const getsBeforeDeviceUpdate = gets;
     socket.emit({ type: 'devices_update', devices: [] });
     await tick();
@@ -577,7 +597,176 @@ async function exerciseDisplays() {
   }
 }
 
+async function exerciseSpaces() {
+  const el = key => document.getElementById('space' + key);
+  const tick = () => new Promise(resolve => setTimeout(resolve, 12));
+  const boxes = () => el('Members').querySelectorAll('input');
+  const input = (key, value) => {
+    el(key).value = value;
+    el(key).dispatchEvent(new Event('input'));
+  };
+  function check(value, message) {
+    if (!value) throw new Error(message);
+  }
+  try {
+    const fetch = window.fetch;
+    const catalog = { revision: 'one', display_revision: 'base', preview_effects: ['Wave'], wave_effect: 'Wave', preview_fps: 15,
+      spaces: [], displays: [
+        { id: 'tree', name: 'Tree <b>outside</b>', count: 2, conflicts: ['device:a'] },
+        { id: 'lamp', name: 'Lamp', count: 1, conflicts: [] },
+        { id: 'device:a', automatic: true, name: 'Strand', count: 2, conflicts: ['tree'] },
+      ] };
+    let written, played, unblock, delay, playbackFailure = null;
+    let live = { state: 'idle' }, started, stopped;
+    window.fetch = async (url, options = {}) => {
+      if (!url.includes('/api/spaces')) return fetch(url, options);
+      const body = options.body && JSON.parse(options.body);
+      const reply = data => ({ ok: true, json: async () => structuredClone(data) });
+      if (url.endsWith('/playback')) {
+        if (options.method === 'POST') {
+          if (playbackFailure) {
+            const failure = playbackFailure;
+            playbackFailure = null;
+            return {
+              ok: false, status: failure.status,
+              json: async () => {
+                if (failure.nonJson) throw new SyntaxError("Unexpected token '<'");
+                return { error: failure.error };
+              },
+            };
+          }
+          started = body;
+          live = { ...body, session_id: 'session-1', state: 'playing' };
+        } else if (options.method === 'DELETE') {
+          stopped = body;
+          live = { state: 'stopped' };
+        }
+        return reply(live);
+      }
+      if (url.endsWith('/preview')) {
+        if (body.effect) {
+          played = body;
+          return { ok: true, arrayBuffer: async () => new ArrayBuffer(540) };
+        }
+        if (delay) await delay;
+        return reply({ points: [[0, 0, 0], [0, 0, 1], [1, 0, 0]],
+          outputs: [{ device_id: 'a', selected: body.display_ids.length + 1, total: 3 }],
+          members: body.display_ids.map((id, i) => ({
+            id, start: i * 2, count: 2 - i, position: [i, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1],
+            ...body.placements[id],
+          })) });
+      }
+      if (body) {
+        written = body;
+        catalog.revision += 'x';
+        catalog.space_id = 'saved';
+        catalog.spaces = options.method === 'DELETE' ? [] : [{ ...body, id: 'saved', issue: null }];
+        socket.emit({ type: 'spaces_update', revision: catalog.revision });
+      }
+      return reply(catalog);
+    };
+    socket.emit({ type: 'snapshot', devices: [] });
+    document.querySelector('[data-tab="spaces"]').click();
+    await tick();
+    check(boxes().length === 3 && !el('Members').querySelector('b'), 'Unsafe or empty display list');
+    boxes()[0].click();
+    check(boxes()[2].disabled && el('Play').disabled, 'Overlapping or pending selection allowed');
+    await tick();
+    check(!el('Play').disabled && el('Start').disabled && !el('Partial').hidden, 'Single display coverage ignored');
+    check(el('Warning').textContent.includes('1 other light on Strand'), 'Missing unselected light warning');
+    el('Blackout').click();
+    check(!el('Start').disabled, 'Explicit consent did not enable partial playback');
+    delay = new Promise(resolve => { unblock = resolve; });
+    boxes()[1].click();
+    boxes()[1].click();
+    unblock();
+    delay = null;
+    await tick();
+    check(el('Target').options.length === 1 && el('Start').disabled && !el('Blackout').checked,
+          'Stale preview or previous consent became active');
+    boxes()[1].click();
+    await tick();
+    input('Speed', '0');
+    check(el('Play').disabled && el('Start').disabled, 'Invalid speed allowed');
+    input('Speed', '2.5');
+    el('Play').click();
+    await tick();
+    check(!written && !started && played.effect === 'Wave' && played.speed_mps === 2.5 &&
+          played.display_ids.join() === 'tree,lamp', 'Preview affected live lights or lost settings');
+    check(el('Save').disabled && el('Play').textContent.includes('Stop'), 'Preview needs no saved name');
+    el('Start').click();
+    await tick();
+    check(JSON.stringify(started) === JSON.stringify(played) && !el('Stop').hidden, 'Live settings differ from preview');
+    check(el('Live').textContent.includes('Tree <b>outside</b>') && !el('Live').querySelector('b'), 'Unsafe live name');
+    document.querySelector('[data-tab="control"]').click();
+    live.session_id = 'replacement';
+    document.querySelector('[data-tab="spaces"]').click();
+    await tick();
+    check(!stopped && !el('Stop').disabled && !el('Stop').hidden, 'Session lost on tab change');
+    boxes()[1].click();
+    await tick();
+    el('Stop').click();
+    await tick();
+    check(stopped.session_id === 'replacement' && el('Stop').hidden, 'Stop targeted draft or old session');
+    el('Blackout').click();
+    el('Start').click();
+    await tick();
+    check(started.blackout_unselected && started.display_ids.length === 1, 'Partial output consent missing');
+    live = { state: 'failed', error: 'Control changed on Strand' };
+    socket.emit({ type: 'space_playback_update' });
+    await tick();
+    check(el('Live').textContent === live.error && el('Start').disabled, 'Missed takeover or retained consent');
+    boxes()[1].click();
+    await tick();
+    playbackFailure = { status: 502, nonJson: true };
+    el('Start').click();
+    await tick();
+    check(el('Live').textContent.includes('HTTP 502') && !el('Live').textContent.includes('SyntaxError'),
+          'Non-JSON 502 error leaked SyntaxError or lost HTTP status');
+    live = { state: 'playing', session_id: 'other-tab', effect: 'Wave', display_ids: ['tree', 'lamp'] };
+    playbackFailure = { status: 409, error: 'Stop the current playback first' };
+    el('Start').click();
+    await tick();
+    check(el('Live').textContent.includes('Stop the current playback first') && !el('Stop').hidden,
+          '409 playback conflict banner missing');
+    live = { state: 'stopped', session_id: 'other-tab' };
+    socket.emit({ type: 'space_playback_update' });
+    await tick();
+    check(el('Live').hidden && !el('Live').textContent, 'Stale 409 conflict banner lingered after stop');
+    el('Top').click();
+    check(el('Top').getAttribute('aria-pressed') === 'true', 'No top view');
+    input('Name', 'Front yard');
+    input('SX', '0');
+    check(el('Save').disabled && el('Play').disabled, 'Invalid scale accepted');
+    input('SX', '0.75');
+    input('X', '-2.5');
+    input('RZ', '90');
+    await new Promise(resolve => setTimeout(resolve, 170));
+    el('Save').click();
+    await tick();
+    check(written.placements.tree.position[0] === -2.5 && written.placements.tree.rotation[2] === 90 &&
+          written.placements.tree.scale[0] === 0.75, 'Incorrect transform');
+    check(el('Library').value === 'saved' && !el('Play').disabled, 'Save event invalidated own edit');
+    el('Reset').click();
+    await tick();
+    check(el('X').value === '0', 'Position did not reset');
+    socket.emit({ type: 'displays_update', revision: 'new' });
+    check(el('Status').textContent.includes('elsewhere') && el('Save').disabled, 'Display edit did not invalidate draft');
+    el('Discard').click();
+    await tick();
+    check(el('X').value === '-2.5', 'Discard lost saved position');
+    el('Delete').click();
+    await tick();
+    check(catalog.spaces.length === 0 && written.revision === 'onex' && boxes().length === 3, 'Delete affected displays');
+    document.body.dataset.result = 'pass';
+  } catch (err) {
+    document.body.dataset.result = String(err);
+  }
+}
+
 const browser = { skip: !chrome && 'Set CHROME_BIN to run the headless browser check' };
+test('temporary and saved spaces, physical transforms, stale replies and revision conflicts',
+     browser, t => runBrowser(t, exerciseSpaces));
 test('display selection across devices, order, scan geometry, stale edits and local preview',
      browser, t => runBrowser(t, exerciseDisplays));
 test('placement drafts, coincident fixtures, save, reset and concurrent edits',

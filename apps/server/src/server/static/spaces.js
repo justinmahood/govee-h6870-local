@@ -1,0 +1,603 @@
+'use strict';
+
+// A space is a draft selection until Save. Only the engine computes the geometry and colors.
+function createSpaces({ relUrl }) {
+  const el = key => document.getElementById('space' + key);
+  const library = el('Library'), name = el('Name'), members = el('Members'), target = el('Target');
+  const fields = ['X', 'Y', 'Z', 'RX', 'RY', 'RZ', 'SX', 'SY', 'SZ'].map(el);
+  const stage = createSpaceStage(el('Canvas'), move, () => ready && !stale && !busy && !playing);
+  const visible = () => document.getElementById('tab-spaces').classList.contains('active');
+  let catalog, current, ids = [], placements = {}, layout, dirty = false, stale = false, busy = false;
+  let pendingLayout, timer, playing, cancelFrames, invalid = false, ready = false;
+  let session, liveAction, liveError = '', poll, readVersion = 0, offline = false, initialEffect = true;
+  const changes = new Map();
+
+  function status(text, problem = false) {
+    el('Status').textContent = text;
+    el('Status').classList.toggle('problem', problem);
+  }
+
+  function problem() {
+    if (stale) return 'The layout changed elsewhere. Reload before continuing.';
+    if (invalid) return 'Use numbers for all axes and a positive scale.';
+    for (const id of ids) {
+      const d = catalog.displays.find(item => item.id === id);
+      if (!d || d.missing) return 'Remove the unavailable display or repair its outputs in Displays.';
+      if (d.conflicts.some(k => ids.includes(k))) return 'Remove displays that share the same lights.';
+    }
+    return '';
+  }
+
+  function controls() {
+    const issue = problem();
+    const locked = !catalog || busy;
+    library.disabled = el('New').disabled = locked;
+    name.disabled = members.disabled = locked || stale;
+    el('Placement').disabled = busy || stale;
+    el('Reset').disabled = !invalid && !placements[target.value];
+    el('Reload').disabled = busy;
+    el('Discard').disabled = busy || !(dirty || stale);
+    el('Delete').hidden = !current;
+    el('Delete').disabled = stale || busy;
+    el('Save').disabled = locked || !dirty || !!issue || !name.value.trim() || ids.length < 2;
+    el('Save').textContent = current ? 'Save changes' : 'Save space';
+    name.parentElement.hidden = !current && ids.length < 2;
+    if (initialEffect && session && ready && !busy) {
+      initialEffect = false;
+      if (['starting', 'playing'].includes(session.state) && session.display_ids.length === ids.length &&
+          session.display_ids.every((id, i) => ids[i] === id) && catalog.preview_effects.includes(session.effect)) {
+        el('Effect').value = session.effect;
+        if (session.speed_mps) el('Speed').value = session.speed_mps;
+      }
+    }
+    el('Effect').disabled = locked || !ready;
+    el('SpeedLabel').hidden = !wave();
+    el('Speed').disabled = locked || !ready;
+    el('Play').disabled = locked || !ready || !!issue || badSpeed();
+    liveControls();
+    el('Count').textContent = ids.length + (ids.length === 1 ? ' display' : ' displays');
+    el('Editor').classList.toggle('edited', dirty || stale);
+    el('Editor').classList.toggle('saved', !!current);
+    if (issue) status(issue, true);
+    else if (catalog && !busy) {
+      if (!catalog.displays.length) status('Add a display to try an effect.');
+      else if (ids.length === 1) status('Play this display or add another to save a space.');
+      else if (dirty) status(current ? 'Unsaved changes' : 'Preview this selection or save it for later.');
+      else status(current ? 'Saved in this engine.' : 'Choose a display to get started.');
+    }
+  }
+
+  function stopClip() {
+    playing?.abort();
+    playing = null;
+    cancelFrames?.();
+    cancelFrames = null;
+    stage.frame(null);
+    el('Play').textContent = 'Play preview';
+    el('Hint').hidden = false;
+  }
+
+  function stop() {
+    clearTimeout(timer);
+    pendingLayout?.abort();
+    pendingLayout = null;
+    stopClip();
+  }
+
+  async function request(path, method, body, signal, binary = false) {
+    const response = await fetch(relUrl('./api/spaces' + path), {
+      method, signal,
+      headers: body ? { 'Content-Type': 'application/json' } : {},
+      body: body && JSON.stringify(body),
+    });
+    if (!response.ok) {
+      const payload = await response.json().catch(() => ({}));
+      const error = new Error(payload?.error || (response.status ? `Request failed (HTTP ${response.status})` : 'Request failed'));
+      error.conflict = response.status === 409;
+      throw error;
+    }
+    return binary ? new Uint8Array(await response.arrayBuffer()) : response.json();
+  }
+
+  function fail(error) {
+    if (error.conflict) stale = true;
+    controls();
+    status(error.message, true);
+  }
+
+  function selection() {
+    return { revision: catalog.revision, display_ids: ids, placements };
+  }
+
+  const wave = () => !!catalog?.wave_effect && el('Effect').value === catalog.wave_effect;
+  const badSpeed = () => wave() && !(el('Speed').valueAsNumber > 0 && el('Speed').valueAsNumber <= 100);
+
+  function effectRequest() {
+    const body = { ...selection(), effect: el('Effect').value };
+    if (wave()) body.speed_mps = el('Speed').valueAsNumber;
+    return body;
+  }
+
+  function liveControls() {
+    // Stop belongs to the engine's session even if the user is editing another selection.
+    const active = ['starting', 'playing', 'stopping'].includes(session?.state);
+    const displayName = id => catalog?.displays.find(d => d.id === id)?.name || 'Unavailable display';
+    const partial = ready && layout.outputs?.filter(o => o.selected < o.total);
+    const needsConsent = !!partial?.length;
+    el('Partial').hidden = active || !needsConsent;
+    if (needsConsent) {
+      const excluded = partial.map(o => {
+        const n = o.total - o.selected;
+        return n + (n === 1 ? ' other light on ' : ' other lights on ') + displayName('device:' + o.device_id);
+      });
+      el('Warning').textContent = 'Allow ' + excluded.join(' and ') + ' to go dark during playback.';
+    }
+    el('Start').hidden = active;
+    el('Start').disabled = !session || offline || !!liveAction || el('Play').disabled || !layout?.outputs?.length ||
+      (needsConsent && !el('Blackout').checked);
+    el('Stop').hidden = !active;
+    el('Stop').disabled = !!liveAction || session?.state === 'stopping';
+    let text = offline ? 'Playback status unavailable' : liveError ||
+      (badSpeed() ? 'Enter a wave speed above 0 and up to 100 m/s.' : '');
+    if (active) {
+      const state = { starting: 'Connecting', playing: 'Live', stopping: 'Stopping' }[session.state];
+      const effect = session.speed_mps ? 'Wave · ' + session.speed_mps + ' m/s' : session.effect;
+      const names = session.display_ids.map(displayName).join(', ');
+      text = [state, effect, names].join(' · ') + (text ? ' — ' + text : '');
+    } else if (!text && session?.error) text = session.error;
+    el('Live').textContent = text;
+    el('Live').hidden = !text;
+    el('Live').classList.toggle('active', active && !liveError && !offline);
+  }
+
+  async function refreshPlayback(keepError = false) {
+    clearTimeout(poll);
+    if (!visible() || liveAction) return;
+    const version = ++readVersion;
+    try {
+      const result = await request('/playback', 'GET');
+      if (version !== readVersion) return;
+      if (!keepError && (session?.session_id !== result.session_id || session?.state !== result.state)) {
+        liveError = '';
+      }
+      session = result;
+      offline = false;
+    } catch {
+      if (version !== readVersion) return;
+      offline = true;
+    }
+    if (initialEffect && session && ready) controls();
+    else liveControls();
+    // Recover a missed transition even if the WebSocket disconnected during startup.
+    if (visible()) poll = setTimeout(() => refreshPlayback(), ['starting', 'stopping'].includes(session?.state) ? 750 : 5000);
+  }
+
+  async function changePlayback(method, body) {
+    if (liveAction) return;
+    ++readVersion;
+    liveAction = method;
+    liveError = '';
+    el('Blackout').checked = false;
+    liveControls();
+    try {
+      session = await request('/playback', method, body);
+    } catch (error) {
+      liveError = error.message;
+    } finally {
+      liveAction = null;
+      liveControls();
+      // Another client or a fast worker can move past the response during a request.
+      refreshPlayback(!!liveError);
+    }
+  }
+
+  el('Blackout').onchange = liveControls;
+  el('Start').onclick = () => {
+    if (el('Start').disabled || el('Start').hidden) return;
+    const body = effectRequest();
+    if (!el('Partial').hidden && el('Blackout').checked) body.blackout_unselected = true;
+    changePlayback('POST', body);
+  };
+  el('Stop').onclick = () => changePlayback('DELETE', { session_id: session.session_id });
+
+  function select(id) {
+    const member = layout?.members.find(m => m.id === id);
+    if (!member) return;
+    target.value = id;
+    const t = placements[id] || member;
+    const values = [...t.position, ...t.rotation, ...t.scale];
+    fields.forEach((field, i) => { field.value = values[i]; });
+    el('Shape').hidden = member.count === 1;
+    stage.select(id);
+    controls();
+  }
+
+  function preview(delay = 0) {
+    stop();
+    ready = false;
+    controls();
+    if (!visible() || !ids.length || problem()) return;
+    const controller = new AbortController();
+    pendingLayout = controller;
+    async function load() {
+      try {
+        const result = await request('/preview', 'POST', selection(), controller.signal);
+        if (controller !== pendingLayout) return;
+        layout = result;
+        ready = true;
+        const prior = target.value;
+        const options = layout.members.map((m, i) =>
+          new Option((i + 1) + ' · ' + catalog.displays.find(d => d.id === m.id).name, m.id));
+        target.replaceChildren(...options);
+        el('Placement').hidden = false;
+        stage.set(layout);
+        const id = ids.includes(prior) ? prior : ids[0];
+        // Keep the caret and partially typed decimals during debounced placement edits.
+        if (delay && id === prior) {
+          target.value = id;
+          stage.select(id);
+          controls();
+        } else select(id);
+        el('Note').textContent = ids.some(k => !placements[k])
+          ? 'Unplaced displays start in a row. Drag a marker in Top view to move it.'
+          : 'Positions are in meters. Your original display maps stay unchanged.';
+      } catch (error) {
+        if (controller === pendingLayout) fail(error);
+      }
+    }
+    if (delay) timer = setTimeout(load, delay);
+    else load();
+  }
+
+  function roster() {
+    const list = document.createDocumentFragment();
+    const all = [...catalog.displays].sort((a, b) => Number(a.automatic) - Number(b.automatic));
+    for (const id of ids) {
+      if (!all.some(d => d.id === id)) all.unshift({ id, name: 'Unavailable display', missing: true });
+    }
+    const extra = document.createElement('details');
+    const summary = document.createElement('summary');
+    summary.textContent = 'Whole devices';
+    extra.append(summary);
+    extra.open = !!members.querySelector('details[open]');
+    for (const d of all) {
+      const label = document.createElement('label'), tick = document.createElement('input');
+      tick.type = 'checkbox';
+      tick.value = d.id;
+      tick.checked = ids.includes(d.id);
+      const overlap = d.conflicts?.some(k => ids.includes(k));
+      tick.disabled = !tick.checked && (!!d.missing || overlap);
+      const note = document.createElement('small');
+      note.textContent = d.missing ? 'Unavailable' : overlap ? 'Shares lights' :
+        (d.automatic ? 'Whole device · ' : '') + d.count + (d.count === 1 ? ' light' : ' lights');
+      label.append(tick, document.createTextNode(d.name), note);
+      // Keep the individual strands behind the tree out of the primary list.
+      if (d.automatic && d.conflicts.length) {
+        extra.append(label);
+        if (tick.checked) extra.open = true;
+      } else list.append(label);
+      tick.onchange = () => {
+        if (tick.checked) ids.push(d.id);
+        else {
+          ids = ids.filter(k => k !== d.id);
+          delete placements[d.id];
+        }
+        dirty = true;
+        roster();
+        const replacement = Array.from(members.querySelectorAll('input')).find(input => input.value === d.id);
+        replacement?.focus({ preventScroll: true });
+      };
+    }
+    if (extra.childElementCount > 1) list.append(extra);
+    const scroll = members.scrollTop;
+    members.replaceChildren(list);
+    members.scrollTop = scroll;
+    el('Summary').textContent = ids.map(k => all.find(d => d.id === k).name).join(' · ');
+    invalid = false;
+    el('Blackout').checked = false;
+    liveError = '';
+    layout = null;
+    stage.set(null);
+    el('Placement').hidden = true;
+    el('Note').textContent = 'Preview an effect without changing the lights.';
+    preview();
+  }
+
+  function openSpace(id, display) {
+    const saved = catalog.spaces.find(s => s.id === id);
+    current = library.value = saved?.id || '';
+    name.value = saved?.name || '';
+    ids = display ? [display.id] : [...(saved?.display_ids || [])];
+    placements = { ...saved?.placements };
+    el('Action').textContent = saved ? 'Edit space' : 'Choose displays';
+    el('Choices').open = (!saved && !display) || !!saved?.issue || matchMedia('(min-width: 821px)').matches;
+    el('Shape').open = false;
+    dirty = false;
+    target.replaceChildren();
+    roster();
+  }
+
+  async function sync(method = 'GET', id = current, display) {
+    if (busy) return;
+    busy = true;
+    stop();
+    controls();
+    const read = method === 'GET', deleting = method === 'DELETE';
+    status(read ? 'Loading spaces…' : 'Saving…');
+    try {
+      const path = read || !current ? '' : '/' + encodeURIComponent(current);
+      const body = read ? undefined : deleting ? { revision: catalog.revision } : { ...selection(), name: name.value.trim() };
+      catalog = await request(path, method, body);
+      busy = false;
+      stale = false;
+      library.replaceChildren(new Option('Try a selection', ''), ...catalog.spaces.map(s =>
+        new Option(s.name + (s.issue ? ' · Needs attention' : ''), s.id)));
+      const effect = display?.effect || el('Effect').value;
+      el('Effect').replaceChildren(...catalog.preview_effects.map(k => new Option(k === catalog.wave_effect ? 'Wave' : k, k)));
+      if (catalog.preview_effects.includes(effect)) el('Effect').value = effect;
+      openSpace(read ? id ?? catalog.spaces[0]?.id : deleting ? '' : catalog.space_id, display);
+      if (display && visible()) el('Scene').scrollIntoView({ block: 'center' });
+    } catch (error) {
+      busy = false;
+      fail(error);
+    }
+    const changed = [...changes].some(([field, rev]) => catalog?.[field] !== rev);
+    changes.clear();
+    if (changed) invalidate();
+  }
+
+  function invalidate() {
+    if (visible() && !dirty) sync();
+    else {
+      stop();
+      stale = true;
+      controls();
+    }
+  }
+
+  function discardOK() {
+    return !dirty || window.confirm('Discard unsaved changes to this space?');
+  }
+  library.onchange = () => {
+    if (!discardOK()) library.value = current;
+    else if (stale) sync('GET', library.value);
+    else openSpace(library.value);
+  };
+  el('New').onclick = () => {
+    if (!discardOK()) return;
+    if (stale) sync('GET', '');
+    else openSpace('');
+  };
+  el('Reload').onclick = () => { refreshPlayback(); if (discardOK()) sync(); };
+  el('Discard').onclick = () => stale ? sync() : openSpace(current);
+  el('Delete').onclick = () => {
+    if (window.confirm('Delete this space? Its displays and their maps will stay available.')) sync('DELETE');
+  };
+  el('Save').onclick = () => sync(current ? 'PUT' : 'POST');
+  name.oninput = () => { dirty = true; controls(); };
+  target.onchange = () => {
+    if (invalid) { target.value = stage.selected(); return; }
+    select(target.value);
+  };
+  el('Reset').onclick = () => {
+    delete placements[target.value];
+    invalid = false;
+    dirty = true;
+    preview();
+  };
+  function move(id, x, y) {
+    if (!ready || invalid || stale || busy) return;
+    select(id);
+    if (x === undefined) return;
+    fields[0].value = x.toFixed(2);
+    fields[1].value = y.toFixed(2);
+    update();
+  }
+  function update() {
+    const v = fields.map(f => f.valueAsNumber);
+    dirty = true;
+    invalid = !v.every(Number.isFinite) || v.slice(6).some(n => n <= 0);
+    if (!invalid) placements[target.value] = { position: v.slice(0, 3), rotation: v.slice(3, 6), scale: v.slice(6) };
+    preview(130);
+  }
+  fields.forEach(f => { f.oninput = update; });
+  function view(top) {
+    el('Orbit').setAttribute('aria-pressed', String(!top));
+    el('Top').setAttribute('aria-pressed', String(top));
+    el('Hint').textContent = top ? 'Drag a marker to move' : 'Drag to rotate';
+    el('Hint').hidden = !!playing && top;
+    stage.view(top);
+  }
+  el('Top').onclick = () => view(true);
+  el('Orbit').onclick = () => view(false);
+  el('Effect').onchange = el('Speed').oninput = () => {
+    initialEffect = false;
+    stopClip();
+    liveError = '';
+    controls();
+  };
+  el('Play').onclick = async () => {
+    if (playing) return stopClip();
+    const controller = new AbortController();
+    playing = controller;
+    el('Play').textContent = 'Stop preview';
+    el('Hint').hidden = el('Top').getAttribute('aria-pressed') === 'true';
+    try {
+      const body = effectRequest();
+      const bytes = await request('/preview', 'POST', body, controller.signal, true);
+      if (controller !== playing) return;
+      cancelFrames = playDisplayClip(bytes, catalog.preview_fps, layout.points.length, stage.frame, stopClip);
+    } catch (error) {
+      if (controller !== playing) return;
+      stopClip();
+      fail(error);
+    }
+  };
+
+  return {
+    canSelect: () => !busy && discardOK(),
+    open(display) {
+      refreshPlayback();
+      if (display) {
+        initialEffect = false;
+        sync('GET', '', display);
+      } else if (!dirty) sync();
+      else if (!invalid && !stale) preview();
+    },
+    stop() {
+      clearTimeout(poll);
+      ++readVersion;
+      stop();
+    },
+    refreshPlayback,
+    changed(field, revision) {
+      if (busy) changes.set(field, revision);
+      else if (catalog && catalog[field] !== revision) invalidate();
+    },
+  };
+}
+
+// Points and transforms come from the engine. Top view moves a whole display as one unit.
+function createSpaceStage(canvas, move, canMove) {
+  const ctx = canvas.getContext('2d');
+  const w = canvas.width, h = canvas.height;
+  let layout, selected, colors, drag, top = false, yaw = -0.42, pitch = 0.38;
+  let projection, markers = [];
+  const hue = i => (185 + 103 * i) % 360;
+
+  function camera() {
+    const a = top ? 1 : Math.cos(yaw), b = top ? 0 : Math.sin(yaw);
+    const c = top ? 0 : Math.cos(pitch), d = top ? 1 : Math.sin(pitch);
+    const project = ([x, y, z]) => [x * a - y * b, (x * b + y * a) * d - z * c];
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    const bounds = [...layout.points, ...layout.members.map(m => m.position)];
+    for (const p of bounds) {
+      for (const [u, v] of [project(p), project([p[0], p[1], 0])]) {
+        x0 = Math.min(x0, u); x1 = Math.max(x1, u);
+        y0 = Math.min(y0, v); y1 = Math.max(y1, v);
+      }
+    }
+    const scale = Math.min((w - 134) / Math.max(2, x1 - x0), (h - 142) / Math.max(1.5, y1 - y0));
+    function view(p) {
+      const [u, v] = project(p);
+      return [w / 2 + (u - (x0 + x1) / 2) * scale, h / 2 - 12 + (v - (y0 + y1) / 2) * scale];
+    }
+    // Bound the grid density even for large outdoor installations.
+    const step = 2 ** Math.ceil(Math.log2(50 / scale));
+    const mid = layout.members[0].position.map(v => Math.round(v / step) * step);
+    const grid = [];
+    for (let i = -18; i <= 18; i++) {
+      const x = mid[0] + i * step, y = mid[1] + i * step;
+      grid.push([view([x, mid[1] - 18 * step, 0]), view([x, mid[1] + 18 * step, 0])],
+                [view([mid[0] - 18 * step, y, 0]), view([mid[0] + 18 * step, y, 0])]);
+    }
+    projection = { scale, grid, step, points: layout.points.map(view) };
+    markers = layout.members.map(m => view(m.position));
+  }
+
+  function dot(x, y, r, fill, stroke) {
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fillStyle = fill;
+    ctx.fill();
+    if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = 2.5; ctx.stroke(); }
+  }
+
+  function paint() {
+    ctx.clearRect(0, 0, w, h);
+    ctx.font = '500 24px system-ui';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillStyle = '#9aa7bd';
+    if (!layout) {
+      ctx.fillText('Choose a display to preview', w / 2, h / 2);
+      return;
+    }
+    const { grid, points, scale, step } = projection;
+    ctx.beginPath();
+    grid.forEach(([p, q]) => { ctx.moveTo(...p); ctx.lineTo(...q); });
+    ctx.strokeStyle = '#7dafe22b';
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    layout.members.forEach(({ id, start, count }, i) => {
+      const dx = drag?.id === id ? drag.dx : 0, dy = drag?.id === id ? drag.dy : 0;
+      const r = count === 1 ? 16 : count < 50 ? 7 : count < 800 ? 4.7 : 3.3;
+      for (let k = start; k < start + count; k++) {
+        const [u, v] = points[k], j = k * 3;
+        const color = colors ? `rgb(${colors[j]},${colors[j + 1]},${colors[j + 2]})` : `hsl(${hue(i)},88%,69%)`;
+        ctx.globalAlpha = 0.12;
+        dot(u + dx, v + dy, r * 2.2, color);
+        ctx.globalAlpha = 1;
+        dot(u + dx, v + dy, r, color);
+      }
+    });
+    if (!colors) {
+      ctx.font = 'bold 23px system-ui';
+      markers.forEach(([x, y], i) => {
+        const id = layout.members[i].id;
+        if (drag?.id === id) { x += drag.dx; y += drag.dy; }
+        const tint = `hsl(${hue(i)},90%,72%)`;
+        const offset = top ? 0 : 36;
+        dot(x, y + offset, 21, id === selected ? tint : '#121e33', tint);
+        ctx.fillStyle = id === selected ? '#08101f' : '#fff';
+        ctx.fillText(i + 1, x, y + offset);
+      });
+    }
+    ctx.fillStyle = '#bdcce0';
+    ctx.font = '500 21px system-ui';
+    ctx.textAlign = 'left';
+    ctx.fillRect(22, h - 30, scale * step, 2);
+    ctx.fillText(step + ' m', 30 + scale * step, h - 30);
+  }
+
+  function pointer(e) {
+    const rect = canvas.getBoundingClientRect();
+    return [(e.clientX - rect.left) * w / rect.width, (e.clientY - rect.top) * h / rect.height];
+  }
+  canvas.onpointerdown = e => {
+    if (!layout || !e.isPrimary || e.button !== 0) return;
+    const [x, y] = pointer(e);
+    let hit;
+    if (top) {
+      if (!canMove()) return;
+      let distance = 22 * w / canvas.clientWidth;
+      markers.forEach(([u, v], i) => {
+        const d = Math.hypot(x - u, y - v);
+        if (d < distance || (d === distance && layout.members[i].id === selected)) {
+          hit = layout.members[i];
+          distance = d;
+        }
+      });
+      if (!hit) return;
+    }
+    drag = { pointer: e.pointerId, x, y, yaw, pitch, id: hit?.id, origin: hit?.position, dx: 0, dy: 0 };
+    canvas.setPointerCapture(e.pointerId);
+  };
+  canvas.onpointermove = e => {
+    if (drag?.pointer !== e.pointerId) return;
+    const [x, y] = pointer(e);
+    drag.dx = x - drag.x;
+    drag.dy = y - drag.y;
+    if (!top) {
+      yaw = drag.yaw + drag.dx * 0.008;
+      pitch = Math.max(0.12, Math.min(1.48, drag.pitch + drag.dy * 0.006));
+      camera();
+    }
+    paint();
+  };
+  canvas.onpointerup = e => {
+    if (drag?.pointer !== e.pointerId) return;
+    const { id, origin, dx, dy } = drag;
+    drag = null;
+    if (id && Math.hypot(dx, dy) > 3) move(id, origin[0] + dx / projection.scale, origin[1] + dy / projection.scale);
+    else if (id) move(id);
+  };
+  canvas.onlostpointercapture = () => { if (drag) { drag = null; paint(); } };
+  return {
+    set(value) { layout = value; drag = null; if (layout) camera(); paint(); },
+    view(value) { top = value; drag = null; if (layout) camera(); paint(); },
+    selected: () => selected,
+    select(id) { selected = id; paint(); },
+    frame(rgb) { colors = rgb; paint(); },
+  };
+}

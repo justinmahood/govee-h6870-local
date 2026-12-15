@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 import hashlib
 import json
@@ -13,7 +15,7 @@ from uuid import uuid4
 
 from ..rendering import Frame, Point3D, RGB
 from ..rendering.geometry import interleave
-from ..rendering.spatial import STREAM_EFFECTS
+from ..rendering.spatial import STREAM_EFFECTS, EffectRenderer
 from .config import atomic_write_json
 from .placement import LayoutConflictError
 
@@ -36,16 +38,14 @@ class DisplayPlan:
     # Device, logical frame length, then (sample, destination) pairs.
     routes: tuple[tuple[str, int, tuple[tuple[int, int], ...]], ...]
 
-    def preview(self, effect: str) -> bytes:
-        """Render a four-second RGB clip in sample order, without a device lease."""
+    def renderer(self, effect: str) -> EffectRenderer:
         if effect not in PREVIEW_EFFECTS:
             raise ValueError("Choose a supported display preview effect")
-        render = STREAM_EFFECTS[effect](list(self.points), lambda: 50, lambda: ())
-        frames = bytearray()
-        for i in range(4 * PREVIEW_FPS):
-            for rgb in render(i / PREVIEW_FPS):
-                frames.extend(rgb)
-        return bytes(frames)
+        return STREAM_EFFECTS[effect](list(self.points), lambda: 50, lambda: ())
+
+    def preview(self, effect: str) -> bytes:
+        """Render a four-second RGB clip in sample order, without a device lease."""
+        return preview_clip(self.renderer(effect))
 
     def scatter(self, frame: Frame, buffers: dict[str, list[RGB]]) -> None:
         """Fill assigned slots only. Check every buffer before touching any of them."""
@@ -60,7 +60,15 @@ class DisplayPlan:
                 dest[slot] = frame[sample]
 
 
-def _digest(value: Any) -> str:
+def preview_clip(render: Callable[[float], Frame]) -> bytes:
+    frames = bytearray()
+    for i in range(4 * PREVIEW_FPS):
+        for rgb in render(i / PREVIEW_FPS):
+            frames.extend(rgb)
+    return bytes(frames)
+
+
+def catalog_digest(value: Any) -> str:
     return hashlib.sha256(json.dumps(value, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
@@ -84,7 +92,7 @@ def _source(device: ManagedDevice) -> dict[str, Any]:
         reverse = device.reverse
         name = device.name
         kind = device.display_type
-    outputs = [_digest([*identity, key]) for key in keys]
+    outputs = [catalog_digest([*identity, key]) for key in keys]
     if reverse:
         outputs.reverse()
         labels.reverse()
@@ -181,16 +189,22 @@ class DisplayStore:
             raise OSError("Cannot read displays.json") from exc
 
     def _catalog(self, devices: list[dict], groups: list[dict], rows: list[dict]) -> dict:
-        revision = _digest([self._generation, devices, groups, rows])
+        revision = catalog_digest([self._generation, devices, groups, rows])
         available = {key for device in devices for key in device["outputs"]}
         return {"revision": revision, "devices": devices, "groups": groups,
                 "preview_effects": list(PREVIEW_EFFECTS), "preview_fps": PREVIEW_FPS,
                 "displays": [{**row, "missing": [i for i, key in enumerate(row["outputs"]) if key not in available]}
                              for row in rows]}
 
-    def catalog(self) -> dict:
+    @contextmanager
+    def snapshot(self) -> Iterator[dict]:
+        """Serialize dependent edits against one detached set of display definitions."""
         with self._lock:
-            return self._catalog(*_sources(self.manager), self._read())
+            yield self._catalog(*_sources(self.manager), self._read())
+
+    def catalog(self) -> dict:
+        with self.snapshot() as catalog:
+            return catalog
 
     def edit(self, revision: str, display_id: str | None, values: dict | None) -> dict:
         if not isinstance(revision, str) or not revision:
@@ -198,7 +212,7 @@ class DisplayStore:
         with self._lock:
             devices, groups = _sources(self.manager)
             rows = self._read()
-            if revision != _digest([self._generation, devices, groups, rows]):
+            if revision != catalog_digest([self._generation, devices, groups, rows]):
                 raise LayoutConflictError("Displays or outputs changed. Reload before saving.")
             if display_id is None:
                 if values is None:
@@ -226,29 +240,40 @@ class DisplayStore:
             return {**result, "display_id": display_id}
 
     def compile(self, ids: list[str]) -> DisplayPlan:
-        if not isinstance(ids, list) or not ids or not all(isinstance(k, str) and k for k in ids):
-            raise ValueError("Select at least one display")
-        catalog = self.catalog()
-        choices = {d["id"]: d for d in catalog["devices"] + catalog["displays"]}
-        slots = {key: (d["device_id"], i) for d in catalog["devices"] for i, key in enumerate(d["outputs"])}
-        sizes = {d["device_id"]: len(d["points"]) for d in catalog["devices"]}
-        selected = [choices[k] for k in ids]
-        _validate_unique(selected)
-        points, spans = [], []
-        routes: dict[str, list[tuple[int, int]]] = {}
-        for d in selected:
-            start = len(points)
-            for i, point in enumerate(d["points"]):
-                if d["outputs"]:
-                    address = slots.get(d["outputs"][i])
-                    if address is None:
-                        raise ValueError(f"Missing output at sample {i + 1} of {d['name']}")
-                    device_id, index = address
-                else:
-                    # A read-only default can still address the complete device in frame order.
-                    device_id, index = d["device_id"], i
-                routes.setdefault(device_id, []).append((len(points), index))
-                points.append(tuple(point))
-            spans.append((d["id"], slice(start, len(points))))
-        return DisplayPlan(catalog["revision"], tuple(points), tuple(spans),
-                           tuple((key, sizes[key], tuple(pairs)) for key, pairs in routes.items()))
+        return compile_plan(self.catalog(), ids)
+
+
+def resolve_displays(catalog: dict, ids: list[str]) -> list[dict]:
+    if not isinstance(ids, list) or not ids or not all(isinstance(k, str) and k for k in ids):
+        raise ValueError("Select at least one display")
+    choices = {d["id"]: d for d in catalog["devices"] + catalog["displays"]}
+    selected = [choices[k] for k in ids]
+    _validate_unique(selected)
+    for row in selected:
+        if row.get("missing"):
+            raise ValueError(f"Missing output at sample {row['missing'][0] + 1} of {row['name']}")
+    return selected
+
+
+def compile_plan(catalog: dict, ids: list[str]) -> DisplayPlan:
+    selected = resolve_displays(catalog, ids)
+    slots = {key: (d["device_id"], i) for d in catalog["devices"] for i, key in enumerate(d["outputs"])}
+    sizes = {d["device_id"]: len(d["points"]) for d in catalog["devices"]}
+    points, spans = [], []
+    routes: dict[str, list[tuple[int, int]]] = {}
+    for d in selected:
+        start = len(points)
+        for i, point in enumerate(d["points"]):
+            if d["outputs"]:
+                address = slots.get(d["outputs"][i])
+                if address is None:
+                    raise ValueError(f"Missing output at sample {i + 1} of {d['name']}")
+                device_id, index = address
+            else:
+                # A read-only default can still address the complete device in frame order.
+                device_id, index = d["device_id"], i
+            routes.setdefault(device_id, []).append((len(points), index))
+            points.append(tuple(point))
+        spans.append((d["id"], slice(start, len(points))))
+    return DisplayPlan(catalog["revision"], tuple(points), tuple(spans),
+                       tuple((key, sizes[key], tuple(pairs)) for key, pairs in routes.items()))

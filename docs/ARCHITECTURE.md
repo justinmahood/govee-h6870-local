@@ -302,6 +302,7 @@ The package has no mandatory dependencies. Install `[server]` for HTTP, WebSocke
 | `devices.json` | Stable strand IDs, names and geometry, physical addresses, SKUs and discovered hardware IDs, virtual `driver` and `pixel_count`, custom `driver` and JSON `options` |
 | `layout_<id>.json` | Local device position overrides keyed by output identity |
 | `displays.json` | Named point, strip and cloud definitions with local coordinates and opaque output bindings |
+| `spaces.json` | Named selections and optional per-space display transforms keyed by display ID |
 | `settings_<id>.json` | Strand's live sync priority and facing angle (`front_yaw_deg`) |
 | `map_<id>.json` | Saved camera reconstruction for a strand |
 | `groups.json` | Group membership, arrangement, offsets and settings |

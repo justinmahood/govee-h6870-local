@@ -2,11 +2,11 @@
 
 [Documentation](README.md) / Spatial lighting
 
-The engine owns the positions that effects sample. A driver tells it which outputs it can address, how to reach them and, when available, their initial coordinates. Changing a room layout must never rearrange a vendor's configuration.
+The engine owns the positions that effects sample. A driver tells it which outputs it can address, how to reach them and, when available, their initial coordinates. Changing a space layout must never rearrange a vendor's configuration.
 
 ## Start with a single display
 
-The first three increments are available in this checkout. Place the channels of an existing Hue Entertainment area in the [visual editor](USER_GUIDE.md#place-individual-lights) or through the [layout API](API.md#display-geometry). Then [build a display](USER_GUIDE.md#build-a-display) from the lights you want to preview together. Other drivers can opt in by supplying stable output IDs. A position belongs to the physical output, even when two bulbs have identical default coordinates. Editing a position leaves color, power and transport settings alone.
+Place the channels of an existing Hue Entertainment area in the [visual editor](USER_GUIDE.md#place-individual-lights) or through the [layout API](API.md#display-geometry). Then [build a display](USER_GUIDE.md#build-a-display) from the lights you want to [play together](USER_GUIDE.md#play-on-lights). Other drivers can opt in by supplying stable output IDs. A position belongs to the physical output, even when two bulbs have identical default coordinates. Editing a position leaves color, power and transport settings alone.
 
 The engine keeps local coordinates in the existing rendering convention. X runs left to right and Y runs back to front, both from −1 to 1. Height Z spans 0 to 1. These are relative coordinates. A camera scan and a Hue area have independent origins and scales until someone places them in a common space.
 
@@ -16,8 +16,8 @@ The engine keeps local coordinates in the existing rendering convention. X runs 
 | --- | --- | --- |
 | Device | Connection, capabilities and ordered output addresses | One Hue Entertainment area |
 | Display | Local geometry and the binding from each sample to an output | A fixture, a strip, or a tree spanning two controllers |
-| Space | Shared axes, physical dimensions and each display's position, orientation and size | A room containing the tree and lamps |
-| Effect | Color as a function of time and local or shared coordinates | A wave moving across the room |
+| Space | Shared axes, physical dimensions and each display's position, orientation and size | A yard containing a tree and path lights |
+| Effect | Color as a function of time and local or shared coordinates | A wave moving across the yard |
 
 The [display catalog](API.md#logical-displays) separates geometry from connections. A saved display can use a subset of a device or span several devices. Existing groups still control power, brightness and live playback. They can also supply a starting layout, including a joint tree scan.
 
@@ -30,18 +30,30 @@ Each increment should be usable on its own. Keep the default behavior for instal
 | 1. Local positions | Save, inspect and reset a driver's default positions through Python and HTTP. | Reorder channels, restart the engine and verify positions still follow the lights. Reject an outdated save. |
 | 2. Visual editor | Place named lights in a top view, adjust elevation and inspect a 3D preview. | Separate coincident fixtures, preview without output, save and see a running spatial effect update. |
 | 3. Displays and routing | Define a bulb, a strip path or a cloud of lights independently of device boundaries. | Split a Hue area into fixtures and bind a tree to two strands. Detect missing and conflicting bindings before playback. |
-| 4. Room coordinates | Place displays in meters using translation, rotation and scale. | Move a calibrated tree beside a strip without rewriting either local layout. Reopen the room and reproduce its geometry. |
-| 5. Effects across devices | Select a display or room for playback and set a wave speed in meters per second. | Verify arrival times on virtual outputs, then check Hue and Govee together. Keep device pacing independent. |
+| 4. Space coordinates | Place displays in meters using translation, rotation and scale. | Move a calibrated tree beside a strip without rewriting either local layout. Reopen the space and reproduce its geometry. |
+| 5. Effects across devices | Select a display or space for playback and set a wave speed in meters per second. | Verify arrival times on virtual outputs, then check Hue and Govee together. Keep device pacing independent. |
 | 6. Calibration and import | Use scans and imported models as replaceable sources for local geometry. | Compare against known 3D fixtures and independent views. Preserve placement and output bindings when replacing a scan. |
 
 ## How layouts survive changes
 
 Each device has an automatic display. Named displays copy their own positions when created. Later edits to a device or group leave those copies intact. A Hue output follows its service and segment through renaming and channel reordering. A virtual or H6870 strand uses its registered identity, logical length and slot before reversal. H6870 includes a hardware ID when available. A strand registered without one cannot distinguish identical replacements at the same registration. The controller still averages its seven paired LED addresses.
 
-The [routing plan](PYTHON.md#bind-a-logical-display) resolves opaque output IDs to logical frame slots. A missing output stays visible for repair. An overlap blocks compilation. Effect previews render in memory. The next increment will place these displays into a shared physical space before connecting playback to the device stream lifecycle.
+The [routing plan](PYTHON.md#bind-a-logical-display) resolves opaque output IDs to logical frame slots. A missing output stays visible for repair. An overlap blocks compilation. Effect previews render in memory. You can [try a selection](USER_GUIDE.md#arrange-a-space) or save [a space](API.md#spaces) before placing any of its displays. A space groups independent displays. Combining strands into one tree instead gives them a single local map and identity.
+
+## Placement in a space
+
+Each space has its own meter coordinates and no required walls or bounds. A display can have different placements in different spaces. Unplaced displays start in a centered row, 2.5 m apart in selection order. An individual point starts at 1 m elevation and a larger display starts at ground level. These are preview defaults. Explicit placements follow their display IDs as the selection changes.
+
+The [transform](API.md#place-and-preview-displays) anchors the center of the local X/Y bounding box at its lowest Z. The renderer scales along local axes, applies right-handed rotations around X, Y and Z in that order, then moves the anchor to the requested position. A point lands exactly at its position. Scaling a scan or moving a tree leaves its source map and output order intact.
+
+One compiled set of points feeds the effect across all selected displays. The wave travels along positive X, repeating every four meters. It defaults to one meter per second. [Playback](PYTHON.md#play-a-display-or-space) accepts a saved space or a temporary selection of one or more displays.
+
+Playback freezes the plan at start. Each output requests the current animation tick after opening its stream. Workers share one renderer and cache just the most recent frame. Each controller keeps its own rate and writes outside the renderer lock. A slow output skips elapsed ticks while other outputs continue. Network latency and the time lights take to show a received frame can still differ.
+
+Changing the layout takes effect on the next start. Reversing a route, losing an output or manually taking control ends the session. The engine attempts to restore its previous power, color or effect on the devices it still owns. It cannot reconstruct individual bulb colors last set by another app. Drivers that fail to acquire an idle output without changing it can raise `StreamUnavailableError` to suppress restoration commands.
 
 ## Keeping playback predictable
 
 Resolve identities when opening an output. Validate and persist an edit before publishing its geometry. Rebuild transformed points and routing when a layout changes. Keep file access, Bridge queries and matching by name or identity out of the frame loop. Manual changes affect engine-rendered effects. Existing raw RGB senders keep their original frame order.
 
-Keep camera observations, manually edited positions and room transforms separate. Future migrations should read existing maps and overrides without rewriting originals. Use virtual fixtures to test reordering, replacement, reversal and mixed-device timing before a release reaches a physical installation.
+Keep camera observations, manually edited positions and space transforms separate. Future migrations should read existing maps and overrides without rewriting originals. Use virtual fixtures to test reordering, replacement, reversal and mixed-device timing before a release reaches a physical installation.

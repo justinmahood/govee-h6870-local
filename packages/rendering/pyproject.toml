@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "govee-h6870-rendering"
-version = "0.1.0"
+version = "0.1.1"
 description = "Device-independent RGB rendering for point clouds, layered presets and audio visualizers"
 readme = "README.md"
 license = "MIT"

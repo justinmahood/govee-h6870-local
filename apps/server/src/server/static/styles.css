@@ -644,6 +644,85 @@ html, body {
   #tab-displays .display-toolbar > select { flex-basis: 100%; max-width: none; }
 }
 
+/* Spaces edit a selection independently of the live device controls. */
+.topbar:has([data-tab="spaces"].active) :is(.device-bar, .hw-strip, #strandStrip) { display: none !important; }
+#tab-spaces [hidden] { display: none; }
+#tab-spaces .display-toolbar > select { max-width: 380px; }
+#tab-spaces :is(input, select) { min-width: 0; width: 100%; }
+#tab-spaces .row > :is(select, input) { flex: 1 1 124px; }
+#tab-spaces .card-sub { margin: 8px 0 12px; color: var(--text-secondary); font-size: .87rem; }
+#tab-spaces summary { cursor: pointer; font-weight: 650; padding: 6px 0; }
+#tab-spaces summary::marker { color: var(--accent); }
+#tab-spaces summary .count-badge { margin-left: 6px; }
+#tab-spaces fieldset { border: none; margin: 0; padding: 0; min-width: 0; }
+#tab-spaces #spaceMembers {
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-well);
+  border-radius: var(--radius-md);
+  max-height: 280px;
+  overflow: auto;
+}
+#spaceMembers details summary { padding: 10px; color: var(--text-secondary); }
+#spaceMembers details { border-top: 1px solid var(--border-subtle); padding: 4px 10px; }
+#spaceMembers details label { padding-inline: 0; }
+#spaceEditor #spaceChoices[open] ~ #spaceSummary,
+#spaceEditor:not(.edited) #spaceChoices:not([open]) ~ .row,
+#spaceEditor:not(.edited) #spaceChoices:not([open]) ~ #spaceStatus:not(.problem),
+#spaceEditor #spaceChoices:not([open]) ~ .row #spaceDelete { display: none; }
+#spaceEditor #spaceSummary { overflow-wrap: anywhere; margin: 4px 0 0; }
+#spaceEditor #spaceSummary:empty, #spaceEditor .row:not(:has(button:not([hidden]):not(:disabled))):has(#spaceDiscard) {
+  display: none;
+}
+/* Keep placement controls within reach when a drag reveals the save actions. */
+#spaceEditor.saved.edited #spaceChoices:not([open]) ~ :is(#spaceSummary, #spaceStatus:not(.problem)),
+#spaceEditor.saved.edited #spaceChoices:not([open]) ~ .row #spaceName { display: none; }
+#spaceEditor.saved.edited #spaceChoices:not([open]) ~ .row { display: inline-flex; margin: 5px 4px 0 0; }
+#spaceMembers label {
+  display: flex; align-items: center; gap: 10px;
+  cursor: pointer; overflow-wrap: anywhere; padding: 10px; min-height: 46px;
+}
+#spaceMembers label + label { border-top: 1px solid var(--border-subtle); }
+#spaceMembers label:has(:checked), #spaceScene button[aria-pressed=true] {
+  background: var(--accent-soft); border-color: var(--accent-border);
+}
+#spaceMembers label:has(:disabled) { color: var(--text-secondary); cursor: default; }
+#spaceMembers small { margin-left: auto; color: var(--text-secondary); text-align: right; }
+#tab-spaces #spaceMembers input { width: 18px; height: 18px; flex: none; margin: 0; accent-color: var(--accent); }
+#spaceCanvas { display: block; width: 100%; touch-action: none; cursor: grab; }
+#spaceCanvas:active { cursor: grabbing; }
+#spaceStatus { overflow-wrap: anywhere; margin-bottom: 0; }
+#spaceStatus.problem { color: var(--warn-text); }
+#spaceSpeedLabel { display: flex; align-items: center; gap: 6px; font-size: .9rem; color: var(--text-secondary); }
+#tab-spaces #spaceSpeed { width: 74px; }
+.space-buttons { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 10px; }
+.space-buttons button { min-height: 44px; }
+#spacePartial, #spaceLive {
+  margin: 10px 0 0; padding: 10px 12px; border-radius: var(--radius-md);
+  background: var(--warn-soft); color: var(--warn-text); font-size: .87rem; line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+#spacePartial { display: flex; cursor: pointer; gap: 9px; align-items: center; }
+#tab-spaces #spaceBlackout { width: 20px; height: 20px; margin: 0; flex: none; accent-color: var(--warn); }
+#spaceLive.active { background: var(--ok-soft); color: var(--ok-text); }
+#spaceLive.active::before {
+  content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+  margin-right: 7px; background: var(--ok);
+}
+#spacePlacement, .space-actions { margin-top: 10px; }
+#spacePlacement label { display: grid; gap: 5px; font-size: .83rem; color: var(--text-secondary); }
+#spacePlacement .display-xyz, #spaceShape { margin-top: 12px; }
+#spaceShape { border-top: 1px solid var(--border-subtle); padding-top: 6px; }
+@media (pointer: coarse) {
+  #tab-spaces :is(button, input:not([type=checkbox]), select) { min-height: 44px; }
+  #tab-spaces :is(input, select) { font-size: 16px; }
+}
+@media (max-width: 560px) {
+  #tab-spaces .display-toolbar h2 { display: none; }
+  #tab-spaces .display-toolbar > select { max-width: none; }
+  #tab-spaces button { padding-inline: 9px; }
+  #tab-spaces .display-xyz input { padding-inline: 6px; }
+}
+
 /* ---------- Primary Navigation Tabs ---------- */
 
 .nav-tabs {

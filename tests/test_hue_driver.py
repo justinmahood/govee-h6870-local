@@ -19,6 +19,7 @@ from govee_h6870 import hue_control
 from govee_h6870.engine import DriverRegistry, EngineConfig
 from govee_h6870.engine.device_manager import DeviceManager
 from govee_h6870.hue import HueAreaDriver, register_hue_area
+from govee_h6870.protocol import map_250_to_243
 from govee_h6870.server import KEY_OPTIONS, KEY_RUNTIME, create_app, main
 from govee_h6870.server.app import _host_drivers
 
@@ -333,6 +334,106 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
         self.bridge.set_lights.assert_not_called()
         self.bridge.start.assert_not_called()
         self.bridge.stop.assert_not_called()
+
+    async def test_live_space_delivers_the_preview_to_h6870_and_hue(self):
+        self.config.builtin_drivers = ["h6870"]
+        self.config.devices = [{"device_id": "tree", "ip": "192.0.2.9", "reverse": True},
+                               {"driver": "hue_area", "device_id": DEVICE_ID, "reverse": True}]
+        drivers = DriverRegistry()
+        register_hue_area(drivers, self.bridge, AREA.id)
+        lan = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient")).return_value
+        lan.get_status.return_value = {"onOff": 0, "brightness": 100}
+        app = create_app(self.config, drivers=drivers)
+        url = "/api/spaces/playback"
+        async with TestClient(TestServer(app)) as client:
+            catalog = await (await client.get("/api/spaces")).json()
+            target = "device:" + DEVICE_ID
+            body = dict(revision=catalog["revision"], display_ids=[target, "device:tree"],
+                        effect=catalog["wave_effect"], speed_mps=2,
+                        placements={target: {"position": [1, 0, 0]}, "device:tree": {"position": [-1, 0, 0]}})
+            await app[KEY_RUNTIME].devices[DEVICE_ID].command({"brightness": 100})
+            clip = await (await client.post("/api/spaces/preview", json=body)).read()
+            self.assertEqual(len(clip), 252 * 3 * 4 * catalog["preview_fps"])
+            self.bridge.start.assert_not_called()
+            lan.razer_colors.assert_not_called()
+            # Freeze only the timeline, leaving both driver schedules and handshakes intact.
+            with patch("govee_h6870.engine.playback.time") as clock:
+                clock.monotonic.return_value = 42.0
+                response = await client.post(url, json=body)
+                self.assertEqual(response.status, 202)
+                session = await response.json()
+                async with asyncio.timeout(4):
+                    while (await (await client.get(url)).json())["state"] != "playing":
+                        await asyncio.sleep(0.01)
+                rgb = [tuple(clip[i:i + 3]) for i in range(0, 252 * 3, 3)]
+                self.assertNotEqual(rgb[0], rgb[1])
+                self.assertEqual(lan.razer_colors.call_args.args[0], map_250_to_243(rgb[2:][::-1]))
+                self.assertEqual(self.sender.send_colors.call_args.args[0], [
+                    (ch.id, *(v * 257 for v in color)) for ch, color in zip(AREA.channels, rgb[1::-1])
+                ])
+                result = await client.delete(url, json={"session_id": session["session_id"]})
+                self.assertEqual((await result.json())["state"], "stopped")
+            self.bridge.stop.assert_called_once_with(AREA, "our-app")
+            lan.razer_arm.assert_called_with(False)
+
+    async def test_refused_area_does_not_receive_any_restore_commands(self):
+        self.config.auto_discover = True
+        drivers = DriverRegistry()
+        register_hue_area(drivers, self.bridge, AREA.id)
+        self.bridge.start.side_effect = OSError("another controller is active")
+        app = create_app(self.config, drivers=drivers)
+        async with TestClient(TestServer(app)):
+            engine = app[KEY_RUNTIME]
+            revision = (await engine.space_catalog())["revision"]
+            await engine.start_space({"display_ids": ["device:" + DEVICE_ID]}, revision=revision)
+            async with asyncio.timeout(3):
+                while (await engine.space_playback())["state"] != "failed":
+                    await asyncio.sleep(0.01)
+        self.bridge.start.assert_called_once_with(AREA)
+        self.bridge.set_lights.assert_not_called()
+        self.bridge.stop.assert_not_called()
+        self.sender.send_colors.assert_not_called()
+
+    async def test_mixed_startup_rollback_restores_fast_device_without_touching_refused_hue(self):
+        self.config.auto_discover = True
+        self.config.devices = [{"driver": "virtual", "device_id": "tree", "pixel_count": 2}]
+        drivers = DriverRegistry()
+        register_hue_area(drivers, self.bridge, AREA.id)
+        waiting, fail = threading.Event(), threading.Event()
+
+        def refuse_area(_area):
+            waiting.set()
+            if not fail.wait(3):
+                raise TimeoutError()
+            raise OSError("another controller is active")
+
+        self.bridge.start.side_effect = refuse_area
+        app = create_app(self.config, drivers=drivers)
+        async with TestClient(TestServer(app)):
+            engine = app[KEY_RUNTIME]
+            tree = engine.devices["tree"]
+            await tree.command({"rgb": [10, 20, 30], "brightness": 100})
+            before = await tree.virtual_frame()
+            revision = (await engine.space_catalog())["revision"]
+            started = await engine.start_space(
+                {"display_ids": ["device:tree", "device:" + DEVICE_ID]}, revision=revision,
+            )
+            try:
+                async with asyncio.timeout(3):
+                    while not (waiting.is_set() and (await engine.space_playback())["frames"]["tree"] >= 1):
+                        await asyncio.sleep(0.01)
+            finally:
+                fail.set()
+            async with asyncio.timeout(3):
+                while (status := await engine.space_playback())["state"] != "failed":
+                    await asyncio.sleep(0.01)
+            self.assertEqual(status["session_id"], started["session_id"])
+            self.assertEqual(await tree.virtual_frame(), before)
+            self.assertFalse(any(d.has_lease(started["session_id"]) for d in engine.manager.ordered_devices()))
+        self.bridge.start.assert_called_once_with(AREA)
+        self.bridge.set_lights.assert_not_called()
+        self.bridge.stop.assert_not_called()
+        self.sender.send_colors.assert_not_called()
 
     async def test_engine_uses_channel_count_and_restores_solid_after_live_input(self):
         self.config.auto_discover = True

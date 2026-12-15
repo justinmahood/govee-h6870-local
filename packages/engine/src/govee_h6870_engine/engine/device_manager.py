@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from .._async import post_to_loop
 from .._legacy_calibration import calibration_layout_for
-from ..devices import CalibrationLayout, DeviceCapabilities, DeviceDriver
+from ..devices import CalibrationLayout, DeviceCapabilities, DeviceDriver, StreamUnavailableError
 from ..effects.calibration import triangulate_captures
 from ..outputs import VirtualDriver
 from ..rendering import PALETTES, Frame, Point3D, RGB, check_frame_size, generate_cone_spiral, rotate_points_z
@@ -161,6 +161,7 @@ class ManagedDevice:
         self._speech_override: SpeechOverride | None = None
         self._manual_off = False
         self._owner: str | None = None
+        self._control_revision = 0
         self._baseline: dict[str, Any] | None = None
         self._last_live_frame: float = 0.0
 
@@ -879,6 +880,7 @@ class ManagedDevice:
             _LOGGER.debug("Brightness restore skipped for %s: %s", self.id, exc)
 
     def _clear_owner(self) -> None:
+        self._control_revision += 1
         self._arbiter.clear()
         self._owner = None
         self._baseline = None
@@ -897,6 +899,7 @@ class ManagedDevice:
                 "manual_off": self._manual_off,
             }
         if self._owner != source:
+            self._control_revision += 1
             self._command_check = None
             self._pending_edit = None
             self.ddp_fps = 0.0
@@ -978,12 +981,13 @@ class ManagedDevice:
         return self._last_live_frame + 1.0 / self.max_fps
 
     @serialized
-    def _push_live_frame(self, leds: Frame, request: FrameSource, mode: str, effect: str,
+    def _push_live_frame(self, leds: Frame | Callable[[], Frame | None], request: FrameSource, mode: str, effect: str,
                          ttl: float, *, priority: int | None = None, allow_when_off: bool = False) -> bool:
         if not self._eligible(request, allow_when_off=allow_when_off):
             return False
         # Reject malformed input before it can acquire a lease or stop a running stream.
-        check_frame_size(self._output, leds)
+        if not callable(leds):
+            check_frame_size(self._output, leds)
         now = time.monotonic()
         if not self._arbiter.can_accept(request, now=now, custom_priority=priority, allow_when_off=allow_when_off):
             return False
@@ -997,13 +1001,26 @@ class ManagedDevice:
             self._pending_edit = None
         # Serialized from eligibility through acquisition. Failed writes must
         # not refresh the previous lease or strand a new owner without a lease.
+        idle = self._owner is None and self.mode != "stream"
         self._take_owner(source)
         try:
             self._stop_stream()
             with self._io_lock:
                 self._output.ensure_stream(self.brightness)
+                if callable(leds):
+                    # Sample engine-owned animations after a potentially slow
+                    # connection. A stopped worker will release in its finally.
+                    leds = leds()
+                    if leds is None:
+                        return False
+                    check_frame_size(self._output, leds)
+                    now = time.monotonic()
                 self._output.write_frame(leds)
-        except Exception:
+        except Exception as exc:
+            if idle and isinstance(exc, StreamUnavailableError):
+                # A failed acquisition must not power off someone else's area.
+                self._clear_owner()
+                raise
             if not self._arbiter.has_lease(request):
                 try:
                     self.release_realtime_source(source)
@@ -1029,6 +1046,19 @@ class ManagedDevice:
 
     def push_group_frame(self, leds_250: Frame, *, source: FrameSource, mode: str, label: str) -> bool:
         return self._push_live_frame(leds_250, source, mode, label, 2.5)
+
+    @serialized
+    def push_playback_frame(self, sample: Callable[[], Frame | None], source: FrameSource, label: str,
+                            revision: int, *, first: bool, pacer: FramePacer) -> tuple[int, float] | None:
+        """Deliver only to the original binding, without reclaiming a lost lease."""
+        key = source.session_id
+        if pacer.stopped or self._closed or revision != self._control_revision:
+            return None
+        if not first and (self._owner != key or not self.has_lease(key)):
+            return None
+        if not self._push_live_frame(sample, source, "stream", label, 2.5):
+            return None
+        return self._control_revision, self.next_frame_time(key)
 
     def push_designer_frame(self, leds_250: Frame, label: str = "Designer Preview",
                             source: str = "designer") -> None:
@@ -1336,6 +1366,7 @@ class ManagedDevice:
                 raise ValueError("Strand name cannot be empty")
             self.name = cleaned[:80]
         if reverse is not None and bool(reverse) != self.reverse:
+            self._control_revision += 1
             self.reverse = bool(reverse)
             if self._placement:
                 self._placement.revision = uuid4().hex

@@ -39,7 +39,29 @@ Open **Displays** or add `/#displays` to the server URL. A display is a set of l
 
 To copy a calibrated two-strand tree, choose the **group** as the source and select **Add available**. This copies the joint scan. Adding the strands separately uses their individual maps instead. For Hue, select individual Entertainment channels to build several displays within one area.
 
-Saved displays retain their positions when you change the original device or group. If a light disappears, use **Display order** to remove the missing output and add a replacement. Deleting a display frees its outputs and preserves the device, group and calibration. Live playback continues through the existing device and group controls.
+Saved displays retain their positions when you change the original device or group. If a light disappears, use **Display order** to remove the missing output and add a replacement. Deleting a display frees its outputs and preserves the device, group and calibration. To play a saved display on its own, select it in **Spaces**.
+
+## Arrange a space
+
+Use **Spaces** or open `/#spaces` to see how independent displays work together. The preview runs in memory. It leaves any live effects, device connections and calibration maps alone.
+
+1. Choose **New space** and select a display. Try your tree on its own, then add a porch lamp. If a device already contributes lights to a named display, you can find it under **Whole devices**. You can use either the whole device or the named displays that use its lights.
+2. Choose **Wave** and tap **Play preview**. A four-second wave travels left to right. It starts at 1 m/s. Try 2 m/s to see it cross the same distance in half the time. Displays start in a row. Automatic positions can shift when you change the selection.
+3. To arrange the scene, tap **Top view** and drag a numbered marker. For overlapping markers choose a display under **Move**. Positive X moves right, positive Y moves toward the front, and Z sets the height of the display’s base in meters. Switch to **3D** and drag to rotate the view.
+4. For a strip or tree, expand **Orientation and size**. Set the meters per local unit along each axis. A tree whose scan runs from 0 to 1 in Z needs scale Z of 2.1 for a height of 2.1 meters. **Reset position** restores automatic placement, orientation and size for that display.
+5. To keep an arrangement of two or more displays, enter a name and tap **Save space**. Select it again by name to reopen it. **Edit space** opens its membership and name controls. **Discard edits** restores the saved arrangement. Deleting a space leaves all its displays available.
+
+Each space stores its own placements. A display can belong to several spaces. If a display goes missing, remove it from the selection or repair it in **Displays**. If another browser has edited the shared catalog, reload before saving again. Use **Control** for live playback on devices and groups.
+
+## Play on lights
+
+For one display, choose **Open playback controls** in **Displays**. This carries your display and effect over without starting anything. You can also start in **Spaces** and try a temporary selection or open a saved space. Choose the effect and tap **Play on lights**. The engine runs one coordinated effect at a time. If a device was manually switched off, turn it on in **Control** first.
+
+**Check partial selections.** A strand or Hue Entertainment area receives a complete frame. If you select only the path lights in an area that includes a porch lamp, the app asks before sending black to that lamp during playback. Add the lamp to the selection if you want it to participate instead.
+
+The live status names the displays that are actually playing. Editing the layout or playing a preview leaves that session alone. Use **Stop live** and start again to apply changes. You can close the browser and return to **Spaces** to stop playback later.
+
+If a device disconnects, a manual color change takes over or another input wins control, the coordinated effect ends. The engine tries to restore its previous settings on the other devices. This can include turning off a whole area. If another app set individual Hue colors, be prepared to recall that scene in Hue.
 
 ## Try a scene and a stream
 
