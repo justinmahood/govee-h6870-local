@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from .._async import drain
 from ..rendering.audio_features import AudioState
+from .animations import EffectStyle
 from .inputs import _sample
 from .playback import SpacePlayback
 from .spaces import DisplaySelection, SpaceStore
@@ -63,7 +64,7 @@ class TargetAudioInput:
     """One stream with its own renderer and a fresh binding on each acquisition."""
 
     def __init__(self, router: MusicTargets, row: dict, effect: str, speed_mps: float | None,
-                 origin_id: str | None) -> None:
+                 origin_id: str | None, style: dict) -> None:
         self.router = router
         self.key = row["id"]
         self.space = row["kind"] == "space"
@@ -72,6 +73,7 @@ class TargetAudioInput:
         self.effect = effect
         self.speed = speed_mps
         self.origin = origin_id
+        self.style = style
         self.player = SpacePlayback(router.spaces, target_id=self.key)
         self.claimed = self.blocked = self.closed = False
         self.failure: str | None = None
@@ -84,7 +86,7 @@ class TargetAudioInput:
         selection = self.key.removeprefix("space:") if self.space else DisplaySelection(self.key)
         revision = catalog["revision" if self.space else "display_revision"]
         self.player.start("target:" + uuid4().hex, selection, revision, self.effect,
-                          self.speed, False, "sendspin", self.origin)
+                          self.speed, False, "sendspin", self.origin, self.style)
 
     def status(self) -> dict[str, Any]:
         if self.failure:
@@ -97,11 +99,14 @@ class TargetAudioInput:
         """Clear audio history and report whether the writers can stay open."""
         return self.claimed and self.player.reset_track("sendspin")
 
-    async def set_effect(self, effect: str, *, speed_mps: float | None, origin_id: str | None) -> None:
+    async def set_effect(self, effect: str, *, speed_mps: float | None, origin_id: str | None,
+                         style: dict | None = None) -> None:
         """Apply a validated preference without reacquiring any physical output."""
+        settings = self.style if style is None else EffectStyle.parse(style).as_dict()
         async with self.router.lock:
             if self.claimed:
-                await asyncio.to_thread(self.player.set_music_effect, "sendspin", effect, speed_mps, origin_id)
+                await asyncio.to_thread(self.player.set_music_effect, "sendspin", effect, speed_mps, origin_id, settings)
+            self.style = settings
             self.effect, self.speed, self.origin = effect, speed_mps, origin_id
 
     async def push(self, audio: AudioState) -> None:

@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
+from copy import deepcopy
+from dataclasses import asdict, dataclass, field, replace
 import json
 import re
 from typing import Any
 from uuid import uuid4
 
 from ..rendering.audio import SpatialMusicRenderer
-from ..rendering.composer import SyntheticAudioGenerator
+from ..rendering.composer import EffectPreset, SyntheticAudioGenerator
 from ..rendering.geometry import SpaceTransform
-from ..rendering.spatial import EffectRenderer, traveling_wave
+from .animations import Animation, EffectStyle
 from .config import atomic_write_json
 from .displays import (
     WAVE, DisplayPlan, DisplayStore, catalog_digest, compile_plan, preview_clip,
@@ -36,6 +37,7 @@ class PlaybackPlan(DisplayPlan):
     """Shared meter coordinates with the exact same route order as the source displays."""
 
     transforms: tuple[SpaceTransform, ...]
+    presets: tuple[tuple[str, EffectPreset], ...] = field(default=(), repr=False, compare=False)
 
     def layout(self) -> dict:
         return {"revision": self.revision, "points": self.points,
@@ -45,18 +47,12 @@ class PlaybackPlan(DisplayPlan):
                              **asdict(transform)}
                             for (key, span), transform in zip(self.spans, self.transforms, strict=True)]}
 
-    def renderer(self, effect: str, *, speed_mps: float | None = None) -> EffectRenderer:
-        if effect == WAVE:
-            speed = 1.0 if speed_mps is None else speed_mps
-            if type(speed) not in (int, float) or not 0 < speed <= 100:
-                raise ValueError("Wave speed must be positive and at most 100 m/s")
-            return traveling_wave(self.points, speed)
-        if speed_mps is not None:
-            raise ValueError("Only Wave takes a speed in meters per second")
-        return DisplayPlan.renderer(self, effect)
+    def renderer(self, effect: str, *, speed_mps: float | None = None, style: dict | None = None) -> Animation:
+        preset = next((p for key, p in self.presets if key == effect), None)
+        return Animation(self.points, effect, EffectStyle.parse(style), speed_mps, preset)
 
     def music_renderer(self, effect: str, *, speed_mps: float | None = None,
-                       origin_id: str | None = None) -> SpatialMusicRenderer:
+                       origin_id: str | None = None, style: dict | None = None) -> SpatialMusicRenderer:
         """Resolve the pulse origin once, in the same coordinates as all output samples."""
         origin = None
         if effect == SpatialMusicRenderer.PULSE or origin_id is not None:
@@ -64,16 +60,19 @@ class PlaybackPlan(DisplayPlan):
             if origin_id is not None and origin_id not in ids:
                 raise ValueError("Choose a pulse origin from the selected displays")
             origin = self.transforms[0 if origin_id is None else ids.index(origin_id)].position
-        return SpatialMusicRenderer(self.points, effect, speed_mps=speed_mps, origin=origin)
+        settings = EffectStyle.parse(style)
+        return SpatialMusicRenderer(self.points, effect, speed_mps=speed_mps, origin=origin,
+                                    palette=settings.colors, speed=settings.speed)
 
-    def preview(self, effect: str, *, speed_mps: float | None = None, origin_id: str | None = None) -> bytes:
+    def preview(self, effect: str, *, speed_mps: float | None = None, origin_id: str | None = None,
+                style: dict | None = None) -> bytes:
         if effect in SpatialMusicRenderer.EFFECTS:
-            render = self.music_renderer(effect, speed_mps=speed_mps, origin_id=origin_id)
+            render = self.music_renderer(effect, speed_mps=speed_mps, origin_id=origin_id, style=style)
             demo = SyntheticAudioGenerator()
             return preview_clip(lambda t: render.render(demo.sample("beat_120", t), t))
         if origin_id is not None:
             raise ValueError("Choose Bass Pulse to set a pulse origin")
-        return preview_clip(self.renderer(effect, speed_mps=speed_mps))
+        return preview_clip(self.renderer(effect, speed_mps=speed_mps, style=style))
 
 
 # Preserve the public type used by existing space clients.
@@ -170,9 +169,20 @@ class SpaceStore:
     def _revision(self, catalog: dict, rows: list[dict]) -> str:
         return catalog_digest([self._generation, catalog["revision"], rows])
 
+    def _presets(self) -> tuple[tuple[str, EffectPreset], ...]:
+        # A name can be reused. Bind the preview and start to the same saved definition.
+        return tuple(("preset:" + catalog_digest(p.to_dict()), deepcopy(p))
+                     for p in self.displays.manager.preset_store.list_presets()
+                     if p.category in ("stream", "both"))
+
     def _catalog(self, catalog: dict, rows: list[dict]) -> dict:
+        presets = self._presets()
         return {"revision": self._revision(catalog, rows), "display_revision": catalog["revision"],
                 "preview_effects": catalog["playback_effects"], "wave_effect": WAVE,
+                "stream_presets": [{"id": key, "name": p.name, "fixed_palette": bool(
+                    p.custom_colors or p.palette != "Default")} for key, p in presets],
+                "palettes": catalog["palettes"], "fixed_color_effects": catalog["fixed_color_effects"],
+                "max_custom_colors": catalog["max_custom_colors"],
                 "preview_fps": catalog["preview_fps"], "music_effects": catalog["music_effects"],
                 "pulse_effect": catalog["pulse_effect"],
                 "displays": catalog["items"], "spaces": [_status(catalog, row) for row in rows]}
@@ -230,6 +240,9 @@ class SpaceStore:
             raise LayoutConflictError("Spaces or displays changed. Reload before continuing.")
 
     def compile(self, selection: DisplaySelection | str | dict, revision: str | None) -> PlaybackPlan:
+        return replace(self._compile(selection, revision), presets=self._presets())
+
+    def _compile(self, selection: DisplaySelection | str | dict, revision: str | None) -> PlaybackPlan:
         if isinstance(selection, DisplaySelection):
             # A display depends only on its own catalog, even if a saved
             # space was changed or its file is unavailable.

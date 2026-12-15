@@ -132,6 +132,7 @@ Choose an ID from `GET /api/displays` → `items`. Use the display catalog's `re
 - `POST /api/displays/{id}/preview` with only `revision` returns the layout and output coverage. Add an `effect` from `playback_effects` or `music_effects` for a four-second RGB clip using the same placement as live playback.
 - `POST /api/displays/{id}/command` accepts the display `revision` and exactly one of `{"on":true}`, `{"brightness":70}` (integer 1–100) or `{"rgb":[255,120,30]}` (integer channels 0–255). Use `POST /api/spaces/{id}/command` with the space revision for a saved space. Every selected controller must be fully covered across the selection. A stale revision returns 409 and partial coverage returns 400 before any writes. The response lists controller IDs in `members.succeeded`, `members.failed` and `members.skipped`. HTTP 502 means incomplete delivery. Check the lists before retrying, since successful writes remain in effect.
 - `POST /api/displays/{id}/playback` with `revision` and `effect` starts live playback (202). For music include `"audio_source":"sendspin"` when listed in `audio_sources`. The same speed, pulse origin and partial-output consent rules apply as in [coordinated playback](#coordinated-playback). The URL supplies the entire selection.
+- `PATCH /api/playback` takes `session_id`, `effect`, optional `style` and optional Wave `speed_mps`. This replaces the manual animation settings on the original layout without reacquiring outputs. An expired session ID returns 409. For music, edit the Sendspin destination.
 - `GET /api/playback` reports the current manual session. `DELETE /api/playback` with only its `session_id` releases it. These routes and the existing space playback routes operate on the same session. The WebSocket event is still `space_playback_update`.
 
 An unknown display returns 404. A stale display revision or competing playback returns 409. Space-only edits do not invalidate the display revision.
@@ -170,6 +171,14 @@ Add an optional `placements` object to a space. Keys are selected display IDs. E
 The JSON response contains `revision`, metric `points` and ordered `members` with the effective transform, sample `start` and `count` for each display. Add an `effect` from the catalog's `preview_effects` to the same request to receive four seconds of packed RGB instead. The clip uses the same order and `preview_fps`. An outdated revision returns 409. Neither request changes playback or saves the selection.
 
 An unsaved selection can contain just one display. The JSON layout also lists `outputs` with the `device_id` and the `selected` and `total` slot counts for each affected device. For the effect identified by `wave_effect` you can set `speed_mps` to a positive number up to 100. It defaults to 1. Both preview and live playback use this speed.
+
+For both display and space preview and playback, use the same `style` object. The engine supplies `palettes`, `fixed_color_effects` and `max_custom_colors` in both catalogs. `speed` is an integer from 0 to 100 with a default of 50. Wave and Bass Pulse use `speed_mps` instead. Choose a named palette or up to 15 ordered `custom_colors` as hex strings or RGB triples. Default keeps the renderer's own colors and follows album art for music where available. Some effects use fixed colors.
+
+```json
+{"revision":"display-catalog-revision","effect":"3D: Double Helix","style":{"speed":65,"palette":"Winter Ice"}}
+```
+
+`GET /api/spaces` also lists `stream_presets`. For saved Designer animations use the returned `id` as the effect. The ID changes when the definition changes. A running session keeps its original preset snapshots. Preset-defined colors take precedence over the fallback palette.
 
 For a music preview choose a name from `music_effects`. The same preview endpoint renders four seconds of synthetic music at 120 BPM, even without a Sendspin connection. For `Bass Pulse`, `origin_id` selects a display's placement anchor and `speed_mps` sets the speed of a pulse through three-dimensional space. The defaults are the first display and 3 m/s. The catalog identifies this effect as `pulse_effect`.
 
@@ -251,7 +260,7 @@ Deleting a group keeps the strands. Deleting a device removes it from groups and
 
 `GET /api/sendspin/targets` returns `enabled`, `legacy_name`, `revision`, `effects` and `targets`. Each target has a stable ID, visibility, member device policies, layout issues, connection and playback status. Use the returned ID verbatim. Saved space IDs have a `space:` prefix here. The original whole-engine client and its explicitly armed playback session keep their existing endpoints.
 
-Replace one destination's preferences with `PUT /api/sendspin/targets`. Use the latest revision and include the full preferences. Omitting a setting restores its default. Use `speed_mps` and `origin_id` only with Bass Pulse.
+Replace one destination's preferences with `PUT /api/sendspin/targets`. Use the latest revision and include the full preferences. Omitting a setting restores its default, except that clients omitting `style` retain the current style. Pass `style: {}` to reset it. Use `speed_mps` and `origin_id` only with Bass Pulse.
 
 ```json
 {"id":"group:tree","revision":"current-target-revision","enabled":true,"effect":"Bass Pulse","speed_mps":3}

@@ -59,6 +59,27 @@ class SpaceTransform:
         return tuple(result)
 
 
+def effect_coordinates(points: Sequence[Point3D]) -> list[Point3D]:
+    """Fit a whole installation into the normalized volume used by legacy generators.
+
+    Leave local geometry untouched when already in bounds. Use a common
+    horizontal scale so a path retains its direction and displays stay together.
+    """
+    if not points:
+        return []
+    xs, ys, zs = zip(*points)
+    if (max(xs) <= 1 and min(xs) >= -1 and max(ys) <= 1 and min(ys) >= -1
+            and min(zs) >= 0 and max(zs) <= 1):
+        return list(points)
+    cx = (max(xs) + min(xs)) / 2
+    cy = (max(ys) + min(ys)) / 2
+    radius = max(1.0, (max(xs) - min(xs)) / 2, (max(ys) - min(ys)) / 2)
+    base = min(zs)
+    height = max(zs) - base
+    return [((x - cx) / radius, (y - cy) / radius, (z - base) / height if height else .5)
+            for x, y, z in points]
+
+
 def generate_cone_spiral(
     count: int,
     turns: float = 11.0,

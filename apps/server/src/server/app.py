@@ -389,10 +389,21 @@ def create_app(
                 if body.keys() != {"session_id"}:
                     raise ValueError("Expected only the playback session ID")
                 return web.json_response(await runtime.stop_playback(body["session_id"]), headers=uncached)
+            effect = body.pop("effect", None)
+            if "style" in body and (not isinstance(body["style"], dict) or not effect):
+                raise ValueError("Provide an effect and style object")
+            style = body.pop("style", None)
+            if req.method == "PATCH":
+                if not isinstance(effect, str) or body.keys() - {"session_id", "speed_mps"}:
+                    raise ValueError("Specify a session and animation settings")
+                if not isinstance(body.get("session_id"), str) or body.get("speed_mps", 1) is None:
+                    raise ValueError("Invalid animation settings")
+                session = await runtime.update_animation(body["session_id"], effect=effect,
+                                                         speed_mps=body.get("speed_mps"), style=style)
+                return web.json_response(session, headers=uncached)
             revision = body.pop("revision", None)
             if not isinstance(revision, str) or not revision:
                 raise ValueError("Provide the catalog revision")
-            effect = body.pop("effect", None)
             if playback and not isinstance(effect, str):
                 raise ValueError("Choose an effect for playback")
             if "speed_mps" in body and (not effect or body["speed_mps"] is None):
@@ -425,13 +436,14 @@ def create_app(
                 compile_plan, start = runtime.compile_space, runtime.start_space
             if playback:
                 session = await start(selection, revision=revision, effect=effect, speed_mps=speed,
-                                      origin_id=origin, audio_source=audio_source, blackout_unselected=blackout)
+                                      origin_id=origin, audio_source=audio_source, blackout_unselected=blackout,
+                                      style=style)
                 return web.json_response(session, status=202, headers=uncached)
             async with preview_slot:
                 plan = await compile_plan(selection, revision=revision)
                 if effect is None:
                     return web.json_response(plan.layout(), headers=uncached)
-                clip = await drain(asyncio.to_thread(plan.preview, effect, speed_mps=speed, origin_id=origin))
+                clip = await drain(asyncio.to_thread(plan.preview, effect, speed_mps=speed, origin_id=origin, style=style))
             return web.Response(body=clip, content_type="application/octet-stream", headers=uncached)
         except KeyError:
             error = "Display not found" if display_id is not None else "Saved space not found"
@@ -746,6 +758,7 @@ def create_app(
             web.post("/api/displays/{id}/preview", handle_playback, name="display-preview"),
             web.post("/api/displays/{id}/playback", handle_playback, name="display-playback"),
             web.get("/api/playback", handle_playback),
+            web.patch("/api/playback", handle_playback),
             web.delete("/api/playback", handle_playback),
             web.post("/api/displays", handle_displays),
             web.post("/api/displays/{id}/command", handle_selection_command, name="display-command"),

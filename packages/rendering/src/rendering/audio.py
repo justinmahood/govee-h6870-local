@@ -10,7 +10,7 @@ from typing import Any, Sequence
 from .audio_features import AudioState, SPECTRUM_BINS
 from .colors import PALETTES, RGB
 from .composer import ComposedEffectRenderer, EffectPreset
-from .geometry import Point3D
+from .geometry import Point3D, effect_coordinates
 from .spatial import (
     clamp8,
     compute_face_frame,
@@ -640,10 +640,12 @@ class SpatialMusicRenderer:
     """One audio visualizer for a collection of points in meters, in sample order."""
 
     PULSE = "Bass Pulse"
-    EFFECTS = (PULSE, "3D Spectrum", "Album Pulse")
+    EFFECTS = tuple(dict.fromkeys((PULSE, "3D Spectrum", "Album Pulse", *MUSIC_VISUALIZERS)))
 
     def __init__(self, points: Sequence[Point3D], effect: str, *, origin: Point3D | None = None,
-                 speed_mps: float | None = None) -> None:
+                 speed_mps: float | None = None, palette: Sequence[RGB] = (), speed: int = 50) -> None:
+        self._palette = tuple(palette)
+        self._speed = speed
         if not points or effect not in self.EFFECTS:
             raise ValueError("Choose a supported spatial music effect and at least one light")
         self.effect = effect
@@ -659,13 +661,15 @@ class SpatialMusicRenderer:
                 raise ValueError("Pulse travel time must be finite")
         elif speed_mps is not None or origin is not None:
             raise ValueError("Only Bass Pulse takes a music origin or speed")
-        elif effect == "3D Spectrum":
+        elif effect == "3D Spectrum" or (effect == "3D Bass VU" and len({p[2] for p in points}) == 1):
             # The existing visualizer expects frequency on [0, 1]. Use the
             # widest axis of the whole installation, including flat paths.
             spans = [max(axis) - min(axis) for axis in zip(*points)]
             axis = spans.index(max(spans))
             low = min(p[axis] for p in points)
             self._points = [(p[0], p[1], (p[axis] - low) / (spans[axis] or 1.0)) for p in points]
+        elif effect != "Album Pulse":
+            self._points = effect_coordinates(points)
         self.reset()
 
     def reset(self) -> None:
@@ -680,7 +684,7 @@ class SpatialMusicRenderer:
         """Record short beats at input time, even between two output frames."""
         if self.effect != self.PULSE:
             return
-        palette = audio.album_colors or PALETTES["Christmas Classic"]
+        palette = self._palette or audio.album_colors or PALETTES["Christmas Classic"]
         high = audio.bass >= 0.62
         peak = audio.peak_flash >= 0.5 or audio.downbeat_flash >= 0.55
         edge = (high and not self._high) or (peak and not self._peak)
@@ -696,9 +700,9 @@ class SpatialMusicRenderer:
 
     def render(self, audio: AudioState, now: float) -> list[RGB]:
         if self.effect != self.PULSE:
-            return self._engine.render(self.effect, audio, self._points, (), now)
+            return self._engine.render(self.effect, audio, self._points, self._palette, now, speed=self._speed)
         self.observe(audio, now)
-        palette = audio.album_colors or PALETTES["Christmas Classic"]
+        palette = self._palette or audio.album_colors or PALETTES["Christmas Classic"]
         ambient = scale_rgb(palette[0], 0.035 + 0.1 * audio.loudness)
         frame = []
         for delay in self._delays:

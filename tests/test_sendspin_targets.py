@@ -108,7 +108,9 @@ class SendspinTargetsTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await runtime.space_playback())["state"], "idle")
             session = row["playback"]["session_id"]
             client = bridge._client
-            for settings in (dict(effect="3D Spectrum"), dict(effect="Bass Pulse", speed_mps=7,
+            style = dict(palette="Winter Ice", speed=72, custom_colors=[])
+            for settings in (dict(effect="3D Candy Spin", style=style), dict(effect="3D Spectrum"),
+                             dict(effect="Bass Pulse", speed_mps=7,
                                                                origin_id="device:b")):
                 change = dict(id=key, revision=data["revision"], enabled=True, **settings)
                 reply = await web.put(self.path, json=change)
@@ -116,6 +118,8 @@ class SendspinTargetsTest(unittest.IsolatedAsyncioTestCase):
                 data = await reply.json()
                 row, = [t for t in data["targets"] if t["id"] == key]
                 self.assertEqual(row["playback"]["session_id"], session)
+                self.assertEqual(row["style"], style)
+                self.assertEqual(row["playback"]["style"], style)
                 for field, value in settings.items():
                     self.assertEqual(row["playback"][field], value)
                 self.assertIs(self.clients[key]._client, client)

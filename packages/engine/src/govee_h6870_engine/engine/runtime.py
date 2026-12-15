@@ -17,6 +17,7 @@ from .._async import drain
 from ..devices import DeviceCapabilities
 from ..rendering import RGB
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
+from .animations import EffectStyle
 from .commands import display_command
 from .config import EngineConfig
 from .designer import DEFAULT_PREVIEW_PIXELS, DesignerSession, LiveAudio
@@ -689,10 +690,16 @@ class EngineRuntime:
     async def start_display(
         self, display_id: str, *, revision: str, effect: str = WAVE, speed_mps: float | None = None,
         blackout_unselected: bool = False, audio_source: str | None = None, origin_id: str | None = None,
+        style: dict | None = None,
     ) -> dict[str, Any]:
         """Start one display using its display catalog revision and the shared playback session."""
         return await self._start_playback(DisplaySelection(display_id), revision, effect, speed_mps,
-                                          blackout_unselected, audio_source, origin_id)
+                                          blackout_unselected, audio_source, origin_id, style)
+
+    @staticmethod
+    def normalize_effect_style(style: dict | None) -> dict:
+        """Validate and detach saved destination preferences before persisting them."""
+        return EffectStyle.parse(style).as_dict()
 
     async def music_catalog(self) -> dict[str, Any]:
         """Return logical audio targets and their physical eligibility."""
@@ -701,7 +708,7 @@ class EngineRuntime:
     @asynccontextmanager
     async def target_audio_input(self, target_id: str, *, effect: str = "Bass Pulse",
                                  speed_mps: float | None = None,
-                                 origin_id: str | None = None) -> AsyncIterator[TargetAudioInput]:
+                                 origin_id: str | None = None, style: dict | None = None) -> AsyncIterator[TargetAudioInput]:
         """Reserve an independent music input without broadcasting to unrelated devices."""
         catalog = await self.music_catalog()
         row = next((r for r in catalog["targets"] if r["id"] == target_id), None)
@@ -715,7 +722,7 @@ class EngineRuntime:
         router = self._music_targets
         if target_id in router.inputs:
             raise RuntimeError("Music target already has a producer")
-        channel = TargetAudioInput(router, row, effect, speed_mps, origin_id)
+        channel = TargetAudioInput(router, row, effect, speed_mps, origin_id, self.normalize_effect_style(style))
         router.inputs[target_id] = channel
         try:
             yield channel
@@ -751,27 +758,34 @@ class EngineRuntime:
     async def start_space(
         self, selection: str | Mapping[str, Any], *, revision: str, effect: str = WAVE,
         speed_mps: float | None = None, blackout_unselected: bool = False,
-        audio_source: str | None = None, origin_id: str | None = None,
+        audio_source: str | None = None, origin_id: str | None = None, style: dict | None = None,
     ) -> dict[str, Any]:
         """Start one engine-owned playback session using the preview's exact routing."""
         self.require_running()
         snapshot = copy_config(dict(selection)) if isinstance(selection, Mapping) else selection
         return await self._start_playback(snapshot, revision, effect, speed_mps, blackout_unselected,
-                                          audio_source, origin_id)
+                                          audio_source, origin_id, style)
 
     async def _start_playback(
         self, selection: DisplaySelection | str | dict, revision: str, effect: str, speed_mps: float | None,
-        blackout_unselected: bool, audio_source: str | None, origin_id: str | None,
+        blackout_unselected: bool, audio_source: str | None, origin_id: str | None, style: dict | None,
     ) -> dict[str, Any]:
         self.require_running()
+        settings = EffectStyle.parse(style).as_dict()
         key = f"space:{uuid4().hex}"
         try:
             return await self._call(lambda: self._playback.start(
-                key, selection, revision, effect, speed_mps, blackout_unselected, audio_source, origin_id,
+                key, selection, revision, effect, speed_mps, blackout_unselected, audio_source, origin_id, settings,
             ))
         except asyncio.CancelledError:
             await drain(asyncio.to_thread(self._playback.close, only=key))
             raise
+
+    async def update_animation(self, session_id: str, *, effect: str, speed_mps: float | None = None,
+                               style: dict | None = None) -> dict[str, Any]:
+        """Change one manual animation while retaining its physical writers."""
+        settings = EffectStyle.parse(style).as_dict()
+        return await self._call(lambda: self._playback.set_animation(session_id, effect, speed_mps, settings))
 
     async def playback_status(self) -> dict[str, Any]:
         """Read the most recent session, including asynchronous delivery failures."""

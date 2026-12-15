@@ -4,13 +4,13 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "govee-h6870-engine"
-version = "0.2.0"
+version = "0.2.1"
 description = "Embeddable lighting engine with device drivers, groups, effects, calibration and live inputs."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
-dependencies = ["govee-h6870-rendering>=0.1.2,<0.2"]
+dependencies = ["govee-h6870-rendering>=0.1.3,<0.2"]
 
 [project.optional-dependencies]
 h6870 = ["govee-h6870-control>=0.1.0,<0.2"]
