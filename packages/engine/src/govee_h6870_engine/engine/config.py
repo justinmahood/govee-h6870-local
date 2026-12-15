@@ -17,16 +17,15 @@ from .runtime_config import RuntimeConfig, default_data_dir
 _LOGGER = logging.getLogger(__name__)
 
 
-def atomic_write_text(
-    path: Path, content: str, *, encoding: str = "utf-8", mode: int | None = None, overwrite: bool = True,
+def atomic_write_bytes(
+    path: Path, content: bytes, *, mode: int | None = None, overwrite: bool = True,
 ) -> None:
-    """Publish complete text atomically. With overwrite=False an existing path raises FileExistsError."""
+    """Publish complete bytes atomically. With overwrite=False an existing path raises FileExistsError."""
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp_path: Path | None = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w",
-            encoding=encoding,
+            mode="wb",
             dir=path.parent,
             prefix=f".{path.name}.",
             suffix=".tmp",
@@ -56,6 +55,13 @@ def atomic_write_text(
             except OSError:
                 pass
         raise
+
+
+def atomic_write_text(
+    path: Path, content: str, *, encoding: str = "utf-8", mode: int | None = None, overwrite: bool = True,
+) -> None:
+    """Publish complete text atomically. With overwrite=False an existing path raises FileExistsError."""
+    atomic_write_bytes(path, content.encode(encoding), mode=mode, overwrite=overwrite)
 
 
 def atomic_write_json(path: Path, data: Any, *, indent: int = 2, overwrite: bool = True) -> None:

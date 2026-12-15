@@ -26,7 +26,7 @@ def validate_assembly_fields(values: dict[str, Any]) -> None:
         raise ValueError("Display name is required")
     if "member_ids" in values:
         members = values["member_ids"]
-        if not isinstance(members, list) or not members or not all(isinstance(m, str) for m in members):
+        if not isinstance(members, list) or not members or not all(isinstance(m, str) and m for m in members):
             raise ValueError("Expected a nonempty list of device IDs")
     if "arrangement" in values and values["arrangement"] not in VALID_ARRANGEMENTS:
         raise ValueError(f"Expected one of {VALID_ARRANGEMENTS}")

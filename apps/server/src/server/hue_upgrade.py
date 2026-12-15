@@ -38,7 +38,12 @@ def retire_area_devices(config: EngineConfig) -> None:
     except (ValueError, RecursionError):
         # Preserve the previous behavior for unreadable fixed point layouts.
         catalog = None
-    migrated = isinstance(catalog, dict) and catalog.get("version") == 2
+    version = catalog.get("version") if isinstance(catalog, dict) else None
+    if type(version) is int and (
+        version not in (1, 2) or (version == 2 and not isinstance(catalog.get("assemblies"), list))
+    ):
+        raise ValueError("Cannot upgrade this version of displays.json")
+    migrated = type(version) is int and version == 2
     membership = "device_ids" if migrated else "member_ids"
     assemblies = catalog["assemblies"] if migrated else read("groups.json", [])
     remaining = []

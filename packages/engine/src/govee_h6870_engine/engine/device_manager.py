@@ -1979,13 +1979,15 @@ class DeviceManager:
             if not isinstance(row, dict):
                 continue
             gid = slugify_id(str(row.get("id") or row.get("name") or ""))
+            while gid != (normalized := slugify_id(gid)):
+                gid = normalized
             if not gid or "group:" + gid in self.displays:
                 continue
-            name = str(row.get("name") or gid).strip()[:80]
+            name = str(row.get("name") or "").strip()[:80] or gid
             if not isinstance(row.get(membership), list):
                 _LOGGER.warning("Skipping group %s with malformed member IDs", gid)
                 continue
-            members = [m for m in row[membership] if isinstance(m, str) and m]
+            members = list(dict.fromkeys(m for m in row[membership] if isinstance(m, str) and m))
             if not members:
                 continue
             grp = ManagedDisplay(
