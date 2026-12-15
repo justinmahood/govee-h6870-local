@@ -39,11 +39,21 @@ class _Timeline:
             self._render.observe(audio, now)
             self._audio = audio
 
-    def reset(self) -> None:
+    def reset(self, *, keep_stream: bool = False) -> None:
         with self._lock:
             assert isinstance(self._render, SpatialMusicRenderer)
             self._render.reset()
-            self._audio = None
+            # Writers still sample during a short gap. Keep the palette but
+            # discard beat edges, spectrum and pulses from the previous song.
+            if keep_stream and self._audio is not None:
+                self._audio = AudioState(album_colors=self._audio.album_colors)
+            else:
+                self._audio = None
+            self._tick = -1
+
+    def set_music_renderer(self, render: SpatialMusicRenderer) -> None:
+        with self._lock:
+            self._render = render
             self._tick = -1
 
     def sample(self) -> Frame:
@@ -85,19 +95,40 @@ class _Session:
         self._remaining = 0
         self._state = "starting"
         self._error: str | None = None
-        self._display_ids = [key for key, _ in plan.spans]
+        self._plan = plan
         self._effect = effect
         self._speed = (speed_mps or 1.0) if effect == WAVE else None
         self._label = f"Wave · {self._speed:g} m/s" if self._speed else effect
         self._origin_id = origin_id
         if isinstance(render, SpatialMusicRenderer):
-            self._speed = render.speed_mps
-            self._label = f"Sendspin · {effect}"
+            self._describe_music(render, origin_id)
+
+    def _describe_music(self, render: SpatialMusicRenderer, origin_id: str | None) -> None:
+        self._effect = render.effect
+        self._speed = render.speed_mps
+        self._label = f"Sendspin · {render.effect}"
+        self._origin_id = origin_id
+        if render.effect == SpatialMusicRenderer.PULSE and origin_id is None:
+            self._origin_id = self._plan.spans[0][0]
+
+    def set_music_effect(self, effect: str, speed_mps: float | None, origin_id: str | None) -> None:
+        # Compile outside the writer locks against the original, pinned geometry.
+        render = self._plan.music_renderer(effect, speed_mps=speed_mps, origin_id=origin_id)
+        with self._lock:
+            self._timeline.set_music_renderer(render)
+            self._describe_music(render, origin_id)
+
+    def reset_track(self) -> bool:
+        with self._lock:
+            if self._state not in ("starting", "playing"):
+                return False
+            self._timeline.reset(keep_stream=True)
+            return True
 
     def status(self) -> dict:
         with self._lock:
             return {"state": self._state, "session_id": self.source.session_id,
-                    "display_ids": list(self._display_ids), "effect": self._effect,
+                    "display_ids": [key for key, _ in self._plan.spans], "effect": self._effect,
                     "audio_source": self.source.kind if self.source.coordinated else None,
                     "origin_id": self._origin_id,
                     "speed_mps": self._speed, "error": self._error,
@@ -301,8 +332,6 @@ class SpacePlayback:
             source = FrameSource("space", key, override="stream")
         elif audio_source == "sendspin":
             render = plan.music_renderer(effect, speed_mps=speed_mps, origin_id=origin_id)
-            if effect == SpatialMusicRenderer.PULSE and origin_id is None:
-                origin_id = plan.spans[0][0]
             source = FrameSource(audio_source, key, coordinated=True, target_id=self._target_id)
         else:
             raise ValueError("Choose Sendspin for spatial music playback")
@@ -335,6 +364,15 @@ class SpacePlayback:
     def route_audio(self, audio: AudioState, source: str, now: float) -> set[str]:
         session = self._listener(source)
         return session.feed(audio, now) if session else set()
+
+    def reset_track(self, source: str) -> bool:
+        session = self._listener(source)
+        return session.reset_track() if session else False
+
+    def set_music_effect(self, source: str, effect: str, speed_mps: float | None, origin_id: str | None) -> None:
+        session = self._listener(source)
+        if session:
+            session.set_music_effect(effect, speed_mps, origin_id)
 
     def pause_audio(self, source: str) -> None:
         session = self._listener(source)

@@ -35,6 +35,8 @@ The first check runs roughly 200 ms after a command, with up to two follow-ups a
 
 ## Music or speech is silent
 
+If only the tree reacts after a restart, open **Spaces → Music Assistant**. If your space is connected but idle, check which display the speaker is using in Music Assistant. Select the space again if the speaker reverted to the original whole-engine display. A saved pairing and a speaker assignment are separate settings.
+
 Check the [Sendspin connection](../addon_h6870_engine/DOCS.md#sendspin), the address of the Music Assistant host and the speaker group. Play music through that group and check that the engine receives audio. If speech plays without animation, check that the selected speaker's audio reaches Sendspin. If the Web UI has no speaker or voice choices outside the Home Assistant app, use the [integration action](HOME_ASSISTANT.md#talking-tree).
 
 ## Camera access or mapping fails

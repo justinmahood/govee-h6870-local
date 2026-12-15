@@ -66,9 +66,9 @@ class SendspinTargetsTest(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await web.put(self.path, json={**change, **update})).status, 400)
             self.assertEqual((await web.put(self.path, json=change)).status, 200)
             await asyncio.sleep(.01)
-            self.assertIsNot(self.clients[key], lamp)
-            self.assertEqual(self.clients[key].data_dir, lamp.data_dir)
-            self.assertFalse(lamp.connected)
+            self.assertIs(self.clients[key], lamp)
+            self.assertTrue(lamp.connected)
+            self.assertEqual(lamp.audio_input.effect, "3D Spectrum")
             group_key = "group:" + group.id
             active = self.clients[group_key]
             await group.remove()
@@ -106,9 +106,83 @@ class SendspinTargetsTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(self.clients[None].streaming)
             self.assertIsNone(runtime.manager.devices["lamp"]._owner)
             self.assertEqual((await runtime.space_playback())["state"], "idle")
+            session = row["playback"]["session_id"]
+            client = bridge._client
+            for settings in (dict(effect="3D Spectrum"), dict(effect="Bass Pulse", speed_mps=7,
+                                                               origin_id="device:b")):
+                change = dict(id=key, revision=data["revision"], enabled=True, **settings)
+                reply = await web.put(self.path, json=change)
+                self.assertEqual(reply.status, 200)
+                data = await reply.json()
+                row, = [t for t in data["targets"] if t["id"] == key]
+                self.assertEqual(row["playback"]["session_id"], session)
+                for field, value in settings.items():
+                    self.assertEqual(row["playback"][field], value)
+                self.assertIs(self.clients[key]._client, client)
+                async with asyncio.timeout(1):
+                    while runtime.manager.devices["a"].effect != "Sendspin · " + settings["effect"]:
+                        await asyncio.sleep(.01)
             hide = dict(id=key, revision=data["revision"], enabled=False)
             self.assertEqual((await web.put(self.path, json=hide)).status, 200)
             self.assertTrue(all(d._owner is None for d in runtime.manager.ordered_devices()))
+
+    async def test_short_track_gap_reuses_writers_but_long_gap_and_stop_release(self):
+        async with TestClient(TestServer(app := create_app(self.config))) as web:
+            await self.catalog(web)
+            await asyncio.sleep(0)
+            lamp = app[KEY_RUNTIME].manager.devices["lamp"]
+            bridge = self.clients["device:lamp"]
+            channel = bridge.audio_input
+
+            async def play():
+                bridge._on_visualizer_frames([SimpleNamespace(loudness=64000, spectrum=None,
+                                                              is_downbeat=True, peak_strength=None)])
+                async with asyncio.timeout(2):
+                    while channel.status()["state"] != "playing" or not bridge.audio.playing:
+                        await asyncio.sleep(.01)
+                return channel.status()["session_id"]
+
+            async def released(timeout):
+                async with asyncio.timeout(timeout):
+                    while channel.status()["state"] != "idle" or lamp._owner is not None:
+                        await asyncio.sleep(.01)
+
+            first = await play()
+            bridge._on_stream_end(["player"])
+            self.assertTrue(bridge.streaming)
+            bridge._on_stream_end(["visualizer"])
+            await asyncio.sleep(.1)
+            self.assertFalse(bridge.streaming)
+            self.assertEqual(lamp._owner, first)
+            self.assertEqual(await play(), first)
+            bridge._on_stream_end(None)
+            await released(2)
+            self.assertNotEqual(await play(), first)
+            bridge._on_stream_end(None)
+            bridge._on_group_update(SimpleNamespace(playback_state="stopped"))
+            await released(.4)
+            await play()
+            bridge._on_stream_end(None)
+            await bridge._disconnect(bridge._client)
+            await released(.4)
+
+    async def test_stream_clear_honors_roles_and_scheduled_cutoff(self):
+        async with TestClient(TestServer(create_app(self.config))) as web:
+            await self.catalog(web)
+            await asyncio.sleep(0)
+            bridge = self.clients["device:a"]
+            bridge._on_visualizer_frames([SimpleNamespace(timestamp_us=t) for t in (100, 200, 300)])
+
+            def clear(roles, cutoff=None):
+                bridge._on_stream_clear(SimpleNamespace(payload=SimpleNamespace(roles=roles, from_timestamp=cutoff)))
+
+            clear(["player"])
+            self.assertEqual(len(bridge._frame_heap), 3)
+            clear(["visualizer"], 200)
+            self.assertEqual([entry[2].timestamp_us for entry in bridge._frame_heap], [100])
+            clear(None)
+            self.assertFalse(bridge._frame_heap)
+            self.assertTrue(bridge.streaming)
 
     async def test_globally_disabled_never_connects(self):
         self.config.sendspin_enabled = False

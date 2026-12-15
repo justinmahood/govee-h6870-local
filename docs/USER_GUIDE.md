@@ -72,7 +72,7 @@ Open **Spaces → Music Assistant**. With Sendspin enabled, the server publishes
 1. Expand a destination. Choose **Bass Pulse**, **3D Spectrum** or **Album Pulse** and save. For Bass Pulse you can also set the starting display and travel speed.
 2. If a device blocks music, select **Allow displays & spaces** for that device. This permits targeted sync while keeping automatic whole-engine music, WLED and DDP off. Manual off still takes priority.
 3. In Music Assistant, link that display to the speaker or playback group you want it to follow. If pairing is required, use **Show pairing token** on that destination. Keep tokens private.
-4. Start music. The panel reports which destination is playing. Changing songs or stopping playback releases the lights when the stream ends. You can close the browser.
+4. Start music. The panel reports which destination is playing. You can close the browser or change the effect, speed or pulse origin while the music plays. The display stays connected. Short gaps between songs keep the lights in sync. Pausing or stopping the group releases the lights.
 
 A space takes priority over its member displays. Other displays can keep playing independently. Two selections at the same priority that share hardware take turns. A display using part of a device can still be previewed or played manually. For automatic music, include the entire device in a single selection.
 

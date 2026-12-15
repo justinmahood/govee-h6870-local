@@ -97,6 +97,19 @@ class MusicTargetsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(target.status()["state"], "failed")
         self.assertTrue(all(d._owner is None for d in self.devices))
 
+    async def test_track_boundary_discards_previous_pulses_while_writers_stay_active(self):
+        channel = await self.listen(self.lamp)
+        await self.play(channel)
+        before = channel.status()
+        lamp = self.devices[-1]
+        self.assertTrue(channel.reset_track())
+        async with asyncio.timeout(1):
+            while channel.status()["frames"]["lamp"] <= before["frames"]["lamp"] + 1:
+                await asyncio.sleep(.01)
+        self.assertEqual(channel.status()["session_id"], before["session_id"])
+        self.assertLess(lamp._output.last_frame[0][1], 20)
+        self.assertGreater(lamp._output.last_frame[0][1], 0)
+
     async def test_shutdown_releases_and_rejects_stale_producer(self):
         target = await self.listen(self.space)
         await self.play(target)

@@ -60,7 +60,7 @@ class MusicTargets:
 
 
 class TargetAudioInput:
-    """One stream, with its own renderer and a fresh binding on each song."""
+    """One stream with its own renderer and a fresh binding on each acquisition."""
 
     def __init__(self, router: MusicTargets, row: dict, effect: str, speed_mps: float | None,
                  origin_id: str | None) -> None:
@@ -91,6 +91,17 @@ class TargetAudioInput:
         if self.blocked:
             return {"state": "blocked"}
         return self.player.status() if self.claimed else {"state": "idle"}
+
+    def reset_track(self) -> bool:
+        """Clear audio history and report whether the writers can stay open."""
+        return self.claimed and self.player.reset_track("sendspin")
+
+    async def set_effect(self, effect: str, *, speed_mps: float | None, origin_id: str | None) -> None:
+        """Apply a validated preference without reacquiring any physical output."""
+        async with self.router.lock:
+            if self.claimed:
+                await asyncio.to_thread(self.player.set_music_effect, "sendspin", effect, speed_mps, origin_id)
+            self.effect, self.speed, self.origin = effect, speed_mps, origin_id
 
     async def push(self, audio: AudioState) -> None:
         if self.closed:

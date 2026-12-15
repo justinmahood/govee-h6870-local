@@ -32,6 +32,7 @@ if TYPE_CHECKING:
 _LOGGER = logging.getLogger(__name__)
 
 RENDER_FPS = 40
+TRACK_GAP_S = 0.65
 
 # Calibrated to Sendspin's dB-linear uint16 (-60..0 dB) features and 16-band log spectrum
 # (43..9259 Hz), matching WLED's perceptual scaling and pink-noise compensation.
@@ -136,6 +137,7 @@ class SendspinVisualizerBridge:
 
         self._task: asyncio.Task[None] | None = None
         self._release_pending = False
+        self._release_at = 0.0
         self._render_task: asyncio.Task[None] | None = None
         self._stop = False
         self._client: Any = None
@@ -314,19 +316,36 @@ class SendspinVisualizerBridge:
         self._pending_peak = 0.0
         self._pending_downbeat = 0.0
 
-    def _on_stream_clear(self, _roles: Any) -> None:
+    def _on_stream_clear(self, message: Any) -> None:
+        payload = getattr(message, "payload", None)
+        roles = getattr(payload, "roles", None)
+        if roles is not None and "visualizer" not in roles:
+            return
+        cutoff = getattr(payload, "from_timestamp", None)
+        if cutoff is not None:
+            # A scheduled clear invalidates only the tail of the server queue.
+            self._frame_heap = [entry for entry in self._frame_heap if entry[2].timestamp_us < cutoff]
+            heapq.heapify(self._frame_heap)
+            return
         self._reset_audio_buffers()
+        if self.target_id and self.audio_input is not None:
+            self.audio_input.reset_track()
 
-    def _end_stream(self) -> None:
+    def _end_stream(self, *, track_gap: bool = False) -> None:
         self._reset_audio_buffers()
+        self._release_at = 0.0
         if self.streaming:
             self._release_pending = True
+            # Only named destinations have independent writers. Never defer
+            # an explicit stop, lost connection or an already failed session.
+            if track_gap and self.target_id and self.audio_input is not None and self.audio_input.reset_track():
+                self._release_at = time.monotonic() + TRACK_GAP_S
         self.streaming = False
         self.audio.playing = False
 
-    def _on_stream_end(self, _roles: Any) -> None:
-        if self.streaming:
-            self._end_stream()
+    def _on_stream_end(self, roles: list[str] | None) -> None:
+        if self.streaming and (roles is None or "visualizer" in roles):
+            self._end_stream(track_gap=True)
             self.publish_status()
 
     async def _disconnect(self, client: Any) -> None:
@@ -344,8 +363,13 @@ class SendspinVisualizerBridge:
     def _on_group_update(self, payload: Any) -> None:
         pb = getattr(payload, "playback_state", None)
         pb_val = getattr(pb, "value", str(pb)).lower() if pb is not None else ""
-        if pb_val in ("stopped", "paused") and self.streaming:
-            self._on_stream_end(None)
+        if pb_val in ("stopped", "paused"):
+            if self.streaming:
+                self._end_stream()
+                self.publish_status()
+            else:
+                # A group stop can arrive after stream/end.
+                self._release_at = 0.0
 
     async def _connection_loop(self) -> None:
         try:
@@ -493,7 +517,7 @@ class SendspinVisualizerBridge:
         period = 1.0 / RENDER_FPS
         while not self._stop:
             t0 = time.monotonic()
-            if self._release_pending:
+            if self._release_pending and t0 >= self._release_at:
                 self._release_pending = False
                 try:
                     await audio_input.release()
@@ -506,7 +530,8 @@ class SendspinVisualizerBridge:
                 await self._refresh_paired_state()
             if self.streaming:
                 if (t0 - self._last_frame_rx_t) > 2.5 and not self._frame_heap:
-                    self._on_stream_end(None)
+                    self._end_stream()
+                    self.publish_status()
                 else:
                     self._consume_due_frames()
                     self.audio.playing = True

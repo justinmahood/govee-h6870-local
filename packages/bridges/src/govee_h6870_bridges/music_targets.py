@@ -19,7 +19,7 @@ _LOGGER = logging.getLogger(__name__)
 
 @dataclass
 class _Listener:
-    config: tuple
+    binding: tuple[str, str]
     bridge: SendspinVisualizerBridge
     channel: Any
     lifetime: AsyncExitStack
@@ -99,7 +99,7 @@ class SendspinTargets:
                     cleanup.push_async_callback(listener.lifetime.aclose)
                 self._listeners.clear()
 
-    async def _open(self, row: dict, config: tuple) -> _Listener:
+    async def _open(self, row: dict, binding: tuple[str, str]) -> _Listener:
         key = row["id"]
         # Never use user-supplied names or device IDs as path components.
         folder = self._root / sha256(key.encode()).hexdigest()
@@ -115,7 +115,7 @@ class SendspinTargets:
             bridge.audio_input = channel
             stack.push_async_callback(bridge.stop)
             bridge.start()
-            return _Listener(config, bridge, channel, stack.pop_all())
+            return _Listener(binding, bridge, channel, stack.pop_all())
 
     async def catalog(self, change: dict | None = None) -> dict:
         async with self._lock:
@@ -139,7 +139,7 @@ class SendspinTargets:
             await asyncio.to_thread(atomic_write_json, self._file, prefs)
             fingerprint = sha256(json.dumps([data["revision"], prefs], sort_keys=True).encode()).hexdigest()
         data.update(enabled=self.enabled, revision=fingerprint, legacy_name=self._primary.client_name)
-        configs = {}
+        bindings = {}
         for key, row in rows.items():
             try:
                 row.update(_settings(row, prefs.get(key, {}), data["effects"]))
@@ -149,30 +149,33 @@ class SendspinTargets:
             # Sendspin names are bounded by UTF-8 byte length, identities are independent.
             row["client_name"] = row["name"].encode()[:64].decode(errors="ignore").strip()
             if self.enabled and row["enabled"] and not row["issue"]:
-                configs[key] = (row["signature"], row["client_name"], row["effect"],
-                                row["speed_mps"], row["origin_id"])
+                bindings[key] = (row["signature"], row["client_name"])
         for key, listener in list(self._listeners.items()):
-            if configs.get(key) != listener.config:
+            if bindings.get(key) != listener.binding:
                 del self._listeners[key]
                 await listener.lifetime.aclose()
-        for key, config in configs.items():
+        for key, binding in bindings.items():
             row = rows[key]
             if key not in self._listeners:
                 try:
-                    self._listeners[key] = await self._open(row, config)
+                    self._listeners[key] = await self._open(row, binding)
                 except (ValueError, KeyError, OSError):
                     row["issue"] = "Could not open this destination"
                     continue
             listener = self._listeners[key]
+            # A reconnect can detach the display from its speaker group.
+            channel = listener.channel
+            if (channel.effect, channel.speed, channel.origin) != (row["effect"], row["speed_mps"], row["origin_id"]):
+                await channel.set_effect(row["effect"], speed_mps=row["speed_mps"], origin_id=row["origin_id"])
             bridge = listener.bridge
             bridge.set_latency_ms(self._primary.latency_ms)
-            if (listener.channel.failure and listener.channel.failure.startswith("Enable Sendspin")
+            if (channel.failure and channel.failure.startswith("Enable Sendspin")
                     and all(d["sync_source"] in ("sendspin", "sendspin_targets") for d in row["devices"])):
-                listener.channel.failure = None
+                channel.failure = None
             row.update(connected=bridge.connected, paired=bridge.paired,
                        pairing_available=bool(bridge.pairing_token and not bridge.paired),
                        streaming=bridge.streaming, title=bridge.audio.title if bridge.streaming else "",
-                       playback=listener.channel.status())
+                       playback=channel.status())
         return data
 
     async def pairing(self, key: str) -> dict:
