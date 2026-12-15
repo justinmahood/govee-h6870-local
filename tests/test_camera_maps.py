@@ -138,7 +138,7 @@ class TestCameraMaps(unittest.TestCase):
         with patch.object(self.manager, "broadcast") as publish:
             self.manager.remove_device(self.left)
             self.assertTrue(any(c.args[0] == "groups_update" for c in publish.call_args_list))
-        self.assertEqual(json.loads((self.folder / "groups.json").read_text())[0]["arrangement"], "stacked")
+        self.assertEqual(json.loads((self.folder / "displays.json").read_text())["assemblies"][0]["arrangement"], "stacked")
         self.assertFalse(self.group.has_joint_camera_map)
         self.assertEqual(self.group.get_map_info()["pending_captures"], [])
         self.assertEqual(self.group.arrangement, "stacked")

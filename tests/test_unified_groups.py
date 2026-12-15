@@ -418,10 +418,10 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         self.assertEqual(ws_ev["type"], "groups_update")
         self.assertEqual(len(ws_ev["groups"]), 1)
 
-        # Verify persisted groups.json
-        persisted = json.loads((self._data_dir / "groups.json").read_text(encoding="utf-8"))
+        # Verify the compatibility route persisted a live assembly
+        persisted = json.loads((self._data_dir / "displays.json").read_text(encoding="utf-8"))["assemblies"]
         self.assertEqual(len(persisted), 1)
-        self.assertEqual(persisted[0]["member_ids"], [d0, d1])
+        self.assertEqual(persisted[0]["device_ids"], [d0, d1])
 
         # Verify /map and /xmodel return 500 LEDs
         rmap = await self.client.get(f"/api/groups/{gid}/map")
@@ -463,7 +463,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         ryaw_grp = (await ryaw.json())["group"]
         self.assertEqual(ryaw_grp["front_yaw_deg"], 45)
         self.assertEqual(ryaw_grp["mode"], "stream")
-        persisted_yaw = json.loads((self._data_dir / "groups.json").read_text(encoding="utf-8"))
+        persisted_yaw = json.loads((self._data_dir / "displays.json").read_text(encoding="utf-8"))["assemblies"]
         self.assertEqual(persisted_yaw[0]["state"]["front_yaw_deg"], 45)
         # Also verify single-device front_yaw_deg command, disk persistence, and non-finite rejection
         rdyaw = await self.client.post(f"/api/devices/{d0}/command", json={"front_yaw_deg": -30})

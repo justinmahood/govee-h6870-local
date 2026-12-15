@@ -379,7 +379,7 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
 
             with (
                 patch.object(ManagedDisplay, "close", record),
-                patch("govee_h6870.engine.device_manager.atomic_write_json", side_effect=OSError("full")),
+                patch("govee_h6870.engine.display_storage.atomic_write_json", side_effect=OSError("full")),
                 self.assertRaisesRegex(OSError, "full"),
             ):
                 await engine.create_group(name="Room", member_ids=["desk"])

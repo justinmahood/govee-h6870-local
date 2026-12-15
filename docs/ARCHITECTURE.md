@@ -108,7 +108,13 @@ print(preview.last_frame[:3])
 
 [DisplayAssembly](../packages/engine/src/govee_h6870_engine/engine/display_assembly.py) owns the ordered device IDs, arrangement, per-device offsets and joint map of a live display. Its layout snapshot keeps coordinates and output order together, including when interleaving strands of different lengths. The display catalog, Designer and legacy strand controls share that geometry.
 
-The engine registers one [ManagedDisplay](../packages/engine/src/govee_h6870_engine/engine/display_runtime.py) per live assembly under its catalog ID. Commands, Designer, speech, calibration and streaming use this registration. The legacy group API projects local IDs onto the same registrations. A successful edit replaces the definition after the existing `groups.json` write. The `group:<id>` display identity, camera map files, music pairings and space references stay in place. Saved point layouts in `displays.json` remain independent copies.
+The engine registers one [ManagedDisplay](../packages/engine/src/govee_h6870_engine/engine/display_runtime.py) per live assembly under its catalog ID. Commands, Designer, speech, calibration and streaming use this registration. The legacy group API projects local IDs onto the same registrations. A successful edit replaces the definition after the atomic `displays.json` write. The `group:<id>` display identity, camera map files, music pairings and space references stay in place. Saved point layouts in `displays.json` remain independent copies.
+
+### Upgrading the display catalog
+
+The engine imports `groups.json` once at startup. An existing version 1 `displays.json` is copied to `displays.v1.json` before replacement. Installations with only fixed displays upgrade on the next save. The engine keeps the original `groups.json` for rollback and ignores it whenever a version 2 catalog is present, including an empty one. All subsequent writes share one file lock. An interrupted upgrade leaves the original data or the committed catalog available for restart.
+
+Before downgrading, stop the engine and back up its data directory. Restore the pre-upgrade data directory for a complete rollback. For a catalog-only rollback, set aside the version 2 file and restore `displays.v1.json` as `displays.json` if it exists. Leave the old `groups.json` in place. Older engines cannot read version 2. Edits made since the upgrade stay in the version 2 file.
 
 ## Managed devices
 
@@ -334,11 +340,11 @@ The package has no mandatory dependencies. Install `[server]` for HTTP, WebSocke
 | --- | --- |
 | `devices.json` | Stable strand IDs, names and geometry, physical addresses, SKUs and discovered hardware IDs, virtual `driver` and `pixel_count`, custom `driver` and JSON `options` |
 | `layout_<id>.json` | Local device position overrides keyed by output identity |
-| `displays.json` | Named point, strip and cloud definitions with local coordinates and opaque output bindings |
+| `displays.json` | Version 2 contains fixed point, strip and cloud layouts plus live assemblies, their ordered device IDs, arrangements, offsets and settings |
 | `spaces.json` | Named selections and optional per-space display transforms keyed by display ID |
 | `settings_<id>.json` | Strand's live sync priority and facing angle (`front_yaw_deg`) |
 | `map_<id>.json` | Saved camera reconstruction for a strand |
-| `groups.json` | Group membership, arrangement, offsets and settings |
+| `groups.json`, `displays.v1.json` | Original multi-strand inventory and backup of any previous fixed display catalog for rollback |
 | `map_group_<id>.json` | Joint camera reconstruction with ordered strand IDs |
 | `custom_effects.json` | User presets |
 | `speech_prefs.json` | Last speaker, voice, mood and pre-announcement choice |

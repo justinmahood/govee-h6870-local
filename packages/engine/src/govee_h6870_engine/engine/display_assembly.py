@@ -85,8 +85,8 @@ class DisplayAssembly:
         return replace(self, joint_points=points, map_meta=meta, arrangement=arrangement)
 
     def storage_fields(self) -> dict[str, Any]:
-        """Keep the existing on-disk member keys for older installations."""
-        return {"name": self.name, "member_ids": list(self.device_ids),
+        """Return a detached version 2 assembly definition."""
+        return {"name": self.name, "device_ids": list(self.device_ids),
                 "arrangement": self.arrangement, "offsets": {k: list(v) for k, v in self.offsets.items()}}
 
     def layout(self, devices: list[ManagedDevice]) -> AssemblyLayout:

@@ -86,7 +86,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                             {"device_ids": ["a"], "offsets": {"a": [1, 2, True]}}):
                 with self.subTest(invalid=invalid):
                     self.assertEqual((await client.post(path, json={**request, "assembly": invalid})).status, 400)
-            with patch("govee_h6870.engine.device_manager.atomic_write_json", side_effect=OSError("full")):
+            with patch("govee_h6870.engine.display_storage.atomic_write_json", side_effect=OSError("full")):
                 self.assertEqual((await client.post(path, json=request)).status, 500)
             self.assertEqual(await (await client.get(path)).json(), initial)
             created = await client.post(path, json=request)
@@ -122,7 +122,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                             {"id": "device:desk"}, {"extra": True}):
                 with self.subTest(invalid=invalid):
                     self.assertEqual((await client.post(path, json={**request, **invalid})).status, 400)
-            with (patch("govee_h6870.engine.displays.atomic_write_json", side_effect=OSError("private path")),
+            with (patch("govee_h6870.engine.display_storage.atomic_write_json", side_effect=OSError("private path")),
                   self.assertLogs("h6870.server", level="WARNING") as logs):
                 failure = await client.post(path, json=request)
                 self.assertEqual(failure.status, 500)
