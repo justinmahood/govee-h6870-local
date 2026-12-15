@@ -1541,7 +1541,10 @@ class _LegacyGroups(Mapping[str, ManagedDisplay]):
     def __getitem__(self, key: str) -> ManagedDisplay:
         if not isinstance(key, str):
             raise KeyError(key)
-        return self._displays["group:" + key]
+        display = self._displays.get("group:" + key)
+        if display is None:
+            raise KeyError(key)
+        return display
 
     def __iter__(self) -> Iterator[str]:
         return (display.id for display in tuple(self._displays.values()))
@@ -2107,10 +2110,26 @@ class DeviceManager:
                                      offsets=offsets, local_id=group_id).to_dict()
 
     def update_group(self, group_id: str, changes: dict[str, Any]) -> dict[str, Any]:
-        return self.update_display("group:" + group_id, changes)
+        if not isinstance(group_id, str):
+            raise KeyError(group_id)
+        display_id = "group:" + group_id
+        try:
+            return self.update_display(display_id, changes)
+        except KeyError as exc:
+            if exc.args == (display_id,):
+                raise KeyError(group_id) from None
+            raise
 
     def remove_group(self, group_id: str) -> list[dict[str, Any]]:
-        return self.remove_display("group:" + group_id)
+        if not isinstance(group_id, str):
+            raise KeyError(group_id)
+        display_id = "group:" + group_id
+        try:
+            return self.remove_display(display_id)
+        except KeyError as exc:
+            if exc.args == (display_id,):
+                raise KeyError(group_id) from None
+            raise
 
     def list_groups(self) -> list[dict[str, Any]]:
         return [g.to_dict() for g in self.ordered_displays()]
@@ -2154,6 +2173,8 @@ class DeviceManager:
             # A previous frame can still be waiting for the device lock to
             # check pacing. Drain it before a potentially slow driver close.
             try:
+                for display in (*edits, *dropped):
+                    display._stream_pacer.stop()
                 for display in (*edits, *dropped):
                     display._stop_stream()
             finally:
