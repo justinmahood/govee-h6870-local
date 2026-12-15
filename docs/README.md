@@ -9,7 +9,7 @@ The engine owns the lights. The Web UI, Home Assistant and external senders can 
 | See the effects before connecting lights | [Try a virtual tree](../README.md#run-standalone) |
 | Install on Home Assistant OS | [Install the engine and integration](HOME_ASSISTANT.md#install-the-engine) · [App options and ports](../addon_h6870_engine/DOCS.md) |
 | Run on a computer or alongside Home Assistant Container | [Standalone server](STANDALONE.md) |
-| Add Philips Hue color bulbs and strips | [Pair a Hue Bridge and select an Entertainment area](HUE.md) |
+| Add Philips Hue color bulbs and strips | [Pair a Hue Bridge and select lights](HUE.md) |
 | Control one light from a script | [Engine HTTP API](API.md#try-the-api-without-hardware) or [direct CLI tools](../apps/cli/README.md) |
 | Diagnose a missing strand or a command that didn't stick | [Troubleshooting](TROUBLESHOOTING.md) |
 

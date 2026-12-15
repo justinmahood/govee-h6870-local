@@ -2,7 +2,7 @@
 
 [Documentation](README.md) / Standalone server
 
-The server includes the engine, Web UI, H6870 and virtual drivers, and network bridges. It runs without Home Assistant. To use an existing Philips Hue Entertainment area, follow the [Hue Bridge guide](HUE.md). For Python embedding without a server, use the [headless engine](PYTHON.md).
+The server includes the engine, Web UI, H6870 and virtual drivers, and network bridges. It runs without Home Assistant. To use individual Hue lights or an existing Entertainment area, follow the [Hue Bridge guide](HUE.md). For Python embedding without a server, use the [headless engine](PYTHON.md).
 
 ## Install from a checkout
 

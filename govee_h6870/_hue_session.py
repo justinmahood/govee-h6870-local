@@ -1,0 +1,132 @@
+"""Share the Bridge's single Entertainment transport across engine output workers."""
+
+from __future__ import annotations
+
+from concurrent.futures import Future
+from threading import Lock
+import time
+
+from .engine import Frame, RGB
+from .hue_control import Fixture, FixtureRoute, HueBridge, HueError, HueStream
+
+
+class HueSession:
+    """One bridge per registry. Never hold an engine lock on behalf of another output."""
+
+    def __init__(self, bridge: HueBridge):
+        self._bridge = bridge
+        self._route = FixtureRoute(bridge)
+        self._lock = Lock()
+        self._batch: Future[None] | None = None
+        self._wanted: dict[str, Fixture] = {}
+        self._stream: HueStream | None = None
+        self._order: tuple[str, ...] = ()
+        self._latest: dict[str, tuple[RGB, int]] = {}
+        self._dirty: set[str] = set()
+
+    def connected(self, light_id: str) -> bool:
+        with self._lock:
+            return light_id in self._order and self._stream is not None and self._stream.connected
+
+    def _disconnect(self) -> None:
+        stream, self._stream = self._stream, None
+        self._order = ()
+        self._dirty.clear()
+        if stream is not None:
+            stream.close()
+
+    def _connect(self) -> None:
+        self._disconnect()
+        area, order = self._route.select(tuple(self._wanted.values()))
+        stream = HueStream(self._bridge, area)
+        stream.open()
+        self._stream, self._order = stream, order
+
+    def join(self, light: Fixture, force: bool) -> None:
+        with self._lock:
+            if not force and light.id in self._order and self._stream is not None and self._stream.connected:
+                return
+            self._wanted[light.id] = light
+            # Space playback starts one worker per output. Collect simultaneous
+            # joins once so ten bulbs need only one route and one handshake.
+            leader = self._batch is None
+            if leader:
+                self._batch = Future()
+            batch = self._batch
+        assert batch is not None
+        if leader:
+            time.sleep(0.025)
+            with self._lock:
+                try:
+                    self._connect()
+                except Exception as exc:
+                    self._wanted.clear()
+                    self._latest.clear()
+                    try:
+                        self._route.close()
+                    except Exception as cleanup:
+                        exc.add_note(f"Could not release Hue route: {cleanup}")
+                    batch.set_exception(exc)
+                else:
+                    batch.set_result(None)
+                finally:
+                    self._batch = None
+        batch.result()
+
+    def leave(self, light_id: str) -> None:
+        with self._lock:
+            if self._wanted.pop(light_id, None) is None:
+                return
+            self._latest.pop(light_id, None)
+            try:
+                # Stop before handing control back to direct light commands.
+                # Any remaining writers reopen on their next frame. This avoids
+                # starting N-1 new sessions during shutdown or coordinated stop.
+                if light_id in self._order:
+                    self._disconnect()
+            finally:
+                if not self._wanted:
+                    self._route.close()
+
+    def write(self, light_id: str, rgb: RGB, brightness: int) -> None:
+        # A different writer can release its light between our ensure_stream
+        # and write_frame. Rejoin the remaining set without reviving a light
+        # that was stopped or whose acquisition failed.
+        with self._lock:
+            reconnect = self._wanted.get(light_id) if self._stream is None else None
+        if reconnect is not None:
+            self.join(reconnect, force=False)
+        with self._lock:
+            if light_id not in self._order or self._stream is None:
+                raise HueError("Hue session changed before frame delivery")
+            # Send one complete frame per pass. If a faster fixture overtakes a
+            # slower one, reuse its last sample. Never invent a first sample.
+            repeated = light_id in self._dirty
+            self._latest[light_id] = (rgb, brightness)
+            self._dirty.add(light_id)
+            if len(self._latest) == len(self._order) and (repeated or len(self._dirty) == len(self._order)):
+                self._stream.write_channels([self._latest[key] for key in self._order])
+                self._dirty.clear()
+
+
+class FixtureStream:
+    """Per-device view of the bridge session. The engine serializes this handle."""
+
+    def __init__(self, session: HueSession, light: Fixture):
+        self._session = session
+        self._light = light
+
+    @property
+    def connected(self) -> bool:
+        return self._session.connected(self._light.id)
+
+    def open(self, *, force: bool = False) -> None:
+        self._session.join(self._light, force)
+
+    def write(self, frame: Frame, brightness: int) -> None:
+        if len(frame) != 1:
+            raise ValueError("A Hue fixture expects one RGB value")
+        self._session.write(self._light.id, frame[0], brightness)
+
+    def close(self) -> None:
+        self._session.leave(self._light.id)

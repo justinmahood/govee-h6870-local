@@ -57,6 +57,33 @@ class TestAddonHue(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(list(self.data.iterdir()), [self.incoming])
         self.assertEqual(hue_environment(self.data, self.incoming)["H6870_HUE_AREA_ID"], AREA)
 
+    def test_light_selection_import_does_not_require_an_area(self):
+        lights = [str(UUID(int=i)) for i in (2, 3)]
+        KEY.save(self.incoming / "hue-pairing.json")
+        (self.incoming / "light-ids").write_text("\n".join(lights) + "\n")
+        expected = {"H6870_HUE_PAIRING_FILE": str(self.private / "hue-pairing.json"),
+                    "H6870_HUE_LIGHT_IDS": ",".join(lights)}
+        self.assertEqual(hue_environment(self.data, self.incoming), expected)
+        self.assertFalse((self.private / "area-id").exists())
+        self.assertEqual(hue_environment(self.data, self.data / "absent"), expected)
+
+    def test_ambiguous_or_invalid_light_selection_is_never_imported(self):
+        self.seed(self.incoming)
+        path = self.incoming / "light-ids"
+        path.write_text(str(UUID(int=5)))
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual(hue_environment(self.data, self.incoming), {})
+        (self.incoming / "area-id").unlink()
+        for invalid in ("", "invalid", AREA + "," + AREA):
+            path.write_text(invalid)
+            with self.assertLogs(level="WARNING"):
+                self.assertEqual(hue_environment(self.data, self.incoming), {})
+        path.unlink()
+        path.symlink_to(self.data / "missing")
+        with self.assertLogs(level="WARNING"):
+            self.assertEqual(hue_environment(self.data, self.incoming), {})
+        self.assertFalse(self.private.exists())
+
     def test_damaged_private_setup_never_falls_back_to_another_bridge(self):
         self.seed(self.private)
         (self.private / "hue-pairing.json").write_text("broken")

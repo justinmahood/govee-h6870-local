@@ -865,19 +865,27 @@ def _host_drivers(env: Mapping[str, str]) -> DriverRegistry | None:
     """Only the standalone host reads the private pairing file."""
     path = env.get("H6870_HUE_PAIRING_FILE")
     area_id = env.get("H6870_HUE_AREA_ID")
-    if not path and not area_id:
+    lights = env.get("H6870_HUE_LIGHT_IDS")
+    if not path and not area_id and not lights:
         return None
-    if not path or not area_id:
-        raise ValueError("Set both H6870_HUE_PAIRING_FILE and H6870_HUE_AREA_ID to enable Hue")
+    if area_id and lights:
+        raise ValueError("Choose Hue lights or an existing area, never both")
+    if not path or not (area_id or lights):
+        raise ValueError("Set both H6870_HUE_PAIRING_FILE and either H6870_HUE_LIGHT_IDS or H6870_HUE_AREA_ID")
     try:
         import_module("hue_entertainment")
     except ImportError:
         raise ValueError("Install the server and hue extras to enable Philips Hue") from None
-    from ..hue import register_hue_area
+    from ..hue import parse_light_ids, register_hue_area, register_hue_fixtures
     from ..hue_control import HueBridge, Pairing
 
     drivers = DriverRegistry()
-    register_hue_area(drivers, HueBridge(Pairing.load(Path(path).expanduser())), area_id)
+    bridge = HueBridge(Pairing.load(Path(path).expanduser()))
+    if lights:
+        register_hue_fixtures(drivers, bridge, parse_light_ids(lights))
+    else:
+        assert area_id is not None
+        register_hue_area(drivers, bridge, area_id)
     return drivers
 
 

@@ -2,7 +2,7 @@
 
 Wavefront is a spatial lighting platform that runs on your local network. Map lights in 3D, animate a single display or send a pulse of light across a space in time with your music. Run Wavefront on its own or connect it to Home Assistant.
 
-Start with a virtual display, Govee H6870 strands or a [Philips Hue Entertainment area](docs/HUE.md). Hue support is experimental.
+Start with a virtual display, Govee H6870 strands or [Philips Hue lights](docs/HUE.md). Hue support is experimental.
 
 [Home Assistant](#run-with-home-assistant) · [Standalone setup](#run-standalone) · [Python libraries](#embed-the-engine-in-python) · [Documentation](docs/README.md) · [Troubleshooting](docs/TROUBLESHOOTING.md)
 
@@ -27,7 +27,7 @@ Start with a virtual display, Govee H6870 strands or a [Philips Hue Entertainmen
 
 **Govee H6870.** Each strand’s 250 LEDs use 243 independent addresses during LAN streaming because seven pairs near the ends share colors. Send the engine **250 RGB pixels** per H6870. It handles the [mapping](docs/PROTOCOL.md#datagram-size-and-pixel-mapping).
 
-**Philips Hue (experimental).** Pair a Bridge for the [Home Assistant app](docs/HUE.md#home-assistant-app) or [standalone server](docs/HUE.md#start-a-hue-only-test). One Entertainment area supplies the bulbs and strip segments. Start from the Bridge positions, [scan with a phone](docs/USER_GUIDE.md#scan-an-area-with-your-phone) or [place the lights yourself](docs/USER_GUIDE.md#place-individual-lights). Wavefront saves the layout locally and leaves the Hue app settings alone.
+**Philips Hue (experimental).** Pair a Bridge for the [Home Assistant app](docs/HUE.md#home-assistant-app) or [standalone server](docs/HUE.md#start-a-hue-only-test). [Select individual lights](docs/HUE.md#choose-individual-lights) and combine them into displays and spaces. Wavefront manages streaming areas when needed and stores positions locally. Existing installations can continue using a whole Entertainment area, including [phone scans](docs/USER_GUIDE.md#scan-an-area-with-your-phone) and [manual placement](docs/USER_GUIDE.md#place-individual-lights).
 
 > **Network access** — Keep the engine on a trusted LAN. Direct HTTP and WebSocket connections have no built-in authentication, even when you use Home Assistant Ingress.
 

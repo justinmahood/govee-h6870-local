@@ -102,7 +102,7 @@ Each space stores its own placements. A display can belong to several spaces. If
 
 Open **Setup → Playback**, choose a display and select an effect. Tap **Play preview** for a simulation or **Play on lights** for live output. You can also choose **Open playback controls** in **Displays** to carry your display and effect over without starting anything. The engine runs one coordinated effect at a time. If a device was manually switched off, turn it on in **Control** first.
 
-**Check partial selections.** A strand or Hue Entertainment area receives a complete frame. If you select only the path lights in an area that includes a porch lamp, the app asks before sending black to that lamp during playback. Add the lamp to the selection if you want it to participate instead.
+**Check partial selections.** In [individual Hue light mode](HUE.md#choose-individual-lights), only the selected lights participate in playback. A strand or a device registered as a whole Hue Entertainment area receives a complete frame. If you select only the path lights in an area that includes a porch lamp, the app asks before sending black to that lamp during playback. Add the lamp to the selection if you want it to participate instead.
 
 The live status names the displays that are actually playing. Editing the layout or playing a preview leaves that session alone. Use **Stop live** and start again to apply changes. You can close the browser and return to **Playback** to stop playback later.
 

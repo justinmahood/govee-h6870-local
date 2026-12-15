@@ -56,12 +56,18 @@ class HueStream:
             raise HueError("Hue Entertainment handshake failed") from None
 
     def write(self, frame: Sequence[tuple[int, int, int]], brightness: int = 100) -> None:
+        self.write_channels([(rgb, brightness) for rgb in frame])
+
+    def write_channels(self, frame: Sequence[tuple[tuple[int, int, int], int]]) -> None:
+        """Keep independent fixture brightness at Hue's full 16-bit precision."""
         if not self.connected:
             raise HueError("Hue Entertainment stream is not connected")
-        if len(frame) != len(self._area.channels) or type(brightness) is not int or not 1 <= brightness <= 100:
-            raise ValueError("Invalid Hue frame length or brightness")
+        if len(frame) != len(self._area.channels):
+            raise ValueError("Invalid Hue frame length")
         commands = []
-        for channel, rgb in zip(self._area.channels, frame):
+        for channel, (rgb, brightness) in zip(self._area.channels, frame):
+            if type(brightness) is not int or not 1 <= brightness <= 100:
+                raise ValueError("Invalid Hue brightness")
             if len(rgb) != 3 or any(type(v) is not int or not 0 <= v <= 255 for v in rgb):
                 raise ValueError("Expected RGB bytes")
             commands.append(self._command(channel.id, *((v * 257 * brightness + 50) // 100 for v in rgb)))
