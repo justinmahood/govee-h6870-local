@@ -615,7 +615,7 @@ wheels = [
 
 [[package]]
 name = "govee-h6870"
-version = "0.3.5"
+version = "0.3.6"
 source = { editable = "." }
 
 [package.optional-dependencies]
