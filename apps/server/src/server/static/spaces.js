@@ -457,7 +457,9 @@ function createSpaces({ relUrl }) {
     const v = fields.map(f => f.valueAsNumber);
     dirty = true;
     invalid = !v.every(Number.isFinite) || v.slice(6).some(n => n <= 0);
-    if (!invalid) placements[target.value] = { position: v.slice(0, 3), rotation: v.slice(3, 6), scale: v.slice(6) };
+    if (!invalid) placements[target.value] = {
+      ...placements[target.value], position: v.slice(0, 3), rotation: v.slice(3, 6), scale: v.slice(6),
+    };
     preview(130);
   }
   fields.forEach(f => { f.oninput = update; });

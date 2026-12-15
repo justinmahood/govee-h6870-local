@@ -914,6 +914,7 @@
       $('scannerCard').querySelector('.legacy-mapper').open = true;
     }
     liveControls.hidden = tripodOnly;
+    $('btnScanReplay').hidden = !canScan || tripodOnly;
     $('btnUseCone').hidden = !canScan;
     $('btnUseCone').textContent = layoutLabel(d) ? 'Restore driver layout' : 'Revert to Cone Spiral';
     if (!canScan && video.srcObject) {
@@ -1786,9 +1787,11 @@
     const m = currentMapData;
     if (!m) return;
     const st = m.stats || {};
-    const sfmExtra = st.arc_deg !== undefined
-      ? ` · Arc: <strong>${st.arc_deg}°</strong> · Reproj err: <strong>${st.reproj_err_pct ?? '?'}%</strong>`
-      : '';
+    const fit = window.describeMapFit?.(st);
+    const coverage = `2+ views: <strong>${st.multi_view_leds ?? '?'}</strong> · 1 view: <strong>${st.single_view_leds ?? '?'}</strong>` +
+      ` · Interpolated: <strong>${st.interpolated_leds ?? '?'}</strong>` +
+      (st.arc_deg != null ? ` · Arc: <strong>${st.arc_deg}°</strong>` : '') +
+      (fit ? `<br>${esc(fit)}` : '');
     if (m.preview) {
       $('mapSourceBadge').textContent = `LIVE 3D PREVIEW · ${m.captures_used || 0} views`;
       $('mapSourceBadge').style.color = 'var(--ok-text)';
@@ -1796,7 +1799,7 @@
       $('mapMetaBox').className = 'info-box ok';
       $('mapMetaBox').innerHTML =
         `<strong>Live Video 3D Reconstruction</strong> (${m.led_count} LEDs · ${m.captures_used || 0} keyframes)<br>` +
-        `2+ views: <strong>${st.multi_view_leds ?? '?'}</strong> · 1 view: <strong>${st.single_view_leds ?? '?'}</strong> · Wrapped: <strong>${st.interpolated_leds ?? '?'}</strong>${sfmExtra}`;
+        coverage;
       return;
     }
     const pend = (m.pending_captures || []).length
@@ -1817,7 +1820,7 @@
       $('mapMetaBox').className = isJoint ? 'info-box ok' : 'info-box';
       $('mapMetaBox').innerHTML = isJoint
         ? `<strong>${esc(arrLabel)} Map</strong> (${m.led_count} LEDs across ${m.strand_count} strands · ${m.captures_used || '?'} views)<br>` +
-          `2+ views: <strong>${st.multi_view_leds ?? '?'}</strong> · 1 view: <strong>${st.single_view_leds ?? '?'}</strong> · Wrapped: <strong>${st.interpolated_leds ?? '?'}</strong>${sfmExtra}${esc(pend)}`
+          `${coverage}${esc(pend)}`
         : `<strong>Unified ${esc(arrLabel)} Canvas</strong> (${m.led_count} LEDs across ${m.strand_count} strands)<br>` +
           `Drag to inspect the combined canvas or download a combined .xmodel.${esc(pend)}`;
       return;
@@ -1831,7 +1834,7 @@
       $('mapMetaBox').className = 'info-box ok';
       $('mapMetaBox').innerHTML =
         `<strong>${esc(title)} Map</strong> (${m.led_count} LEDs · ${m.captures_used || '?'} views · ${esc(when)})<br>` +
-        `2+ views: <strong>${st.multi_view_leds ?? '?'}</strong> · 1 view: <strong>${st.single_view_leds ?? '?'}</strong> · Wrapped: <strong>${st.interpolated_leds ?? '?'}</strong>${sfmExtra}${esc(pend)}`;
+        `${coverage}${esc(pend)}`;
     } else if (m.source === 'driver' || m.source === 'engine') {
       const saved = m.source === 'engine';
       $('mapSourceBadge').textContent = saved ? 'Engine layout' : layoutLabel(m) || 'Driver layout';
@@ -2044,6 +2047,22 @@
     if (!d) return;
     window.open(relUrl(`${targetApiBase(d)}/map`), '_blank');
   };
+  $('btnScanReplay').onclick = async () => {
+    const d = currentDev();
+    if (!d) return;
+    const base = targetApiBase(d);
+    try {
+      const scan = await api(`${base}/map/replay`);
+      if (scan.error) throw new Error(scan.error);
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(new Blob([JSON.stringify(scan)], { type: 'application/json' }));
+      link.download = 'live-scan.json';
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 10000);
+    } catch (err) {
+      if (currentDev() && targetApiBase(currentDev()) === base) showLiveScanNotice(err.message, 'warn');
+    }
+  };
   $('btnXmodel').onclick = () => {
     const d = currentDev();
     if (d) window.location.href = relUrl(`${targetApiBase(d)}/xmodel`);
@@ -2212,9 +2231,11 @@
     }
     const myToken = ++camOpenToken;
     stopLiveCamera();
-    const constraints = deviceId
-      ? { video: { deviceId: { exact: deviceId }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false }
-      : { video: { facingMode: 'environment', width: { ideal: 640 }, height: { ideal: 480 } }, audio: false };
+    const selector = deviceId ? { deviceId: { exact: deviceId } } : { facingMode: 'environment' };
+    const constraints = {
+      video: { ...selector, width: { ideal: 1920 }, height: { ideal: 1080 } },
+      audio: false,
+    };
     const stream = await navigator.mediaDevices.getUserMedia(constraints);
     if (myToken !== camOpenToken) {
       stream.getTracks().forEach(t => t.stop());
@@ -2259,6 +2280,7 @@
         vfPill?.classList.toggle('ready', !!info.ready);
         if (info.phase === 'error') {
           showLiveScanNotice(info.label, 'warn');
+          loadCurrentMap();
         }
       },
       onPreviewMap: mapData => {
@@ -2275,7 +2297,7 @@
         const st = savedMap?.stats || {};
         closeViewfinder();
         showLiveScanNotice(
-          `3D map saved! ${st.multi_view_leds ?? '?'} LEDs locked in 3D (${st.arc_deg ?? '?'}° arc · ${st.reproj_err_pct ?? '?'}% error).`,
+          `3D map saved! ${st.multi_view_leds ?? '?'} LEDs in 2+ views (${st.arc_deg ?? '?'}° arc). ${window.describeMapFit?.(st) ?? ''}`,
           'ok'
         );
         loadCurrentMap();

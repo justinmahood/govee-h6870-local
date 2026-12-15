@@ -40,6 +40,12 @@ Each device and each group with stable output IDs has an automatic display. A gr
 
 The [routing plan](PYTHON.md#bind-a-logical-display) resolves opaque output IDs to logical frame slots. A missing output stays visible for repair. An overlap blocks compilation. Effect previews render in memory. You can [try a selection](USER_GUIDE.md#arrange-a-space) or save [a space](API.md#spaces) before placing any of its displays. A space groups independent displays. Combining strands into one tree instead gives them a single local map and identity.
 
+## Joint camera survey
+
+Calibrate each display locally first. A space scan emits synchronized optical codes across the selected outputs. It collapses paired hardware addresses before fitting the corresponding local samples. The phone sees all displays in a common frame, which requires overlapping views with enough light IDs and depth variation. A measured vertical span on one reference display converts that frame to meters.
+
+The initial fit assumes upright, stationary displays. It estimates bottom-center position, yaw, a common horizontal scale and an independent vertical scale. Older tree maps use a different depth convention, so the solver compares a reflected Y fit and keeps it only for a substantial improvement. The transform preserves the original map and output order. The reference display starts at the origin. Single-channel displays contribute a point. A multi-channel display needs at least four matched positions. A poor fit rejects the proposal. Reported residuals describe consistency with reconstructed samples. Absolute accuracy also depends on camera coverage and the reference measurement.
+
 ## Placement in a space
 
 Each space has its own meter coordinates and no required walls or bounds. A display can have different placements in different spaces. Unplaced displays start in a centered row, 2.5 m apart in selection order. An individual point starts at 1 m elevation and a larger display starts at ground level. These are preview defaults. Explicit placements follow their display IDs as the selection changes.

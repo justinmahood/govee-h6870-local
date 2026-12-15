@@ -27,7 +27,7 @@ from ..rendering.geometry import (
 )
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 from .arbiter import SYNC_POLICIES, FrameSource
-from .camera_map import CalibrationConflictError, camera_metadata, decode_camera_map, encode_layouts
+from .camera_map import CalibrationConflictError, camera_metadata, decode_camera_map, encode_layouts, replay_path
 from .commands import MAX_CUSTOM_COLORS, OnboardScenes, normalize_command
 from .config import atomic_write_json
 from .pacing import FramePacer
@@ -1093,6 +1093,7 @@ class StrandGroup:
         with self._state_lock:
             if self._closed:
                 return
+            replay_path(self.map_file).unlink(missing_ok=True)
             if self.map_file.is_file():
                 self.map_file.unlink()
             with self._geometry_lock:

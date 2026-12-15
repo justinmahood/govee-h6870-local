@@ -42,7 +42,7 @@ class PlaybackPlan(DisplayPlan):
                 "outputs": [{"device_id": key, "selected": len(pairs), "total": count}
                             for key, count, pairs in self.routes],
                 "members": [{"id": key, "start": span.start, "count": span.stop - span.start,
-                             **asdict(transform)}
+                             **_fields(transform)}
                             for (key, span), transform in zip(self.spans, self.transforms, strict=True)]}
 
     def renderer(self, effect: str, *, speed_mps: float | None = None) -> EffectRenderer:
@@ -80,9 +80,17 @@ class PlaybackPlan(DisplayPlan):
 SpacePlan = PlaybackPlan
 
 
+def _fields(transform: SpaceTransform) -> dict:
+    # Preserve existing catalog digests and music client signatures.
+    fields = asdict(transform)
+    if not transform.mirror_depth:
+        del fields["mirror_depth"]
+    return fields
+
+
 def _transform(value: dict) -> SpaceTransform:
     if (not isinstance(value, dict) or "position" not in value
-            or value.keys() - {"position", "rotation", "scale"}):
+            or value.keys() - {"position", "rotation", "scale", "mirror_depth"}):
         raise ValueError("A placement requires a position and optional rotation and scale")
     return SpaceTransform(**value)
 
@@ -97,7 +105,7 @@ def _selection(raw: dict, *, temporary: bool = False) -> dict:
     placements = raw.get("placements", {})
     if not isinstance(placements, dict) or placements.keys() - set(ids):
         raise ValueError("Only selected displays can have placements")
-    return {"display_ids": ids, "placements": {k: asdict(_transform(v)) for k, v in placements.items()}}
+    return {"display_ids": ids, "placements": {k: _fields(_transform(v)) for k, v in placements.items()}}
 
 
 def _compile(catalog: dict, row: dict, revision: str) -> SpacePlan:
@@ -277,6 +285,8 @@ class SpaceStore:
                 _compile(catalog, row, revision)
                 rows[index:index + 1] = [row]
             atomic_write_json(self.path, {"version": 1, "spaces": rows})
+            if values is None:
+                (self.displays.manager.data_dir / f"scan_space_{space_id}.json").unlink(missing_ok=True)
             self._generation = uuid4().hex
             result = self._catalog(catalog, rows)
             self.displays.manager.broadcast("spaces_update", {"revision": result["revision"]})

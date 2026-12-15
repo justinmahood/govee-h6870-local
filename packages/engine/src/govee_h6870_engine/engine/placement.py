@@ -9,6 +9,7 @@ from typing import Any
 from uuid import uuid4
 
 from ..devices import DisplayLayout
+from ..effects.fixtures import MIN_FIXTURES, MAX_FIXTURES
 from ..rendering import Point3D
 from .config import atomic_write_json
 
@@ -51,6 +52,7 @@ class DisplayPlacement:
     def info(self, reverse: bool) -> dict[str, Any]:
         labels = self.layout.labels or tuple(f"Output {i + 1}" for i in range(len(self.layout.points)))
         return {"revision": self.revision, "stale": self.stale,
+                "fixture_scan": self.layout.kind == "area" and MIN_FIXTURES <= len(labels) <= MAX_FIXTURES,
                 "labels": list(reversed(labels)) if reverse else list(labels)}
 
     def edit(self, revision: str, points: list | tuple | None, reverse: bool) -> None:

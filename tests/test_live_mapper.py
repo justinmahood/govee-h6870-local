@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from copy import deepcopy
+from itertools import combinations
+import json
 import math
 from pathlib import Path
-import random
 import sys
 import tempfile
 import threading
@@ -18,6 +20,7 @@ sys.path.insert(0, str(ROOT))
 from aiohttp import WSCloseCode, WSMsgType, web
 from aiohttp.test_utils import AioHTTPTestCase
 from govee_h6870.devices import CalibrationLayout, DeviceCapabilities
+from govee_h6870.effects.calibration import CalibrationGeometry
 from govee_h6870.effects.mapper_sfm import (
     RB_COLORS,
     SYMBOL_COLORS,
@@ -25,6 +28,7 @@ from govee_h6870.effects.mapper_sfm import (
     SYNC_WHITE,
     RedBlueCodebook,
     TernaryCodebook,
+    _expand_keyframes_to_physical,
     solve_sfm_keyframes,
 )
 from govee_h6870.effects.spatial import (
@@ -32,94 +36,18 @@ from govee_h6870.effects.spatial import (
     RAZER_COUNT,
     compose_unified_points,
     generate_cone_spiral,
-    razer_index_to_physical_250,
 )
-from govee_h6870.engine import DriverRegistry, EngineRuntime, RuntimeConfig
+from govee_h6870.engine import DisplayLayout, DriverRegistry, EngineRuntime, RuntimeConfig
+from govee_h6870.engine.camera_map import replay_path
+from govee_h6870.engine.survey import survey_file
 from govee_h6870.outputs import VirtualDriver
 from govee_h6870.server import KEY_MANAGER, KEY_RUNTIME, create_app
-
-
-def _dot(a: tuple[float, float, float], b: tuple[float, float, float]) -> float:
-    return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-
-
-def _cross(a: tuple[float, float, float], b: tuple[float, float, float]) -> tuple[float, float, float]:
-    return (
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    )
-
-
-def _norm(v: tuple[float, float, float]) -> tuple[float, float, float]:
-    m = math.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) or 1.0
-    return (v[0] / m, v[1] / m, v[2] / m)
-
-
-def _simulate_corner_walk_keyframes(
-    gt_pts: list[tuple[float, float, float]],
-    *,
-    num_views: int = 9,
-    arc_deg: float = 110.0,
-    focal: float = 1.65,
-    aspect: float = 4.0 / 3.0,
-    noise_std: float = 0.0025,
-    outlier_rate: float = 0.03,
-    seed: int = 42,
-) -> list[dict]:
-    """Generate synthetic perspective walk-around keyframes of a corner tree with occlusion."""
-    rng = random.Random(seed)
-    count = len(gt_pts)
-    strand_count = max(1, count // LED_COUNT)
-    razer_per_strand = RAZER_COUNT
-    keyframes: list[dict] = []
-
-    for vi in range(num_views):
-        frac = vi / max(1, num_views - 1)
-        az = math.radians(-arc_deg / 2.0 + frac * arc_deg)
-        rad = 2.6 + 0.14 * math.sin(vi * 1.1)
-        cam_z = 0.52 + 0.10 * math.cos(vi * 0.9)
-        C = (rad * math.cos(az), rad * math.sin(az), cam_z)
-        target = (0.02 * math.sin(vi), -0.02 * math.cos(vi), 0.48)
-        fwd = _norm((target[0] - C[0], target[1] - C[1], target[2] - C[2]))
-        roll = math.radians(4.0 * math.sin(vi * 0.8))
-        up_w = (math.sin(roll) * math.sin(az), -math.sin(roll) * math.cos(az), math.cos(roll))
-        right = _norm(_cross(fwd, up_w))
-        down = _norm(_cross(fwd, right))
-
-        obs = []
-        for s in range(strand_count):
-            for k in range(razer_per_strand):
-                phys_idx = s * LED_COUNT + razer_index_to_physical_250(k)[0]
-                r_idx = s * razer_per_strand + k
-                px, py, pz = gt_pts[phys_idx]
-
-                # Back-side tree self-occlusion: hide LEDs facing away from camera
-                dot_front = px * math.cos(az) + py * math.sin(az)
-                if dot_front < -0.15:
-                    continue
-                if rng.random() < 0.10:
-                    continue
-
-                rel = (px - C[0], py - C[1], pz - C[2])
-                xc = _dot(right, rel)
-                yc = _dot(down, rel)
-                zc = _dot(fwd, rel)
-                if zc <= 0.2:
-                    continue
-
-                u = (focal * xc / zc) / aspect + rng.gauss(0.0, noise_std)
-                v_down = (focal * yc / zc) + rng.gauss(0.0, noise_std)
-                v = 0.5 * (1.0 - v_down)
-
-                if rng.random() < outlier_rate:
-                    u += rng.uniform(-0.35, 0.35)
-                    v += rng.uniform(-0.25, 0.25)
-
-                if -0.98 <= u <= 0.98 and 0.02 <= v <= 0.98:
-                    obs.append({"index": r_idx, "u": u, "v": v, "conf": 1.0})
-        keyframes.append({"burst": vi, "aspect": aspect, "points": obs})
-    return keyframes
+from scripts.benchmark_mapper import (
+    _false_corrections,
+    placement_errors,
+    simulate_corner_walk_keyframes as _simulate_corner_walk_keyframes,
+)
+from scripts.replay_mapper import legacy_camera_check, reference_errors, replay
 
 
 class TestTernaryCodebook(unittest.TestCase):
@@ -215,8 +143,87 @@ class TestTernaryCodebook(unittest.TestCase):
         self.assertIsNone(cb2.decode([0] * cb2.slots))
         self.assertIsNone(cb2.decode([1] * cb2.slots))
 
+    def test_binary_missing_slots_require_a_unique_exact_match(self):
+        for count in (243, 486, 972):
+            cb = RedBlueCodebook(count)
+            for index in (0, count - 1):
+                word = cb.codewords[index]
+                for gaps, confidence in ((2, 0.7), (3, 0.55)):
+                    for positions in combinations(range(cb.slots), gaps):
+                        partial = [None if i in positions else bit for i, bit in enumerate(word)]
+                        self.assertEqual(cb.decode(partial), (index, confidence))
+                self.assertIsNone(cb.decode([None] * 4 + list(word[4:])))
+                self.assertIsNone(cb.decode([None, None, 1 - word[2], *word[3:]]))
+                self.assertIsNone(cb.decode([2, *word[1:]]))
+                self.assertIsNone(cb.decode(word[:-1]))
+
 
 class TestCornerTreeSfMSolver(unittest.TestCase):
+    def test_benchmark_injects_reproducible_corrections_only_for_missing_addresses(self):
+        frames = [{"points": [{"index": i} for i in range(2 * RAZER_COUNT - 2)]}]
+        injected = _false_corrections(frames, 50, seed=7)
+        self.assertEqual(injected, _false_corrections(frames, 50, seed=7))
+        self.assertEqual(sorted(p["index"] for p in injected[0]), [484, 485])
+        self.assertTrue(all(p["conf"] == 0.8 for p in injected[0]))
+        self.assertEqual(_false_corrections(frames, 0, seed=7), [[]])
+
+    def test_one_bit_confirmation_is_per_address_and_uses_actual_adjacent_bursts(self):
+        # Two physical LEDs share the first address. Confirm it once at the
+        # raw address level, with the camera's aspect applied horizontally.
+        layout = CalibrationLayout(13, ((0, 1),) + tuple((i,) for i in range(2, 13)))
+        geometry = CalibrationGeometry([layout], 13, None)
+        frames = [
+            {"burst": burst, "aspect": 0.5, "points": [
+                {"index": i, "u": 0, "v": 0.5, "conf": 1.0} for i in range(12)
+            ]} for burst in (4, 5, 6, 8)
+        ]
+        first, middle, last, gap = (f["points"] for f in frames)
+        first[0].update(conf=0.8, u=0.18)  # 4.5% of frame height
+        middle[0]["conf"] = 0.9  # one missing color still confirms the previous and next frames
+        last[0].update(conf=0.8, v=0.46)
+        gap[0]["conf"] = 0.8  # missing burst 7
+        middle[1].update(conf=0.8, u=0.21)
+        middle[2].update(conf=0.8, v=0.56)
+        first[3]["conf"] = middle[3]["conf"] = 0.8  # cannot confirm one another
+        last[3]["conf"] = 0.7  # multi-gap recovery is preserved but cannot confirm
+        first[4]["conf"] = 0.55
+        before = deepcopy(frames)
+        indices, views, rejected = _expand_keyframes_to_physical(frames, geometry)
+        self.assertEqual(frames, before)
+        self.assertEqual(indices, [0, 1, 2, 3])
+        self.assertEqual(rejected, 5)
+        self.assertEqual([set(range(13)) - set(view) for view in views],
+                         [{4}, {2, 3, 4}, set(), {0, 1}])
+        self.assertEqual(views[0][0], views[0][1])
+        self.assertEqual(views[0][5][2], 0.55)
+
+    def test_spurious_corrected_view_cannot_change_preview_or_final_geometry(self):
+        frames = _simulate_corner_walk_keyframes(generate_cone_spiral(LED_COUNT), num_views=5)
+        ghost = {"aspect": 4 / 3, "burst": 2, "points": [
+            {"index": i, "u": -1.8, "v": 0.5, "conf": 0.8} for i in range(16)
+        ]}
+        for f in frames[2:]:
+            f["burst"] += 1
+        with_ghost = [*frames[:2], ghost, *frames[2:]]
+        for preview in (True, False):
+            expected = solve_sfm_keyframes(frames, fast_preview=preview)
+            actual = solve_sfm_keyframes(with_ghost, fast_preview=preview)
+            self.assertEqual(actual["leds"], expected["leds"])
+            self.assertEqual(actual["stats"]["unconfirmed_corrections"], 16)
+            self.assertEqual([c["view"] for c in actual["cameras"]], [0, 1, 3, 4, 5])
+        with self.assertRaisesRegex(ValueError, "after filtering"):
+            solve_sfm_keyframes([ghost, {**ghost, "burst": 3}])
+
+    def test_placement_benchmark_removes_yaw_and_counts_each_address_once(self):
+        truth = generate_cone_spiral(LED_COUNT)
+        leds = [dict(x=-y, y=x, z=z, observed_views=3) for x, y, z in truth]
+        leds[0].update(z=0.25, observed_views=0)
+        leds[1].update(z=0.25, observed_views=0)  # Same physical address
+        errors = placement_errors(truth, leds)
+        self.assertEqual(errors["interpolated"], [0.25])
+        self.assertEqual(len(errors["multi-view"]), RAZER_COUNT - 1)
+        self.assertAlmostEqual(max(errors["multi-view"]), 0)
+
     def test_500_led_interleaved_corner_tree_reconstruction(self) -> None:
         cone = generate_cone_spiral(LED_COUNT)
         gt = compose_unified_points([cone, cone], arrangement="interleaved")
@@ -234,6 +241,12 @@ class TestCornerTreeSfMSolver(unittest.TestCase):
         self.assertGreater(stats["arc_deg"], 85.0)
         self.assertLess(stats["arc_deg"], 135.0)
         self.assertLess(stats["reproj_err_pct"], 1.2)
+        self.assertEqual(stats["final_reproj_behind_camera"], 0)
+        self.assertEqual(stats["final_reproj_samples"], sum(
+            p["observed_views"] for p in res["leds"] if p["observed_views"] >= 2
+        ))
+        self.assertLessEqual(stats["final_reproj_median_pct"], stats["final_reproj_p95_pct"])
+        self.assertLess(stats["final_reproj_p95_pct"], 2.0)
 
         # Verify upright Z correlation against ground truth height
         zs_gt = [p[2] for p in gt]
@@ -246,25 +259,53 @@ class TestCornerTreeSfMSolver(unittest.TestCase):
         corr_z = cov / (sg * se)
         self.assertGreater(corr_z, 0.96, f"Expected upright Z correlation > 0.96, got {corr_z:.4f}")
 
-        # Verify optimal yaw+scale Procrustes 3D accuracy on multi-view LEDs
-        mv_idx = [d["index"] for d in res["leds"] if d["observed_views"] >= 2]
-        best_med = 999.0
-        for deg in range(0, 360, 4):
-            rad = math.radians(deg)
-            c, s = math.cos(rad), math.sin(rad)
-            errs = []
-            for idx in mv_idx:
-                d = res["leds"][idx]
-                rx = d["x"] * c - d["y"] * s
-                ry = d["x"] * s + d["y"] * c
-                rz = d["z"]
-                gx, gy, gz = gt[idx]
-                errs.append(math.sqrt((rx - gx) ** 2 + (ry - gy) ** 2 + (rz - gz) ** 2))
-            errs.sort()
-            med = errs[len(errs) // 2]
-            if med < best_med:
-                best_med = med
-        self.assertLess(best_med, 0.06, f"Expected multi-view median 3D error < 0.06, got {best_med:.4f}")
+        errors = placement_errors(gt, res["leds"])
+        self.assertEqual(len(errors["all"]), 2 * RAZER_COUNT)
+        multi = sorted(errors["multi-view"])
+        self.assertLess(multi[len(multi) // 2], 0.06)
+
+    def test_export_blocks_repairs_that_disagree_with_camera_observations(self):
+        frames = _simulate_corner_walk_keyframes(generate_cone_spiral(LED_COUNT), num_views=5)
+        with patch.object(CalibrationGeometry, "repair_outliers", return_value=0):
+            baseline = solve_sfm_keyframes(frames, fast_preview=True)
+
+        def perturb(self, points, threshold):
+            for i, (x, y, z) in enumerate(points):
+                points[i] = x, y, (0.9 if z < 0.5 else 0.1)
+            return len(points)
+
+        with patch.object(CalibrationGeometry, "repair_outliers", perturb):
+            changed = solve_sfm_keyframes(frames, fast_preview=True)
+        stats = changed["stats"]
+        self.assertEqual(stats["outlier_repairs_blocked"], stats["multi_view_leds"] + stats["single_view_leds"])
+        self.assertEqual(stats["outliers_repaired"], stats["interpolated_leds"])
+        self.assertEqual(stats["final_reproj_p95_pct"], baseline["stats"]["final_reproj_p95_pct"])
+        for before, after in zip(baseline["leds"], changed["leds"]):
+            if before["observed_views"]:
+                self.assertEqual(before, after)
+
+    def test_legacy_camera_check_treats_crossing_180_as_continuous(self):
+        angles = [166, 172, 178, -176, -170, -164]
+        cameras = [{"view": i, "pos": [math.cos(a), math.sin(a), 0]}
+                   for i, a in enumerate(map(math.radians, angles))]
+        self.assertIn("Largest step 6.0°", legacy_camera_check(cameras))
+        for c in cameras[3:]:
+            c["pos"] = [1, 0, 0]
+        self.assertIn("jumped 178°", legacy_camera_check(cameras))
+
+    def test_independent_reference_holds_out_each_address(self):
+        leds = [{"x": x, "y": y, "z": z} for x, y, z in generate_cone_spiral(14)]
+        groups = [[0, 1]] + [[i] for i in range(2, 14)]
+        mapping = {"leds": leds, "calibration_layouts": [{"pixel_count": 14, "addresses": groups}]}
+        ref = {}
+        for i, group in enumerate(groups):
+            x, y, z = [sum(leds[k][axis] for k in group) / len(group) for axis in "xyz"]
+            ref[str(i)] = {"x": 200 + 90 * x + 30 * y, "y": 450 - 280 * z}
+        self.assertAlmostEqual(max(reference_errors(mapping, ref).values()), 0)
+        ref["0"]["x"] += 40
+        self.assertAlmostEqual(reference_errors(mapping, ref)[0], 40)
+        with self.assertRaises(ValueError):
+            reference_errors(mapping, {"0": ref["0"]})
 
     def test_custom_layout_uses_raw_addresses_and_logical_strand_boundaries(self):
         # Reuse the projection fixture, treating the sampled points as
@@ -344,6 +385,8 @@ class TestMixedLiveScan(unittest.IsolatedAsyncioTestCase):
             views = _simulate_corner_walk_keyframes(compose_unified_points([cone, cone], arrangement="interleaved"))
             async with target.live_calibration() as scan:
                 self.assertEqual(scan.info["calibration_counts"], [243, 45])
+                # Keep the original decode available even when the solver rejects it.
+                views[0]["points"][0].update(conf=0.8, u=1.8)
                 for view in views:
                     # Only the first 45 sampled locations of the second spiral exist on this strip.
                     scan.submit_keyframe([p for p in view["points"] if p["index"] < 288], aspect=view["aspect"])
@@ -353,6 +396,14 @@ class TestMixedLiveScan(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([p["strand_index"] for p in result["leds"]], [0] * 250 + [1] * 45)
             self.assertLess(result["stats"]["reproj_err_pct"], 1.5)
             self.assertEqual((await target.map_info())["source"], "joint_camera")
+            exported = await target.calibration_replay()
+            self.assertEqual([s["pixel_count"] for s in exported["calibration_layouts"]], [250, 45])
+            self.assertEqual(exported["keyframes"][0]["points"][0]["conf"], 0.8)
+            self.assertEqual(result["stats"]["unconfirmed_corrections"], 1)
+            self.assertEqual(replay(exported)["leds"], result["leds"])
+            exported["keyframes"][0]["points"].append(exported["keyframes"][0]["points"][0])
+            with self.assertRaisesRegex(ValueError, "duplicate"):
+                replay(exported)
 
 
 class TestLiveMapperWebSocket(AioHTTPTestCase):
@@ -389,6 +440,84 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
         self.assertEqual(resp.status, 200)
         text = await resp.text()
         self.assertIn("createLiveVideoMapper", text)
+
+    async def test_rejected_device_scan_is_downloadable_and_bad_files_are_reported(self):
+        dev = self.app[KEY_MANAGER].ordered_devices()[0]
+        url = f"/api/devices/{dev.id}/map/replay"
+        self.assertEqual((await self.client.get(url)).status, 404)
+        target = self.app[KEY_RUNTIME].devices[dev.id]
+        with patch("govee_h6870.engine.live_calibration.solve_sfm_keyframes", side_effect=ValueError("bad walk")):
+            async with target.live_calibration() as scan:
+                for burst in range(2):
+                    scan.submit_keyframe([{"index": i, "u": i / 10, "v": 0.4} for i in range(8)], burst=burst)
+                with self.assertRaisesRegex(ValueError, "bad walk"):
+                    await scan.finish()
+        response = await self.client.get(url)
+        self.assertEqual(response.status, 200)
+        self.assertEqual((await response.json())["outcome"], "rejected")
+        self.assertFalse(dev.map_file.exists())
+        for bad in ("{", "[]", "null"):
+            replay_path(dev.map_file).write_text(bad, encoding="utf-8")
+            self.assertEqual((await self.client.get(url)).status, 409)
+
+    async def test_space_scan_http_replay_and_ws_error_messages(self):
+        runtime = self.app[KEY_RUNTIME]
+        catalog = await (await self.client.get("/api/spaces")).json()
+        ids = [d["id"] for d in catalog["displays"] if d["source"] == "device"]
+        created = await (await self.client.post("/api/spaces", json={
+            "revision": catalog["revision"], "name": "Front Yard", "display_ids": ids,
+        })).json()
+        sid = created["space_id"]
+        url = f"/api/spaces/{sid}/scan"
+
+        # 404 when space does not exist or has no saved survey yet
+        self.assertEqual((await self.client.get("/api/spaces/missing/scan")).status, 404)
+        self.assertEqual((await self.client.get(url)).status, 404)
+
+        # 200 attachment + Cache-Control: no-store for valid survey
+        payload = {"format": "space_scan_v1", "keyframes": [], "models": [], "reference": 0, "height_m": 2.0}
+        path = survey_file(runtime, sid)
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        resp = await self.client.get(url)
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(resp.headers["Cache-Control"], "no-store")
+        self.assertIn("attachment", resp.headers["Content-Disposition"])
+        self.assertIn("space-scan.json", resp.headers["Content-Disposition"])
+        self.assertEqual(await resp.json(), payload)
+
+        # 409 for corrupt or non-dict JSON
+        for bad in ("{", "[]", "null", '{"format":"wrong"}'):
+            path.write_text(bad, encoding="utf-8")
+            self.assertEqual((await self.client.get(url)).status, 409)
+
+        # 409 when a member display is unavailable
+        path.write_text(json.dumps(payload), encoding="utf-8")
+        first_dev_id = next(iter(runtime.devices))
+        await runtime.devices[first_dev_id].remove()
+        self.assertEqual((await self.client.get(url)).status, 409)
+
+        # WebSocket unknown space_id returns "Saved space not found." (distinct from strand/group error)
+        async with self.client.ws_connect("/ws/mapper") as ws, asyncio.timeout(4):
+            rev = (await runtime.space_catalog())["revision"]
+            await ws.send_json({
+                "type": "start_space_scan", "space_id": "0" * 32, "revision": rev,
+                "reference": ids[0], "height_m": 2.0,
+            })
+            err = await ws.receive_json()
+            self.assertEqual(err, {"type": "error", "message": "Saved space not found."})
+
+        # WebSocket start_fixtures on a busy area device rejects synchronously without emitting "started"
+        pts = [(i / 10, (i % 3) / 10, (i % 2) / 2) for i in range(10)]
+        area_driver = VirtualDriver(10, display_layout=DisplayLayout("area", pts, [f"L{i}" for i in range(10)]))
+        runtime.manager._drivers.register("area10", lambda _cfg: area_driver)
+        area = await runtime.add_device({"driver": "area10", "device_id": "busy_area"})
+        area_rev = (await area.map_info())["placement"]["revision"]
+        await area.command({"effect": "3D: Spin"})
+        async with self.client.ws_connect("/ws/mapper") as ws, asyncio.timeout(4):
+            await ws.send_json({"type": "start_fixtures", "device_id": area.id, "revision": area_rev})
+            msg = await ws.receive_json()
+            self.assertEqual(msg["type"], "error")
+            self.assertIn("Pause playback", msg["message"])
 
     async def _next_result(self, ws):
         async with asyncio.timeout(4):
@@ -802,6 +931,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
                     got_preview = True
                     self.assertEqual(msg["map"]["led_count"], 500)
                     self.assertEqual(msg["map"]["method"], "live_video_sfm")
+                    self.assertGreater(msg["map"]["stats"]["final_reproj_samples"], 0)
 
             self.assertEqual(acks, len(keyframes))
             self.assertTrue(got_preview, "Expected live preview_3d push during scan")
@@ -830,6 +960,15 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
         gmap = await resp.json()
         self.assertTrue(gmap["has_joint_camera_map"])
         self.assertEqual(gmap["method"], "live_video_sfm")
+        self.assertEqual(gmap["stats"]["final_reproj_p95_pct"], smap["stats"]["final_reproj_p95_pct"])
+        self.assertNotIn("keyframes", gmap)
+        replay_response = await self.client.get(f"/api/groups/{gid}/map/replay")
+        self.assertEqual(replay_response.status, 200)
+        self.assertEqual(replay_response.headers["Cache-Control"], "no-store")
+        exported = await replay_response.json()
+        self.assertEqual(len(exported["keyframes"]), len(keyframes))
+        self.assertNotIn("member_ids", exported)
+        self.assertEqual((await asyncio.to_thread(replay, exported))["leds"], smap["leds"])
         self.assertEqual(len(gmap["cameras"]), 5)
 
         mgr = self.app[KEY_MANAGER]

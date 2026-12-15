@@ -279,6 +279,19 @@ def create_app(
             return web.json_response({"error": f"{kind.title()} not found"}, status=404)
         return web.json_response(layout)
 
+    async def handle_scan_replay(req: web.Request) -> web.Response:
+        targets = runtime.groups if req.match_info["scope"] == "groups" else runtime.devices
+        try:
+            replay = await targets[req.match_info["id"]].calibration_replay()
+        except KeyError:
+            return web.json_response({"error": "No live scan replay available for this target."}, status=404)
+        except (ValueError, OSError):
+            return web.json_response({"error": "Cannot read a compatible scan for this layout."}, status=409)
+        return web.json_response(replay, headers={
+            "Content-Disposition": 'attachment; filename="live-scan.json"',
+            "Cache-Control": "no-store",
+        })
+
     async def _target_xmodel(req: web.Request, kind: str) -> web.Response:
         targets = runtime.groups if kind == "group" else runtime.devices
         try:
@@ -449,6 +462,17 @@ def create_app(
             return web.json_response({"error": str(exc)}, status=400)
         except OSError:
             return web.json_response({"error": "Could not read the playback layout"}, status=500)
+
+    async def handle_space_replay(req: web.Request) -> web.Response:
+        try:
+            replay = await runtime.space_scan_replay(req.match_info["id"])
+        except KeyError:
+            return web.json_response({"error": "No saved scan for this space"}, status=404)
+        except (ValueError, OSError):
+            return web.json_response({"error": "Could not read this space scan"}, status=409)
+        return web.json_response(replay, headers={
+            "Content-Disposition": 'attachment; filename="space-scan.json"', "Cache-Control": "no-store",
+        })
 
     async def handle_spaces(req: web.Request) -> web.Response:
         try:
@@ -772,6 +796,7 @@ def create_app(
             web.post("/api/spaces/playback", handle_playback),
             web.delete("/api/spaces/playback", handle_playback),
             web.post("/api/spaces/{id}/command", handle_selection_command, name="space-command"),
+            web.get("/api/spaces/{id}/scan", handle_space_replay),
             web.put("/api/spaces/{id}", handle_spaces),
             web.delete("/api/spaces/{id}", handle_spaces),
             web.get("/api/groups", handle_groups),
@@ -781,6 +806,7 @@ def create_app(
             web.post("/api/groups/{id}/command", handle_group_command),
             web.post("/api/{kind:devices|groups}/{id}/speech/arm", handle_speech_arm),
             web.get("/api/groups/{id}/map", handle_group_map),
+            web.get("/api/{scope:devices|groups}/{id}/map/replay", handle_scan_replay),
             web.get("/api/groups/{id}/xmodel", handle_group_xmodel),
             web.post(
                 "/api/{kind:devices|groups}/{id}/mapper/{operation:pattern|capture|reset|solve}", handle_mapper,

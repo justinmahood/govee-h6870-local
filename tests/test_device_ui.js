@@ -73,6 +73,7 @@ function installTransport(failInfo) {
       if (window.layoutDelay) await window.layoutDelay;
       return reply(saved);
     }
+    if (url.endsWith('/map/replay')) return reply({ error: 'No saved scan' });
     if (url.endsWith('/map')) {
       const count = device.capabilities?.pixel_count ?? 250;
       mapRequests.push(count);
@@ -137,13 +138,16 @@ async function exerciseControls() {
     await tick();
     device.capabilities = { pixel_count: 5, calibration_pixel_count: 5 };
     socket.emit({ type: 'snapshot', devices: [device] });
-    check(!byId('scannerCard').hidden && !byId('btnLiveStart').getClientRects().length &&
+    check(!byId('scannerCard').hidden && byId('btnScanReplay').hidden && !byId('btnLiveStart').getClientRects().length &&
           byId('btnLiveStart').closest('.scan-hero').hidden, 'Small strips support fixed scans only');
     check(byId('scannerCard').querySelector('.legacy-mapper').open, 'Missing tripod controls');
     delete device.capabilities;
     socket.emit({ type: 'snapshot', devices: [device] });
     check(!byId('btnLiveStart').closest('.scan-hero').hidden &&
           byId('btnLiveStart').getClientRects().length > 0, 'Live scan restored');
+    check(!byId('btnScanReplay').hidden, 'Missing scan download');
+    await byId('btnScanReplay').onclick();
+    check(byId('liveScanStats').textContent === 'No saved scan', 'Missing replay feedback');
 
     const appSocket = window.socket;
     let progress;
@@ -162,6 +166,14 @@ async function exerciseControls() {
     check(!progress.ready && progress.locked === 9, 'Early ready cue on small strip');
     ack(10);
     check(progress.ready && progress.phase === 'ready', 'Missing ready cue at ten locked LEDs');
+    check(progress.pct === 77 && progress.label.includes('10/13'), 'Coverage should count actual addresses');
+    socket.emit({ type: 'preview_status', reason: 'camera_path', message: 'Jump' });
+    check(!progress.ready && progress.phase === 'warning', 'Missing camera warning');
+    ack(12);
+    check(!progress.ready && progress.label.includes('overlap'), 'Coverage masked camera warning');
+    socket.emit({ type: 'preview_3d', map: { stats: { multi_view_leds: 12 } } });
+    ack(12);
+    check(progress.ready, 'Camera warning persisted after successful preview');
     mapper.cancel();
     window.socket = appSocket;
     tab('control').click();
@@ -820,6 +832,25 @@ async function exerciseSpaces() {
     check(written.placements.tree.position[0] === -2.5 && written.placements.tree.rotation[2] === 90 &&
           written.placements.tree.scale[0] === 0.75, 'Incorrect transform');
     check(el('Library').value === 'saved' && !el('Play').disabled, 'Save event invalidated own edit');
+    // Saved mirror_depth survives transform edits and clears on Reset.
+    catalog.spaces[0].placements.tree.mirror_depth = true;
+    el('Reload').click();
+    await tick();
+    input('X', '-1.5');
+    await new Promise(resolve => setTimeout(resolve, 170));
+    el('Save').click();
+    await tick();
+    check(written.placements.tree.position[0] === -1.5 && written.placements.tree.mirror_depth === true,
+          'Transform edit dropped mirror_depth');
+    el('Reset').click();
+    await tick();
+    check(el('X').value === '0', 'Position did not reset');
+    input('X', '-2.5');
+    await new Promise(resolve => setTimeout(resolve, 170));
+    el('Save').click();
+    await tick();
+    check(written.placements.tree.position[0] === -2.5 && !written.placements.tree.mirror_depth,
+          'Reset did not clear mirror_depth');
     el('Reset').click();
     await tick();
     check(el('X').value === '0', 'Position did not reset');
@@ -830,7 +861,7 @@ async function exerciseSpaces() {
     check(el('X').value === '-2.5', 'Discard lost saved position');
     el('Delete').click();
     await tick();
-    check(catalog.spaces.length === 0 && written.revision === 'onex' && boxes().length === 3, 'Delete affected displays');
+    check(catalog.spaces.length === 0 && written.revision === 'onexxx' && boxes().length === 3, 'Delete affected displays');
     catalog.audio_sources = [];
     el('Reload').click();
     await tick();

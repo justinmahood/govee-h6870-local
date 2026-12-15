@@ -48,6 +48,7 @@ Use `Content-Type: application/json` for JSON bodies. Replace `{id}` with the id
 | `GET /api/devices/{id}/map`, `GET /api/devices/{id}/xmodel` | Read the geometry or download an xLights model |
 | `PUT /api/devices/{id}/layout` | [Save or restore editable output positions](#display-geometry) |
 | `GET /api/groups/{id}/map`, `GET /api/groups/{id}/xmodel` | Read the [group layout](PYTHON.md#inspect-a-layout-and-export-it-to-xlights) or download a unified xLights model |
+| `GET /api/{devices,groups}/{id}/map/replay` | Download the [last finished live scan](#live-mapping) for offline reconstruction |
 | `POST /api/{devices,groups}/{id}/mapper/{pattern,capture,reset,solve}` | Run [fixed-angle calibration](PYTHON.md#calibrate-from-fixed-camera-angles) on a strand or group |
 | `POST /api/{devices,groups}/{id}/speech/arm` | Arm a speech visualizer or release it by token |
 | `GET /api/speech/options`, `POST /api/speech/say` | Look up Home Assistant voices and speakers or play an announcement |
@@ -61,7 +62,19 @@ For WLED compatibility routes see [Virtual WLED](ARCHITECTURE.md#virtual-wled). 
 
 ### Live mapping
 
+For an editable area such as Hue, check `placement.fixture_scan` and `placement.stale` in the device map. Send `{"type":"start_fixtures","device_id":"…","revision":"…"}` to `/ws/mapper` only after the user starts a scan. This flashes the idle area for up to two minutes. The sequence uses logical channel order and the same codebook and keyframe messages as the tree. Send an increasing nonnegative `burst` with each frame. Finish releases the lights and returns `{"type":"draft","map":…}`. No positions are saved by finishing.
+
+The draft includes the original `revision`, `captures_used` and `channels` in logical order. Each row has an index, accepted view count, ray angle in degrees, median reprojection error as a percentage of image height and either a local XYZ `point` or a null point with a reason. Keep previous positions for unresolved channels. After review use the [layout endpoint](#display-geometry) with the exact original revision. A new scan, cancel or disconnect releases the previous session. A manual command takes priority.
+
+For a saved space send `{"type":"start_space_scan","space_id":"…","revision":"…","reference":"group:tree","height_m":2.1}`. Use the space catalog revision and one member display ID. Measure its vertical span from the lowest to the highest light. The scan requires idle, complete outputs with distinct local positions. All members flash together. Finish returns a draft with `placements`, `quality` per display, `space_id` and the original revision. Preview and save with the ordinary space endpoints. Only placements change. Download the last observation set with `GET /api/spaces/{id}/scan`. Its `space_scan_v1` models use anonymous indices in membership order.
+
 The browser sends `start` with a `device_id` or `group_id` on `/ws/mapper`. The server replies with `started` and the codebook before forwarding timing and preview events. Send `keyframe` for each decoded view, `set_speed` to change the slot interval and `finish` to solve and save. A new `start` or `cancel` releases the previous scan before acknowledging the request. The [runtime session](../packages/engine/src/govee_h6870_engine/engine/live_calibration.py) owns the beacon timing, lease and map checks for both the WebSocket and embedded Python clients.
+
+A `preview_status` with `reason: "camera_path"` warns about a sudden change in camera position. A later `preview_3d` clears the warning. A rejected final solve leaves the active map unchanged.
+
+The area replay at `GET /api/devices/{id}/map/replay` uses `fixture_scan_v1` with a logical channel count, timestamp, outcome and indexed keyframes. Private output identities remain local. A failed finish with at least two accepted views retains observations for offline diagnosis. Run `python -m scripts.replay_mapper scan.json` to re-solve an exported scan.
+
+For strands, `GET /api/devices/{id}/map/replay` and `GET /api/groups/{id}/map/replay` return a JSON attachment with `format: "live_video_sfm_v1"`, UTC `captured_at`, solver `outcome` (`solved` or `rejected`), ordered `calibration_layouts` and up to 36 decoded `keyframes`. Each keyframe contains `burst`, `aspect` and raw address observations (`index`, `u`, `v`, `conf`). The export omits device IDs and camera images. HTTP 404 means there is no target or saved scan. HTTP 409 means the file is unreadable or incompatible with the current strand order or wiring. See [offline replay](../CONTRIBUTING.md#replay-a-live-scan).
 
 ## Light commands
 
@@ -152,7 +165,7 @@ Replace with `PUT /api/spaces/{id}` using the same fields. Delete with `DELETE /
 
 ### Place and preview displays
 
-Add an optional `placements` object to a space. Keys are selected display IDs. Each entry requires `position` in meters. Optional `rotation` defaults to zero degrees and `scale` to one meter per local unit on each axis. Each triple uses X, Y, Z order. A membership edit that omits `placements` keeps existing placements for retained displays. Supply `{}` to clear all placements or send the complete desired set of overrides.
+Add an optional `placements` object to a space. Keys are selected display IDs. Each entry requires `position` in meters. Optional `mirror_depth` reverses the local Y axis before rotation to reconcile opposite camera depth conventions. Preserve it when editing a scanned placement. Optional `rotation` defaults to zero degrees and `scale` to one meter per local unit on each axis. Each triple uses X, Y, Z order. A membership edit that omits `placements` keeps existing placements for retained displays. Supply `{}` to clear all placements or send the complete desired set of overrides.
 
 `POST /api/spaces/preview` is read-only. Supply the current revision plus either `space_id` or an unsaved selection like this one.
 
