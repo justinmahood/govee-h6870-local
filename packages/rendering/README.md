@@ -24,6 +24,8 @@ The callbacks supply speed as a percentage and a sequence of RGB tuples. An empt
 
 Each `(x, y, z)` point produces one `(red, green, blue)` tuple in the same order, with integer channels from 0 to 255. Most 3D effects expect a horizontal range of −1 to 1 and a height of 0 to 1. Use your own point list or combine layouts with `compose_unified_points`.
 
+To [write a new effect](https://github.com/justinmahood/wavefront/blob/main/docs/EXTENDING.md#write-a-2d-or-3d-effect), run `python examples/custom_effects.py` from the checkout root. The example compares a 2D diagonal sweep and a 3D spherical ripple on the same four points.
+
 ## Render a preset with synthetic audio
 
 ```python

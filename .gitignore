@@ -7,6 +7,9 @@ dist/
 .pytest_cache/
 .venv-ledfx/
 .ledfx-config/
+/demo-state/
+/lights-state/
+/hue-test/
 .DS_Store
 .env
 hue-pairing.json

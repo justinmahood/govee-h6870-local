@@ -42,14 +42,14 @@ config = EngineConfig(
 web.run_app(create_app(config, drivers=drivers), host="127.0.0.1", port=8099)
 ```
 
-Save the example as `panel.py` and run `python panel.py`. Open [the driver catalog](http://127.0.0.1:8099/api/drivers), then add a panel in **3D Map & Setup** or run the following once.
+Save the example as `panel.py` and run `python panel.py`. Open [the driver catalog](http://127.0.0.1:8099/api/drivers) and look for `panel`. In [Wavefront](http://127.0.0.1:8099), choose **Setup → Add lights → RGB panel**, enter `wall` for the device ID and `64` for **Panel width**, then choose **Add Device**. You can also register the same panel with one request.
 
 ```bash
 curl -fsS http://127.0.0.1:8099/api/devices -H 'Content-Type: application/json' \
   -d '{"driver":"panel","device_id":"wall","options":{"width":64}}'
 ```
 
-The response includes a device with 64 pixels. Its registered driver is `panel`. The frame inspection endpoint is reserved for devices registered as `virtual`. Supply the same registry on every restart. For a driver that writes actual RGB bytes, see [the stream example](../../examples/rgb_output.py).
+The response includes a device with 64 pixels. Its registered driver is `panel`. The frame inspection endpoint is reserved for devices registered as `virtual`. Supply the same registry on every restart. To connect real hardware, [adapt the RGB driver](../../docs/EXTENDING.md#add-a-driver) and [give its outputs positions](../../docs/EXTENDING.md#give-the-lights-positions).
 
 ## Change the server
 

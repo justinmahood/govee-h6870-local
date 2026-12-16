@@ -2,9 +2,31 @@
 
 [Documentation](README.md) / Architecture
 
-The engine runs independently of Home Assistant. The browser and Home Assistant integration send commands to the engine and subscribe to state updates. CLI scripts can also use the core library to control a strand directly.
+The headless engine owns the devices, geometry and playback clock. The bundled server connects the browser, Home Assistant and network inputs to that runtime. An embedded Python program can host the runtime itself.
 
-[Packages](#component-boundaries) · [Server](#server-application) · [Rendering](#rendering-and-outputs) · [Drivers](#managed-devices) · [Live inputs](#device-state-and-frame-sources) · [Storage](#runtime-and-storage) · [Readback](#state-updates)
+[The stack](#the-wavefront-stack) · [Packages](#component-boundaries) · [Server](#server-application) · [Rendering](#rendering-and-outputs) · [Drivers](#managed-devices) · [Live inputs](#device-state-and-frame-sources) · [Storage](#runtime-and-storage) · [Readback](#state-updates)
+
+## The Wavefront stack
+
+![The UI, Home Assistant and WLED JSON clients send device commands or select effects. AudioSync and Sendspin feed visualizers. Wavefront routes rendered pixels by display map and DDP or Art-Net pixels by device order. Both frame paths share per-device priority and frame rate checks.](images/wavefront-stack.svg)
+
+[Full-size diagram](images/wavefront-stack.svg) · [Supported lights](../README.md#supported-lights) · [Add a driver](EXTENDING.md#add-a-driver)
+
+| System | How it connects |
+| --- | --- |
+| Wavefront UI | The UI uses the same [REST and WebSocket API](API.md) available to custom clients. REST requests [control devices](API.md#light-commands), edit layouts and start playback. [WebSocket events](API.md#websocket-events) report changes. A [spatial effect](SPATIAL.md#placement-in-a-space) runs on one clock across the selected outputs, with each controller receiving frames at its own pace. |
+| [Home Assistant](HOME_ASSISTANT.md#entities) | Light entities control individual devices and complete displays and can start supported effects. The integration sends commands over HTTP and receives state over WebSockets. The optional Home Assistant app hosts the engine itself. |
+| [Music Assistant](USER_GUIDE.md#choose-lights-from-music-assistant) | Wavefront publishes displays and spaces as Sendspin destinations. Link one to a speaker or group to drive a visualizer with the music, timing and album colors. |
+| [WLED clients](#virtual-wled) | Wavefront emulates a WLED controller. Clients use the JSON API to read state, control lights and select effects. AudioSync sends audio data to the engine’s music visualizer. |
+| [xLights, LedFx and other pixel senders](USER_GUIDE.md#connect-an-external-sender) | The DDP and Art-Net receiver splits incoming RGB data into consecutive ranges using registered device order and each device’s pixel count. Changing a display layout leaves those ranges unchanged. You can also [export a layout](MAPPING.md#export-or-reset-a-map) as an `.xmodel` file for xLights. |
+| [Python applications](PYTHON.md) | An application can host the engine directly, [supply audio](PYTHON.md#supply-live-audio) or [push RGB frames](PYTHON.md#supply-rgb-frames) to a device. |
+
+The [display catalog](API.md#logical-displays) contains automatic device layouts, whole-device assemblies and fixed layouts. The [live inventory](API.md#websocket-events) includes devices and displays that cover every output of their member devices. For a [selection command](API.md#play-one-display), the engine checks the catalog revision and complete device coverage. [Input priority](#live-input-priority) determines which live source can use each device.
+
+## Component boundaries
+
+<details>
+<summary>Trace the server, runtime and drivers in the source code</summary>
 
 ```mermaid
 flowchart TD
@@ -21,28 +43,30 @@ flowchart TD
     Rendering["Rendering library"] -->|Logical RGB frames| Device
     Device --> Virtual["Virtual driver"]
     Device --> Custom["Application driver"]
+    Device --> Hue["Hue light driver"]
+    Hue --> Session["Shared Hue streaming session"]
+    Session --> Bridge["Hue Bridge"]
+    Hue -->|Static controls| Bridge
     Device --> H6870["H6870 driver"]
     H6870 --> Control["Control library"]
     CLI["Direct CLI scripts"] --> Control
     Control --> Strand["H6870 controller"]
 ```
 
+</details>
+
 [Protocol notes](PROTOCOL.md) describe the wire format. [Designer and preset reference](PRESETS.md) covers the composer and preview WebSocket.
-
-A **solid color** travels from a client through the runtime to the device driver. A **local animation** also uses the renderer and a paced worker. **External pixels** arrive as RGB values through a bridge and skip effect rendering. The engine arbitrates those sources before sending a frame to the driver.
-
-## Component boundaries
 
 The [control library](../packages/govee-h6870-control/README.md) owns discovery, LAN and optional BLE commands, scene data and encoding, and the mapping between 250 physical LEDs and 243 Razer pixels. It has no imports from the engine, renderers, bridges or Home Assistant. A client that sends frames directly owns its timing and must coordinate access to the device.
 
 | Build directory | Distribution | Python import | Contents |
 | --- | --- | --- | --- |
-| `packages/govee-h6870-control/` | `govee-h6870-control` | `govee_h6870_control` | Standalone H6870 device control |
+| [`packages/govee-h6870-control/`](../packages/govee-h6870-control/README.md) | `govee-h6870-control` | `govee_h6870_control` | Standalone H6870 device control |
 | [`packages/hue-control/`](../packages/hue-control/README.md) | `hue-area-control` | `hue_area_control` | Hue pairing, static light control and optional Entertainment streaming |
-| `packages/rendering/` | `govee-h6870-rendering` | `govee_h6870_rendering` | Logical frames, effects, music, presets and xLights export |
-| `packages/engine/` | `govee-h6870-engine` | `govee_h6870_engine` | Headless runtime, device drivers, displays, presets, calibration and live inputs |
-| `packages/bridges/` | `govee-h6870-bridges` | `govee_h6870_bridges` | DDP, Art-Net, WLED and Sendspin |
-| Repository root | `govee-h6870` | `govee_h6870` | Control, rendering, engine, bridges and Web UI |
+| [`packages/rendering/`](../packages/rendering/README.md) | `govee-h6870-rendering` | `govee_h6870_rendering` | Logical frames, effects, music, presets and xLights export |
+| [`packages/engine/`](../packages/engine/README.md) | `govee-h6870-engine` | `govee_h6870_engine` | Headless runtime, device drivers, displays, presets, calibration and live inputs |
+| [`packages/bridges/`](../packages/bridges/README.md) | `govee-h6870-bridges` | `govee_h6870_bridges` | DDP, Art-Net, WLED and Sendspin |
+| Repository root | `govee-h6870` | `govee_h6870` | Both control libraries, rendering, engine, bridges and [Web UI](../apps/server/README.md) |
 
 The browser and the [Home Assistant integration](../custom_components/govee_h6870/) are clients of the server. The [checkout tools](../apps/cli/README.md) can instead call the control library directly. The server ships with the root application. It is also the process launched by the Home Assistant app.
 
@@ -56,7 +80,7 @@ All six wheels can coexist. Pair `govee_h6870_bridges` with `govee_h6870_engine`
 
 The root distribution packages [apps/server/src/server](../apps/server/src/server/) as `govee_h6870.server`. It owns the REST API, WebSocket sessions, browser assets and application lifecycle. Install the `server` extra and run `govee-h6870-server` or `python -m govee_h6870.server`. The add-on uses the same module. Existing callers can continue to use `python -m govee_h6870.engine.server` and the original Python imports. Both paths share one application factory and the same aiohttp application keys.
 
-To serve just the browser files, import `attach_ui` from `govee_h6870.server.ui` and call `attach_ui(app)` on an aiohttp application. This registers `/` and `/static/{filename}` without loading the engine or bridges. The host must supply the REST and WebSocket endpoints for interactive controls.
+To serve just the browser files, import `attach_ui` from `govee_h6870.server.ui` and call `attach_ui(app)` on an aiohttp application. This registers `/`, `/home`, `/advanced` and `/static/{filename}` without loading the engine or bridges. The root opens the main UI. Existing links with a `target` query parameter open the advanced console. The host must supply the REST and WebSocket endpoints for interactive controls.
 
 To run the server with a virtual strand on loopback, choose an empty data directory and pass an explicit configuration.
 
@@ -68,7 +92,7 @@ from govee_h6870.engine import EngineConfig
 from govee_h6870.server import create_app
 
 config = EngineConfig(
-    data_dir=Path("./demo-state"), auto_discover=False,
+    data_dir=Path("./demo-state/embedded"), auto_discover=False, builtin_drivers=["virtual"],
     devices=[{"driver": "virtual", "device_id": "desk", "pixel_count": 12}],
     ddp_port=0, artnet_port=0, sendspin_enabled=False, wled_enabled=False,
 )
@@ -78,6 +102,8 @@ web.run_app(create_app(config), host="127.0.0.1", port=8099)
 `create_app()` returns an aiohttp application. Startup initializes the engine and then opens the configured bridges. Shutdown closes browser connections and drains the bridges before closing the engine. The CLI sets up logging when launched. Python hosts retain their own logging configuration. For applications that only need the engine, [embed the runtime directly](../README.md#embed-the-engine-in-python).
 
 ## Rendering and outputs
+
+Spatial playback uses the [display map](SPATIAL.md#boundaries) to look up each device’s pixels in the rendered frame. The [DDP and Art-Net receiver](../packages/bridges/src/govee_h6870_bridges/ddp.py) builds each device’s frame from its assigned range of incoming pixels. In both cases, the [managed device](../packages/engine/src/govee_h6870_engine/engine/device_manager.py) checks [source priority](#live-input-priority) and the device’s frame rate limit before writing to the driver. Power, brightness and solid color use separate driver methods.
 
 The [rendering package](../packages/rendering/README.md) defines geometry, effects and frame interfaces for arbitrary point counts. An ordered list of `(x, y, z)` points defines the layout. Effects produce one `(r, g, b)` tuple per point in the same order, with integer channels from 0 to 255. A frame can be a list or another sequence. A renderer built with `STREAM_EFFECTS` keeps its points across frames. Rebuild it when the point count changes. Empty point lists produce empty frames. Cone layouts and outputs require a positive integer pixel count. Music and preset renderers resize their buffers as the supplied points change.
 
@@ -126,7 +152,7 @@ A driver can describe the display independently of calibration with `DeviceCapab
 
 For editable positions, pass unique, stable `output_ids` to `DisplayLayout` in physical output order before reversal. Optional `labels` identify the lights in the editor. Keep IDs independent of display names, coordinates and reorderable frame indices. Hue uses an identity derived from each light service UUID. Missing or ambiguous bindings disable editing. Devices with camera calibration continue to use their own map workflow.
 
-The engine saves an entire placement by output ID in `layout_<device_id>.json` under the data directory. At registration it checks the driver, display kind and exact set of outputs, then resolves positions in frame order. A mismatched file remains available for recovery. A new revision invalidates previous edits after a save, reset, reversal or restart. See the [spatial lighting roadmap](SPATIAL.md) for the next steps.
+The engine saves an entire placement by output ID in `layout_<device_id>.json` under the data directory. At registration it checks the driver, display kind and exact set of outputs, then resolves positions in frame order. A mismatched file remains available for recovery. A new revision invalidates previous edits after a save, reset, reversal or restart. See [how layouts survive changes](SPATIAL.md#how-layouts-survive-changes).
 
 The [Hue adapter](../govee_h6870/hue.py) can register selected `hue_light` point devices. Stable device and output IDs derive from the light UUID. Static commands go directly to the light. One [session](../govee_h6870/_hue_session.py) combines concurrent output workers on the same Bridge. The [client](../packages/hue-control/src/hue_control/routing.py) resolves the exact set of participating renderers to channels at acquisition time. Changes to the temporary area or its channel order leave display geometry and identity intact.
 
@@ -249,8 +275,8 @@ Each strand's [FrameArbiter](../packages/engine/src/govee_h6870_engine/engine/ar
 
 | Live Sync Priority | Eligible automatic sources, highest first |
 | --- | --- |
-| `sendspin` (default) | Sendspin (20), DDP/Art-Net (12), WLED AudioSync (10) |
-| `sendspin_targets` | Published displays and spaces (22) and manually armed Sendspin selections (23) |
+| `sendspin` (H6870 and virtual default) | Armed selection (23), published destination (22), whole-engine Sendspin (20), DDP/Art-Net (12), WLED AudioSync (10) |
+| `sendspin_targets` (Hue default) | Manually armed Sendspin selections (23), published displays and spaces (22) |
 | `wled_ddp` | DDP/Art-Net (15), WLED AudioSync (10) |
 | `off` | None |
 
@@ -334,9 +360,11 @@ If the host stops the runtime early, active audio loops exit on their next input
 
 The server uses aiohttp. Local animation loops and the DDP/Art-Net receiver run on worker threads. Sendspin and WLED AudioSync schedule audio snapshots on the event loop and hand rendering and delivery to the engine on worker threads. The Home Assistant add-on launches the server, and the HACS integration is a client of its REST and WebSocket APIs.
 
-The package has no mandatory dependencies. Install `[server]` for HTTP, WebSocket, and Virtual WLED discovery, `[sendspin]` for Music Assistant's Sendspin protocol, or `[ble]` for direct Bluetooth control. The browser assets are served from `apps/server/src/server/static/`.
+The root distribution has no mandatory dependencies. Its extras include `[server]` for HTTP, WebSockets and Virtual WLED discovery, `[hue]` for Hue streaming, `[sendspin]` for Music Assistant and `[ble]` for direct Bluetooth control. The browser assets are served from `apps/server/src/server/static/`.
 
 ### Saved files
+
+Back up the entire directory while the engine is stopped. It contains private pairing data. Browser-saved looks live in local storage and require the same browser and site. Standalone Hue pairing files live at the separately configured path.
 
 | File under the data directory | Contents |
 | --- | --- |
@@ -347,9 +375,13 @@ The package has no mandatory dependencies. Install `[server]` for HTTP, WebSocke
 | `settings_<id>.json` | Strand's live sync priority and facing angle (`front_yaw_deg`) |
 | `map_<id>.json` | Saved camera reconstruction for a strand |
 | `display_maps/map_<id>.json` | Joint camera reconstruction with ordered device IDs |
+| `scan_map_<id>.json`, `display_maps/scan_map_<id>.json` | Last retained device or assembly scan for [offline replay](../CONTRIBUTING.md#replay-a-live-scan) |
+| `scan_space_<id>.json` | Space survey observations and local models |
 | `custom_effects.json` | User presets |
 | `speech_prefs.json` | Last speaker, voice, mood and pre-announcement choice |
-| `sendspin_pairing.json` | Pairing identity and credentials |
+| `sendspin_pairing.json` | Original whole-engine pairing identity and credentials |
+| `sendspin_targets/` | Preferences in `settings.json` and separate pairing data for Music Assistant destinations |
+| `hue/` | [Home Assistant app](HUE.md#home-assistant-app) pairing and optional light filter |
 | `wled_identity.json` | Virtual WLED controller MAC shared by JSON and mDNS |
 
 The write helpers flush a temporary file and replace the destination. Discovery associates a hardware ID with the existing strand at its current address. Once recorded, that ID lets the engine follow a DHCP address change while retaining the entity ID and camera map. Inventories from older releases that contain only addresses and names use the same address-derived IDs as before.

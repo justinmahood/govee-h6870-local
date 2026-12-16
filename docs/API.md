@@ -2,90 +2,187 @@
 
 [Documentation](README.md) / API
 
-The HTTP server listens on TCP `8099` by default. Keep it reachable only from clients you trust. The direct listener accepts commands without authentication.
+The HTTP server listens on TCP `8099` by default. Keep it reachable only from clients you trust. The direct listener accepts commands without authentication. Keep pairing tokens out of logs and screenshots.
+
+[Quickstart](#try-the-api-without-hardware) · [Target IDs](#choose-a-target) · [Routes](#routes) · [Commands](#light-commands) · [Displays](#logical-displays) · [Spaces](#spaces) · [Playback](#coordinated-playback) · [Events](#websocket-events)
 
 ## Try the API without hardware
 
-Start the [virtual Desk server](STANDALONE.md#try-a-virtual-tree) with `demo.json`. In another terminal, run the following in a POSIX shell. Inspect the available drivers, set a solid color and read the displayed pixels.
+Start the [virtual tree](STANDALONE.md#try-a-virtual-tree) with `examples/virtual-tree.json`. Stop any animation in the Web UI. In a second terminal with the Python environment active, run these commands in a POSIX shell.
 
 ```bash
 base=http://127.0.0.1:8099
-curl -fsS "$base/api/drivers"
 curl -fsS "$base/api/devices"
-curl -fsS "$base/api/devices/desk/command" -H 'Content-Type: application/json' \
+curl -fsS "$base/api/devices/tree/command" -H 'Content-Type: application/json' \
   -d '{"on":true,"brightness":50,"rgb":[20,40,60]}'
-curl -fsS "$base/api/devices/desk/frame"
+curl -fsS "$base/api/devices/tree/frame" | python -c \
+  'import json, sys; f = json.load(sys.stdin); print(f["id"], len(f["pixels"]), f["pixels"][0])'
 ```
 
-The last response has `id` set to `desk` and 37 entries in `pixels`. Each is `[10,20,30]` at 50% brightness. Start a stream, watch it in the UI, then stop it to restore the solid color.
+Expect `tree 500 [10, 20, 30]`. The command sets the requested RGB value. The frame shows the virtual driver's output after 50% brightness.
 
-```bash
-curl -fsS "$base/api/devices/desk/command" -H 'Content-Type: application/json' \
-  -d '{"effect":"3D: Double Helix"}'
-sleep 5
-curl -fsS "$base/api/devices/desk/command" -H 'Content-Type: application/json' \
-  -d '{"stop_effect":true}'
+### Play a wave and stop it
+
+Save this as `wave.py` and run `python wave.py` with the same server running. It uses the Python standard library. Watch the output strip in [Advanced controls](http://127.0.0.1:8099/advanced#control).
+
+```python
+import json
+import time
+from urllib.parse import quote
+from urllib.request import Request, urlopen
+
+
+def request(path, data=None, method=None):
+    body = json.dumps(data).encode() if data is not None else None
+    req = Request("http://127.0.0.1:8099/api/" + path, data=body, method=method,
+                  headers={"Content-Type": "application/json"})
+    with urlopen(req, timeout=10) as response:
+        return json.load(response)
+
+
+catalog = request("displays")
+tree = next(item for item in catalog["items"] if item["id"] == "device:tree")
+path = "displays/" + quote(tree["id"], safe="")
+selection = {"revision": catalog["revision"]}
+layout = request(path + "/preview", selection)
+print(len(layout["points"]), layout["outputs"])
+
+session = request(path + "/playback", {**selection, "effect": catalog["wave_effect"]})
+try:
+    time.sleep(5)
+    print(request("playback")["state"])
+finally:
+    request("playback", {"session_id": session["session_id"]}, method="DELETE")
 ```
+
+The preview reports 500 points without changing the lights. Playback starts asynchronously. With only this session running, expect `playing` and then a return to the solid color. The stop request uses the ID from the start response, so it can only stop that session.
+
+## Choose a target
+
+The demo strand appears in several inventories. Pick the ID and revision that belong to the operation. Treat all IDs as opaque strings and URL-encode each ID when using it in a path.
+
+| Task | Read first | Example request |
+| --- | --- | --- |
+| Command one device or inspect its frame | `GET /api/devices` → `devices[].id` | `POST /api/devices/tree/command` |
+| Use direct controls on a device or complete display | `GET /api/info` → `live_displays[].id` | `POST /api/displays/device%3Atree/live/command` |
+| Preview, play or control a display, including a fixed layout | `GET /api/displays` → `items[].id` and `revision` | `POST /api/displays/device%3Atree/playback` |
+| Play a saved space or a temporary set of displays | `GET /api/spaces` → `spaces[].id` or `displays[].id`, plus `revision` | `POST /api/spaces/playback` with `space_id` or `display_ids` |
+| Update or stop one manual session | Start response or `GET /api/playback` → `sessions[].session_id` | `PATCH /api/playback` or `DELETE /api/playback` |
+| Configure a Music Assistant destination | `GET /api/sendspin/targets` → `targets[].id` and `revision` | `PUT /api/sendspin/targets` |
+
+Direct controls support the full set of [light commands](#light-commands). A saved layout gets live controls when it covers every output on its devices. For a space, use [selection commands](#play-one-display) for power, brightness or RGB, and use playback for effects. Selection commands require complete output coverage. For an HTTP 409 on a layout edit, read the catalog again and check the selection before retrying.
 
 ## Routes
 
-Use `Content-Type: application/json` for JSON bodies. Replace `{id}` with the identifier returned by the engine. Where several alternatives appear in braces, choose one path segment.
+Send JSON bodies with `Content-Type: application/json`. Replace `{id}` with the identifier for that route. Lists in braces indicate alternative path segments.
+
+### Inventory and device settings
 
 | Method and path | Purpose |
 | --- | --- |
-| `GET /`, `GET /static/{filename}` | Web interface and assets |
-| `GET /api/info`, `GET /api/scenes` | Engine metadata, bridge status, and scene catalog |
-| `GET /api/drivers` | Describe enabled drivers, registration fields, selection and discovery support |
-| `GET /api/drivers/{driver}/candidates` | For a selectable driver, list candidate `device_id` and `name` pairs without registration. Send a chosen pair with `driver` to `POST /api/devices`. |
-| `GET /api/devices`, `POST /api/devices` | List strands or register a device using an enabled driver |
+| `GET /api/info`, `GET /api/scenes` | Engine snapshot, bridge status and scene catalog |
+| `GET /api/drivers` | Registration fields, selection and discovery capabilities |
+| `GET /api/drivers/{driver}/candidates` | List selectable lights without registering them. Send the chosen `device_id`, `name` and `driver` to `POST /api/devices`. |
+| `POST /api/discover` | [Scan one or all providers](#device-registration-and-discovery) |
+| `GET /api/devices`, `POST /api/devices` | List or register devices |
 | `PATCH /api/devices/{id}`, `DELETE /api/devices/{id}` | Edit settings or remove a device |
-| `POST /api/devices/reorder` | Set the leading device order for segments and pixel inputs |
-| `GET /api/displays`, `POST /api/displays` | List displays or [build one from whole devices](#build-a-display-from-whole-devices) or fixed points |
-| `PUT /api/displays/{id}`, `DELETE /api/displays/{id}` | Edit or remove a display while keeping its devices |
-| `POST /api/displays/{id}/command` | Apply a revision-checked power, brightness or color change to a complete selection |
-| `GET /api/devices/{id}/frame` | Inspect the latest displayed RGB pixels of a virtual device |
-| `POST /api/discover` | Run one or all discovery providers and return the full device inventory |
-| `POST /api/devices/{id}/command` | Set power, brightness, RGB, white temperature, scene, effect, palette, speed, or sync settings |
-| `POST /api/displays/{id}/live/command` | Apply a direct command to one live display |
-| `GET /api/devices/{id}/map`, `GET /api/devices/{id}/xmodel` | Read the geometry or download an xLights model |
-| `PUT /api/devices/{id}/layout` | [Save or restore editable output positions](#display-geometry) |
-| `POST /api/devices/{id}/identify` | [Briefly light one editable output](#display-geometry) |
-| `GET /api/displays/{id}/live/map`, `GET /api/displays/{id}/live/xmodel` | Read the [display layout](PYTHON.md#inspect-a-layout-and-export-it-to-xlights) or download an xLights model |
-| `GET /api/displays/{id}/live/map/replay` | Download the [last finished live scan](#live-mapping) for offline reconstruction |
-| `POST /api/displays/{id}/live/mapper/{pattern,capture,reset,solve}` | Run [fixed-angle calibration](PYTHON.md#calibrate-from-fixed-camera-angles) on a live display |
-| `POST /api/displays/{id}/live/speech/arm` | Arm a speech visualizer or release it by token |
-| `GET /api/speech/options`, `POST /api/speech/say` | Look up Home Assistant voices and speakers or play an announcement |
-| `GET /api/sendspin`, `POST /api/sendspin` | Read bridge status, change latency, or reconnect |
-| `GET /api/presets`, `POST /api/presets`, `DELETE /api/presets/{id}` | List, save, or delete user presets |
-| `WS /ws` | Initial snapshot, update events, and live display commands |
-| `WS /ws/designer` | Designer controls, RGB preview, and meters |
-| `WS /ws/mapper` | [Live camera calibration](PYTHON.md#calibrate-from-live-video), preview, and map capture |
+| `POST /api/devices/reorder` | Set segment and external pixel order |
+| `GET /api/devices/{id}/frame` | Read the latest virtual RGB output |
+| `PUT /api/devices/{id}/layout`, `POST /api/devices/{id}/identify` | [Edit positions or briefly highlight one output](#display-geometry) |
 
-For live controls, use the full, URL-encoded display ID from `items`. Live controls are available for devices and configured displays covering every output of their member devices. A direct command returns the target state under `display`. Partial layouts and unresolved bindings return HTTP 404 on live routes. Use revisioned selection commands and playback for spaces.
+### Displays, spaces and playback
 
-Use the display endpoints for all whole-device assemblies. To control hardware directly, the same live operation suffixes are available under `/api/devices/{local_id}`.
+| Method and path | Purpose |
+| --- | --- |
+| `GET /api/displays`, `POST /api/displays` | List displays or [create a fixed layout or assembly](#logical-displays) |
+| `PUT /api/displays/{id}`, `DELETE /api/displays/{id}` | Edit or remove a configured display |
+| `GET /api/displays/{id}/preview` | Render a local editor clip with `revision` and `effect` query parameters |
+| `POST /api/displays/{id}/preview`, `POST /api/displays/{id}/playback` | [Inspect the layout, preview an effect or start playback](#play-one-display) |
+| `GET /api/spaces`, `POST /api/spaces` | List or [create spaces](#spaces) |
+| `PUT /api/spaces/{id}`, `DELETE /api/spaces/{id}` | Edit or remove a saved space |
+| `GET /api/spaces/{id}/scan` | Download the last space scan |
+| `POST /api/spaces/preview`, `POST /api/spaces/playback` | [Preview](#place-and-preview-displays) or [play](#coordinated-playback) a space or temporary selection |
+| `POST /api/displays/{id}/command`, `POST /api/spaces/{id}/command` | Apply one power, brightness or RGB change using the catalog revision |
+| `GET /api/playback`, `PATCH /api/playback`, `DELETE /api/playback` | Inspect manual sessions, change a running animation or release a session |
+| `GET /api/spaces/playback`, `DELETE /api/spaces/playback` | Inspect or stop sessions in the same registry |
 
-For WLED compatibility routes see [Virtual WLED](ARCHITECTURE.md#virtual-wled). For preview messages and preset fields see the [Designer API](PRESETS.md#designer-api).
+### Direct control and calibration
 
-### Live mapping
+Use `/api/devices/{id}` with a local device ID or `/api/displays/{id}/live` with the full, URL-encoded ID from `live_displays`. Partial layouts and layouts with missing outputs return HTTP 404 on live routes. Append one of the following suffixes.
 
-For an editable multi-output area, check `placement.fixture_scan` and `placement.stale` in the device map. Send `{"type":"start_fixtures","device_id":"…","revision":"…"}` to `/ws/mapper` only after the user starts a scan. This flashes the idle area for up to two minutes. The sequence uses logical channel order and the same codebook and keyframe messages as the tree. Send an increasing nonnegative `burst` with each frame. Finish releases the lights and returns `{"type":"draft","map":…}`. No positions are saved by finishing.
+| Method and suffix | Purpose |
+| --- | --- |
+| `POST /command` | Apply a [direct command](#light-commands). The response contains `device` or `display` according to the path. |
+| `GET /map`, `GET /xmodel` | Read coordinates or export an xLights model |
+| `GET /map/replay` | Download the last finished [live scan](#live-mapping) |
+| `POST /mapper/{pattern,capture,reset,solve}` | [Calibrate from fixed camera angles](PYTHON.md#calibrate-from-fixed-camera-angles) |
+| `POST /speech/arm` | Arm the speech visualizer or release it by token |
 
-The draft includes the original `revision`, `captures_used` and `channels` in logical order. Each row has an index, accepted view count, ray angle in degrees, median reprojection error as a percentage of image height and either a local XYZ `point` or a null point with a reason. Keep previous positions for unresolved channels. After review use the [layout endpoint](#display-geometry) with the exact original revision. A new scan, cancel or disconnect releases the previous session. A manual command takes priority.
+### Music, speech and presets
 
-For a saved space send `{"type":"start_space_scan","space_id":"…","revision":"…","reference":"display:tree","height_m":2.1}`. Use the space catalog revision and one member display ID. Measure its vertical span from the lowest to the highest light. The scan requires idle, complete outputs with distinct local positions. All members flash together. Finish returns a draft with `placements`, `quality` per display, `space_id` and the original revision. Preview and save with the ordinary space endpoints. Only placements change. Download the last observation set with `GET /api/spaces/{id}/scan`. Its `space_scan_v1` models use anonymous indices in membership order.
+| Method and path | Purpose |
+| --- | --- |
+| `GET /api/sendspin`, `POST /api/sendspin` | Read the original client status, change latency or reconnect |
+| `GET /api/sendspin/targets`, `PUT /api/sendspin/targets` | List or configure [display and space destinations](#music-assistant-displays) |
+| `POST /api/sendspin/targets/pairing` | Request a private token for one destination |
+| `GET /api/speech/options`, `POST /api/speech/say` | List available voices and speakers or [play an announcement](#speech-controls) |
+| `GET /api/presets`, `POST /api/presets`, `DELETE /api/presets/{id}` | List, save or delete [Designer presets](PRESETS.md#designer-api) |
 
-The browser sends `{"type":"start","display_id":"display:tree"}` on `/ws/mapper`. Use the full display ID. The server replies with `started` and the codebook before forwarding timing and preview events. Send `keyframe` for each decoded view, `set_speed` to change the slot interval and `finish` to solve and save. A new `start` or `cancel` releases the previous scan before acknowledging the request. The [runtime session](../packages/engine/src/govee_h6870_engine/engine/live_calibration.py) owns the beacon timing, lease and map checks for both the WebSocket and embedded Python clients.
+### Browser and WebSockets
 
-A `preview_status` with `reason: "camera_path"` warns about a sudden change in camera position. A later `preview_3d` clears the warning. A rejected final solve leaves the active map unchanged.
+| Method and path | Purpose |
+| --- | --- |
+| `GET /`, `GET /home`, `GET /advanced`, `GET /static/{filename}` | Main UI, advanced device controls and browser assets |
+| `WS /ws` | [Snapshots, events and live display commands](#websocket-events) |
+| `WS /ws/designer` | [Designer controls, RGB preview and meters](PRESETS.md#designer-api) |
+| `WS /ws/mapper` | [Camera calibration](#live-mapping), preview and capture |
 
-The area replay at `GET /api/devices/{id}/map/replay` uses `fixture_scan_v1` with a logical channel count, timestamp, outcome and indexed keyframes. Private output identities remain local. A failed finish with at least two accepted views retains observations for offline diagnosis. Run `python -m scripts.replay_mapper scan.json` to re-solve an exported scan.
+The optional [Virtual WLED interface](ARCHITECTURE.md#virtual-wled) also serves WLED JSON routes.
 
-For strands, `GET /api/displays/{id}/live/map/replay` returns a JSON attachment with `format: "live_video_sfm_v1"`, UTC `captured_at`, solver `outcome` (`solved` or `rejected`), ordered `calibration_layouts` and up to 36 decoded `keyframes`. Each keyframe contains `burst`, `aspect` and raw address observations (`index`, `u`, `v`, `conf`). The export omits device IDs and camera images. HTTP 404 means there is no target or saved scan. HTTP 409 means the file is unreadable or incompatible with the current strand order or wiring. See [offline replay](../CONTRIBUTING.md#replay-a-live-scan).
+## Device registration and discovery
+
+The `drivers` array in `GET /api/drivers`, `GET /api/info` and WebSocket snapshots
+describes the registry captured by this runtime. An empty array means no drivers
+are enabled. Each entry has a stable `name`, display `label`, a `discoverable` flag,
+top-level registration `fields` and nested `options`. Use `name` as the submitted
+`driver`. Fields include a name, label, kind, required flag and optional inclusive
+integer bounds (`minimum` and `maximum`). A null `options` permits a JSON object
+subject to the host's validator. An empty list means no driver options. Omit
+`options` for built-ins. The catalog contains no device settings or credentials.
+Device capabilities come from the registered output and can vary by device.
+
+For a host running the [panel driver example](../apps/server/README.md#register-a-custom-driver), post
+`{"driver":"panel","device_id":"wall","options":{"width":64}}` to `/api/devices`.
+The engine validates and persists the entry just as it does at startup. Use a
+stable ID for application drivers. For virtual devices the server generates an ID when omitted.
+For an H6870, post `{"ip":"192.168.1.50"}` with the actual strand address.
+A matching address reuses the existing device and a supplied ID is a suggestion. The response includes `device` and `devices`. Driver options stay out
+of snapshots. Use public error messages in validators and keep secrets in the host.
+
+For a discoverable driver, post its name (for example `{"driver":"h6870"}`) to `/api/discover` to scan just that provider, or send
+an empty body or `{}` to scan all enabled providers. An unsupported provider
+returns HTTP 400 without scanning. The response includes the complete inventory,
+including previously registered devices.
+
+## Inventory and displays
+
+With the virtual demo running, send these requests once in order. Devices and displays persist in the [data directory](ARCHITECTURE.md#runtime-and-storage).
+
+| Request | JSON body |
+| --- | --- |
+| `POST /api/devices` | `{"driver":"virtual","device_id":"strip","pixel_count":12}` |
+| `PATCH /api/devices/strip` | `{"name":"Strip","reverse":true}` |
+| `POST /api/devices/reorder` | `{"device_ids":["tree","strip"]}` |
+| `GET /api/displays` | Read the current `revision` for the next request |
+| `POST /api/displays` | `{"revision":"current-revision","name":"Combined tree","assembly":{"device_ids":["tree","strip"],"arrangement":"interleaved"}}` |
+
+Substitute the returned `display_id` for `{id}` in `POST /api/displays/{id}/live/command`. Send `{"effect":"3D: Double Helix"}` to animate 512 pixels. Send `{"stop_effect":true}` to the same endpoint to stop.
+
+Deleting an assembled display keeps the strands. Deleting a device removes it from assemblies and drops any that become empty. Devices listed in startup configuration return on the next launch. See [editable settings](PYTHON.md#devices-and-displays).
 
 ## Light commands
 
-Send the same direct command body to a device or an assembled display. Check the target's `capabilities` before exposing white temperature or onboard scenes.
+Send the same direct command body to a device or a complete display. Check the target's `capabilities` before exposing white temperature or onboard scenes.
 
 | Field | Value |
 | --- | --- |
@@ -120,6 +217,24 @@ X and Y range from −1 to 1 and Z from 0 to 1. Success returns the updated map 
 
 To identify a light on an idle device with editable positions, post `{"revision":"revision-from-map","index":0}` to `/api/devices/{id}/identify`. Use the zero-based index in the map. This sends a white highlight with all other channels on the same device dark for about 1.2 seconds. The engine then restores its last known state unless another command has taken control. Success returns `{"ok":true}`. A stale map or active stream returns 409. Invalid input returns 400 and device communication failures return 502. This operation does not edit positions.
 
+### Live mapping
+
+The [mapping guide](MAPPING.md) covers camera movement, the flashing patterns and the review process. The examples below use placeholder IDs for physical lights.
+
+For an editable multi-output area, check `placement.fixture_scan` and `placement.stale` in the device map. Send `{"type":"start_fixtures","device_id":"…","revision":"…"}` to `/ws/mapper` only after the user starts a scan. This flashes the idle area for up to two minutes. The sequence uses logical channel order and the same codebook and keyframe messages as the tree. Send an increasing nonnegative `burst` with each frame. Finish releases the lights and returns `{"type":"draft","map":…}`. No positions are saved by finishing.
+
+The draft includes the original `revision`, `captures_used` and `channels` in logical order. Each row has an index, accepted view count, ray angle in degrees, median reprojection error as a percentage of image height and either a local XYZ `point` or a null point with a reason. Keep previous positions for unresolved channels. After review use the [layout endpoint](#display-geometry) with the exact original revision. A new scan, cancel or disconnect releases the previous session. A manual command takes priority.
+
+For a saved space send `{"type":"start_space_scan","space_id":"…","revision":"…","reference":"display:tree","height_m":2.1}`. Use the space catalog revision and one member display ID. Measure its vertical span from the lowest to the highest light. The scan requires idle, complete outputs with distinct local positions. All members flash together. Finish returns a draft with `placements`, `quality` per display, `space_id` and the original revision. Preview and save with the ordinary space endpoints. Only placements change. Download the last observation set with `GET /api/spaces/{id}/scan`. Its `space_scan_v1` models use anonymous indices in membership order.
+
+The browser sends `{"type":"start","display_id":"display:tree"}` on `/ws/mapper`. Use the full display ID. The server replies with `started` and the codebook before forwarding timing and preview events. Send `keyframe` for each decoded view, `set_speed` to change the slot interval and `finish` to solve and save. A new `start` or `cancel` releases the previous scan before acknowledging the request. The [runtime session](../packages/engine/src/govee_h6870_engine/engine/live_calibration.py) owns the beacon timing, lease and map checks for both the WebSocket and embedded Python clients.
+
+A `preview_status` with `reason: "camera_path"` warns about a sudden change in camera position. A later `preview_3d` clears the warning. A rejected final solve leaves the active map unchanged.
+
+The area replay at `GET /api/devices/{id}/map/replay` uses `fixture_scan_v1` with a logical channel count, timestamp, outcome and indexed keyframes. Private output identities remain local. A failed finish with at least two accepted views retains observations for offline diagnosis. Run `python -m scripts.replay_mapper scan.json` to re-solve an exported scan.
+
+For strands, `GET /api/displays/{id}/live/map/replay` returns a JSON attachment with `format: "live_video_sfm_v1"`, UTC `captured_at`, solver `outcome` (`solved` or `rejected`), ordered `calibration_layouts` and up to 36 decoded `keyframes`. Each keyframe contains `burst`, `aspect` and raw address observations (`index`, `u`, `v`, `conf`). The export omits device IDs and camera images. HTTP 404 means there is no target or saved scan. HTTP 409 means the file is unreadable or incompatible with the current strand order or wiring. See [offline replay](../CONTRIBUTING.md#replay-a-live-scan).
+
 ## Logical displays
 
 `GET /api/displays` reads the engine's display catalog. Fetch it on demand. Geometry stays out of the regular device status feed.
@@ -152,7 +267,7 @@ Replace with `PUT /api/displays/{id}` using the same fields. Delete with `DELETE
 
 ### Build a display from whole devices
 
-To keep a tree connected to its live strand layouts and joint camera map, send the following fields to `POST /api/displays`. Use the ordered device IDs from the catalog. Drivers without stable output IDs can participate as whole devices. For these displays the catalog returns an empty `outputs` list. Only the ordered devices are saved, and frame positions resolve from the current layout at playback.
+To keep a tree connected to its live strand layouts and joint camera map, send the following fields to `POST /api/displays`. Use the ordered local device IDs from the catalog. Replace `lower` and `upper` with your IDs. Drivers without stable output IDs can participate as whole devices. For these displays the catalog returns an empty `outputs` list. The assembly stores device IDs, arrangement and offsets. The engine resolves frame positions from the current layout at playback.
 
 ```json
 {"revision":"catalog-revision","name":"Tree","assembly":{"device_ids":["lower","upper"],"arrangement":"stacked"}}
@@ -180,7 +295,7 @@ An unknown display returns 404. A stale display revision or competing playback r
 
 `GET /api/spaces` lists `spaces` and available `displays`, including automatic displays for whole devices. Each choice lists its sample `count`, number of `missing` outputs and IDs of `conflicts` that would select the same outputs. A saved space keeps its ordered `display_ids` even if a display disappears. An `issue` explains a broken selection. Choose replacements or delete the space.
 
-Create with `POST /api/spaces` using the revision from this endpoint. For example, with virtual devices registered as `tree` and `strip`, send
+Use `POST /api/spaces` with the current space revision. This example uses the `tree` and `strip` devices from [the inventory walkthrough](#inventory-and-displays).
 
 ```json
 {"revision":"space-catalog-revision","name":"Front yard","display_ids":["device:tree","device:strip"]}
@@ -249,54 +364,13 @@ Send `DELETE /api/spaces/playback` with `{"session_id":"space:…"}` to stop the
 
 ### Sendspin playback
 
-When the application has Sendspin enabled and a server URL, `GET /api/spaces` includes `"sendspin"` in `audio_sources`. Use `POST /api/spaces/playback` with `audio_source` and an effect from `music_effects`. The same selection and partial-device consent rules apply. For example, to follow Sendspin across two displays, send
+When the application has Sendspin enabled and a server URL, `GET /api/spaces` includes `"sendspin"` in `audio_sources`. Use `POST /api/spaces/playback` with `audio_source` and an effect from `music_effects`. The same selection and partial-device consent rules apply. This example follows Sendspin across two displays.
 
 ```json
 {"revision":"space-catalog-revision","display_ids":["device:tree","device:strip"],"effect":"Bass Pulse","audio_source":"sendspin","origin_id":"device:tree","speed_mps":3}
 ```
 
 The response starts in `waiting`. This reserves the selection against other manual starts without opening device streams. Disjoint armed sessions receive the same input and render their own effects. The session progresses through `starting` to `playing` when the bridge delivers audio. Release or timeout moves through `pausing` back to `waiting` with the same session ID. Frame counts accumulate across songs. Stop with the usual session-specific DELETE, even while waiting. An unavailable source or disabled device policy returns 409. Invalid origins or incompatible effect options return 400. Omit `audio_source` when submitting a synthetic preview.
-
-## Device registration and discovery
-
-The `drivers` array in `GET /api/drivers`, `GET /api/info` and WebSocket snapshots
-describes the registry captured by this runtime. An empty array means no drivers
-are enabled. Each entry has a stable `name`, display `label`, a `discoverable` flag,
-top-level registration `fields` and nested `options`. Use `name` as the submitted
-`driver`. Fields include a name, label, kind, required flag and optional inclusive
-integer bounds (`minimum` and `maximum`). A null `options` permits a JSON object
-subject to the host's validator. An empty list means no driver options. Omit
-`options` for built-ins. The catalog contains no device settings or credentials.
-Device capabilities come from the registered output and can vary by device.
-
-For a host running the [panel driver example](../apps/server/README.md#register-a-custom-driver), post
-`{"driver":"panel","device_id":"wall","options":{"width":64}}` to `/api/devices`.
-The engine validates and persists the entry just as it does at startup. Use a
-stable ID for application drivers. For virtual devices the server generates an ID when omitted.
-For an H6870, post `{"ip":"192.168.1.50"}` with the actual strand address.
-A matching address reuses the existing device and a supplied ID is a suggestion. The response includes `device` and `devices`. Driver options stay out
-of snapshots. Use public error messages in validators and keep secrets in the host.
-
-For a discoverable driver, post its name (for example `{"driver":"h6870"}`) to `/api/discover` to scan just that provider, or send
-an empty body or `{}` to scan all enabled providers. An unsupported provider
-returns HTTP 400 without scanning. The response includes the complete inventory,
-including previously registered devices.
-
-## Inventory and displays
-
-With the virtual demo running, send these requests once in order. Devices and displays persist in the [data directory](ARCHITECTURE.md#runtime-and-storage).
-
-| Request | JSON body |
-| --- | --- |
-| `POST /api/devices` | `{"driver":"virtual","device_id":"shelf","pixel_count":12}` |
-| `PATCH /api/devices/shelf` | `{"name":"Shelf","reverse":true}` |
-| `POST /api/devices/reorder` | `{"device_ids":["desk","shelf"]}` |
-| `GET /api/displays` | Read the current `revision` for the next request |
-| `POST /api/displays` | `{"revision":"current-revision","name":"Tree","assembly":{"device_ids":["desk","shelf"],"arrangement":"interleaved"}}` |
-
-Substitute the returned `display_id` for `{id}` in `POST /api/displays/{id}/live/command`. Send `{"effect":"3D: Double Helix"}` to animate 49 pixels. Send `{"stop_effect":true}` to the same endpoint to stop.
-
-Deleting an assembled display keeps the strands. Deleting a device removes it from assemblies and drops any that become empty. Devices listed in startup configuration return on the next launch. See [editable settings](PYTHON.md#devices-and-displays).
 
 ## Sendspin
 
@@ -314,7 +388,7 @@ A stale revision or invalid setting returns 400. Reload before retrying. Unknown
 
 Each targeted stream uses its own renderer. At a visualizer stream boundary, a playing destination keeps its writers open for up to 650 ms for the next track. An explicit group stop, pause or disconnect skips this delay. A shared space takes precedence over its member displays, and an explicit playback request takes precedence over automatic music. An invalid or incomplete layout cannot silently take over the rest of a device. `sync_source: "sendspin_targets"` admits only coordinated Sendspin, including explicitly armed selections. `off` blocks automatic sources.
 
-`BridgeServices.status()` returns the current public `sendspin` and `wled` objects. The HTTP host uses these for `/api/info` and every WebSocket snapshot. Between snapshots the bridges publish `sendspin_status` and `wled_status` changes, including stream timeouts and changes to WLED listeners. Pairing tokens are available only through the dedicated `GET /api/sendspin` response.
+`BridgeServices.status()` returns the current public `sendspin` and `wled` objects. The HTTP host uses these for `/api/info` and every WebSocket snapshot. Between snapshots the bridges publish `sendspin_status` and `wled_status` changes, including stream timeouts and changes to WLED listeners. For the original whole-engine client, only `GET /api/sendspin` includes its private pairing token. Use the destination-specific pairing route for displays and spaces.
 
 `POST /api/sendspin` accepts a JSON object with optional integer `latency_ms` and boolean `reconnect` fields. The bridge clamps latency to −500 through 2000 ms. Invalid input returns HTTP 400 before applying either change. A stopped runtime returns HTTP 503.
 
@@ -358,7 +432,7 @@ Replace the full inventory on each snapshot. For a `live_display_update`, upsert
 Connect to `ws://127.0.0.1:8099/ws` for the virtual demo. After the initial snapshot, send a JSON text message to change brightness.
 
 ```json
-{"type":"display_command","display_id":"device:desk","data":{"brightness":47}}
+{"type":"display_command","display_id":"device:tree","data":{"brightness":47}}
 ```
 
 Watch for state updates or an `error` message. There is no separate success acknowledgement. Send `{"type":"ping"}` for a `pong` reply.

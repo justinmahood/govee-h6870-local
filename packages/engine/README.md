@@ -29,7 +29,8 @@ continue to include the driver.
 Run `python examples/standalone_engine.py` from the checkout to render and
 stream a double helix. Run `python -E -P examples/rgb_output.py` to register a
 custom driver and check the bytes it writes. Both examples use virtual or
-in-memory outputs.
+in-memory outputs. The [driver walkthrough](https://github.com/justinmahood/wavefront/blob/main/docs/EXTENDING.md#add-a-driver)
+shows how to adapt the transport, register the factory and map individual outputs.
 
 ## Run a virtual strand
 
