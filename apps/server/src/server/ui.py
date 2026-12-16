@@ -51,6 +51,11 @@ async def handle_home(_req: web.Request) -> web.Response:
     return await _serve_asset("home.html", "text/html")
 
 
+async def handle_next(_req: web.Request) -> web.Response:
+    """Read-only Control development page, independent of the launch routes."""
+    return await _serve_asset("current.html", "text/html")
+
+
 async def handle_static(req: web.Request) -> web.Response:
     filename = req.match_info["filename"]
     if "/" in filename or "\\" in filename or ".." in filename or "\x00" in filename:
@@ -67,5 +72,6 @@ def attach_ui(app: web.Application) -> None:
         web.get("/", handle_index),
         web.get("/home", handle_home),
         web.get("/advanced", handle_advanced),
+        web.get("/next", handle_next),
         web.get("/static/{filename}", handle_static),
     ])

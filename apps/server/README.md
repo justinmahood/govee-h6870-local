@@ -13,6 +13,16 @@ wavefront-server --help
 
 Follow the [virtual tree walkthrough](../../docs/STANDALONE.md#try-a-virtual-tree) for a complete configuration. Both `python -m wavefront.server` and the legacy `python -m wavefront.engine.server` use the same application factory.
 
+## Review the new Control page
+
+Open `/next` on a running server. This development page reads the engine state without sending light commands. The existing launch, Home and Advanced routes are unchanged. Select a display or Space from the heading or the desktop list. Copy the URL to reopen the same full target ID, for example `/next?target=device%3Atree`.
+
+Use a second client with the [virtual tree](../../docs/STANDALONE.md#try-a-virtual-tree) to start or interrupt playback. **View Space** follows the current owner. Back returns to the selected display. Output details show the driver on each device. A previous effect that can return is listed separately. A removed selection stays unavailable until you choose another one.
+
+**Virtual output** uses sampled RGB frames from up to four virtual devices. **Saved layout** shows geometry only, including for physical devices and when reduced motion is enabled. The map uses the latest saved coordinates. A running program can still have earlier placements or membership.
+
+Run `node --test tests/test_current_state.js` for ownership, reconnect, geometry and ingress checks. Install Chrome or set `CHROME_BIN` to include the browser journey.
+
 ## Register a custom driver
 
 A Python host can supply its own registry. This example registers an RGB panel that uses memory for output. The server advertises the **Panel width** field to the Web UI, validates it before opening a device and saves it with the device configuration. Use an empty data directory and stop any other server on port 8099 first.

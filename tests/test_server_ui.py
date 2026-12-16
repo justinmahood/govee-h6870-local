@@ -57,6 +57,22 @@ class TestServerUI(AioHTTPTestCase):
             self.assertEqual(await response.read(), (STATIC_DIR / name).read_bytes())
         self.assertEqual((await self.client.get("/static/home.html")).status, 404)
 
+    async def test_current_state_is_an_opt_in_page_with_relative_assets(self):
+        page = await self.client.get("/next?target=space%3Aholiday")
+        self.assertEqual(page.content_type, "text/html")
+        self.assertEqual(page.headers["Cache-Control"], "no-cache")
+        html = await page.text()
+        self.assertEqual(html, (STATIC_DIR / "current.html").read_text(encoding="utf-8"))
+        self.assertNotIn("./static/home.js", html)
+        self.assertNotIn("./static/app.js", html)
+        for name in ("current.css", "control.js", "home_stage.js", "current_state.js",
+                     "current_connection.js", "current_stage.js", "current.js"):
+            with self.subTest(asset=name):
+                self.assertIn(f"./static/{name}", html)
+                response = await self.client.get(f"/static/{name}")
+                self.assertEqual(response.status, 200)
+                self.assertEqual(await response.read(), (STATIC_DIR / name).read_bytes())
+
     async def test_ui_does_not_install_engine_routes(self):
         for path in ("/api/info", "/ws", "/json", "/static/missing.js", "/static/index.html"):
             with self.subTest(path=path):
