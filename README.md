@@ -4,9 +4,11 @@
 
 [Mix Govee and Hue](docs/USER_GUIDE.md#combine-govee-and-hue) · [Try the demo](#run-standalone) · [Home Assistant](#run-with-home-assistant) · [Supported lights](#supported-lights) · [Add drivers and effects](docs/EXTENDING.md) · [API and Python](#build-with-wavefront) · [Docs](docs/README.md)
 
-**Using Home Assistant?** Run Wavefront Engine as an app on Home Assistant OS or on a separate host. The optional HACS integration lets you control a whole display as one light in dashboards and automations. [Upgrade notes](docs/HOME_ASSISTANT.md#upgrading-an-existing-installation)
+**Using Home Assistant?** Run Wavefront Engine as an app on Home Assistant OS or on a separate host. The optional [HACS integration][wavefront-hacs] lets you control a whole display as one light in dashboards and automations. [Upgrade notes](docs/HOME_ASSISTANT.md#upgrading-an-existing-installation)
 
-[![Add the engine app repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)][wavefront-app] [![Open Wavefront in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)][wavefront-hacs] [![Add the Wavefront integration](https://my.home-assistant.io/badges/config_flow_start.svg)][wavefront-integration]
+[![Add the engine app repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)][wavefront-app] [![Add the Wavefront integration](https://my.home-assistant.io/badges/config_flow_start.svg)][wavefront-integration]
+
+**Using Music Assistant?** [Link a display or 3D space to a speaker or playback group](docs/USER_GUIDE.md#choose-lights-from-music-assistant) through Sendspin. Choose **Bass Pulse** to send each beat across the room or **Album Pulse** to light it in colors from the album cover.
 
 ## The Wavefront stack
 
@@ -14,7 +16,7 @@
 
 Your own apps can use the same [documented REST and WebSocket API](docs/API.md) as the Wavefront UI and the Home Assistant integration.
 
-[Music Assistant](docs/USER_GUIDE.md#choose-lights-from-music-assistant) can drive a visualizer across several brands of lights in one room. With xLights, you can [export the layout](docs/MAPPING.md#export-or-reset-a-map), sequence the show there and [send the finished frames back](docs/USER_GUIDE.md#connect-an-external-sender) over DDP. Both paths use the same device drivers.
+For an xLights show, [export the layout from Wavefront](docs/MAPPING.md#export-or-reset-a-map), build your sequence in xLights and [send the finished frames back](docs/USER_GUIDE.md#connect-an-external-sender) over DDP. The same drivers handle incoming frames and Wavefront’s own effects.
 
 [Explore the connections](docs/ARCHITECTURE.md#the-wavefront-stack) · [Open the full-size diagram](docs/images/wavefront-stack.svg)
 
