@@ -1,7 +1,7 @@
 ARG BUILD_FROM=python:3.12-alpine
 FROM ${BUILD_FROM}
 
-ARG GOVEE_H6870_REF=5005dfd16a5e3426a9a79380501c659190cd48d2
+ARG GOVEE_H6870_REF=33a261c64e6dd7c772132af6405a86cd0b3c2547
 WORKDIR /opt/h6870
 
 RUN apk add --no-cache python3 py3-pip py3-cryptography \
