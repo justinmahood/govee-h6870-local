@@ -18,7 +18,11 @@
   let palettes = [];
   // A faster /info reply can render an empty picker before the first
   // inventory snapshot. Resolve the requested target only against that snapshot.
-  let selectedId = new URLSearchParams(location.search).get('target');
+  const MISSING_SELECTION = Symbol('missing');
+  const rawTarget = new URLSearchParams(location.search).get('target');
+  let selectedId = rawTarget === '' || rawTarget === 'device:'
+    ? MISSING_SELECTION
+    : rawTarget?.startsWith('device:') ? rawTarget.slice(7) : rawTarget;
   let inventoryReady = false;
   let wsConnected = false;
   let yawDragging = false;
@@ -117,6 +121,7 @@
   }
 
   function currentDev() {
+    if (typeof selectedId !== 'string') return null;
     return liveDisplays.find(d => d.id === selectedId) || devices.find(d => d.id === selectedId) || null;
   }
 
@@ -400,7 +405,7 @@
       liveMapper.cancel();
     }
     if (tabName === 'mapper') loadCurrentMap();
-    if (tabName === 'displays') displays.open(selectedId, display?.id);
+    if (tabName === 'displays') displays.open(typeof selectedId === 'string' ? selectedId : null, display?.id);
     else if (prevTab === 'displays') displays.stop();
     if (tabName === 'spaces') spaces.open(display);
     else if (prevTab === 'spaces') spaces.stop();
@@ -539,7 +544,7 @@
   function selectStrand(devId) {
     if (!devId || devId === selectedId) return;
     if (positionEditor.dirty && !window.confirm('Discard unsaved light positions and switch displays?')) {
-      $('devSelect').value = selectedId;
+      $('devSelect').value = typeof selectedId === 'string' ? selectedId : '';
       return;
     }
     flushYaw();
@@ -694,11 +699,14 @@
       row.querySelector('.sm-del').onclick = async () => {
         const dev = devices.find(d => d.id === did);
         if (!window.confirm(`Remove "${dev ? dev.name : did}" from the engine?`)) return;
+        const wasSelected = selectedId === did;
         try {
           const res = await api(`./api/devices/${encodeURIComponent(did)}`, null, 'DELETE');
           if (res.error) { $('addDevStatus').textContent = res.error; return; }
           devices = res.devices || [];
-          if (selectedId === did) selectedId = devices[0] ? devices[0].id : null;
+          if (selectedId === did || (wasSelected && selectedId === MISSING_SELECTION)) {
+            selectedId = devices[0] ? devices[0].id : null;
+          }
           $('addDevStatus').textContent = `Removed ${dev ? dev.name : did}.`;
           renderStrandManagement(true);
           renderUI();
@@ -818,6 +826,7 @@
     if (validIds.size) {
       selectedId = prev || devices[0]?.id || liveDisplays[0].id;
       if (!validIds.has(selectedId)) {
+        if (inventoryReady) selectedId = MISSING_SELECTION;
         // A stale deep link or a removed display must not retarget live output.
         const missing = new Option('Choose a display', '');
         missing.disabled = true;
@@ -826,8 +835,8 @@
       } else {
         sel.value = selectedId;
       }
-    } else if (inventoryReady) {
-      selectedId = null;
+    } else if (inventoryReady && selectedId !== null) {
+      selectedId = MISSING_SELECTION;
     }
 
     const d = currentDev();
@@ -852,6 +861,17 @@
       $('powerLabel').textContent = 'OFF';
       $('btnStopEffect').disabled = true;
       $('btnExitScene').disabled = true;
+      $('pillMapText').textContent = 'No display';
+      $('pillMap').className = 'pill-btn';
+      $('pillMapDot').className = 'dot';
+      if ($('desGeoTag')) $('desGeoTag').textContent = 'No display';
+      const talkBadge = $('talkStatusBadge');
+      if (talkBadge) talkBadge.style.display = 'none';
+      $('syncSourceHint').textContent = '';
+      $('paletteStudio')?.classList.remove('active-type5');
+      ['streamChips', 'paletteChips', 'musicChips', 'syncSourceGroup', 'sceneList'].forEach(id => {
+        $(id)?.querySelectorAll('.selected').forEach(el => el.classList.remove('selected'));
+      });
       return;
     }
 
@@ -1504,8 +1524,9 @@
         spaces.refreshPlayback();
         driverSetup.update(msg.drivers, true);
         if (msg.version) engineInfo.version = msg.version;
-        devices = msg.live_displays.filter(d => d.kind === 'device').map(controlTarget);
-        liveDisplays = msg.live_displays.filter(d => d.kind === 'assembly');
+        const liveRows = Array.isArray(msg.live_displays) ? msg.live_displays : [];
+        devices = liveRows.filter(d => d && typeof d === 'object' && d.kind === 'device').map(controlTarget);
+        liveDisplays = liveRows.filter(d => d && typeof d === 'object' && d.kind === 'assembly');
         inventoryReady = true;
         streamEffects = msg.stream_effects || [];
         musicVisualizers = msg.music_visualizers || [];
@@ -1542,16 +1563,22 @@
       } else if (msg.type === 'space_playback_update') {
         spaces.refreshPlayback();
       } else if (msg.type === 'live_displays_update') {
+        if (!Array.isArray(msg.live_displays)) return;
+        const rows = msg.live_displays.filter(d => d && typeof d === 'object');
         if (msg.scope === 'device') {
-          devices = msg.live_displays.map(controlTarget);
+          devices = rows.map(controlTarget);
           renderStrandManagement(true);
         } else if (msg.scope === 'assembly') {
-          liveDisplays = msg.live_displays;
+          liveDisplays = rows;
+        } else {
+          return;
         }
         renderUI();
         displays.changed();
       } else if (msg.type === 'live_display_update') {
+        if (!msg.display || typeof msg.display !== 'object') return;
         const row = controlTarget(msg.display);
+        if (row.kind !== 'device' && row.kind !== 'assembly') return;
         const isDevice = row.kind === 'device';
         const targets = isDevice ? devices : liveDisplays;
         const catalogKey = isDevice ? deviceCatalogKey : displayCatalogKey;
