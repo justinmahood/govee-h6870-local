@@ -58,6 +58,9 @@ def hue_environment(data: Path, incoming: Path) -> dict[str, str]:
 
 if __name__ == "__main__":
     # The base image's init process can clear Docker's environment before CMD.
+    revision = Path(__file__).with_name("revision")
+    if revision.is_file():
+        os.environ["WAVEFRONT_REVISION"] = revision.read_text().strip()
     data = Path(os.environ.get("H6870_DATA_DIR", "/data"))
     os.environ.update(hue_environment(data, Path("/config/.hue-provision")))
     main()

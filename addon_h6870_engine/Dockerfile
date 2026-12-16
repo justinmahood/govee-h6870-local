@@ -1,7 +1,7 @@
 ARG BUILD_FROM=python:3.12-alpine
 FROM ${BUILD_FROM}
 
-ARG GOVEE_H6870_REF=main
+ARG GOVEE_H6870_REF=84fe5536581a1607166fa363a1a1dce579793f34
 WORKDIR /opt/h6870
 
 RUN apk add --no-cache python3 py3-pip py3-cryptography \
@@ -15,6 +15,8 @@ COPY . /tmp/h6870_ctx
 RUN if [ -f /tmp/h6870_ctx/pyproject.toml ] || [ -d /tmp/h6870_ctx/govee_h6870 ] || [ -d /tmp/h6870_ctx/apps ]; then \
       pip3 install --no-cache-dir --no-deps --break-system-packages /tmp/h6870_ctx; \
     else \
+      echo "$GOVEE_H6870_REF" | grep -Eq '^[a-f0-9]{40}$' && \
+      printf '%s' "$GOVEE_H6870_REF" > /opt/h6870/revision && \
       pip3 install --no-cache-dir --no-deps --break-system-packages \
         "https://github.com/justinmahood/wavefront/archive/${GOVEE_H6870_REF}.tar.gz"; \
     fi \

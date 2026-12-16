@@ -1,6 +1,7 @@
 """Catalog fields shared by HTTP and WebSocket snapshots."""
 
 from dataclasses import asdict
+import os
 from typing import Any
 
 from .. import __version__ as VERSION
@@ -28,6 +29,7 @@ async def catalog_fields(runtime: EngineRuntime, *, all_scenes: bool) -> dict[st
     presets = await runtime.preset_catalog()
     fields: dict[str, Any] = {
         "version": VERSION,
+        "source_revision": os.environ.get("WAVEFRONT_REVISION"),
         "drivers": driver_catalog(runtime),
         "palettes": list(PALETTES),
         "custom_presets": presets["presets"],

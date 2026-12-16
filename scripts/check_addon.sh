@@ -20,10 +20,11 @@ done
 # Exercise the base image's real init and CMD, including their environment.
 container="$("${run[@]}" --detach --tmpfs /data "$image")"
 trap '"$runtime" stop --time=5 "$container" >/dev/null 2>&1 || true' EXIT
-"$runtime" exec -i "$container" python3 -I - <<'PY'
+"$runtime" exec -i "$container" python3 -I - "${2:-}" <<'PY'
 from importlib.metadata import version
 import json
 import time
+import sys
 from urllib.request import urlopen
 
 base = "http://127.0.0.1:8099"
@@ -37,6 +38,7 @@ for _ in range(60):
 else:
     raise SystemExit("Wavefront did not start with the default container command")
 assert info["version"] == version("govee-h6870")
+assert info["source_revision"] == (sys.argv[1] or None), info["source_revision"]
 assert {d["name"] for d in info["drivers"]} == {"h6870", "virtual"}
 with urlopen(base + "/", timeout=2) as response:
     assert b"Wavefront" in response.read()

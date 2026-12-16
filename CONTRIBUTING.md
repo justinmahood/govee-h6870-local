@@ -12,11 +12,19 @@ Use the [standalone demo](docs/STANDALONE.md#try-a-virtual-tree) to follow a gui
 
 ## Release checks
 
-For an application release, use the same version in `pyproject.toml`, `govee_h6870/__init__.py`, `addon_h6870_engine/config.yaml` and `custom_components/govee_h6870/manifest.json`. Refresh `uv.lock` with `uv lock`. The five libraries in `packages/` have independent versions.
+Cut an application release from a clean checkout of the selected commit with Python 3.11+, Git and an authenticated GitHub CLI. Use a beta number such as `0.4.0b1` or a final version such as `0.4.0`.
 
-[Release checks](.github/workflows/release-checks.yml) run on pull requests and pushes to main. They check the version, server and browser tests, isolated installs of all six distributions, the installed app image and the integration against Home Assistant Core. The Core job fails if the suite is empty or skips a test. Running it separately keeps Core's pinned dependencies out of the server environment. The workflow does not publish packages or deploy to a host.
+```bash
+python3 scripts/release.py prepare 0.4.0b1 --note "Describe the change and any upgrade steps."
+# Wait for Release checks on codex/release-0.4.0b1.
+python3 scripts/release.py publish 0.4.0b1
+```
 
-For the app image, a staged checkout supplies the source. Supervisor's app-only build fetches the archive at `GOVEE_H6870_REF` (default `main`). Both builds check that the installed server version matches the app manifest. Use a commit SHA for `GOVEE_H6870_REF` when reproducing an archived release.
+Preparation creates and pushes a release branch. The first commit sets the app, package, lockfile, HACS manifest and app changelog. The second pins the Dockerfile to that source commit. The five libraries in `packages/` have independent versions. Run `publish` on the same branch. It requires successful checks for the exact commit, refuses to move a tag and creates a GitHub release with generated notes. Beta tags are prereleases. Never merge beta preparation branches into main.
+
+[Release checks](.github/workflows/release-checks.yml) run on pull requests and pushes to main and release branches. They check the version, server and browser tests, isolated installs of all six distributions, the installed app image and the integration against Home Assistant Core. The Core job fails if the suite is empty or skips a test. Running it separately keeps Core's pinned dependencies out of the server environment. The workflow does not publish packages or deploy to a host.
+
+The staged development build uses the checkout. Release checks also build the Supervisor app from its directory alone on release branches. That build downloads the exact GitHub source commit in `GOVEE_H6870_REF`. Both builds check the installed version against the app manifest. The API reports the pinned SHA as `source_revision` in `/api/info` for released builds and null for local builds.
 
 ## Development workspace
 
