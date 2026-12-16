@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable
 
 from ..rendering import PALETTES, Point3D, RGB
+from ..rendering.audio_features import AudioState
 from ..rendering.composer import ComposedEffectRenderer, EffectPreset
 from ..rendering.geometry import effect_coordinates, rotate_points_z
 from ..rendering.spatial import STREAM_EFFECTS, traveling_wave
@@ -86,6 +87,7 @@ class Animation:
         self.speed_mps = speed_mps
         self.name = preset.name if preset else effect
         self._geometry: list[Point3D] = []
+        self._composed: ComposedEffectRenderer | None = None
         if effect == WAVE:
             speed = 1.0 if speed_mps is None else speed_mps
             if type(speed) not in (int, float) or not 0 < speed <= 100:
@@ -96,11 +98,8 @@ class Animation:
         elif speed_mps is not None:
             raise ValueError("Only Wave takes a speed in meters per second")
         elif preset:
-            composed = ComposedEffectRenderer(preset)
-            self._geometry = geometry = effect_coordinates(points)
-            self._render = lambda t: composed.render(
-                geometry, t, palette=self.style.colors, speed_pct=self.style.speed,
-            )
+            self._composed = ComposedEffectRenderer(preset)
+            self._geometry = effect_coordinates(points)
         elif isinstance(effect, str) and effect in STREAM_EFFECTS:
             self._geometry = geometry = list(points) if effect in ("3D: Spin", "3D: Rings") else effect_coordinates(points)
             self._render = STREAM_EFFECTS[effect](geometry, lambda: self.style.speed, lambda: self.style.colors)
@@ -113,8 +112,18 @@ class Animation:
         self._geometry[:] = (rotated if self.effect in ("3D: Spin", "3D: Rings")
                              else effect_coordinates(rotated))
 
-    def __call__(self, t: float) -> list[RGB]:
+    @property
+    def accepts_audio(self) -> bool:
+        return self._composed is not None
+
+    def sample(self, t: float, audio: AudioState | None = None) -> list[RGB]:
+        if self._composed is not None:
+            return self._composed.render(self._geometry, t, palette=self.style.colors,
+                                         speed_pct=self.style.speed, audio=audio)
         return self._render(t)
+
+    def __call__(self, t: float) -> list[RGB]:
+        return self.sample(t)
 
 
 class LocalAnimation:

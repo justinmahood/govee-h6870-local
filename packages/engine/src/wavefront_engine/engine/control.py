@@ -50,7 +50,7 @@ class Run:
         actions = []
         if self.kind != "playback" or self.worker._state in ("starting", "playing", "waiting", "pausing"):
             actions.append("stop")
-            if self.kind == "stream" or (self.kind == "playback" and not self.worker.source.coordinated):
+            if self.kind == "stream" or (self.kind == "playback" and self.worker.editable):
                 actions.append("edit")
         return actions
 
@@ -205,8 +205,8 @@ class ControlCoordinator:
                     for key in ("stop_effect", "effect", "scene"):
                         payload.pop(key, None)
                 elif cmd.keys() & editing:
-                    if run.worker.source.coordinated:
-                        raise LayoutConflictError("Change music effects on their Sendspin destination")
+                    if not run.worker.editable:
+                        raise LayoutConflictError("This playback does not accept animation edits")
                     run.worker.edit_controls(cmd)
                     for key in editing:
                         payload.pop(key, None)

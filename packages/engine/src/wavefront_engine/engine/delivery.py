@@ -14,6 +14,7 @@ from ..rendering.audio import AudioState, SpatialMusicRenderer
 from ..rendering.spatial import EffectRenderer
 from .animations import Animation, WAVE
 from .pacing import FramePacer
+from .programs import Program
 from .streaming import FrameDeliveryError, FrameStats, StreamEvent, StreamRunner
 
 if TYPE_CHECKING:
@@ -24,9 +25,9 @@ if TYPE_CHECKING:
 class Timeline:
     """Sample once per tick on demand. A late driver always gets the latest frame."""
 
-    def __init__(self, render: EffectRenderer | SpatialMusicRenderer, fps: int, *,
+    def __init__(self, render: EffectRenderer | Program, fps: int, *,
                  clock: Callable[[], float] = time.monotonic) -> None:
-        self._render = render
+        self._program = render if isinstance(render, Program) else Program(lambda t, _: render(t))
         self._fps = fps
         self._clock = clock
         self._lock = threading.Lock()
@@ -35,20 +36,21 @@ class Timeline:
         self._frame: Frame = ()
         self._audio: AudioState | None = None
 
+    @property
+    def deadline(self) -> float | None:
+        duration = self._program.duration
+        return None if duration is None else self._origin + duration
+
     def push(self, audio: AudioState, now: float) -> None:
         with self._lock:
-            assert isinstance(self._render, SpatialMusicRenderer)
-            # AudioInput already detached the packet. Retain only the newest
-            # features and timestamp beat edges before any driver handshake.
-            self._render.observe(audio, now)
+            if self._program.observe:
+                self._program.observe(audio, now - self._origin)
             self._audio = audio
 
     def reset(self, *, keep_stream: bool = False) -> None:
         with self._lock:
-            assert isinstance(self._render, SpatialMusicRenderer)
-            self._render.reset()
-            # Writers still sample during a short gap. Keep the palette but
-            # discard beat edges, spectrum and pulses from the previous song.
+            if self._program.reset:
+                self._program.reset()
             if keep_stream and self._audio is not None:
                 self._audio = AudioState(album_colors=self._audio.album_colors)
             else:
@@ -57,16 +59,17 @@ class Timeline:
 
     def set_animation(self, render: Animation) -> None:
         with self._lock:
-            if isinstance(self._render, Animation) and self._render.effect == render.effect != WAVE:
-                self._render.style = render.style
+            previous = self._program.animation
+            if previous and previous.effect == render.effect != WAVE:
+                previous.style = render.style
             else:
-                self._render = render
+                self._program = Program.effect(render)
                 self._origin = self._clock()
             self._tick = -1
 
     def set_music_renderer(self, render: SpatialMusicRenderer) -> None:
         with self._lock:
-            self._render = render
+            self._program = Program.music(render)
             self._tick = -1
 
     def sample(self) -> Frame:
@@ -74,11 +77,10 @@ class Timeline:
             now = self._clock()
             tick = int((now - self._origin) * self._fps)
             if tick != self._tick:
-                if isinstance(self._render, SpatialMusicRenderer):
-                    assert self._audio is not None
-                    self._frame = self._render.render(self._audio, now)
-                else:
-                    self._frame = self._render(tick / self._fps)
+                # Timestamped edges can arrive inside this tick. Rounding back
+                # before an already observed beat would suppress the first pulse.
+                elapsed = now - self._origin if self._program.observe else tick / self._fps
+                self._frame = self._program.sample(elapsed, self._audio)
                 self._tick = tick
             return self._frame
 
@@ -99,7 +101,7 @@ class Output:
 class FrameSession:
     """Each output pulls its own slots from the same sampled tick. No frame queue."""
 
-    def __init__(self, render: EffectRenderer | SpatialMusicRenderer, outputs: list[Output], *,
+    def __init__(self, render: EffectRenderer | Program, outputs: list[Output], *,
                  clock: Callable[[], float]) -> None:
         self._outputs = outputs
         self._lock = threading.RLock()

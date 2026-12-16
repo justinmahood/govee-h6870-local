@@ -9,6 +9,7 @@ import re
 from typing import Any
 from uuid import uuid4
 
+from ..rendering import Point3D
 from ..rendering.audio import SpatialMusicRenderer
 from ..rendering.composer import EffectPreset, SyntheticAudioGenerator
 from ..rendering.geometry import SpaceTransform
@@ -18,6 +19,7 @@ from .displays import (
     OutputRoutes, display_definitions, resolve_displays,
 )
 from .placement import LayoutConflictError
+from .programs import Geometry
 
 
 @dataclass(frozen=True, slots=True)
@@ -37,6 +39,12 @@ class PlaybackPlan(DisplayPlan):
 
     transforms: tuple[SpaceTransform, ...]
     presets: tuple[tuple[str, EffectPreset], ...] = field(default=(), repr=False, compare=False)
+
+    local_points: tuple[Point3D, ...] = field(default=(), repr=False)
+
+    @property
+    def geometry(self) -> Geometry:
+        return Geometry(self.local_points or self.points, self.points, self.spans)
 
     def layout(self) -> dict:
         return {"revision": self.revision, "points": self.points,
@@ -125,7 +133,7 @@ def _place(plan: DisplayPlan, placements: dict, revision: str) -> PlaybackPlan:
             transform = SpaceTransform((x, 0, 1 if span.stop - span.start == 1 else 0))
         transforms.append(transform)
         points.extend(transform.place(plan.points[span]))
-    return PlaybackPlan(revision, tuple(points), plan.spans, plan.routes, tuple(transforms))
+    return PlaybackPlan(revision, tuple(points), plan.spans, plan.routes, tuple(transforms), local_points=plan.points)
 
 
 def _definition(raw: dict) -> dict:

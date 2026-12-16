@@ -20,6 +20,7 @@ from .device_manager import ManagedDevice
 from .displays import bind_outputs
 from .pacing import FramePacer
 from .placement import LayoutConflictError
+from .programs import Program, TimedProgram
 from .sources import PlaybackSettings, PlaybackSource
 from .spaces import WAVE, DisplaySelection, PlaybackPlan, SpaceStore
 from .streaming import StreamEvent, StreamRunner
@@ -32,11 +33,19 @@ _MUSIC_RETRY_DELAYS = (0.05, 0.10, 0.20, 0.40, 0.60)
 
 class _Session(FrameSession):
     def __init__(self, spaces: SpaceStore, source: FrameSource, plan: PlaybackPlan, outputs: list[Output],
-                 render: Animation | SpatialMusicRenderer,
+                 render: Animation | SpatialMusicRenderer | TimedProgram,
                  origin_id: str | None, style: dict | None, target_id: str | None) -> None:
         self.device_ids = frozenset(o.device.id for o in outputs)
         self._manager = spaces.displays.manager
-        super().__init__(render, outputs, clock=time.monotonic)
+        if isinstance(render, TimedProgram):
+            program = render.bind(plan.geometry)
+        elif isinstance(render, Animation):
+            program = Program.effect(render)
+        else:
+            program = Program.music(render)
+        super().__init__(program, outputs, clock=time.monotonic)
+        self._timer: threading.Timer | None = None
+        self.editable = program.animation is not None
         self._edits = threading.Lock()
         self.done = threading.Event()
         self.finished_at = 0
@@ -48,8 +57,12 @@ class _Session(FrameSession):
         self._error: str | None = None
         self._plan = plan
         self._origin_id = origin_id
-        settings = (PlaybackSettings(render.effect, render.name, render.style, render.speed_mps)
-                    if isinstance(render, Animation) else self._music_settings(render, origin_id, style))
+        if isinstance(render, TimedProgram):
+            settings = PlaybackSettings(render.name, render.name, EffectStyle(), None)
+        elif isinstance(render, Animation):
+            settings = PlaybackSettings(render.effect, render.name, render.style, render.speed_mps)
+        else:
+            settings = self._music_settings(render, origin_id, style)
         self.playback = PlaybackSource(target_id, self.device_ids,
                                        all(len(pairs) == count for _, count, pairs in plan.routes), settings)
         self.source = replace(source, playback=self.playback)
@@ -66,8 +79,8 @@ class _Session(FrameSession):
             return self._set_animation(effect, speed_mps, style)
 
     def _set_animation(self, effect: str, speed_mps: float | None, style: dict | None) -> dict:
-        if self.source.coordinated:
-            raise ValueError("Change music effects on their Sendspin destination")
+        if not self.editable:
+            raise ValueError("This playback does not accept animation edits")
         render = self._plan.renderer(effect, speed_mps=speed_mps, style=style)
         with self._lock:
             if self._state not in ("starting", "playing"):
@@ -138,8 +151,20 @@ class _Session(FrameSession):
             for output in self._outputs:
                 output.device._control_changed.set()
 
+    def _expire(self) -> None:
+        # The callback belongs to this admission. A late callback can never
+        # stop a replacement on the same selection.
+        with self._lock:
+            if not self.done.is_set() and self._state != "stopping":
+                self._cancel()
+
     def start(self) -> dict:
         with self._lock:
+            deadline = self._timeline.deadline
+            if deadline is not None:
+                self._timer = threading.Timer(max(0, deadline - time.monotonic()), self._expire)
+                self._timer.daemon = True
+                self._timer.start()
             if self.source.coordinated:
                 self._publish("waiting")
                 self._paused.set()
@@ -230,6 +255,9 @@ class _Session(FrameSession):
             self._timeline.reset()
             self._publish("waiting")
             return
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer = None
         self._manager.control.retire(self)
         self._publish("failed" if self._error else "stopped")
         self.finished_at = monotonic_ns()
@@ -244,6 +272,9 @@ class _Session(FrameSession):
                 self._cancel(f"Playback failed on {device.name}")
 
         def inactive() -> bool:
+            deadline = self._timeline.deadline
+            if deadline is not None and time.monotonic() >= deadline:
+                self._expire()
             if self.source.coordinated:
                 with self._lock:
                     if time.monotonic() - self._last_audio > _AUDIO_TIMEOUT:
@@ -354,7 +385,7 @@ class SpacePlayback:
             if not session.done.is_set() and not session.device_ids.isdisjoint(devices):
                 raise LayoutConflictError("Another playback session is using some of these lights")
 
-    def start(self, key: str, selection: DisplaySelection | str | dict, revision: str, effect: str,
+    def start(self, key: str, selection: DisplaySelection | str | dict, revision: str, effect: str | TimedProgram,
               speed_mps: float | None, blackout_unselected: bool, audio_source: str | None,
               origin_id: str | None, style: dict | None = None) -> dict:
         if not isinstance(revision, str) or not revision:
@@ -369,7 +400,12 @@ class SpacePlayback:
         if audio_source is None:
             if origin_id is not None:
                 raise ValueError("A pulse origin requires a music effect")
-            render = plan.renderer(effect, speed_mps=speed_mps, style=style)
+            if isinstance(effect, TimedProgram):
+                if speed_mps is not None:
+                    raise ValueError("A timed program defines its own speed")
+                render = effect
+            else:
+                render = plan.renderer(effect, speed_mps=speed_mps, style=style)
             source = FrameSource("space", key, override="stream")
         elif audio_source == "sendspin":
             render = plan.music_renderer(effect, speed_mps=speed_mps, origin_id=origin_id, style=style)
