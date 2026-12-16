@@ -6,6 +6,7 @@ const test = require('node:test');
 const vm = require('node:vm');
 
 const browser = vm.createContext({});
+vm.runInContext(fs.readFileSync(require.resolve('../apps/server/src/server/static/control.js'), 'utf8'), browser);
 const script = require.resolve('../apps/server/src/server/static/light_commands.js');
 vm.runInContext(fs.readFileSync(script, 'utf8'), browser);
 
@@ -19,6 +20,30 @@ function setup() {
   });
   return { ...commands, view };
 }
+
+test('reclaim feedback survives a redraw but expires on reselection or a newer command', async () => {
+  const { takeControl, send, view, updateTargets } = setup();
+  const data = { target_id: 'pair', control_session_id: 'music', if_control: 'observed' };
+  view.post = async (path, body) => {
+    assert.equal(path, './api/control/take');
+    assert.equal(body, data);
+    return { local: 'reclaimed', departure: 'unconfirmed' };
+  };
+  await takeControl(data);
+  updateTargets(['pair']);
+  assert.match(view.alert, /confirm departure/);
+  updateTargets(['pair'], 'new-music');
+  assert.equal(view.alert, '');
+  let finish;
+  view.post = () => new Promise(resolve => { finish = resolve; });
+  const pending = takeControl(data);
+  view.post = async () => ({ error: 'Power failed' });
+  await send({ on: false });
+  finish({ local: 'reclaimed', departure: 'confirmed' });
+  await pending;
+  updateTargets(['pair']);
+  assert.equal(view.alert, 'Power failed');
+});
 
 test('rejection restores the selected controls and retry clears the message', async () => {
   const { send, view } = setup();

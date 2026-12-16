@@ -142,6 +142,8 @@ class SendspinVisualizerBridge:
         self._stop = False
         self._client: Any = None
         self._group_id: str | None = None
+        self._previous_group: str | None = None
+        self._departure: asyncio.Future[bool] | None = None
         self._interval = 0
         self._ended = False
         self._new_selection = False
@@ -268,10 +270,22 @@ class SendspinVisualizerBridge:
         if (not self.connected or client is not self._client or self._group_id != group
                 or interval != self._interval or not hasattr(client, "send_leave")):
             return False
-        await client.send_leave()
-        # Group updates in 13.x do not include a member list. A successful
-        # socket write alone cannot confirm a transition to a solo group.
-        return False
+        # Arm before the write. group/update may arrive before send_leave
+        # returns. The engine bounds the entire operation, including this wait.
+        if not group or self._departure is not None:
+            return False
+        receipt = self._departure = asyncio.get_running_loop().create_future()
+        try:
+            await client.send_leave()
+            return await receipt
+        finally:
+            if self._departure is receipt:
+                self._departure = None
+
+    def _finish_departure(self, confirmed: bool) -> None:
+        receipt, self._departure = self._departure, None
+        if receipt is not None and not receipt.done():
+            receipt.set_result(confirmed)
 
     async def _deliver_destination(self, channel: Any) -> None:
         if self._new_selection:
@@ -386,6 +400,11 @@ class SendspinVisualizerBridge:
     async def _disconnect(self, client: Any) -> None:
         # Queued frames must no longer be accepted while disconnect() yields.
         self._client = None
+        self._finish_departure(False)
+        # Keep the previous ID for replay detection only. This connection
+        # cannot authorize a leave on behalf of a later connection.
+        if self._group_id:
+            self._previous_group, self._group_id = self._group_id, None
         self._new_selection = False
         self._interval += 1
         self.connected = False
@@ -401,7 +420,12 @@ class SendspinVisualizerBridge:
         pb = getattr(payload, "playback_state", None)
         pb_val = getattr(pb, "value", str(pb)).lower() if pb is not None else ""
         group = getattr(payload, "group_id", None)
-        changed = bool(group and self._group_id and self._group_id != group)
+        previous = self._group_id or self._previous_group
+        changed = bool(group and previous and previous != group)
+        # The server moves a departing member to a fresh stopped group.
+        # This proves exit from the observed group, not a membership count.
+        if changed or pb_val == "paused" or (self._ended and pb_val == "playing"):
+            self._finish_departure(changed and pb_val == "stopped")
         if group:
             self._group_id = group
         if self.target_id and (changed or (self._ended and pb_val == "playing")):
@@ -507,8 +531,8 @@ class SendspinVisualizerBridge:
                 client.add_group_update_listener(current(self._on_group_update))
                 client.add_disconnect_listener(disconnected.set)
 
-                await client.connect(self.url)
                 self._client = client
+                await client.connect(self.url)
                 self.connected = True
                 self.server_name = getattr(client.server_info, "name", "Music Assistant")
                 await self._refresh_paired_state()

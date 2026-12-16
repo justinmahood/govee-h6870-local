@@ -194,6 +194,39 @@ class SendspinTargetsTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotEqual(lamp._owner, ctrl["control_session_id"])
             client.send_leave.assert_awaited_once()
 
+    async def test_departure_requires_a_different_stopped_group_on_the_same_connection(self):
+        async with TestClient(TestServer(create_app(self.config))) as web:
+            await self.catalog(web)
+            await asyncio.sleep(0)
+            bridge = self.clients["device:lamp"]
+            client = bridge._client
+
+            def update(group, state):
+                bridge._on_group_update(SimpleNamespace(group_id=group, playback_state=state))
+
+            for group, state, expected in (("fresh", "stopped", True), ("other", "playing", False),
+                                           ("group", "paused", False), ("other", "paused", False)):
+                with self.subTest(group=group, state=state):
+                    update("group", "playing")
+                    # A reply may arrive while the transport is still flushing.
+                    client.send_leave = AsyncMock(side_effect=lambda: update(group, state))
+                    async with asyncio.timeout(1):
+                        result = await bridge._leave(client, "group", bridge._interval)
+                    self.assertIs(result, expected)
+                    client.send_leave.assert_awaited_once()
+
+            update("group", "playing")
+            sent = asyncio.Event()
+            client.send_leave = AsyncMock(side_effect=sent.set)
+            task = asyncio.create_task(bridge._leave(client, "group", bridge._interval))
+            async with asyncio.timeout(1):
+                await sent.wait()
+                update("group", "stopped")
+                self.assertFalse(task.done())
+                await bridge._disconnect(client)
+                update("fresh", "stopped")
+                self.assertFalse(await task)
+
     async def test_raced_departure_and_reconnect_cannot_leave_a_new_group_or_replay_audio(self):
         async with TestClient(TestServer(create_app(self.config))) as web:
             await self.catalog(web)

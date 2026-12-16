@@ -855,7 +855,8 @@
     }
 
     const d = currentDev();
-    lightCommands.updateTargets([...devices, ...liveDisplays].map(targetApiBase));
+    lightCommands.updateTargets([...devices, ...liveDisplays].map(targetApiBase),
+      d?.control?.mode === 'external' ? d.control.control_session_id : null);
     renderStrandStrip();
     renderStrandManagement();
     renderDiagnostics(d);
@@ -1241,16 +1242,9 @@
     const d = currentDev();
     const take = takeControlRequest(d?.control, liveId(d));
     if (take) {
-      const alert = $('commandError');
       $('btnStopEffect').disabled = true;
-      try {
-        alert.textContent = takeControlMessage(await api('./api/control/take', take));
-      } catch {
-        alert.textContent = 'Could not reach Wavefront. Refresh to check who has control.';
-      } finally {
-        alert.hidden = false;
-        renderUI();
-      }
+      await lightCommands.takeControl(take);
+      renderUI();
       return;
     }
     if (d && d.mode === 'designer' && desSendToTree) {

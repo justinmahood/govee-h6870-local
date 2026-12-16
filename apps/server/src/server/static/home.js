@@ -42,7 +42,9 @@
     return binary ? new Uint8Array(await res.arrayBuffer()) : res.json();
   }
 
-  function notice(message) {
+  let reclaimedSession;
+  function notice(message, session) {
+    reclaimedSession = session;
     get('notice').hidden = !message;
     get('notice').querySelector('span').textContent = message || '';
   }
@@ -69,6 +71,8 @@
       ]);
       if (token !== statusRequest) return;
       status = { devices: inventory.devices, displayStates: inventory.display_states, playback, music };
+      if (reclaimedSession && external()?.mode === 'external' &&
+          external().control_session_id !== reclaimedSession) notice('');
       connected(true);
       if (catalog && music && (music.display_revision !== catalog.display_revision ||
           (signature && target()?.signature !== signature))) {
@@ -521,7 +525,8 @@
     render();
     try {
       const result = await request(path, body, method);
-      if (path === 'control/take') notice(takeControlMessage(result));
+      if (path === 'control/take') notice(takeControlMessage(result),
+        result.local === 'reclaimed' ? body.control_session_id : undefined);
       if (method === 'PUT') musicRevision = result.revision;
       if (body.rgb) dirty = false;
       if (method !== 'DELETE' && (result.session_id || path.endsWith('/live/command') && !body.stop_effect)) {

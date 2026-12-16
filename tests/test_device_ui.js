@@ -1082,6 +1082,7 @@ function homeTransport(editDisplays = false) {
       return json(layout);
     }
     if (body) writes.push({ url, body, method: options.method });
+    if (url.endsWith('/control/take')) return json({local: 'reclaimed', departure: 'unconfirmed'});
     if (editDisplays && url.includes('/displays')) {
       if (window.conflict) return {ok: false, status: 409, json: async () => ({error: 'Layout changed'})};
       if (window.missingTree) return {ok: false, status: 404, json: async () => ({error: 'Display not found'})};
@@ -1156,6 +1157,11 @@ async function exerciseSharedControls() {
     await wait(() => !el('stop').disabled);
     check(writes.at(-1).url === './api/control/take' && writes.at(-1).body.if_control === 'guard' &&
       writes.at(-1).body.control_session_id === 'owner' && writes.at(-1).body.target_id === key, 'Guarded reclaim');
+    check(!el('notice').hidden && el('notice').textContent.includes('confirm departure'), 'Report the leave outcome');
+    treeControls.control.control_session_id = 'reselected';
+    refresh();
+    await wait(() => el('notice').hidden);
+    check(el('stop').textContent === 'Take control', 'New music selection must replace a successful reclaim');
     treeControls.control.owner_target_id = 'space:test';
     refresh();
     await wait(() => el('stop').hidden);
