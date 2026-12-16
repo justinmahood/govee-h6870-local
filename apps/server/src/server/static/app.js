@@ -18,7 +18,9 @@
   let palettes = [];
   // A faster /info reply can render an empty picker before the first
   // inventory snapshot. Resolve the requested target only against that snapshot.
-  let selectedId = new URLSearchParams(location.search).get('target');
+  const MISSING_SELECTION = Symbol('missing');
+  const rawTarget = new URLSearchParams(location.search).get('target');
+  let selectedId = rawTarget?.startsWith('device:') && rawTarget.length > 7 ? rawTarget.slice(7) : rawTarget;
   let inventoryReady = false;
   let wsConnected = false;
   let yawDragging = false;
@@ -117,6 +119,7 @@
   }
 
   function currentDev() {
+    if (typeof selectedId !== 'string') return null;
     return liveDisplays.find(d => d.id === selectedId) || devices.find(d => d.id === selectedId) || null;
   }
 
@@ -400,7 +403,7 @@
       liveMapper.cancel();
     }
     if (tabName === 'mapper') loadCurrentMap();
-    if (tabName === 'displays') displays.open(selectedId, display?.id);
+    if (tabName === 'displays') displays.open(typeof selectedId === 'string' ? selectedId : null, display?.id);
     else if (prevTab === 'displays') displays.stop();
     if (tabName === 'spaces') spaces.open(display);
     else if (prevTab === 'spaces') spaces.stop();
@@ -539,7 +542,7 @@
   function selectStrand(devId) {
     if (!devId || devId === selectedId) return;
     if (positionEditor.dirty && !window.confirm('Discard unsaved light positions and switch displays?')) {
-      $('devSelect').value = selectedId;
+      $('devSelect').value = typeof selectedId === 'string' ? selectedId : '';
       return;
     }
     flushYaw();
@@ -818,6 +821,7 @@
     if (validIds.size) {
       selectedId = prev || devices[0]?.id || liveDisplays[0].id;
       if (!validIds.has(selectedId)) {
+        if (inventoryReady) selectedId = MISSING_SELECTION;
         // A stale deep link or a removed display must not retarget live output.
         const missing = new Option('Choose a display', '');
         missing.disabled = true;
@@ -852,6 +856,17 @@
       $('powerLabel').textContent = 'OFF';
       $('btnStopEffect').disabled = true;
       $('btnExitScene').disabled = true;
+      $('pillMapText').textContent = 'No display';
+      $('pillMap').className = 'pill-btn';
+      $('pillMapDot').className = 'dot';
+      if ($('desGeoTag')) $('desGeoTag').textContent = 'No display';
+      const talkBadge = $('talkStatusBadge');
+      if (talkBadge) talkBadge.style.display = 'none';
+      $('syncSourceHint').textContent = '';
+      $('paletteStudio')?.classList.remove('active-type5');
+      ['streamChips', 'paletteChips', 'musicChips', 'syncSourceGroup', 'sceneList'].forEach(id => {
+        $(id)?.querySelectorAll('.selected').forEach(el => el.classList.remove('selected'));
+      });
       return;
     }
 
