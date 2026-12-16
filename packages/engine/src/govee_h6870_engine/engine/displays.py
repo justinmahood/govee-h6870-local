@@ -100,7 +100,7 @@ def _source(device: ManagedDevice) -> dict[str, Any]:
 def _sources(manager: DeviceManager) -> tuple[list[dict], list[dict]]:
     with manager._state_lock:
         devices = {d.id: _source(d) for d in manager.ordered_devices()}
-        groups = []
+        assemblies = []
         for display in manager.ordered_displays():
             with display._state_lock:
                 layout = display.layout_snapshot()
@@ -113,13 +113,13 @@ def _sources(manager: DeviceManager) -> tuple[list[dict], list[dict]]:
                     "offsets": {k: list(v) for k, v in display.offsets.items()},
                 }
                 row["has_joint_camera_map"] = display.has_joint_camera_map
-                groups.append(row)
-    return list(devices.values()), groups
+                assemblies.append(row)
+    return list(devices.values()), assemblies
 
 
 def display_definitions(catalog: dict) -> dict[str, dict]:
     """Resolve IDs against the same live and saved geometry as the display list."""
-    return {row["id"]: row for key in ("devices", "groups", "displays") for row in catalog[key]}
+    return {row["id"]: row for key in ("devices", "displays") for row in catalog[key]}
 
 
 def _routing_sources(devices: list[dict], assemblies: list[dict]) -> tuple[list[dict], list[dict]]:
@@ -146,21 +146,21 @@ def _routing_sources(devices: list[dict], assemblies: list[dict]) -> tuple[list[
     return list(routed.values()), rows
 
 
-def _items(devices: list[dict], groups: list[dict], saved: list[dict]) -> list[dict]:
+def _items(devices: list[dict], assemblies: list[dict], saved: list[dict]) -> list[dict]:
     """Build the small display list used by playback, spaces and music.
 
     Source describes where geometry is edited. It never changes the display
     identity or redirects an existing reference to a different coordinate set.
     """
-    devices, groups = _routing_sources(devices, groups)
+    devices, assemblies = _routing_sources(devices, assemblies)
     sizes = {d["device_id"]: len(d["points"]) for d in devices}
     bindings = {output: d["device_id"] for d in devices for output in d["outputs"]}
-    grouped = {frozenset(d["outputs"]) for d in groups}
+    assembled_outputs = {frozenset(d["outputs"]) for d in assemblies}
     covered: set[str] = set()
     owners: dict[str, list[str]] = {}
     conflicts: dict[str, set[str]] = {}
     items = []
-    for source, rows in (("device", devices), ("group", groups), ("saved", saved)):
+    for source, rows in (("device", devices), ("assembly", assemblies), ("saved", saved)):
         for row in rows:
             key = row["id"]
             conflicts[key] = set()
@@ -181,7 +181,7 @@ def _items(devices: list[dict], groups: list[dict], saved: list[dict]) -> list[d
             items.append({"id": key, "name": row["name"], "kind": row["kind"], "source": source,
                           "count": len(row["points"]), "automatic": source != "saved",
                           "device_ids": list(counts), "missing": missing, "complete": complete,
-                          "primary": source != "saved" or frozenset(row["outputs"]) not in grouped})
+                          "primary": source != "saved" or frozenset(row["outputs"]) not in assembled_outputs})
             if "assembly" in row:
                 a = row["assembly"]
                 items[-1].update(
@@ -239,13 +239,13 @@ class DisplayStore:
     def _read(self) -> list[dict]:
         return self.manager.display_file.read().fixed
 
-    def _catalog(self, devices: list[dict], groups: list[dict], rows: list[dict]) -> dict:
-        revision = catalog_digest([self._generation, devices, groups, rows])
+    def _catalog(self, devices: list[dict], assemblies: list[dict], rows: list[dict]) -> dict:
+        revision = catalog_digest([self._generation, devices, assemblies, rows])
         available = {key for device in devices for key in device["outputs"]}
         saved = [{**row, "missing": [i for i, key in enumerate(row["outputs"]) if key not in available]}
                  for row in rows]
-        return {"revision": revision, "items": _items(devices, groups, saved),
-                "devices": devices, "groups": groups, "displays": saved,
+        return {"revision": revision, "items": _items(devices, assemblies, saved),
+                "devices": devices, "displays": [*assemblies, *saved],
                 "preview_effects": list(PREVIEW_EFFECTS), "preview_fps": PREVIEW_FPS,
                 "playback_effects": [WAVE, *PREVIEW_EFFECTS], "wave_effect": WAVE,
                 "palettes": {k: [list(c) for c in v] for k, v in PALETTES.items()},
@@ -269,11 +269,11 @@ class DisplayStore:
         with self._lock, manager._state_lock:
             target = manager.displays.get(key) if key else None
             previous = target.assembly if target else None
-            devices, groups = _sources(manager)
+            devices, assemblies = _sources(manager)
             rows = self._read()
-            if revision != catalog_digest([self._generation, devices, groups, rows]):
+            if revision != catalog_digest([self._generation, devices, assemblies, rows]):
                 raise LayoutConflictError("Displays or outputs changed. Reload before saving.")
-            if key is not None and (not target or not any(row["id"] == key for row in groups)):
+            if key is not None and (not target or not any(row["id"] == key for row in assemblies)):
                 raise KeyError(key)
             if target is None:
                 if values is None:
@@ -299,14 +299,14 @@ class DisplayStore:
     def edit(self, revision: str, display_id: str | None, values: dict | None) -> dict:
         if not isinstance(revision, str) or not revision:
             raise ValueError("Provide the display catalog revision")
-        if isinstance(display_id, str) and display_id.startswith("group:"):
+        if isinstance(display_id, str) and display_id.startswith("assembly:"):
             return self._edit_assembly(revision, display_id, values)
         if display_id is None and isinstance(values, dict) and "assembly" in values:
             return self._edit_assembly(revision, None, values)
         with self._lock:
-            devices, groups = _sources(self.manager)
+            devices, assemblies = _sources(self.manager)
             rows = self._read()
-            if revision != catalog_digest([self._generation, devices, groups, rows]):
+            if revision != catalog_digest([self._generation, devices, assemblies, rows]):
                 raise LayoutConflictError("Displays or outputs changed. Reload before saving.")
             if display_id is None:
                 if values is None:
@@ -333,7 +333,7 @@ class DisplayStore:
             with self.manager.display_file.lock:
                 self.manager.display_file.write(fixed=rows)
             self._generation = uuid4().hex
-            result = self._catalog(devices, groups, rows)
+            result = self._catalog(devices, assemblies, rows)
             self.manager.broadcast("displays_update", {"revision": result["revision"]})
             return {**result, "display_id": display_id}
 
@@ -348,8 +348,11 @@ def resolve_displays(catalog: dict, ids: list[str]) -> list[dict]:
 def _resolve_routes(catalog: dict, ids: list[str]) -> tuple[list[dict], list[dict]]:
     if not isinstance(ids, list) or not ids or not all(isinstance(k, str) and k for k in ids):
         raise ValueError("Select at least one display")
-    devices, assemblies = _routing_sources(catalog["devices"], catalog["groups"])
-    choices = display_definitions({**catalog, "devices": devices, "groups": assemblies})
+    devices, assemblies = _routing_sources(
+        catalog["devices"], [d for d in catalog["displays"] if "assembly" in d],
+    )
+    choices = display_definitions(catalog)
+    choices.update((row["id"], row) for row in (*devices, *assemblies))
     selected = [choices[k] for k in ids]
     validate_unique(selected)
     for row in selected:

@@ -319,7 +319,7 @@ class TestUnifiedSpatialAndAudio(unittest.TestCase):
             {
                 "type": "live_displays_update",
                 "scope": "assembly",
-                "live_displays": [{"id": "group:g1", "kind": "assembly", "local_id": "g1"}],
+                "live_displays": [{"id": "assembly:g1", "kind": "assembly", "local_id": "g1"}],
             },
         )
 
@@ -609,7 +609,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
 
         # Designer WS streams 1500-byte (500-LED) frames for the unified group
         dws = await self.client.ws_connect("/ws/designer")
-        await dws.send_json({"type": "config", "display_id": "group:" + gid, "audio_mode": "beat_120", "paused": False})
+        await dws.send_json({"type": "config", "display_id": "assembly:" + gid, "audio_mode": "beat_120", "paused": False})
         got_1500 = False
         for _ in range(10):
             msg = await asyncio.wait_for(dws.receive(), timeout=2.0)
@@ -756,9 +756,9 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         grp.release_realtime_source("designer:late")
         await dws.close()
         await asyncio.sleep(0.08)
-        # No lingering group:<gid> lease on any member strand
+        # No lingering assembly:<gid> lease on any member strand
         for dev in mgr.ordered_devices():
-            self.assertNotEqual(dev._owner, f"group:{gid}")
+            self.assertNotEqual(dev._owner, f"assembly:{gid}")
 
         # Stale _broadcast_display after delete must not emit zombie group_update
         mgr._broadcast_display(grp)
@@ -956,13 +956,13 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
                 )
 
                 res_ent = ha_init._resolve_targets(fake_hass, types.SimpleNamespace(data={"entity_id": "light.megatree"}))
-                self.assertEqual(res_ent, [(fake_client, "group:grp_tree")])
+                self.assertEqual(res_ent, [(fake_client, "assembly:grp_tree")])
 
                 res_dev = ha_init._resolve_targets(fake_hass, types.SimpleNamespace(data={"device_id": "ha_dev_grp_1"}))
-                self.assertEqual(res_dev, [(fake_client, "group:grp_tree")])
+                self.assertEqual(res_dev, [(fake_client, "assembly:grp_tree")])
 
                 res_area = ha_init._resolve_targets(fake_hass, types.SimpleNamespace(data={"area_id": "living_room"}))
-                self.assertEqual(res_area, [(fake_client, "group:grp_tree")])
+                self.assertEqual(res_area, [(fake_client, "assembly:grp_tree")])
 
                 # Register and invoke govee_h6870.speak targeting the existing HA light entity
                 ha_init._async_register_services(fake_hass)
@@ -979,7 +979,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
                         }
                     )
                 )
-                self.assertEqual([arm["tid"] for arm in arm_calls], ["group:grp_tree"])
+                self.assertEqual([arm["tid"] for arm in arm_calls], ["assembly:grp_tree"])
                 self.assertEqual(arm_calls[0]["mood"], "santa")
                 fake_tts_ms.generate_media_source_id.assert_called_once()
                 self.assertEqual(ma_calls[0][0], "music_assistant")

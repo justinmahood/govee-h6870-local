@@ -42,7 +42,7 @@ function createSpaceSurvey({ api, capture, saved, close, configure }) {
         close();
         if (missing.source === 'device' && context.editable.has(missing.device_ids[0])) configure(missing, space.key);
         else location.href = missing.source === 'saved' ? './advanced#displays' :
-          './advanced?target=' + encodeURIComponent(missing.source === 'group' ? missing.id : missing.device_ids[0]) + '#mapper';
+          './advanced?target=' + encodeURIComponent(missing.source === 'assembly' ? missing.id : missing.device_ids[0]) + '#mapper';
       };
     }
     el('Intro').textContent = missing ?

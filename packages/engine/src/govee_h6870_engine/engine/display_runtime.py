@@ -293,7 +293,7 @@ class ManagedDisplay:
     @property
     def display_id(self) -> str:
         """The stable catalog key shared with spaces, music and output leases."""
-        return f"group:{self.id}"
+        return f"assembly:{self.id}"
 
     def _dispatch_parallel(
         self,

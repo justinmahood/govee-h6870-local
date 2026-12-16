@@ -36,7 +36,7 @@ function installTransport(failInfo) {
         points: [[-1, 0, 0.5], [1, 0, 0.5]]};
       return reply({revision: 'one', preview_effects: ['3D: Spin'], preview_fps: 15,
         devices: [{...row, id: 'device:lamps', device_id: 'lamps', labels: ['Left', 'Right']}],
-        groups: [], displays: [row], items: [{...row, source: 'saved', primary: true}]});
+        displays: [row], items: [{...row, source: 'saved', primary: true}]});
     }
     if (failInfo && url.endsWith('/api/info?inventory=displays')) {
       return { ok: false, status: 503, json: async () => ({ error: 'The engine is not running' }) };
@@ -504,14 +504,14 @@ async function exerciseDisplays() {
   }
   try {
     const fetch = window.fetch;
-    const catalog = { revision: 'one', preview_effects: ['3D: Spin'], preview_fps: 15, displays: [],
+    const catalog = { revision: 'one', preview_effects: ['3D: Spin'], preview_fps: 15,
       devices: [
         { id: 'device:area', device_id: 'area', name: 'Area', kind: 'cloud', outputs: ['lamp', 'shelf'],
           labels: ['Desk <b>Lamp</b>', 'Shelf'], points: [[0, 0, 0.5], [0, 0, 0.5]] },
         { id: 'device:tree', device_id: 'tree', name: 'Tree', kind: 'cloud', outputs: ['led'],
           labels: ['LED 1'], points: [[1, 0, 0]] },
       ],
-      groups: [{ id: 'group:all', name: 'Joint scan', outputs: ['lamp', 'shelf', 'led'],
+      displays: [{ id: 'assembly:all', assembly: {device_ids: ['area','tree']}, name: 'Joint scan', outputs: ['lamp', 'shelf', 'led'],
                  points: [[0, 0, 0], [0, 0, 0.5], [0, -1.08, 1]] }] };
     let written, preview, playbackRequest, reject = true, rejectStatus = 400, delay = null, failGet = false, gets = 0;
     window.fetch = async (url, options = {}) => {
@@ -543,13 +543,14 @@ async function exerciseDisplays() {
         if (reject) return { ok: false, status: rejectStatus, json: async () => ({ error: 'Cannot save' }) };
         catalog.revision += 'x';
         catalog.display_id = 'saved';
-        catalog.displays = options.method === 'DELETE' ? [] : [{ ...written, id: 'saved', missing: [] }];
+        catalog.displays = catalog.displays.filter(d => d.assembly);
+        if (options.method !== 'DELETE') catalog.displays.push({ ...written, id: 'saved', missing: [] });
       } else {
         gets++;
         if (failGet) return { ok: false, status: 500, json: async () => ({ error: 'Read failed' }) };
       }
-      catalog.items = [...catalog.devices, ...catalog.groups, ...catalog.displays].map(d => ({
-        id: d.id, name: d.name, source: d.device_id ? 'device' : d.id === 'saved' ? 'saved' : 'group',
+      catalog.items = [...catalog.devices, ...catalog.displays].map(d => ({
+        id: d.id, name: d.name, source: d.device_id ? 'device' : d.id === 'saved' ? 'saved' : 'assembly',
         primary: !d.device_id, count: d.points.length, missing: 0,
       }));
       return { ok: true, json: async () => structuredClone(catalog) };
@@ -617,10 +618,10 @@ async function exerciseDisplays() {
     check(el('Library').value === 'saved' && el('Name').value === 'Desk and tree', 'Discard after 409 did not reload');
     reject = false;
     el('New').click();
-    change('Source', 'group:all');
+    change('Source', 'assembly:all');
     check(boxes()[2].disabled && boxes()[1].disabled && !boxes()[0].disabled, 'Assigned lights available');
     el('All').click();
-    check(el('Sample').options.length === 1 && el('Z').value === '0', 'Group coordinates ignored');
+    check(el('Sample').options.length === 1 && el('Z').value === '0', 'Assembly coordinates ignored');
     socket.emit({ type: 'displays_update', revision: 'changed' });
     check(el('Status').textContent.includes('elsewhere') && el('Save').disabled, 'Concurrent edit ignored');
     el('Discard').click();
@@ -628,7 +629,7 @@ async function exerciseDisplays() {
     change('Library', 'saved');
     el('Delete').click();
     await tick();
-    check(written.revision === 'onex' && !catalog.displays.length && el('Delete').hidden, 'Delete failed');
+    check(written.revision === 'onex' && catalog.displays.length === 1 && !!catalog.displays[0].assembly && el('Delete').hidden, 'Delete failed');
     document.body.dataset.result = 'pass';
   } catch (err) {
     document.body.dataset.result = String(err);
@@ -941,8 +942,8 @@ async function exerciseSpaces() {
 }
 
 function homeTransport(editDisplays = false) {
-  const tree = { id: 'group:tree', primary: true, complete: true, name: 'Tree' };
-  if (editDisplays) Object.assign(tree, {source: 'group', device_ids: ['b', 'a'], has_joint_camera_map: true,
+  const tree = { id: 'assembly:tree', primary: true, complete: true, name: 'Tree' };
+  if (editDisplays) Object.assign(tree, {source: 'assembly', device_ids: ['b', 'a'], has_joint_camera_map: true,
     assembly: {device_ids: ['b', 'a'], arrangement: 'joint_camera_map', offsets: {b: [0.5, 0, 0]}}});
   const lamp = { id: 'device:lamp', primary: true, complete: true, name: 'Wall', source: 'device', device_ids: ['a'] };
   const half = { id: 'half', primary: false, complete: false, name: 'Half' };
@@ -1063,7 +1064,7 @@ async function exerciseConcurrentHome() {
     check(el('action').hidden && el('stop').hidden && !el('managePlayback').hidden &&
       el('feedback').textContent.includes('Tree') && el('feedback').textContent.includes('Wall'),
       'The overlapping space did not identify both active displays');
-    await choose('group:tree');
+    await choose('assembly:tree');
     check(el('action').textContent === 'Apply' && el('stop').dataset.session === 'started',
       'Starting the lamp lost ownership of the tree');
     el('action').click();
@@ -1280,19 +1281,19 @@ async function exerciseHome() {
       socket.onopen();
       const start = frames.at(-1);
       expect(start.type === 'start_space_scan' && start.space_id === 'test' && start.revision === 'spaces' &&
-        start.reference === 'group:tree' && start.height_m === 2.1, 'wrong space calibration');
+        start.reference === 'assembly:tree' && start.height_m === 2.1, 'wrong space calibration');
       socket.emit({type: 'preview_3d', map: {stats: {measured: 10}}});
       el('scanFinish').click();
       socket.emit({type: 'draft', map: {
         revision: 'spaces', space_id: 'test', placements: {
-          'group:tree': {position: [0, 0, 0], mirror_depth: true}, 'device:lamp': {position: [2.3, 0, 0]},
+          'assembly:tree': {position: [0, 0, 0], mirror_depth: true}, 'device:lamp': {position: [2.3, 0, 0]},
         }, quality: {
-          'group:tree': {matched: 5, median_error_m: .01}, 'device:lamp': {matched: 5, median_error_m: .02},
+          'assembly:tree': {matched: 5, median_error_m: .01}, 'device:lamp': {matched: 5, median_error_m: .02},
         },
       }});
       if (delay) return;
       await wait(() => !el('surveyReview').hidden && !el('surveySave').disabled);
-      expect(writes.length === 4 && proposed.placements['group:tree'].mirror_depth &&
+      expect(writes.length === 4 && proposed.placements['assembly:tree'].mirror_depth &&
         el('surveyMatches').textContent.includes('2.30 m'), 'space preview wrote to hardware or lost placement');
     };
     await survey();
@@ -1311,8 +1312,8 @@ async function exerciseHome() {
     await ready();
     const save = writes.pop();
     expect(save.method === 'PUT' && save.url === './api/spaces/test' && save.body.revision === 'spaces' &&
-      save.body.name === 'Test' && save.body.display_ids.join() === 'group:tree,device:lamp' &&
-      save.body.placements['group:tree'].mirror_depth && el('name').textContent === 'Test', 'space save');
+      save.body.name === 'Test' && save.body.display_ids.join() === 'assembly:tree,device:lamp' &&
+      save.body.placements['assembly:tree'].mirror_depth && el('name').textContent === 'Test', 'space save');
     await survey();
     window.stale = true;
     el('surveySave').click();
@@ -1324,7 +1325,7 @@ async function exerciseHome() {
     choose('half');
     await wait(() => el('feedback').textContent.includes('Preview only'));
     expect(el('action').disabled && el('power').disabled && el('level').disabled, 'partial device');
-    choose('group:tree');
+    choose('assembly:tree');
     await ready();
     window.stale = true;
     document.querySelector('[data-mode=color]').click();
@@ -1346,7 +1347,7 @@ async function exerciseTargetLink() {
     await new Promise(resolve => setTimeout(resolve, 10));
     window.device = { id: 'first', name: 'First strand', mode: 'off' };
     const tree = {
-      id: 'group:tree', local_id: 'tree', kind: 'assembly', name: 'Tree', on: true, mode: 'stream',
+      id: 'assembly:tree', local_id: 'tree', kind: 'assembly', name: 'Tree', on: true, mode: 'stream',
       effect: '3D: Spin', palette: 'Aurora', sync_source: 'sendspin', music_visualizer: 'Bass Pulse',
       speech_active: true, speech_mood: 'santa', arrangement: 'joint_camera_map', has_joint_camera_map: true,
       led_count: 500, member_ids: ['first'],
@@ -1364,8 +1365,8 @@ async function exerciseTargetLink() {
     socket.emit({ type: 'live_display_update', display: { id: 'fixed:1', kind: 'fixed', name: 'Fixed' } });
     byId('btnOn').click();
     await new Promise(resolve => setTimeout(resolve, 10));
-    const base = '/api/displays/group:tree/live/';
-    check(selector.value === 'group:tree' && selector.options.length === 2 &&
+    const base = '/api/displays/assembly:tree/live/';
+    check(selector.value === 'assembly:tree' && selector.options.length === 2 &&
       selector.selectedOptions[0].text.includes('New Tree') && !byId('legacyDisplays') &&
       byId('tab-scenes').classList.contains('active') &&
       controlPaths.some(url => url.endsWith(base + 'map')) && controlPaths.some(url => url.endsWith(base + 'command')),
@@ -1397,11 +1398,11 @@ async function exerciseTargetLink() {
     check(!selector.value && previous === controlPaths.length, 'recreated display silently rebound live controls');
 
     // Explicitly choosing the recreated display re-enables live control.
-    selector.value = 'group:tree';
+    selector.value = 'assembly:tree';
     selector.dispatchEvent(new Event('change'));
     byId('btnOn').click();
     await new Promise(resolve => setTimeout(resolve, 10));
-    check(selector.value === 'group:tree' && controlPaths.length > previous,
+    check(selector.value === 'assembly:tree' && controlPaths.length > previous,
       'explicit re-selection of recreated display failed');
 
     // Emptying the entire live inventory after a target was selected must not silently retarget later.
@@ -1490,7 +1491,7 @@ function homeEdgeTransport() {
     { name: 'BadMps', effect: 'Wave', style: { palette: 'Default', speed: 50, custom_colors: [] }, speed_mps: 0 },
     { name: 'ValidLook', effect: '3D: Spin', style: { palette: 'Default', speed: 60, custom_colors: [[10, 20, 30]] } },
   ]));
-  const tree = { id: 'group:tree', primary: true, complete: true, name: 'Tree' };
+  const tree = { id: 'assembly:tree', primary: true, complete: true, name: 'Tree' };
   const lamp = { id: 'device:lamp', primary: true, complete: true, name: 'Wall', source: 'device', device_ids: ['a'] };
   const spaces = [{ id: 'test', display_ids: [tree.id, lamp.id], name: 'Test' }];
   const devices = [{ id: 'a', brightness: 70, on: true, layout_revision: 'layout1' }, { id: 'b', brightness: 90, on: false }];
@@ -1783,7 +1784,7 @@ test('failed boot waits for the WebSocket driver catalog',
      browser, t => runBrowser(t, exerciseFailedBoot, true));
 
 test('a display link and live controls survive an early HTTP response and an inventory rename',
-  browser, t => runBrowser(t, exerciseTargetLink, false, 'index.html', installTransport, '?target=group%3Atree#scenes'));
+  browser, t => runBrowser(t, exerciseTargetLink, false, 'index.html', installTransport, '?target=assembly%3Atree#scenes'));
 
 test('canonical device: deep links resolve, reject malformed empty IDs, and do not silently rebind after removal', browser, t => {
   runBrowser(t, exerciseDeviceTargetLink, false, 'index.html', installTransport, '?target=device%3Atree#mapper');
@@ -1963,7 +1964,7 @@ async function exerciseDisplaySetup() {
     }
     throw Error('Waiting for Setup. ' + el('displayMessage').textContent + el('assemblyHint').textContent);
   }
-  const tree = () => el('setupDisplays').querySelector('[data-key="group:tree"]');
+  const tree = () => el('setupDisplays').querySelector('[data-key="assembly:tree"]');
   const light = id => el('assemblyLights').querySelector('[data-id="' + id + '"]');
   const ready = () => el('displayEditor').open && !el('displayFields').hidden && !el('displayFields').disabled;
   const setName = name => {
@@ -1979,7 +1980,7 @@ async function exerciseDisplaySetup() {
     await wait(ready);
     check(el('assemblyName').value === 'Tree' && order.value === 'joint_camera_map' &&
       light('b').querySelector('b').textContent === '1' && !light('b').querySelector('strong') &&
-      !el('mapAssembly').hidden && el('mapAssembly').getAttribute('href') === './advanced?target=group%3Atree#mapper',
+      !el('mapAssembly').hidden && el('mapAssembly').getAttribute('href') === './advanced?target=assembly%3Atree#mapper',
       'Lost tree or map');
     light('b').click();
     light('b').click();
@@ -1991,7 +1992,7 @@ async function exerciseDisplaySetup() {
     save.click();
     await wait(() => !el('displayEditor').open);
     const edit = writes[0];
-    check(edit.method === 'PUT' && edit.url === './api/displays/group%3Atree' &&
+    check(edit.method === 'PUT' && edit.url === './api/displays/assembly%3Atree' &&
       edit.body.revision === 'v4' && edit.body.name === 'New tree' &&
       edit.body.assembly.device_ids.join() === 'b,a' && edit.body.assembly.arrangement === 'joint_camera_map' &&
       edit.body.assembly.offsets.b[0] === 0.5, 'Lost scan, order or offsets on rename');

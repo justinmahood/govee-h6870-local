@@ -35,7 +35,7 @@ def resolve_display_id(
 
 def legacy_display(row: dict[str, Any], kind: str) -> dict[str, Any]:
     local_id = row["id"]
-    key = device_display_id(local_id) if kind == "device" else row.get("display_id") or "group:" + local_id
+    key = device_display_id(local_id) if kind == "device" else row.get("display_id") or "assembly:" + local_id
     return {**row, "id": key, "kind": kind, "local_id": local_id}
 
 

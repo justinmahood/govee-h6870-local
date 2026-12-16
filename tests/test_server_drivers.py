@@ -101,17 +101,17 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                 "name": "Pine", "revision": edited["revision"],
                 "assembly": {"device_ids": ["a", "b"], "offsets": {"a": [1, 0, 0]}},
             })).json()
-            self.assertEqual(with_offsets["groups"][0]["assembly"]["offsets"], {"a": [1.0, 0.0, 0.0]})
+            self.assertEqual(with_offsets["displays"][0]["assembly"]["offsets"], {"a": [1.0, 0.0, 0.0]})
             kept_offsets = await (await client.put(url, json={
                 "name": "Pine", "revision": with_offsets["revision"],
                 "assembly": {"device_ids": ["a", "b"]},
             })).json()
-            self.assertEqual(kept_offsets["groups"][0]["assembly"]["offsets"], {"a": [1.0, 0.0, 0.0]})
+            self.assertEqual(kept_offsets["displays"][0]["assembly"]["offsets"], {"a": [1.0, 0.0, 0.0]})
             cleared_offsets = await (await client.put(url, json={
                 "name": "Pine", "revision": kept_offsets["revision"],
                 "assembly": {"device_ids": ["a", "b"], "offsets": {}},
             })).json()
-            self.assertEqual(cleared_offsets["groups"][0]["assembly"]["offsets"], {})
+            self.assertEqual(cleared_offsets["displays"][0]["assembly"]["offsets"], {})
             fixed = await (await client.post(path, json={
                 "name": "Tip", "revision": cleared_offsets["revision"], "kind": "point",
                 "points": [[0, 0, 0]], "outputs": initial["devices"][0]["outputs"][:1],
@@ -126,9 +126,9 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await client.put(f"{path}/{fixed_id}", json=fresh_assembly)).status, 400)
             legacy, = (await (await client.get("/api/groups")).json())["groups"]
             self.assertEqual(legacy["name"], "Pine")
-            self.assertEqual("group:" + legacy["id"], catalog["display_id"])
+            self.assertEqual("assembly:" + legacy["id"], catalog["display_id"])
             removed = await client.delete(url, json={"revision": fixed["revision"]})
-            self.assertEqual((await removed.json())["groups"], [])
+            self.assertEqual([d["id"] for d in (await removed.json())["displays"]], [fixed_id])
             self.assertEqual((await (await client.get("/api/groups")).json())["groups"], [])
 
     async def test_live_control_uses_exact_display_ids_including_when_local_names_collide(self):
@@ -157,7 +157,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             row = catalog["devices"][0]
             fixed = await engine.save_display(dict(name="Fixed", kind="strip", points=row["points"],
                                                    outputs=row["outputs"]), revision=catalog["revision"])
-            for key in ("tree", "group:missing", fixed["display_id"]):
+            for key in ("tree", "assembly:missing", fixed["display_id"]):
                 base = "/api/displays/" + key + "/live"
                 self.assertEqual((await client.get(base + "/map")).status, 404)
                 self.assertEqual((await client.post(base + "/command", json={"on": False})).status, 404)

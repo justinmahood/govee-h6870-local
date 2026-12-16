@@ -643,7 +643,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
         engine = self.app[KEY_RUNTIME]
         room = await engine.create_group(name="Pair", member_ids=list(engine.devices))
         async with self.client.ws_connect("/ws/mapper") as ws, asyncio.timeout(5):
-            await ws.send_json({"type": "start", "device_id": "group:" + room.id, "slot_ms": "bad"})
+            await ws.send_json({"type": "start", "device_id": "assembly:" + room.id, "slot_ms": "bad"})
             started = await ws.receive_json()
             self.assertEqual(started["type"], "started")
             self.assertEqual(started["slot_ms"], 185)
@@ -905,7 +905,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
         keyframes = _simulate_corner_walk_keyframes(gt, num_views=5, arc_deg=90.0, seed=19)
 
         async with self.client.ws_connect("/ws/mapper") as ws:
-            await ws.send_json({"type": "start", "display_id": "group:" + gid, "slot_ms": 120})
+            await ws.send_json({"type": "start", "display_id": "assembly:" + gid, "slot_ms": 120})
             started = await ws.receive_json(timeout=5.0)
             self.assertEqual(started["type"], "started", started)
             self.assertEqual(started["led_count"], 500)
@@ -962,7 +962,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
         self.assertEqual(gmap["method"], "live_video_sfm")
         self.assertEqual(gmap["stats"]["final_reproj_p95_pct"], smap["stats"]["final_reproj_p95_pct"])
         self.assertNotIn("keyframes", gmap)
-        replay_response = await self.client.get(f"/api/displays/group:{gid}/live/map/replay")
+        replay_response = await self.client.get(f"/api/displays/assembly:{gid}/live/map/replay")
         legacy = await self.client.get(f"/api/groups/{gid}/map/replay")
         self.assertEqual(await legacy.read(), await replay_response.read())
         self.assertEqual(replay_response.status, 200)

@@ -17,7 +17,7 @@ class MusicTargetsTest(unittest.IsolatedAsyncioTestCase):
             devices=[dict(driver="virtual", device_id=k, pixel_count=3) for k in ("a", "b", "lamp")])
         self.engine = await self.enterAsyncContext(EngineRuntime(self.config))
         self.tree = await self.engine.create_group(name="MEGATREE", member_ids=["a", "b"])
-        self.key = "group:" + self.tree.id
+        self.key = "assembly:" + self.tree.id
         self.lamp = "device:lamp"
         self.ids = [self.key, self.lamp]
         result = await self.engine.save_space(dict(name="Test", display_ids=self.ids),
@@ -37,7 +37,7 @@ class MusicTargetsTest(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(channel.status()["state"], "playing", channel.status())
 
     async def test_defaults_deduplicate_copy_and_keep_space_references(self):
-        source, = (d := await self.engine.display_catalog())["groups"]
+        source, = (d := await self.engine.display_catalog())["displays"]
         copy = await self.engine.save_display(
             dict(name="XmasTree", kind="cloud", points=source["points"], outputs=source["outputs"]),
             revision=d["revision"])

@@ -55,7 +55,7 @@ def retire_area_devices(config: EngineConfig) -> None:
             offsets = {k: v for k, v in (assembly.get("offsets") or {}).items() if k in members}
             remaining.append({**assembly, membership: members, "offsets": offsets})
         else:
-            obsolete.add("group:" + assembly["id"])
+            obsolete.update(("group:" + assembly["id"], "assembly:" + assembly["id"]))
 
     spaces = read("spaces.json", {"version": 1, "spaces": []})
     if spaces.get("version") != 1 or not isinstance(spaces.get("spaces"), list):

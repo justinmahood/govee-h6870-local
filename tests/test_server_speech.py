@@ -259,7 +259,7 @@ class TestSpeechHTTP(AioHTTPTestCase):
             response = await self.client.post("/api/speech/say", json=dict(self.payload, target_id=invalid))
             self.assertEqual(response.status, 400)
         self.assertEqual((await self.client.post("/api/groups/missing/speech/arm")).status, 404)
-        for missing in ("missing", "group:missing", "device:missing"):
+        for missing in ("missing", "assembly:missing", "device:missing"):
             response = await self.client.post("/api/speech/say", json=dict(self.payload, target_id=missing))
             self.assertEqual(response.status, 404)
         self.assertFalse((await self.app[KEY_RUNTIME].devices["desk"].snapshot())["speech_active"])
@@ -340,7 +340,7 @@ class TestSpeechHTTP(AioHTTPTestCase):
         runtime = self.app[KEY_RUNTIME]
         group = await runtime.create_group(name="Room", member_ids=["desk"])
         self.ma_status = 404
-        for target_id in (group.id, "group:" + group.id):
+        for target_id in (group.id, "assembly:" + group.id):
             response = await self.client.post("/api/speech/say", json=dict(self.payload, target_id=target_id))
             self.assertEqual((await response.json())["method"], "tts.speak")
             self.assertTrue((await group.snapshot())["speech_active"])

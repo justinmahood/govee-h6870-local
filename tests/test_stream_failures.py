@@ -244,7 +244,7 @@ class TestStreamFailures(unittest.TestCase):
         self.assertEqual(self.right.mode, "color")
 
     def test_failed_writes_do_not_extend_lease_and_restore_clears_owner(self):
-        request = FrameSource("stream", "group:pair", "pair", override="stream")
+        request = FrameSource("stream", "assembly:pair", "pair", override="stream")
         def send():
             self.left.push_display_frame([(1, 2, 3)] * 250, source=request, mode="stream", label="pair")
 

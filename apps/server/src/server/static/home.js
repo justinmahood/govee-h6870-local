@@ -158,7 +158,7 @@
     navigation.update(choices, status.devices, selected);
     get('choose').setAttribute('aria-label', 'Choose lights · ' + item.name);
     signature = target()?.signature;
-    const raw = selected.source === 'device' ? selected.device_ids[0] : selected.source === 'group' ? selected.id : '';
+    const raw = selected.source === 'device' ? selected.device_ids[0] : selected.source === 'assembly' ? selected.id : '';
     const base = raw ? './advanced?target=' + encodeURIComponent(raw) : './advanced';
     for (const section of ['designer', 'scenes', 'mapper', 'controls']) {
       get(section + 'Link').href = base + '#' + (section === 'controls' ? 'control' : section);
@@ -367,7 +367,7 @@
     get('positionOpen').textContent = selected.space ? 'Scan space' : 'Layout';
     get('positionOpen').disabled = unavailable;
     get('scenesLink').hidden = navigation.page !== 'control' || savedOnly || mode !== 'color' ||
-      !(single || selected.source === 'group') || !devices.every(d => d.capabilities?.onboard_scenes);
+      !(single || selected.source === 'assembly') || !devices.every(d => d.capabilities?.onboard_scenes);
     placement.sync(status.devices);
     const row = target();
     const music = mode === 'music';

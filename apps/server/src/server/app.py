@@ -109,7 +109,7 @@ async def _command_body(request: web.Request) -> Any:
 
 
 def _speech_target(runtime: EngineRuntime, target_id: str) -> RuntimeTarget | None:
-    if target_id.startswith(("device:", "group:")):
+    if target_id.startswith(("device:", "assembly:")):
         return runtime.display_target(target_id)
     groups = runtime.groups
     if target_id:
@@ -289,7 +289,7 @@ def create_app(
         key = req.match_info["id"]
         kind = live_kind(req)
         if kind != "display":
-            key = f"{kind}:{key}"
+            key = ("device:" if kind == "device" else "assembly:") + key
         return runtime.display_target(key)
 
     async def handle_map(req: web.Request) -> web.Response:

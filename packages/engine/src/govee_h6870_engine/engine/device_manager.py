@@ -1542,7 +1542,7 @@ class _LegacyGroups(Mapping[str, ManagedDisplay]):
     def __getitem__(self, key: str) -> ManagedDisplay:
         if not isinstance(key, str):
             raise KeyError(key)
-        display = self._displays.get("group:" + key)
+        display = self._displays.get("assembly:" + key)
         if display is None:
             raise KeyError(key)
         return display
@@ -1984,7 +1984,7 @@ class DeviceManager:
             gid = slugify_id(str(row.get("id") or row.get("name") or ""))
             while gid != (normalized := slugify_id(gid)):
                 gid = normalized
-            if not gid or "group:" + gid in self.displays:
+            if not gid or "assembly:" + gid in self.displays:
                 continue
             name = str(row.get("name") or "").strip()[:80] or gid
             if not isinstance(row.get(membership), list):
@@ -2039,7 +2039,7 @@ class DeviceManager:
         stem = slugify_id(raw)[:80].rstrip("_") or "grp_canvas"
         gid = stem
         idx = 2
-        while "group:" + gid in self.displays:
+        while "assembly:" + gid in self.displays:
             suffix = f"_{idx}"
             gid = stem[:80 - len(suffix)].rstrip("_") + suffix
             idx += 1
@@ -2113,7 +2113,7 @@ class DeviceManager:
     def update_group(self, group_id: str, changes: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(group_id, str):
             raise KeyError(group_id)
-        display_id = "group:" + group_id
+        display_id = "assembly:" + group_id
         try:
             return self.update_display(display_id, changes)
         except KeyError as exc:
@@ -2124,7 +2124,7 @@ class DeviceManager:
     def remove_group(self, group_id: str) -> list[dict[str, Any]]:
         if not isinstance(group_id, str):
             raise KeyError(group_id)
-        display_id = "group:" + group_id
+        display_id = "assembly:" + group_id
         try:
             return self.remove_display(display_id)
         except KeyError as exc:

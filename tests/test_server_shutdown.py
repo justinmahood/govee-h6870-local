@@ -95,7 +95,7 @@ class TestServerShutdown(AioHTTPTestCase):
         engine = self.app[KEY_RUNTIME]
         await engine.create_group(name="Room", member_ids=["desk"], group_id="room")
         paths = ["/api/devices/desk/mapper/", "/api/groups/room/mapper/",
-                 "/api/displays/device:desk/live/mapper/", "/api/displays/group:room/live/mapper/"]
+                 "/api/displays/device:desk/live/mapper/", "/api/displays/assembly:room/live/mapper/"]
         for path in paths:
             for operation, body, status in (
                 ("pattern", [], 400), ("pattern", {"arm": True}, 409),
