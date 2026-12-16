@@ -110,7 +110,11 @@ class TestStreamFailures(unittest.TestCase):
 
     def test_display_keeps_healthy_strand_running_and_reports_recovery(self):
         failed, recovered = threading.Event(), threading.Event()
-        self.clients[0].razer_colors.side_effect = OSError("unavailable")
+        def disconnect(_):
+            if self.clients[0].razer_colors.call_count > 1:
+                raise OSError("unavailable")
+
+        self.clients[0].razer_colors.side_effect = disconnect
         original = self.display._on_runtime_change
 
         def observe(display):
@@ -153,7 +157,9 @@ class TestStreamFailures(unittest.TestCase):
         # snapshot must not make the controller report those strands as off.
         self.assertTrue(self.left.on and self.right.on)
         self.assertEqual((self.display.to_dict()["on"], self.display.mode, self.display.effect), (True, "color", ""))
-        self.assertEqual(self.display.to_dict()["failed_stream_members"], [self.left.id, self.right.id])
+        self.assertTrue(self.display.to_dict()["failed_stream_members"])
+        for client in self.clients:
+            self.assertLessEqual(client.razer_colors.call_count, 1)
         self.assertTrue(all(dev._owner is None for dev in (self.left, self.right)))
 
     def test_failed_restore_cannot_leave_a_lease_after_display_worker_exits(self):
@@ -192,7 +198,7 @@ class TestStreamFailures(unittest.TestCase):
         def delayed():
             self.assertTrue(self.left._closed)
             self.assertFalse(worker.is_alive())
-            self.assertEqual(self.display.mode, "stream")
+            self.assertIsNone(self.display._stream_thread)
             frame.clear()
             close()
 
@@ -209,9 +215,11 @@ class TestStreamFailures(unittest.TestCase):
                 close_driver.assert_called_once_with()
             finally:
                 resume.set()
-        self.assertTrue(frame.wait(2))
-        self.assertIsNot(self.display._stream_thread, worker)
-        self.assertEqual(self.display.effect, EFFECT)
+        self.assertFalse(frame.is_set())
+        self.assertNotEqual(self.display.mode, "stream")
+        self.assertIsNone(self.display._stream_thread)
+        self.assertEqual(self.display.effect, "")
+        self.assertIsNone(self.right._owner)
 
     def test_bad_pixels_in_one_or_both_slices_end_immediately(self):
         for client in self.clients:

@@ -67,15 +67,16 @@ def preview_clip(render: Callable[[float], Frame]) -> bytes:
 
 
 def _source(device: ManagedDevice) -> dict[str, Any]:
-    with device._state_lock:
-        layout = device.capabilities.display_layout
-        points = device.points_3d
-        count = len(points)
-        outputs = list(physical_outputs(device))
-        labels = list(layout.labels) if layout and layout.labels else [f"Pixel {i + 1}" for i in range(count)]
-        reverse = device.reverse
-        name = device.name
-        kind = device.display_type
+    # The manager lock pins registration and metadata. A calibration swaps
+    # the entire points reference. Neither read needs the driver's I/O lock.
+    layout = device.capabilities.display_layout
+    points = device.points_3d
+    count = len(points)
+    outputs = list(physical_outputs(device))
+    labels = list(layout.labels) if layout and layout.labels else [f"Pixel {i + 1}" for i in range(count)]
+    reverse = device.reverse
+    name = device.name
+    kind = device.display_type
     if reverse:
         outputs.reverse()
         labels.reverse()
@@ -90,20 +91,19 @@ def _sources(manager: DeviceManager) -> tuple[list[dict], list[dict]]:
         devices = {d.id: _source(d) for d in manager.ordered_devices()}
         rows = []
         for display in manager.configured_displays():
-            with display._state_lock:
-                layout = display.layout_snapshot()
-                members = [devices[d.id] for d in layout.devices]
-                definition = display.definition
-                if definition.output_map is None and (not members or len(members) != len(definition.device_ids)):
-                    continue
-                row = layout.definition(display.display_id, display.name, members)
-                if definition.output_map is None:
-                    spec = definition.storage_fields()
-                    del spec["name"]
-                    row.update(assembly=spec, has_joint_camera_map=display.has_joint_camera_map)
-                else:
-                    row["missing"] = list(definition.missing)
-                rows.append(row)
+            layout = display.layout_snapshot()
+            members = [devices[d.id] for d in layout.devices]
+            definition = display.definition
+            if definition.output_map is None and (not members or len(members) != len(definition.device_ids)):
+                continue
+            row = layout.definition(display.display_id, display.name, members)
+            if definition.output_map is None:
+                spec = definition.storage_fields()
+                del spec["name"]
+                row.update(assembly=spec, has_joint_camera_map=display.has_joint_camera_map)
+            else:
+                row["missing"] = list(definition.missing)
+            rows.append(row)
     return list(devices.values()), rows
 
 

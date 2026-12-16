@@ -66,6 +66,19 @@ class ControlCoordinator:
         self._runs: dict[ManagedDevice, Run] = {}
         self._busy: set[ManagedDevice] = set()
         self._stopping: set[Run] = set()
+        self._pending: set[ManagedDevice] = set()
+
+    def fence(self, devices: set[ManagedDevice]) -> None:
+        with self._lock:
+            self._pending.update(devices)
+
+    def unfence(self, device: ManagedDevice) -> None:
+        with self._lock:
+            self._pending.discard(device)
+
+    def pending(self, device: ManagedDevice) -> bool:
+        with self._lock:
+            return device in self._pending
 
     @contextmanager
     def transition(self, devices: list[ManagedDevice]) -> Iterator[tuple[Run, ...]]:
@@ -74,7 +87,7 @@ class ControlCoordinator:
             scope = set(devices)
             for run in runs:
                 scope.update(run.devices)
-            if self._busy.intersection(scope):
+            if self._busy.intersection(scope) or self._pending.intersection(scope):
                 raise LayoutConflictError("Another command is changing these lights")
             self._busy.update(scope)
         try:
@@ -93,7 +106,7 @@ class ControlCoordinator:
                 if not run.target_id or not run.target_id.startswith(("device:", "display:")):
                     continue
                 key = (run.target_id, run.key)
-                if key not in keys or self._busy.intersection(run.devices):
+                if key not in keys or (self._busy | self._pending).intersection(run.devices):
                     continue
                 if run.kind == "playback" and not run.worker.playback.complete:
                     continue
@@ -134,12 +147,26 @@ class ControlCoordinator:
                 payload: dict[str, Any], check_registered: Callable[[], None]) -> dict[str, Any]:
         """Validate on the original registration, drain peers, then recheck before writing."""
         assembled = target_id.startswith("display:")
+        # Do not wait on a state lock held by a timed-out driver.
+        if not assembled and self.pending(target):
+            raise LayoutConflictError("A previous write is still in progress")
         payload = payload.copy()
         guarded = "if_control" in payload
         expected = payload.pop("if_control", None)
         with target._state_lock:
             check_registered()
             devices = target.members() if assembled else [target]
+            if "retry_save" in payload:
+                if not assembled or guarded or len(payload) != 1 or not isinstance(payload["retry_save"], str):
+                    raise ValueError("Use retry_save alone on an assembled display")
+                if payload["retry_save"] != target.unsaved_preferences:
+                    raise LayoutConflictError("Settings changed. Refresh before retrying.")
+                target._on_change(target)
+                return deepcopy(target.to_dict())
+            if "recall_saved_solid" in payload:
+                if not assembled or len(payload) != 1 or payload["recall_saved_solid"] is not True:
+                    raise ValueError("Use recall_saved_solid alone on an assembled display")
+                payload = target.recall_saved_solid()
             cmd = normalize_command(payload, catalog=target.catalog, presets=target.preset_store,
                                     sync_source=target.sync_source,
                                     capabilities=DeviceCapabilities.combined([d.capabilities for d in devices]))
@@ -204,7 +231,7 @@ class ControlCoordinator:
             if run.kind == "scene" or key is None:
                 continue
             for d in run.devices:
-                if d in devices and d._owner == key:
+                if d in devices and not self.pending(d) and d._owner == key:
                     if power_off:
                         # Never compensate a failed Off by powering the lamp on.
                         d.discard_stream(key)
@@ -219,7 +246,7 @@ class ControlCoordinator:
         pacer = owner._stream_pacer if kind == "stream" else None
         run = Run(key, target_id, tuple(binding or devices), owner, kind, pacer)
         with self._lock:
-            if kind == "playback" and self._busy.intersection(devices):
+            if kind == "playback" and (self._busy | self._pending).intersection(devices):
                 raise LayoutConflictError("Another command is changing these lights")
             if kind != "scene" and any(
                 (prior := self._runs.get(d)) and prior.kind != "scene" and prior.worker is not owner

@@ -783,7 +783,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(KeyError):
                 await target.identify_output(0, revision=revision)
 
-    async def test_running_device_and_display_pick_up_placement_without_restarting(self):
+    async def test_running_device_and_display_pin_placement_until_next_start(self):
         registry = engine.DriverRegistry()
         output = VirtualDriver(1, display_layout=engine.DisplayLayout("point", [(0, 0, 0.5)], ["bulb"]))
         registry.register("lamp", lambda cfg: output)
@@ -808,11 +808,14 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                     await wait_for_red(start)
                     rev = (await lamp.map_info())["placement"]["revision"]
                     await lamp.set_layout([[0, 0, height]], revision=rev)
+                    self.assertEqual(renderers[-1][0][2], start / 200)
+                    await target.command({"stop_effect": True})
+                    await target.command({"effect": "3D: Placement test"})
                     await wait_for_red(end)
-                    self.assertEqual(len(renderers), i + 1)
+                    self.assertEqual(len(renderers), (i + 1) * 2)
                     await target.command({"stop_effect": True})
 
-    async def test_running_builtin_3d_effect_picks_up_live_placement_without_restarting(self):
+    async def test_builtin_3d_effect_uses_new_placement_on_restart(self):
         registry = engine.DriverRegistry()
         output = VirtualDriver(2, display_layout=engine.DisplayLayout(
             "area", ((0.0, 0.0, 0.1), (0.0, 0.0, 0.9)), ("a", "b"),
@@ -828,10 +831,13 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             stream_thread = runtime.manager.devices["room"]._stream_thread
             rev = (await target.map_info())["placement"]["revision"]
             await target.set_layout([[0.0, 0.0, 0.9], [0.0, 0.0, 0.9]], revision=rev)
-            async with asyncio.timeout(3):
-                while output.last_frame[0] != output.last_frame[1]:
-                    await asyncio.sleep(0.01)
             self.assertIs(runtime.manager.devices["room"]._stream_thread, stream_thread)
+            await target.command({"stop_effect": True})
+            await target.command({"effect": "3D: Gyroid"})
+            async with asyncio.timeout(3):
+                while output.last_frame[0] != output.last_frame[1] or output.last_frame[0] == (0, 0, 0):
+                    await asyncio.sleep(0.01)
+            self.assertIsNot(runtime.manager.devices["room"]._stream_thread, stream_thread)
             await target.command({"stop_effect": True})
 
     async def test_reversed_display_layout_without_placement_stays_aligned(self):

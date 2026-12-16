@@ -54,6 +54,10 @@ class StreamRunner:
             finally:
                 self._lock.release()
 
+    def finish(self, error: str | None) -> None:
+        """Publish group completion after all independent writers have drained."""
+        self._update("failed" if error else "ended", error=error, members=self.status.failed_members)
+
     def report_members(self, failed: tuple[str, ...]) -> None:
         """Publish partial failures and recoveries only when the set changes."""
         if self.status.failed_members != failed:

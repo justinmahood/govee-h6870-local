@@ -204,9 +204,13 @@ Live displays [validate a command](../packages/engine/src/wavefront_engine/engin
 
 For a live display, `{"on":true,"brightness":70}` sets each member to 70% and turns on any lights that are off. Each light keeps its own color or white temperature. Send `{"brightness":70}` to adjust brightness alone. When the display is off or showing a solid color, `{"on":true}` by itself recalls the display’s saved solid setting.
 
-When a command needs a brightness, an explicit value wins. Otherwise, a display uses its members’ current brightness if they agree and falls back to its saved level if they differ. For example, dimming a coordinated effect to 89%, stopping it and starting another effect from Home Assistant keeps both strands at 89%.
+Starting an animation without a brightness keeps each member's own level, even when the levels differ. A live solid command without a brightness uses a common member level when available and the display level otherwise.
 
-Use `{"stop_effect":true}` to end an active direct effect. The aliases `{"effect":"Off"}` and `{"scene":null}` do the same. Stop on an idle display does nothing, even with `"on":true`. A separate brightness change still applies. An explicit RGB or Kelvin value or power-off takes manual control. Use `{"on":true}` on its own to recall the display’s saved solid color after a restart.
+Use `{"stop_effect":true}` to end an active direct effect. The aliases `{"effect":"Off"}` and `{"scene":null}` do the same. Stop on an idle display does nothing, even with `"on":true`. A separate brightness change still applies. When an animation stops, each acquired output returns to its own previous state, including off. Dimming during playback updates its return level. Power cycling a device does not relaunch a retired animation.
+
+On an assembled display, an explicit whole-display RGB or Kelvin command saves a solid and its level. When `has_saved_solid` is true, send `{"recall_saved_solid":true}` to apply that color and level to all members. The only optional field is `if_control`. Recall takes manual control. An explicit RGB, Kelvin or power-off command also takes manual control.
+
+If an assembled display reports a non-null `unsaved_preferences` token, the settings could not be saved. Send `{"retry_save":"<token>"}` alone to retry persistence without sending any light commands. A superseded token returns HTTP 409.
 
 For a manual animation playing on this exact display, `effect`, `speed`, `palette` and `custom_colors` edit the running session. Omitted settings stay unchanged. Use the playback API for Wave's speed in meters per second. Brightness changes keep playback running. `stop_effect` releases the session and restores the previous output. Power off, RGB, white and onboard scenes take manual control. Edit a space, temporary selection or coordinated music stream at its own source.
 
@@ -227,6 +231,12 @@ For a multi-display Stop, send a nonempty list to `POST /api/control/stop`. A ma
 ```
 
 The response has one `results` entry per distinct pair in request order. Each entry echoes both fields and sets `status` to `stopped`, `stale` or `failed`. A missing or replaced run or a conflict produces `stale`. Check for failed restorations even on HTTP 200. Incomplete display writes include the member outcomes. Use the session-specific playback endpoint for a space or temporary selection.
+
+### Incomplete writes and delayed state
+
+Manual member writes on assembled displays and revisioned display or space selections share one three-second budget per group. Direct display Stop also bounds its member restoration. On HTTP 502, inspect `members.succeeded`, `members.failed` and `members.skipped`. Skipped includes queued work cancelled before it started. A running call can still change a light after the response.
+
+When `members.pending` is present, record the top-level `operation_id`. The engine rejects conflicting commands on pending outputs. The `command_completed` WebSocket event carries that ID and the final member lists. Do not resend the group. Refresh state if the connection drops. A snapshot marked `state_pending: true` contains the last published values while a write holds the state lock.
 
 ## Display geometry
 
@@ -309,7 +319,7 @@ Treat display IDs as opaque. Deleting a display leaves physical devices and inde
 Choose an ID from `GET /api/displays` → `items`. Use the display catalog's `revision` for both preview and live requests. A display can play independently of any saved space.
 
 - `POST /api/displays/{id}/preview` with only `revision` returns the layout and output coverage. Add an `effect` from `playback_effects` or `music_effects` for a four-second RGB clip using the same placement as live playback.
-- `POST /api/displays/{id}/command` accepts the display `revision` plus one or more fields from `{"on":true,"brightness":70,"rgb":[255,120,30]}`. Brightness is an integer from 1 to 100 and RGB uses three integer channels from 0 to 255. Send `{"on":false}` separately. Use `POST /api/spaces/{id}/command` with the space revision for a saved space. Every selected controller must be fully covered across the selection. A stale revision returns 409 and partial coverage returns 400 before any writes. The response lists controller IDs in `members.succeeded`, `members.failed` and `members.skipped`. HTTP 502 means incomplete delivery. Check the lists before retrying, since successful writes remain in effect.
+- `POST /api/displays/{id}/command` accepts the display `revision` plus one or more fields from `{"on":true,"brightness":70,"rgb":[255,120,30]}`. Brightness is an integer from 1 to 100 and RGB uses three integer channels from 0 to 255. Send `{"on":false}` separately. Use `POST /api/spaces/{id}/command` with the space revision for a saved space. Every selected controller must be fully covered across the selection. A stale revision returns 409 and partial coverage returns 400 before any writes. The response lists controller IDs in `members.succeeded`, `members.failed` and `members.skipped`. HTTP 502 means incomplete delivery. Check the [member lists and pending writes](#incomplete-writes-and-delayed-state) before retrying, since successful writes remain in effect.
 - `POST /api/displays/{id}/playback` with `revision` and `effect` starts live playback (202). For music include `"audio_source":"sendspin"` when listed in `audio_sources`. The same speed, pulse origin and partial-output consent rules apply as in [coordinated playback](#coordinated-playback). The URL supplies the entire selection.
 - `PATCH /api/playback` takes `session_id`, `effect`, optional `style` and optional Wave `speed_mps`. This replaces the manual animation settings on the original layout without reacquiring outputs. An expired session ID returns 409. For music, edit the Sendspin destination.
 - `GET /api/playback` reports all [manual playback sessions](#coordinated-playback). `DELETE /api/playback` with only a `session_id` releases that session. Both paths share the same sessions with the space playback routes.

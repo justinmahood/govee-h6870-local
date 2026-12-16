@@ -13,19 +13,32 @@ def _validate_fps(fps: int) -> None:
         raise ValueError("Frame rate must be finite and positive")
 
 
+class _Rate:
+    """Commands can change the group rate or wake all writers together."""
+
+    def __init__(self, fps: int) -> None:
+        self.fps = fps
+        self.stopped = False
+        self.changed = threading.Condition()
+
+
 class FramePacer:
     """One worker consumes ticks. Other threads can change its rate or stop it."""
 
-    def __init__(self, fps: int, *, clock: Callable[[], float] = time.monotonic) -> None:
+    def __init__(self, fps: int, *, clock: Callable[[], float] = time.monotonic,
+                 _rate: _Rate | None = None) -> None:
         _validate_fps(fps)
         self._clock = clock
-        self._changed = threading.Condition()
-        self._stopped = False
-        self._fps = fps
+        self._rate = _rate or _Rate(fps)
+        self._changed = self._rate.changed
         self._started: float | None = None
         self._last_start = 0.0
         self._last_deadline = 0.0
         self._last_fps = fps
+
+    def fork(self) -> FramePacer:
+        """Give a writer its own deadline cursor on this rate and cancellation signal."""
+        return FramePacer(self.fps, clock=self._clock, _rate=self._rate)
 
     def now(self) -> float:
         """Return a timestamp in the same timebase as wait_for_frame."""
@@ -34,24 +47,24 @@ class FramePacer:
     @property
     def fps(self) -> int:
         with self._changed:
-            return self._fps
+            return self._rate.fps
 
     @fps.setter
     def fps(self, value: int) -> None:
         _validate_fps(value)
         with self._changed:
-            if self._fps != value:
-                self._fps = value
+            if self._rate.fps != value:
+                self._rate.fps = value
                 self._changed.notify_all()
 
     @property
     def stopped(self) -> bool:
         with self._changed:
-            return self._stopped
+            return self._rate.stopped
 
     def stop(self) -> None:
         with self._changed:
-            self._stopped = True
+            self._rate.stopped = True
             self._changed.notify_all()
 
     def wait_for_frame(self, *, not_before: float = 0.0) -> float | None:
@@ -69,9 +82,9 @@ class FramePacer:
                 # past the next deadline, start immediately with a fresh interval.
                 deadline = max(now, self._last_deadline + 1.0 / fps)
 
-            while not self._stopped:
-                if fps != self._fps:
-                    fps = self._fps
+            while not self._rate.stopped:
+                if fps != self._rate.fps:
+                    fps = self._rate.fps
                     if self._started is not None:
                         deadline = max(now, self._last_start + 1.0 / fps)
                 deadline = max(deadline, not_before)

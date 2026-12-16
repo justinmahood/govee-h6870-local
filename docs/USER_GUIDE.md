@@ -67,7 +67,9 @@ To make a palette, tap the color strip, choose **Copy selected**, then edit swat
 
 On an H6870, open **Control → Color → Device scenes** and choose **Classic Christmas**. The animation runs on the controller. Try **Christmas Stripe B** to change the colors and speed of a customizable scene.
 
-In the advanced **Control** tab, choose **3D & 2D Live Streams → 3D: Double Helix**. The engine now sends continuous RGB frames. **Effect Speed** changes the motion. **Stream FPS** changes frame delivery. Start at 30 FPS and lower it if playback stutters. **Stop** in the top bar returns the strand to its last solid RGB or white setting.
+In the advanced **Control** tab, choose **3D & 2D Live Streams → 3D: Double Helix**. The engine now sends continuous RGB frames. **Effect Speed** changes the motion. **Stream FPS** changes frame delivery. Start at 30 FPS and lower it if playback stutters. **Stop** returns each light to its own previous setting. A light that began off goes back off. If you dim during playback, the new level stays with the light.
+
+To give the whole display one color, use **Recall solid** in Advanced. This action becomes available after you set a solid color or white temperature for the whole display. It recalls the brightness saved with that color. If you see **Applied, could not save**, choose **Retry** to save the settings without sending the light command again.
 
 ## Build a display
 

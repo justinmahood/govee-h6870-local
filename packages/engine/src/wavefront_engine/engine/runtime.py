@@ -28,7 +28,8 @@ from .device_manager import DeviceManager, ManagedDevice
 from .display_definition import validate_assembly_fields
 from .displays import DisplayPlan, DisplayStore, bind_outputs
 from .driver_registry import DriverInfo, DriverRegistry
-from .display_runtime import DisplayCommandError, ManagedDisplay
+from .display_runtime import ManagedDisplay
+from .member_commands import DisplayCommandError, dispatch
 from .inputs import AudioInput, AudioSource, PixelInput
 from .live_calibration import FixtureScan, LiveCalibrationSession, read_replay
 from .maintenance import maintain_devices
@@ -37,7 +38,6 @@ from .playback import SpacePlayback
 from .presets import PresetCatalog, PresetChange, PresetService
 from .registration import copy_config, validate_device_metadata
 from .runtime_config import RuntimeConfig
-from .sources import effective_controls
 from .spaces import WAVE, DisplaySelection, PlaybackPlan, SpacePlan, SpaceStore
 from .speech import SpeechActivation
 from .survey import SpaceSurvey, read_survey
@@ -114,6 +114,7 @@ class DeviceControl:
     ddp_fps: float
     control_mode: str
     control_guard: str | None
+    state_pending: bool = False
 
     @property
     def id(self) -> str:
@@ -127,6 +128,21 @@ class ControlSnapshot:
     devices: tuple[DeviceControl, ...]
     stream_effects: tuple[str, ...]
     favorite_scenes: tuple[str, ...]
+
+
+def _read_state(target: ManagedDevice | ManagedDisplay) -> dict[str, Any]:
+    """Read the last completed update when the driver is still inside a write."""
+    if target._state_lock.acquire(blocking=False):
+        try:
+            return deepcopy(target.to_dict())
+        finally:
+            target._state_lock.release()
+    published = target._published_state
+    if published is not None:
+        return {**deepcopy(published), "state_pending": True}
+    # First publication, before any controller operation has completed.
+    with target._state_lock:
+        return deepcopy(target.to_dict())
 
 
 class EngineNotRunningError(RuntimeError):
@@ -275,7 +291,12 @@ class RuntimeTarget:
 
     async def snapshot(self) -> dict[str, Any]:
         """Read current engine state without polling the hardware."""
-        return await self._run(lambda target: deepcopy(target.to_dict()))
+        def read() -> dict[str, Any]:
+            row = _read_state(self._target)
+            self._check_registered(self._engine.manager)
+            return row
+
+        return await self._engine._call(read)
 
     async def map_info(self) -> dict[str, Any]:
         """Read a detached layout in physical LED order, including calibration metadata."""
@@ -511,11 +532,7 @@ class EngineRuntime:
         """Take one target lock at a time while membership stays fixed."""
         with self.manager._state_lock:
             targets = self.manager.ordered_displays() if assembled else self.manager.ordered_devices()
-            states = []
-            for target in targets:
-                with target._state_lock:
-                    states.append(deepcopy(target.to_dict()))
-            return states
+            return [_read_state(target) for target in targets]
 
     def _snapshot(self) -> EngineSnapshot:
         with self.manager._state_lock:
@@ -530,17 +547,17 @@ class EngineRuntime:
     async def control_snapshot(self) -> ControlSnapshot:
         """Capture one inventory order and bind controls without polling drivers."""
         def capture(device: ManagedDevice) -> DeviceControl:
-            with device._state_lock:
-                r, g, b = device.rgb
-                live = effective_controls(device, "device:" + device.id, [device])
-                return DeviceControl(
-                    target=RuntimeTarget(self, device), name=device.name, capabilities=device.capabilities,
-                    on=device.on, brightness=device.brightness, mode=live["mode"], rgb=(r, g, b),
-                    kelvin=device.kelvin, effect=live["effect"], speed=live["speed"], palette=live["palette"],
-                    reverse=device.reverse, stream_fps=device.stream_fps,
-                    ddp_enabled=device.ddp_enabled, ddp_fps=device.ddp_fps,
-                    control_mode=live["control"]["mode"], control_guard=live["control"].get("guard"),
-                )
+            live = _read_state(device)
+            r, g, b = live["rgb"]
+            return DeviceControl(
+                target=RuntimeTarget(self, device), name=live["name"], capabilities=device.capabilities,
+                on=live["on"], brightness=live["brightness"], mode=live["mode"], rgb=(r, g, b),
+                kelvin=live["kelvin"], effect=live["effect"], speed=live["speed"], palette=live["palette"],
+                reverse=live["reverse"], stream_fps=live["stream_fps"],
+                ddp_enabled=live["ddp_enabled"], ddp_fps=live["ddp_fps"],
+                control_mode=live["control"]["mode"], control_guard=live["control"].get("guard"),
+                state_pending=live.get("state_pending", False),
+            )
 
         def read() -> ControlSnapshot:
             # As in snapshot(), hold only one strand lock at a time.
@@ -732,12 +749,6 @@ class EngineRuntime:
             devices = {d.id: d for d in self.manager.ordered_devices()}
             return bind_outputs(self._spaces.routes(selection, revision), devices)
 
-        def apply(device: ManagedDevice) -> str:
-            try:
-                return "succeeded" if device.apply_member_command(command) else "skipped"
-            except OSError:
-                return "failed"
-
         devices = await self._call(resolve)
         control = self.manager.control
         replacing = "rgb" in command or command.get("on") is False
@@ -745,14 +756,12 @@ class EngineRuntime:
             try:
                 if replacing:
                     await self._call(lambda: control.replace(runs, devices))
-                outcomes = await asyncio.gather(*(self._call(lambda d=d: apply(d)) for d in devices))
+                members = await self._call(lambda: dispatch(
+                    self.manager, devices, lambda d: d.apply_member_command(command)))
             finally:
                 if replacing:
                     await self._call(lambda: control.finish_replacement(
                         runs, devices, power_off=command.get("on") is False))
-        members = {key: [] for key in ("succeeded", "failed", "skipped")}
-        for device, result in zip(devices, outcomes):
-            members[result].append(device.id)
         if members["failed"] or members["skipped"]:
             raise DisplayCommandError(members)
         return members
@@ -917,7 +926,7 @@ class EngineRuntime:
             except (LayoutConflictError, KeyError):
                 return {**result, "status": "stale"}
             except DisplayCommandError as exc:
-                return {**result, "status": "failed", "members": exc.members}
+                return {**result, "status": "failed", **exc.details()}
             except OSError:
                 return {**result, "status": "failed", "error": "Could not restore the previous output"}
             return {**result, "status": "stopped"}

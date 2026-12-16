@@ -317,7 +317,7 @@ class TestDisplayRuntime(unittest.TestCase):
         self.assertEqual((bad.mode, bad.on, bad.effect), ("off", False, ""))
         self.assertEqual((bad.brightness, bad.rgb, bad.music_visualizer), (100, [255, 180, 100], DEFAULT_VISUALIZER))
 
-    def test_brightness_preserves_worker_and_removal_rebuilds_only_for_remaining_members(self):
+    def test_brightness_preserves_worker_and_removal_requires_explicit_restart(self):
         self.display.update_config(offsets={mid: [1, 2, 3] for mid in self.ids})
         wrote = threading.Event()
         self.clients[1].razer_colors.side_effect = lambda *_: wrote.set()
@@ -331,6 +331,10 @@ class TestDisplayRuntime(unittest.TestCase):
         self.manager.remove_device(self.left.id)
         wrote.clear()
         removed_writes = self.clients[0].razer_colors.call_count
+        self.assertIsNone(self.display._stream_thread)
+        self.assertNotEqual(self.display.mode, "stream")
+        self.assertIsNone(self.right._owner)
+        self.display.apply_command({"effect": "3D: Rings"})
         self.assertTrue(wrote.wait(2))
         self.assertEqual(self.clients[0].razer_colors.call_count, removed_writes)
         self.assertEqual(len(self.clients[1].razer_colors.call_args.args[0]), 243)
@@ -367,7 +371,7 @@ class TestDisplayRuntime(unittest.TestCase):
         self.assertEqual((self.display.mode, self.display.effect), ("white", ""))
         self.assertEqual(read_inventory(self.folder).displays[0]["device_ids"], [self.right.id])
 
-    def test_live_brightness_survives_release_and_display_rebuild_resyncs(self):
+    def test_live_brightness_survives_release_and_member_removal(self):
         self.left.push_external_ddp_frame([(1, 2, 3)] * 250)
         self.left.apply_command({"brightness": 32})
         self.left.release_realtime_source("ddp")
@@ -375,7 +379,7 @@ class TestDisplayRuntime(unittest.TestCase):
         self.display.apply_command({"effect": "3D: Rings", "brightness": 51})
         self.right.apply_command({"brightness": 21})
         self.manager.remove_device(self.left.id)
-        self.assertEqual(self.right.brightness, 51)
+        self.assertEqual(self.right.brightness, 21)
 
     def test_disarm_and_manual_member_override_only_publish_runtime(self):
         self.display.arm_speech()

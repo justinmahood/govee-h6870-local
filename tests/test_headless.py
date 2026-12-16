@@ -254,7 +254,7 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
             room = await engine.assemble_display(name="Room", member_ids=["desk", "shelf"])
             with (
                 patch.object(engine.manager.devices["shelf"], "apply_member_command", side_effect=OSError("offline")),
-                self.assertLogs("wavefront.engine.display_runtime", level="WARNING"),
+                self.assertLogs("wavefront.engine.member_commands", level="WARNING"),
                 self.assertRaises(DisplayCommandError) as caught,
             ):
                 await room.command({"rgb": [20, 40, 60]})

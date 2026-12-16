@@ -80,7 +80,7 @@ await asyncio.sleep(5)
 await tree.command({"on": False})
 ```
 
-Save `tree.display_id` to look it up with `engine.display_target` after restart. Its local `id` can match a hardware ID. A stale handle raises `KeyError` even if the ID is reused. A saved output map also gets a live handle when it covers every output on its devices. Update its geometry with `save_display`. Partial maps and spaces use revisioned playback. For partial command failures, catch `DisplayCommandError` and inspect its `members` dictionary for succeeded, failed and skipped IDs.
+Save `tree.display_id` to look it up with `engine.display_target` after restart. Its local `id` can match a hardware ID. A stale handle raises `KeyError` even if the ID is reused. A saved output map also gets a live handle when it covers every output on its devices. Update its geometry with `save_display`. Partial maps and spaces use revisioned playback. For partial command failures, catch `DisplayCommandError` and inspect its `members` dictionary for succeeded, failed, skipped and pending IDs. When `operation_id` is present, match the [completion event](API.md#incomplete-writes-and-delayed-state) instead of replaying successful writes.
 
 ### Stop only the animation you saw
 
@@ -92,7 +92,7 @@ if "stop" in control["actions"]:
     await tree.command({"stop_effect": True, "if_control": control["guard"]})
 ```
 
-For several targets, build a list of `{"target_id": tree.display_id, "if_control": control["guard"]}` entries before the first write. Pass the nonempty list to `await engine.stop_effects(targets)` and inspect [each result](API.md#guarding-edits-and-stop). Idle Stop leaves power, color and brightness unchanged.
+For several targets, build a list of `{"target_id": tree.display_id, "if_control": control["guard"]}` entries before the first write. Pass the nonempty list to `await engine.stop_effects(targets)` and inspect [each result](API.md#guarding-edits-and-stop). Idle Stop leaves power, color and brightness unchanged. Active Stop restores each member separately. Use `await tree.command({"recall_saved_solid": True})` to recall the assembled display’s saved solid and brightness on every member.
 
 ### Edit devices and displays
 

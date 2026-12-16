@@ -142,8 +142,9 @@ class TestOwnership(unittest.TestCase):
         self.dev.apply_command({"sync_source": "off"})
         self.assertEqual((self.dev.mode, self.dev.kelvin), ("white", 3200))
 
-    def test_stream_resumes_after_nested_preemption(self):
+    def test_nested_preemption_restores_baseline_without_restarting_a_retired_stream(self):
         effect = self.dev.stream_effect_names()[0]
+        self.dev.apply_command({"kelvin": 3450})
         self.dev.apply_command({"effect": effect})
         original = self.dev._stream_thread
         self.dev.push_music_frame(self.frame)
@@ -151,8 +152,8 @@ class TestOwnership(unittest.TestCase):
         self.dev.push_designer_frame(self.frame)
         self.dev.release_realtime_source("sendspin")
         self.dev.release_realtime_source("designer")
-        self.assertEqual((self.dev.mode, self.dev.effect), ("stream", effect))
-        self.assertTrue(self.dev._stream_thread.is_alive())
+        self.assertEqual((self.dev.mode, self.dev.kelvin, self.dev.effect), ("white", 3450, ""))
+        self.assertIsNone(self.dev._stream_thread)
 
     def test_stalled_renderer_cannot_write_after_stream_replacement(self):
         entered = threading.Event()

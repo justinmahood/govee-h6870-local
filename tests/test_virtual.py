@@ -412,9 +412,14 @@ class TestMixedDisplay(unittest.TestCase):
                 resized.set()
 
         self.client.razer_colors.side_effect = record
+        def lose_connection(*args, **kwargs):
+            if self.virtual._owner is None:
+                return push(*args, **kwargs)
+            raise OSError("offline")
+
         with (
             patch.object(self.display, "_on_runtime_change", observe),
-            patch.object(self.virtual, "push_display_frame", side_effect=OSError("offline")) as send,
+            patch.object(self.virtual, "push_display_frame", side_effect=lose_connection) as send,
             patch.dict("wavefront.engine.display_runtime.STREAM_EFFECTS", {"probe": build}),
         ):
             self.display.apply_command({"effect": "probe"})
@@ -427,6 +432,8 @@ class TestMixedDisplay(unittest.TestCase):
             for write in self.client.razer_colors.call_args_list:
                 self.assertEqual(write.args[0], map_250_to_243(self.frame[37:]))
             self.manager.remove_device(self.virtual.id)
+            self.assertIsNone(self.display._stream_thread)
+            self.display.apply_command({"effect": "probe"})
             self.assertTrue(resized.wait(2))
             self.assertEqual(self.display.led_count, 250)
             self.display.apply_command({"stop_effect": True})

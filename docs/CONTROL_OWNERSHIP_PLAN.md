@@ -10,7 +10,7 @@ The [current stack](images/wavefront-stack.svg) shows the journey from clients t
 
 [![Current and proposed component paths inside the Wavefront engine](images/control-ownership.svg)](images/control-ownership.svg)
 
-At the baseline, a fresh Spin from Home Assistant (HA) could start a display worker, while Play in Control used `SpacePlayback`. M1 keeps both renderers and puts [one control coordinator](../packages/engine/src/wavefront_engine/engine/control.py) above them. It records the owner even if a strand is unreachable. Consolidating the writers comes in M2.
+At the baseline, a fresh Spin from Home Assistant (HA) could start a display worker, while Play in Control used `SpacePlayback`. M1 keeps both renderers and puts [one control coordinator](../packages/engine/src/wavefront_engine/engine/control.py) above them. It records the owner even if a strand is unreachable. The [M2 checkpoint](#m2-implementation-checkpoint) shares frame sampling and scheduling under that coordinator.
 
 Read the right side in two steps. First the engine authorizes a direct command or external session. Then it selects an execution path. Wavefront executes a program using any bound inputs, xLights supplies finished RGB frames, and device firmware runs native scenes. Only the first path needs the Wavefront playback clock. Every physical write needs current permission. The diagram omits readback, inventory publication and temporary calibration work.
 
@@ -68,6 +68,24 @@ The live HA light dialog exposed a brightness regression across two runs. Dim Sp
 Reproduced this in the [engine](../tests/test_control_contract.py) and [HA integration](../tests/test_ha_health.py). Updated [display commands](../packages/engine/src/wavefront_engine/engine/display_runtime.py) to use the common member level unless the request specifies a brightness. Mixed levels retain the previous saved-level fallback. Rebuilt the app with one changed module (SHA-256 prefix `17f14982cbcbd306`). The full server suite passed 1,182 tests and the separate HA suite passed 32.
 
 On the repeat, the HA dialog, Control and both physical Govee readbacks stayed at 89% through the new Spin. Control also stopped the HA-started run and HA showed Effect Off. Starting coordinated Spin again from Control restored the original style and brightness. All 13 device readbacks, display geometries and playback settings matched the prior snapshot. HA reconnected automatically after the app rebuild. The already-open Control panel asked for a display catalog refresh and recovered with one click.
+
+### M2 implementation checkpoint
+
+**Branch** `codex/unified-playback-delivery` builds on M1 at `9b5b34e`. These results use virtual devices, the independent example driver and a loopback HA client. The deployed installation still runs M1.
+
+| Exercise | Observed result |
+|---|---|
+| T07 and T10, slow delivery | A 120 ms delay on Upper previously limited Lower to 13 frames through live controls over 1.5 seconds. Lower now wrote 45 through live controls and 45 through coordinated playback. Maximum gaps were 44 ms and 43 ms respectively in one local run. The [gated tests](../tests/test_control_contract.py) require four advancing frames, an inventory refresh and an unrelated dim before unblocking Upper. |
+| T02, T06 and T11, ownership and return | A first-frame transport refusal ends the direct display run. The healthy peer restores once. Mid-run loss reports the failed member while the peer advances. Stop preserves distinct member levels and an initially off light. Explicit Recall solid applies the display's saved color and brightness. Power cycling and replacing a member no longer launch a retired effect by name. |
+| T08, delayed commands | [Manual dispatch](../packages/engine/src/wavefront_engine/engine/member_commands.py) gives group writes one deadline. Pending registrations reject conflicting commands until the call ends. Tests block one or two members, a single-output selection and Stop during a handshake. The final event carries the original operation ID. A separate save failure can be retried without light writes. |
+| T14, renderer parity | [Fixed-tick tests](../tests/test_pacing.py) compare Spin, Rings, Barber, Wave and a custom preset across two coordinate scales. The local Spin orientation check preserves phase across a speed change. Saving a running preset changes the next start. |
+| T29, independent hardware contract | [Shared driver checks](../tests/driver_contract.py) run on virtual output and the independent RGB strip. A [517-pixel space](../tests/test_driver_contract.py) combines two 250-pixel strands and a 17-pixel strip. During a blocked strip write, both tree outputs advance. The test also exercises recovery, retry exhaustion, dimming, restoration, a fresh start and close. |
+
+**Implementation boundary.** [FrameSession](../packages/engine/src/wavefront_engine/engine/delivery.py) owns the timeline, per-output slots and paced delivery. The local adapter keeps the existing direct control lifetime, including single-device driver access. The coordinated adapter keeps the space compiler, playback status and audio lifecycle. Direct display starts compile local slots from the layout snapshot. The old synchronous animation barrier is gone.
+
+**Local verification.** The application suite passed 1,194 tests and 2,939 subtests. The separate HA Core suite passed 32 tests and Node passed 29. The package build and isolated installation checks passed. Five repeated runs of the blocked-output, pending-write, late-handshake, first-refusal and mixed-strip tests passed.
+
+**Remaining M2 work.** Consolidate the remaining admission and cleanup differences, including the standalone driver's acquisition and retry path. Finish topology publication and caching, and exercise overlapping starts and closes while writes are outstanding. Check transient edits against preference persistence. Validate mixed Govee and Hue playback, native white, a previously off fixture and Stop latency on the installation before promoting this build. The composite show and external reclaim portions of T29 belong to M3 and M4.
 
 ### First implementation check
 
