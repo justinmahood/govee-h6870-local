@@ -20,7 +20,9 @@
   // inventory snapshot. Resolve the requested target only against that snapshot.
   const MISSING_SELECTION = Symbol('missing');
   const rawTarget = new URLSearchParams(location.search).get('target');
-  let selectedId = rawTarget?.startsWith('device:') && rawTarget.length > 7 ? rawTarget.slice(7) : rawTarget;
+  let selectedId = rawTarget === '' || rawTarget === 'device:'
+    ? MISSING_SELECTION
+    : rawTarget?.startsWith('device:') ? rawTarget.slice(7) : rawTarget;
   let inventoryReady = false;
   let wsConnected = false;
   let yawDragging = false;
@@ -697,11 +699,14 @@
       row.querySelector('.sm-del').onclick = async () => {
         const dev = devices.find(d => d.id === did);
         if (!window.confirm(`Remove "${dev ? dev.name : did}" from the engine?`)) return;
+        const wasSelected = selectedId === did;
         try {
           const res = await api(`./api/devices/${encodeURIComponent(did)}`, null, 'DELETE');
           if (res.error) { $('addDevStatus').textContent = res.error; return; }
           devices = res.devices || [];
-          if (selectedId === did) selectedId = devices[0] ? devices[0].id : null;
+          if (selectedId === did || (wasSelected && selectedId === MISSING_SELECTION)) {
+            selectedId = devices[0] ? devices[0].id : null;
+          }
           $('addDevStatus').textContent = `Removed ${dev ? dev.name : did}.`;
           renderStrandManagement(true);
           renderUI();
@@ -830,8 +835,8 @@
       } else {
         sel.value = selectedId;
       }
-    } else if (inventoryReady) {
-      selectedId = null;
+    } else if (inventoryReady && selectedId !== null) {
+      selectedId = MISSING_SELECTION;
     }
 
     const d = currentDev();
@@ -1519,8 +1524,9 @@
         spaces.refreshPlayback();
         driverSetup.update(msg.drivers, true);
         if (msg.version) engineInfo.version = msg.version;
-        devices = msg.live_displays.filter(d => d.kind === 'device').map(controlTarget);
-        liveDisplays = msg.live_displays.filter(d => d.kind === 'assembly');
+        const liveRows = Array.isArray(msg.live_displays) ? msg.live_displays : [];
+        devices = liveRows.filter(d => d && typeof d === 'object' && d.kind === 'device').map(controlTarget);
+        liveDisplays = liveRows.filter(d => d && typeof d === 'object' && d.kind === 'assembly');
         inventoryReady = true;
         streamEffects = msg.stream_effects || [];
         musicVisualizers = msg.music_visualizers || [];
@@ -1557,16 +1563,22 @@
       } else if (msg.type === 'space_playback_update') {
         spaces.refreshPlayback();
       } else if (msg.type === 'live_displays_update') {
+        if (!Array.isArray(msg.live_displays)) return;
+        const rows = msg.live_displays.filter(d => d && typeof d === 'object');
         if (msg.scope === 'device') {
-          devices = msg.live_displays.map(controlTarget);
+          devices = rows.map(controlTarget);
           renderStrandManagement(true);
         } else if (msg.scope === 'assembly') {
-          liveDisplays = msg.live_displays;
+          liveDisplays = rows;
+        } else {
+          return;
         }
         renderUI();
         displays.changed();
       } else if (msg.type === 'live_display_update') {
+        if (!msg.display || typeof msg.display !== 'object') return;
         const row = controlTarget(msg.display);
+        if (row.kind !== 'device' && row.kind !== 'assembly') return;
         const isDevice = row.kind === 'device';
         const targets = isDevice ? devices : liveDisplays;
         const catalogKey = isDevice ? deviceCatalogKey : displayCatalogKey;

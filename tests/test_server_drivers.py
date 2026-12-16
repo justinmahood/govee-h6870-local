@@ -172,8 +172,9 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                     return event
             self.fail(f"Missing {kind}")
 
-        self.registry = DriverRegistry(builtins=("virtual",))
-        self.config.devices = [{"driver": "virtual", "device_id": k, "pixel_count": 3} for k in ("a", "b")]
+        outputs = {k: VirtualDriver(3) for k in ("a", "b")}
+        self.registry.register("panel", lambda cfg: outputs[cfg.device_id])
+        self.config.devices = [{"driver": "panel", "device_id": k} for k in ("a", "b")]
         async with self.client() as client, client.ws_connect("/ws") as peer, client.ws_connect(
             "/ws"
         ) as live:
@@ -188,8 +189,15 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(change["scope"], "assembly")
             self.assertEqual([d["id"] for d in change["live_displays"]], [tree.display_id])
             self.assertEqual(await receive(peer, "live_displays_update"), change)
+            reorder = await client.post("/api/devices/reorder", json={"device_ids": ["b", "a"]})
+            self.assertEqual(reorder.status, 200)
+            device_change = await receive(live, "live_displays_update")
+            self.assertEqual(device_change["scope"], "device")
+            self.assertEqual([d["id"] for d in device_change["live_displays"]], ["device:b", "device:a"])
+            self.assertEqual(await receive(peer, "live_displays_update"), device_change)
             info = await (await client.get("/api/info")).json()
             self.assertNotIn("groups", info)
+            self.assertEqual([d["id"] for d in info["live_displays"] if d["kind"] == "device"], ["device:b", "device:a"])
             self.assertEqual([d["id"] for d in info["live_displays"] if d["kind"] == "assembly"], [tree.display_id])
             command = {"type": "display_command", "display_id": tree.display_id, "data": {"on": True}}
             await live.send_json(command)
@@ -197,8 +205,20 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             row = (await receive(live, "live_display_update"))["display"]
             self.assertIn(row["id"], {tree.display_id, "device:a", "device:b"})
             self.assertTrue(row["on"])
+            with patch.object(outputs["a"], "set_brightness", side_effect=OSError("no route")):
+                await live.send_json({"type": "display_command", "display_id": tree.display_id, "data": {"brightness": 42}})
+                partial = await receive(live, "error")
+            self.assertEqual(partial["display_id"], tree.display_id)
+            self.assertNotIn("group_id", partial)
+            self.assertEqual(partial["members"], {"succeeded": ["b"], "failed": ["a"], "skipped": []})
             await engine.delete_display(tree.display_id, revision=(await engine.display_catalog())["revision"])
-            self.assertEqual((await receive(live, "live_displays_update"))["live_displays"], [])
+            removed_assembly = await receive(live, "live_displays_update")
+            self.assertEqual(removed_assembly["scope"], "assembly")
+            self.assertEqual(removed_assembly["live_displays"], [])
+            self.assertEqual((await client.delete("/api/devices/a")).status, 200)
+            removed_device = await receive(live, "live_displays_update")
+            self.assertEqual(removed_device["scope"], "device")
+            self.assertEqual([d["id"] for d in removed_device["live_displays"]], ["device:b"])
             await live.send_json(command)
             self.assertEqual((await receive(live, "error"))["message"], "Unknown command target")
 
