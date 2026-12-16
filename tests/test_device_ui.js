@@ -1346,9 +1346,10 @@ async function exerciseTargetLink() {
     await new Promise(resolve => setTimeout(resolve, 10));
     window.device = { id: 'first', name: 'First strand', mode: 'off' };
     const tree = {
-      id: 'group:tree', local_id: 'tree', kind: 'assembly', name: 'Tree', on: true, mode: 'stream', effect: '3D: Spin', palette: 'Aurora',
-      sync_source: 'sendspin', music_visualizer: 'Bass Pulse', speech_active: true, speech_mood: 'santa',
-      arrangement: 'joint_camera_map', has_joint_camera_map: true, led_count: 500, member_ids: ['first'],
+      id: 'group:tree', local_id: 'tree', kind: 'assembly', name: 'Tree', on: true, mode: 'stream',
+      effect: '3D: Spin', palette: 'Aurora', sync_source: 'sendspin', music_visualizer: 'Bass Pulse',
+      speech_active: true, speech_mood: 'santa', arrangement: 'joint_camera_map', has_joint_camera_map: true,
+      led_count: 500, member_ids: ['first'],
     };
     socket.emit({
       type: 'snapshot', live_displays: [asDisplay(device), tree],
@@ -1356,6 +1357,11 @@ async function exerciseTargetLink() {
     });
     const selector = byId('devSelect');
     socket.emit({ type: 'live_display_update', display: { ...tree, name: 'New Tree' } });
+    // Malformed or unknown-kind WebSocket payloads must be ignored safely.
+    socket.emit({ type: 'live_displays_update', scope: 'device', live_displays: null });
+    socket.emit({ type: 'live_displays_update', scope: 'fixed', live_displays: [] });
+    socket.emit({ type: 'live_display_update', display: null });
+    socket.emit({ type: 'live_display_update', display: { id: 'fixed:1', kind: 'fixed', name: 'Fixed' } });
     byId('btnOn').click();
     await new Promise(resolve => setTimeout(resolve, 10));
     const base = '/api/displays/group:tree/live/';
@@ -1397,6 +1403,16 @@ async function exerciseTargetLink() {
     await new Promise(resolve => setTimeout(resolve, 10));
     check(selector.value === 'group:tree' && controlPaths.length > previous,
       'explicit re-selection of recreated display failed');
+
+    // Emptying the entire live inventory after a target was selected must not silently retarget later.
+    const afterReselect = controlPaths.length;
+    socket.emit({ type: 'live_displays_update', scope: 'assembly', live_displays: [] });
+    socket.emit({ type: 'live_displays_update', scope: 'device', live_displays: [] });
+    socket.emit({ type: 'live_display_update', display: asDisplay({ id: 'unrelated', name: 'Unrelated', mode: 'off' }) });
+    byId('btnOn').click();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    check(!selector.value && controlPaths.length === afterReselect,
+      'emptying inventory allowed silent retargeting to unrelated hardware');
     document.body.dataset.result = 'pass';
   } catch (error) {
     document.body.dataset.result = String(error);
@@ -1415,15 +1431,27 @@ async function exerciseDeviceTargetLink() {
       sync_source: 'sendspin', music_visualizer: 'Bass Pulse', speech_active: true, has_camera_map: true,
     };
     window.device = tree;
+    const selector = byId('devSelect');
+    const rawTarget = new URLSearchParams(location.search).get('target');
+    if (rawTarget === 'group:missing') {
+      socket.emit({ type: 'snapshot', live_displays: [] });
+      socket.emit({ type: 'live_display_update', display: asDisplay(first) });
+      byId('btnOn').click();
+      await new Promise(resolve => setTimeout(resolve, 10));
+      check(!selector.value && byId('ownerLabel').textContent.includes('Display unavailable') && controlPaths.length === 0,
+        'missing deep link on empty inventory silently retargeted when a device arrived');
+      document.body.dataset.result = 'pass';
+      return;
+    }
     socket.emit({
       type: 'snapshot', live_displays: [asDisplay(first), asDisplay(tree)],
       stream_effects: ['3D: Spin'], palettes: ['Default', 'Aurora'], music_visualizers: ['Bass Pulse'],
     });
-    const selector = byId('devSelect');
-    const rawTarget = new URLSearchParams(location.search).get('target');
-    if (rawTarget === 'device:') {
-      check(!selector.value && byId('ownerLabel').textContent.includes('Display unavailable'),
-        'malformed device: target did not resolve as unavailable');
+    if (rawTarget === '' || rawTarget === 'device:') {
+      byId('btnOn').click();
+      await new Promise(resolve => setTimeout(resolve, 10));
+      check(!selector.value && byId('ownerLabel').textContent.includes('Display unavailable') && controlPaths.length === 0,
+        'malformed or empty target did not resolve as unavailable');
       document.body.dataset.result = 'pass';
       return;
     }
@@ -1760,6 +1788,8 @@ test('a display link and live controls survive an early HTTP response and an inv
 test('canonical device: deep links resolve, reject malformed empty IDs, and do not silently rebind after removal', browser, t => {
   runBrowser(t, exerciseDeviceTargetLink, false, 'index.html', installTransport, '?target=device%3Atree#mapper');
   runBrowser(t, exerciseDeviceTargetLink, false, 'index.html', installTransport, '?target=device%3A#mapper');
+  runBrowser(t, exerciseDeviceTargetLink, false, 'index.html', installTransport, '?target=#mapper');
+  runBrowser(t, exerciseDeviceTargetLink, false, 'index.html', installTransport, '?target=group%3Amissing#mapper');
 });
 
 test('Home runs independent displays and explains why a space using both is busy',

@@ -329,7 +329,7 @@ The speech adapter uses `tts.speak` when the TTS service supplies no audio URL o
 
 ## Command delivery
 
-After validation, a controller write can still fail. A strand I/O failure or incomplete group command returns HTTP 502. A group error includes an `error` message and a `members` object. WebSocket clients receive the same member lists with `type` set to `error`, a `message` and the `group_id`.
+After validation, a controller write can still fail. A strand I/O failure or incomplete group command returns HTTP 502. A group error includes an `error` message and a `members` object. WebSocket clients receive the same member lists with `type` set to `error`, a `message` and `display_id` for `display_command` (or `group_id` for legacy `group_command`).
 
 ```json
 {
