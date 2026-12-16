@@ -238,7 +238,7 @@ The response has one `results` entry per distinct pair in request order. Each en
 
 ### Reclaim an external destination
 
-For an active named Sendspin destination or a DDP/Art-Net output, read the exact owner's `control` from the live display, `GET /api/info` → `external_controls`, or the destination's `playback.control` in `GET /api/sendspin/targets`. Offer **Take control** only when `actions` includes `take_control`. A member of a larger destination points to the owner. Show the entire scope before acting on a space.
+Read the active owner's `control` on a live display or find the matching entry in `GET /api/info` → `external_controls`. A named Music Assistant destination also exposes `playback.control` in `GET /api/sendspin/targets`. Offer **Take control** only when `actions` includes `take_control`. A member of a larger destination points to the owner. Show the entire scope before acting on a space.
 
 Send `POST /api/control/take` with all three fields from that observation.
 
@@ -252,7 +252,15 @@ Send `POST /api/control/take` with all three fields from that observation.
 
 The Python equivalent is `await engine.take_control(target_id, control_session_id=session, if_control=guard)`. A malformed body returns 400. A stale owner, alias, session or guard returns 409. Refresh the view and require a new user action before trying again.
 
-The response includes `operation_id`, `target_id`, `control_session_id`, `local` and `departure`. Local reclaim drains the interrupted writers first. `local` is `reclaimed` on success or `degraded` with an error if the named destination could not restore a member. A remote leave gets up to two seconds. A successful send with no proof of departure returns `unconfirmed`. A one-way input returns `not_applicable` and stays suppressed until three seconds pass without valid traffic on that output. A remote failure leaves local control intact.
+The response includes `operation_id`, `target_id`, `control_session_id`, `local` and `departure`. Local reclaim drains the interrupted writers first. Check `local` for `reclaimed` or `degraded`. On a restoration failure, inspect `error` for a named destination or `failed_members` for a one-way input. Remote failure leaves local control intact.
+
+| External controller | Scope and result |
+|---|---|
+| Named Sendspin destination | The whole selected display or space. After local release, allow up to two seconds for departure. The bridge reports `confirmed` when the same connection changes from the observed group to a different stopped group. A socket write, pause, timeout or disconnect alone leaves it `unconfirmed`. The bridge cannot count the remaining speakers. |
+| Automatic WLED AudioSync or whole-engine Sendspin | `one_way: true`, `execution: "wavefront"`. Ignore that feed on the claimed display or device until the producer releases it or samples stop for 2.5 seconds. Other subscriptions and direct audio bindings continue. |
+| DDP or Art-Net | `one_way: true`, `execution: "external_frames"`. Ignore valid traffic on the addressed device until the range has been quiet for three seconds. Other devices continue independently. |
+
+Both one-way cases return `departure: "not_applicable"`. Suppressed traffic extends the quiet period without renewing hardware control. The next eligible interval receives a fresh session and guard. A direct effect with an audio binding uses the normal playback controls.
 
 Direct sessions keep their original playback IDs. Look for `suspended_device_ids` in playback status. A fully interrupted playing session reports `suspended`. A partial interruption leaves the other outputs playing. Direct Stop by playback ID cancels the return without stopping the external writer.
 

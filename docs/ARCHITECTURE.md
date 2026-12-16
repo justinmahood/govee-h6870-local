@@ -285,6 +285,19 @@ Device and display snapshots report `stream_error_count` and `last_stream_error`
 
 An assembled light reports the session's effect only when its ID and complete output coverage match. A second layout using the same strands reports shared control. Members with different owners report mixed control. A live command can edit or stop the matching manual session through the [runtime](../packages/engine/src/wavefront_engine/engine/runtime.py). The engine releases the target lock before waiting for a stop, since the workers need device locks to restore the lights.
 
+### Control during playback
+
+The [control coordinator](../packages/engine/src/wavefront_engine/engine/control.py) tracks a direct run and the current external controller for each device registration. The [playback clock](../packages/engine/src/wavefront_engine/engine/playback.py) keeps advancing while an output is suspended. An eligible writer rejoins at the current tick. Ending the program or switching off a device can remove its right to resume. Disjoint displays remain independent.
+
+| How playback started | What runs | How control returns |
+|---|---|---|
+| The user starts a Wavefront effect with optional or required audio | A direct program samples the chosen input. | The input can become idle or change without taking ownership. Use the direct controls to edit or stop the program. |
+| A named Music Assistant destination starts receiving visualizer frames | A [destination session](../packages/engine/src/wavefront_engine/engine/target_audio.py) controls the display or space. Wavefront renders its effect, including effects that use no audio. | Pause or stop releases the lights. Explicit reclaim also asks [Sendspin](../packages/bridges/src/wavefront_bridges/sendspin.py) to leave the observed group. |
+| Automatic AudioSync or whole-engine Sendspin starts on eligible lights | Wavefront renders the automatic effect for a display or device. | Reclaim blocks that feed locally on the affected registrations until release or a 2.5-second input gap. A display cannot reacquire those registrations through individual fallback. |
+| A DDP or Art-Net sender supplies finished pixels | The receiver writes the addressed device range directly. | Reclaim ignores that range until three seconds without valid traffic. |
+
+Clients use the [observed controller, guard and exact scope](API.md#reclaim-an-external-destination) for Take control. The engine revokes local permission before any remote request. The bridge confirms exit from the previous group only upon observing a different stopped group on the same connection. A group change before dispatch cancels the send. The bridge never sends a group Stop or retries against another group.
+
 ### Live input priority
 
 Each strand's [FrameArbiter](../packages/engine/src/wavefront_engine/engine/arbiter.py) gives live inputs priority and time-limited leases. A `FrameSource` describes the input kind, session ID, optional display and explicit override. The strand checks the input kind against its Live Sync policy and releases leases by session ID. Changing policy also revokes ineligible leases hidden behind a higher-priority session.

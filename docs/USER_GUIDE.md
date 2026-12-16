@@ -49,7 +49,7 @@ Choose **Setup → Add lights → Virtual RGB**. If the Hue picker opens, choose
 
 **Control** also follows effects started from Home Assistant. The status by the display name shows what is running while you preview another effect. Other clients can change the running effect without discarding your unapplied preview. To switch from a direct effect to Wave, stop the direct effect first.
 
-Power and brightness act immediately. When only some lights are on, tapping power turns them all on. **Avg. brightness** shows the mean across devices. Release the slider to set a common level. If a music destination or pixel sender owns the lights, use **Take control** before setting a color.
+Power and brightness act immediately. When only some lights are on, tapping power turns them all on. **Avg. brightness** shows the mean across devices. Release the slider to set a common level. If an external controller owns the lights, use **Take control** before setting a color or starting another effect.
 
 ### Save a look
 
@@ -196,7 +196,13 @@ A space takes priority over its member displays. Unrelated displays can play ind
 
 A linked speaker can also run an effect like **Rings** that needs no audio. Choosing the destination gives Music Assistant control. Dimming or changing its effect keeps it connected. When music ends, an interrupted animation resumes at its current time if it is still running.
 
-To switch back yourself, open the destination in Control and choose **Take control**. If a space owns the lights, open that space first. Wavefront releases the lights locally and asks Music Assistant to remove just that destination. If the app cannot confirm departure, check the group in Music Assistant. You can still control the lights locally.
+To switch back yourself, open the destination in Control and choose **Take control**. If a space owns the lights, open that space first. Wavefront releases the lights locally and asks Music Assistant to remove just that destination. If the app cannot confirm departure, check the group in Music Assistant. You can still control the lights locally. Adding the destination back to a playing group starts a new session.
+
+### Take control from a one-way sender
+
+For automatic WLED AudioSync or the whole-engine Sendspin connection, choose **Take control** on the display or device that is following the feed. Wavefront ignores the feed there until it ends or sends no updates for 2.5 seconds. A quiet passage still counts as playback if updates keep arriving. A visualizer you start yourself can still use that audio.
+
+For DDP or Art-Net, choose the individual device receiving pixels. The sender must stop sending to that device for three seconds before it can take over again. Other strands can keep playing. Neither action changes your saved Live Sync settings.
 
 ### Use the original whole-engine connection
 

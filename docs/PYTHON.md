@@ -353,7 +353,7 @@ result = await engine.take_control(
 )
 ```
 
-Check [local and remote results](API.md#reclaim-an-external-destination) separately. A stale action raises `LayoutConflictError`. For a one-way pixel input the action affects a single physical registration. Incoming frames on that registration stay suppressed until the sender is idle for three seconds.
+Check [local and remote results](API.md#reclaim-an-external-destination) separately. A stale action raises `LayoutConflictError`. For a one-way pixel input the action affects a single physical registration. Incoming frames on that registration stay suppressed until the sender is idle for three seconds. For automatic audio, the block follows the feed and affected outputs. Call `await feed.release()` at the end of an interval or allow a 2.5-second gap. A direct effect bound to that feed can still consume samples.
 
 For the older whole-engine Live Sync mode, arm one display or a saved space with `audio_source="sendspin"`. A single producer supplies this shared input. If a Sendspin bridge is already running, use its channel and omit the `audio_input` block below. Insert this after [saving the space](#save-a-space) to supply a test beat through the same public interface.
 
