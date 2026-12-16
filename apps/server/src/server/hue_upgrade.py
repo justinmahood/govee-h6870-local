@@ -33,7 +33,10 @@ def retire_area_devices(config: EngineConfig) -> None:
     obsolete = {"device:" + key for key in removed}
     catalog = read("displays.json", {"version": 2, "displays": [], "assemblies": []})
     if (not isinstance(catalog, dict) or type(catalog.get("version")) is not int
-            or catalog["version"] != 2 or not isinstance(catalog.get("assemblies"), list)):
+            or catalog["version"] != 2 or not isinstance(catalog.get("displays"), list)
+            or not isinstance(catalog.get("assemblies"), list)
+            or not all(isinstance(a, dict) and isinstance(a.get("id"), str) and isinstance(a.get("device_ids"), list)
+                       for a in catalog["assemblies"])):
         raise ValueError("Cannot upgrade this version of displays.json")
     remaining = []
     for assembly in catalog["assemblies"]:

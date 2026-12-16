@@ -71,6 +71,8 @@ def _validate_assemblies(assemblies: object) -> list[dict]:
         ids = row.get("device_ids")
         validate_assembly_fields(dict(name=row.get("name"), member_ids=ids,
                                       arrangement=row.get("arrangement"), offsets=row.get("offsets")))
+        if len(row["name"].strip()) > 80:
+            raise ValueError("Use a display name of 1 to 80 characters")
         if len(set(ids)) != len(ids) or not isinstance(row.get("state"), dict):
             raise ValueError("Invalid assembly members or settings")
     return assemblies
