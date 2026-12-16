@@ -111,7 +111,7 @@ async def _command_body(request: web.Request) -> Any:
 def _speech_target(runtime: EngineRuntime, target_id: str) -> RuntimeTarget | None:
     if target_id.startswith(("device:", "assembly:")):
         return runtime.display_target(target_id)
-    groups = runtime.groups
+    groups = {t.id: t for k, t in runtime.live_displays.items() if k.startswith("assembly:")}
     if target_id:
         # Preserve bare group IDs. A stale selection must never fall through
         # to the first unrelated strand or group.
@@ -329,8 +329,7 @@ def create_app(
     async def _edit_target(req: web.Request, kind: str) -> web.Response:
         target_id = req.match_info["id"]
         try:
-            targets = runtime.devices if kind == "device" else runtime.groups
-            target = targets[target_id]
+            target = runtime.devices[target_id] if kind == "device" else runtime.display_target("assembly:" + target_id)
             if req.method == "DELETE":
                 return web.json_response({"deleted": target_id, kind + "s": await target.remove()})
             await target.update_config(await _json_object(req))
@@ -541,10 +540,10 @@ def create_app(
     async def handle_create_group(req: web.Request) -> web.Response:
         try:
             body = await _json_object(req)
-            target = await runtime.create_group(
+            target = await runtime.assemble_display(
                 name=body.get("name", ""), member_ids=body.get("member_ids", []),
                 arrangement=body.get("arrangement", "stacked"), offsets=body.get("offsets"),
-                group_id=body.get("id"),
+                local_id=body.get("id"),
             )
         except KeyError as exc:
             return web.json_response({"error": f"Unknown device {exc.args[0]}"}, status=400)

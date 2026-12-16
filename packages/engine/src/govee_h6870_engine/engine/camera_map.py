@@ -20,6 +20,16 @@ class CalibrationConflictError(ValueError):
     """The target layout or current control lease prevents calibration."""
 
 
+def import_display_map(directory: Path, local_id: str) -> None:
+    """Move a previous installation's camera map and replay into the display directory."""
+    source = directory / f"map_group_{local_id}.json"
+    target = directory / "display_maps" / f"map_{local_id}.json"
+    for old, new in ((source, target), (replay_path(source), replay_path(target))):
+        if old.is_file() and not new.exists():
+            new.parent.mkdir(parents=True, exist_ok=True)
+            old.rename(new)
+
+
 def replay_path(map_file: Path) -> Path:
     """Keep only the last finished live scan, independently of the active geometry."""
     return map_file.with_name(f"scan_{map_file.name}")
@@ -56,7 +66,7 @@ def _map_blocks(
             or len(set(saved)) != len(saved)
             or set(saved) != set(member_ids)
         ):
-            raise ValueError("Saved camera map does not match this group's members")
+            raise ValueError("Saved camera map does not match this display's members")
         by_id = dict(zip(member_ids, layouts))
         ordered = [by_id[mid] for mid in saved]
         positions = {mid: i for i, mid in enumerate(saved)}

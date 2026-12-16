@@ -42,7 +42,7 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
                                               audio_source="sendspin", speed_mps=2, **kwargs)
 
     async def test_wait_play_pause_restart_stop_and_normal_group_fallback(self):
-        group = await self.runtime.create_group(name="Tree", member_ids=["left", "right"])
+        group = await self.runtime.assemble_display(name="Tree", member_ids=["left", "right"])
         self.revision = (await self.runtime.space_catalog())["revision"]
         original = [(80, 40, 20), (10, 35, 45)]
         for target, rgb in zip((self.left, self.right), original):
@@ -71,7 +71,7 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
 
     async def test_active_group_continues_only_on_unselected_members(self):
         other = await self.runtime.add_device(dict(driver="virtual", device_id="other", pixel_count=1))
-        group = await self.runtime.create_group(name="All", member_ids=["left", "right", "other"])
+        group = await self.runtime.assemble_display(name="All", member_ids=["left", "right", "other"])
         self.revision = (await self.runtime.space_catalog())["revision"]
         manager = self.runtime.manager
         beat = AudioState(playing=True, bass=1)
@@ -91,7 +91,7 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(all(d._owner is None for d in manager.ordered_devices()))
 
     async def test_stalled_output_does_not_hold_audio_or_erase_short_beats(self):
-        await self.runtime.create_group(name="Existing", member_ids=["left", "right"])
+        await self.runtime.assemble_display(name="Existing", member_ids=["left", "right"])
         self.revision = (await self.runtime.space_catalog())["revision"]
         for device in (self.left, self.right):
             await device.command({"brightness": 100})
@@ -468,7 +468,7 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
     async def test_disjoint_spaces_survive_failure_of_one_and_guard_group_aliases(self):
         for key in ("shelf", "lamp"):
             await self.runtime.add_device(dict(driver="virtual", device_id=key, pixel_count=1))
-        group = await self.runtime.create_group(name="Tree", member_ids=["left", "right"])
+        group = await self.runtime.assemble_display(name="Tree", member_ids=["left", "right"])
         catalog = await self.runtime.space_catalog()
         self.revision = catalog["revision"]
         paired = dict(display_ids=["device:shelf", "device:lamp"])

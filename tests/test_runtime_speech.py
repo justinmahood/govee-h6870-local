@@ -21,7 +21,7 @@ class TestRuntimeSpeech(unittest.IsolatedAsyncioTestCase):
         )
         self.engine = await self.enterAsyncContext(EngineRuntime(cfg))
         self.device = self.engine.devices["desk"]
-        self.group = await self.engine.create_group(name="Room", member_ids=["desk"])
+        self.group = await self.engine.assemble_display(name="Room", member_ids=["desk"])
 
     async def test_arm_and_disarm_are_detached_and_tokens_belong_to_one_announcement(self):
         for target in (self.device, self.group):
@@ -65,7 +65,7 @@ class TestRuntimeSpeech(unittest.IsolatedAsyncioTestCase):
 
     async def test_synchronous_speech_validates_lifetime_and_stops_on_close(self):
         manager = self.engine.manager
-        device, group = manager.devices["desk"], manager.groups[self.group.id]
+        device, group = manager.devices["desk"], manager.displays[self.group.display_id]
         for target in (group, device):
             target.arm_speech("sleepy")
             for ttl in (float("nan"), float("-inf"), float("inf"), 10**400, False, None):
@@ -93,7 +93,7 @@ class TestRuntimeSpeech(unittest.IsolatedAsyncioTestCase):
 
     async def test_upper_lifetime_and_token_checks_before_next_maintenance_tick(self):
         for target in (self.device, self.group):
-            raw = self.engine.manager.devices["desk"] if target is self.device else self.engine.manager.groups[target.id]
+            raw = self.engine.manager.devices["desk"] if target is self.device else self.engine.manager.displays[target.display_id]
             # Pause just the automatic expiry for deterministic pre-tick reads.
             with (
                 patch("govee_h6870.engine.speech.time") as clock,
@@ -160,7 +160,7 @@ class TestRuntimeSpeech(unittest.IsolatedAsyncioTestCase):
             old = await target.arm_speech()
             await target.remove()
             if target is self.group:
-                new = await self.engine.create_group(name="Room", member_ids=["desk"], group_id=target.id)
+                new = await self.engine.assemble_display(name="Room", member_ids=["desk"], local_id=target.id)
             else:
                 new = await self.engine.add_device(self.entry)
             self.assertEqual(new.id, target.id)

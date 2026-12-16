@@ -69,7 +69,7 @@ class AudioInput:
             raise RuntimeError("Audio input has closed")
 
     async def push(self, audio: AudioState) -> None:
-        """Route one detached sample through group and device arbitration."""
+        """Route one detached sample through display and device arbitration."""
         self._require_open()
         sample = _sample(audio)
         async with self._lock:

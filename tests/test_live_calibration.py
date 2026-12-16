@@ -42,7 +42,7 @@ class TestLiveCalibration(unittest.IsolatedAsyncioTestCase):
         )))
         self.left, self.right = self.engine.devices.values()
         self.device = self.engine.manager.devices[self.left.id]
-        self.group = await self.engine.create_group(name="Pair", member_ids=list(self.engine.devices))
+        self.group = await self.engine.assemble_display(name="Pair", member_ids=list(self.engine.devices))
 
     async def test_beacons_observations_preview_and_single_commit(self):
         def solve(views, *, count, layouts, fast_preview):
@@ -403,8 +403,8 @@ class TestLiveCalibration(unittest.IsolatedAsyncioTestCase):
                             await self.group.update_config({"member_ids": [self.left.id, self.right.id]})
                         else:
                             await self.group.remove()
-                            self.group = await self.engine.create_group(
-                                name="New", group_id=self.group.id, member_ids=list(self.engine.devices),
+                            self.group = await self.engine.assemble_display(
+                                name="New", local_id=self.group.id, member_ids=list(self.engine.devices),
                             )
                     finally:
                         resume.set()

@@ -1,4 +1,4 @@
-"""Temporary Sendspin speech overrides shared by devices and groups."""
+"""Temporary Sendspin speech overrides shared by devices and displays."""
 
 import math
 import time

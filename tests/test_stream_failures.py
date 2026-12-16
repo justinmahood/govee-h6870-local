@@ -29,8 +29,8 @@ class TestStreamFailures(unittest.TestCase):
         self.manager = DeviceManager({}, Path(directory))
         self.addCleanup(self.manager.close_all)
         self.left, self.right = [self.manager._add_device(f"192.0.2.{n}") for n in (1, 2)]
-        gid = self.manager.create_group(name="pair", member_ids=[self.left.id, self.right.id])["id"]
-        self.group = self.manager.groups[gid]
+        gid = self.manager.register_display(name="pair", member_ids=[self.left.id, self.right.id]).display_id
+        self.group = self.manager.displays[gid]
 
     def test_temporary_write_failure_retries_and_keeps_the_animation_running(self):
         recovered = threading.Event()
@@ -244,7 +244,7 @@ class TestStreamFailures(unittest.TestCase):
         self.assertEqual(self.right.mode, "color")
 
     def test_failed_writes_do_not_extend_lease_and_restore_clears_owner(self):
-        request = FrameSource("stream", "assembly:pair", "pair", override="stream")
+        request = FrameSource("stream", "assembly:pair", "assembly:pair", override="stream")
         def send():
             self.left.push_display_frame([(1, 2, 3)] * 250, source=request, mode="stream", label="pair")
 
@@ -284,7 +284,7 @@ class TestStreamFailures(unittest.TestCase):
         with patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"bad": lambda *_: render}):
             self.group.apply_command({"effect": "bad"})
             self.assertTrue(ready.wait(2))
-            self.manager.push_music_audio_groups(AudioState(playing=True), "sendspin", time.monotonic())
+            self.manager.push_display_audio(AudioState(playing=True), "sendspin", time.monotonic())
             resume.set()
             worker = self.group._stream_thread
             worker.join(2)

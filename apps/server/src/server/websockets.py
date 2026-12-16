@@ -37,7 +37,7 @@ def _designer_changes(runtime: EngineRuntime, payload: dict[str, Any]) -> dict[s
             raise ValueError("Expected string device and group IDs")
         # An explicit missing ID must never route live frames to another device.
         if group_id or device_id.startswith("assembly:"):
-            changes["target"] = runtime.groups.get(group_id or device_id.removeprefix("assembly:"))
+            changes["target"] = runtime.live_displays.get("assembly:" + group_id if group_id else device_id)
         elif device_id:
             changes["target"] = runtime.devices.get(device_id)
         else:
@@ -244,7 +244,7 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
                                     did = str(payload.get("device_id") or "")
                                     if not gid and did.startswith("assembly:"):
                                         gid = did.removeprefix("assembly:")
-                                    target = runtime.groups[gid] if gid else runtime.devices[did]
+                                    target = runtime.display_target("assembly:" + gid) if gid else runtime.devices[did]
                                 context = (target.fixture_scan(revision=payload.get("revision"), slot_ms=slot_ms)
                                            if operation == "start_fixtures" else target.live_calibration(slot_ms=slot_ms))
                             scan = await current.enter_async_context(context)

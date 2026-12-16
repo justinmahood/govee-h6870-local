@@ -114,7 +114,7 @@ async def maintain_devices(
                 for devices in groups.values():
                     workers.create_task(poll_in_order(devices))
 
-    async def expire_group_speech() -> None:
+    async def expire_display_speech() -> None:
         # Displays can be armed even if Sendspin never delivers a frame.
         while await delay(lease_interval):
             for display in manager.ordered_displays():
@@ -179,7 +179,7 @@ async def maintain_devices(
         asyncio.create_task(expire_leases(), name="strand-leases"),
         asyncio.create_task(poll_status(follow=False), name="strand-status"),
         asyncio.create_task(poll_status(follow=True), name="external-status"),
-        asyncio.create_task(expire_group_speech(), name="group-speech"),
+        asyncio.create_task(expire_display_speech(), name="display-speech"),
         asyncio.create_task(read_after_commands(), name="strand-command-readback"),
     )
     try:

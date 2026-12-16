@@ -104,8 +104,8 @@ class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):
             content = json.dumps({"version": version, "displays": [], "assemblies": rows})
             self.path.write_text(content)
             async with EngineRuntime(self.config) as rt:
-                self.assertFalse(rt.groups)
+                self.assertEqual(set(rt.live_displays), {"device:" + key for key in rt.devices})
                 self.assertEqual(len(rt.devices), 2)
                 with self.assertRaises(OSError):
-                    await rt.create_group(name="Replacement", member_ids=["upper"])
+                    await rt.assemble_display(name="Replacement", member_ids=["upper"])
             self.assertEqual(self.path.read_text(), content)

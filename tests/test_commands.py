@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from govee_h6870.devices import DeviceCapabilities
 from govee_h6870.engine.device_manager import DeviceManager
-from govee_h6870.engine import GroupCommandError
+from govee_h6870.engine import DisplayCommandError
 
 
 class TestCommands(unittest.TestCase):
@@ -23,8 +23,8 @@ class TestCommands(unittest.TestCase):
         self.manager = DeviceManager({}, self.folder)
         self.addCleanup(self.manager.close_all)
         self.left, self.right = [self.manager._add_device(f"192.0.2.{i}") for i in (1, 2)]
-        pair = self.manager.create_group(name="pair", member_ids=[self.left.id, self.right.id])
-        self.group = self.manager.groups[pair["id"]]
+        pair = self.manager.register_display(name="pair", member_ids=[self.left.id, self.right.id])
+        self.group = pair
 
     def assert_rejected(self, cmd):
         def saved():
@@ -178,7 +178,7 @@ class TestCommands(unittest.TestCase):
             self.group.apply_command({"kelvin": "invalid"})
         for cmd in ({"kelvin": 3100}, {"scene": "Classic Christmas"}, {"on": True}, {"stop_effect": True}):
             with self.subTest(cmd=cmd):
-                with self.assertRaises(GroupCommandError) as error:
+                with self.assertRaises(DisplayCommandError) as error:
                     self.group.apply_command(cmd)
                 self.assertEqual(error.exception.members, {
                     "skipped": ["gone1", "gone2"], "failed": [], "succeeded": [],
@@ -366,7 +366,7 @@ class TestCommands(unittest.TestCase):
     def test_group_reports_partial_write_and_retries_only_on_next_request(self):
         self.clients[0].set_brightness.side_effect = OSError("no route")
         original = self.left.brightness
-        with self.assertRaises(GroupCommandError) as caught:
+        with self.assertRaises(DisplayCommandError) as caught:
             self.group.apply_command({"brightness": 44, "kelvin": 3300})
         self.assertEqual(caught.exception.members, {
             "succeeded": [self.right.id], "failed": [self.left.id], "skipped": [],
@@ -384,7 +384,7 @@ class TestCommands(unittest.TestCase):
         self.group.apply_command({"kelvin": 3200, "brightness": 41})
         for client in self.clients:
             client.set_brightness.side_effect = OSError("disconnected")
-        with self.assertRaises(GroupCommandError) as caught:
+        with self.assertRaises(DisplayCommandError) as caught:
             self.group.apply_command({"effect": "3D: Rings", "brightness": 55})
         self.assertEqual(caught.exception.members["failed"], [self.left.id, self.right.id])
         self.assertEqual((self.group.mode, self.group.brightness), ("white", 41))
@@ -393,7 +393,7 @@ class TestCommands(unittest.TestCase):
     def test_group_skipped_closed_or_missing_members(self):
         self.left.close()
         self.group.commit_edit(self.group.plan_edit([*self.group.member_ids, "missing"]))
-        with self.assertRaises(GroupCommandError) as caught:
+        with self.assertRaises(DisplayCommandError) as caught:
             self.group.apply_command({"on": False})
         self.assertEqual(caught.exception.members, {
             "succeeded": [self.right.id], "failed": [], "skipped": [self.left.id, "missing"],
@@ -408,7 +408,7 @@ class TestCommands(unittest.TestCase):
         self.assertTrue(worker.is_alive())
         for client in self.clients:
             client.send_pt_real.side_effect = OSError("scene upload failed")
-        with self.assertRaises(GroupCommandError):
+        with self.assertRaises(DisplayCommandError):
             self.group.apply_command({"scene": "Classic Christmas"})
         self.assertFalse(worker.is_alive())
         self.assertEqual((self.group.mode, self.group.kelvin, self.group.effect), ("white", 3200, ""))
@@ -453,7 +453,7 @@ class TestCommands(unittest.TestCase):
         with (
             self.assertLogs("govee_h6870.engine.display_runtime", level="WARNING") as logs,
             patch.object(self.manager, "broadcast") as publish,
-            self.assertRaises(GroupCommandError) as caught,
+            self.assertRaises(DisplayCommandError) as caught,
         ):
             self.group.apply_command({"effect": "3D: Rings", "brightness": 55})
         self.assertIn("no route", logs.output[0])
@@ -473,7 +473,7 @@ class TestCommands(unittest.TestCase):
             for i, client in enumerate(self.clients):
                 client.reset_mock()
                 client.send_pt_real.side_effect = OSError("no route") if i == 0 or fail_both else None
-            with self.assertRaises(GroupCommandError) as caught:
+            with self.assertRaises(DisplayCommandError) as caught:
                 self.group.apply_command({"brightness": 45, "speed": 17, "custom_colors": ["#ff0123"]})
             self.assertEqual(caught.exception.members["succeeded"], [] if fail_both else [self.right.id])
             for client in self.clients:

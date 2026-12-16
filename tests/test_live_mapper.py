@@ -380,7 +380,7 @@ class TestMixedLiveScan(unittest.IsolatedAsyncioTestCase):
         )
         self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient", _FakeClient))
         async with EngineRuntime(config, drivers=registry) as runtime:
-            target = await runtime.create_group(name="Mixed", member_ids=list(runtime.devices))
+            target = await runtime.assemble_display(name="Mixed", member_ids=list(runtime.devices))
             cone = generate_cone_spiral(LED_COUNT)
             views = _simulate_corner_walk_keyframes(compose_unified_points([cone, cone], arrangement="interleaved"))
             async with target.live_calibration() as scan:
@@ -641,7 +641,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
 
     async def test_group_alias_speed_restart_and_failed_start_on_one_connection(self):
         engine = self.app[KEY_RUNTIME]
-        room = await engine.create_group(name="Pair", member_ids=list(engine.devices))
+        room = await engine.assemble_display(name="Pair", member_ids=list(engine.devices))
         async with self.client.ws_connect("/ws/mapper") as ws, asyncio.timeout(5):
             await ws.send_json({"type": "start", "device_id": "assembly:" + room.id, "slot_ms": "bad"})
             started = await ws.receive_json()
@@ -785,7 +785,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
     async def test_reorder_during_final_solve_rejects_stale_result(self):
         manager = self.app[KEY_MANAGER]
         ids = [dev.id for dev in manager.ordered_devices()]
-        group = manager.groups[manager.create_group(name="Pair", member_ids=ids)["id"]]
+        group = manager.register_display(name="Pair", member_ids=ids)
         group.mapper_save_result({"leds": [{"x": 1, "y": 2, "z": 3}] * group.led_count})
         original = group.map_file.read_bytes()
         entered, release = threading.Event(), threading.Event()
@@ -802,7 +802,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
                 await ws.send_json({"type": "finish"})
                 try:
                     self.assertTrue(await asyncio.to_thread(entered.wait, 2))
-                    await asyncio.to_thread(manager.update_group, group.id, {"member_ids": ids[::-1]})
+                    await asyncio.to_thread(manager.update_display, group.display_id, {"member_ids": ids[::-1]})
                 finally:
                     release.set()
                 response = await self._next_result(ws)
@@ -815,12 +815,12 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
         manager = self.app[KEY_MANAGER]
         first, second = manager.ordered_devices()
         spare = manager._add_device("192.0.2.12")
-        gid = manager.create_group(name="Pair", member_ids=[first.id, second.id])["id"]
+        gid = manager.register_display(name="Pair", member_ids=[first.id, second.id]).display_id
         async with self.client.ws_connect("/ws/mapper") as ws:
-            await ws.send_json({"type": "start", "group_id": gid})
+            await ws.send_json({"type": "start", "display_id": gid})
             self.assertEqual((await self._next_result(ws))["type"], "started")
             self.assertEqual((await ws.receive_json(timeout=3))["type"], "slot")
-            await asyncio.to_thread(manager.update_group, gid, {"member_ids": [first.id, spare.id]})
+            await asyncio.to_thread(manager.update_display, gid, {"member_ids": [first.id, spare.id]})
             error = await self._next_result(ws)
             self.assertEqual(error["type"], "error")
             self.assertIn("member", error["message"].lower())
@@ -839,13 +839,13 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
         manager = self.app[KEY_MANAGER]
         first, second = manager.ordered_devices()
         for remove_group in (True, False):
-            gid = manager.create_group(name="Pair", member_ids=[first.id, second.id])["id"]
+            gid = manager.register_display(name="Pair", member_ids=[first.id, second.id]).display_id
             async with self.client.ws_connect("/ws/mapper") as ws:
-                await ws.send_json({"type": "start", "group_id": gid})
+                await ws.send_json({"type": "start", "display_id": gid})
                 self.assertEqual((await self._next_result(ws))["type"], "started")
                 self.assertEqual((await ws.receive_json(timeout=3))["type"], "slot")
                 if remove_group:
-                    await asyncio.to_thread(manager.remove_group, gid)
+                    await asyncio.to_thread(manager.remove_display, gid)
                 else:
                     await asyncio.to_thread(manager.remove_device, first.id)
                 error = await self._next_result(ws)

@@ -76,7 +76,7 @@ class SendspinTargetsTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await token.json())["pairing_token"], "secret")
             self.assertEqual(token.headers["Cache-Control"], "no-store")
             self.assertNotIn("secret", await (await web.get("/api/info")).text())
-            group = await runtime.create_group(name="Tree", member_ids=["a", "b"])
+            group = await runtime.assemble_display(name="Tree", member_ids=["a", "b"])
             data = await self.catalog(web)
             self.assertFalse(self.clients["device:a"].connected)
             self.assertIs(self.clients[key], lamp)
@@ -213,7 +213,7 @@ class SendspinTargetsTest(unittest.IsolatedAsyncioTestCase):
             runtime = app[KEY_RUNTIME]
             await self.catalog(web)
             await asyncio.sleep(.01)
-            group = await runtime.create_group(name="Tree", member_ids=["a", "b"])
+            group = await runtime.assemble_display(name="Tree", member_ids=["a", "b"])
             await self.catalog(web)
             await asyncio.sleep(.01)
             self.assertFalse(self.clients["device:a"].connected)

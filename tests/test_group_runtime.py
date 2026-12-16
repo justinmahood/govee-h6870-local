@@ -34,8 +34,8 @@ class TestGroupRuntime(unittest.TestCase):
         self.manager = self.start()
         self.left, self.right = [self.manager._add_device(f"192.0.2.{i}") for i in (1, 2)]
         self.ids = [self.left.id, self.right.id]
-        self.gid = self.manager.create_group(name="pair", member_ids=self.ids)["id"]
-        self.group = self.manager.groups[self.gid]
+        self.gid = self.manager.register_display(name="pair", member_ids=self.ids).display_id
+        self.group = self.manager.displays[self.gid]
 
     def start(self):
         manager = DeviceManager({"auto_discover": False}, self.folder)
@@ -49,7 +49,7 @@ class TestGroupRuntime(unittest.TestCase):
         self.group.apply_command({"stream_fps": 25})
         self.assertEqual(self.group.mode, "stream")
         self.manager.close_all()
-        restored = self.start().groups[self.gid]
+        restored = self.start().displays[self.gid]
         self.assertEqual((restored.mode, restored.effect, restored.kelvin), ("white", "", 3200))
         self.assertEqual((restored.speed, restored.stream_fps, restored.brightness), (77, 25, 48))
         self.assertIsNone(restored._stream_thread)
@@ -63,7 +63,7 @@ class TestGroupRuntime(unittest.TestCase):
             self.group.apply_command({"kelvin": 1600})
             self.manager.close_all()
         with patch.object(H6870Output, "capabilities", DeviceCapabilities(250)):
-            restored = self.start().groups[self.gid]
+            restored = self.start().displays[self.gid]
             self.assertEqual((restored.mode, restored.kelvin), ("color", 1600))
             with self.assertRaisesRegex(ValueError, "white temperature"):
                 restored.apply_command({"kelvin": 1800})
@@ -85,7 +85,7 @@ class TestGroupRuntime(unittest.TestCase):
         self.file.unlink()
         (self.folder / "groups.json").write_text(json.dumps(rows))
         with patch.object(H6870Output, "capabilities", DeviceCapabilities(250)):
-            groups = self.start().groups
+            groups = {d.id: d for d in self.start().ordered_displays()}
             for kind in ("rgb", "empty"):
                 for i, (value, expected) in enumerate(cases):
                     with self.subTest(kind=kind, value=value):
@@ -98,7 +98,7 @@ class TestGroupRuntime(unittest.TestCase):
         with patch.object(H6870Output, "capabilities", caps):
             self.group.apply_command({"kelvin": 1800})
             self.manager.close_all()
-            restored = self.start().groups[self.gid]
+            restored = self.start().displays[self.gid]
             self.assertEqual((restored.mode, restored.kelvin), ("white", 1800))
             for client in self.clients[-2:]:
                 client.set_color.assert_not_called()
@@ -120,9 +120,9 @@ class TestGroupRuntime(unittest.TestCase):
                 "offsets": {self.left.id: [1, 0, 0]}}
         with patch("govee_h6870.engine.display_storage.atomic_write_json", side_effect=OSError("full")):
             with self.assertRaises(OSError):
-                self.manager.update_group(self.gid, edit)
+                self.manager.update_display(self.gid, edit)
         self.assertIs(self.group.assembly, original)
-        self.manager.update_group(self.gid, edit)
+        self.manager.update_display(self.gid, edit)
         stored = dict(edit)
         stored["device_ids"] = stored.pop("member_ids")
         self.assertEqual(original.device_ids, tuple(self.ids))
@@ -138,7 +138,7 @@ class TestGroupRuntime(unittest.TestCase):
         with self.assertRaises(TypeError):
             self.group.assembly.map_meta["extra"] = 1
         self.manager.close_all()
-        restored = self.start().groups[self.gid]
+        restored = self.start().displays[self.gid]
         self.assertEqual(restored.assembly.storage_fields(), stored)
         self.assertEqual(restored.points_3d, self.group.assembly.layout([self.right, self.left]).points_3d())
 
@@ -198,7 +198,7 @@ class TestGroupRuntime(unittest.TestCase):
 
     def test_music_and_stream_failure_cannot_restore_unsupported_white(self):
         self.group.apply_command({"kelvin": 3100})
-        self.manager.push_music_audio_groups(AudioState(playing=True), "sendspin", time.monotonic())
+        self.manager.push_display_audio(AudioState(playing=True), "sendspin", time.monotonic())
         self.assertEqual(self.group.mode, "music")
         with patch.object(self.left._output, "capabilities", DeviceCapabilities(250)):
             self.manager.release_source("sendspin")
@@ -220,7 +220,7 @@ class TestGroupRuntime(unittest.TestCase):
     def test_saved_solid_reaches_members_only_on_explicit_power_on(self):
         self.group.apply_command({"kelvin": 3200, "brightness": 48})
         self.manager.close_all()
-        restored = self.start().groups[self.gid]
+        restored = self.start().displays[self.gid]
         for client in self.clients[-2:]:
             client.set_color.assert_not_called()
         restored.apply_command({"on": True})
@@ -234,7 +234,7 @@ class TestGroupRuntime(unittest.TestCase):
         self.assertEqual((self.group.mode, self.left.mode), ("white", "white"))
         self.group.apply_command({"on": False})
         self.manager.close_all()
-        restored = self.start().groups[self.gid]
+        restored = self.start().displays[self.gid]
         restored.apply_command({"on": True})
         self.assertEqual(restored.mode, "white")
         for client in self.clients[-2:]:
@@ -244,7 +244,7 @@ class TestGroupRuntime(unittest.TestCase):
         self.group.apply_command({"kelvin": 4100})
         self.group.apply_command({"scene": "Classic Christmas"})
         self.manager.close_all()
-        restored = self.start().groups[self.gid]
+        restored = self.start().displays[self.gid]
         self.assertEqual(restored.mode, "scene")
         restored.apply_command({"stop_effect": True})
         self.assertEqual((restored.mode, restored.kelvin), ("white", 4100))
@@ -255,7 +255,7 @@ class TestGroupRuntime(unittest.TestCase):
         with patch.object(self.manager, "_save_displays", wraps=self.manager._save_displays) as save:
             with patch.object(self.manager, "broadcast") as publish:
                 self.group.arm_speech("santa")
-                self.manager.push_music_audio_groups(AudioState(playing=True), "sendspin", time.monotonic())
+                self.manager.push_display_audio(AudioState(playing=True), "sendspin", time.monotonic())
                 self.assertTrue(any(args[0] == "group_update" for args, _ in publish.call_args_list))
             self.assertEqual(self.group.mode, "music")
             save.assert_not_called()
@@ -281,7 +281,7 @@ class TestGroupRuntime(unittest.TestCase):
         ]
         self.file.unlink()
         (self.folder / "groups.json").write_text(json.dumps(rows))
-        groups = self.start().groups
+        groups = {d.id: d for d in self.start().ordered_displays()}
         for entry in rows[:6]:
             current = groups[entry["id"]]
             self.assertEqual((current.on, current.mode, current.effect, current.speed), (False, "off", "", 65))
@@ -318,7 +318,7 @@ class TestGroupRuntime(unittest.TestCase):
         self.assertTrue(self.group._stream_thread.is_alive())
         self.manager.remove_device(self.right.id)
         self.assertTrue(self.group._closed)
-        self.assertEqual(self.manager.list_groups(), [])
+        self.assertEqual(self.manager.assembly_states(), [])
         self.assertEqual(json.loads(self.file.read_text())["assemblies"], [])
 
     def test_renamed_preset_cannot_abort_removal_or_resurrect_empty_group(self):
@@ -327,13 +327,13 @@ class TestGroupRuntime(unittest.TestCase):
         self.group.apply_command({"kelvin": 3100})
         self.group.apply_command({"effect": preset.name})
         store.save({**preset.to_dict(), "name": "Holiday Glow"})
-        solo = self.manager.create_group(name="solo", member_ids=[self.left.id])
-        removed = self.manager.groups[solo["id"]]
+        solo = self.manager.register_display(name="solo", member_ids=[self.left.id])
+        removed = solo
         close = removed.close
 
         def check_close():
-            self.assertNotIn(removed, self.manager.ordered_groups())
-            self.assertEqual([r["id"] for r in json.loads(self.file.read_text())["assemblies"]], [self.gid])
+            self.assertNotIn(removed, self.manager.ordered_displays())
+            self.assertEqual([r["id"] for r in json.loads(self.file.read_text())["assemblies"]], [self.group.id])
             close()
 
         with patch.object(removed, "close", side_effect=check_close):
@@ -353,7 +353,7 @@ class TestGroupRuntime(unittest.TestCase):
 
     def test_disarm_and_manual_member_override_only_publish_runtime(self):
         self.group.arm_speech()
-        self.manager.push_music_audio_groups(AudioState(playing=True), "sendspin", time.monotonic())
+        self.manager.push_display_audio(AudioState(playing=True), "sendspin", time.monotonic())
         with patch.object(self.manager, "_save_displays") as save, patch.object(self.manager, "broadcast") as publish:
             self.group.disarm_speech()
             save.assert_not_called()

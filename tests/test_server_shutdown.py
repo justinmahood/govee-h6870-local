@@ -34,7 +34,7 @@ class TestServerShutdown(AioHTTPTestCase):
     async def test_layout_routes_share_runtime_results_and_stop_with_the_engine(self):
         engine = self.app[KEY_RUNTIME]
         desk = engine.devices["desk"]
-        room = await engine.create_group(name="Room", member_ids=["desk"])
+        room = await engine.assemble_display(name="Room", member_ids=["desk"])
         paths = [
             ("/api/devices/desk", desk, "desk_3d.xmodel"),
             ("/api/displays/device%3Adesk/live", desk, "desk_3d.xmodel"),
@@ -72,18 +72,18 @@ class TestServerShutdown(AioHTTPTestCase):
             base = f"/api/{kind.lower()}s"
             group = kind == "Group"
             if group:
-                await engine.create_group(name="Room", group_id=key, member_ids=["desk"])
+                await engine.assemble_display(name="Room", local_id=key, member_ids=["desk"])
             for resource in ("map", "xmodel"):
                 await missing(await self.client.get(f"{base}/missing/{resource}"), kind, resource)
-                target = (engine.manager.groups if group else engine.manager.devices)[key]
-                handle = (engine.groups if group else engine.devices)[key]
+                target = (engine.manager.displays["assembly:" + key] if group else engine.manager.devices[key])
+                handle = engine.display_target(("assembly:" if group else "device:") + key)
                 path = f"{base}/{key}/{resource}"
                 with pause_before_first_lock(target) as waiting:
                     request = asyncio.create_task(self.client.get(path))
                     self.assertTrue(await asyncio.to_thread(waiting.wait, 2))
                     await handle.remove()
                     if group:
-                        await engine.create_group(name="New room", group_id=key, member_ids=["desk"])
+                        await engine.assemble_display(name="New room", local_id=key, member_ids=["desk"])
                     else:
                         await engine.add_device({"driver": "virtual", "device_id": key, "pixel_count": 3})
                 await missing(await request, kind, resource)
@@ -93,7 +93,7 @@ class TestServerShutdown(AioHTTPTestCase):
 
     async def test_mapper_routes_share_runtime_errors_and_lifetime(self):
         engine = self.app[KEY_RUNTIME]
-        await engine.create_group(name="Room", member_ids=["desk"], group_id="room")
+        await engine.assemble_display(name="Room", member_ids=["desk"], local_id="room")
         paths = ["/api/devices/desk/mapper/", "/api/groups/room/mapper/",
                  "/api/displays/device:desk/live/mapper/", "/api/displays/assembly:room/live/mapper/"]
         for path in paths:
@@ -130,7 +130,7 @@ class TestServerShutdown(AioHTTPTestCase):
         client = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
         client.return_value.get_status.return_value = {"onOff": 0}
         strand = await engine.add_lan_address("192.0.2.1")
-        group = await engine.create_group(name="Room", member_ids=[strand.id])
+        group = await engine.assemble_display(name="Room", member_ids=[strand.id])
         for kind, target in (("devices", strand), ("groups", group)):
             path = f"/api/{kind}/{target.id}/mapper/"
             for session, status in (("a", 200), ("b", 409)):
@@ -187,7 +187,7 @@ class TestServerShutdown(AioHTTPTestCase):
 
     async def test_queued_mapper_capture_cannot_reach_a_replacement(self):
         engine = self.app[KEY_RUNTIME]
-        await engine.create_group(name="Room", member_ids=["desk"], group_id="room")
+        await engine.assemble_display(name="Room", member_ids=["desk"], local_id="room")
         for kind, key in (("Group", "room"), ("Device", "desk")):
             group = kind == "Group"
             base = f"/api/{kind.lower()}s"
@@ -195,15 +195,15 @@ class TestServerShutdown(AioHTTPTestCase):
                 response = await self.client.post(f"{base}/missing/mapper/{operation}")
                 self.assertEqual(response.status, 404)
                 self.assertEqual(await response.json(), {"error": f"{kind} not found"})
-            owner = (engine.manager.groups if group else engine.manager.devices)[key]
+            owner = (engine.manager.displays["assembly:" + key] if group else engine.manager.devices[key])
             with pause_before_first_lock(owner) as waiting:
                 pending = asyncio.create_task(self.client.post(
                     f"{base}/{key}/mapper/capture", json={"angle_deg": 45},
                 ))
                 self.assertTrue(await asyncio.to_thread(waiting.wait, 2))
                 if group:
-                    await engine.groups[key].remove()
-                    fresh = await engine.create_group(name="New room", group_id=key, member_ids=["desk"])
+                    await engine.live_displays["assembly:" + key].remove()
+                    fresh = await engine.assemble_display(name="New room", local_id=key, member_ids=["desk"])
                 else:
                     await engine.devices[key].remove()
                     fresh = await engine.add_device({"driver": "virtual", "device_id": key, "pixel_count": 3})
@@ -235,7 +235,7 @@ class TestServerShutdown(AioHTTPTestCase):
         engine = self.app[KEY_RUNTIME]
         device = engine.manager.devices["desk"]
         if group:
-            room = await engine.create_group(name="Room", member_ids=["desk"])
+            room = await engine.assemble_display(name="Room", member_ids=["desk"])
             path, filename = f"/api/groups/{room.id}", f"{room.id}_unified_3d.xmodel"
         else:
             path, filename = "/api/devices/desk", "desk_3d.xmodel"
@@ -272,7 +272,7 @@ class TestServerShutdown(AioHTTPTestCase):
 
     async def test_commands_in_body_read_and_requests_after_stop(self):
         engine = self.app[KEY_RUNTIME]
-        room = await engine.create_group(name="Room", member_ids=["desk"])
+        room = await engine.assemble_display(name="Room", member_ids=["desk"])
         paths = ["/api/devices/desk/command", f"/api/groups/{room.id}/command"]
         reading, resume = asyncio.Queue(), asyncio.Event()
         read = web.Request.json
@@ -345,7 +345,7 @@ class TestServerShutdown(AioHTTPTestCase):
 
     async def test_http_preset_edits_update_runtime_and_live_selections(self):
         engine = self.app[KEY_RUNTIME]
-        room = await engine.create_group(name="Room", member_ids=["desk"])
+        room = await engine.assemble_display(name="Room", member_ids=["desk"])
 
         async def save(values):
             response = await self.client.post("/api/presets", json=values)
@@ -537,7 +537,7 @@ class TestServerShutdown(AioHTTPTestCase):
 
     async def test_command_during_drain_reports_error_then_closes(self):
         engine = self.app[KEY_RUNTIME]
-        room = await engine.create_group(name="Room", member_ids=["desk"])
+        room = await engine.assemble_display(name="Room", member_ids=["desk"])
         device = engine.manager.devices["desk"]
         entered, release = threading.Event(), threading.Event()
         close_device = device.close
@@ -577,7 +577,7 @@ class TestServerShutdown(AioHTTPTestCase):
 
     async def test_nested_input_is_a_client_error_and_other_runtime_errors_propagate(self):
         engine = self.app[KEY_RUNTIME]
-        room = await engine.create_group(name="Room", member_ids=["desk"])
+        room = await engine.assemble_display(name="Room", member_ids=["desk"])
         for depth in (600, 1500):
             body = '{"rgb":' + "[" * depth + "0" + "]" * depth + "}"
             for path in ("/api/devices/desk/command", f"/api/groups/{room.id}/command"):

@@ -30,7 +30,7 @@ class TestRuntimeEvents(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(initial["groups"], [])
             self.assertEqual(await anext(events), {"type": "device_update", "device": await self.device.snapshot()})
 
-            room = await self.engine.create_group(name="Room", member_ids=["desk"])
+            room = await self.engine.assemble_display(name="Room", member_ids=["desk"])
             self.assertEqual(await anext(events), {"type": "groups_update", "groups": [await room.snapshot()]})
             await room.command({"brightness": 42})
             self.assertEqual((await anext(events))["device"]["brightness"], 42)

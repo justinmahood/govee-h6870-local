@@ -52,7 +52,7 @@ class TestRuntimeCalibration(unittest.IsolatedAsyncioTestCase):
         )
         self.engine = await self.enterAsyncContext(EngineRuntime(self.config))
         self.left, self.right = self.engine.devices.values()
-        self.group = await self.engine.create_group(name="Pair", member_ids=list(self.engine.devices))
+        self.group = await self.engine.assemble_display(name="Pair", member_ids=list(self.engine.devices))
 
     async def test_capture_solve_and_reset_both_kinds(self):
         for target, size, source in ((self.left, LED_COUNT, "camera"), (self.group, LED_COUNT * 2, "joint_camera")):
@@ -126,7 +126,7 @@ class TestRuntimeCalibration(unittest.IsolatedAsyncioTestCase):
         await self.left.show_calibration_pattern("release")
 
     async def test_partial_group_arm_preserves_running_stream(self):
-        group = self.engine.manager.groups[self.group.id]
+        group = self.engine.manager.displays[self.group.display_id]
         left, right = self.engine.manager.ordered_devices()
         await self.group.command({"effect": "3D: Double Helix"})
 
@@ -265,7 +265,7 @@ class TestRuntimeCalibration(unittest.IsolatedAsyncioTestCase):
 
     async def test_expired_handles_and_shutdown(self):
         await self.group.remove()
-        await self.engine.create_group(name="New", member_ids=[self.left.id], group_id=self.group.id)
+        await self.engine.assemble_display(name="New", member_ids=[self.left.id], local_id=self.group.id)
         for call in (self.group.reset_calibration, self.group.solve_calibration):
             with self.assertRaises(KeyError):
                 await call()

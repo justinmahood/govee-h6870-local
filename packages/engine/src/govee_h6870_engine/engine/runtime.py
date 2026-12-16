@@ -149,7 +149,7 @@ class RuntimeTarget:
 
     @property
     def display_id(self) -> str:
-        """Stable selection ID. The local id is kept for device and legacy clients."""
+        """Stable selection ID. The local ID is scoped to its source."""
         return self._target.display_id if isinstance(self._target, ManagedDisplay) else "device:" + self.id
 
     @property
@@ -192,8 +192,8 @@ class RuntimeTarget:
         if not isinstance(changes, Mapping):
             raise ValueError("Expected a configuration object")
         values = copy_config(dict(changes))
-        group = isinstance(self._target, ManagedDisplay)
-        if group:
+        assembled = isinstance(self._target, ManagedDisplay)
+        if assembled:
             validate_assembly_fields(values)
         else:
             if values.keys() - {"name", "reverse", "turns", "top_down"} or values.get("name", "") is None:
@@ -202,7 +202,7 @@ class RuntimeTarget:
 
         def update(manager: DeviceManager) -> dict[str, Any]:
             with self._target._state_lock:
-                if group:
+                if assembled:
                     return deepcopy(manager.update_display(self.display_id, values))
                 return deepcopy(manager.update_device(self.id, values))
 
@@ -485,10 +485,13 @@ class EngineRuntime:
         return RuntimeTarget(self, target)
 
     @property
-    def groups(self) -> Mapping[str, RuntimeTarget]:
-        """A read-only snapshot of saved and newly created groups."""
+    def live_displays(self) -> Mapping[str, RuntimeTarget]:
+        """Read-only handles for every live display, keyed by full display ID."""
         self.require_running()
-        return MappingProxyType({group.id: RuntimeTarget(self, group) for group in self.manager.ordered_displays()})
+        targets = (RuntimeTarget(self, target) for target in (
+            *self.manager.ordered_devices(), *self.manager.ordered_displays(),
+        ))
+        return MappingProxyType({target.display_id: target for target in targets})
 
     def _snapshot(self, *, devices: bool = True, groups: bool = True) -> EngineSnapshot:
         def state(target: ManagedDevice | ManagedDisplay) -> dict[str, Any]:
@@ -496,7 +499,7 @@ class EngineRuntime:
                 return deepcopy(target.to_dict())
 
         # Keep membership stable across both lists. Take just one target
-        # lock at a time so a group can dispatch commands to its members.
+        # lock at a time so a display can dispatch commands to its members.
         with self.manager._state_lock:
             return {
                 "devices": [state(d) for d in self.manager.ordered_devices()] if devices else [],
@@ -532,7 +535,7 @@ class EngineRuntime:
         return await self._call(read)
 
     async def list_devices(self) -> list[dict[str, Any]]:
-        """Read detached device state without waiting on group commands."""
+        """Read detached device state without waiting on display commands."""
         return (await self._call(lambda: self._snapshot(groups=False)))["devices"]
 
     async def list_groups(self) -> list[dict[str, Any]]:
@@ -615,7 +618,7 @@ class EngineRuntime:
     async def designer(
         self, *, live_audio: LiveAudio | None = None, preview_pixels: int = DEFAULT_PREVIEW_PIXELS,
     ) -> AsyncIterator[DesignerSession]:
-        """Set the untargeted preview size. A selected device or group supplies its own geometry.
+        """Set the untargeted preview size. A selected device or display supplies its own geometry.
 
         Hosts accepting untrusted input should cap preview_pixels before opening
         a session. The session allocates one point per requested preview pixel.
@@ -640,7 +643,7 @@ class EngineRuntime:
         return await self._call(read)
 
     async def display_catalog(self) -> dict[str, Any]:
-        """Return current device layouts, live group displays and saved logical displays."""
+        """Return current device layouts, live assemblies and saved logical displays."""
         return await self._call(self._displays.catalog)
 
     async def save_display(
@@ -929,11 +932,11 @@ class EngineRuntime:
         order = list(device_ids)
         return await self._call(lambda: deepcopy(self.manager.reorder_devices(order)))
 
-    async def create_group(
+    async def assemble_display(
         self, *, name: str, member_ids: list[str], arrangement: str = "stacked",
-        offsets: dict[str, list[float]] | None = None, group_id: str | None = None,
+        offsets: dict[str, list[float]] | None = None, local_id: str | None = None,
     ) -> RuntimeTarget:
-        """Persist a group and return its command handle."""
+        """Persist a display and return its command handle."""
         self.require_running()
         validate_assembly_fields({
             "name": name, "member_ids": member_ids, "arrangement": arrangement,
@@ -951,7 +954,7 @@ class EngineRuntime:
                         raise KeyError(member)
                 target = self.manager.register_display(
                     name=name, member_ids=members, arrangement=arrangement, offsets=positions,
-                    local_id=group_id,
+                    local_id=local_id,
                 )
                 return RuntimeTarget(self, target)
 

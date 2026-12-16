@@ -75,7 +75,7 @@ class TestRuntimeDrivers(unittest.IsolatedAsyncioTestCase):
                 await engine.add_device({**self.entry, "device_id": desk.id})
             with self.assertRaisesRegex(RuntimeError, "loop"):
                 await asyncio.to_thread(asyncio.run, engine.add_device({}))
-            room = await engine.create_group(name="Pair", member_ids=[desk.id, wall.id])
+            room = await engine.assemble_display(name="Pair", member_ids=[desk.id, wall.id])
             state = await room.command({"rgb": [10, 20, 30], "brightness": 100})
             self.assertEqual(state["capabilities"]["pixel_count"], 15)
             self.assertEqual(self.outputs[0].last_frame, ((10, 20, 30),) * 12)

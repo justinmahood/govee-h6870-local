@@ -1,4 +1,4 @@
-"""Validate a light command before the strand or group changes any state."""
+"""Validate a light command before the strand or display changes any state."""
 
 from __future__ import annotations
 
@@ -100,7 +100,7 @@ def normalize_command(
         if key in cmd:
             cmd[key] = max(lo, min(hi, _integer(cmd[key], key)))
     if "kelvin" in cmd:
-        # A group with no registered members still validates command syntax
+        # A display with no registered members still validates command syntax
         # before reporting the skipped IDs. There is no range to clamp to.
         kelvin = _integer(cmd["kelvin"], "kelvin")
         if capabilities is not None:

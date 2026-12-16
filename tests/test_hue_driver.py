@@ -743,7 +743,7 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
         app = create_app(self.config, drivers=drivers)
         async with TestClient(TestServer(app)):
             engine = app[KEY_RUNTIME]
-            group = await engine.create_group(name="Mixed", member_ids=["tree", DEVICE_ID])
+            group = await engine.assemble_display(name="Mixed", member_ids=["tree", DEVICE_ID])
             self.assertEqual((await group.snapshot())["led_count"], 39)
             target = engine.devices[DEVICE_ID]
             await target.command({"rgb": [0, 255, 0], "brightness": 40})

@@ -181,8 +181,8 @@ class TestStreamWorkers(unittest.TestCase):
         self.addCleanup(manager.close_all)
         self.left = manager._add_device("192.0.2.1")
         self.right = manager._add_device("192.0.2.2")
-        group = manager.create_group(name="pair", member_ids=[self.left.id, self.right.id])
-        self.group = manager.groups[group["id"]]
+        group = manager.register_display(name="pair", member_ids=[self.left.id, self.right.id])
+        self.group = group
 
     def test_next_frame_time_uses_the_same_source_alias_as_delivery(self):
         with patch("govee_h6870.engine.device_manager.time") as device_time:

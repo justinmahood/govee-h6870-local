@@ -2,9 +2,9 @@
 
 [Documentation](README.md) / Python
 
-Use the runtime when your program needs to own the lights, groups and timing. To control an engine that's already running, use its [HTTP API](API.md). For a single frame without a runtime, see the [rendering example](ARCHITECTURE.md#rendering-and-outputs).
+Use the runtime when your program needs to own the lights, displays and timing. To control an engine that's already running, use its [HTTP API](API.md). For a single frame without a runtime, see the [rendering example](ARCHITECTURE.md#rendering-and-outputs).
 
-[Devices and groups](#devices-and-groups) · [Audio](#supply-live-audio) · [Pixels](#supply-rgb-frames) · [Speech](#arm-the-speech-visualizer) · [Layouts](#inspect-a-layout-and-export-it-to-xlights) · [Presets](#manage-custom-presets) · [Events](#subscribe-to-state-updates)
+[Devices and displays](#devices-and-displays) · [Audio](#supply-live-audio) · [Pixels](#supply-rgb-frames) · [Speech](#arm-the-speech-visualizer) · [Layouts](#inspect-a-layout-and-export-it-to-xlights) · [Presets](#manage-custom-presets) · [Events](#subscribe-to-state-updates)
 
 ## Run a virtual engine
 
@@ -51,7 +51,7 @@ This example removes the temporary directory on exit. Use a stable [data directo
 
 The bundled application exports the same API from `govee_h6870.engine`. Use `async with EngineRuntime(config) as engine` or pair `await engine.start()` with `await engine.stop()` in a `finally` block. Use one event loop and a new runtime for each lifetime.
 
-`engine.devices` and `engine.groups` return read-only snapshots keyed by ID. Each `RuntimeTarget` supports `await target.command({...})` with the [same command fields as HTTP](API.md#light-commands) and `await target.snapshot()` for cached state. Both return independent dictionaries. Use `await device.virtual_frame()` on an individual virtual device for a tuple of RGB pixels in display order.
+`engine.devices` lists hardware by local ID. `engine.live_displays` lists all directly controllable displays by full ID. Both mappings are read-only snapshots. Each `RuntimeTarget` supports `await target.command({...})` with the [same command fields as HTTP](API.md#light-commands) and `await target.snapshot()` for cached state. Both return independent dictionaries. Use `await device.virtual_frame()` on an individual virtual device for a tuple of RGB pixels in display order.
 
 Use `snap = await engine.snapshot()` to read both inventories as an `EngineSnapshot` dictionary. The lists at `snap["devices"]` and `snap["groups"]` contain independent state dictionaries in inventory order. Membership stays fixed while the engine copies each target in turn. Lights can continue changing during the read. The server uses this same snapshot for `/api/info` and `/ws` and adds its own bridge and application metadata.
 
@@ -69,13 +69,13 @@ await asyncio.sleep(5)
 await tree.command({"on": False})
 ```
 
-Save `tree.display_id` to look it up with `engine.display_target` after restart. Its local `id` is reserved for hardware and older API clients. A stale handle raises `KeyError` even if the ID is reused. Fixed layouts and spaces use revisioned playback and cannot be selected for raw calibration or individual hardware commands. For partial command failures, catch `DisplayCommandError` and inspect its `members` dictionary for succeeded, failed and skipped IDs. `GroupCommandError` remains an alias.
+Save `tree.display_id` to look it up with `engine.display_target` after restart. Its local `id` can match a hardware ID. A stale handle raises `KeyError` even if the ID is reused. Fixed layouts and spaces use revisioned playback and cannot be selected for raw calibration or individual hardware commands. For partial command failures, catch `DisplayCommandError` and inspect its `members` dictionary for succeeded, failed and skipped IDs.
 
-### Compatibility with existing clients
+### Edit devices and displays
 
-Use `await device.update_config({"name": "Shelf", "reverse": True})` to edit a strand. The other editable fields are `turns` (1–40) and `top_down`. Group handles accept `name`, `member_ids`, `arrangement` and `offsets` (three coordinates per ID, each from −20 to 20). Pass `group_id` at creation to suggest a stable ID. Use up to 80 printable ASCII characters with at least one letter or digit. The engine normalizes the ID and adds a suffix on collision with another group. Device and group IDs have separate namespaces. Use the returned handle's ID.
+Use `await device.update_config({"name": "Shelf", "reverse": True})` to edit a strand. The other editable fields are `turns` (1–40) and `top_down`. Assembled display handles accept `name`, `member_ids`, `arrangement` and `offsets` (three coordinates per ID, each from −20 to 20). In a standalone runtime, `await engine.assemble_display(name="Tree", member_ids=["desk", "shelf"], local_id="pine")` lets you suggest a stable ID. Use up to 80 printable ASCII characters with at least one letter or digit. The engine normalizes the ID and adds a suffix on collision with another display. Device and display IDs have separate namespaces. Use the returned handle's ID.
 
-`await engine.reorder_devices(["shelf", "desk"])` moves those devices first, ignoring repeated and unknown IDs. `await target.remove()` deletes a device or group and returns the remaining entries of that kind. The engine writes configuration edits before applying them to live devices or groups. A failed file write raises `OSError`. Removing a device also removes it from groups and drops any groups left empty. Entries supplied in startup configuration are seeded again on restart.
+`await engine.reorder_devices(["shelf", "desk"])` moves those devices first, ignoring repeated and unknown IDs. `await target.remove()` deletes a device or display and returns the remaining entries of that kind. The engine writes configuration edits before applying them to live devices or displays. A failed file write raises `OSError`. Removing a device also removes it from groups and drops any groups left empty. Entries supplied in startup configuration are seeded again on restart.
 
 Stopping rejects new calls and waits for accepted work. Cancelling a command waits for its worker to finish, so the command can still take effect. Removed targets raise `KeyError` even if a new device reuses the same ID. Using a target after shutdown raises `RuntimeError`. Calling the underlying `engine.manager` directly bypasses these lifetime checks.
 
@@ -111,13 +111,13 @@ async with engine.audio_input() as music:
 
 Supply levels in the range 0–1, 16 spectrum bins and optional RGB album colors. Each push copies mutable data and waits for routing on a worker thread. The producer supplies the cadence. The engine applies per-strand rate limits and arbitration, so completion does not guarantee a physical write. A driver I/O error on one output can skip that frame while other outputs continue.
 
-Use `await music.release()` when playback ends. This releases the channel's device and group leases and clears Sendspin speech when that stream ends. You can push again within the same context. An idle release does nothing. Use all audio methods on the engine's event loop.
+Use `await music.release()` when playback ends. This releases the channel's device and display leases and clears Sendspin speech when that stream ends. You can push again within the same context. An idle release does nothing. Use all audio methods on the engine's event loop.
 
-Once context exit or engine shutdown begins, queued calls are rejected. Cleanup waits for in-flight writes, including slow group members, before releasing active streams. A device or group restore failure can raise `OSError` from `release()`, context exit or `engine.stop()`. The engine still attempts the remaining restores. Drivers should bound their own I/O waits.
+Once context exit or engine shutdown begins, queued calls are rejected. Cleanup waits for in-flight writes, including slow display members, before releasing active streams. A device or display restore failure can raise `OSError` from `release()`, context exit or `engine.stop()`. The engine still attempts the remaining restores. Drivers should bound their own I/O waits.
 
 ## Supply RGB frames
 
-Use a pixel input to supply your own animation. It shares DDP and Art-Net's priority, manual power rules and three-second lease. The channel has one producer per runtime. Each target is one registered device, regardless of group membership.
+Use a pixel input to supply your own animation. It shares DDP and Art-Net's priority, manual power rules and three-second lease. The channel has one producer per runtime. Each target is one registered device, regardless of display membership.
 
 ```python
 async with engine.pixel_input() as pixels:
@@ -137,7 +137,7 @@ The DDP and Art-Net receiver shares one input and keeps packet assembly, univers
 
 ## Arm the speech visualizer
 
-Both device and group handles can temporarily select the Singing Tree visualizer for incoming Sendspin audio. Here, `room` is the group [created above](#devices-and-groups) and your application supplies `play_announcement()`. Arming alone sends no audio and needs no Home Assistant connection.
+Both device and display handles can temporarily select the Singing Tree visualizer for incoming Sendspin audio. Here, `room` is the display [created above](#devices-and-groups) and your application supplies `play_announcement()`. Arming alone sends no audio and needs no Home Assistant connection.
 
 ```python
 announcement = await room.arm_speech("santa", ttl_s=25)
@@ -153,7 +153,7 @@ The lifetime defaults to 25 seconds and is clamped to 5–120 seconds. Unknown m
 
 ## Inspect a layout and export it to xLights
 
-Both device and group handles expose the current geometry without starting a calibration session or sending commands. The map includes the geometry source, LED coordinates rounded to four decimal places, and available camera metadata. For groups, the LEDs appear in member order, with a zero-based `strand_index` on each LED even for interleaved layouts. Changes to the returned dictionary stay local to the caller.
+Both device and display handles expose the current geometry without starting a calibration session or sending commands. The map includes the geometry source, LED coordinates rounded to four decimal places, and available camera metadata. For displays, the LEDs appear in member order, with a zero-based `strand_index` on each LED even for interleaved layouts. Changes to the returned dictionary stay local to the caller.
 
 ```python
 layout = await room.map_info()
@@ -213,7 +213,7 @@ plan = await engine.compile_display(tree["display_id"], revision=tree["revision"
 
 ## Play one display
 
-Pick a primary display with complete output coverage. A live group and a saved layout work the same way as a single controller. The display revision covers its layout independently of saved spaces.
+Pick a primary display with complete output coverage. A live assembly and a saved layout work the same way as a single controller. The display revision covers its layout independently of saved spaces.
 
 ```python
 import asyncio
@@ -231,7 +231,7 @@ finally:
     await engine.stop_playback(session["session_id"])
 ```
 
-For a manual change use `await engine.command_display(key, {"brightness": 65}, revision=plan.revision)` or `await engine.command_space(space_id, {"on": False}, revision=space_revision)`. Power, brightness and RGB affect entire controllers. The engine checks combined coverage first and sends each controller one command. Brightness changes persist across playback. Color and power off take manual control of the affected lights. On partial delivery, inspect `GroupCommandError.members` for succeeded, failed and skipped IDs.
+For a manual change use `await engine.command_display(key, {"brightness": 65}, revision=plan.revision)` or `await engine.command_space(space_id, {"on": False}, revision=space_revision)`. Power, brightness and RGB affect entire controllers. The engine checks combined coverage first and sends each controller one command. Brightness changes persist across playback. Color and power off take manual control of the affected lights. On partial delivery, inspect `DisplayCommandError.members` for succeeded, failed and skipped IDs.
 
 Pass `style={"speed": 70, "palette": "Aurora"}` to `plan.preview`, `start_display` or `start_space`. Use `await engine.update_animation(session["session_id"], effect="3D: Gyroid", style={"custom_colors": ["#28d1ff", "#de42fb"]})` during manual playback to change the animation without releasing its writers. To change only speed or palette, supply the current effect and the complete new style.
 
@@ -314,7 +314,7 @@ Use the selected display ID for `origin_id`, or omit it for the first display. E
 
 ## Calibrate from fixed camera angles
 
-Use a device or group that supports calibration and provide a `detect()` callback for the camera. Virtual devices cannot display calibration patterns. For each angle, use a unique session ID when addressing the raw controller pixels. Use the same ID through release. On groups the indices continue across strands in member order. Group snapshots and live scan descriptions expose the raw counts as `calibration_counts`. A 12-pixel one-to-one strip followed by an H6870 gives `[12, 243]`. The H6870 starts at raw address 12, which lights logical LEDs 12 and 13. The combined map has 262 LEDs and the legacy `razer_count` field reports 255 scan addresses. For groups with custom layouts, capture each strand to give the solver local points for interpolation. Live reconstruction needs multi-view points on each such strand. The camera application supplies normalized image coordinates for visible pixels.
+Use a device or display that supports calibration and provide a `detect()` callback for the camera. Virtual devices cannot display calibration patterns. For each angle, use a unique session ID when addressing the raw controller pixels. Use the same ID through release. On groups the indices continue across strands in member order. Group snapshots and live scan descriptions expose the raw counts as `calibration_counts`. A 12-pixel one-to-one strip followed by an H6870 gives `[12, 243]`. The H6870 starts at raw address 12, which lights logical LEDs 12 and 13. The combined map has 262 LEDs and the legacy `razer_count` field reports 255 scan addresses. For displays with custom layouts, capture each strand to give the solver local points for interpolation. Live reconstruction needs multi-view points on each such strand. The camera application supplies normalized image coordinates for visible pixels.
 
 ```python
 from uuid import uuid4
@@ -340,7 +340,7 @@ Pass the angle in degrees, `u` from −1 at the left to 1 at the right and `v` f
 
 ## Calibrate from live video
 
-Use `async with target.live_calibration()` for a strand or group. The engine drives the beacons. Live reconstruction requires at least six raw addresses and ten logical LEDs, with sufficient overlap across views. For strips with 10–19 logical LEDs, the solver accepts partially overlapping views with as few as six inliers, depending on length. Smaller devices can use fixed-angle captures. The camera application decodes the images using the sequence in `scan.info["codebook"]` and supplies keyframes. For example, a camera that synchronizes on the green pulse can run this loop.
+Use `async with target.live_calibration()` for a strand or display. The engine drives the beacons. Live reconstruction requires at least six raw addresses and ten logical LEDs, with sufficient overlap across views. For strips with 10–19 logical LEDs, the solver accepts partially overlapping views with as few as six inliers, depending on length. Smaller devices can use fixed-angle captures. The camera application decodes the images using the sequence in `scan.info["codebook"]` and supplies keyframes. For example, a camera that synchronizes on the green pulse can run this loop.
 
 ```python
 async with target.live_calibration(slot_ms=185) as scan:
@@ -407,13 +407,13 @@ async with engine.designer() as preview:
         break
 ```
 
-Each session has its own renderer and audio controls. A reader pulls up to 25 frames per second. The engine renders on demand, so a slow reader never builds up a backlog. Each `DesignerFrame` contains RGB tuples in physical member order and a detached audio sample. A device or group handle supplies the layout and palette. With no target the preview uses a 250-point cone by default. Set `engine.designer(preview_pixels=60)` to choose a different positive point count for that session. Selecting a target always uses its own geometry.
+Each session has its own renderer and audio controls. A reader pulls up to 25 frames per second. The engine renders on demand, so a slow reader never builds up a backlog. Each `DesignerFrame` contains RGB tuples in physical member order and a detached audio sample. A device or display handle supplies the layout and palette. With no target the preview uses a 250-point cone by default. Set `engine.designer(preview_pixels=60)` to choose a different positive point count for that session. Selecting a target always uses its own geometry.
 
 The Python API allocates a point for each requested preview pixel when opening the session. Hosts that accept untrusted sizes should set an upper limit before calling `designer()`. The Designer WebSocket does not accept `preview_pixels`.
 
 `configure()` accepts partial updates. Set `speed` from 0 to 100, `bpm` from 60 to 180, and manual levels from 0 to 1. Changing one manual level preserves the others. The [audio modes](PRESETS.md#designer-api) support synthetic beats, manual levels and live audio. Use `tap_beat()` or `tap_downbeat()` with synthetic audio. For live input pass `live_audio` to `engine.designer()` as a synchronous callback returning a `(source_name, AudioState)` tuple on the engine loop. Live mode defaults to idle audio.
 
-To drive a powered strand or group, set `live_output` to `True` and keep reading frames. A device I/O error skips that write and the next frame can still reach the strand. If the target is off or unavailable, the session disables output and reports `"off"` or `"unavailable"` in `frame.output_disabled` once. Select a current handle and re-enable output to resume. Switching targets, disabling output, setting `paused` to `True`, leaving the context or stopping the engine releases the session's leases. Pausing suspends frame reads until resumed.
+To drive a powered strand or display, set `live_output` to `True` and keep reading frames. A device I/O error skips that write and the next frame can still reach the strand. If the target is off or unavailable, the session disables output and reports `"off"` or `"unavailable"` in `frame.output_disabled` once. Select a current handle and re-enable output to resume. Switching targets, disabling output, setting `paused` to `True`, leaving the context or stopping the engine releases the session's leases. Pausing suspends frame reads until resumed.
 
 ## Subscribe to state updates
 

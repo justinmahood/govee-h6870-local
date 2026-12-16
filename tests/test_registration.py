@@ -77,14 +77,14 @@ with patch.object(socket, "socket", side_effect=AssertionError("Unexpected socke
             self.assertEqual(device.id, slugify_id(device.id))
         ids = list(manager.devices)
         self.assertEqual(len(ids), 5)
-        manager.create_group(name="All", member_ids=ids)
+        manager.register_display(name="All", member_ids=ids)
         manager.close_all()
         seed = {"ip": "192.0.2.1", "hardware_id": None, "name": None, "device_id": None}
         restarted = DeviceManager({"auto_discover": False, "devices": [seed]}, folder)
         self.addCleanup(restarted.close_all)
         restarted.initialize_devices()
         self.assertEqual(list(restarted.devices), ids)
-        self.assertEqual(restarted.ordered_groups()[0].member_ids, ids)
+        self.assertEqual(restarted.ordered_displays()[0].member_ids, ids)
         first = restarted.devices[ids[0]]
         self.assertEqual((first.hardware_id, first.name), ("hw1", "X" * 80))
 

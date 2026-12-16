@@ -59,7 +59,7 @@ class TestDriverDiscovery(unittest.IsolatedAsyncioTestCase):
         with patch("govee_h6870.engine.builtin_drivers.GoveeLanClient") as client:
             async with self.runtime(lambda _: [self.entry]) as engine:
                 self.assertEqual(list(engine.devices), ["desk", "wall"])
-                group = await engine.create_group(name="Pair", member_ids=["wall", "desk"])
+                group = await engine.assemble_display(name="Pair", member_ids=["wall", "desk"])
                 self.assertEqual((await group.snapshot())["led_count"], 7)
                 with self.assertRaisesRegex(ValueError, "Unknown device driver"):
                     await engine.add_device({"driver": "h6870", "ip": "192.0.2.1"})

@@ -280,7 +280,7 @@ class DisplayStore:
                     raise ValueError("Expected a new display")
                 # Never bind an old space, pairing or orphaned camera map by name.
                 fields = _assembly_fields(values, devices, None)
-                created = manager.register_display(local_id="grp_" + uuid4().hex, **fields)
+                created = manager.register_display(local_id=uuid4().hex, **fields)
                 key = created.display_id
             else:
                 with target._state_lock:
