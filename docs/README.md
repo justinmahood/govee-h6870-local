@@ -1,6 +1,6 @@
 # Wavefront documentation
 
-Wavefront lets you combine lights from different hardware platforms into virtual displays and arrange them in 3D spaces. [See the Wavefront stack](ARCHITECTURE.md#the-wavefront-stack), [mix a Govee strand with Hue lamps](USER_GUIDE.md#combine-govee-and-hue) or [try a simulated listening room](../README.md#run-standalone) without hardware.
+Wavefront lets you combine lights from different hardware platforms into virtual displays and arrange them in 3D spaces. [See how Wavefront works](../README.md#how-wavefront-works), [mix a Govee strand with Hue lamps](USER_GUIDE.md#combine-govee-and-hue) or [try a virtual display](STANDALONE.md#try-a-virtual-tree) without hardware.
 
 ## Get started
 

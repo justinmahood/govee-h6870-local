@@ -2,13 +2,13 @@
 
 **Wavefront is a hardware-independent lighting platform that runs on your local network.** Combine lights from different brands into **virtual displays**, arrange those displays in **3D spaces**, and play a single effect across them all. You can extend Wavefront with your own hardware drivers and 2D or 3D effects.
 
-[Mix Govee and Hue](docs/USER_GUIDE.md#combine-govee-and-hue) · [Try the demo](#run-standalone) · [Home Assistant](#run-with-home-assistant) · [Supported lights](#supported-lights) · [Add drivers and effects](docs/EXTENDING.md) · [API and Python](#build-with-wavefront) · [Docs](docs/README.md)
+[Mix Govee and Hue](docs/USER_GUIDE.md#combine-govee-and-hue) · [Run standalone](#run-standalone) · [Home Assistant](#run-with-home-assistant) · [Supported lights](#supported-lights) · [Add drivers and effects](docs/EXTENDING.md) · [API and Python](#build-with-wavefront) · [Docs](docs/README.md)
 
 **Using Home Assistant?** Run Wavefront Engine as an app on Home Assistant OS or on a separate host. The optional [HACS integration][wavefront-hacs] lets you control a whole display as one light in dashboards and automations. [Upgrade notes](docs/HOME_ASSISTANT.md#upgrading-an-existing-installation)
 
 [![Add the engine app repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)][wavefront-app] [![Add the Wavefront integration](https://my.home-assistant.io/badges/config_flow_start.svg)][wavefront-integration]
 
-**Using Music Assistant?** [Link a display or 3D space to a speaker or playback group](docs/USER_GUIDE.md#choose-lights-from-music-assistant) through Sendspin. 
+**Using Music Assistant?** [Link a display or 3D space to a speaker or playback group](docs/USER_GUIDE.md#choose-lights-from-music-assistant) through Sendspin.
 
 ## How Wavefront works
 
@@ -42,31 +42,17 @@ Design effects on your phone, sync a room to music or trigger scenes from Home A
 | **Map a holiday display** | Wrap two strands around a tree and [scan them together with a phone](docs/MAPPING.md#map-a-tree). Rings can climb the tree by height even where the strands cross. Add a [spoken announcement](docs/HOME_ASSISTANT.md#talking-tree) that animates a face on the tree. |
 | **Run an existing light show** | [Export the map to xLights](docs/MAPPING.md#export-or-reset-a-map) and send RGB frames to Wavefront over DDP. The engine also accepts [Art-Net, WLED AudioSync and WLED JSON commands](docs/USER_GUIDE.md#connect-an-external-sender). |
 
+## Adjust an effect during playback
+
+In [Control](docs/USER_GUIDE.md#control-a-display), you can rotate the 3D preview and try a new palette or speed while the lights keep playing. Choose **Apply** to update the running effect.
+
+![Wavefront’s Control screen showing Spin at 50% speed with the Aurora palette and brightness at 70%. The 3D preview appears beside the effect picker.](docs/images/control-spin.png)
+
+*Spin running on the [250-pixel Govee H6870 layout](exports/Govee_H6870_Tree_3D.xmodel) with a virtual output.*
+
 ## Run standalone
 
-Try the [listening room](examples/listening_room.py) without hardware, Home Assistant or a music server.
-
-![Wavefront’s Control screen showing one continuous teal, violet and pink wave across two speaker outlines and a wall of LEDs shaped like a sound wave](docs/images/listening-room.png)
-
-*The listening room demo simulates three controllers and 1,089 pixels. One wave travels across the left speaker, the LED wall and the right speaker.*
-
-These commands use Git and Python 3.11+ on macOS or Linux. On [Windows](docs/STANDALONE.md#install-from-a-checkout), follow the PowerShell installation steps and run the last command below. If you already have a checkout, start at the `venv` step in its root directory.
-
-```bash
-git clone https://github.com/justinmahood/wavefront.git
-cd wavefront
-python3 -m venv .venv
-source .venv/bin/activate
-python -m pip install ".[server]"
-python examples/listening_room.py
-```
-
-1. Open [Wavefront](http://127.0.0.1:8099). Tap the display name at the top of **Control** and choose **Listening room** under **Spaces**.
-2. Choose **Wave**. For the colors in the screenshot, open the sliders beside **Play on lights**, tap the palette and choose **Aurora**. Press **Play on lights**, then **Stop**.
-3. Open **Music → 3D Spectrum** to preview a sample beat. Switch to **LED wall** and select **3D Spectrum** again to see how the frequencies fit a smaller area. The demo uses sample audio even with Sendspin disabled.
-4. Return to **Control** and play **Rings** on **LED wall**. Switch to **Left speaker** and play **Spin**. [Stop either animation](docs/USER_GUIDE.md#play-on-lights) and the other keeps running.
-
-The demo uses virtual lights on this computer. **Ctrl+C** stops the server and discards the temporary room. Next, try the [500-pixel virtual tree](docs/STANDALONE.md#try-a-virtual-tree) with the [API walkthrough](docs/API.md#try-the-api-without-hardware), or connect [Govee](docs/STANDALONE.md#connect-a-physical-strand) or [Hue](docs/HUE.md) lights.
+[Install the standalone server](docs/STANDALONE.md#install-from-a-checkout) to run the engine and Web UI on your own computer. Then [connect a Govee strand](docs/STANDALONE.md#connect-a-physical-strand), [pair a Hue Bridge](docs/HUE.md#pair-once) or [try a virtual display](docs/STANDALONE.md#try-a-virtual-tree) without hardware.
 
 ## Run with Home Assistant
 

@@ -185,11 +185,11 @@ The built-in catalog is assembled when the engine imports the renderer. Adding P
 
    The picker groups both position-based effects under **Spatial**, including the flat projection. For a pattern that follows wiring order, calculate offsets by index with `[i / len(points) for i in range(len(points))]` and use a name like `Stream: Chase` to appear under **Along the strand**. The picker hides these prefixes. Use the full names in [API playback requests](API.md#play-one-display).
 
-3. Run the [rendering tests](../tests/test_rendering.py) and start a fresh [listening room demo](../README.md#run-standalone) from the editable installation.
+3. Run the [rendering tests](../tests/test_rendering.py) and start the server with the [virtual tree configuration](STANDALONE.md#try-a-virtual-tree) from the editable installation.
 
    ```bash
    python -m unittest discover -s tests -p 'test_rendering.py'
-   python examples/listening_room.py
+   govee-h6870-server --config examples/virtual-tree.json
    ```
 
-4. Open [Wavefront](http://127.0.0.1:8099). In **Control → Effects → All effects**, try **Diagonal Sweep** on **LED wall**, then **Spherical Ripple** on **Listening room**. Change the palette and speed. If a name is missing, check `preview_effects` in [the display catalog](http://127.0.0.1:8099/api/displays) and confirm the server restarted from the edited checkout.
+4. In **Control → Effects → All effects**, try **Diagonal Sweep** and **Spherical Ripple** on **Living room tree**. Rotate the preview to compare the flat bands with the expanding shells. If a name is missing, check `preview_effects` in [the display catalog](API.md#logical-displays) and confirm the server restarted from the edited checkout.

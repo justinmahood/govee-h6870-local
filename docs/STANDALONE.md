@@ -10,7 +10,7 @@ The server runs the engine, Web UI and network inputs in one process. Start here
 
 Use Git and Python 3.11 or newer. **Music Assistant requires Python 3.12+** for the Sendspin dependency. The project is called Wavefront. The package, environment variables and server command still use the H6870 name.
 
-Clone once. If you already have the repository, open its root directory and use your existing checkout. If you already installed the [listening room demo](../README.md#run-standalone), stop it with **Ctrl+C** and skip to [the virtual tree](#try-a-virtual-tree) or [a physical strand](#connect-a-physical-strand).
+Clone once. If you already have the repository, open its root directory and use your existing checkout.
 
 ```bash
 git clone https://github.com/justinmahood/wavefront.git
@@ -34,8 +34,6 @@ python -m pip install ".[server]"
 ```
 
 Run the remaining commands from the checkout with that environment active. In a new terminal, repeat just the activation line. The server prints its listening address and data directory at startup. Use **Ctrl+C** before changing configurations.
-
-To try the [listening room in the README](../README.md#run-standalone), run `python examples/listening_room.py`. For the API examples, start the virtual tree below instead.
 
 ## Try a virtual tree
 
