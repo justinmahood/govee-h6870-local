@@ -1,16 +1,19 @@
-"""Prepare a versioned branch, then explicitly publish its tested commit."""
+"""Build a tagged checkout and publish its Home Assistant distribution branches."""
 
 import argparse
 import json
 from pathlib import Path
 import re
 import subprocess
+from tempfile import TemporaryDirectory
 import tomllib
 
 APP = Path("addon_h6870_engine")
 REPO = "justinmahood/wavefront"
 CONFIG = APP / "config.yaml"
 DOCKER = APP / "Dockerfile"
+INTEGRATION = Path("custom_components/govee_h6870")
+ASSET = "govee_h6870.zip"
 
 
 def command(*args, stdin=None):
@@ -29,13 +32,18 @@ def version_key(value):
     return int(major), int(minor), int(patch), beta is None, int(beta or 0)
 
 
-def manifest_version(ref):
-    text = git("show", f"{ref}:{CONFIG}")
-    (version,) = re.findall(r'^version: "([^"]+)"$', text, re.MULTILINE)
-    return version
+def tag_version(tag):
+    if not tag.startswith("v"):
+        raise ValueError("Release tags must start with v")
+    version_key(tag[1:])
+    return tag[1:]
 
 
-def stamp(version, note):
+def stage(tag, source):
+    """Stamp only the working copy. Also used in the Git-free Supervisor image build."""
+    version = tag_version(tag)
+    if not re.fullmatch("[0-9a-f]{40}", source):
+        raise ValueError("Expected a full commit SHA")
     old = tomllib.loads(Path("pyproject.toml").read_text())["project"]["version"]
     if version_key(version) <= version_key(old):
         raise ValueError(f"Release must be newer than {old}")
@@ -43,7 +51,7 @@ def stamp(version, note):
         Path("pyproject.toml"): f'version = "{old}"',
         Path("uv.lock"): f'name = "govee-h6870"\nversion = "{old}"',
         Path("govee_h6870/__init__.py"): f'__version__ = "{old}"',
-        Path("custom_components/govee_h6870/manifest.json"): f'"version": "{old}"',
+        INTEGRATION / "manifest.json": f'"version": "{old}"',
         CONFIG: f'version: "{old}"',
     }
     changes = {}
@@ -52,114 +60,114 @@ def stamp(version, note):
         if text.count(token) != 1:
             raise ValueError(f"Check version in {path}")
         changes[path] = text.replace(token, token.replace(old, version))
-    changelog = APP / "CHANGELOG.md"
-    previous = changelog.read_text() if changelog.exists() else ""
-    changes[changelog] = f"## {version}\n\n{note.strip()}\n\n{previous}".rstrip() + "\n"
+    dockerfile, count = re.subn(r"^ARG GOVEE_H6870_REF=[0-9a-f]{40}\nARG WAVEFRONT_TAG=$",
+                                f"ARG GOVEE_H6870_REF={source}\nARG WAVEFRONT_TAG={tag}",
+                                DOCKER.read_text(), flags=re.MULTILINE)
+    if count != 1:
+        raise ValueError("Expected a single app source pin")
+    changes[DOCKER] = dockerfile
+    changes[APP / "CHANGELOG.md"] = (
+        f"## {version}\n\n[Release notes](https://github.com/{REPO}/releases/tag/{tag})\n"
+    )
     for path, text in changes.items():
         path.write_text(text)
     return list(changes)
 
 
-def prepare(version, note, branch):
-    # The source cannot contain its own hash. Only the Dockerfile changes in the second commit.
-    git("switch", "-c", branch)
-    paths = stamp(version, note)
-    git("add", "--", *paths)
-    git("commit", "-m", f"Version Wavefront {version}")
-    source = git("rev-parse", "HEAD")
-    dockerfile, count = re.subn(r"^ARG GOVEE_H6870_REF=[0-9a-f]{40}$",
-                                f"ARG GOVEE_H6870_REF={source}", DOCKER.read_text(), flags=re.MULTILINE)
-    if count != 1:
-        raise ValueError("Expected a single app source pin")
-    DOCKER.write_text(dockerfile)
-    git("commit", "-m", f"Pin Supervisor to the Wavefront {version} sources", "--", DOCKER)
-    git("push", "-u", "origin", branch)
+def verify_tag(tag, source):
+    # ls-remote returns both the annotated tag object and its peeled commit.
+    ref = f"refs/tags/{tag}"
+    refs = {}
+    for line in git("ls-remote", "--tags", "origin", ref, ref + "^{}").splitlines():
+        sha, name = line.split()
+        refs[name] = sha
+    if refs.get(ref + "^{}", refs.get(ref)) != source:
+        raise ValueError("Release tag was deleted or moved")
 
 
-def publish(version, branch):
-    sha = git("rev-parse", "HEAD")
-    if git("rev-parse", f"origin/{branch}") != sha or manifest_version(sha) != version:
-        raise ValueError("Check out the pushed release candidate")
-    if git("diff", "--name-only", "HEAD^", "HEAD") != str(DOCKER):
-        raise ValueError("The last commit must only pin the release archive")
-    runs = json.loads(command("gh", "run", "list", "-R", REPO, "--workflow", "release-checks.yml",
-                              "--branch", branch, "--commit", sha, "--event", "push",
-                              "--limit", "1", "--json", "conclusion"))
-    if not runs or runs[0]["conclusion"] != "success":
-        raise ValueError("Wait for successful release checks on the exact candidate")
-    tag = f"v{version}"
-    existing = git("ls-remote", "--tags", "origin", f"refs/tags/{tag}")
-    if existing and existing.split()[0] != sha:
-        raise ValueError(f"Refusing to move {tag}")
-    if not existing:
-        git("push", "origin", f"{sha}:refs/tags/{tag}")
+def channel_updates(version, tree):
+    """Plan fast-forward updates, including the first stable release."""
+    updates = []
+    channels = ["beta"] if "b" in version else ["stable", "beta"]
+    for channel in channels:
+        ref = f"refs/remotes/origin/{channel}"
+        previous = git("for-each-ref", "--format=%(objectname)", ref)
+        parents = []
+        if previous:
+            config = git("show", f"{previous}:{CONFIG}")
+            current, = re.findall(r'^version: "([^"]+)"$', config, re.MULTILINE)
+            if version_key(version) < version_key(current):
+                if channel == "beta" and "b" not in version:
+                    continue
+                raise ValueError(f"Refusing to downgrade {channel} from {current}")
+            if version == current:
+                if git("rev-parse", f"{previous}:{APP}") != git("rev-parse", f"{tree}:{APP}"):
+                    raise ValueError(f"Conflicting {channel} build for {version}")
+                continue
+            parents = ["-p", previous]
+        repo = git("show", f"{tree}:repository.yaml")
+        if not repo.startswith("name: Wavefront\n"):
+            raise ValueError("Unexpected repository name")
+        repo = repo.replace("name: Wavefront", f"name: Wavefront ({channel})", 1) + "\n"
+        blob = git("hash-object", "-w", "--stdin", stdin=repo)
+        app = git("ls-tree", tree, APP)
+        snapshot = git("mktree", stdin=f"{app}\n100644 blob {blob}\trepository.yaml\n")
+        commit = git("commit-tree", snapshot, *parents, "-m", f"Offer Wavefront {version} on {channel}")
+        updates.append(f"{commit}:refs/heads/{channel}")
+    return updates
+
+
+def github_release(tag, tree):
+    """A tag points at the unmodified source. HACS installs the versioned ZIP."""
+    beta = "b" in tag
     gh = ["gh", "release", "-R", REPO]
-    view = [*gh, "view", tag, "--json", "isDraft,isPrerelease,tagName"]
+    view = [*gh, "view", tag, "--json", "isDraft,isPrerelease,tagName,assets"]
     try:
         status = json.loads(command(*view))
     except subprocess.CalledProcessError:
-        flags = ["--prerelease", "--latest=false"] if "b" in version else ["--latest"]
-        notes = (APP / "CHANGELOG.md").read_text().split("\n## ", 1)[0].strip()
-        print(command(*gh, "create", tag, "--verify-tag", "--title", f"Wavefront {version}",
-                      "--notes", notes, "--generate-notes", *flags))
+        flags = ["--prerelease", "--latest=false"] if beta else ["--latest"]
+        with TemporaryDirectory() as tmp:
+            asset = Path(tmp) / ASSET
+            git("archive", "--format=zip", f"--output={asset}", f"{tree}:{INTEGRATION}")
+            print(command(*gh, "create", tag, asset, "--verify-tag", "--title", f"Wavefront {tag[1:]}",
+                          "--generate-notes", *flags))
         status = json.loads(command(*view))
-    if status != {"isDraft": False, "isPrerelease": "b" in version, "tagName": tag}:
-        raise ValueError("Expected a published GitHub release on the matching channel")
-    return sha
+    if (status["isDraft"] or status["isPrerelease"] != beta or status["tagName"] != tag
+            or not any(a["name"] == ASSET and a["state"] == "uploaded" for a in status["assets"])):
+        raise ValueError("Expected a published release on the matching channel with the HACS ZIP")
 
 
-def advance_beta(version, sha):
-    """Publish a fast-forward-only store snapshot without switching the checkout."""
-    previous = git("branch", "-r", "--list", "origin/beta")
-    parents = []
-    if previous:
-        current = manifest_version(previous)
-        if version_key(version) <= version_key(current):
-            print(f"Keeping beta at {current}")
-            return
-        parents = ["-p", git("rev-parse", previous)]
-    repo = git("show", f"{sha}:repository.yaml")
-    if not repo.startswith("name: Wavefront\n"):
-        raise ValueError("Unexpected repository name")
-    beta = repo.replace("name: Wavefront", "name: Wavefront (beta)", 1) + "\n"
-    blob = git("hash-object", "-w", "--stdin", stdin=beta)
-    # The app tree is byte-for-byte identical to the published tag.
-    app = git("ls-tree", sha, APP)
-    tree = git("mktree", stdin=f"{app}\n100644 blob {blob}\trepository.yaml\n")
-    commit = git("commit-tree", tree, *parents, "-p", sha, "-m", f"Offer Wavefront {version} on beta")
-    git("push", "origin", f"{commit}:refs/heads/beta")
+def publish(tag, source):
+    version = tag_version(tag)
+    if git("status", "--porcelain") or git("rev-parse", "HEAD") != source:
+        raise ValueError("Expected a clean checkout of the tagged commit")
+    verify_tag(tag, source)
+    git("fetch", "origin", "--no-tags", "+refs/heads/*:refs/remotes/origin/*")
+    git("merge-base", "--is-ancestor", source, "origin/main")
+    paths = stage(tag, source)
+    git("add", "--", *paths)
+    tree = git("write-tree")
+    updates = channel_updates(version, tree)
+    github_release(tag, tree)
+    verify_tag(tag, source)
+    if updates:
+        git("push", "--atomic", "origin", *updates)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("action", choices=["prepare", "publish"])
-    parser.add_argument("version")
-    parser.add_argument("--note", help="Short user-facing changelog entry for prepare")
+    parser.add_argument("action", choices=["stage", "publish"])
+    parser.add_argument("tag")
+    parser.add_argument("source")
     args = parser.parse_args()
-    version = args.version
-    key = version_key(version)
-    if git("status", "--porcelain"):
-        parser.error("Run in a clean checkout at the repository root")
-    if git("remote", "get-url", "--push", "origin").removesuffix(".git") not in {
-        f"https://github.com/{REPO}", f"git@github.com:{REPO}",
-    }:
-        parser.error(f"Expected origin to push to {REPO}")
-    git("fetch", "origin")
-    if key <= version_key(manifest_version("origin/main")):
-        parser.error("Version must advance the stable channel")
-    branch = f"codex/release-{version}"
-    if args.action == "prepare":
-        if not (args.note or "").strip():
-            parser.error("Supply --note for the Home Assistant changelog")
-        if "b" in version and git("branch", "-r", "--list", "origin/beta"):
-            if key <= version_key(manifest_version("origin/beta")):
-                parser.error("Version must advance the beta channel")
-        prepare(version, args.note, branch)
+    if args.action == "stage":
+        stage(args.tag, args.source)
     else:
-        sha = publish(version, branch)
-        advance_beta(version, sha)
-        if "b" not in version:
-            print(f"Open a PR from {branch} to main for stable Home Assistant users.")
+        if git("remote", "get-url", "--push", "origin").removesuffix(".git") not in {
+            f"https://github.com/{REPO}", f"git@github.com:{REPO}",
+        }:
+            parser.error(f"Expected origin to push to {REPO}")
+        publish(args.tag, args.source)
 
 
 if __name__ == "__main__":

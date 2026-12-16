@@ -12,21 +12,32 @@ Use the [standalone demo](docs/STANDALONE.md#try-a-virtual-tree) to follow a gui
 
 ## Release checks
 
-Cut an application release from a clean checkout of the selected commit with Python 3.11+, Git and an authenticated GitHub CLI. Use a beta number such as `0.4.0b1` or a final version such as `0.4.0`.
+Push one version tag on a reviewed commit from `main`. These examples show the next beta and its optional promotion to stable. Push the stable tag only after validating the beta.
 
 ```bash
-python3 scripts/release.py prepare 0.4.0b1 --note "Describe the change and any upgrade steps."
-# Wait for Release checks on codex/release-0.4.0b1.
-python3 scripts/release.py publish 0.4.0b1
+git fetch origin main --tags
+git tag v0.4.0b3 origin/main
+git push origin v0.4.0b3
+
+# Later, release the exact tested commit.
+git tag v0.4.0 'v0.4.0b3^{commit}'
+git push origin v0.4.0
 ```
 
-Preparation creates and pushes a release branch. The first commit sets the app, package, lockfile, HACS manifest and app changelog. The second pins the Dockerfile to that source commit. The five libraries in `packages/` have independent versions. Run `publish` on the same branch. It requires successful checks for the exact commit, refuses to move a tag and creates a GitHub release with generated notes. Beta tags are prereleases. Never merge beta preparation branches into main.
+Lightweight and annotated tags both work. Push the tag itself and let [Release checks](.github/workflows/release-checks.yml) create the GitHub release. A branch push, an edited tag or a deleted tag cannot publish a release.
 
-Publication updates the generated `beta` store branch after creating the GitHub release. Each update reuses the exact app directory from the tag and keeps a newer beta in place. Re-running publish on the same candidate can finish a failed store push. For a final version, prepare and test from the same source as the verified beta, publish, then open a PR from the final release branch into main. Merging that PR advertises the stable app update. Use a merge commit so the pinned source remains in history. No merge automatically creates a release. See [channel selection and migration](docs/HOME_ASSISTANT.md#beta-releases-and-changing-channels).
+| Tag | GitHub | Home Assistant |
+| --- | --- | --- |
+| `vX.Y.ZbN` with N starting at 1 | Prerelease | Advances `beta` |
+| `vX.Y.Z` | Stable release | Advances `stable` and also `beta` unless a newer beta is already available |
 
-[Release checks](.github/workflows/release-checks.yml) run on pull requests and pushes to main and release branches. They check the version, server and browser tests, isolated installs of all six distributions, the installed app image and the integration against Home Assistant Core. The Core job fails if the suite is empty or skips a test. Running it separately keeps Core's pinned dependencies out of the server environment. The workflow does not publish packages or deploy to a host.
+The workflow applies the version in a temporary checkout. The five libraries in `packages/` have independent versions. The source tag and `main` stay unchanged. Tests cover the server, browser, all six distributions, the integration on Home Assistant Core, the staged app and the source archive Supervisor will install. The Core job fails if the suite is empty or skips tests.
 
-The staged development build uses the checkout. Release checks also build the Supervisor app from its directory alone on release branches. That build downloads the exact GitHub source commit in `GOVEE_H6870_REF`. Both builds check the installed version against the app manifest. The API reports the pinned SHA as `source_revision` in `/api/info` for released builds and null for local builds.
+Only the final job can write to the repository. It verifies the remote tag still points at the tested commit on `main`, creates generated release notes, attaches the versioned HACS ZIP and updates the [app channels](docs/HOME_ASSISTANT.md#beta-releases-and-changing-channels) together. Keep these branches managed by Actions. The built-in token needs `contents: write` for this job. No personal token or PR permissions are needed.
+
+If a job fails, inspect its logs and rerun the failed jobs for the same tag. If the code needs a fix, merge the fix and use a new version. Never move a published tag. A retry can finish publishing an existing release without duplicating the update.
+
+Supervisor builds from the exact commit pinned in `GOVEE_H6870_REF` and applies the same tag during installation. Verify `version` and `source_revision` in `/api/info`. The staged development build uses the local checkout and reports a null revision.
 
 ## Development workspace
 
