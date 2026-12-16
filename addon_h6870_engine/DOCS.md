@@ -9,6 +9,10 @@ The app runs the engine and Web UI on your Home Assistant host. Use one engine f
 
 For automations, install the integration through HACS, restart Home Assistant Core and add **Wavefront** under **Settings → Devices & services**. Use `http://localhost:8099` for this app on the same host or the engine's LAN address and port for a remote install. [Review upgrade notes](https://github.com/justinmahood/wavefront/blob/main/docs/HOME_ASSISTANT.md#upgrading-an-existing-installation) before replacing an existing installation.
 
+## App updates
+
+Update from this app’s page in Home Assistant. Beta installations also receive final releases. Before changing channels, follow the [offline migration guide](https://github.com/justinmahood/wavefront/blob/main/docs/HOME_ASSISTANT.md#beta-releases-and-changing-channels) to keep private app data. The optional integration updates separately through HACS.
+
 ## Philips Hue
 
 [Pair your Hue Bridge](https://github.com/justinmahood/wavefront/blob/main/docs/HUE.md#home-assistant-app) once, then select **Setup → Add lights** to choose bulbs and strips by name. Keep keys out of the options below. Upgrades retain your pairing and retire old area registrations. Choose your individual lights again in Setup.

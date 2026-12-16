@@ -141,6 +141,8 @@ The optional [Virtual WLED interface](ARCHITECTURE.md#virtual-wled) also serves 
 
 ## Device registration and discovery
 
+The `version` and `source_revision` fields in `GET /api/info` identify the running app and the source commit used for the Supervisor build. Local builds normally report a null source revision.
+
 The `drivers` array in `GET /api/drivers`, `GET /api/info` and WebSocket snapshots
 describes the registry captured by this runtime. An empty array means no drivers
 are enabled. Each entry has a stable `name`, display `label`, a `discoverable` flag,

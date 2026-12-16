@@ -6,3 +6,5 @@
 **/.env.*
 **/*.pem
 **/*.key
+.wavefront-import
+**/.wavefront-import

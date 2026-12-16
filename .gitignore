@@ -21,3 +21,5 @@ tree_map_3d_raw.json
 
 inventory.sqlite3*
 .inventory-*
+
+.wavefront-import/

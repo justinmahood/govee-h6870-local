@@ -3,7 +3,7 @@ name: Release checks
 on:
   pull_request:
   push:
-    branches: [main]
+    branches: [main, "codex/release-*"]
 
 permissions:
   contents: read
@@ -49,6 +49,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
       - name: Build and test the staged Home Assistant app
         run: |
           context="$(mktemp -d)"
@@ -56,3 +58,11 @@ jobs:
           base="$(awk -F'"' '/^  amd64:/ { print $2 }' addon_h6870_engine/build.yaml)"
           docker build --build-arg BUILD_FROM="$base" -t wavefront-test "$context"
           ./scripts/check_addon.sh wavefront-test
+      - name: Verify the exact source archive Supervisor will install
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/release-')
+        run: |
+          base="$(awk -F'"' '/^  amd64:/ { print $2 }' addon_h6870_engine/build.yaml)"
+          revision="$(git rev-parse HEAD^)"
+          grep -Fx "ARG GOVEE_H6870_REF=$revision" addon_h6870_engine/Dockerfile
+          docker build --build-arg BUILD_FROM="$base" -t wavefront-release addon_h6870_engine
+          ./scripts/check_addon.sh wavefront-release "$revision"

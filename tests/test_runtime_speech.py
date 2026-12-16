@@ -138,19 +138,30 @@ class TestRuntimeSpeech(unittest.IsolatedAsyncioTestCase):
                         break
 
     async def test_silent_expiry_publishes_even_after_a_snapshot(self):
+        async def speech_change(events, display_id, *, active):
+            # The member's expiry can queue a display refresh during the next
+            # subscription's initial snapshot. Wait for the transition under test.
+            async for event in events:
+                state = event.get("display", {})
+                if state.get("id") == display_id and state["speech_active"] is active:
+                    return event
+            self.fail("Event stream ended before the speech transition")
+
         for target in (self.device, self.display):
             async with self.engine.events() as events, asyncio.timeout(3):
                 await anext(events)
                 with patch("govee_h6870.engine.speech.time") as clock:
                     clock.monotonic.return_value = 10.0
                     await target.arm_speech("santa", ttl_s=1)
-                    self.assertTrue((await anext(events))["display"]["speech_active"])
+                    armed = await speech_change(events, target.display_id, active=True)
+                    self.assertEqual(armed["type"], "live_display_update")
+                    self.assertEqual(armed["display"]["speech_mood"], "santa")
                     # The lifetime is clamped to at least five seconds.
                     clock.monotonic.return_value = 14.9
                     self.assertTrue((await target.snapshot())["speech_active"])
                     clock.monotonic.return_value = 15.1
                     self.assertFalse((await target.snapshot())["speech_active"])
-                    expired = await anext(events)
+                    expired = await speech_change(events, target.display_id, active=False)
                     self.assertEqual(expired["type"], "live_display_update")
                     self.assertFalse(expired["display"]["speech_active"])
                     self.assertNotIn("token", expired["display"])

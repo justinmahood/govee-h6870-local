@@ -12,13 +12,60 @@ from uuid import UUID
 
 from aiohttp.test_utils import TestClient, TestServer
 
+from govee_h6870.engine.inventory import InventoryStore, read_inventory
 from govee_h6870.hue_control import Pairing
 from govee_h6870.server import KEY_RUNTIME
 
 ENTRY = Path(os.environ.get("TEST_ADDON_RUN", Path(__file__).resolve().parents[1] / "addon_h6870_engine/run.py"))
-hue_environment = runpy.run_path(str(ENTRY))["hue_environment"]
+entrypoint = runpy.run_path(str(ENTRY))
+hue_environment = entrypoint["hue_environment"]
+import_installation = entrypoint["import_installation"]
 KEY = Pairing("192.0.2.4", "0" * 64, "private-user", "ab" * 16)
 AREA = str(UUID(int=1))
+
+
+class TestMoveInstallation(unittest.TestCase):
+    def setUp(self):
+        base = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.data = base / "new"
+        self.backup = base / "offline"
+        self.data.mkdir()
+        self.backup.mkdir()
+        (self.data / "options.json").write_text("new")
+        (self.backup / "options.json").write_text("old")
+        InventoryStore(self.backup).save(devices=[{"device_id": "tree"}])
+        KEY.save(self.backup / "hue" / "hue-pairing.json")
+        (self.backup / "sendspin_identity").write_text("original")
+
+    def test_migrate_once_and_keep_supervisor_options(self):
+        import_installation(self.data, self.backup)
+        self.assertEqual(read_inventory(self.data), read_inventory(self.backup))
+        self.assertEqual(Pairing.load(self.data / "hue" / "hue-pairing.json"), KEY)
+        self.assertEqual((self.data / "options.json").read_text(), "new")
+        self.assertEqual((self.data / "sendspin_identity").read_text(), "original")
+        (self.data / "sendspin_identity").write_text("changed")
+        import_installation(self.data, self.backup)
+        self.assertEqual((self.data / "sendspin_identity").read_text(), "changed")
+
+    def test_unsafe_or_corrupt_backup_stays_out_of_data(self):
+        link = self.backup / "hue" / "link"
+        link.symlink_to(self.data)
+        with self.assertRaises(SystemExit):
+            import_installation(self.data, self.backup)
+        link.unlink()
+        (self.backup / "inventory.sqlite3").write_bytes(b"corrupt")
+        with self.assertRaises(SystemExit):
+            import_installation(self.data, self.backup)
+        self.assertEqual(list(self.data.iterdir()), [self.data / "options.json"])
+
+    def test_abort_on_partial_destination_or_interrupted_copy(self):
+        (self.data / "sendspin_identity").write_text("existing")
+        with self.assertRaises(SystemExit):
+            import_installation(self.data, self.backup)
+        InventoryStore(self.data).load()
+        (self.data / ".wavefront-importing").touch()
+        with self.assertRaises(SystemExit):
+            import_installation(self.data, self.backup)
 
 
 class TestAddonHue(unittest.IsolatedAsyncioTestCase):
