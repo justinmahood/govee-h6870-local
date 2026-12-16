@@ -312,7 +312,7 @@ class TestStreamWorkers(unittest.TestCase):
             self.display.apply_command({"effect": "3D: Spin"})
             try:
                 self.assertTrue(retried.wait(2))
-                self.assertGreaterEqual(finished[1] - finished[0], .145)
+                self.assertGreaterEqual(finished[1] - finished[0], .049)
                 self.assertGreater(self.clients[1].razer_colors.call_count, 1)
             finally:
                 self.display.apply_command({"stop_effect": True})

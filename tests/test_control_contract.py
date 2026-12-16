@@ -304,6 +304,88 @@ class TestControlContract(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.tree.snapshot())["control"]["mode"], "idle")
             self.assertEqual((await self.spot.snapshot())["mode"], "stream")
 
+    async def test_routes_survive_live_edits_but_invalidate_only_after_topology_commit(self):
+        catalog = await self.engine.display_catalog()
+        revision = catalog["revision"]
+        catalog["devices"][0]["points"].clear()
+        catalog["items"].clear()
+        await self.engine.command_display(self.tree.display_id, {"brightness": 35}, revision=revision)
+        with (patch("wavefront.engine.displays._sources", side_effect=AssertionError("rebuilt geometry")),
+              patch("wavefront.engine.displays.resolve_outputs", side_effect=AssertionError("rebuilt slots"))):
+            await self.spot.command({"speed": 27})
+            self.assertTrue((await self.engine.display_catalog())["items"])
+            self.assertEqual(len((await self.engine.display_catalog())["devices"][0]["points"]), 250)
+            await self.engine.command_display(self.tree.display_id, {"brightness": 41}, revision=revision)
+            with patch.object(self.engine.manager, "_save_inventory", side_effect=OSError("disk full")):
+                with self.assertRaises(OSError):
+                    await self.upper.update_config({"reverse": True})
+            await self.engine.command_display(self.tree.display_id, {"brightness": 45}, revision=revision)
+        await self.upper.update_config({"reverse": True})
+        with self.assertRaises(LayoutConflictError):
+            await self.engine.command_display(self.tree.display_id, {"brightness": 10}, revision=revision)
+        self.assertEqual((await self.upper.snapshot())["brightness"], 45)
+        new = await self.engine.display_catalog()
+        self.assertNotEqual(new["revision"], revision)
+        await self.engine.command_display(self.tree.display_id, {"brightness": 15}, revision=new["revision"])
+
+    async def test_direct_style_is_transient_and_counters_follow_the_current_run(self):
+        for target in (self.tree, self.spot):
+            await target.command({"speed": 7, "palette": "Winter Ice"})
+            with patch.object(self.engine.manager, "_save_displays", side_effect=AssertionError("saved live edit")):
+                start = await target.command({"effect": "3D: Spin", "speed": 81})
+                guard = start["control"]["guard"]
+                live = await target.command({"if_control": guard, "palette": "Christmas Classic"})
+                self.assertEqual((live["speed"], live["palette"]), (81, "Christmas Classic"))
+                state = await self.wait_for(target, lambda row: row["direct_delivery"] and
+                                            all(m["frames"] >= 3 for m in row["direct_delivery"].values()))
+                for metric in state["direct_delivery"].values():
+                    self.assertGreater(metric["max_gap_ms"], 0)
+                    self.assertGreaterEqual(metric["first_frame_ms"], 0)
+                    self.assertEqual(metric["delivery_errors"], 0)
+                stopped = await target.command({"stop_effect": True, "if_control": guard})
+                self.assertEqual(stopped["direct_delivery"], {})
+                self.assertEqual((stopped["speed"], stopped["palette"]), (7, "Winter Ice"))
+
+    async def test_refused_standalone_does_not_write_or_restore_unacquired_hardware(self):
+        from wavefront.engine import StreamUnavailableError
+
+        await self.spot.command({"on": False})
+        driver = self.outputs[2]
+        with (patch.object(driver, "ensure_stream", side_effect=StreamUnavailableError("busy")) as acquire,
+              patch.object(driver, "set_power", wraps=driver.set_power) as power,
+              patch.object(driver, "set_rgb", wraps=driver.set_rgb) as solid,
+              patch.object(driver, "write_frame", wraps=driver.write_frame) as write):
+            await self.spot.command({"on": True, "effect": "3D: Spin"})
+            state = await self.wait_for(self.spot, lambda row: row["control"]["mode"] == "idle")
+            self.assertFalse(state["on"])
+            self.assertTrue(self.engine.manager.devices["spot"]._manual_off)
+            acquire.assert_called_once()
+            for call in [power, solid, write]:
+                call.assert_not_called()
+
+    async def test_overlapping_direct_start_rejected_while_disjoint_output_can_start(self):
+        tree = self.engine.manager.displays[self.tree.display_id]
+        entered, release = threading.Event(), threading.Event()
+        start = tree._start_stream
+
+        def hold(*args, **kwargs):
+            entered.set()
+            if not release.wait(3):
+                raise TimeoutError()
+            start(*args, **kwargs)
+
+        with patch.object(tree, "_start_stream", side_effect=hold):
+            run = asyncio.create_task(self.tree.command({"effect": "3D: Spin"}))
+            try:
+                self.assertTrue(await asyncio.to_thread(entered.wait, 1))
+                with self.assertRaises(LayoutConflictError):
+                    await asyncio.wait_for(self.upper.command({"effect": "3D: Rings"}), 1)
+                await asyncio.wait_for(self.spot.command({"effect": "3D: Rings"}), 1)
+            finally:
+                release.set()
+            await run
+        self.assertEqual(len((await self.engine.snapshot())["active_runs"]), 2)
+
     async def test_portable_dim_uses_no_preset_catalog_and_does_not_replace_playback(self):
         revision = (await self.engine.display_catalog())["revision"]
         await self.tree.command({"speed": 7, "palette": "Winter Ice"})

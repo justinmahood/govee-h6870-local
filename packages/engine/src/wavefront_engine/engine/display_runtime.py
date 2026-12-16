@@ -24,7 +24,7 @@ from ..rendering.geometry import (
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 from . import member_commands
 from .member_commands import DisplayCommandError
-from .animations import EffectStyle, LocalAnimation
+from .animations import EffectStyle, LocalAnimation, apply_style
 from .arbiter import SYNC_POLICIES, FrameSource
 from .camera_map import CalibrationConflictError, camera_metadata, decode_camera_map, encode_layouts, replay_path
 from .commands import MAX_CUSTOM_COLORS, normalize_command, resolve_stop
@@ -145,6 +145,7 @@ class ManagedDisplay:
         self._closed: bool = False
         self._stream_thread: threading.Thread | None = None
         self._stream_status = StreamStatus()
+        self._stream_style: EffectStyle | None = None
         self._executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix=f"display-{self.id[:8]}")
         self._music_engines: dict[str, MusicEffectEngine] = {}
 
@@ -360,6 +361,7 @@ class ManagedDisplay:
             timeout = 1.5 if deadline is None else max(0, deadline - time.monotonic()) / 2
             self._stream_thread.join(timeout=timeout)
         self._stream_thread = None
+        self._stream_style = None
         self._control.retire(self)
 
     def yield_stream(self, *, release_members: set[str] | None = None) -> bool:
@@ -412,7 +414,7 @@ class ManagedDisplay:
             self._dispatch_parallel(targets, _rel)
 
     def _start_stream(self, effect_name: str, *, preset: EffectPreset | None = None,
-                      wake: bool = False) -> None:
+                      wake: bool = False, style: EffectStyle | None = None) -> None:
         self._stop_stream()
         layout = self.layout_snapshot()
         devs = layout.devices
@@ -424,8 +426,10 @@ class ManagedDisplay:
         slots = layout.to_physical_frame(list(range(spans[-1].stop)))
 
         def controls() -> tuple[int, EffectStyle]:
-            return self.front_yaw_deg, EffectStyle(self.speed, self.palette, tuple(tuple(c) for c in self.custom_colors))
+            return self.front_yaw_deg, self._stream_style or style
 
+        style = style or EffectStyle(self.speed, self.palette, tuple(map(tuple, self.custom_colors)))
+        self._stream_style = style
         if effect_name not in STREAM_EFFECTS and preset is None:
             preset = self.preset_store.find_by_name(effect_name)
         renderer = LocalAnimation(layout.base_render_points(), effect_name, preset, controls)
@@ -438,6 +442,7 @@ class ManagedDisplay:
             if self._closed or self._stream_pacer is not pacer:
                 return
             if event != "running":
+                self._stream_style = None
                 self._control.retire(self)
                 # Only retire this stream. A live source may still be driving
                 # the same display and must keep its independent lease.
@@ -476,8 +481,7 @@ class ManagedDisplay:
                 return None
             if device.push_display_frame(sample, source=request, mode="stream", label=label,
                                          wake_revision=output.revision if wake else None):
-                output.active = True
-                output.frames += 1
+                output.sent = True
                 return device.next_frame_time(request.session_id)
             if not device._closed and not device._manual_off and device._owner is not None:
                 return pacer.now() + 0.15
@@ -486,15 +490,7 @@ class ManagedDisplay:
         outputs = [Output(d, d._control_revision, pacer.fork(), slots[span])
                    for d, span in zip(devs, spans, strict=True)]
         runner = StreamRunner(pacer, self._state_lock, publish)
-        session = DirectSession(render, outputs, runner, send, grouped=True)
-        self._stream_status = runner.status
-        self._stream_thread = threading.Thread(target=session.run, name=f"display-stream-{self.id}", daemon=True)
-        self._control.register(self, devs, self.display_id, "stream")
-        try:
-            self._stream_thread.start()
-        except RuntimeError:
-            self._control.retire(self)
-            raise
+        DirectSession(render, outputs, runner, send).start(self, self.display_id)
 
     def _dispatch_command(
         self, devs: list[ManagedDevice], payload: dict[str, Any],
@@ -536,17 +532,14 @@ class ManagedDisplay:
                 devs = [d for d in devs if self._control.owns(self, [d])]
             if not cmd:
                 return self.to_dict()
-            if "speed" in cmd:
-                self.speed = cmd["speed"]
+            style = apply_style(self, cmd)
+            if style and cmd.keys() <= {"speed", "palette", "custom_colors", "on"}:
+                self._on_runtime_change(self)
+                return self.to_dict()
             if "front_yaw_deg" in cmd:
                 self.front_yaw_deg = cmd["front_yaw_deg"]
             if "stream_fps" in cmd:
                 self.stream_fps = cmd["stream_fps"]
-            if "palette" in cmd:
-                self.palette = cmd["palette"]
-                self.custom_colors = []
-            if "custom_colors" in cmd:
-                self.custom_colors = cmd["custom_colors"]
             if "music_visualizer" in cmd:
                 self.music_visualizer = cmd["music_visualizer"]
             if "music_sensitivity" in cmd:
@@ -610,7 +603,8 @@ class ManagedDisplay:
                 # write. Never pre-wake or normalize a mixed display.
                 if "brightness" not in cmd:
                     self._restore_mode((True, "stream", cmd["effect"]), capabilities)
-                    self._start_stream(self.effect, preset=cmd.get("stream_preset"), wake=bool(cmd.get("on")))
+                    self._start_stream(self.effect, preset=cmd.get("stream_preset"),
+                                       wake=bool(cmd.get("on")), style=style)
                     self._on_runtime_change(self)
                     return self.to_dict()
                 payload = {"brightness": brightness}
@@ -682,7 +676,8 @@ class ManagedDisplay:
                     self._last_solid_mode = "color"
                 self._restore_mode(next_state, capabilities)
                 if "effect" in cmd:
-                    self._start_stream(self.effect, preset=cmd.get("stream_preset"), wake=bool(cmd.get("on")))
+                    self._start_stream(self.effect, preset=cmd.get("stream_preset"),
+                                       wake=bool(cmd.get("on")), style=style)
 
             if self.mode in ("off", "color", "white", "scene"):
                 self._manual_state = (self.on, self.mode, self.effect)
@@ -1361,6 +1356,7 @@ class ManagedDisplay:
             "kelvin": self.kelvin,
             "stream_fps": self.stream_fps,
             "stream_error_count": self._stream_status.errors,
+            "direct_delivery": self._stream_status.delivery() if self._stream_style else {},
             "last_stream_error": self._stream_status.last_error,
             "failed_stream_members": list(self._stream_status.failed_members),
             "front_yaw_deg": self.front_yaw_deg,

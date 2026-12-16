@@ -51,7 +51,9 @@ class TestDisplayRuntime(unittest.TestCase):
 
     def test_restart_during_stream_keeps_white_setting_and_preferences_without_replaying(self):
         self.display.apply_command({"kelvin": 3200, "brightness": 48})
-        self.display.apply_command({"effect": "3D: Rings", "speed": 77})
+        self.display.apply_command({"speed": 77})
+        self.display.apply_command({"effect": "3D: Rings", "speed": 31})
+        self.assertEqual(self.display.to_dict()["speed"], 31)
         self.display.apply_command({"stream_fps": 25})
         self.assertEqual(self.display.mode, "stream")
         self.manager.close_all()

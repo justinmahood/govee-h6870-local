@@ -16,6 +16,7 @@ from .pacing import FramePacer
 from .placement import LayoutConflictError
 
 if TYPE_CHECKING:
+    from .animations import EffectStyle
     from .device_manager import ManagedDevice
     from .display_runtime import ManagedDisplay
     from .playback import _Session
@@ -291,7 +292,8 @@ class ControlCoordinator:
             rows.append({**row, "device_ids": [d.id for d in members]})
         return rows
 
-    def view(self, target_id: str, devices: list[ManagedDevice]) -> dict[str, Any]:
+    def view(self, target_id: str, devices: list[ManagedDevice]) -> tuple[dict[str, Any], EffectStyle | None]:
+        """Use the owner's style even before the last output acquires its first lease."""
         with self._lock:
             registrations = {d: self._runs[d] for d in devices if d in self._runs}
             runs = set(registrations.values())
@@ -299,14 +301,19 @@ class ControlCoordinator:
         if len(runs) != 1:
             if runs:
                 return {"mode": "mixed", "actions": [],
-                        "owners": sorted({r.target_id for r in runs if r.target_id})}
-            return {"mode": "idle", "actions": []}
+                        "owners": sorted({r.target_id for r in runs if r.target_id})}, None
+            return {"mode": "idle", "actions": []}, None
         run, = runs
         if not run.foreground():
             # effective_controls describes the current input from its lease.
-            return {"mode": "idle", "actions": [], "suspended_playback_id": run.key}
+            return {"mode": "idle", "actions": [], "suspended_playback_id": run.key}, None
         owned = run.matches(target_id, devices)
-        return self._describe(run, owned, stopping, list(registrations))
+        style = None
+        if owned and run.kind == "playback":
+            style = run.worker.playback.settings.style
+        elif owned and run.kind == "stream":
+            style = run.worker._stream_style
+        return self._describe(run, owned, stopping, list(registrations)), style
 
     @staticmethod
     def _describe(run: Run, owned: bool, stopping: bool, members: list[ManagedDevice]) -> dict[str, Any]:

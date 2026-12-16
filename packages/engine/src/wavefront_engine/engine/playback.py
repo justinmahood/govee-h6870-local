@@ -124,9 +124,10 @@ class _Session(FrameSession):
                     "audio_source": self.source.kind if self.source.coordinated else None,
                     "origin_id": self._origin_id,
                     "speed_mps": settings.speed_mps, "style": settings.style.as_dict(), "error": self._error,
-                    "frames": {o.device.id: o.frames for o in self._outputs},
-                    "first_frame_ms": {o.device.id: o.first_frame_ms for o in self._outputs},
-                    "delivery_errors": {o.device.id: o.delivery_errors for o in self._outputs}}
+                    "frames": {o.device.id: o.stats.frames for o in self._outputs},
+                    "first_frame_ms": {o.device.id: o.stats.first_frame_ms for o in self._outputs},
+                    "max_gap_ms": {o.device.id: o.stats.max_gap_ms for o in self._outputs},
+                    "delivery_errors": {o.device.id: o.stats.delivery_errors for o in self._outputs}}
 
     def _publish(self, state: str) -> None:
         self._state = state
@@ -177,7 +178,8 @@ class _Session(FrameSession):
                 if output.pacer.stopped:
                     output.pacer = FramePacer(output.device.stream_fps)
                 output.active = False
-                output.first_frame_ms = None
+                output.stats.first_frame_ms = None
+                output.stats.last = None
             self._publish("starting")
             for i, output in enumerate(self._outputs):
                 try:
@@ -260,7 +262,7 @@ class _Session(FrameSession):
                 )
             except OSError as exc:
                 with self._lock:
-                    output.delivery_errors += 1
+                    output.stats.delivery_errors += 1
                     if not output.failed:
                         output.failed = True
                         device._control_changed.set()
@@ -282,10 +284,8 @@ class _Session(FrameSession):
                 if output.failed:
                     output.failed = False
                     device._control_changed.set()
-                output.frames += 1
-                if not output.active:
-                    output.first_frame_ms = round((time.monotonic() - self._launched_at) * 1000)
-                    output.active = True
+                output.stats.delivered(time.monotonic(), self._launched_at)
+                output.active = True
                 if self._state == "starting" and all(o.active for o in self._outputs):
                     self._publish("playing")
             return deadline

@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from wavefront.devices import DeviceCapabilities
+from wavefront.engine.animations import EffectStyle
 from wavefront.engine.device_manager import DeviceManager
 from wavefront.engine import DisplayCommandError
 
@@ -298,7 +299,7 @@ class TestCommands(unittest.TestCase):
         for target in (self.left, self.display):
             with patch.object(target, "_start_stream") as start:
                 target.apply_command({"effect": preset.id})
-                start.assert_called_once_with(preset.name, preset=preset,
+                start.assert_called_once_with(preset.name, preset=preset, style=EffectStyle(),
                                               **({"wake": False} if target is self.display else {}))
                 target.apply_command({"scene": scene["label"]})
                 self.assertEqual(target.mode, "scene")

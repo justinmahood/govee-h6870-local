@@ -15,7 +15,7 @@ from ..rendering.geometry import SpaceTransform
 from .animations import Animation, EffectStyle
 from .displays import (
     WAVE, DisplayPlan, DisplayStore, catalog_digest, compile_plan, preview_clip,
-    OutputRoutes, display_definitions, resolve_displays, resolve_outputs,
+    OutputRoutes, display_definitions, resolve_displays,
 )
 from .placement import LayoutConflictError
 
@@ -193,7 +193,7 @@ class SpaceStore:
 
     def catalog(self) -> dict:
         with self.displays.snapshot() as catalog:
-            return self._catalog(catalog, self._read())
+            return deepcopy(self._catalog(catalog, self._read()))
 
     def light_targets(self) -> dict:
         """Default lights and optional groups, without exposing geometry or presets."""
@@ -273,7 +273,7 @@ class SpaceStore:
     def routes(self, selection: DisplaySelection | str, revision: str) -> OutputRoutes:
         catalog, row, _ = self._resolve(selection, revision)
         try:
-            return resolve_outputs(catalog, row["display_ids"])[1]
+            return self.displays.routes(catalog, row["display_ids"])
         except KeyError as exc:
             if isinstance(selection, DisplaySelection):
                 raise
@@ -283,10 +283,10 @@ class SpaceStore:
         if isinstance(selection, DisplaySelection):
             # A display depends only on its own catalog, even if a saved
             # space was changed or deleted.
-            catalog = self.displays.catalog()
-            if revision is not None and revision != catalog["revision"]:
-                raise LayoutConflictError("Displays or outputs changed. Reload before continuing.")
-            return catalog, {"display_ids": [selection.id]}, catalog["revision"]
+            with self.displays.snapshot() as catalog:
+                if revision is not None and revision != catalog["revision"]:
+                    raise LayoutConflictError("Displays or outputs changed. Reload before continuing.")
+                return catalog, {"display_ids": [selection.id]}, catalog["revision"]
         with self.displays.snapshot() as catalog:
             rows = self._read()
             if revision is not None:
@@ -337,6 +337,6 @@ class SpaceStore:
                     # must not suppress the revision change or invite a retry.
                     logging.getLogger(__name__).warning("Could not remove retired space scan: %s", exc)
             self._generation = uuid4().hex
-            result = self._catalog(catalog, rows)
+            result = deepcopy(self._catalog(catalog, rows))
             self.displays.manager.broadcast("spaces_update", {"revision": result["revision"]})
             return {**result, "space_id": space_id}

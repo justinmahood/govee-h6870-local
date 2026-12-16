@@ -63,13 +63,17 @@ async def check_rgb_driver(case: unittest.TestCase, factory: Callable[[], Probe]
         write = first.driver.write_frame
 
         def deliver(frame):
+            if not started.is_set():
+                write(frame)
+                started.set()
+                return
             if not failed.is_set():
                 failed.set()
                 raise OSError("temporary loss")
             write(frame)
             wrote.set()
 
-        failed = threading.Event()
+        started, failed = threading.Event(), threading.Event()
         stack.enter_context(patch.dict(STREAM_EFFECTS, {"probe": lambda *_: lambda t: pixels}))
         stack.enter_context(patch.object(first.driver, "write_frame", side_effect=deliver))
         close = stack.enter_context(patch.object(first.driver, "close", wraps=first.driver.close))

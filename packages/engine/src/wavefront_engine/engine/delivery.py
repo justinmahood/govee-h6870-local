@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import threading
 import time
 from typing import TYPE_CHECKING
@@ -14,10 +14,11 @@ from ..rendering.audio import AudioState, SpatialMusicRenderer
 from ..rendering.spatial import EffectRenderer
 from .animations import Animation, WAVE
 from .pacing import FramePacer
-from .streaming import FrameDeliveryError, StreamEvent, StreamRunner
+from .streaming import FrameDeliveryError, FrameStats, StreamEvent, StreamRunner
 
 if TYPE_CHECKING:
     from .device_manager import ManagedDevice
+    from .display_runtime import ManagedDisplay
 
 
 class Timeline:
@@ -88,10 +89,9 @@ class Output:
     revision: int
     pacer: FramePacer
     slots: list[int | None]
-    frames: int = 0
+    stats: FrameStats = field(default_factory=FrameStats)
     active: bool = False
-    first_frame_ms: int | None = None
-    delivery_errors: int = 0
+    sent: bool = False
     failed: bool = False
     replacing: bool = False
 
@@ -140,12 +140,26 @@ class DirectSession(FrameSession):
     """
 
     def __init__(self, render: EffectRenderer, outputs: list[Output], monitor: StreamRunner,
-                 send: Callable[[Output, Callable[[], Frame]], float | None], *, grouped: bool = False) -> None:
-        self._grouped = grouped
+                 send: Callable[[Output, Callable[[], Frame]], float | None]) -> None:
         super().__init__(render, outputs, clock=monitor.pacer.now)
         self._monitor = monitor
+        self._monitor.status.outputs = {o.device.id: o.stats for o in outputs}
+        self._launched_at = monitor.pacer.now()
         self._send = send
         self._error: str | None = None
+
+    def start(self, owner: ManagedDisplay | ManagedDevice, target_id: str) -> None:
+        """Register the complete binding before any writer can reach hardware."""
+        writer = threading.Thread(target=self.run, name=f"stream-{target_id}", daemon=True)
+        owner._control.register(owner, [out.device for out in self._outputs], target_id, "stream")
+        owner._stream_thread = writer
+        owner._stream_status = self._monitor.status
+        try:
+            writer.start()
+        except RuntimeError:
+            owner._stream_thread = None
+            owner._control.retire(owner)
+            raise
 
     def run(self) -> None:
         writers = []
@@ -158,44 +172,43 @@ class DirectSession(FrameSession):
         finally:
             for writer in writers:
                 writer.join()
-            if self._grouped:
-                self._monitor.finish(self._error)
+            self._monitor.finish(self._error)
 
     def _run(self, output: Output) -> None:
         def report(event: StreamEvent) -> None:
             if event == "failed":
-                self._error = runner.status.last_error
-
-        if not self._grouped:
-            self.drive(output, self._monitor, lambda sample: self._send(output, sample))
-            return
+                self._error = (self._monitor.status.last_error if output.failed
+                               else runner.status.last_error)
 
         def step(sample: Callable[[], Frame]) -> float | None:
             if self._error is not None:
                 return None
-            previous_frames = output.frames
+            output.sent = False
             try:
                 deadline = self._send(output, sample)
             except OSError as exc:
                 with self._lock:
                     output.failed = True
-                    output.delivery_errors += 1
+                    output.stats.delivery_errors += 1
                     failed = self._failed()
-                    self._monitor.report_members(failed)
+                    self._monitor.report_members(failed, error=f"Frame delivery failed on {output.device.id}")
                     if not output.active or isinstance(exc, StreamUnavailableError):
-                        self._error = f"Cannot deliver to {output.device.id}: {exc}"
+                        self._error = self._monitor.status.last_error
                         return None
                 # Retry only the failed writer. An exhausted writer ends the
                 # entire run, just like a coordinated playback failure.
                 raise FrameDeliveryError(failed) from exc
-            if output.failed and output.frames > previous_frames:
+            if output.sent:
+                output.active = True
+                output.stats.delivered(output.pacer.now(), self._launched_at)
+            if output.failed and output.sent:
                 with self._lock:
                     output.failed = False
                     self._monitor.report_members(self._failed())
             return deadline
 
         runner = StreamRunner(output.pacer, self._lock, report)
-        self.drive(output, runner, step, retries=(.15, .15))
+        self.drive(output, runner, step)
 
     def _failed(self) -> tuple[str, ...]:
         return tuple(o.device.id for o in self._outputs if o.failed)

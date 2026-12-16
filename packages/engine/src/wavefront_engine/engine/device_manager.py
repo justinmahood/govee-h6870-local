@@ -26,7 +26,7 @@ from ..rendering.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, AudioState,
 from ..rendering.composer import EffectPreset
 from ..rendering.geometry import normalize_yaw_deg
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
-from .animations import EffectStyle, LocalAnimation
+from .animations import EffectStyle, LocalAnimation, apply_style
 from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
 from .builtin_drivers import (
     bind_builtin_drivers, builtin_name, builtin_recovery, open_h6870, readback_lock,
@@ -141,6 +141,7 @@ class ManagedDevice:
         self._stream_pacer = FramePacer(max(5, min(self.max_fps, int(default_fps))))
         self._stream_thread: threading.Thread | None = None
         self._stream_status = StreamStatus()
+        self._stream_style: EffectStyle | None = None
         self._hw_brightness_dimmed: bool = False
         self._closed: bool = False
         self._driver_close_started = False
@@ -517,6 +518,7 @@ class ManagedDevice:
             "kelvin": self.kelvin,
             "stream_fps": self.stream_fps,
             "stream_error_count": self._stream_status.errors,
+            "direct_delivery": self._stream_status.delivery() if self._stream_style else {},
             "last_stream_error": self._stream_status.last_error,
             "sync_source": self.sync_source,
             "ddp_enabled": self.ddp_enabled,
@@ -560,12 +562,18 @@ class ManagedDevice:
         if self._stream_thread is not None or self.mode == "scene":
             self._control.retire(self)
         self._stream_thread = None
+        self._stream_style = None
 
-    def _start_stream(self, effect_name: str, *, preset: EffectPreset | None = None) -> None:
+    def _start_stream(self, effect_name: str, *, preset: EffectPreset | None = None,
+                      style: EffectStyle | None = None) -> None:
         self._stop_stream()
-        def controls() -> tuple[int, EffectStyle]:
-            return self.front_yaw_deg, EffectStyle(self.speed, self.palette, tuple(tuple(c) for c in self.custom_colors))
+        refused = False
 
+        def controls() -> tuple[int, EffectStyle]:
+            return self.front_yaw_deg, self._stream_style or style
+
+        style = style or EffectStyle(self.speed, self.palette, tuple(map(tuple, self.custom_colors)))
+        self._stream_style = style
         if effect_name not in STREAM_EFFECTS and preset is None:
             preset = self.preset_store.find_by_name(effect_name)
         renderer = LocalAnimation(self.points_3d, effect_name, preset, controls)
@@ -575,44 +583,40 @@ class ManagedDevice:
             if self._closed or self._stream_pacer is not pacer:
                 return
             if event != "running":
+                self._stream_style = None
                 self._control.retire(self)
             if event != "running" and self._owner is None and self.mode == "stream":
                 self.effect = ""
                 self.mode = self._last_solid_mode
                 try:
-                    self._restore_local_baseline()
+                    if refused and self._baseline:
+                        # An unavailable area was never ours to release.
+                        prev, self._baseline = self._baseline, None
+                        self.on, self.mode, self.effect = prev["on"], prev["mode"], prev["effect"]
+                        self._manual_off = prev["manual_off"]
+                    else:
+                        self._restore_local_baseline()
                 except OSError as exc:
                     self._stream_status.last_error = f"{self._stream_status.last_error}. Restore failed: {exc}"
                     _LOGGER.warning("Could not restore %s after stream failure: %s", self.id, exc)
                 self._queue_readback("on", "brightness", "solid")
             self._notify()
 
-        def send(_output: Output, sample: Callable[[], Frame]) -> float:
+        def send(output: Output, sample: Callable[[], Frame]) -> float | None:
+            nonlocal refused
             sample()
-            with self._io_lock:
-                if not pacer.stopped:
-                    self._output.ensure_stream(self.brightness)
-                    leds = None if pacer.stopped else sample()
-                    if leds is None or pacer.stopped:
-                        try:
-                            self._output.stop_stream()
-                        except OSError as exc:
-                            _LOGGER.warning("Could not stop %s stream after cancel: %s", self.id, exc)
-                    else:
-                        self._output.write_frame(leds)
+            try:
+                if self._write_stream(sample, lambda: pacer.stopped, local=True) is None:
+                    return None
+            except StreamUnavailableError:
+                refused = not output.active
+                raise
+            output.sent = True
             return 0.0
 
         runner = StreamRunner(pacer, self._state_lock, publish)
-        self._stream_status = runner.status
         output = Output(self, self._control_revision, pacer, list(range(len(self.points_3d))))
-        session = DirectSession(renderer, [output], runner, send)
-        self._stream_thread = threading.Thread(target=session.run, name=f"stream-{self.id}", daemon=True)
-        self._control.register(self, [self], "device:" + self.id, "stream")
-        try:
-            self._stream_thread.start()
-        except RuntimeError:
-            self._control.retire(self)
-            raise
+        DirectSession(renderer, [output], runner, send).start(self, "device:" + self.id)
 
     # ---------- High-Level Commands ----------
 
@@ -693,16 +697,10 @@ class ManagedDevice:
             self.music_smoothing = cmd["music_smoothing"]
         if "stream_fps" in cmd:
             self.stream_fps = cmd["stream_fps"]
-        if "speed" in cmd:
-            self.speed = cmd["speed"]
+        style = apply_style(self, cmd)
         if "front_yaw_deg" in cmd and cmd["front_yaw_deg"] != self.front_yaw_deg:
             self.front_yaw_deg = cmd["front_yaw_deg"]
             self._save_preferences()
-        if "palette" in cmd:
-            self.palette = cmd["palette"]
-            self.custom_colors = []
-        if "custom_colors" in cmd:
-            self.custom_colors = cmd["custom_colors"]
 
         # Power OFF takes immediate priority
         if cmd.get("on") is False:
@@ -745,7 +743,7 @@ class ManagedDevice:
         baseline = None
         if "effect" in cmd:
             baseline = self._baseline or self._return_state()
-            self._start_stream(cmd["effect"], preset=cmd.get("stream_preset"))
+            self._start_stream(cmd["effect"], preset=cmd.get("stream_preset"), style=style)
             self.on, self.mode, self.effect = True, "stream", cmd["effect"]
         elif "scene" in cmd:
             self._play_onboard_scene(cmd["scene"])
@@ -1061,6 +1059,28 @@ class ManagedDevice:
             return 0.0
         return self._last_live_frame + 1.0 / self.max_fps
 
+    def _write_stream(
+        self, frame: Frame | Callable[[], Frame | None], cancelled: Callable[[], bool] | None,
+        *, local: bool = False,
+    ) -> float | None:
+        """The driver boundary for direct, coordinated and externally supplied frames."""
+        with self._io_lock:
+            if cancelled and cancelled():
+                return None
+            self._output.ensure_stream(self.brightness)
+            if callable(frame) and not (cancelled and cancelled()):
+                frame = frame()
+            if frame is None or (cancelled and cancelled()):
+                # A leased writer releases in its owner's cleanup. Standalone
+                # workers must disarm before returning the I/O lock to Stop.
+                if local:
+                    self._output.stop_stream()
+                return None
+            check_frame_size(self._output, frame)
+            started = time.monotonic()
+            self._output.write_frame(frame)
+            return started
+
     @serialized
     def _push_live_frame(self, leds: Frame | Callable[[], Frame | None], request: FrameSource, mode: str, effect: str,
                          ttl: float, *, priority: int | None = None, allow_when_off: bool = False) -> bool:
@@ -1090,19 +1110,11 @@ class ManagedDevice:
         self._take_owner(source)
         try:
             self._stop_stream()
-            with self._io_lock:
-                self._output.ensure_stream(self.brightness)
-                if request.cancelled is not None and request.cancelled():
-                    return False
-                if callable(leds):
-                    # Sample engine-owned animations after a potentially slow
-                    # connection. A stopped worker will release in its finally.
-                    leds = leds()
-                    if leds is None or (request.cancelled is not None and request.cancelled()):
-                        return False
-                    check_frame_size(self._output, leds)
-                    now = time.monotonic()
-                self._output.write_frame(leds)
+            written = self._write_stream(leds, request.cancelled)
+            if written is None:
+                return False
+            if callable(leds):
+                now = written
         except Exception as exc:
             if idle and isinstance(exc, StreamUnavailableError):
                 # A failed acquisition must not power off someone else's area.

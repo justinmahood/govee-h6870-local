@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
+from copy import deepcopy
 from dataclasses import dataclass
 from threading import Lock
 from typing import TYPE_CHECKING, Any
@@ -225,6 +226,51 @@ class DisplayStore:
         self.manager = manager
         self._lock = Lock()
         self._generation = uuid4().hex
+        self._published: dict | None = None
+        self._bindings: tuple = ()
+        self._routes: dict[tuple[str, ...], OutputRoutes] = {}
+
+    def _topology(self) -> tuple:
+        # Registration and membership are protected by the manager lock.
+        # Geometry lists and definitions are replaced as units on commit.
+        # Retain the original references so the common case compares by identity.
+        return (
+            self._generation,
+            tuple((d, d.name, d.hardware_id, d.reverse, d.capabilities, d.points_3d)
+                  for d in self.manager.ordered_devices()),
+            tuple((d, d.definition) for d in self.manager.configured_displays()),
+        )
+
+    def _current(self) -> dict:
+        with self.manager._state_lock:
+            bindings = self._topology()
+            if self._published is not None and self._bindings == bindings:
+                return self._published
+            # A camera commit can publish a new point list during composition.
+            # Only publish a catalog built from one stable set of bindings.
+            while True:
+                sources = _sources(self.manager)
+                current = self._topology()
+                if bindings == current:
+                    break
+                bindings = current
+        catalog = self._catalog(*sources)
+        self._bindings, self._published = bindings, catalog
+        self._routes.clear()
+        return catalog
+
+    def routes(self, catalog: dict, ids: list[str]) -> OutputRoutes:
+        """Cache immutable slot assignments only. Admission always rebinds live handles."""
+        key = tuple(ids)
+        with self._lock:
+            if catalog is not self._published:
+                raise LayoutConflictError("Displays changed. Reload before continuing.")
+            if key not in self._routes:
+                routes = resolve_outputs(catalog, ids)[1]
+                if len(self._routes) >= 128:
+                    self._routes.pop(next(iter(self._routes)))
+                self._routes[key] = routes
+            return self._routes[key]
 
     def _catalog(self, devices: list[dict], rows: list[dict]) -> dict:
         revision = catalog_digest([self._generation, devices, rows])
@@ -238,15 +284,13 @@ class DisplayStore:
 
     @contextmanager
     def snapshot(self, *, editing: bool = False) -> Iterator[dict]:
-        """Serialize dependent edits against one detached set of display definitions."""
-        # Hold registration stable through a dependent space commit. Read-only
-        # clients release the manager lock as soon as _sources returns.
+        """Borrow the internal read-only snapshot. Detach anything returned to a client."""
         with self._lock, self.manager._state_lock if editing else nullcontext():
-            yield self._catalog(*_sources(self.manager))
+            yield self._current()
 
     def catalog(self) -> dict:
         with self.snapshot() as catalog:
-            return catalog
+            return deepcopy(catalog)
 
     def edit(self, revision: str, display_id: str | None, values: dict | None) -> dict:
         if not isinstance(revision, str) or not revision:
@@ -259,8 +303,9 @@ class DisplayStore:
         with self._lock, manager._state_lock:
             target = manager.displays.get(display_id) if display_id is not None else None
             previous = target.definition if target else None
-            devices, rows = _sources(manager)
-            if revision != catalog_digest([self._generation, devices, rows]):
+            current = self._current()
+            devices, rows = current["devices"], current["displays"]
+            if revision != current["revision"]:
                 raise LayoutConflictError("Displays or outputs changed. Reload before saving.")
             if display_id is not None and not any(row["id"] == display_id for row in rows):
                 raise KeyError(display_id)
@@ -291,12 +336,13 @@ class DisplayStore:
                     raise ValueError("Replace or remove missing outputs before saving")
                 display_id = manager.save_definition(local_id, definition).display_id
             self._generation = uuid4().hex
-            result = self._catalog(*_sources(manager))
+            result = self._current()
             manager.broadcast("displays_update", {"revision": result["revision"]})
-            return {**result, "display_id": display_id}
+            return {**deepcopy(result), "display_id": display_id}
 
     def compile(self, ids: list[str]) -> DisplayPlan:
-        return compile_plan(self.catalog(), ids)
+        with self.snapshot() as catalog:
+            return compile_plan(catalog, ids)
 
 
 def resolve_displays(catalog: dict, ids: list[str]) -> list[dict]:

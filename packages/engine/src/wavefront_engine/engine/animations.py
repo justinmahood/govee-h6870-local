@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from ..rendering import PALETTES, Point3D, RGB
 from ..rendering.composer import ComposedEffectRenderer, EffectPreset
 from ..rendering.geometry import effect_coordinates, rotate_points_z
 from ..rendering.spatial import STREAM_EFFECTS, traveling_wave
 from .commands import MAX_CUSTOM_COLORS, custom_color
+
+if TYPE_CHECKING:
+    from .device_manager import ManagedDevice
+    from .display_runtime import ManagedDisplay
 
 WAVE = "Wave · 1 m/s"
 # Keep the familiar first choices and include the rest of the stream registry.
@@ -50,6 +54,26 @@ class EffectStyle:
     @property
     def colors(self) -> tuple[RGB, ...]:
         return self.custom or PALETTES[self.palette]
+
+
+def apply_style(target: ManagedDisplay | ManagedDevice, cmd: dict[str, Any]) -> EffectStyle | None:
+    """Resolve a normalized command against the active style or the idle defaults."""
+    playing = target._stream_style if target.mode == "stream" else None
+    if cmd.get("on") is False or cmd.keys() & {"scene", "rgb", "kelvin", "stop_effect"}:
+        playing = None
+    if not playing and "effect" not in cmd and not cmd.keys() & {"custom_colors", "palette", "speed"}:
+        return None
+    default = playing or EffectStyle(target.speed, target.palette, tuple(map(tuple, target.custom_colors)))
+    colors = cmd.get("custom_colors", () if "palette" in cmd else default.custom)
+    style = EffectStyle(cmd.get("speed", default.speed), cmd.get("palette", default.palette), tuple(map(tuple, colors)))
+    if "effect" in cmd:
+        return style
+    if playing:
+        target._stream_style = style
+        return style
+    target.speed, target.palette = style.speed, style.palette
+    target.custom_colors = [list(c) for c in style.custom]
+    return None
 
 
 class Animation:
