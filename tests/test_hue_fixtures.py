@@ -455,6 +455,52 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
                     await asyncio.to_thread(desk.poll_status_once)
                 self.bridge.set_light.assert_called_once_with(DESK, mirek=317, expected=observed)
 
+    def test_post_stop_dim_confirms_new_level_and_white_only_while_still_current(self):
+        from wavefront.engine import DriverConfig, DriverRegistry
+        from wavefront.hue import _device_id, register_hue_fixtures
+
+        self.bridge.areas.return_value = (replace(AREA, channels=AREA.channels[1:], light_ids=(DESK.id,)),)
+        registry = DriverRegistry()
+        register_hue_fixtures(registry, self.bridge, [DESK.id])
+        create = registry._lookup("hue_light")[0]
+        white = hue.LightState(True, 100, (.32, .33), 165)
+        for case in ("restore", "quantized", "changed", "stale", "failed", "power", "expired"):
+            with self.subTest(case=case), patch("wavefront.hue.time") as clock:
+                driver = create(DriverConfig(driver="hue_light", device_id=_device_id(DESK.id), name="Desk", sku=""))
+                self.states[DESK.id] = white
+                clock.monotonic.return_value = 0
+                driver.ensure_stream(100)
+                driver.set_brightness(60)
+                driver.restore_stream_state()
+                self.states[DESK.id] = replace(white, brightness=60)
+                clock.monotonic.return_value = 1
+                driver.settle_stream_restore(driver.read_status())
+                if case == "failed":
+                    with patch.object(self.bridge, "set_light", side_effect=OSError("offline")), self.assertRaises(OSError):
+                        driver.set_brightness(100)
+                else:
+                    driver.set_brightness(80)
+                    driver.set_brightness(100)
+                if case == "power":
+                    driver.set_power(False)
+                if case not in ("stale", "failed"):
+                    self.states[DESK.id] = replace(white, brightness=99.98 if case == "quantized" else 100)
+                clock.monotonic.return_value = 3
+                driver.settle_stream_restore(driver.read_status())
+                if case == "changed":
+                    self.states[DESK.id] = replace(white, brightness=99.97)
+                self.bridge.set_light.reset_mock()
+                for now in ((16, 18) if case == "expired" else (8, 10)):
+                    clock.monotonic.return_value = now
+                    driver.settle_stream_restore(driver.read_status())
+                if case in ("restore", "quantized"):
+                    self.bridge.set_light.assert_called_once_with(
+                        DESK, mirek=165, brightness=self.states[DESK.id].brightness, expected=self.states[DESK.id],
+                    )
+                else:
+                    self.bridge.set_light.assert_not_called()
+                driver.close()
+
     def test_early_xy_report_can_settle_once_without_chasing_a_moving_color(self):
         from wavefront.engine import DriverConfig, DriverRegistry
         from wavefront.hue import _device_id, register_hue_fixtures
