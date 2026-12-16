@@ -48,7 +48,7 @@ def register_display_entities(
             async_add_entities(entities)
         known.add(display["id"])
 
-    for row in client.displays.values():
+    for row in list(client.displays.values()):
         add(row)
     entry.async_on_unload(client.add_new_display_listener(add))
 
