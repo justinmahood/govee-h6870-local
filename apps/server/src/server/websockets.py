@@ -15,7 +15,7 @@ from aiohttp import WSMsgType, web
 from .._async import drain
 from ..bridges import BridgeServices
 from ..engine import DesignerFrame, EngineNotRunningError, EngineRuntime, DisplayCommandError, LiveCalibrationSession
-from .catalog import catalog_fields
+from .catalog import catalog_fields, live_event
 
 _LOGGER = logging.getLogger("h6870.server")
 
@@ -68,7 +68,7 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
     app.on_shutdown.append(close_sockets)
 
     def websocket(
-        session: Callable[[web.WebSocketResponse], Awaitable[None]],
+        session: Callable[[web.WebSocketResponse, web.Request], Awaitable[None]],
     ) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
         async def handle(req: web.Request) -> web.StreamResponse:
             # Standalone hosts may not install the full application's middleware.
@@ -83,7 +83,7 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
                 if shutting_down or not runtime.running:
                     await ws.close(code=aiohttp.WSCloseCode.GOING_AWAY)
                 else:
-                    await session(ws)
+                    await session(ws, req)
             except EngineNotRunningError:
                 # Shutdown raced the initial snapshot after the HTTP upgrade.
                 await ws.close(code=aiohttp.WSCloseCode.GOING_AWAY)
@@ -94,7 +94,7 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
         return handle
 
     @websocket
-    async def handle_ws_designer(ws: web.WebSocketResponse) -> None:
+    async def handle_ws_designer(ws: web.WebSocketResponse, _req: web.Request) -> None:
         """Translate browser controls and relay packed RGB frames and audio meters."""
         send_lock = asyncio.Lock()
 
@@ -169,7 +169,7 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
                 await drain(asyncio.gather(sender, return_exceptions=True))
 
     @websocket
-    async def handle_ws_mapper(ws: web.WebSocketResponse) -> None:
+    async def handle_ws_mapper(ws: web.WebSocketResponse, _req: web.Request) -> None:
         """Translate browser messages and relay one runtime scan at a time."""
         send_lock = asyncio.Lock()
 
@@ -285,7 +285,13 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
             return
 
     @websocket
-    async def handle_ws(ws: web.WebSocketResponse) -> None:
+    async def handle_ws(ws: web.WebSocketResponse, req: web.Request) -> None:
+        displays = req.query.get("inventory") == "displays"
+        command_fields = {
+            "command": ("device_id", "device:"),
+            "group_command": ("group_id", "group:"),
+            "display_command": ("display_id", ""),
+        }
         # Compression and transport draining may yield mid-frame. Serialize
         # pushes and replies, but never wait for this lock to close the socket.
         send_lock = asyncio.Lock()
@@ -300,7 +306,7 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
                 event = {**event, **await catalog_fields(runtime, all_scenes=True), **bridges.status()}
                 if not runtime.running:
                     raise EngineNotRunningError("The engine is not running")
-            await send_json(event)
+            await send_json(live_event(event) if displays else event)
 
         async with runtime.events() as events:
             # Never let a command reply overtake the first snapshot.
@@ -335,14 +341,14 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
                             if not isinstance(payload, dict):
                                 await send_json({"type": "error", "message": "Expected a JSON object"})
                                 continue
-                            if payload.get("type") in ("command", "group_command"):
-                                group = payload["type"] == "group_command"
-                                target_id = payload.get("group_id" if group else "device_id")
+                            command = payload.get("type")
+                            if isinstance(command, str) and command in command_fields:
+                                field, prefix = command_fields[command]
+                                target_id = payload.get(field)
                                 try:
-                                    targets = runtime.groups if group else runtime.devices
-                                    target = targets.get(target_id) if isinstance(target_id, str) else None
-                                    if target is None:
+                                    if not isinstance(target_id, str):
                                         raise KeyError(target_id)
+                                    target = runtime.display_target(prefix + target_id)
                                     data = payload.get("data")
                                     if not isinstance(data, dict):
                                         raise ValueError("A light command must be a JSON object")
@@ -355,7 +361,7 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
                                 except DisplayCommandError as exc:
                                     await send_json({
                                         "type": "error", "message": str(exc),
-                                        "group_id": target_id, "members": exc.members,
+                                        field: target_id, "members": exc.members,
                                     })
                                 except Exception as exc:
                                     await send_json({"type": "error", "message": str(exc)})

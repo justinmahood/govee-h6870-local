@@ -57,7 +57,7 @@ Use `Content-Type: application/json` for JSON bodies. Replace `{id}` with the id
 | `GET /api/speech/options`, `POST /api/speech/say` | Look up Home Assistant voices and speakers or play an announcement |
 | `GET /api/sendspin`, `POST /api/sendspin` | Read bridge status, change latency, or reconnect |
 | `GET /api/presets`, `POST /api/presets`, `DELETE /api/presets/{id}` | List, save, or delete user presets |
-| `WS /ws` | Initial snapshot, update events, and device commands |
+| `WS /ws` | Initial snapshot, update events, and live display commands |
 | `WS /ws/designer` | Designer controls, RGB preview, and meters |
 | `WS /ws/mapper` | [Live camera calibration](PYTHON.md#calibrate-from-live-video), preview, and map capture |
 
@@ -329,7 +329,7 @@ The speech adapter uses `tts.speak` when the TTS service supplies no audio URL o
 
 ## Command delivery
 
-After validation, a controller write can still fail. A strand I/O failure or incomplete group command returns HTTP 502. A group error includes an `error` message and a `members` object. WebSocket clients receive the same member lists with `type` set to `error`, a `message` and the `group_id`.
+After validation, a controller write can still fail. A strand I/O failure or incomplete group command returns HTTP 502. A group error includes an `error` message and a `members` object. WebSocket clients receive the same member lists with `type` set to `error`, a `message` and `display_id` for `display_command` (or `group_id` for legacy `group_command`).
 
 ```json
 {
@@ -346,14 +346,18 @@ A missing target returns HTTP 404. During shutdown the server can return HTTP 50
 
 ## WebSocket events
 
-Connect to `ws://127.0.0.1:8099/ws` for the virtual demo. After the initial snapshot, send a JSON text message to change brightness.
+Use `GET /api/info?inventory=displays` and `WS /ws?inventory=displays` for direct control. Both snapshots provide a single `live_displays` array. Each row carries the full `id` for commands, a `local_id` for hardware or legacy references, and a `kind` of `device` or `assembly`. The live command and speech endpoints return the same row shape under `display`. Fixed layouts and spaces use the playback API.
+
+Replace the full inventory on each snapshot. For a `live_display_update`, upsert the `display` by full ID. For a `live_displays_update`, replace just the rows of the specified `scope` (device or assembly) with `live_displays`, even when empty. A `displays_update` still indicates a layout revision change.
+
+Connect to `ws://127.0.0.1:8099/ws?inventory=displays` for the virtual demo. After the initial snapshot, send a JSON text message to change brightness.
 
 ```json
-{"type":"command","device_id":"desk","data":{"brightness":47}}
+{"type":"display_command","display_id":"device:desk","data":{"brightness":47}}
 ```
 
 Watch for state updates or an `error` message. There is no separate success acknowledgement. Send `{"type":"ping"}` for a `pong` reply.
 
-`/ws` consumes the [same state subscription](PYTHON.md#subscribe-to-state-updates) as Python clients. The server sends a full `snapshot` on connect and again if the client falls behind. Each snapshot includes the current scene and preset lists and bridge status. Clients should replace their previous view when they receive a snapshot. The server serializes pushes and command replies on each connection. During shutdown it closes all three WebSocket endpoints before waiting for handlers to exit. Incremental events include `device_update`, `presets_update`, `sendspin_status`, and `wled_status`. Clients can send a `command` message with `device_id` and `data`, or a `group_command` with `group_id` and `data`. See [websockets.py](../apps/server/src/server/websockets.py) for payloads.
+`/ws` consumes the [same state subscription](PYTHON.md#subscribe-to-state-updates) as Python clients. The server sends a full `snapshot` on connect and again if the client falls behind. Each snapshot includes the current scene and preset lists and bridge status. Clients should replace their previous view when they receive a snapshot. The server serializes pushes and command replies on each connection. During shutdown it closes all three WebSocket endpoints before waiting for handlers to exit. Without the inventory query, older clients still receive separate device and group lists. Legacy incremental events include `device_update`, `presets_update`, `sendspin_status`, and `wled_status`. Clients can send a `command` message with `device_id` and `data`, or a `group_command` with `group_id` and `data`. See [websockets.py](../apps/server/src/server/websockets.py) for payloads.
 
 Standalone hosts can call `attach_websockets()` without installing the server middleware. All three routes return HTTP 503 with a JSON error if the engine has stopped or that host is shutting down. If shutdown overlaps the upgrade, the host closes the connection with code 1001 (Going Away). Each host closes only its own connections, so other hosts can continue using the shared engine.
