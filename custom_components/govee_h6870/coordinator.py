@@ -277,8 +277,8 @@ class GoveeH6870Client:
         data = await self._async_post_json(path, payload)
         # A newer push, removal or re-registration wins over a late HTTP response.
         row = data.get("display")
-        if row and self.displays.get(display_id) is original:
-            if row["id"] != display_id:
+        if row is not None and self.displays.get(display_id) is original:
+            if not valid_display(row) or row["id"] != display_id:
                 raise HomeAssistantError(f"Unexpected Wavefront display response for {display_id}")
             self._update_displays([row])
             self._notify_all()

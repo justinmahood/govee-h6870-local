@@ -518,3 +518,39 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["type"], "create_entry")
         self.assertEqual(result["title"], "Wavefront Engine (http://localhost:8099)")
         self.assertEqual(result["data"], {CONF_URL: "http://localhost:8099"})
+
+    async def test_config_flow_validates_live_displays_info_payload(self):
+        from custom_components.govee_h6870 import config_flow
+
+        flow = config_flow.GoveeH6870ConfigFlow()
+        flow.hass = unittest.mock.Mock()
+
+        def response(payload):
+            request = unittest.mock.MagicMock()
+            request.__aenter__.return_value = unittest.mock.Mock(
+                raise_for_status=unittest.mock.Mock(),
+                json=unittest.mock.AsyncMock(return_value=payload),
+            )
+            return request
+
+        with patch.object(config_flow, "async_get_clientsession") as session:
+            session.return_value.get.side_effect = [
+                response({"live_displays": []}),
+                response({"devices": []}),
+                response({"live_displays": {}}),
+            ]
+            self.assertIsNone(await flow._async_validate_url("http://localhost:8099"))
+            self.assertEqual(await flow._async_validate_url("http://localhost:8099"), "invalid_response")
+            self.assertEqual(await flow._async_validate_url("http://localhost:8099"), "invalid_response")
+
+    async def test_control_rejects_malformed_or_mismatched_display_response(self):
+        from homeassistant.exceptions import HomeAssistantError
+
+        client = self.make_client(devices=[{"id": "tree"}])
+        post = client._async_post_json = unittest.mock.AsyncMock()
+        for bad in ({}, {"id": 123}, display({"id": "other"})):
+            post.return_value = {"display": bad}
+            with self.assertRaisesRegex(HomeAssistantError, "Unexpected Wavefront display response"):
+                await client.async_send_display_command("device:tree", {"on": True})
+        post.return_value = {"ok": True}
+        self.assertEqual(await client.async_send_display_command("device:tree", {"on": True}), {"ok": True})
