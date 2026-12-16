@@ -152,7 +152,9 @@ On 16 December 2026, took a Wavefront-only backup, preserved the M2 source bundl
 
 All measured runs reported zero delivery errors. The numbers measure driver delivery and API response times. Visual alignment was not measured. The test used a real WLED receiver with generated input and a connected but idle Sendspin client. No speakers, playback groups or Music Assistant memberships were changed. The [M4 checks](#7-external-sessions-and-take-control) still need active music, interruption and confirmed departure.
 
-### First implementation check### First implementation check
+**Restoration.** Resumed the original coordinated Spin with speed 50 and the Default palette. Ten samples over 180 seconds matched the starting readbacks on all 13 reachable devices. Both Hue accents supplied fresh readings at each check. Each tree strand reached 5,696 frames with zero delivery errors. The final comparison found unchanged layouts, placements, presets, sync permissions and destination settings, with three enabled destinations connected and idle. The M3 app remains on automatic startup.
+
+### First implementation check
 
 **Baseline at `e069409` with discovery disabled.** These observations cover the engine on virtual outputs. HA and hardware require separate validation.
 
