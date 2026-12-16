@@ -102,7 +102,7 @@ class ManagedDisplay:
 
     def __init__(
         self,
-        group_id: str,
+        local_id: str,
         name: str,
         member_ids: list[str],
         *,
@@ -116,7 +116,7 @@ class ManagedDisplay:
         offsets: dict[str, list[float]] | None = None,
         state: dict[str, Any] | None = None,
     ) -> None:
-        self.id = group_id
+        self.id = local_id
         ids = list(dict.fromkeys(str(m) for m in member_ids if m))
         self._manager = manager
         self.catalog = catalog
@@ -124,7 +124,7 @@ class ManagedDisplay:
         self.data_dir = data_dir
         self._on_change = on_change
         self._on_runtime_change = on_runtime_change or on_change
-        self.map_file = self.data_dir / f"map_group_{self.id}.json"
+        self.map_file = self.data_dir / "display_maps" / f"map_{self.id}.json"
 
         self.assembly = DisplayAssembly.build(name, ids, arrangement, offsets, self._read_joint_map(ids))
         self._state_lock = threading.RLock()
@@ -191,8 +191,9 @@ class ManagedDisplay:
                 return None, {}
             try:
                 data = json.loads(self.map_file.read_text(encoding="utf-8"))
-                if not isinstance(data, dict) or data.get("group_id", self.id) != self.id:
-                    raise ValueError("Camera map belongs to a different group")
+                if (not isinstance(data, dict) or data.get("group_id", self.id) != self.id
+                        or data.get("display_id", self.display_id) != self.display_id):
+                    raise ValueError("Camera map belongs to a different display")
                 layouts = tuple(d.calibration_layout() for d in devs)
                 return decode_camera_map(data, sum(_sizes(devs)), member_ids=ids, layouts=layouts)
             except (OSError, ValueError, RecursionError) as exc:
@@ -326,7 +327,7 @@ class ManagedDisplay:
                 if (raise_errors or not isinstance(exc, recoverable)) and first_err is None:
                     first_err = exc
                 else:
-                    _LOGGER.log(log_level, "Group %s member %s dispatch error: %s: %s",
+                    _LOGGER.log(log_level, "Display %s member %s dispatch error: %s: %s",
                                 self.id, dev.id, type(exc).__name__, exc)
                 results.append(None)
         if first_err is not None:
@@ -388,7 +389,7 @@ class ManagedDisplay:
                 return composed.render(pts, t, palette=self.active_palette_rgb(), speed_pct=float(self.speed))
 
         pacer = self._stream_pacer = FramePacer(self.stream_fps)
-        request = FrameSource("stream", self.display_id, self.id, override="stream")
+        request = FrameSource("stream", self.display_id, self.display_id, override="stream")
         label = f"{self.name}: {effect_name}"
 
         def publish(event: StreamEvent) -> None:
@@ -396,13 +397,13 @@ class ManagedDisplay:
                 return
             if event != "running":
                 # Only retire this stream. A live source may still be driving
-                # the same group and must keep its independent lease.
+                # the same display and must keep its independent lease.
                 self.release_realtime_source(request.session_id)
                 if self.mode == "music":
                     self._music_baseline = self._manual_state
                 elif self.mode == "stream":
                     # Starting a stream powers members on. A newly created
-                    # group can still have an idle "off" manual snapshot.
+                    # display can still have an idle "off" manual snapshot.
                     any_on = any(d.on for d in self.members())
                     if event == "failed" and self._manual_state[0] and any_on:
                         self._restore_mode(self._manual_state)
@@ -476,7 +477,7 @@ class ManagedDisplay:
     def _dispatch_command(
         self, devs: list[ManagedDevice], payload: dict[str, Any],
     ) -> dict[str, list[str]]:
-        """Collect group-ordered outcomes. Only the manual command path uses these semantics."""
+        """Collect display-ordered outcomes. Only the manual command path uses these semantics."""
         results = self._dispatch_parallel(
             devs, lambda _i, d: d.apply_member_command(payload), log_level=logging.WARNING
         )
@@ -552,7 +553,7 @@ class ManagedDisplay:
                 cmd.keys() & {"kelvin", "rgb", "stop_effect"}
                 or (cmd.get("on") and self.mode in ("off", "color", "white"))
             ):
-                # The group persists its solid setting independently of the
+                # The display persists its solid setting independently of the
                 # strands. On power-up send that setting, even after a restart
                 # where every member starts with its own default color.
                 payload = {"on": True, "brightness": brightness}
@@ -616,7 +617,7 @@ class ManagedDisplay:
             return speech_mood(self._speech_override, now)
 
     def arm_speech(self, mood: str = "cheerful", ttl_s: float = 25.0) -> dict[str, Any]:
-        """Temporarily override this group's visualizer to speech-tuned 3D Singing Tree."""
+        """Temporarily override this display's visualizer to speech-tuned 3D Singing Tree."""
         with self._state_lock:
             if self._closed:
                 return self.to_dict()
@@ -641,7 +642,7 @@ class ManagedDisplay:
         current = self._music_sessions.get("sendspin")
         if not current or current[0].override != "speech":
             return
-        music = FrameSource.music("sendspin", self.id)
+        music = FrameSource.music("sendspin", self.display_id)
         if self.sync_source == "sendspin":
             label = f"Music ({self.name}): {self.music_visualizer}"
             retained = self._dispatch_parallel(
@@ -661,7 +662,7 @@ class ManagedDisplay:
         return self._speech_override is not None or (session is not None and session[0].override == "speech")
 
     def prepare_speech(self, now: float | None = None) -> str | None:
-        """End expired overrides before resolving overlapping groups."""
+        """End expired overrides before resolving overlapping displays."""
         with self._state_lock:
             if self._closed:
                 return None
@@ -694,7 +695,7 @@ class ManagedDisplay:
                 return set()
             mood = self.prepare_speech(now) if source == "sendspin" else None
             is_speech = mood is not None
-            request = FrameSource.music(source, self.id, speech=is_speech)
+            request = FrameSource.music(source, self.display_id, speech=is_speech)
             if request.priority_for(SYNC_POLICIES[self.sync_source]) is None:
                 return set()
             layout = self.layout_snapshot()
@@ -874,7 +875,7 @@ class ManagedDisplay:
             spans = pixel_spans(tuple(d.calibration_layout().address_count for d in devs))
             if type(k) is not int or not 0 <= k < spans[-1].stop:
                 raise ValueError(f"k={k} out of range (0..{spans[-1].stop - 1})")
-        # Member arbitration pauses the lower-priority group stream. Keep
+        # Member arbitration pauses the lower-priority display stream. Keep
         # its worker alive so a release or a failed arm resumes delivery.
         try:
             if mode in ("off", "clear"):
@@ -964,12 +965,12 @@ class ManagedDisplay:
         """Snapshot or verify the exact ordered strands addressed by the beacon codes."""
         with self._state_lock:
             if self._closed:
-                raise ValueError("Group has been removed")
+                raise ValueError("Display has been removed")
             members = tuple(self.members())
             if not members or len(members) != len(self.member_ids):
-                raise CalibrationConflictError("All group members must be registered to calibrate")
+                raise CalibrationConflictError("All display members must be registered to calibrate")
             if expected is not None and members != expected:
-                raise ValueError("Group membership or order changed during calibration. Start a new scan.")
+                raise ValueError("Display membership or order changed during calibration. Start a new scan.")
             for device in members:
                 device.calibration_layout()
             return members
@@ -981,11 +982,13 @@ class ManagedDisplay:
         with self._state_lock:
             members = self.calibration_members(expected_members)
             ids = [d.id for d in members]
-            if result.get("group_id", self.id) != self.id or result.get("member_ids", ids) != ids:
-                raise ValueError("Camera map does not match this group and member order")
+            if (result.get("group_id", self.id) != self.id
+                    or result.get("display_id", self.display_id) != self.display_id
+                    or result.get("member_ids", ids) != ids):
+                raise ValueError("Camera map does not match this display and member order")
             result = {
-                **result,
-                "group_id": self.id,
+                **{k: v for k, v in result.items() if k != "group_id"},
+                "display_id": self.display_id,
                 "member_ids": ids,
                 "arrangement": "joint_camera_map",
                 "saved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
@@ -1012,7 +1015,7 @@ class ManagedDisplay:
         result = triangulate_captures(captures, count=sum(layout.pixel_count for layout in layouts), layouts=layouts)
         with self._state_lock:
             if revision != self._calibration_revision or layouts != tuple(d.calibration_layout() for d in devs):
-                raise ValueError("Group calibration changed during solve. Start a new scan.")
+                raise ValueError("Display calibration changed during solve. Start a new scan.")
             return self.mapper_save_result(result, expected_members=devs)
 
     def mapper_clear_saved(self) -> None:
@@ -1092,13 +1095,13 @@ class ManagedDisplay:
                 return self.to_dict()
             cleaned = self.name if name is None else str(name).strip()[:80]
             if not cleaned:
-                raise ValueError("Group name cannot be empty")
+                raise ValueError("Display name cannot be empty")
             cleaned_ids = self.member_ids
             if member_ids is not None:
                 if not isinstance(member_ids, list) or not member_ids or not all(
                     isinstance(mid, str) and mid in self._manager.devices for mid in member_ids
                 ):
-                    raise ValueError("Group members must be registered strands")
+                    raise ValueError("Display members must be registered strands")
                 cleaned_ids = list(dict.fromkeys(member_ids))
             arr = self.arrangement if arrangement is None else str(arrangement).strip().lower()
             if arr not in VALID_ARRANGEMENTS:
@@ -1132,7 +1135,7 @@ class ManagedDisplay:
             for i, (x, y, z) in enumerate(pts[span], start=span.start)
         ]
         return {
-            "group_id": self.id,
+            "display_id": self.display_id,
             "name": self.name,
             "arrangement": self.arrangement,
             "source": "joint_camera" if (self.arrangement == "joint_camera_map" and self.has_joint_camera_map) else self.arrangement,
@@ -1200,7 +1203,7 @@ class ManagedDisplay:
             "id": self.id,
             "name": assembly.name,
             "display_id": self.display_id,
-            "kind": "unified_group",
+            "kind": "assembly",
             "capabilities": capabilities.to_dict() if capabilities else None,
             "member_ids": member_ids,
             "member_names": [d.name for d in devs],

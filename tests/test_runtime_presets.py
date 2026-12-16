@@ -23,7 +23,7 @@ class TestRuntimePresets(unittest.IsolatedAsyncioTestCase):
         )
         self.engine = await self.enterAsyncContext(EngineRuntime(self.config))
         self.desk = self.engine.devices["desk"]
-        self.room = await self.engine.create_group(name="Room", member_ids=["desk"])
+        self.room = await self.engine.assemble_display(name="Room", member_ids=["desk"])
         self.draft = {"name": "Evening Wave", "layers": [{"generator": "wave"}]}
 
     async def test_detached_results_catalog_and_events(self):
@@ -101,7 +101,7 @@ class TestRuntimePresets(unittest.IsolatedAsyncioTestCase):
 
     async def test_preempted_group_cannot_resume_an_unavailable_preset(self):
         manager = self.engine.manager
-        group = manager.groups[self.room.id]
+        group = manager.displays[self.room.display_id]
         for action in ("delete", "rename", "music"):
             with self.subTest(action=action):
                 name = "Preset " + action

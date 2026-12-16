@@ -65,11 +65,11 @@ class TestMusicRouting(unittest.TestCase):
         self.audio = AudioState(loudness=0.8, playing=True)
 
     def group(self, name, *members):
-        data = self.manager.create_group(name=name, member_ids=[d.id for d in members])
-        return self.manager.groups[data["id"]]
+        data = self.manager.register_display(name=name, member_ids=[d.id for d in members])
+        return data
 
     def groups(self, source="sendspin"):
-        return self.manager.push_music_audio_groups(self.audio, source, time.monotonic())
+        return self.manager.push_display_audio(self.audio, source, time.monotonic())
 
     def sendspin_tick(self):
         bridge = SendspinVisualizerBridge(self.manager, "ws://unused", "test", self.folder, enabled=False)

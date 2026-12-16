@@ -386,7 +386,7 @@ class TestMultiStrandServer(AioHTTPTestCase):
     async def test_inventory_snapshot_matches_info_and_websocket(self):
         engine = self.app[KEY_RUNTIME]
         await asyncio.to_thread(engine.manager.add_virtual_device, {"device_id": "desk", "pixel_count": 2})
-        room = await engine.create_group(name="Room", member_ids=["desk"])
+        room = await engine.assemble_display(name="Room", member_ids=["desk"])
         await room.command({"rgb": [10, 20, 30]})
         self.app[KEY_SENDSPIN].pairing_token = "private-token"
         expected = await engine.snapshot()
@@ -483,7 +483,7 @@ class TestMultiStrandServer(AioHTTPTestCase):
                         engine.publish_bridge_status("counter", {"value": i})
                     self.app[KEY_SENDSPIN].set_latency_ms(135)
                     self.app[KEY_SENDSPIN].publish_status()
-                    room = await engine.create_group(name="Room", member_ids=["desk"])
+                    room = await engine.assemble_display(name="Room", member_ids=["desk"])
                     await desk.command({"brightness": 26})
                     self.app[KEY_SENDSPIN].pairing_token = "sensitive"
                     await engine.delete_preset(old["preset"]["id"])
@@ -581,7 +581,7 @@ class TestMultiStrandServer(AioHTTPTestCase):
     async def test_websocket_rejects_non_object_command_data_and_keeps_listening(self):
         engine = self.app[KEY_RUNTIME]
         await asyncio.to_thread(engine.manager.add_virtual_device, {"device_id": "desk", "pixel_count": 2})
-        group = await engine.create_group(name="Room", member_ids=["desk"])
+        group = await engine.assemble_display(name="Room", member_ids=["desk"])
         async with self.client.ws_connect("/ws") as ws, asyncio.timeout(3):
             await ws.receive_json()
             for kind, key, target in (("command", "device_id", "desk"), ("group_command", "group_id", group.id)):
@@ -661,7 +661,7 @@ class TestMultiStrandServer(AioHTTPTestCase):
                 if kind == "device":
                     target_id = "desk"
                 else:
-                    target_id = (await engine.create_group(name="Room", member_ids=["desk"])).id
+                    target_id = (await engine.assemble_display(name="Room", member_ids=["desk"])).id
                 path = f"/api/{kind}s/{target_id}"
                 with patch.object(web.Request, "json", slow_read):
                     request = (self.client.patch(path, json={"name": "Wrong"}) if patch_config
@@ -673,24 +673,24 @@ class TestMultiStrandServer(AioHTTPTestCase):
                             await asyncio.to_thread(manager.remove_device, target_id)
                             await asyncio.to_thread(manager.add_virtual_device, config)
                         else:
-                            await asyncio.to_thread(manager.remove_group, target_id)
-                            replacement = await engine.create_group(name="Room", member_ids=["desk"])
+                            await asyncio.to_thread(manager.remove_display, "assembly:" + target_id)
+                            replacement = await engine.assemble_display(name="Room", member_ids=["desk"])
                             self.assertEqual(replacement.id, target_id)
                     finally:
                         resume.set()
                     response = await command
                 self.assertEqual(response.status, 404)
                 self.assertEqual(await response.json(), {"error": f"Unknown {kind} {target_id}"})
-                replacement = (engine.devices if kind == "device" else engine.groups)[target_id]
+                replacement = engine.display_target(("device:" if kind == "device" else "assembly:") + target_id)
                 self.assertNotEqual((await replacement.snapshot())["name"], "Wrong")
                 self.assertFalse((await engine.devices["desk"].snapshot())["on"])
                 if kind == "group":
-                    self.assertFalse((await engine.groups[target_id].snapshot())["on"])
+                    self.assertFalse((await engine.live_displays["assembly:" + target_id].snapshot())["on"])
 
     async def test_websocket_reports_expired_handle_and_keeps_listening(self):
         engine = self.app[KEY_RUNTIME]
         await asyncio.to_thread(engine.manager.add_virtual_device, {"device_id": "desk", "pixel_count": 2})
-        group = await engine.create_group(name="Room", member_ids=["desk"])
+        group = await engine.assemble_display(name="Room", member_ids=["desk"])
         async with self.client.ws_connect("/ws") as ws:
             await ws.receive_json()
             with patch.object(RuntimeTarget, "command", side_effect=KeyError("removed")) as command:
@@ -800,7 +800,7 @@ class TestMultiStrandServer(AioHTTPTestCase):
                        {"offsets": {"desk": [1, 2]}}, {"id": 42}):
             response = await self.client.post("/api/groups", json={**values, **change})
             self.assertEqual(response.status, 400)
-        self.assertFalse(engine.groups)
+        self.assertEqual(set(engine.live_displays), {"device:" + key for key in engine.devices})
         created = await self.client.post("/api/groups", json=values)
         obj = await created.json()
         self.assertEqual(obj["group"]["id"], "my_room")

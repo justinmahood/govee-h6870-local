@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
 from govee_h6870.engine import (
-    DriverRegistry, EngineConfig, EngineNotRunningError, EngineRuntime, GroupCommandError, SceneCatalogSnapshot,
+    DriverRegistry, EngineConfig, EngineNotRunningError, EngineRuntime, DisplayCommandError, SceneCatalogSnapshot,
 )
 from govee_h6870.outputs import H6870Driver
 from govee_h6870.rendering.spatial import export_xlights_xml
@@ -72,7 +72,7 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await engine.snapshot()
         async with engine:
-            room = await engine.create_group(
+            room = await engine.assemble_display(
                 name="Room", member_ids=["shelf", "desk"], offsets={"desk": [1.0, 0.0, 0.0]},
             )
             await room.command({"rgb": [20, 40, 60]})
@@ -144,7 +144,7 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
 
     async def test_group_map_and_xmodel_follow_current_member_order_and_sizes(self):
         async with EngineRuntime(self.config) as engine:
-            group = await engine.create_group(
+            group = await engine.assemble_display(
                 name="Room", member_ids=["desk", "shelf"], arrangement="interleaved",
                 offsets={"desk": [0.5, 0, 0]},
             )
@@ -178,11 +178,16 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
             "member_ids": ids, "stats": {"views": [3, 4]}, "cameras": [{"position": [1, 2, 3]}],
             "leds": [dict(x=x, y=y, z=z, observed_views=3 + i // 250) for i, (x, y, z) in enumerate(points)],
         }
-        (self.config.data_dir / "map_group_pair.json").write_text(json.dumps(saved), encoding="utf-8")
+        old = self.config.data_dir / "map_group_pair.json"
+        old.write_text(json.dumps({**saved, "group_id": "pair"}), encoding="utf-8")
+        (self.config.data_dir / "scan_map_group_pair.json").write_text("fixture replay")
+        (self.config.data_dir / "groups.json").write_text(json.dumps([
+            {"id": "pair", "name": "Pair", "member_ids": ids, "arrangement": "joint_camera_map"},
+        ]))
         async with EngineRuntime(self.config, drivers=registry) as engine:
-            pair = await engine.create_group(
-                name="Pair", group_id="pair", member_ids=ids, arrangement="joint_camera_map",
-            )
+            pair = engine.display_target("assembly:pair")
+            self.assertFalse(old.exists())
+            self.assertEqual((self.config.data_dir / "display_maps" / "scan_map_pair.json").read_text(), "fixture replay")
             info = await pair.map_info()
             self.assertEqual((info["source"], info["led_count"]), ("joint_camera", 500))
             info["stats"]["views"].clear()
@@ -200,11 +205,11 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
     async def test_layout_handles_do_not_follow_reused_ids(self):
         async with EngineRuntime(self.config) as engine:
             desk = engine.devices["desk"]
-            group = await engine.create_group(name="Room", group_id="room", member_ids=["desk"])
+            group = await engine.assemble_display(name="Room", local_id="room", member_ids=["desk"])
             await group.remove()
             await desk.remove()
             await engine.add_device({"driver": "virtual", "device_id": "desk", "pixel_count": 3})
-            replacement = await engine.create_group(name="Room", group_id="room", member_ids=["desk"])
+            replacement = await engine.assemble_display(name="Room", local_id="room", member_ids=["desk"])
             self.assertEqual(replacement.id, group.id)
             self.assertEqual((await replacement.map_info())["led_count"], 3)
             for old in (desk, group):
@@ -214,7 +219,7 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
 
     async def test_variable_length_group_and_persistence_across_lifetimes(self):
         async with EngineRuntime(self.config) as engine:
-            group = await engine.create_group(
+            group = await engine.assemble_display(
                 name="Room", member_ids=["desk", "shelf"], arrangement="interleaved",
             )
             state = await group.command({"rgb": [80, 160, 240], "brightness": 100})
@@ -225,7 +230,7 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
                 await group.virtual_frame()
 
         async with EngineRuntime(self.config) as replacement:
-            restored = replacement.groups[group.id]
+            restored = replacement.live_displays[group.display_id]
             self.assertEqual((await restored.snapshot())["member_ids"], ["desk", "shelf"])
             with self.assertRaises(RuntimeError):
                 await group.command({"on": False})
@@ -238,22 +243,22 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
     async def test_invalid_group_does_not_save_a_partial_selection(self):
         async with EngineRuntime(self.config) as engine:
             with self.assertRaisesRegex(KeyError, "unknown"):
-                await engine.create_group(name="Room", member_ids=["desk", "unknown"])
+                await engine.assemble_display(name="Room", member_ids=["desk", "unknown"])
             with self.assertRaises(ValueError):
-                await engine.create_group(name="Room", member_ids=["desk"], arrangement="typo")
+                await engine.assemble_display(name="Room", member_ids=["desk"], arrangement="typo")
             for invalid in ([], "desk"):
                 with self.subTest(invalid=invalid), self.assertRaises(ValueError):
-                    await engine.create_group(name="Room", member_ids=invalid)
-            self.assertFalse(engine.groups)
+                    await engine.assemble_display(name="Room", member_ids=invalid)
+            self.assertEqual(set(engine.live_displays), {"device:" + key for key in engine.devices})
             self.assertFalse((self.config.data_dir / "groups.json").exists())
 
     async def test_group_error_reports_member_outcomes(self):
         async with EngineRuntime(self.config) as engine:
-            room = await engine.create_group(name="Room", member_ids=["desk", "shelf"])
+            room = await engine.assemble_display(name="Room", member_ids=["desk", "shelf"])
             with (
                 patch.object(engine.manager.devices["shelf"], "apply_member_command", side_effect=OSError("offline")),
                 self.assertLogs("govee_h6870.engine.display_runtime", level="WARNING"),
-                self.assertRaises(GroupCommandError) as caught,
+                self.assertRaises(DisplayCommandError) as caught,
             ):
                 await room.command({"rgb": [20, 40, 60]})
             self.assertIsInstance(caught.exception, OSError)
@@ -264,15 +269,15 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
     async def test_group_stream_offsets_and_read_only_inventory(self):
         async with EngineRuntime(self.config) as engine:
             offsets = {"shelf": [0.5, 0.0, -1.0]}
-            original = engine.groups
-            room = await engine.create_group(
+            original = engine.live_displays
+            room = await engine.assemble_display(
                 name="Room", member_ids=["desk", "shelf"], arrangement="interleaved", offsets=offsets,
             )
             offsets["shelf"][0] = 10.0
-            self.assertFalse(original)
+            self.assertNotIn(room.display_id, original)
             with self.assertRaises(TypeError):
-                engine.groups["alias"] = room
-            self.assertEqual((await engine.groups[room.id].snapshot())["offsets"]["shelf"][0], 0.5)
+                engine.live_displays["alias"] = room
+            self.assertEqual((await engine.live_displays[room.display_id].snapshot())["offsets"]["shelf"][0], 0.5)
             state = await room.command({"effect": "3D: Double Helix", "brightness": 75})
             self.assertEqual(state["mode"], "stream")
             async with asyncio.timeout(3):
@@ -298,12 +303,12 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             _ = engine.devices
         with self.assertRaises(RuntimeError):
-            _ = engine.groups
+            _ = engine.live_displays
         with self.assertRaises(RuntimeError):
-            await engine.create_group(name="Room", member_ids=[], arrangement="typo")
+            await engine.assemble_display(name="Room", member_ids=[], arrangement="typo")
         async with engine:
             device = engine.devices["desk"]
-            room = await engine.create_group(name="Room", member_ids=["desk"])
+            room = await engine.assemble_display(name="Room", member_ids=["desk"])
             layout_reads = (device.map_info, device.export_xmodel, room.map_info, room.export_xmodel)
             for read in layout_reads:
                 with self.assertRaisesRegex(RuntimeError, "loop"):
@@ -313,7 +318,7 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(RuntimeError, "loop"):
                 await asyncio.to_thread(asyncio.run, device.command("bad"))
             with self.assertRaisesRegex(RuntimeError, "loop"):
-                await asyncio.to_thread(asyncio.run, engine.create_group(name="Room", member_ids="bad"))
+                await asyncio.to_thread(asyncio.run, engine.assemble_display(name="Room", member_ids="bad"))
         for method in (device.snapshot, device.virtual_frame, *layout_reads):
             with self.assertRaises(RuntimeError):
                 await method()
@@ -322,6 +327,6 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(RuntimeError):
             await device.command("bad")
         with self.assertRaises(RuntimeError):
-            _ = engine.groups
+            _ = engine.live_displays
         with self.assertRaises(RuntimeError):
-            await engine.create_group(name="Room", member_ids=["desk"])
+            await engine.assemble_display(name="Room", member_ids=["desk"])

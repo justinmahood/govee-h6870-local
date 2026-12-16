@@ -16,7 +16,7 @@ class MusicTargetsTest(unittest.IsolatedAsyncioTestCase):
             data_dir=Path(self.enterContext(TemporaryDirectory())), auto_discover=False,
             devices=[dict(driver="virtual", device_id=k, pixel_count=3) for k in ("a", "b", "lamp")])
         self.engine = await self.enterAsyncContext(EngineRuntime(self.config))
-        self.tree = await self.engine.create_group(name="MEGATREE", member_ids=["a", "b"])
+        self.tree = await self.engine.assemble_display(name="MEGATREE", member_ids=["a", "b"])
         self.key = "assembly:" + self.tree.id
         self.lamp = "device:lamp"
         self.ids = [self.key, self.lamp]

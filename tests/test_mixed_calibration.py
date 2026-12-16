@@ -32,8 +32,8 @@ class TestMixedCalibration(unittest.IsolatedAsyncioTestCase):
         self.drivers = DriverRegistry()
         self.drivers.register("panel", create_panel)
         self.engine = await self.enterAsyncContext(EngineRuntime(self.config, drivers=self.drivers))
-        self.target = await self.engine.create_group(name="Mixed", member_ids=["strip", "tree"])
-        self.group = self.engine.manager.groups[self.target.id]
+        self.target = await self.engine.assemble_display(name="Mixed", member_ids=["strip", "tree"])
+        self.group = self.engine.manager.displays[self.target.display_id]
 
     async def test_pattern_boundary_and_split_beacon_frames(self):
         snapshot = await self.target.snapshot()
@@ -118,7 +118,7 @@ class TestMixedCalibration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual([p["observed_views"] for p in info["leds"]], [2, 2] + [0] * 259 + [1])
         await self.engine.stop()
         async with EngineRuntime(self.config, drivers=self.drivers) as runtime:
-            target = runtime.groups[self.target.id]
+            target = runtime.live_displays[self.target.display_id]
             self.assertEqual((await target.map_info())["leds"], info["leds"])
             self.assertEqual((await target.snapshot())["calibration_counts"], [243, 12])
         self.assertEqual(self.group.map_file.read_bytes(), original)
@@ -133,10 +133,10 @@ class TestMixedCalibration(unittest.IsolatedAsyncioTestCase):
         await self.engine.stop()
         self.layout = CalibrationLayout(12, self.layout.addresses[::-1])
         async with EngineRuntime(self.config, drivers=self.drivers) as runtime:
-            self.assertEqual((await runtime.groups[self.target.id].map_info())["source"], "stacked")
+            self.assertEqual((await runtime.live_displays[self.target.display_id].map_info())["source"], "stacked")
         self.assertEqual(self.group.map_file.read_bytes(), original)
         raw = json.loads(original)
         del raw["calibration_layouts"]
         self.group.map_file.write_text(json.dumps(raw))
         async with EngineRuntime(self.config, drivers=self.drivers) as runtime:
-            self.assertEqual((await runtime.groups[self.target.id].map_info())["source"], "stacked")
+            self.assertEqual((await runtime.live_displays[self.target.display_id].map_info())["source"], "stacked")

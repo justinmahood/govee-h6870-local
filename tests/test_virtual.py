@@ -328,8 +328,8 @@ class TestMixedGroup(unittest.TestCase):
         self.addCleanup(self.manager.close_all)
         self.virtual = self.manager.add_virtual_device({"device_id": "desk", "pixel_count": 37})
         self.real = self.manager._add_device("192.0.2.1")
-        pair = self.manager.create_group(name="Pair", member_ids=[self.virtual.id, self.real.id])
-        self.group = self.manager.groups[pair["id"]]
+        pair = self.manager.register_display(name="Pair", member_ids=[self.virtual.id, self.real.id])
+        self.group = pair
         self.frame = [(i % 256, i // 256, 0) for i in range(287)]
 
     def test_one_render_drives_37_virtual_and_250_physical_pixels(self):

@@ -230,7 +230,7 @@ class TestSpeechHTTP(AioHTTPTestCase):
 
     async def test_device_and_group_share_token_and_response_contract(self):
         runtime = self.app[KEY_RUNTIME]
-        group = await runtime.create_group(name="Room", member_ids=["desk"])
+        group = await runtime.assemble_display(name="Room", member_ids=["desk"])
         for kind, target in (("device", runtime.devices["desk"]), ("group", group)):
             url = f"/api/{kind}s/{target.id}/speech/arm"
             first = await (await self.client.post(url)).json()
@@ -311,7 +311,7 @@ class TestSpeechHTTP(AioHTTPTestCase):
 
     async def test_announcement_tail_cannot_end_newer_speech(self):
         runtime = self.app[KEY_RUNTIME]
-        group = await runtime.create_group(name="Room", member_ids=["desk"])
+        group = await runtime.assemble_display(name="Room", member_ids=["desk"])
         self.resume.clear()
         released = asyncio.Event()
         disarm = RuntimeTarget.disarm_speech
@@ -338,7 +338,7 @@ class TestSpeechHTTP(AioHTTPTestCase):
 
     async def test_tts_fallback_keeps_override_and_playback_failure_releases_it(self):
         runtime = self.app[KEY_RUNTIME]
-        group = await runtime.create_group(name="Room", member_ids=["desk"])
+        group = await runtime.assemble_display(name="Room", member_ids=["desk"])
         self.ma_status = 404
         for target_id in (group.id, "assembly:" + group.id):
             response = await self.client.post("/api/speech/say", json=dict(self.payload, target_id=target_id))

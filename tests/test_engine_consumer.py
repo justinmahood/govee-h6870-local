@@ -112,25 +112,23 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
         async with engine.EngineRuntime(self.config) as runtime:
             device = runtime.display_target("device:desk")
             self.assertEqual(device, runtime.devices["desk"])
-            by_local_id = runtime.manager.groups
             # A device and an assembly can share the same local ID.
-            legacy = await runtime.create_group(group_id="desk", name="Tree", member_ids=["desk"])
-            key = legacy.display_id
+            created = await runtime.assemble_display(local_id="desk", name="Tree", member_ids=["desk"])
+            key = created.display_id
             tree = runtime.display_target(key)
-            self.assertEqual(tree, legacy)
+            self.assertEqual(tree, created)
             self.assertNotEqual(tree, device)
             self.assertEqual(list(runtime.manager.displays), [key])
-            self.assertIs(by_local_id["desk"], runtime.manager.displays[key])
+            self.assertEqual(runtime.live_displays[key], tree)
             self.assertEqual((await tree.map_info())["member_ids"], ["desk"])
             await tree.command({"rgb": [12, 34, 56]})
             self.assertEqual((await device.snapshot())["rgb"], [12, 34, 56])
             for bad in ("desk", "device:", "space:desk", "missing", None):
                 with self.assertRaises(KeyError):
                     runtime.display_target(bad)
-            await legacy.remove()
+            await created.remove()
             self.assertFalse(runtime.manager.displays)
-            self.assertFalse(by_local_id)
-            replacement = await runtime.create_group(group_id="desk", name="Other", member_ids=["desk"])
+            replacement = await runtime.assemble_display(local_id="desk", name="Other", member_ids=["desk"])
             self.assertEqual(replacement.display_id, key)
             with self.assertRaises(KeyError):
                 await tree.map_info()
@@ -186,11 +184,11 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             stored = json.loads((self.config.data_dir / "displays.json").read_text())
             self.assertEqual(stored["assemblies"][0]["device_ids"], assembly["device_ids"])
             self.assertEqual(stored["displays"], [])
-            legacy, = runtime.groups.values()
-            self.assertEqual(key, "assembly:" + legacy.id)
+            handle = runtime.display_target(key)
+            self.assertEqual(key, "assembly:" + handle.id)
             space = await runtime.save_space(dict(name="Yard", display_ids=[key, "device:path"]),
                                              revision=(await runtime.space_catalog())["revision"])
-            await legacy.update_config({"name": "New name"})
+            await handle.update_config({"name": "New name"})
             with self.assertRaises(engine.LayoutConflictError):
                 await runtime.delete_display(key, revision=catalog["revision"])
             catalog = await runtime.display_catalog()
@@ -198,7 +196,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             edit = await runtime.save_display(dict(name="Evergreen", assembly=assembly), display_id=key,
                                               revision=catalog["revision"])
             self.assertEqual(edit["display_id"], key)
-            self.assertEqual((await legacy.snapshot())["member_ids"], ["star", "desk"])
+            self.assertEqual((await handle.snapshot())["member_ids"], ["star", "desk"])
             plan = await runtime.compile_space(space["space_id"])
             edit["items"][-1]["assembly"]["offsets"]["desk"][0] = 9
         async with engine.EngineRuntime(self.config) as runtime:
@@ -209,7 +207,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             catalog = await runtime.display_catalog()
             self.assertEqual(catalog["items"][-1]["assembly"], assembly)
             deleted = await runtime.delete_display(key, revision=catalog["revision"])
-            self.assertFalse(runtime.groups)
+            self.assertEqual(set(runtime.live_displays), {"device:" + key for key in runtime.devices})
             self.assertEqual(len(deleted["devices"]), 3)
             again = await runtime.save_display(dict(name="Evergreen", assembly=assembly), revision=deleted["revision"])
             self.assertNotEqual(again["display_id"], key)
@@ -269,7 +267,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
         self.config.devices.extend({"driver": "virtual", "device_id": key, "pixel_count": n}
                                    for key, n in (("other", 3), ("area", 10)))
         async with engine.EngineRuntime(self.config) as runtime:
-            group = await runtime.create_group(name="Tree", member_ids=["desk", "other"])
+            group = await runtime.assemble_display(name="Tree", member_ids=["desk", "other"])
             catalog = await runtime.display_catalog()
             tree, = catalog["displays"]
             saved = await runtime.save_display(dict(name="Older map", kind="cloud", outputs=tree["outputs"][::-1],
@@ -441,7 +439,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
     async def test_device_group_and_saved_display_share_a_plan_and_one_session(self):
         self.config.devices.append({"driver": "virtual", "device_id": "other", "pixel_count": 3})
         async with engine.EngineRuntime(self.config) as runtime:
-            group = await runtime.create_group(name="Tree", member_ids=["desk", "other"])
+            group = await runtime.assemble_display(name="Tree", member_ids=["desk", "other"])
             catalog = await runtime.display_catalog()
             source, = catalog["displays"]
             saved = await runtime.save_display({k: source[k] for k in ("name", "kind", "points", "outputs")},
@@ -560,7 +558,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
     async def test_display_commands_apply_to_both_strands_and_preserve_live_brightness(self):
         self.config.devices.append({"driver": "virtual", "device_id": "wall", "pixel_count": 1})
         async with engine.EngineRuntime(self.config) as runtime:
-            await runtime.create_group(name="Tree", member_ids=["desk", "wall"])
+            await runtime.assemble_display(name="Tree", member_ids=["desk", "wall"])
             catalog = await runtime.display_catalog()
             group = catalog["displays"][0]["id"]
             revision = catalog["revision"]
@@ -671,7 +669,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
     async def test_group_template_keeps_interleaved_positions_and_slots_together(self):
         self.config.devices.append({"driver": "virtual", "device_id": "star", "pixel_count": 2})
         async with engine.EngineRuntime(self.config) as runtime:
-            group = await runtime.create_group(name="Tree", member_ids=["desk", "star"], arrangement="interleaved")
+            group = await runtime.assemble_display(name="Tree", member_ids=["desk", "star"], arrangement="interleaved")
             catalog = await runtime.display_catalog()
             source, = catalog["displays"]
             desk, star = catalog["devices"]
@@ -805,7 +803,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
         with patch.dict(STREAM_EFFECTS, {"3D: Placement test": build}):
             async with engine.EngineRuntime(self.config, drivers=registry) as runtime:
                 lamp = runtime.devices["lamp"]
-                room = await runtime.create_group(name="Room", member_ids=["lamp", "desk"])
+                room = await runtime.assemble_display(name="Room", member_ids=["lamp", "desk"])
                 for i, (target, start, end, height) in enumerate(((lamp, 100, 180, 0.9), (room, 90, 20, 0.2))):
                     await target.command({"effect": "3D: Placement test"})
                     await wait_for_red(start)
@@ -943,7 +941,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             {"driver": "cal_strip", "device_id": "right"},
         ]
         async with engine.EngineRuntime(self.config, drivers=registry) as runtime:
-            group = await runtime.create_group(name="Joint", member_ids=["left", "right"])
+            group = await runtime.assemble_display(name="Joint", member_ids=["left", "right"])
             await group.add_calibration_capture(0, [
                 {"index": 0, "u": 0.2, "v": 0.8}, {"index": 1, "u": 0.4, "v": 0.6},
                 {"index": 2, "u": 0.6, "v": 0.4}, {"index": 3, "u": 0.8, "v": 0.2},
@@ -969,7 +967,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(KeyError):
                 runtime.display_target(saved["display_id"])
             expected_points = tuple(tuple(p) for p in source["points"])
-            # Rescan the group with completely different positions, then delete the group.
+            # Rescan the display with different positions, then delete the assembly.
             await group.reset_calibration(clear_saved=False)
             await group.add_calibration_capture(0, [
                 {"index": 0, "u": 0.9, "v": 0.1}, {"index": 1, "u": 0.7, "v": 0.3},
@@ -1007,7 +1005,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                 info = await target.map_info()
                 self.assertEqual(info["source"], "driver")
                 self.assertEqual(tuple((p["x"], p["y"], p["z"]) for p in info["leds"]), layout.points)
-            group = await runtime.create_group(name="Mixed", member_ids=["lamp", "shelf", "room", "desk"])
+            group = await runtime.assemble_display(name="Mixed", member_ids=["lamp", "shelf", "room", "desk"])
             info = await group.map_info()
             self.assertEqual(info["member_display_types"], ["point", "strip", "area", "strand"])
             self.assertEqual(info["led_count"], 18)
@@ -1259,7 +1257,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(await anext(events), {"type": "device_update", "device": await desk.snapshot()})
                 shelf = await runtime.add_device({"driver": "virtual", "device_id": "shelf", "pixel_count": 5})
                 self.assertEqual(await anext(events), {"type": "device_update", "device": await shelf.snapshot()})
-                group = await runtime.create_group(
+                group = await runtime.assemble_display(
                     name="Room", member_ids=["desk", "shelf"], arrangement="interleaved",
                 )
                 self.assertEqual((await anext(events))["type"], "groups_update")
@@ -1271,7 +1269,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(engine.EngineNotRunningError):
             await desk.snapshot()
         async with engine.EngineRuntime(self.config) as restarted:
-            room = restarted.groups[group.id]
+            room = restarted.live_displays[group.display_id]
             self.assertEqual((await room.snapshot())["member_ids"], ["desk", "shelf"])
             self.assertEqual(await restarted.list_presets(), [saved["preset"]])
             async with restarted.designer() as preview, asyncio.timeout(5):
@@ -1404,7 +1402,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
         registry = engine.DriverRegistry(builtins=("h6870",))
         registry.register("panel", create)
         async with engine.EngineRuntime(config, drivers=registry) as runtime:
-            group = await runtime.create_group(name="Pair", member_ids=["left", "right"])
+            group = await runtime.assemble_display(name="Pair", member_ids=["left", "right"])
             await group.command({"scene": "Classic Christmas"})
         saved, = json.loads((config.data_dir / "displays.json").read_text())["assemblies"]
         self.assertEqual(saved["state"]["mode"], "scene")
@@ -1419,7 +1417,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(runtime.manager.catalog.scenes, [])
                 self.assertEqual(runtime.manager.catalog.all_labels(), [])
                 self.assertEqual((await runtime.scene_catalog())["scenes"], [])
-                restored = runtime.groups[group.id]
+                restored = runtime.live_displays[group.display_id]
                 state = await restored.snapshot()
                 self.assertEqual((state["on"], state["mode"], state["effect"]), (False, "off", ""))
                 for target in (runtime.devices["left"], restored):

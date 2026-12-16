@@ -17,7 +17,7 @@ class TestInventory(unittest.IsolatedAsyncioTestCase):
         for key in ("desk", "shelf", "door"):
             await self.engine.add_device({"driver": "virtual", "device_id": key, "pixel_count": 4})
         self.desk = self.engine.devices["desk"]
-        self.room = await self.engine.create_group(name="Room", group_id="My Room", member_ids=["desk"])
+        self.room = await self.engine.assemble_display(name="Room", local_id="My Room", member_ids=["desk"])
 
     async def test_edits_reorder_and_removal_survive_restart(self):
         engine = self.engine
@@ -42,11 +42,11 @@ class TestInventory(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(list(second.devices), ["door", "desk", "shelf"])
             desk = await second.devices["desk"].snapshot()
             self.assertEqual((desk["name"], desk["reverse"], desk["top_down"], desk["turns"]), ("Desk", True, True, 7))
-            pair = second.groups["my_room"]
+            pair = second.live_displays["assembly:my_room"]
             state = await pair.snapshot()
             self.assertEqual((state["name"], state["arrangement"]), ("Pair", "side_by_side"))
             self.assertEqual(state["offsets"]["door"], [2, 0, 1])
-            other = await second.create_group(name="Other", member_ids=["shelf"])
+            other = await second.assemble_display(name="Other", member_ids=["shelf"])
             remaining = await other.remove()
             remaining[0]["offsets"]["door"][0] = 99
             self.assertEqual((await pair.snapshot())["offsets"]["door"], [2, 0, 1])
@@ -57,7 +57,7 @@ class TestInventory(unittest.IsolatedAsyncioTestCase):
                 await pair.remove()
         async with EngineRuntime(self.config) as third:
             self.assertEqual(list(third.devices), ["shelf"])
-            self.assertFalse(third.groups)
+            self.assertEqual(set(third.live_displays), {"device:" + key for key in third.devices})
 
     async def test_group_stream_keeps_ownership_during_member_geometry_edit(self):
         await self.room.command({"effect": "3D: Double Helix"})
@@ -76,7 +76,7 @@ class TestInventory(unittest.IsolatedAsyncioTestCase):
         manager = self.engine.manager
         device = manager.devices["desk"]
         await self.room.update_config({"member_ids": ["desk", "shelf"]})
-        await self.engine.create_group(name="Solo", member_ids=["desk"])
+        await self.engine.assemble_display(name="Solo", member_ids=["desk"])
         points = device.points_3d
         before = await self.engine.snapshot()
         files = [manager._devices_file(), manager.display_file.path]
@@ -103,7 +103,7 @@ class TestInventory(unittest.IsolatedAsyncioTestCase):
     async def test_close_error_does_not_skip_group_cleanup_or_events(self):
         manager = self.engine.manager
         device = manager.devices["desk"]
-        original = manager.groups[self.room.id]
+        original = manager.displays[self.room.display_id]
         async with self.engine.events() as events, asyncio.timeout(3):
             await anext(events)
             with (patch.object(device._output, "close", side_effect=OSError("offline")),
@@ -116,7 +116,7 @@ class TestInventory(unittest.IsolatedAsyncioTestCase):
 
     async def test_group_id_allocation_and_restart(self):
         async def create(key):
-            return await self.engine.create_group(group_id=key, name="Room", member_ids=["desk"])
+            return await self.engine.assemble_display(local_id=key, name="Room", member_ids=["desk"])
         for key in ("", "!!!", "İ", "a" * 81, "ab\n", 5):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 await create(key)
@@ -124,12 +124,12 @@ class TestInventory(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await create("My Room")).id, "my_room_2")
         self.assertEqual((await create("a" * 80)).id, "a" * 80)
         self.assertEqual((await create("a" * 80)).id, "a" * 78 + "_2")
-        auto = await self.engine.create_group(name="İ" * 100, member_ids=["desk"])
+        auto = await self.engine.assemble_display(name="İ" * 100, member_ids=["desk"])
         self.assertTrue(auto.id.isascii())
-        keys = list(self.engine.groups)
+        keys = list(self.engine.live_displays)
         await self.engine.stop()
         async with EngineRuntime(self.config) as restored:
-            self.assertEqual(list(restored.groups), keys)
+            self.assertEqual(list(restored.live_displays), keys)
 
     async def test_validation_before_mutation(self):
         before = await self.engine.snapshot()

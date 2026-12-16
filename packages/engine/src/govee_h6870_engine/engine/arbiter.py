@@ -32,20 +32,20 @@ class FrameSource:
 
     kind: str
     session_id: str
-    group_id: str | None = None
+    display_id: str | None = None
     override: Literal["speech", "designer", "mapper", "stream"] | None = None
     coordinated: bool = False
     target_id: str | None = None
 
     @classmethod
-    def music(cls, source: str, group_id: str | None = None, *, speech: bool = False) -> FrameSource:
+    def music(cls, source: str, display_id: str | None = None, *, speech: bool = False) -> FrameSource:
         kind = "wled_audiosync" if source == "wled" else source
-        session = f"group_music:{group_id}:{kind}" if group_id else kind
-        return cls(kind, session, group_id, "speech" if speech else None)
+        session = f"music:{display_id}:{kind}" if display_id else kind
+        return cls(kind, session, display_id, "speech" if speech else None)
 
     def priority_for(self, policy: Mapping[str, int]) -> int | None:
         if self.override == "speech":
-            return 32 if self.group_id is None else 31
+            return 32 if self.display_id is None else 31
         if self.override is not None:
             return {"mapper": 40, "designer": 30, "stream": 5}[self.override]
         if self.coordinated and self.kind == "sendspin":
@@ -56,7 +56,7 @@ class FrameSource:
             return None
         # Prefer unified rendering of the same input without crossing the next
         # transport's priority (in particular, AudioSync must still yield to DDP).
-        return policy[self.kind] + int(self.group_id is not None)
+        return policy[self.kind] + int(self.display_id is not None)
 
 
 @dataclass
@@ -136,7 +136,7 @@ class FrameArbiter:
         priority = request.priority_for(self._policy)
         # External bridges can supply a priority. Built-in inputs still require
         # an eligible transport or an explicit override.
-        if custom_priority is not None and request.group_id is None and request.override is None:
+        if custom_priority is not None and request.display_id is None and request.override is None:
             external = request.kind not in _AUTOMATIC_INPUTS
             if priority is not None or allow_when_off or (external and self._policy):
                 priority = int(custom_priority)

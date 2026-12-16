@@ -557,10 +557,10 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         reloaded = DeviceManager(self.app[KEY_MANAGER].options, self._data_dir)
         reloaded.initialize_devices()
         self.assertEqual(reloaded.devices[d0].front_yaw_deg, 180)
-        self.assertEqual(reloaded.groups[gid].front_yaw_deg, 180)
+        self.assertEqual(reloaded.displays["assembly:" + gid].front_yaw_deg, 180)
         for d in list(reloaded.devices.values()):
             d.close()
-        for g in list(reloaded.groups.values()):
+        for g in list(reloaded.ordered_displays()):
             g.close()
 
         await asyncio.sleep(0.10)
@@ -570,7 +570,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         # Single-pass unified audio dispatch claims both strands
         mgr = self.app[KEY_MANAGER]
         audio = AudioState(loudness=0.7, bass=0.8, mids=0.5, highs=0.5, spectrum=[0.4] * 16, playing=True)
-        claimed = await asyncio.to_thread(mgr.push_music_audio_groups, audio, "sendspin", time.monotonic())
+        claimed = await asyncio.to_thread(mgr.push_display_audio, audio, "sendspin", time.monotonic())
         self.assertEqual(claimed, {d0, d1})
         await asyncio.to_thread(mgr.release_source, "sendspin")
 
@@ -580,13 +580,13 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         rarm = await self.client.post(f"/api/groups/{gid}/speech/arm", json={"mood": "santa", "ttl_s": 20})
         self.assertEqual(rarm.status, 200)
         self.assertTrue((await rarm.json())["group"]["speech_active"])
-        claimed_sp = await asyncio.to_thread(mgr.push_music_audio_groups, audio, "sendspin", time.monotonic())
+        claimed_sp = await asyncio.to_thread(mgr.push_display_audio, audio, "sendspin", time.monotonic())
         self.assertEqual(claimed_sp, {d0, d1})
-        grp_live = mgr.groups[gid].to_dict()
+        grp_live = mgr.displays["assembly:" + gid].to_dict()
         self.assertEqual(grp_live["mode"], "music")
         self.assertIn("Speaking (", grp_live["effect"])
         await asyncio.to_thread(mgr.release_source, "sendspin")
-        grp_restored = mgr.groups[gid].to_dict()
+        grp_restored = mgr.displays["assembly:" + gid].to_dict()
         self.assertFalse(grp_restored["speech_active"])
         self.assertEqual(grp_restored["mode"], "stream")
         self.assertEqual(grp_restored["effect"], "3D: Gyroid")
@@ -656,7 +656,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         self.assertEqual(solve_r.status, 200)
         solved = await solve_r.json()
         self.assertEqual(solved["led_count"], 500)
-        self.assertTrue((self._data_dir / f"map_group_{gid}.json").is_file())
+        self.assertTrue((self._data_dir / "display_maps" / f"map_{gid}.json").is_file())
 
         # DELETE group
         rdel = await self.client.delete(f"/api/groups/{gid}")
@@ -675,7 +675,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         self.assertEqual(rc.status, 200)
         gid = (await rc.json())["group"]["id"]
         mgr = self.app[KEY_MANAGER]
-        grp = mgr.groups[gid]
+        grp = mgr.displays["assembly:" + gid]
 
         # 1. Onboard scenes work via both `scene` and `effect` (no AttributeError on dict catalog entry)
         custom_scene = next(s for s in mgr.catalog.scenes if s.get("customizable"))
@@ -702,7 +702,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
 
         # 3. Switching from live Sendspin music to a 3D stream releases music leases and streams
         audio = AudioState(loudness=0.8, bass=0.9, mids=0.6, highs=0.6, spectrum=[0.5] * 16, playing=True)
-        claimed = await asyncio.to_thread(mgr.push_music_audio_groups, audio, "sendspin", time.monotonic())
+        claimed = await asyncio.to_thread(mgr.push_display_audio, audio, "sendspin", time.monotonic())
         self.assertEqual(claimed, {d0, d1})
         self.assertEqual(grp.mode, "music")
 
@@ -714,7 +714,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         self.assertGreater(self._mock_clients[0].razer_colors.call_count, 0)
 
         # 4. Higher-priority WLED AudioSync / Sendspin can preempt the group stream (prio 5) and resume on release
-        claimed_wled = await asyncio.to_thread(mgr.push_music_audio_groups, audio, "wled_audiosync", time.monotonic())
+        claimed_wled = await asyncio.to_thread(mgr.push_display_audio, audio, "wled_audiosync", time.monotonic())
         self.assertEqual(claimed_wled, {d0, d1})
         self.assertEqual(grp.mode, "music")
         await asyncio.sleep(0.18)
@@ -1080,7 +1080,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         gid = (await rc.json())["group"]["id"]
         mgr = self.app[KEY_MANAGER]
         dev0 = mgr.devices[d0]
-        grp = mgr.groups[gid]
+        grp = mgr.displays["assembly:" + gid]
 
         # 1. Single-device speech priority 32 preempts Designer (30) and yields to Mapper (40)
         dev0.apply_command({"on": True, "rgb": [255, 180, 100]})

@@ -1709,7 +1709,7 @@
     const pend = (m.pending_captures || []).length
       ? ` · Pending: ${(m.pending_captures || []).map(c => `${c.angle_deg}° (${c.points})`).join(', ')}`
       : '';
-    if (m.group_id) {
+    if (m.member_ids) {
       const isJoint = m.has_joint_camera_map && m.arrangement === 'joint_camera_map';
       const arrMap = {
         stacked: 'Stacked Unified',

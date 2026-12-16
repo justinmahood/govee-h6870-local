@@ -360,7 +360,7 @@ class LiveCalibrationSession:
     async def _release_members(self) -> None:
         children = [task for task in (self._beacon, self._preview) if task is not None]
         await asyncio.gather(*children, return_exceptions=True)
-        # Release the exact registrations armed at start, even after a group
+        # Release the exact registrations armed at start, even after a display
         # edit, a failed first write, or shutdown closing runtime admission.
         results = await asyncio.gather(*(
             asyncio.to_thread(device.release_realtime_source, self._source) for device in self._members

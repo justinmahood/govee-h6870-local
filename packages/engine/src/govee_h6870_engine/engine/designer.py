@@ -159,7 +159,7 @@ class DesignerSession:
         self._synth.tap_downbeat()
 
     def _release(self, keep: tuple[ManagedDevice, ...] = ()) -> None:
-        # A group can be edited or deleted after dispatch. Release the exact
+        # A display can be edited or deleted after dispatch. Release the exact
         # recipients, even if their IDs now point at different registrations.
         previous, self._members = self._members, keep
         for device in previous:
@@ -210,7 +210,7 @@ class DesignerSession:
                     try:
                         target.push_designer_frame(pixels, label, self._source)
                     except OSError as exc:
-                        # As for group members, skip a failed write and try the next frame.
+                        # As for display members, skip a failed write and try the next frame.
                         _LOGGER.debug("Designer frame skipped for %s: %s", target.id, exc)
             return True
 

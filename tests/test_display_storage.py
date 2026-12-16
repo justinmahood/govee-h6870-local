@@ -7,8 +7,11 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.engine import EngineConfig, EngineRuntime
+from govee_h6870.devices import CalibrationLayout, DeviceCapabilities
+from govee_h6870.engine import DriverRegistry, EngineConfig, EngineRuntime
+from govee_h6870.engine import camera_map
 from govee_h6870.engine.display_storage import DisplayFile
+from govee_h6870.outputs import VirtualDriver
 
 
 class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):
@@ -105,10 +108,10 @@ class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):
             content = json.dumps({"version": version, "displays": [], "assemblies": rows})
             self.path.write_text(content)
             async with EngineRuntime(self.config) as rt:
-                self.assertFalse(rt.groups)
+                self.assertEqual(set(rt.live_displays), {"device:" + key for key in rt.devices})
                 self.assertEqual(len(rt.devices), 2)
                 with self.assertRaises(OSError):
-                    await rt.create_group(name="Replacement", member_ids=["upper"])
+                    await rt.assemble_display(name="Replacement", member_ids=["upper"])
             self.assertEqual(self.path.read_text(), content)
 
     async def test_legacy_migration_normalizes_whitespace_names_duplicates_and_unicode_ids(self):
@@ -159,3 +162,91 @@ class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):
         self.path.write_bytes(raw_v1)
         DisplayFile(self.root).write(assemblies=[])
         self.assertEqual(self.backup.read_bytes(), raw_v1)
+
+    async def test_failed_legacy_commit_rolls_back_staged_maps_and_allows_retry(self):
+        old_map = self.root / "map_group_pine.json"
+        old_replay = self.root / "scan_map_group_pine.json"
+        map_text = json.dumps({"group_id": "pine", "member_ids": ["lower", "upper"]})
+        old_map.write_text(map_text)
+        old_replay.write_text("fixture replay")
+        new_map = self.root / "display_maps" / "map_pine.json"
+        new_replay = self.root / "display_maps" / "scan_map_pine.json"
+
+        with patch("govee_h6870.engine.display_storage.atomic_write_json", side_effect=OSError("disk full")):
+            with self.assertRaisesRegex(OSError, "disk full"):
+                async with EngineRuntime(self.config):
+                    self.fail("Startup reported a partial migration")
+
+        self.assertEqual(old_map.read_text(), map_text)
+        self.assertEqual(old_replay.read_text(), "fixture replay")
+        self.assertFalse(new_map.exists())
+        self.assertFalse(new_replay.exists())
+
+        async with EngineRuntime(self.config) as rt:
+            self.assertEqual(rt.display_target("assembly:pine").id, "pine")
+        self.assertFalse(old_map.exists())
+        self.assertFalse(old_replay.exists())
+        self.assertEqual(new_map.read_text(), map_text)
+        self.assertEqual(new_replay.read_text(), "fixture replay")
+
+    async def test_unmovable_legacy_map_logs_warning_without_aborting_startup(self):
+        old_map = self.root / "map_group_pine.json"
+        map_text = json.dumps({"group_id": "pine", "member_ids": ["lower", "upper"]})
+        old_map.write_text(map_text)
+        (self.root / "display_maps").write_text("blocking file")
+
+        with self.assertLogs(camera_map._LOGGER, level="WARNING") as logs:
+            async with EngineRuntime(self.config) as rt:
+                self.assertEqual(rt.display_target("assembly:pine").id, "pine")
+                self.assertEqual(len(rt.devices), 2)
+        self.assertTrue(any("Cannot import camera map" in msg for msg in logs.output))
+        self.assertEqual(old_map.read_text(), map_text)
+
+    async def test_removed_single_device_map_and_replay_not_migrated_to_assembly(self):
+        old_map = self.root / "map_group_pine.json"
+        old_replay = self.root / "scan_map_group_pine.json"
+        map_text = json.dumps({"device_id": "group_pine", "leds": []})
+        replay_text = json.dumps({"member_ids": ["group_pine"], "frames": []})
+        old_map.write_text(map_text)
+        old_replay.write_text(replay_text)
+
+        async with EngineRuntime(self.config) as rt:
+            self.assertEqual(rt.display_target("assembly:pine").id, "pine")
+        self.assertEqual(old_map.read_text(), map_text)
+        self.assertEqual(old_replay.read_text(), replay_text)
+        self.assertFalse((self.root / "display_maps" / "map_pine.json").exists())
+        self.assertFalse((self.root / "display_maps" / "scan_map_pine.json").exists())
+
+    async def test_mapper_save_result_validates_and_strips_group_id(self):
+        class CalibratableVirtualDriver(VirtualDriver):
+            def __init__(self, pixel_count: int) -> None:
+                super().__init__(pixel_count)
+                self._capabilities = DeviceCapabilities(
+                    pixel_count, calibration_layout=CalibrationLayout.one_to_one(pixel_count),
+                )
+
+        registry = DriverRegistry()
+        registry.register("cal_virtual", lambda cfg: CalibratableVirtualDriver(cfg.options["pixel_count"]))
+        config = EngineConfig(
+            data_dir=self.root, auto_discover=False, sendspin_enabled=False, wled_enabled=False,
+            ddp_port=0, artnet_port=0, devices=[
+                {"driver": "cal_virtual", "device_id": key, "options": {"pixel_count": 3}}
+                for key in ("upper", "lower")
+            ],
+        )
+        payload = {
+            "member_ids": ["lower", "upper"],
+            "leds": [{"x": 0.0, "y": 0.0, "z": i / 6} for i in range(6)],
+        }
+        async with EngineRuntime(config, drivers=registry) as rt:
+            display = rt.manager.displays["assembly:pine"]
+            with self.assertRaises(ValueError):
+                display.mapper_save_result({**payload, "group_id": "other"})
+            self.assertFalse(display.map_file.exists())
+
+            saved = display.mapper_save_result({**payload, "group_id": "pine"})
+            self.assertNotIn("group_id", saved)
+            self.assertEqual(saved["display_id"], "assembly:pine")
+            on_disk = json.loads(display.map_file.read_text())
+            self.assertNotIn("group_id", on_disk)
+            self.assertEqual(on_disk["display_id"], "assembly:pine")

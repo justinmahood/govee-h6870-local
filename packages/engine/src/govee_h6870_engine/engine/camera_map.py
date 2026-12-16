@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 from copy import deepcopy
+import json
+import logging
 import math
+import os
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -11,13 +14,52 @@ from .._legacy_calibration import LEGACY_LAYOUT
 from ..devices import CalibrationLayout
 from ..rendering import Point3D
 from ..rendering.geometry import pixel_spans
+from .config import atomic_write_bytes
 
-
+_LOGGER = logging.getLogger(__name__)
 _METADATA_KEYS = ("saved_at", "captures_used", "stats", "cameras", "method")
 
 
 class CalibrationConflictError(ValueError):
     """The target layout or current control lease prevents calibration."""
+
+
+def import_display_map(
+    directory: Path, local_id: str, *, keep_source: bool = False,
+) -> list[tuple[Path, Path]]:
+    """Copy a previous installation's camera map and replay into the display directory."""
+    old_id = f"group_{local_id}"
+    source = directory / f"map_{old_id}.json"
+    target = directory / "display_maps" / f"map_{local_id}.json"
+    migrated: list[tuple[Path, Path]] = []
+    for old, new in ((source, target), (replay_path(source), replay_path(target))):
+        try:
+            if old.is_symlink() or not old.is_file() or os.path.lexists(new):
+                continue
+            raw = old.read_bytes()
+        except OSError as exc:
+            _LOGGER.warning("Cannot import camera map %s: %s", old, exc)
+            continue
+        try:
+            data = json.loads(raw)
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            data = None
+        if isinstance(data, dict) and (
+            data.get("device_id") == old_id or data.get("member_ids") == [old_id]
+        ):
+            continue
+        try:
+            atomic_write_bytes(new, raw)
+        except OSError as exc:
+            _LOGGER.warning("Cannot import camera map %s: %s", old, exc)
+            continue
+        if not keep_source:
+            try:
+                old.unlink(missing_ok=True)
+            except OSError as exc:
+                _LOGGER.warning("Cannot remove migrated camera map %s: %s", old, exc)
+        migrated.append((old, new))
+    return migrated
 
 
 def replay_path(map_file: Path) -> Path:
@@ -56,7 +98,7 @@ def _map_blocks(
             or len(set(saved)) != len(saved)
             or set(saved) != set(member_ids)
         ):
-            raise ValueError("Saved camera map does not match this group's members")
+            raise ValueError("Saved camera map does not match this display's members")
         by_id = dict(zip(member_ids, layouts))
         ordered = [by_id[mid] for mid in saved]
         positions = {mid: i for i, mid in enumerate(saved)}

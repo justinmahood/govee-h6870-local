@@ -26,7 +26,6 @@ from .runtime_config import RuntimeConfig
 from .spaces import PlaybackPlan, SpacePlan
 from .speech import SpeechActivation
 
-GroupCommandError = DisplayCommandError  # Public compatibility alias.
 
 __all__ = [
     "AudioInput",
@@ -59,7 +58,6 @@ __all__ = [
     "FrameOutput",
     "FrameSource",
     "DisplayCommandError",
-    "GroupCommandError",
     "H6870Device",
     "LiveCalibrationSession",
     "LayoutConflictError",

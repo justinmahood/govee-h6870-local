@@ -24,8 +24,8 @@ class TestMaintenance(unittest.IsolatedAsyncioTestCase):
 
     async def test_speech_expiry_skips_idle_groups_and_isolates_failures(self):
         for name in ("idle", "broken", "healthy"):
-            self.manager.create_group(name=name, member_ids=[self.first.id])
-        idle, broken, healthy = self.manager.ordered_groups()
+            self.manager.register_display(name=name, member_ids=[self.first.id])
+        idle, broken, healthy = self.manager.ordered_displays()
         broken.arm_speech()
         healthy.arm_speech()
         healthy._speech_override["hard_expires_at"] = 0
@@ -47,7 +47,7 @@ class TestMaintenance(unittest.IsolatedAsyncioTestCase):
             second_client = transport.return_value
             second_client.get_status.return_value = {"onOff": 1}
             second = self.manager._add_device("192.0.2.2")
-        group = self.manager.create_group(name="Pair", member_ids=[self.first.id, second.id])
+        group = self.manager.register_display(name="Pair", member_ids=[self.first.id, second.id])
         rgb = {"r": 55, "g": 90, "b": 105}
         second_client.reset_mock()
         second_client.get_status.return_value = {"onOff": 1, "brightness": 20, "colorTemInKelvin": 0, "color": rgb}
@@ -60,7 +60,7 @@ class TestMaintenance(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.first, "_on_change", lambda dev: reports.append(dev.reported_state)):
             async with maintain_devices(self.manager):
                 await asyncio.to_thread(
-                    self.manager.groups[group["id"]].apply_command, {"brightness": 20, "rgb": [55, 90, 105]},
+                    group.apply_command, {"brightness": 20, "rgb": [55, 90, 105]},
                 )
                 async with asyncio.timeout(4):
                     while len([r for r in reports if "kelvin" in r]) < 3:

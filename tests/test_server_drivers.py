@@ -136,7 +136,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
         self.config.devices = [{"driver": "virtual", "device_id": k, "pixel_count": 3} for k in ("tree", "a", "b")]
         async with self.client() as client:
             engine = client.app[KEY_RUNTIME]
-            tree = await engine.create_group(name="Tree", group_id="tree", member_ids=["a", "b"])
+            tree = await engine.assemble_display(name="Tree", local_id="tree", member_ids=["a", "b"])
             state = await tree.snapshot()
             self.assertEqual(state["display_id"], tree.display_id)
             for key, ids in ((tree.display_id, ["a", "b"]), ("device:tree", ["tree"])):
@@ -184,7 +184,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("devices", snapshot)
             self.assertNotIn("groups", snapshot)
             self.assertEqual({d["id"] for d in snapshot["live_displays"]}, {"device:a", "device:b"})
-            tree = await engine.create_group(name="Tree", group_id="tree", member_ids=["a", "b"])
+            tree = await engine.assemble_display(name="Tree", local_id="tree", member_ids=["a", "b"])
             change = await receive(live, "live_displays_update")
             self.assertEqual(change["scope"], "assembly")
             self.assertEqual([d["id"] for d in change["live_displays"]], [tree.display_id])

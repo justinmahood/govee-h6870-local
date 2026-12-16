@@ -48,7 +48,7 @@ class TestAudioInput(unittest.IsolatedAsyncioTestCase):
     async def test_group_routing_and_competing_sources_restore_original(self):
         other = await self.engine.add_device(dict(driver="virtual", device_id="other", pixel_count=17))
         await other.command({"rgb": [1, 2, 3]})
-        group = await self.engine.create_group(name="Pair", member_ids=["desk", "other"])
+        group = await self.engine.assemble_display(name="Pair", member_ids=["desk", "other"])
         async with self.engine.audio_input("wled_audiosync") as wled, self.engine.audio_input() as primary:
             await wled.push(self.audio)
             self.assertTrue((await group.snapshot())["effect"].startswith("WLED Sync (Pair)"))
@@ -259,10 +259,10 @@ class TestAudioInput(unittest.IsolatedAsyncioTestCase):
 
     async def test_group_release_drains_members_and_reports_failed_restore(self):
         other = await self.engine.add_device(dict(driver="virtual", device_id="other", pixel_count=12))
-        group = await self.engine.create_group(name="Pair", member_ids=["desk", "other"])
+        group = await self.engine.assemble_display(name="Pair", member_ids=["desk", "other"])
         await group.command({"rgb": [10, 20, 30]})
         dev = self.engine.manager.devices["desk"]
-        raw = self.engine.manager.groups[group.id]
+        raw = self.engine.manager.displays[group.display_id]
         with patch.object(raw, "_dispatch_parallel", wraps=raw._dispatch_parallel) as dispatch:
             async with self.engine.audio_input() as producer:
                 await producer.push(self.audio)

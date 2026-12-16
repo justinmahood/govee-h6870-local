@@ -194,7 +194,7 @@ class TestDesignerSocket(AioHTTPTestCase):
 
     async def test_group_alias_removal_and_explicit_reselection(self):
         engine = self.app[KEY_RUNTIME]
-        group = await engine.create_group(name="Room", member_ids=["desk", "wall"])
+        group = await engine.assemble_display(name="Room", member_ids=["desk", "wall"])
         await group.command({"rgb": [4, 5, 6]})
         desk, wall = engine.devices.values()
         async with self.client.ws_connect("/ws/designer") as ws:

@@ -29,7 +29,9 @@ from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
 from .builtin_drivers import (
     bind_builtin_drivers, builtin_name, builtin_recovery, open_h6870, readback_lock,
 )
-from .camera_map import CalibrationConflictError, camera_metadata, decode_camera_map, encode_layouts, replay_path
+from .camera_map import (
+    CalibrationConflictError, camera_metadata, decode_camera_map, encode_layouts, import_display_map, replay_path,
+)
 from .commands import OnboardScenes, normalize_command
 from .config import atomic_write_json
 from .driver_registry import DriverDiscovery, DriverRegistry, close_after_failure, discovery_replies
@@ -619,7 +621,7 @@ class ManagedDevice:
 
     @serialized
     def apply_member_command(self, cmd: dict[str, Any]) -> bool:
-        """Distinguish a strand closed during group dispatch from a completed write."""
+        """Distinguish a strand closed during display dispatch from a completed write."""
         if self._closed:
             return False
         self.apply_command(cmd)
@@ -879,7 +881,7 @@ class ManagedDevice:
             return True
         if self._arbiter.holds_speech(music, now) or self._owner == music.session_id:
             self.release_realtime_source(music.session_id)
-        if music.group_id is None:
+        if music.display_id is None:
             self._notify()
         return False
 
@@ -887,8 +889,8 @@ class ManagedDevice:
         if self._closed or (self._manual_off and not allow_when_off and request.override not in ("speech", "mapper")):
             return False
         # A targeted announcement needs this strand's own renderer, even if a
-        # group has an announcement of its own. Recheck under lock at delivery.
-        return not (request.group_id and request.kind == "sendspin" and self.active_speech_mood())
+        # display has an announcement of its own. Recheck under lock at delivery.
+        return not (request.display_id and request.kind == "sendspin" and self.active_speech_mood())
 
     @serialized
     def can_accept_source(self, source: str | FrameSource, *, priority: int | None = None) -> bool:
@@ -1533,27 +1535,6 @@ class ManagedDevice:
 H6870Device = ManagedDevice
 
 
-class _LegacyGroups(Mapping[str, ManagedDisplay]):
-    """Translate local IDs on access, even when a client retained the view."""
-
-    def __init__(self, displays: dict[str, ManagedDisplay]) -> None:
-        self._displays = displays
-
-    def __getitem__(self, key: str) -> ManagedDisplay:
-        if not isinstance(key, str):
-            raise KeyError(key)
-        display = self._displays.get("assembly:" + key)
-        if display is None:
-            raise KeyError(key)
-        return display
-
-    def __iter__(self) -> Iterator[str]:
-        return (display.id for display in tuple(self._displays.values()))
-
-    def __len__(self) -> int:
-        return len(self._displays)
-
-
 class DeviceManager:
     """Manages device registrations and broadcasts state changes to async listeners."""
 
@@ -1572,7 +1553,6 @@ class DeviceManager:
         self.preset_store = PresetStore(self.data_dir)
         self.devices: dict[str, ManagedDevice] = {}
         self.displays: dict[str, ManagedDisplay] = {}
-        self.groups: Mapping[str, ManagedDisplay] = _LegacyGroups(self.displays)
         self._state_lock = threading.RLock()  # Serialize device and display registration.
         self.display_file = DisplayFile(self.data_dir)
         self.request_readback: Callable[[ManagedDevice], None] | None = None
@@ -1652,18 +1632,18 @@ class DeviceManager:
             return
         self.broadcast("device_update", {"device": dev.to_dict()})
 
-    def _broadcast_display(self, grp: ManagedDisplay) -> None:
-        if self.displays.get(grp.display_id) is not grp:
+    def _broadcast_display(self, display: ManagedDisplay) -> None:
+        if self.displays.get(display.display_id) is not display:
             return
         try:
             self._save_displays()
         except OSError as exc:
             _LOGGER.warning("Could not persist displays.json: %s", exc)
-        self._publish_display(grp)
+        self._publish_display(display)
 
-    def _publish_display(self, grp: ManagedDisplay) -> None:
-        if self.displays.get(grp.display_id) is grp:
-            self.broadcast("group_update", {"group": grp.to_dict()})
+    def _publish_display(self, display: ManagedDisplay) -> None:
+        if self.displays.get(display.display_id) is display:
+            self.broadcast("group_update", {"group": display.to_dict()})
 
     def broadcast_sendspin_status(self, status: dict[str, Any]) -> None:
         self.broadcast("sendspin_status", {"sendspin": status})
@@ -1713,18 +1693,18 @@ class DeviceManager:
                     _LOGGER.debug("%s frame skipped for %s: %s", source, dev.id, exc)
 
     def release_source(self, source_id: str) -> None:
-        """Release ``source_id``'s real-time lease across all managed groups and devices."""
+        """Release ``source_id``'s real-time lease across all managed displays and devices."""
         # A failed restore must not strand the other leases. Release unified
         # sessions before direct inputs, in their original inventory order.
         with ExitStack() as releasing:
             if self.pause_audio:
-                # Retire previous group and direct leases before the spatial
+                # Retire previous display and direct leases before the spatial
                 # session restores its baseline and rearms for another song.
                 releasing.callback(self.pause_audio, source_id)
             for dev in reversed(self.ordered_devices()):
                 releasing.callback(dev.release_realtime_source, source_id)
-            for grp in reversed(self.ordered_displays()):
-                releasing.callback(grp.release_music_source, source_id)
+            for display in reversed(self.ordered_displays()):
+                releasing.callback(display.release_music_source, source_id)
 
     def broadcast_all_devices(self) -> None:
         for dev in self.ordered_devices():
@@ -1917,9 +1897,9 @@ class DeviceManager:
             state = dev.update_config(**normalized)
             self._broadcast_device(dev)
         if dev.name != previous:
-            for group in self._display_order:
-                if device_id in group.member_ids:
-                    self._publish_display(group)
+            for display in self._display_order:
+                if device_id in display.member_ids:
+                    self._publish_display(display)
         return state
 
     @serialized
@@ -1978,41 +1958,58 @@ class DeviceManager:
             _LOGGER.warning("Cannot load displays: %s", exc)
             return
         membership = "member_ids" if catalog.legacy else "device_ids"
-        for row in catalog.assemblies:
-            if not isinstance(row, dict):
-                continue
-            gid = slugify_id(str(row.get("id") or row.get("name") or ""))
-            while gid != (normalized := slugify_id(gid)):
-                gid = normalized
-            if not gid or "assembly:" + gid in self.displays:
-                continue
-            name = str(row.get("name") or "").strip()[:80] or gid
-            if not isinstance(row.get(membership), list):
-                _LOGGER.warning("Skipping group %s with malformed member IDs", gid)
-                continue
-            members = list(dict.fromkeys(m for m in row[membership] if isinstance(m, str) and m))
-            if not members:
-                continue
-            grp = ManagedDisplay(
-                gid,
-                name,
-                members,
-                manager=self,
-                catalog=self.catalog,
-                preset_store=self.preset_store,
-                data_dir=self.data_dir,
-                on_change=self._broadcast_display,
-                on_runtime_change=self._publish_display,
-                arrangement=str(row.get("arrangement") or "stacked"),
-                offsets=row.get("offsets") if isinstance(row.get("offsets"), dict) else None,
-                state=row.get("state") if isinstance(row.get("state"), dict) else None,
-            )
-            self.displays[grp.display_id] = grp
-            # Failed startup must still close every group constructed so far.
-            self._display_order = (*self._display_order, grp)
+        staged_maps: list[tuple[Path, Path]] = []
+        try:
+            for row in catalog.assemblies:
+                if not isinstance(row, dict):
+                    continue
+                gid = slugify_id(str(row.get("id") or row.get("name") or ""))
+                while gid != (normalized := slugify_id(gid)):
+                    gid = normalized
+                if not gid or "assembly:" + gid in self.displays:
+                    continue
+                name = str(row.get("name") or "").strip()[:80] or gid
+                if not isinstance(row.get(membership), list):
+                    _LOGGER.warning("Skipping display %s with malformed member IDs", gid)
+                    continue
+                members = list(dict.fromkeys(m for m in row[membership] if isinstance(m, str) and m))
+                if not members:
+                    continue
+                staged_maps.extend(import_display_map(self.data_dir, gid, keep_source=catalog.legacy))
+                display = ManagedDisplay(
+                    gid,
+                    name,
+                    members,
+                    manager=self,
+                    catalog=self.catalog,
+                    preset_store=self.preset_store,
+                    data_dir=self.data_dir,
+                    on_change=self._broadcast_display,
+                    on_runtime_change=self._publish_display,
+                    arrangement=str(row.get("arrangement") or "stacked"),
+                    offsets=row.get("offsets") if isinstance(row.get("offsets"), dict) else None,
+                    state=row.get("state") if isinstance(row.get("state"), dict) else None,
+                )
+                self.displays[display.display_id] = display
+                # Failed startup must still close every display constructed so far.
+                self._display_order = (*self._display_order, display)
 
+            if catalog.legacy:
+                self._save_displays()
+        except BaseException:
+            if catalog.legacy:
+                for _, new in staged_maps:
+                    try:
+                        new.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            raise
         if catalog.legacy:
-            self._save_displays()
+            for old, _ in staged_maps:
+                try:
+                    old.unlink(missing_ok=True)
+                except OSError as exc:
+                    _LOGGER.warning("Cannot remove migrated camera map %s: %s", old, exc)
 
     @serialized
     def register_display(
@@ -2035,15 +2032,15 @@ class DeviceManager:
             or len(local_id) > 80 or not slugify_id(local_id)
         ):
             raise ValueError("Expected a printable ASCII display ID of at most 80 characters")
-        raw = local_id or "grp_" + "".join(c if c.isascii() else "_" for c in cleaned_name)
-        stem = slugify_id(raw)[:80].rstrip("_") or "grp_canvas"
+        raw = local_id or "display_" + "".join(c if c.isascii() else "_" for c in cleaned_name)
+        stem = slugify_id(raw)[:80].rstrip("_") or "display"
         gid = stem
         idx = 2
         while "assembly:" + gid in self.displays:
             suffix = f"_{idx}"
             gid = stem[:80 - len(suffix)].rstrip("_") + suffix
             idx += 1
-        grp = ManagedDisplay(
+        display = ManagedDisplay(
             gid,
             cleaned_name[:80],
             cleaned_members,
@@ -2056,22 +2053,22 @@ class DeviceManager:
             arrangement=arrangement,
             offsets=offsets,
         )
-        new_order = (*self._display_order, grp)
+        new_order = (*self._display_order, display)
         try:
-            self._save_displays(new_order, added=grp)
+            self._save_displays(new_order, added=display)
         except BaseException:
-            grp.close()
+            display.close()
             raise
-        self.broadcast("groups_update", {"groups": self.list_groups()})
-        _LOGGER.info("Created display %s (%s) with members=%s", grp.name, grp.id, grp.member_ids)
-        return grp
+        self.broadcast("groups_update", {"groups": self.assembly_states()})
+        _LOGGER.info("Created display %s (%s) with members=%s", display.name, display.id, display.member_ids)
+        return display
 
     @serialized
     def update_display(self, display_id: str, changes: dict[str, Any]) -> dict[str, Any]:
-        grp = self.displays.get(display_id)
-        if grp is None:
+        display = self.displays.get(display_id)
+        if display is None:
             raise KeyError(display_id)
-        return grp.update_config(
+        return display.update_config(
             name=changes.get("name") if "name" in changes else None,
             member_ids=changes.get("member_ids") if "member_ids" in changes else None,
             arrangement=changes.get("arrangement") if "arrangement" in changes else None,
@@ -2080,59 +2077,25 @@ class DeviceManager:
 
     @serialized
     def remove_display(self, display_id: str) -> list[dict[str, Any]]:
-        grp = self.displays.get(display_id)
-        if grp is None:
+        display = self.displays.get(display_id)
+        if display is None:
             raise KeyError(display_id)
-        new_order = tuple(d for d in self._display_order if d is not grp)
-        # A solver committing under the group lock must see either a current
-        # registration or a closed group, including during persistence.
-        with grp._state_lock:
+        new_order = tuple(d for d in self._display_order if d is not display)
+        # A solver committing under the display lock must see either a current
+        # registration or a closed display, including during persistence.
+        with display._state_lock:
             self._save_displays(new_order)
             del self.displays[display_id]
-            grp.close()
-        payload = self.list_groups()
+            display.close()
+        payload = self.assembly_states()
         self.broadcast("groups_update", {"groups": payload})
-        _LOGGER.info("Removed display %s (%s)", grp.name, grp.id)
+        _LOGGER.info("Removed display %s (%s)", display.name, display.id)
         return payload
 
     def ordered_displays(self) -> list[ManagedDisplay]:
         return list(self._display_order)
 
-    # Compatibility views use local IDs. No parallel registrations or workers.
-    ordered_groups = ordered_displays
-    push_music_audio_groups = push_display_audio
-
-    @serialized
-    def create_group(
-        self, *, name: str, member_ids: list[str], arrangement: str = "stacked",
-        offsets: dict[str, list[float]] | None = None, group_id: str | None = None,
-    ) -> dict[str, Any]:
-        return self.register_display(name=name, member_ids=member_ids, arrangement=arrangement,
-                                     offsets=offsets, local_id=group_id).to_dict()
-
-    def update_group(self, group_id: str, changes: dict[str, Any]) -> dict[str, Any]:
-        if not isinstance(group_id, str):
-            raise KeyError(group_id)
-        display_id = "assembly:" + group_id
-        try:
-            return self.update_display(display_id, changes)
-        except KeyError as exc:
-            if exc.args == (display_id,):
-                raise KeyError(group_id) from None
-            raise
-
-    def remove_group(self, group_id: str) -> list[dict[str, Any]]:
-        if not isinstance(group_id, str):
-            raise KeyError(group_id)
-        display_id = "assembly:" + group_id
-        try:
-            return self.remove_display(display_id)
-        except KeyError as exc:
-            if exc.args == (display_id,):
-                raise KeyError(group_id) from None
-            raise
-
-    def list_groups(self) -> list[dict[str, Any]]:
+    def assembly_states(self) -> list[dict[str, Any]]:
         return [g.to_dict() for g in self.ordered_displays()]
 
     @serialized
@@ -2190,7 +2153,7 @@ class DeviceManager:
             for display, edit in edits.items():
                 display.finish_edit(edit)
             if edits or dropped:
-                self.broadcast("groups_update", {"groups": self.list_groups()})
+                self.broadcast("groups_update", {"groups": self.assembly_states()})
         payload = self.list_devices()
         self.broadcast("devices_update", {"devices": payload})
         _LOGGER.info("Removed strand %s (%s)", dev.name, dev.id)
@@ -2260,10 +2223,10 @@ class DeviceManager:
         return [d.to_dict() for d in self.ordered_devices()]
 
     def close_all(self) -> None:
-        # Groups release leases on their members. Close them first, and
+        # Displays release leases on their members. Close them first, and
         # still attempt every remaining close if one driver fails.
         with self._registration_lock, ExitStack() as closing:
             for device in reversed(self.ordered_devices()):
                 closing.callback(device.close)
-            for group in reversed(self.ordered_displays()):
-                closing.callback(group.close)
+            for display in reversed(self.ordered_displays()):
+                closing.callback(display.close)
