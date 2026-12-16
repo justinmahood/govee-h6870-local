@@ -162,7 +162,7 @@ class SendspinTargets:
         if self._imported:
             prefs = await asyncio.to_thread(self._read)
         else:
-            loaded_assemblies = [f"assembly:{gid}" for gid in self._runtime.groups]
+            loaded_assemblies = [key for key in self._runtime.live_displays if key.startswith("assembly:")]
             prefs = await asyncio.to_thread(self._import_destinations, rows, loaded_assemblies)
             self._imported = True
         fingerprint = sha256(json.dumps([data["revision"], prefs], sort_keys=True).encode()).hexdigest()
