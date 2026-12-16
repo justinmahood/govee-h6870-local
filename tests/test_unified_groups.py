@@ -319,7 +319,7 @@ class TestUnifiedSpatialAndAudio(unittest.TestCase):
             {
                 "type": "live_displays_update",
                 "scope": "assembly",
-                "live_displays": [{"id": "group:g1", "kind": "assembly", "local_id": "g1"}],
+                "live_displays": [{"id": "assembly:g1", "kind": "assembly", "local_id": "g1"}],
             },
         )
 
