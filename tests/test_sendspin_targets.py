@@ -181,6 +181,11 @@ class SendspinTargetsTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await web.post(path, json=payload)).status, 409)
             client.send_leave.assert_awaited_once()
             self.assertIsNone(lamp._owner)
+            # Even if the peer keeps sending after a failed leave, suppressed
+            # frames no longer extend the receive timer once the attempt ends.
+            last_rx = bridge._last_frame_rx_t
+            bridge._on_visualizer_frames(frames)
+            self.assertEqual(bridge._last_frame_rx_t, last_rx)
             bridge._on_stream_end(None)
             await asyncio.sleep(.1)
             bridge._on_visualizer_frames(frames)
@@ -261,6 +266,61 @@ class SendspinTargetsTest(unittest.IsolatedAsyncioTestCase):
             bridge._on_visualizer_frames(frames)
             self.assertFalse(bridge.streaming)
             bridge._client.send_leave.assert_not_called()
+
+    async def test_slow_reclaim_leaves_an_active_group_but_not_a_timed_out_stream(self):
+        for receiving in (True, False):
+            with self.subTest(receiving=receiving):
+                await self.slow_reclaim(receiving)
+
+    async def slow_reclaim(self, receiving):
+        async with TestClient(TestServer(app := create_app(self.config))) as web:
+            await self.catalog(web)
+            await asyncio.sleep(0)
+            key = "device:lamp"
+            bridge = self.clients[key]
+            client, channel = bridge._client, bridge.audio_input
+            lamp = app[KEY_RUNTIME].manager.devices["lamp"]
+            frames = [SimpleNamespace(loudness=50000, spectrum=None, is_downbeat=False, peak_strength=None)]
+            bridge._on_group_update(SimpleNamespace(group_id="music", playback_state="playing"))
+            bridge._on_visualizer_frames(frames)
+            async with asyncio.timeout(2):
+                while channel.status()["state"] != "playing":
+                    await asyncio.sleep(.01)
+            control = channel.status()["control"]
+            stop = channel.stop
+
+            async def slow_restore():
+                await stop()
+                self.assertTrue(channel.reclaimed)
+                # Simulate a Hue release spanning the receive timeout. Wait for
+                # the real render loop to either expire or process the stream.
+                interval = bridge._interval
+                bridge._last_frame_rx_t -= 3
+                if receiving:
+                    bridge._on_visualizer_frames(frames)
+                    self.assertFalse(bridge._frame_heap)
+                with patch.object(bridge, "_consume_due_frames", wraps=bridge._consume_due_frames) as consume:
+                    async with asyncio.timeout(1):
+                        while not consume.called and bridge._interval == interval:
+                            await asyncio.sleep(.01)
+                self.assertIsNone(lamp._owner)
+
+            def confirm():
+                bridge._on_group_update(SimpleNamespace(group_id="solo", playback_state="stopped"))
+
+            client.send_leave = AsyncMock(side_effect=confirm)
+            with patch.object(channel, "stop", slow_restore):
+                response = await web.post("/api/control/take", json=dict(target_id=key,
+                    control_session_id=control["control_session_id"], if_control=control["guard"]))
+            self.assertEqual(response.status, 200)
+            result = await response.json()
+            self.assertEqual(result["local"], "reclaimed")
+            self.assertEqual(result["departure"], "confirmed" if receiving else "unconfirmed")
+            self.assertEqual(client.send_leave.await_count, int(receiving))
+            last_rx = bridge._last_frame_rx_t
+            bridge._on_visualizer_frames(frames)
+            self.assertEqual(bridge._last_frame_rx_t, last_rx)
+            self.assertFalse(bridge.streaming)
 
     async def test_short_track_gap_reuses_writers_but_long_gap_and_stop_release(self):
         async with TestClient(TestServer(app := create_app(self.config))) as web:

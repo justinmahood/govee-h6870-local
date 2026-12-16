@@ -177,6 +177,10 @@ class TargetAudioInput:
     def active(self) -> bool:
         return self.claimed and self.player.active()
 
+    @property
+    def departure_pending(self) -> bool:
+        return self.reclaimed and self.last_take is not None and self.last_take["departure"] == "pending"
+
     def binding(self) -> tuple[str | DisplaySelection, str]:
         catalog = self.router.spaces.music_catalog()
         current = next((r for r in catalog["targets"] if r["id"] == self.key), None)

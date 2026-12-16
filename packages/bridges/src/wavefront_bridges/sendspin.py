@@ -307,6 +307,11 @@ class SendspinVisualizerBridge:
             return
         if self.target_id and self.audio_input is not None:
             if self.audio_input.reclaimed and not self._new_selection:
+                # Restoring a slow output can outlast the receive timeout.
+                # Keep the observed interval alive for leave while packets
+                # arrive, without queuing them or reactivating the lights.
+                if self.audio_input.departure_pending:
+                    self._last_frame_rx_t = time.monotonic()
                 return
             self._ended = False
         self._last_frame_rx_t = time.monotonic()
