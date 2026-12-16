@@ -255,7 +255,9 @@ An onboard scene is uploaded and activated with `ptReal`. The controller then ru
 
 Direct and coordinated animations use [FrameSession](../packages/engine/src/wavefront_engine/engine/delivery.py). A monotonic timeline renders one logical frame on demand per sampled tick. Each writer gathers its own precomputed slots and uses a separate [FramePacer](../packages/engine/src/wavefront_engine/engine/pacing.py) deadline. Direct display writers share the display rate and cancellation signal. A slow handshake skips missed ticks and samples the current frame before writing. Changing FPS preserves elapsed time.
 
-The direct adapter joins its writers and publishes local stream health. The coordinated adapter retains playback IDs, suspension, audio expiry and space bindings. Direct starts use the local layout snapshot. Coordinated starts use the space compiler. Both use [Animation](../packages/engine/src/wavefront_engine/engine/animations.py) with pinned preset contents. Local speed, palette and yaw changes reach the next sampled tick.
+[DirectSession](../packages/engine/src/wavefront_engine/engine/delivery.py) registers the full device or display binding before starting writers, joins them on exit and publishes local stream health. The coordinated adapter retains playback IDs, suspension, audio expiry and space bindings. Direct starts use the local layout snapshot. Coordinated starts use the space compiler. Both use [Animation](../packages/engine/src/wavefront_engine/engine/animations.py) with pinned preset contents. Local speed, palette and yaw changes reach the next sampled tick. Direct, coordinated and incoming pixel frames share the device's final stream write path.
+
+[DisplayStore](../packages/engine/src/wavefront_engine/engine/displays.py) checks registration and layout metadata under the manager lock. A change rebuilds the catalog on its next use and invalidates the cached routes. Public callers receive detached catalog data. Up to 128 ordered selections can reuse their immutable slot assignments within a revision. The engine still checks live registrations before dispatch.
 
 Display frames use contiguous ranges in member order. A 37-pixel virtual strand followed by an H6870 produces one 287-pixel canvas. The virtual strand gets pixels 0–36 and the H6870 gets 37–286. Skipped members keep their positions. Interleaved layouts take one pixel per strand per round until each strand runs out, then scatter the rendered colors back to their original ranges.
 
@@ -265,7 +267,7 @@ A higher-priority source can preempt a direct display writer. That writer backs 
 
 ### Stream failures
 
-A first-frame failure on a direct display ends the run and releases its peers. During playback a failed writer can retry twice at 150 ms intervals measured from the end of the failed call. The healthy writers keep advancing. Standalone device streams retain 50 and 100 ms retries. Invalid output ends the animation. A failed write does not refresh the lease. An explicit transport refusal before acquisition leaves that output alone.
+A first-frame failure ends the run and releases acquired peers. During direct and manual coordinated playback, a writer retries transient I/O errors after 50 ms and then 100 ms, measured from the end of each failed call. Healthy writers keep advancing during retries. Exhaustion ends the run. Coordinated music has a longer retry schedule. A preempted direct display writer checks again after 150 ms. Invalid output ends the animation. A failed write does not refresh the lease. An explicit transport refusal before acquisition leaves that output alone.
 
 [Manual member commands](../packages/engine/src/wavefront_engine/engine/member_commands.py) share one operation deadline and retain a control reservation for each unsettled output. The engine publishes a final member result when the last write settles. State readers can return a detached last-known row marked `state_pending` while a driver holds its lock.
 

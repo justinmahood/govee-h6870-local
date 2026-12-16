@@ -71,7 +71,7 @@ On the repeat, the HA dialog, Control and both physical Govee readbacks stayed a
 
 ### M2 implementation checkpoint
 
-**Branch** `codex/unified-playback-delivery` builds on M1 at `9b5b34e`. These results use virtual devices, the independent example driver and a loopback HA client. The deployed installation still runs M1.
+**Branch** `codex/unified-playback-delivery` builds on M1 at `9b5b34e`. The local checks below use virtual devices, an independent example driver and a loopback HA client. The [hardware check](#m2-hardware-check) covers the first deployment at `7a71960` and the Hue follow-up.
 
 | Exercise | Observed result |
 |---|---|
@@ -81,11 +81,28 @@ On the repeat, the HA dialog, Control and both physical Govee readbacks stayed a
 | T14, renderer parity | [Fixed-tick tests](../tests/test_pacing.py) compare Spin, Rings, Barber, Wave and a custom preset across two coordinate scales. The local Spin orientation check preserves phase across a speed change. Saving a running preset changes the next start. |
 | T29, independent hardware contract | [Shared driver checks](../tests/driver_contract.py) run on virtual output and the independent RGB strip. A [517-pixel space](../tests/test_driver_contract.py) combines two 250-pixel strands and a 17-pixel strip. During a blocked strip write, both tree outputs advance. The test also exercises recovery, retry exhaustion, dimming, restoration, a fresh start and close. |
 
-**Implementation boundary.** [FrameSession](../packages/engine/src/wavefront_engine/engine/delivery.py) owns the timeline, per-output slots and paced delivery. The local adapter keeps the existing direct control lifetime, including single-device driver access. The coordinated adapter keeps the space compiler, playback status and audio lifecycle. Direct display starts compile local slots from the layout snapshot. The old synchronous animation barrier is gone.
+**Implementation boundary.** [FrameSession](../packages/engine/src/wavefront_engine/engine/delivery.py) owns the timeline, per-output slots and paced delivery. The direct adapter handles device and display admission, cancellation and restoration. The coordinated adapter retains the space compiler, session IDs and audio lifecycle. Both use the same driver write path. An output that finishes a slow handshake samples the current frame. An explicit refusal leaves unacquired hardware untouched.
 
-**Local verification.** The application suite passed 1,194 tests and 2,939 subtests. The separate HA Core suite passed 32 tests and Node passed 29. The package build and isolated installation checks passed. Five repeated runs of the blocked-output, pending-write, late-handshake, first-refusal and mixed-strip tests passed.
+[Control tests](../tests/test_control_contract.py) exercise overlapping and disjoint starts, a rejected standalone acquisition, saved preferences after live edits, and route reuse after failed and successful geometry changes. Run settings stay visible even while a member is still connecting. The catalog caches immutable slot assignments and checks current registrations at command time.
 
-**Remaining M2 work.** Consolidate the remaining admission and cleanup differences, including the standalone driver's acquisition and retry path. Finish topology publication and caching, and exercise overlapping starts and closes while writes are outstanding. Check transient edits against preference persistence. Validate mixed Govee and Hue playback, native white, a previously off fixture and Stop latency on the installation before promoting this build. The composite show and external reclaim portions of T29 belong to M3 and M4.
+**Local verification.** The application suite passed 1,198 tests and 2,949 subtests. The separate HA Core suite passed 32 tests and Node passed 29. Package builds and isolated installation checks passed. Fault injection used virtual drivers. The composite show and external reclaim portions of T29 belong to M3 and M4.
+
+#### M2 hardware check
+
+On 16 December 2026, backed up the local Wavefront app and rebuilt it on Home Assistant. Verified source revision `7a719607e3bae583a91a0b329466b7935e83b1cd` through `/api/info`. Ran the integration's light and Stop Effect methods from an isolated HA Core 2026.12.1 process and sent Control API requests over the LAN. The test targeted the two Govee H6870 strands in MEGATREE and the two Hue Mantle accents. The nine Family Room lights stayed outside the selection.
+
+| Spin start → Stop | First completed writes | Largest gap per output | Stop duration | Return state |
+|---|---|---|---|---|
+| HA → Control, tree | 119 / 120 ms | 42 / 41 ms | 94 ms | The strands retained 72% and 48%. Live speed 37 and Aurora reverted to the saved 65 and Christmas Classic. |
+| Control → HA, tree | 115 / 116 ms | 38 / 38 ms | 91 ms | The previous Stop guard returned HTTP 409. HA dimmed both strands to 65% and both retained it. |
+| HA → Control, Mantle | 2,650 / 2,650 ms | 34 / 34 ms | 2,567 ms | After a dim to 64%, the first light returned to native white at 6,061 K and 64%. The second went back off at its prior 100% setting. |
+| Temporary coordinated selection, 502 pixels | Tree 114 / 115 ms, Hue 1,524 / 1,527 ms | Tree 37 / 38 ms, Hue 45 / 41 ms | 2,249 ms | Tree returned at 80%, Mantle at 60% in native white. |
+
+All four runs reported zero delivery errors. The mixed run finished with 165 writes per strand and 123 per accent. Hue acquisition left the tree running for about 1.4 seconds before the first Hue write. The slowest Hue Stop took most of the three-second direct command budget. Timing measures driver completions at the engine. Fixed-tick tests check animation phase. Visible phase alignment and physical network loss were not measured on this installation.
+
+**Delayed Hue regression.** Immediately after the mixed Stop, set both accents back to 100% and restore coordinated Spin on the tree. All 13 readbacks initially matched the starting snapshot. A second check over two minutes later found both Hue accents at 60% in color mode. The Bridge's initial response can reflect a cached setting. A brightness change just after Stop cleared Wavefront's pending white confirmation.
+
+Restored 165 mirek and 100% through the native Home Assistant light entities. The [Hue regression test](../tests/test_hue_fixtures.py) failed for both exact and rounded brightness on the original driver. The fix preserves the original confirmation window after a changed level. A matching read allows one guarded write of that level and temperature. The bridge adapter rechecks the exact state immediately before writing. A failed command, missing or changed reading, explicit power or color command, new stream or expired window cancels the confirmation.
 
 ### First implementation check
 
