@@ -110,11 +110,11 @@ print(preview.last_frame[:3])
 
 The engine registers one [ManagedDisplay](../packages/engine/src/govee_h6870_engine/engine/display_runtime.py) per live assembly under its catalog ID. Commands, Designer, speech, calibration and streaming use this registration. The same ID appears in the space catalog and the live inventory. Updates publish the definition after the atomic `displays.json` write. A saved point layout can be played or used in a space. It has no direct hardware command handle.
 
-### Upgrading the display catalog
+### Display storage
 
-The engine imports `groups.json` once at startup. An existing version 1 `displays.json` is copied to `displays.v1.json` before replacement. Installations with only fixed displays upgrade on the next save. The engine keeps the original `groups.json` for rollback and ignores it whenever a version 2 catalog is present, including an empty one. All subsequent writes share one file lock. An interrupted upgrade leaves the original data or the committed catalog available for restart.
+The engine reads version 2 of `displays.json`. Fixed layouts and whole-device assemblies share a file lock and an atomic writer. An absent catalog starts empty. A damaged or unsupported catalog is left untouched, and devices remain available individually.
 
-Upgrade the engine and Home Assistant integration together. Back up the data directory before upgrading. At startup the engine imports existing joint maps and scan replays into `display_maps/`. On first access, space membership and placements move to the new IDs together. Sendspin imports pairing directories and destination settings before connecting. For a rollback, restore the original data directory and matching software.
+Joint camera maps and scan replays live in `display_maps/`. Spaces and Sendspin settings retain the display IDs that were saved with them. The engine never searches older inventories or reassigns references by name.
 
 ## Managed devices
 
@@ -344,7 +344,6 @@ The package has no mandatory dependencies. Install `[server]` for HTTP, WebSocke
 | `spaces.json` | Named selections and optional per-space display transforms keyed by display ID |
 | `settings_<id>.json` | Strand's live sync priority and facing angle (`front_yaw_deg`) |
 | `map_<id>.json` | Saved camera reconstruction for a strand |
-| `groups.json`, `displays.v1.json` | Original multi-strand inventory and backup of any previous fixed display catalog for rollback |
 | `display_maps/map_<id>.json` | Joint camera reconstruction with ordered device IDs |
 | `custom_effects.json` | User presets |
 | `speech_prefs.json` | Last speaker, voice, mood and pre-announcement choice |

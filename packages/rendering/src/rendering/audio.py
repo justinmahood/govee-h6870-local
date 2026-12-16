@@ -46,7 +46,7 @@ SPEECH_MOODS: tuple[str, ...] = ("cheerful", "santa", "mischievous", "surprised"
 
 
 class MusicEffectEngine:
-    """Stateful per-device or per-group audio-reactive renderer producing N-LED RGB frames."""
+    """Stateful per-device or per-display audio-reactive renderer producing N-LED RGB frames."""
 
     def __init__(self, led_count: int = 0) -> None:
         n = max(0, int(led_count))
