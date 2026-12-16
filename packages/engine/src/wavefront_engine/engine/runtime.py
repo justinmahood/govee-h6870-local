@@ -22,7 +22,7 @@ from .animations import EffectStyle
 from .arbiter import FrameSource
 from .commands import display_command
 from .config import EngineConfig
-from .control import PixelSession, Run
+from .control import Run
 from .designer import DEFAULT_PREVIEW_PIXELS, DesignerSession, LiveAudio
 from .events import live_display
 from .device_manager import DeviceManager, ManagedDevice
@@ -804,12 +804,21 @@ class EngineRuntime:
         self.require_running()
         if not all(isinstance(v, str) and v.strip() for v in (target_id, control_session_id, if_control)):
             raise ValueError("Provide a target, control session and guard")
-        if target_id.startswith("device:"):
-            device = self.manager.devices.get(target_id.removeprefix("device:"))
-            if device and isinstance(self.manager.control.external(device), PixelSession):
-                await self._call(lambda: device.reclaim_pixels(control_session_id, if_control))
-                return {"target_id": target_id, "control_session_id": control_session_id,
-                        "operation_id": uuid4().hex, "local": "reclaimed", "departure": "not_applicable"}
+        owner = self.manager.control.reclaim_input(target_id, control_session_id, if_control, time.monotonic())
+        if owner:
+            def release():
+                failed = []
+                for device in owner.devices:
+                    try:
+                        device.reclaim_input(owner)
+                    except OSError:
+                        failed.append(device.id)
+                return failed
+
+            failed = await self._call(release)
+            return {"target_id": target_id, "control_session_id": control_session_id,
+                    "operation_id": uuid4().hex, "local": "degraded" if failed else "reclaimed",
+                    "failed_members": failed, "departure": "not_applicable"}
         return await drain(self._music_targets.take_control(target_id, control_session_id, if_control))
 
     async def music_catalog(self) -> dict[str, Any]:

@@ -17,6 +17,7 @@ from .placement import LayoutConflictError
 
 if TYPE_CHECKING:
     from .animations import EffectStyle
+    from .arbiter import FrameSource
     from .device_manager import ManagedDevice
     from .display_runtime import ManagedDisplay
     from .playback import _Session
@@ -56,18 +57,28 @@ class Run:
 
 
 @dataclass(eq=False, slots=True)
-class PixelSession:
-    """An inferred interval for one physical range of a shared RGB receiver."""
+class OneWaySession:
+    """One inferred activity interval. The sender has no remote leave command."""
 
-    device: ManagedDevice
+    request: FrameSource
+    devices: tuple[ManagedDevice, ...]
+    effect: str | None = None
     key: str = field(default_factory=lambda: uuid4().hex)
     guard: str = field(default_factory=lambda: uuid4().hex)
+    revoked: bool = False
+
+    @property
+    def target_id(self) -> str:
+        return self.request.display_id or "device:" + self.devices[0].id
 
     def control_view(self, exact: bool) -> dict:
-        return {"mode": "external", "controller": "ddp", "execution": "external_frames",
-                "owner_target_id": "device:" + self.device.id, "control_session_id": self.key,
-                "device_ids": [self.device.id], "effect": None, "phase": "playing",
-                "guard": self.guard if exact else None, "actions": ["take_control"] if exact else []}
+        allowed = exact and not self.revoked
+        return {"mode": "external", "controller": self.request.kind,
+                "execution": "external_frames" if self.request.kind == "ddp" else "wavefront",
+                "one_way": True,
+                "owner_target_id": self.target_id, "control_session_id": self.key,
+                "device_ids": [d.id for d in self.devices], "effect": self.effect, "phase": "playing",
+                "guard": self.guard if allowed else None, "actions": ["take_control"] if allowed else []}
 
 
 class ControlCoordinator:
@@ -80,31 +91,80 @@ class ControlCoordinator:
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._runs: dict[ManagedDevice, Run] = {}
-        self._external: dict[ManagedDevice, _Session | PixelSession] = {}
+        self._external: dict[ManagedDevice, _Session | OneWaySession] = {}
+        self._audio_blocks: dict[tuple[ManagedDevice, str], float] = {}
         self._busy: set[ManagedDevice] = set()
         self._stopping: set[Run] = set()
         self._pending: set[ManagedDevice] = set()
 
-    def admit_external(self, session: _Session | PixelSession, devices: list[ManagedDevice]) -> None:
+    def admit_external(self, session: _Session | OneWaySession, devices: list[ManagedDevice]) -> None:
         # Keep the direct admission pinned while the visitor owns delivery.
         with self._lock:
             for device in devices:
                 owner = self._external.get(device)
-                # Named Sendspin can outrank a live DDP range. A hidden lease
-                # is still subject to its original idle deadline.
-                if (device in self._pending or device in self._busy or
-                        (owner and (isinstance(session, PixelSession) or not isinstance(owner, PixelSession)))):
+                # Device arbitration has checked the transport priority. A
+                # named destination retains the whole selection until it ends.
+                blocked = isinstance(session, OneWaySession) and (
+                    session.revoked or (device, session.request.kind) in self._audio_blocks)
+                if (blocked or device in self._pending or device in self._busy
+                        or (owner and not isinstance(owner, OneWaySession))):
                     raise LayoutConflictError("Another controller is using these lights")
             for device in devices:
                 self._external[device] = session
                 device._control_changed.set()
 
-    def uncover_pixels(self, session: PixelSession) -> None:
+    def uncover_pixels(self, session: OneWaySession) -> None:
         with self._lock:
-            self._external[session.device] = session
-            session.device._control_changed.set()
+            if not session.revoked:
+                device, = session.devices
+                self._external[device] = session
+                device._control_changed.set()
 
-    def external(self, device: ManagedDevice) -> _Session | PixelSession | None:
+    def release_input(self, device: ManagedDevice, session: OneWaySession) -> None:
+        with self._lock:
+            if self._external.get(device) is session:
+                del self._external[device]
+                device._control_changed.set()
+
+    def audio_exclusions(self, kind: str, now: float, timeout: float) -> set[str]:
+        """A suppressed packet extends the block, never a hardware lease."""
+        with self._lock:
+            excluded = set()
+            for key, last in tuple(self._audio_blocks.items()):
+                device, source = key
+                if device._closed or now - last >= timeout:
+                    del self._audio_blocks[key]
+                elif source == kind:
+                    self._audio_blocks[key] = now
+                    excluded.add(device.id)
+            return excluded
+
+    def suppress_audio(self, device: ManagedDevice, kind: str, now: float) -> None:
+        with self._lock:
+            self._audio_blocks[device, kind] = now
+
+    def end_audio(self, kind: str) -> None:
+        with self._lock:
+            for key in tuple(self._audio_blocks):
+                if key[1] == kind:
+                    del self._audio_blocks[key]
+
+    def reclaim_input(self, target: str, key: str, guard: str, now: float) -> OneWaySession | None:
+        with self._lock:
+            session = next((s for s in self._external.values()
+                            if isinstance(s, OneWaySession) and s.key == key), None)
+            if not session:
+                return None
+            if (session.revoked or session.target_id != target or session.guard != guard
+                    or any(self._external.get(d) is not session for d in session.devices)):
+                raise LayoutConflictError("Input changed. Refresh before taking control.")
+            session.revoked = True
+            if session.request.kind != "ddp":
+                for device in session.devices:
+                    self._audio_blocks[device, session.request.kind] = now
+            return session
+
+    def external(self, device: ManagedDevice) -> _Session | OneWaySession | None:
         with self._lock:
             return self._external.get(device)
 
@@ -273,7 +333,7 @@ class ControlCoordinator:
             if run.kind == "stream" and hasattr(run.worker, "yield_stream"):
                 run.worker.yield_stream(release_members={d.id for d in run.devices if d not in selected})
         if power_off:
-            visitors = {v for d in devices if (v := self.external(d)) and not isinstance(v, PixelSession)}
+            visitors = {v for d in devices if (v := self.external(d)) and not isinstance(v, OneWaySession)}
             for visitor in visitors:
                 sessions.append(visitor.request_off(selected))
         for done in sessions:
@@ -375,8 +435,8 @@ class ControlCoordinator:
             if len(visitors) != len(devices) or any(v is not visitor for v in visitors):
                 return {"mode": "mixed", "actions": [],
                         "owners": sorted({v.control_view(False)["owner_target_id"] for v in visitors})}, None
-            if isinstance(visitor, PixelSession):
-                return visitor.control_view(target_id == "device:" + visitor.device.id), None
+            if isinstance(visitor, OneWaySession):
+                return visitor.control_view(target_id == visitor.target_id and set(devices) == set(visitor.devices)), None
             exact = visitor.playback.matches(target_id, devices)
             return visitor.control_view(exact), visitor.playback.settings.style if exact else None
         if len(runs) != 1:

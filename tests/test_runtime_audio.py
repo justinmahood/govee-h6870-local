@@ -8,7 +8,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from wavefront.engine import AudioInput, EngineConfig, EngineRuntime
+from wavefront.engine import AudioInput, EngineConfig, EngineRuntime, LayoutConflictError
 from wavefront.engine.runtime import EngineNotRunningError
 from wavefront.rendering.audio_features import AudioState
 
@@ -24,6 +24,64 @@ class TestAudioInput(unittest.IsolatedAsyncioTestCase):
         await self.desk.command({"rgb": [20, 40, 60]})
         self.original = await self.desk.virtual_frame()
         self.audio = AudioState(playing=True, loudness=0.65, mids=0.8, album_colors=[(100, 20, 30)])
+
+    async def test_reclaim_automatic_audio_preserves_direct_playback_and_suppresses_fallback(self):
+        other = await self.engine.add_device(dict(driver="virtual", device_id="other", pixel_count=17))
+        outside = await self.engine.add_device(dict(driver="virtual", device_id="outside", pixel_count=9))
+        pair = await self.engine.assemble_display(name="Pair", member_ids=["desk", "other"])
+        key = pair.display_id
+        direct = await self.engine.start_display(key, revision=(await self.engine.display_catalog())["revision"],
+                                                 effect="3D: Rings")
+        async with asyncio.timeout(2):
+            while (await self.engine.playback_status())["state"] != "playing":
+                await asyncio.sleep(.01)
+        async with self.engine.audio_input("wled_audiosync") as feed:
+            await feed.push(self.audio)
+            owner = (await pair.snapshot())["control"]
+            self.assertEqual(owner["owner_target_id"], key)
+            self.assertEqual(owner["controller"], "wled_audiosync")
+            self.assertEqual(owner["actions"], ["take_control"])
+            self.assertEqual((await self.desk.snapshot())["control"]["actions"], [])
+            self.assertEqual((await self.engine.playback_status())["state"], "suspended")
+            guard = dict(control_session_id=owner["control_session_id"], if_control=owner["guard"])
+            with self.assertRaises(LayoutConflictError):
+                await self.engine.take_control(self.desk.display_id, **guard)
+            result = await self.engine.take_control(key, **guard)
+            self.assertEqual(result["departure"], "not_applicable")
+            for _ in range(5):
+                await feed.push(self.audio)
+                await asyncio.sleep(.035)
+            for target in (other, self.desk):
+                self.assertEqual((await target.snapshot())["control"]["playback_id"], direct["session_id"])
+            self.assertEqual((await outside.snapshot())["mode"], "music")
+            await feed.release()
+            await feed.push(self.audio)
+            fresh = (await pair.snapshot())["control"]
+            self.assertNotEqual(fresh["control_session_id"], guard["control_session_id"])
+            with self.assertRaises(LayoutConflictError):
+                await self.engine.take_control(key, **guard)
+        await asyncio.sleep(.1)
+        resumed = await self.engine.playback_status()
+        self.assertEqual((resumed["state"], resumed["session_id"]), ("playing", direct["session_id"]))
+
+    async def test_solo_reclaim_does_not_block_a_new_input_or_passive_modulation(self):
+        async with self.engine.audio_input() as feed, self.engine.audio_input("wled_audiosync") as wled:
+            await feed.push(self.audio)
+            owner = (await self.desk.snapshot())["control"]
+            await self.engine.take_control(self.desk.display_id, control_session_id=owner["control_session_id"],
+                                           if_control=owner["guard"])
+            await feed.push(self.audio)
+            self.assertEqual(await self.desk.virtual_frame(), self.original)
+            await wled.push(self.audio)
+            self.assertEqual((await self.desk.snapshot())["control"]["controller"], "wled_audiosync")
+            await wled.release()
+            await self.engine.start_display(self.desk.display_id,
+                revision=(await self.engine.display_catalog())["revision"], effect="Bass Pulse", inputs={"audio": "sendspin"})
+            await feed.push(self.audio)
+            async with asyncio.timeout(2):
+                while (await self.engine.playback_status())["state"] != "playing":
+                    await asyncio.sleep(.01)
+            self.assertEqual((await self.desk.snapshot())["control"]["mode"], "direct")
 
     async def test_sparse_live_sync_uses_display_clock_and_stops_on_release(self):
         await self._blocked_writer(assembled=True)

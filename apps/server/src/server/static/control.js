@@ -9,11 +9,14 @@ function takeControlRequest(control, target) {
 }
 
 function externalLabel(control) {
-  return control.execution === 'external_frames' ? 'DDP / Art-Net' : 'Music Assistant · ' + control.effect;
+  if (control.execution === 'external_frames') return 'DDP / Art-Net';
+  if (control.one_way) return control.controller === 'wled_audiosync' ? 'WLED AudioSync' : 'Sendspin';
+  return 'Music Assistant · ' + control.effect;
 }
 
 function takeControlMessage(result) {
   if (result.error) return result.error;
+  if (result.local === 'degraded') return 'Couldn’t restore ' + result.failed_members.join(', ') + '.';
   if (result.departure === 'unconfirmed') return 'You have control. Couldn’t confirm departure from Music Assistant.';
   return 'You have control.';
 }

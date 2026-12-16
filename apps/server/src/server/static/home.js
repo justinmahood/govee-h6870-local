@@ -504,6 +504,7 @@
       const count = visitor.device_ids?.length || 1;
       note = take && visitor.execution === 'external_frames' ?
         'Take control to ignore incoming frames until the sender goes quiet for three seconds.' :
+        take && visitor.one_way ? 'Take control to ignore this audio feed until the stream ends.' :
         take ? 'Take control to leave Music Assistant on ' + selected.name +
         (count > 1 ? ' (all ' + count + ' lights)' : '') + '. Any active effect will resume if still running.' :
         'Manage ' + (scope?.name || 'the full destination') + ' to take control.';
