@@ -79,6 +79,6 @@ python examples/standalone_engine.py
 | [Bridges](packages/bridges/README.md) | Add DDP, Art-Net, WLED and Sendspin to an embedded engine. |
 | [Server](apps/server/README.md) | Host the REST API, WebSockets and browser UI in the bundled application. |
 
-[Python examples](docs/PYTHON.md) · [HTTP and WebSocket API](docs/API.md) · [CLI tools](apps/cli/README.md) · [Architecture](docs/ARCHITECTURE.md) · [Contributing](CONTRIBUTING.md)
+[Python examples](docs/PYTHON.md) · [HTTP and WebSocket API](docs/API.md) · [CLI tools](apps/cli/README.md) · [Architecture](docs/ARCHITECTURE.md) · [Roadmap](docs/ROADMAP.md) · [Contributing](CONTRIBUTING.md)
 
 This is an unofficial community project. Govee does not sponsor or support it. [MIT license](LICENSE).
