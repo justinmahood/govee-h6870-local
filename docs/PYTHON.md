@@ -137,14 +137,14 @@ The DDP and Art-Net receiver shares one input and keeps packet assembly, univers
 
 ## Arm the speech visualizer
 
-Both device and display handles can temporarily select the Singing Tree visualizer for incoming Sendspin audio. Here, `room` is the display [created above](#devices-and-groups) and your application supplies `play_announcement()`. Arming alone sends no audio and needs no Home Assistant connection.
+Both device and display handles can temporarily select the Singing Tree visualizer for incoming Sendspin audio. Here, `tree` is the display [created above](#devices-and-displays) and your application supplies `play_announcement()`. Arming alone sends no audio and needs no Home Assistant connection.
 
 ```python
-announcement = await room.arm_speech("santa", ttl_s=25)
+announcement = await tree.arm_speech("santa", ttl_s=25)
 try:
     await play_announcement()
 finally:
-    await room.disarm_speech(token=announcement["token"])
+    await tree.disarm_speech(token=announcement["token"])
 ```
 
 A `SpeechActivation` pairs a detached `state` snapshot with an opaque `token`. Passing that token prevents late cleanup from ending a newer announcement. Omit it to clear the current override unconditionally. Disarming returns the resulting target snapshot. Tokens stay out of snapshots and events.
@@ -156,9 +156,9 @@ The lifetime defaults to 25 seconds and is clamped to 5–120 seconds. Unknown m
 Both device and display handles expose the current geometry without starting a calibration session or sending commands. The map includes the geometry source, LED coordinates rounded to four decimal places, and available camera metadata. For displays, the LEDs appear in member order, with a zero-based `strand_index` on each LED even for interleaved layouts. Changes to the returned dictionary stay local to the caller.
 
 ```python
-layout = await room.map_info()
+layout = await tree.map_info()
 print(layout["source"], layout["led_count"])
-xml = await room.export_xmodel()
+xml = await tree.export_xmodel()
 ```
 
 Save `xml` as a UTF-8 `.xmodel` file to import the layout into xLights. The exporter snapshots the original coordinates and name before building the XML, replacing characters that XML 1.0 disallows with the Unicode replacement character. Each call reads the target independently, so an edit between calls can change the exported layout.

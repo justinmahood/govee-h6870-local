@@ -102,3 +102,15 @@ class TestAreaUpgrade(unittest.TestCase):
         hue_upgrade.retire_area_devices(self.config)
         self.assertEqual(self.read("groups.json")[1]["offsets"], {})
         self.assertEqual(self.read("spaces.json")["spaces"][1]["placements"], {})
+
+    def test_rejects_malformed_v2_or_unknown_displays_version_without_fallback(self):
+        for bad in (
+            {"version": 2, "displays": []},
+            {"version": 2, "displays": [], "assemblies": {}},
+            {"version": 3, "displays": [], "assemblies": []},
+        ):
+            (self.root / "displays.json").write_text(json.dumps(bad))
+            with self.assertRaisesRegex(ValueError, r"Cannot upgrade this version of displays\.json"):
+                hue_upgrade.retire_area_devices(self.config)
+            for name, value in self.original.items():
+                self.assertEqual(self.read(name), value)

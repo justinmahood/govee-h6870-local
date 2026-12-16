@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 from threading import Lock
 
-from .config import atomic_write_json, atomic_write_text
+from .config import atomic_write_bytes, atomic_write_json
 from .display_assembly import validate_assembly_fields
 from .registration import slugify_id
 
@@ -59,6 +59,23 @@ def validate_unique(rows: list[dict]) -> None:
             owned[key] = row["name"]
 
 
+def _validate_assemblies(assemblies: object) -> list[dict]:
+    if not isinstance(assemblies, list):
+        raise ValueError("Expected a list of assemblies")
+    seen: set[str] = set()
+    for row in assemblies:
+        key = row.get("id") if isinstance(row, dict) else None
+        if not isinstance(key, str) or not key or slugify_id(key) != key or key in seen:
+            raise ValueError("Invalid or duplicate assembly ID")
+        seen.add(key)
+        ids = row.get("device_ids")
+        validate_assembly_fields(dict(name=row.get("name"), member_ids=ids,
+                                      arrangement=row.get("arrangement"), offsets=row.get("offsets")))
+        if len(set(ids)) != len(ids) or not isinstance(row.get("state"), dict):
+            raise ValueError("Invalid assembly members or settings")
+    return assemblies
+
+
 @dataclass(frozen=True, slots=True)
 class DisplayRecords:
     fixed: list[dict]
@@ -81,6 +98,7 @@ class DisplayFile:
         self.lock = Lock()
 
     def read(self) -> DisplayRecords:
+        source = self.path.name
         try:
             try:
                 original = self.path.read_bytes()
@@ -95,6 +113,7 @@ class DisplayFile:
             validate_unique(fixed)
             if data["version"] == 1:
                 try:
+                    source = self.legacy_path.name
                     legacy = json.loads(self.legacy_path.read_bytes())
                 except FileNotFoundError:
                     return DisplayRecords(fixed, [], original=original)
@@ -103,38 +122,32 @@ class DisplayFile:
                 # DeviceManager normalizes old rows, names and preferences
                 # before the first write, using the original startup rules.
                 return DisplayRecords(fixed, legacy, legacy=True, original=original)
-            assemblies = data.get("assemblies")
-            if not isinstance(assemblies, list):
-                raise ValueError("Expected a list of assemblies")
-            seen = set()
-            for row in assemblies:
-                key = row.get("id") if isinstance(row, dict) else None
-                if not isinstance(key, str) or not key or slugify_id(key) != key or key in seen:
-                    raise ValueError("Invalid or duplicate assembly ID")
-                seen.add(key)
-                ids = row.get("device_ids")
-                validate_assembly_fields(dict(name=row.get("name"), member_ids=ids,
-                                              arrangement=row.get("arrangement"), offsets=row.get("offsets")))
-                if len(set(ids)) != len(ids) or not isinstance(row.get("state"), dict):
-                    raise ValueError("Invalid assembly members or settings")
+            assemblies = _validate_assemblies(data.get("assemblies"))
             return DisplayRecords(fixed, assemblies)
         except (ValueError, RecursionError) as exc:
-            _LOGGER.warning("Cannot read display catalog %s: %s", self.path.name, exc)
-            raise OSError("Cannot read displays.json") from exc
+            _LOGGER.warning("Cannot read display catalog %s: %s", source, exc)
+            raise OSError(f"Cannot read {source}") from exc
 
     def write(self, *, fixed: list[dict] | None = None, assemblies: list[dict] | None = None) -> None:
         current = self.read()
         if current.legacy and assemblies is None:
             raise OSError("Restart to finish upgrading legacy displays")
+        if fixed is None:
+            next_fixed = current.fixed
+        else:
+            if not isinstance(fixed, list):
+                raise ValueError("Expected a list of displays")
+            next_fixed = [fixed_definition(row) for row in fixed]
+            validate_unique(next_fixed)
+        next_assemblies = current.assemblies if assemblies is None else _validate_assemblies(assemblies)
         if current.original is not None:
             # A failed catalog replacement can retry using the same backup.
             backup = self.path.with_name("displays.v1.json")
             try:
-                atomic_write_text(backup, current.original.decode("utf-8"), overwrite=False)
+                atomic_write_bytes(backup, current.original, overwrite=False)
             except FileExistsError:
                 if backup.read_bytes() != current.original:
                     raise OSError("A different displays.v1.json backup already exists")
         atomic_write_json(self.path, {
-            "version": 2, "displays": current.fixed if fixed is None else fixed,
-            "assemblies": current.assemblies if assemblies is None else assemblies,
+            "version": 2, "displays": next_fixed, "assemblies": next_assemblies,
         })
