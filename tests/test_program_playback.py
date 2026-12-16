@@ -95,6 +95,7 @@ class TestProgramPlayback(unittest.IsolatedAsyncioTestCase):
         self.room_id = "space:" + saved["space_id"]
         channel = await self.enterAsyncContext(self.engine.target_audio_input(self.room_id))
         self.clock = self.enterContext(patch("wavefront.engine.playback.time"))
+        self.enterContext(patch("wavefront.engine.target_audio.time", self.clock))
         self.clock.monotonic.return_value = 100.
         self.restores = [self.enterContext(patch.object(d._output, "set_rgb", wraps=d._output.set_rgb))
                          for d in self.engine.manager.ordered_devices()]
@@ -113,6 +114,12 @@ class TestProgramPlayback(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(row["session_id"], self.original)
         return channel
 
+    async def advance_with_music(self, channel, until):
+        # Keep the destination's audio fresh as the interrupted show ages.
+        while self.clock.monotonic.return_value < until:
+            self.clock.monotonic.return_value += 1.
+            await channel.push(AudioState(playing=True))
+
     async def test_reclaim_mid_show_keeps_original_time_and_device_returns(self):
         await self.check_mid_show_reclaim(strip=True)
 
@@ -124,7 +131,7 @@ class TestProgramPlayback(unittest.IsolatedAsyncioTestCase):
         owner = channel.status()["control"]
         await self.spot.command({"brightness": 40})
         self.levels[-1] = 40
-        self.clock.monotonic.return_value = 116.
+        await self.advance_with_music(channel, 116.)
         counts = (await self.engine.playback_status())["frames"]
         await self.engine.take_control(self.room_id, control_session_id=owner["control_session_id"],
                                        if_control=owner["guard"])
@@ -140,7 +147,7 @@ class TestProgramPlayback(unittest.IsolatedAsyncioTestCase):
 
     async def test_expired_show_cannot_resume_on_natural_release(self):
         channel = await self.interrupt()
-        self.clock.monotonic.return_value = 130.
+        await self.advance_with_music(channel, 130.)
         await self.wait(lambda row: row["state"] == "stopped")
         self.assertEqual(channel.status()["state"], "playing")
         self.assertFalse(any(r.called for r in self.restores))
