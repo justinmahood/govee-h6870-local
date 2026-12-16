@@ -321,6 +321,33 @@ class WavefrontClient:
             self._notify_all()
         return data
 
+    async def async_take_control(self, key: str) -> dict[str, Any]:
+        """Take only the named destination observed by this HA client."""
+        if key in self.spaces:
+            members = self.spaces[key]["member_ids"]
+            observed = [self.displays.get(device_display_id(k), {}).get("control") or {} for k in members]
+            sessions = {c.get("control_session_id") for c in observed}
+            if len(sessions) != 1 or None in sessions or any(c.get("owner_target_id") != key for c in observed):
+                raise HomeAssistantError(f"No external session on the whole of {key}")
+            # Member snapshots deliberately carry no permission for their parent.
+            info = await self.async_read_info()
+            control = next((v for v in info.get("external_controls", ())
+                            if v.get("control_session_id") in sessions and set(v["device_ids"]) == set(members)), {})
+        else:
+            control = self.displays.get(key, {}).get("control") or {}
+        if (control.get("owner_target_id") != key or "take_control" not in control.get("actions", ())
+                or not control.get("guard") or not control.get("control_session_id")):
+            raise HomeAssistantError(f"Select the active destination {control.get('owner_target_id') or key}")
+        result = await self._async_post_json("/api/control/take", {
+            "target_id": key, "control_session_id": control["control_session_id"], "if_control": control["guard"],
+        })
+        if (result.get("local") != "reclaimed" or result.get("target_id") != key
+                or result.get("control_session_id") != control["control_session_id"]):
+            raise HomeAssistantError(result.get("error") or f"Could not verify control of {key}")
+        if result.get("departure") == "unconfirmed":
+            _LOGGER.warning("You have control of %s. Could not confirm departure from Music Assistant", key)
+        return result
+
     async def async_stop_effects(self, targets: list[dict[str, str]]) -> None:
         data = await self._async_post_json("/api/control/stop", {"targets": targets})
         results = data.get("results")

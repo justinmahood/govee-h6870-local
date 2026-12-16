@@ -507,6 +507,35 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(stopped["control"]["mode"], "idle")
                     self.assertEqual(stopped["light_state"]["brightness"], 42)
 
+    async def test_take_control_requires_one_exact_destination_and_never_follows_a_replacement(self):
+        from homeassistant.exceptions import HomeAssistantError
+        from custom_components.wavefront import _async_take_control, dr, er
+        from custom_components.wavefront.const import DOMAIN
+
+        key = "device:lamp"
+        owner = dict(mode="external", owner_target_id=key, actions=["take_control"],
+                     guard="guard", control_session_id="session")
+        client = self.make_client(devices=[{"id": "lamp", "control": owner}])
+        client._async_post_json = unittest.mock.AsyncMock(return_value=dict(
+            target_id=key, local="reclaimed", control_session_id="session", departure="not_applicable"))
+        hass = unittest.mock.Mock(data={DOMAIN: {"entry": client}})
+        with patch.object(dr, "async_get"), patch.object(er, "async_get"):
+            for data in ({}, {"entity_id": []}, {"area_id": "room"}, {"device_id": ["a", "b"]}):
+                with self.assertRaises(HomeAssistantError):
+                    await _async_take_control(hass, unittest.mock.Mock(data=data))
+            client._async_post_json.assert_not_called()
+            await _async_take_control(hass, unittest.mock.Mock(data={"device_id": key}))
+        client._async_post_json.assert_awaited_once_with("/api/control/take", dict(
+            target_id=key, if_control="guard", control_session_id="session"))
+        client.displays[key]["control"] = dict(owner, owner_target_id="space:room", guard=None, actions=[])
+        client.spaces["space:room"] = {"member_ids": ["lamp"]}
+        client.async_read_info = unittest.mock.AsyncMock(return_value={"external_controls": [
+            dict(owner, owner_target_id="space:room", device_ids=["lamp"], control_session_id="new")]})
+        for target in (key, "space:room"):
+            with self.assertRaises(HomeAssistantError):
+                await client.async_take_control(target)
+        self.assertEqual(client._async_post_json.await_count, 1)
+
     async def test_stop_broadcast_skips_other_names_for_the_same_outputs(self):
         from custom_components.wavefront import _async_dispatch_targets
         from custom_components.wavefront.const import DOMAIN
@@ -1024,7 +1053,7 @@ class TestDisplayRegistry(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(app["panel_title"], manifest["name"])
         self.assertEqual(self.client.hub_identifier, ("wavefront", f"engine_{self.entry.entry_id}"))
         actions = yaml.safe_load((component / "services.yaml").read_text())
-        self.assertEqual(set(actions), {"play_scene", "play_custom_scene", "discover", "stop_effect", "speak"})
+        self.assertEqual(set(actions), {"play_scene", "play_custom_scene", "discover", "stop_effect", "take_control", "speak"})
         for name, action in actions.items():
             self.assertTrue(self.hass.services.has_service("wavefront", name))
             if name != "discover":

@@ -17,5 +17,6 @@ PLATFORMS: list[Platform] = [
 SERVICE_PLAY_SCENE = "play_scene"
 SERVICE_PLAY_CUSTOM_SCENE = "play_custom_scene"
 SERVICE_STOP_EFFECT = "stop_effect"
+SERVICE_TAKE_CONTROL = "take_control"
 SERVICE_DISCOVER = "discover"
 SERVICE_SPEAK = "speak"
