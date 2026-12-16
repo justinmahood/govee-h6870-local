@@ -7,12 +7,12 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from govee_h6870.bridges.sendspin import SendspinVisualizerBridge
-from govee_h6870.bridges.wled import WledBridge
-from govee_h6870.effects.audio import AudioState
-from govee_h6870.engine.arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
-from govee_h6870.engine.device_manager import DeviceManager
-from govee_h6870.protocol import LED_COUNT
+from wavefront.bridges.sendspin import SendspinVisualizerBridge
+from wavefront.bridges.wled import WledBridge
+from wavefront.effects.audio import AudioState
+from wavefront.engine.arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
+from wavefront.engine.device_manager import DeviceManager
+from wavefront.protocol import LED_COUNT
 
 FRAME = [(10, 20, 30)] * LED_COUNT
 
@@ -52,8 +52,8 @@ class TestSourcePolicy(unittest.TestCase):
 class TestMusicRouting(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        clients = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
-        self.enterContext(patch("govee_h6870._h6870_output.time.sleep"))
+        clients = self.enterContext(patch("wavefront.engine.builtin_drivers.GoveeLanClient"))
+        self.enterContext(patch("wavefront._h6870_output.time.sleep"))
         self.clients = [Mock(), Mock(), Mock()]
         for client in self.clients:
             client.get_status.return_value = {"onOff": 1}
@@ -118,7 +118,7 @@ class TestMusicRouting(unittest.TestCase):
         bridge._audiosync_last_rx = time.monotonic()
         with (
             patch.object(self.left, "push_display_frame", return_value=False),
-            patch("govee_h6870.bridges.wled.asyncio.sleep", side_effect=lambda _: setattr(bridge, "_stop", True)),
+            patch("wavefront.bridges.wled.asyncio.sleep", side_effect=lambda _: setattr(bridge, "_stop", True)),
         ):
             asyncio.run(bridge._audiosync_render_loop())
         self.assertEqual(self.left._owner, "wled_audiosync")

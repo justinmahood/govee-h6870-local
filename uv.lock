@@ -12,12 +12,12 @@ supported-markers = [
 
 [manifest]
 members = [
-    "govee-h6870",
-    "govee-h6870-bridges",
     "govee-h6870-control",
-    "govee-h6870-engine",
-    "govee-h6870-rendering",
     "hue-area-control",
+    "wavefront",
+    "wavefront-bridges",
+    "wavefront-engine",
+    "wavefront-rendering",
 ]
 
 [[package]]
@@ -614,98 +614,6 @@ wheels = [
 ]
 
 [[package]]
-name = "govee-h6870"
-version = "0.3.6"
-source = { editable = "." }
-
-[package.optional-dependencies]
-all = [
-    { name = "aiohttp" },
-    { name = "aiosendspin" },
-    { name = "bleak" },
-    { name = "cryptography" },
-    { name = "hue-entertainment" },
-    { name = "zeroconf" },
-]
-ble = [
-    { name = "bleak" },
-    { name = "cryptography" },
-]
-hue = [
-    { name = "hue-entertainment" },
-]
-sendspin = [
-    { name = "aiosendspin" },
-]
-server = [
-    { name = "aiohttp" },
-    { name = "zeroconf" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "build" },
-    { name = "govee-h6870", extra = ["server"] },
-    { name = "pytest" },
-    { name = "setuptools" },
-    { name = "wheel" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "aiohttp", marker = "extra == 'all'", specifier = ">=3.9,<4.0" },
-    { name = "aiohttp", marker = "extra == 'server'", specifier = ">=3.9,<4.0" },
-    { name = "aiosendspin", marker = "extra == 'all'", specifier = ">=13.0.0,<14.0" },
-    { name = "aiosendspin", marker = "extra == 'sendspin'", specifier = ">=13.0.0,<14.0" },
-    { name = "bleak", marker = "extra == 'all'", specifier = ">=0.22" },
-    { name = "bleak", marker = "extra == 'ble'", specifier = ">=0.22" },
-    { name = "cryptography", marker = "extra == 'all'", specifier = ">=42.0" },
-    { name = "cryptography", marker = "extra == 'ble'", specifier = ">=42.0" },
-    { name = "hue-entertainment", marker = "extra == 'all'", specifier = ">=0.7,<0.8" },
-    { name = "hue-entertainment", marker = "extra == 'hue'", specifier = ">=0.7,<0.8" },
-    { name = "zeroconf", marker = "extra == 'all'", specifier = ">=0.131.0" },
-    { name = "zeroconf", marker = "extra == 'server'", specifier = ">=0.131.0" },
-]
-provides-extras = ["server", "sendspin", "hue", "ble", "all"]
-
-[package.metadata.requires-dev]
-dev = [
-    { name = "build" },
-    { name = "govee-h6870", extras = ["server"] },
-    { name = "pytest", specifier = ">=8" },
-    { name = "setuptools", specifier = ">=77" },
-    { name = "wheel" },
-]
-
-[[package]]
-name = "govee-h6870-bridges"
-version = "0.2.1"
-source = { editable = "packages/bridges" }
-dependencies = [
-    { name = "govee-h6870-engine" },
-    { name = "govee-h6870-rendering" },
-]
-
-[package.optional-dependencies]
-sendspin = [
-    { name = "aiosendspin" },
-]
-server = [
-    { name = "aiohttp" },
-    { name = "zeroconf" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "aiohttp", marker = "extra == 'server'", specifier = ">=3.9,<4.0" },
-    { name = "aiosendspin", marker = "extra == 'sendspin'", specifier = ">=13.0.0,<14.0" },
-    { name = "govee-h6870-engine", editable = "packages/engine" },
-    { name = "govee-h6870-rendering", editable = "packages/rendering" },
-    { name = "zeroconf", marker = "extra == 'server'", specifier = ">=0.131.0" },
-]
-provides-extras = ["server", "sendspin"]
-
-[[package]]
 name = "govee-h6870-control"
 version = "0.1.0"
 source = { editable = "packages/govee-h6870-control" }
@@ -722,31 +630,6 @@ requires-dist = [
     { name = "cryptography", marker = "extra == 'ble'", specifier = ">=42.0" },
 ]
 provides-extras = ["ble"]
-
-[[package]]
-name = "govee-h6870-engine"
-version = "0.2.1"
-source = { editable = "packages/engine" }
-dependencies = [
-    { name = "govee-h6870-rendering" },
-]
-
-[package.optional-dependencies]
-h6870 = [
-    { name = "govee-h6870-control" },
-]
-
-[package.metadata]
-requires-dist = [
-    { name = "govee-h6870-control", marker = "extra == 'h6870'", editable = "packages/govee-h6870-control" },
-    { name = "govee-h6870-rendering", editable = "packages/rendering" },
-]
-provides-extras = ["h6870"]
-
-[[package]]
-name = "govee-h6870-rendering"
-version = "0.1.4"
-source = { editable = "packages/rendering" }
 
 [[package]]
 name = "hue-area-control"
@@ -1324,6 +1207,123 @@ sdist = { url = "https://files.pythonhosted.org/packages/f6/cc/6253133b5bb138fc3
 wheels = [
     { url = "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl", hash = "sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8", size = 45571, upload-time = "2026-07-02T08:40:04.659Z" },
 ]
+
+[[package]]
+name = "wavefront"
+version = "0.3.6"
+source = { editable = "." }
+
+[package.optional-dependencies]
+all = [
+    { name = "aiohttp" },
+    { name = "aiosendspin" },
+    { name = "bleak" },
+    { name = "cryptography" },
+    { name = "hue-entertainment" },
+    { name = "zeroconf" },
+]
+ble = [
+    { name = "bleak" },
+    { name = "cryptography" },
+]
+hue = [
+    { name = "hue-entertainment" },
+]
+sendspin = [
+    { name = "aiosendspin" },
+]
+server = [
+    { name = "aiohttp" },
+    { name = "zeroconf" },
+]
+
+[package.dev-dependencies]
+dev = [
+    { name = "build" },
+    { name = "pytest" },
+    { name = "setuptools" },
+    { name = "wavefront", extra = ["server"] },
+    { name = "wheel" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "aiohttp", marker = "extra == 'all'", specifier = ">=3.9,<4.0" },
+    { name = "aiohttp", marker = "extra == 'server'", specifier = ">=3.9,<4.0" },
+    { name = "aiosendspin", marker = "extra == 'all'", specifier = ">=13.0.0,<14.0" },
+    { name = "aiosendspin", marker = "extra == 'sendspin'", specifier = ">=13.0.0,<14.0" },
+    { name = "bleak", marker = "extra == 'all'", specifier = ">=0.22" },
+    { name = "bleak", marker = "extra == 'ble'", specifier = ">=0.22" },
+    { name = "cryptography", marker = "extra == 'all'", specifier = ">=42.0" },
+    { name = "cryptography", marker = "extra == 'ble'", specifier = ">=42.0" },
+    { name = "hue-entertainment", marker = "extra == 'all'", specifier = ">=0.7,<0.8" },
+    { name = "hue-entertainment", marker = "extra == 'hue'", specifier = ">=0.7,<0.8" },
+    { name = "zeroconf", marker = "extra == 'all'", specifier = ">=0.131.0" },
+    { name = "zeroconf", marker = "extra == 'server'", specifier = ">=0.131.0" },
+]
+provides-extras = ["server", "sendspin", "hue", "ble", "all"]
+
+[package.metadata.requires-dev]
+dev = [
+    { name = "build" },
+    { name = "pytest", specifier = ">=8" },
+    { name = "setuptools", specifier = ">=77" },
+    { name = "wavefront", extras = ["server"] },
+    { name = "wheel" },
+]
+
+[[package]]
+name = "wavefront-bridges"
+version = "0.2.1"
+source = { editable = "packages/bridges" }
+dependencies = [
+    { name = "wavefront-engine" },
+    { name = "wavefront-rendering" },
+]
+
+[package.optional-dependencies]
+sendspin = [
+    { name = "aiosendspin" },
+]
+server = [
+    { name = "aiohttp" },
+    { name = "zeroconf" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "aiohttp", marker = "extra == 'server'", specifier = ">=3.9,<4.0" },
+    { name = "aiosendspin", marker = "extra == 'sendspin'", specifier = ">=13.0.0,<14.0" },
+    { name = "wavefront-engine", editable = "packages/engine" },
+    { name = "wavefront-rendering", editable = "packages/rendering" },
+    { name = "zeroconf", marker = "extra == 'server'", specifier = ">=0.131.0" },
+]
+provides-extras = ["server", "sendspin"]
+
+[[package]]
+name = "wavefront-engine"
+version = "0.2.1"
+source = { editable = "packages/engine" }
+dependencies = [
+    { name = "wavefront-rendering" },
+]
+
+[package.optional-dependencies]
+h6870 = [
+    { name = "govee-h6870-control" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "govee-h6870-control", marker = "extra == 'h6870'", editable = "packages/govee-h6870-control" },
+    { name = "wavefront-rendering", editable = "packages/rendering" },
+]
+provides-extras = ["h6870"]
+
+[[package]]
+name = "wavefront-rendering"
+version = "0.1.4"
+source = { editable = "packages/rendering" }
 
 [[package]]
 name = "wheel"

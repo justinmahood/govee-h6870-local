@@ -13,7 +13,7 @@ import time
 if __spec__ is None:
     sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
-from govee_h6870.protocol import (
+from wavefront.protocol import (
     GoveeLanClient,
     build_ble_frame,
     build_razer_arm,

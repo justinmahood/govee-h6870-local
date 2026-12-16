@@ -19,9 +19,9 @@ sys.path.insert(0, str(ROOT))
 
 from aiohttp import WSCloseCode, WSMsgType, web
 from aiohttp.test_utils import AioHTTPTestCase
-from govee_h6870.devices import CalibrationLayout, DeviceCapabilities
-from govee_h6870.effects.calibration import CalibrationGeometry
-from govee_h6870.effects.mapper_sfm import (
+from wavefront.devices import CalibrationLayout, DeviceCapabilities
+from wavefront.effects.calibration import CalibrationGeometry
+from wavefront.effects.mapper_sfm import (
     RB_COLORS,
     SYMBOL_COLORS,
     SYNC_GREEN,
@@ -31,17 +31,17 @@ from govee_h6870.effects.mapper_sfm import (
     _expand_keyframes_to_physical,
     solve_sfm_keyframes,
 )
-from govee_h6870.effects.spatial import (
+from wavefront.effects.spatial import (
     LED_COUNT,
     RAZER_COUNT,
     compose_unified_points,
     generate_cone_spiral,
 )
-from govee_h6870.engine import DisplayLayout, DriverRegistry, EngineRuntime, RuntimeConfig
-from govee_h6870.engine.camera_map import replay_path
-from govee_h6870.engine.survey import survey_file
-from govee_h6870.outputs import VirtualDriver
-from govee_h6870.server import KEY_MANAGER, KEY_RUNTIME, create_app
+from wavefront.engine import DisplayLayout, DriverRegistry, EngineRuntime, RuntimeConfig
+from wavefront.engine.camera_map import replay_path
+from wavefront.engine.survey import survey_file
+from wavefront.outputs import VirtualDriver
+from wavefront.server import KEY_MANAGER, KEY_RUNTIME, create_app
 from scripts.benchmark_mapper import (
     _false_corrections,
     placement_errors,
@@ -378,7 +378,7 @@ class TestMixedLiveScan(unittest.IsolatedAsyncioTestCase):
             auto_discover=False, data_dir=Path(self.enterContext(tempfile.TemporaryDirectory())),
             devices=[{"ip": "192.0.2.10"}, {"device_id": "wall", "driver": "panel"}],
         )
-        self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient", _FakeClient))
+        self.enterContext(patch("wavefront.engine.builtin_drivers.GoveeLanClient", _FakeClient))
         async with EngineRuntime(config, drivers=registry) as runtime:
             target = await runtime.assemble_display(name="Mixed", member_ids=list(runtime.devices))
             cone = generate_cone_spiral(LED_COUNT)
@@ -415,7 +415,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
             self.controllers[ip] = _FakeClient(ip)
             return self.controllers[ip]
 
-        self._patch = patch("govee_h6870.engine.builtin_drivers.GoveeLanClient", connect)
+        self._patch = patch("wavefront.engine.builtin_drivers.GoveeLanClient", connect)
         self._patch.start()
         opts = {
             "devices": [
@@ -446,7 +446,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
         url = f"/api/devices/{dev.id}/map/replay"
         self.assertEqual((await self.client.get(url)).status, 404)
         target = self.app[KEY_RUNTIME].devices[dev.id]
-        with patch("govee_h6870.engine.live_calibration.solve_sfm_keyframes", side_effect=ValueError("bad walk")):
+        with patch("wavefront.engine.live_calibration.solve_sfm_keyframes", side_effect=ValueError("bad walk")):
             async with target.live_calibration() as scan:
                 for burst in range(2):
                     scan.submit_keyframe([{"index": i, "u": i / 10, "v": 0.4} for i in range(8)], burst=burst)
@@ -568,7 +568,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
 
             with (
                 self.subTest(operation=operation),
-                patch("govee_h6870.engine.live_calibration.solve_sfm_keyframes", solve),
+                patch("wavefront.engine.live_calibration.solve_sfm_keyframes", solve),
                 patch.object(web.WebSocketResponse, "send_json", paused),
             ):
                 async with self.client.ws_connect("/ws/mapper", compress=15) as ws, asyncio.timeout(5):
@@ -610,7 +610,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
 
             with (
                 self.assertNoLogs("aiohttp.server", level="ERROR"),
-                patch("govee_h6870.engine.live_calibration.solve_sfm_keyframes", solve),
+                patch("wavefront.engine.live_calibration.solve_sfm_keyframes", solve),
                 patch.object(web.WebSocketResponse, "send_json", record),
             ):
                 async with self.client.ws_connect("/ws/mapper") as ws, asyncio.timeout(5):
@@ -689,7 +689,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
             resume.wait(5)
             return {"leds": [{"x": 1, "y": 2, "z": 3}] * count}
 
-        with patch("govee_h6870.engine.live_calibration.solve_sfm_keyframes", delayed):
+        with patch("wavefront.engine.live_calibration.solve_sfm_keyframes", delayed):
             async with self.client.ws_connect("/ws/mapper") as ws, asyncio.timeout(4):
                 try:
                     await ws.send_json({"type": "start", "device_id": device.id})
@@ -713,7 +713,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
                     self.subTest(caps=caps),
                     patch.object(dev._output, "capabilities", caps),
                     patch.object(dev, "mapper_show_colors") as write,
-                    patch("govee_h6870.engine.device_manager.triangulate_captures") as solve,
+                    patch("wavefront.engine.device_manager.triangulate_captures") as solve,
                 ):
                     await ws.send_json({"type": "start", "device_id": dev.id})
                     message = await ws.receive_json(timeout=2)
@@ -737,7 +737,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
             return {"leds": [{"x": 1, "y": 2, "z": 3}] * count}
 
         with (
-            patch("govee_h6870.engine.live_calibration.solve_sfm_keyframes", side_effect=solve) as solver,
+            patch("wavefront.engine.live_calibration.solve_sfm_keyframes", side_effect=solve) as solver,
             patch.object(dev, "mapper_save_result", wraps=dev.mapper_save_result) as save,
         ):
             async with self.client.ws_connect("/ws/mapper") as ws:
@@ -766,7 +766,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
                 return {"source": "old"}
             return {"source": "new"}
 
-        with patch("govee_h6870.engine.live_calibration.solve_sfm_keyframes", side_effect=solve):
+        with patch("wavefront.engine.live_calibration.solve_sfm_keyframes", side_effect=solve):
             async with self.client.ws_connect("/ws/mapper") as ws:
                 try:
                     for dev in (first, second):
@@ -795,7 +795,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
             release.wait(8)
             return {"leds": [{"x": 7, "y": 8, "z": 9}] * count}
 
-        with patch("govee_h6870.engine.live_calibration.solve_sfm_keyframes", side_effect=solve):
+        with patch("wavefront.engine.live_calibration.solve_sfm_keyframes", side_effect=solve):
             async with self.client.ws_connect("/ws/mapper") as ws:
                 await ws.send_json({"type": "start", "display_id": display.display_id})
                 self.assertEqual((await self._next_result(ws))["type"], "started")

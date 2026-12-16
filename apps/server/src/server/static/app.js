@@ -37,7 +37,7 @@
   let speechOptions = { available: false, tts_entities: [], media_players: [], moods: ['cheerful', 'santa', 'mischievous', 'surprised', 'sleepy'], prefs: {} };
   let liveMapper = null;
 
-  // Curated palette RGB previews matching govee_h6870/scenes/catalog.py
+  // Curated palette RGB previews matching wavefront/scenes/catalog.py
   const PALETTE_SWATCHES = {
     'Default': null,
     'Christmas Classic': ['#ff100a', '#0adc23', '#ffaf19', '#ffebbe'],
@@ -1325,7 +1325,7 @@
     const sel = $('selTalkSpeaker');
     const hint = $('talkHint');
     if (!speechOptions.available) {
-      hint.textContent = speechOptions.error || 'Home Assistant API not available in standalone mode. Use the govee_h6870.speak service in Home Assistant.';
+      hint.textContent = speechOptions.error || 'Home Assistant API not available in standalone mode. Use the wavefront.speak action in Home Assistant.';
       return;
     }
     const chosen = (speechOptions.media_players || []).find(p => p.entity_id === sel.value);

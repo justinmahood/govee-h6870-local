@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "govee-h6870-bridges"
+name = "wavefront-bridges"
 version = "0.2.1"
 description = "DDP, Art-Net, WLED and Sendspin inputs for the standalone lighting engine"
 readme = "README.md"
@@ -11,8 +11,8 @@ license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
 dependencies = [
-    "govee-h6870-engine>=0.2.1,<0.3",
-    "govee-h6870-rendering>=0.1.0,<0.2",
+    "wavefront-engine>=0.2.1,<0.3",
+    "wavefront-rendering>=0.1.0,<0.2",
 ]
 
 [project.optional-dependencies]
@@ -27,4 +27,4 @@ where = ["src"]
 namespaces = false
 
 [tool.setuptools.package-data]
-govee_h6870_bridges = ["py.typed"]
+wavefront_bridges = ["py.typed"]

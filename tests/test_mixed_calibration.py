@@ -7,15 +7,15 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from govee_h6870.engine import CalibrationLayout, DeviceCapabilities, DriverRegistry, EngineRuntime, RuntimeConfig
-from govee_h6870.outputs import VirtualDriver
+from wavefront.engine import CalibrationLayout, DeviceCapabilities, DriverRegistry, EngineRuntime, RuntimeConfig
+from wavefront.outputs import VirtualDriver
 
 
 class TestMixedCalibration(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        self.client = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient")).return_value
+        self.client = self.enterContext(patch("wavefront.engine.builtin_drivers.GoveeLanClient")).return_value
         self.client.get_status.return_value = {"onOff": 0}
-        self.enterContext(patch("govee_h6870._h6870_output.time.sleep"))
+        self.enterContext(patch("wavefront._h6870_output.time.sleep"))
         self.config = RuntimeConfig(
             data_dir=Path(self.enterContext(tempfile.TemporaryDirectory())), auto_discover=False,
             devices=[{"driver": "panel", "device_id": "strip"}, {"ip": "192.0.2.10", "device_id": "tree"}],

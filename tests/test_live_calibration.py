@@ -7,16 +7,16 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.engine import (
+from wavefront.engine import (
     CalibrationLayout, DeviceCapabilities, DisplayLayout, DriverRegistry, EngineConfig, EngineRuntime,
     LayoutConflictError, LiveCalibrationSession,
 )
-from govee_h6870.engine.camera_map import replay_path
-from govee_h6870.effects.mapper_sfm import CameraPathError
-from govee_h6870.outputs import VirtualDriver
-from govee_h6870.protocol import LED_COUNT, RAZER_COUNT
+from wavefront.engine.camera_map import replay_path
+from wavefront.effects.mapper_sfm import CameraPathError
+from wavefront.outputs import VirtualDriver
+from wavefront.protocol import LED_COUNT, RAZER_COUNT
 
-SOLVER = "govee_h6870.engine.live_calibration.solve_sfm_keyframes"
+SOLVER = "wavefront.engine.live_calibration.solve_sfm_keyframes"
 
 
 def solved(*_args, count, **_kwargs):
@@ -33,7 +33,7 @@ async def next_event(scan, kind):
 
 class TestLiveCalibration(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        client = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
+        client = self.enterContext(patch("wavefront.engine.builtin_drivers.GoveeLanClient"))
         client.return_value.get_status.return_value = {"onOff": 0}
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.engine = await self.enterAsyncContext(EngineRuntime(EngineConfig(
@@ -267,7 +267,7 @@ class TestLiveCalibration(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.device.map_file.exists())
         with (
             patch.object(driver, "capabilities", driver.capabilities),
-            patch("govee_h6870.engine.device_manager.triangulate_captures", change_layout),
+            patch("wavefront.engine.device_manager.triangulate_captures", change_layout),
             self.assertRaisesRegex(ValueError, "changed during solve"),
         ):
             await self.left.solve_calibration()
@@ -355,7 +355,7 @@ class TestLiveCalibration(unittest.IsolatedAsyncioTestCase):
             with (
                 patch(SOLVER, solved),
                 patch.object(self.device._output, "set_brightness", side_effect=OSError("offline")),
-                self.assertLogs("govee_h6870.engine.live_calibration", level="WARNING"),
+                self.assertLogs("wavefront.engine.live_calibration", level="WARNING"),
             ):
                 saved = await scan.finish()
             self.assertEqual(saved["led_count"], LED_COUNT)

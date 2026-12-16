@@ -9,8 +9,8 @@ from unittest.mock import patch
 from aiohttp import WSCloseCode, WSMsgType, web
 from aiohttp.test_utils import AioHTTPTestCase
 
-from govee_h6870.engine import EngineConfig, RuntimeTarget
-from govee_h6870.server import KEY_RUNTIME, create_app, runtime_errors
+from wavefront.engine import EngineConfig, RuntimeTarget
+from wavefront.server import KEY_RUNTIME, create_app, runtime_errors
 
 if __package__:
     from .lock_helpers import pause_before_first_lock
@@ -126,7 +126,7 @@ class TestServerShutdown(AioHTTPTestCase):
 
     async def test_mapper_on_capable_device_and_display(self):
         engine = self.app[KEY_RUNTIME]
-        client = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
+        client = self.enterContext(patch("wavefront.engine.builtin_drivers.GoveeLanClient"))
         client.return_value.get_status.return_value = {"onOff": 0}
         strand = await engine.add_lan_address("192.0.2.1")
         display = await engine.assemble_display(name="Room", member_ids=[strand.id])
@@ -245,7 +245,7 @@ class TestServerShutdown(AioHTTPTestCase):
             self.assertTrue(release.wait(5))
             return "<custommodel/>"
 
-        with patch("govee_h6870.engine.runtime.export_xlights_xml", export):
+        with patch("wavefront.engine.runtime.export_xlights_xml", export):
             request = asyncio.create_task(self.client.get(path + "/xmodel"))
             try:
                 self.assertTrue(await asyncio.to_thread(entered.wait, 2))
@@ -298,7 +298,7 @@ class TestServerShutdown(AioHTTPTestCase):
 
     async def test_discover_uses_runtime_and_keeps_the_full_inventory(self):
         engine = self.app[KEY_RUNTIME]
-        with patch("govee_h6870.engine.builtin_drivers.discover", return_value=[]) as scan:
+        with patch("wavefront.engine.builtin_drivers.discover", return_value=[]) as scan:
             response = await self.client.post("/api/discover")
             self.assertEqual(await response.json(), {"devices": await engine.list_devices()})
             scan.assert_called_once_with(timeout=2.5)

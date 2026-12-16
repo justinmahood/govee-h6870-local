@@ -9,19 +9,19 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from govee_h6870.engine.inventory import read_inventory
-from govee_h6870.devices import DeviceCapabilities
-from govee_h6870.effects.audio import AudioState, DEFAULT_VISUALIZER
-from govee_h6870.engine.device_manager import DeviceManager
-from govee_h6870.engine.display_definition import DisplayDefinition, OutputMap, _sanitize_offsets
-from govee_h6870.outputs import H6870Output
+from wavefront.engine.inventory import read_inventory
+from wavefront.devices import DeviceCapabilities
+from wavefront.effects.audio import AudioState, DEFAULT_VISUALIZER
+from wavefront.engine.device_manager import DeviceManager
+from wavefront.engine.display_definition import DisplayDefinition, OutputMap, _sanitize_offsets
+from wavefront.outputs import H6870Output
 
 
 class TestDisplayRuntime(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        clients = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
-        self.enterContext(patch("govee_h6870._h6870_output.time.sleep"))
+        clients = self.enterContext(patch("wavefront.engine.builtin_drivers.GoveeLanClient"))
+        self.enterContext(patch("wavefront._h6870_output.time.sleep"))
         self.clients = []
 
         def new_client(*args, **kwargs):
@@ -124,7 +124,7 @@ class TestDisplayRuntime(unittest.TestCase):
         original = self.display.definition
         edit = {"name": "Tree", "member_ids": self.ids[::-1], "arrangement": "side_by_side",
                 "offsets": {self.left.id: [1, 0, 0]}}
-        with patch("govee_h6870.engine.inventory.InventoryStore.save", side_effect=OSError("full")):
+        with patch("wavefront.engine.inventory.InventoryStore.save", side_effect=OSError("full")):
             with self.assertRaises(OSError):
                 self.manager.update_display(self.display_id, edit)
         self.assertIs(self.display.definition, original)
@@ -207,7 +207,7 @@ class TestDisplayRuntime(unittest.TestCase):
             return {}
 
         self.display.mapper_add_capture(0, [])
-        with patch("govee_h6870.engine.display_runtime.triangulate_captures", triangulate), ThreadPoolExecutor(1) as pool:
+        with patch("wavefront.engine.display_runtime.triangulate_captures", triangulate), ThreadPoolExecutor(1) as pool:
             solve = pool.submit(self.display.mapper_solve)
             try:
                 self.assertTrue(entered.wait(2))
@@ -236,7 +236,7 @@ class TestDisplayRuntime(unittest.TestCase):
         self.display.apply_command({"kelvin": 3100})
         with (
             patch.object(self.left._output, "capabilities", DeviceCapabilities(250)),
-            patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"probe": lambda *_: fail}),
+            patch.dict("wavefront.engine.display_runtime.STREAM_EFFECTS", {"probe": lambda *_: fail}),
         ):
             self.display.apply_command({"effect": "probe"})
             self.display._stream_thread.join(2)

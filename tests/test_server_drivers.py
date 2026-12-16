@@ -10,10 +10,10 @@ from unittest.mock import Mock, patch
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from govee_h6870.engine.inventory import read_inventory
-from govee_h6870.engine import DriverOption, DriverRegistry, EngineConfig, parse_cli_args
-from govee_h6870.outputs import VirtualDriver
-from govee_h6870.server import KEY_OPTIONS, KEY_RUNTIME, create_app
+from wavefront.engine.inventory import read_inventory
+from wavefront.engine import DriverOption, DriverRegistry, EngineConfig, parse_cli_args
+from wavefront.outputs import VirtualDriver
+from wavefront.server import KEY_OPTIONS, KEY_RUNTIME, create_app
 
 
 class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
@@ -23,8 +23,8 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             auto_discover=False, ddp_port=0, artnet_port=0, sendspin_enabled=False, wled_enabled=False,
         )
         self.registry = DriverRegistry(builtins=())
-        self.scan = self.enterContext(patch("govee_h6870.engine.builtin_drivers.discover", return_value=[]))
-        self.lan = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
+        self.scan = self.enterContext(patch("wavefront.engine.builtin_drivers.discover", return_value=[]))
+        self.lan = self.enterContext(patch("wavefront.engine.builtin_drivers.GoveeLanClient"))
 
     async def test_configured_driver_uses_one_runtime_through_shutdown(self):
         output = VirtualDriver(7)
@@ -87,7 +87,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                             {"device_ids": ["a"], "offsets": {"a": [1, 2, True]}}):
                 with self.subTest(invalid=invalid):
                     self.assertEqual((await client.post(path, json={**request, "assembly": invalid})).status, 400)
-            with patch("govee_h6870.engine.inventory.InventoryStore.save", side_effect=OSError("full")):
+            with patch("wavefront.engine.inventory.InventoryStore.save", side_effect=OSError("full")):
                 self.assertEqual((await client.post(path, json=request)).status, 500)
             self.assertEqual(await (await client.get(path)).json(), initial)
             created = await client.post(path, json=request)
@@ -261,8 +261,8 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                             {"id": "device:desk"}, {"extra": True}):
                 with self.subTest(invalid=invalid):
                     self.assertEqual((await client.post(path, json={**request, **invalid})).status, 400)
-            with (patch("govee_h6870.engine.inventory.InventoryStore.save", side_effect=OSError("private path")),
-                  self.assertLogs("h6870.server", level="WARNING") as logs):
+            with (patch("wavefront.engine.inventory.InventoryStore.save", side_effect=OSError("private path")),
+                  self.assertLogs("wavefront.server", level="WARNING") as logs):
                 failure = await client.post(path, json=request)
                 self.assertEqual(failure.status, 500)
                 self.assertNotIn("private path", await failure.text())
@@ -309,7 +309,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                             {"display_ids": [ids[0], "ghost"]}, {"unexpected": True}):
                 with self.subTest(invalid=invalid):
                     self.assertEqual((await client.post(path, json={**values, **invalid})).status, 400)
-            with patch("govee_h6870.engine.inventory.InventoryStore.save", side_effect=OSError("private path")):
+            with patch("wavefront.engine.inventory.InventoryStore.save", side_effect=OSError("private path")):
                 failed = await client.post(path, json=values)
                 self.assertEqual(failed.status, 500)
                 self.assertNotIn("private path", await failed.text())
@@ -435,7 +435,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
 
     async def test_patch_playback_rejects_coordinated_sendspin_session(self):
         import asyncio
-        from govee_h6870.bridges import SendspinVisualizerBridge
+        from wavefront.bridges import SendspinVisualizerBridge
 
         self.registry = DriverRegistry(builtins=("virtual",))
         self.config.sendspin_enabled = True
@@ -650,7 +650,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                 path.unlink()
 
     async def test_display_preview_conflict_layout_errors_and_shutdown_503(self):
-        from govee_h6870.engine import DisplayLayout
+        from wavefront.engine import DisplayLayout
 
         self.registry.register("lamp", lambda cfg: VirtualDriver(
             1, display_layout=DisplayLayout("point", ((0.0, 0.0, 0.5),), ("bulb",)),
@@ -659,8 +659,8 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
         async with self.client() as client:
             info = await (await client.get("/api/devices/lamp/map")).json()
             rev = info["placement"]["revision"]
-            with (patch("govee_h6870.engine.placement.atomic_write_json", side_effect=OSError("private layout")),
-                  self.assertLogs("h6870.server", level="WARNING") as logs):
+            with (patch("wavefront.engine.placement.atomic_write_json", side_effect=OSError("private layout")),
+                  self.assertLogs("wavefront.server", level="WARNING") as logs):
                 failed = await client.put("/api/devices/lamp/layout", json={"revision": rev, "points": [[0, 0, 0.2]]})
             self.assertEqual(failed.status, 500)
             self.assertNotIn("private layout", await failed.text())
@@ -699,8 +699,8 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
 
     def test_registry_must_match_the_server_installation(self):
         invalid = [object()]
-        if find_spec("govee_h6870_engine") is not None:
-            from govee_h6870_engine import DriverRegistry as StandaloneRegistry
+        if find_spec("wavefront_engine") is not None:
+            from wavefront_engine import DriverRegistry as StandaloneRegistry
             invalid.append(StandaloneRegistry())
         for registry in invalid:
             with self.subTest(registry=registry), self.assertRaisesRegex(TypeError, "DriverRegistry.*same installation"):
@@ -890,7 +890,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
         async with self.client() as client:
             for path, body, reason in (("discover", {}, "OSError"),
                                        ("devices", {"driver": "panel", "device_id": "desk"}, "EACCES")):
-                with self.assertLogs("h6870.server", level="WARNING") as logs:
+                with self.assertLogs("wavefront.server", level="WARNING") as logs:
                     response = await client.post("/api/" + path, json=body)
                 self.assertEqual(response.status, 502)
                 self.assertNotIn("private", await response.text())

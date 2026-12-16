@@ -33,7 +33,7 @@ Use `DeviceDriver` when the engine should manage the lights. If your own program
 
 1. **Open the connection in `create_strip(config)`.** Keep the `BytesIO` example as a test. In your application, open the controller's transport and return a fresh driver for each device. Release anything you opened if construction fails. After the factory returns, the engine calls `close()` on shutdown.
 2. **Declare the logical pixel count** in `DeviceCapabilities`. One individually controlled lamp counts as one pixel. Advertise optional features such as white temperature, status or calibration only when you implement them.
-3. **Implement the synchronous [`DeviceDriver` methods](../packages/engine/src/govee_h6870_engine/devices.py).** Handle power, brightness and solid RGB. A solid color must leave streaming mode and turn the lights on. Use `ensure_stream` to prepare the controller, `write_frame` to send colors and `stop_stream` to release the session.
+3. **Implement the synchronous [`DeviceDriver` methods](../packages/engine/src/wavefront_engine/devices.py).** Handle power, brightness and solid RGB. A solid color must leave streaming mode and turn the lights on. Use `ensure_stream` to prepare the controller, `write_frame` to send colors and `stop_stream` to release the session.
 4. **Adapt `_display` to your protocol.** Validate the frame length with `check_frame_size`, honor `reverse` once and translate logical colors into wire order. For example, a GRB controller needs the green byte first. Keep that conversion in the driver so previews and effects always use RGB.
 
 ### Register the factory
@@ -57,7 +57,7 @@ Supply the same registry on every restart. A saved device selects a registered f
 
 ### Give the lights positions
 
-For a 2×2 wall panel wired in a zigzag, the first row runs left to right and the second runs right to left. Inside a four-pixel driver's constructor, use `DeviceCapabilities` and `DisplayLayout` from `govee_h6870.engine`. List the points and permanent connector IDs in physical order before reversal.
+For a 2×2 wall panel wired in a zigzag, the first row runs left to right and the second runs right to left. Inside a four-pixel driver's constructor, use `DeviceCapabilities` and `DisplayLayout` from `wavefront.engine`. List the points and permanent connector IDs in physical order before reversal.
 
 ```python
 layout = DisplayLayout(
@@ -189,7 +189,7 @@ The built-in catalog is assembled when the engine imports the renderer. Adding P
 
    ```bash
    python -m unittest discover -s tests -p 'test_rendering.py'
-   govee-h6870-server --config examples/virtual-tree.json
+   wavefront-server --config examples/virtual-tree.json
    ```
 
 4. In **Control → Effects → All effects**, try **Diagonal Sweep** and **Spherical Ripple** on **Living room tree**. Rotate the preview to compare the flat bands with the expanding shells. If a name is missing, check `preview_effects` in [the display catalog](API.md#logical-displays) and confirm the server restarted from the edited checkout.

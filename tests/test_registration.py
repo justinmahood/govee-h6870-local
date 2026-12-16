@@ -8,9 +8,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.engine import DeviceManager, h6870_identity, registration
-from govee_h6870.engine.device_manager import slugify_id, validate_device_entry
-from govee_h6870.engine.registration import DriverConfig, physical_config, plan_inventory, virtual_config
+from wavefront.engine import DeviceManager, h6870_identity, registration
+from wavefront.engine.device_manager import slugify_id, validate_device_entry
+from wavefront.engine.registration import DriverConfig, physical_config, plan_inventory, virtual_config
 
 
 class TestRegistration(unittest.TestCase):
@@ -19,7 +19,7 @@ class TestRegistration(unittest.TestCase):
 import socket
 from unittest.mock import patch
 with patch.object(socket, "socket", side_effect=AssertionError("Unexpected socket")):
-    from govee_h6870.engine.registration import validate_device_entry
+    from wavefront.engine.registration import validate_device_entry
     assert validate_device_entry({"ip": "192.0.2.1"}) == ("h6870", "192.0.2.1")
 """
         subprocess.run([sys.executable, "-B", "-S", "-c", script], check=True,
@@ -68,7 +68,7 @@ with patch.object(socket, "socket", side_effect=AssertionError("Unexpected socke
 
     def test_collision_ids_persist_and_null_seeds_preserve_identity(self):
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        lan = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
+        lan = self.enterContext(patch("wavefront.engine.builtin_drivers.GoveeLanClient"))
         lan.return_value.get_status.return_value = {"onOff": 0}
         manager = DeviceManager({"auto_discover": False}, folder)
         self.addCleanup(manager.close_all)

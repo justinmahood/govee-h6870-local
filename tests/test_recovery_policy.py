@@ -7,8 +7,8 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import MagicMock, Mock, patch
 
-from govee_h6870.engine import DeviceCapabilities, DeviceManager, DriverRegistry, RecoveryPlan
-from govee_h6870.engine.recovery import observe_reply, plan_edit
+from wavefront.engine import DeviceCapabilities, DeviceManager, DriverRegistry, RecoveryPlan
+from wavefront.engine.recovery import observe_reply, plan_edit
 
 
 class LevelPlan(RecoveryPlan):
@@ -51,7 +51,7 @@ class TestRecoveryPolicy(unittest.TestCase):
             replace(plan, field="solid"), replace(plan, deadline=True), replace(plan, deadline=Decimal("1")),
             replace(plan, deadline=float("inf")), replace(plan, deadline=float("nan")),
         ):
-            with self.subTest(bad=bad), self.assertLogs("govee_h6870.engine.recovery", "ERROR"):
+            with self.subTest(bad=bad), self.assertLogs("wavefront.engine.recovery", "ERROR"):
                 self.assertIsNone(plan_edit(lambda *_: bad, plan.edit, device.reported_state))
 
     def test_mutated_deadline_cannot_authorize_retry(self):
@@ -84,7 +84,7 @@ class TestRecoveryPolicy(unittest.TestCase):
             return result
 
         plan.observe = observe
-        with self.assertLogs("govee_h6870.engine.recovery", "ERROR"):
+        with self.assertLogs("wavefront.engine.recovery", "ERROR"):
             self.assertFalse(device.poll_status_once(after_command=True, final_attempt=True))
         result.__bool__.assert_called_once()
         self.assertIsNone(device._command_check)
@@ -100,7 +100,7 @@ class TestRecoveryPolicy(unittest.TestCase):
             raise ValueError("failed confirmation")
 
         plan.confirm_previous = fail
-        with self.assertLogs("govee_h6870.engine.recovery", "ERROR"):
+        with self.assertLogs("wavefront.engine.recovery", "ERROR"):
             self.assertFalse(observe_reply(plan, device.reported_state, command=True, final=False, prior=prior))
         self.assertEqual(device.reported_state["rgb"], [1, 2, 3])
 
@@ -124,7 +124,7 @@ class TestRecoveryPolicy(unittest.TestCase):
     def test_same_owner_restart_drops_pending_edit_even_without_an_armed_retry(self):
         device = self.panel()
         frame = [(1, 2, 3)] * 2
-        with patch("govee_h6870.engine.device_manager.time") as clock, patch("govee_h6870.engine.arbiter.time", clock):
+        with patch("wavefront.engine.device_manager.time") as clock, patch("wavefront.engine.arbiter.time", clock):
             for start, armed in ((100, True), (110, False)):
                 with self.subTest(armed=armed):
                     clock.monotonic.return_value = start
@@ -142,7 +142,7 @@ class TestRecoveryPolicy(unittest.TestCase):
     def test_in_flight_reply_cannot_confirm_an_edit_from_an_expired_stream(self):
         device = self.panel()
         frame = [(1, 2, 3)] * 2
-        with patch("govee_h6870.engine.device_manager.time") as clock, patch("govee_h6870.engine.arbiter.time", clock):
+        with patch("wavefront.engine.device_manager.time") as clock, patch("wavefront.engine.arbiter.time", clock):
             clock.monotonic.return_value = 100
             device.push_external_ddp_frame(frame)
             device.apply_command({"brightness": 40})

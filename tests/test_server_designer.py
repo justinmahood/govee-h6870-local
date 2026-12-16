@@ -8,10 +8,10 @@ from unittest.mock import patch
 from aiohttp import WSCloseCode, WSMsgType, web
 from aiohttp.test_utils import AioHTTPTestCase
 
-from govee_h6870.bridges import BridgeServices
-from govee_h6870.engine import DesignerSession, EngineConfig
-from govee_h6870.server import KEY_RUNTIME, create_app
-from govee_h6870.rendering.audio_features import AudioState
+from wavefront.bridges import BridgeServices
+from wavefront.engine import DesignerSession, EngineConfig
+from wavefront.server import KEY_RUNTIME, create_app
+from wavefront.rendering.audio_features import AudioState
 
 
 class TestDesignerSocket(AioHTTPTestCase):
@@ -48,7 +48,7 @@ class TestDesignerSocket(AioHTTPTestCase):
     async def test_connection_error_in_audio_callback_logs_and_closes_as_internal_error(self):
         with (
             patch.object(BridgeServices, "live_audio", side_effect=ConnectionError("audio feed lost")),
-            self.assertLogs("h6870.server", "ERROR") as logged,
+            self.assertLogs("wavefront.server", "ERROR") as logged,
         ):
             async with self.client.ws_connect("/ws/designer") as ws:
                 await ws.send_json({"audio_mode": "live"})
@@ -58,7 +58,7 @@ class TestDesignerSocket(AioHTTPTestCase):
     async def test_connection_error_sending_a_frame_is_a_disconnect(self):
         with (
             patch.object(web.WebSocketResponse, "send_bytes", side_effect=ConnectionResetError()),
-            self.assertNoLogs("h6870.server", "ERROR"),
+            self.assertNoLogs("wavefront.server", "ERROR"),
         ):
             async with self.client.ws_connect("/ws/designer") as ws:
                 await self.assert_close(ws, WSCloseCode.GOING_AWAY)

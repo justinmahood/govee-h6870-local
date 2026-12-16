@@ -6,9 +6,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.engine.inventory import read_inventory
-from govee_h6870.engine import live_display
-from govee_h6870.engine import EngineConfig, EngineRuntime
+from wavefront.engine.inventory import read_inventory
+from wavefront.engine import live_display
+from wavefront.engine import EngineConfig, EngineRuntime
 
 
 class TestInventory(unittest.IsolatedAsyncioTestCase):
@@ -108,7 +108,7 @@ class TestInventory(unittest.IsolatedAsyncioTestCase):
         async with self.engine.events() as events, asyncio.timeout(3):
             await anext(events)
             with (patch.object(device._output, "close", side_effect=OSError("offline")),
-                  self.assertLogs("govee_h6870.engine.device_manager", level="WARNING")):
+                  self.assertLogs("wavefront.engine.device_manager", level="WARNING")):
                 remaining = await self.desk.remove()
             self.assertTrue(original._closed)
             self.assertEqual(original.member_ids, ["desk"])

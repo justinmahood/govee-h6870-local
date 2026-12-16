@@ -7,12 +7,12 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from govee_h6870.engine.inventory import read_inventory
-from govee_h6870.engine import live_display
-from govee_h6870.engine import DriverRegistry, EngineConfig, EngineRuntime
-from govee_h6870.engine.builtin_drivers import _reply_lock
-from govee_h6870.outputs import VirtualDriver
-from govee_h6870.protocol.lan import GoveeDevice
+from wavefront.engine.inventory import read_inventory
+from wavefront.engine import live_display
+from wavefront.engine import DriverRegistry, EngineConfig, EngineRuntime
+from wavefront.engine.builtin_drivers import _reply_lock
+from wavefront.outputs import VirtualDriver
+from wavefront.protocol.lan import GoveeDevice
 
 
 class TestDriverDiscovery(unittest.IsolatedAsyncioTestCase):
@@ -20,7 +20,7 @@ class TestDriverDiscovery(unittest.IsolatedAsyncioTestCase):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.config = EngineConfig(data_dir=self.folder, auto_discover=False)
         self.registry = DriverRegistry()
-        self.lan = self.enterContext(patch("govee_h6870.engine.builtin_drivers.discover", return_value=[]))
+        self.lan = self.enterContext(patch("wavefront.engine.builtin_drivers.discover", return_value=[]))
         self.entry = {"device_id": "wall", "options": {"size": 4}}
         self.create = Mock(side_effect=lambda cfg: VirtualDriver(cfg.options["size"]))
 
@@ -57,7 +57,7 @@ class TestDriverDiscovery(unittest.IsolatedAsyncioTestCase):
         self.registry = DriverRegistry(builtins=["virtual"])
         self.config.auto_discover = True
         self.config.devices = [{"driver": "virtual", "device_id": "desk", "pixel_count": 3}]
-        with patch("govee_h6870.engine.builtin_drivers.GoveeLanClient") as client:
+        with patch("wavefront.engine.builtin_drivers.GoveeLanClient") as client:
             async with self.runtime(lambda _: [self.entry]) as engine:
                 self.assertEqual(list(engine.devices), ["desk", "wall"])
                 display = await engine.assemble_display(name="Pair", member_ids=["wall", "desk"])
@@ -88,7 +88,7 @@ class TestDriverDiscovery(unittest.IsolatedAsyncioTestCase):
         runtime = self.runtime(scan)
         late = Mock(return_value=[])
         self.registry.register("late", self.create, discover=late)
-        with self.assertLogs("govee_h6870.engine.driver_registry", "WARNING") as logs:
+        with self.assertLogs("wavefront.engine.driver_registry", "WARNING") as logs:
             async with runtime:
                 self.assertEqual(list(runtime.devices), ["wall"])
                 with self.assertRaises(ValueError):
@@ -102,7 +102,7 @@ class TestDriverDiscovery(unittest.IsolatedAsyncioTestCase):
                    {"device_id": "missing_size"}, {**self.entry, "device_id": "desk"}, self.entry]
         async with self.runtime(lambda timeout: replies) as engine:
             desk = await engine.add_device({"driver": "virtual", "device_id": "desk", "pixel_count": 1})
-            with self.assertLogs("govee_h6870.engine.device_manager", "WARNING"):
+            with self.assertLogs("wavefront.engine.device_manager", "WARNING"):
                 rows = await engine.discover(driver="panel")
             self.assertEqual([row["driver"] for row in rows], ["virtual", "panel"])
             self.assertEqual((await desk.snapshot())["driver"], "virtual")
@@ -122,7 +122,7 @@ class TestDriverDiscovery(unittest.IsolatedAsyncioTestCase):
                     await engine.discover(driver=name)
             scan.assert_not_called()
             self.lan.assert_not_called()
-            with (patch("govee_h6870.engine.inventory.InventoryStore.save", side_effect=OSError("full")),
+            with (patch("wavefront.engine.inventory.InventoryStore.save", side_effect=OSError("full")),
                   self.assertRaisesRegex(OSError, "full")):
                 await engine.discover(driver="panel")
             self.assertFalse(engine.devices)
@@ -140,7 +140,7 @@ class TestDriverDiscovery(unittest.IsolatedAsyncioTestCase):
             return [self.entry]
 
         self.lan.side_effect = scan_lan
-        with patch("govee_h6870.engine.builtin_drivers.GoveeLanClient") as client:
+        with patch("wavefront.engine.builtin_drivers.GoveeLanClient") as client:
             client.return_value.get_status.return_value = {"onOff": 1, "brightness": 55}
             async with self.runtime(scan_panel) as engine:
                 first, = await engine.discover(driver="h6870")

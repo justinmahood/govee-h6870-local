@@ -6,12 +6,12 @@ from pathlib import Path
 import tempfile
 import unittest
 
-from govee_h6870.devices import CalibrationLayout, DeviceCapabilities
-from govee_h6870.engine import DriverRegistry, EngineConfig, EngineRuntime
-from govee_h6870.engine.display_storage import DisplayRecords
-from govee_h6870.engine.inventory import read_inventory
-from govee_h6870.engine.inventory_json import read_json_inventory
-from govee_h6870.outputs import VirtualDriver
+from wavefront.devices import CalibrationLayout, DeviceCapabilities
+from wavefront.engine import DriverRegistry, EngineConfig, EngineRuntime
+from wavefront.engine.display_storage import DisplayRecords
+from wavefront.engine.inventory import read_inventory
+from wavefront.engine.inventory_json import read_json_inventory
+from wavefront.outputs import VirtualDriver
 
 
 class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):

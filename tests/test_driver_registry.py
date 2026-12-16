@@ -5,10 +5,10 @@ from types import MappingProxyType, SimpleNamespace
 import unittest
 from unittest.mock import Mock, PropertyMock
 
-from govee_h6870.devices import CalibrationLayout, DeviceCapabilities, DeviceDriver
-from govee_h6870.engine.driver_registry import DriverOption, DriverRegistry
-from govee_h6870.engine.registration import DriverConfig, validate_device_entry
-from govee_h6870.outputs import VirtualDriver
+from wavefront.devices import CalibrationLayout, DeviceCapabilities, DeviceDriver
+from wavefront.engine.driver_registry import DriverOption, DriverRegistry
+from wavefront.engine.registration import DriverConfig, validate_device_entry
+from wavefront.outputs import VirtualDriver
 
 
 class TestDriverRegistry(unittest.TestCase):
@@ -202,7 +202,7 @@ class TestDriverRegistry(unittest.TestCase):
         driver.close.side_effect = OSError("cleanup failed")
         for primary in (ValueError("original"), Interrupted("stop")):
             type(driver).capabilities = PropertyMock(side_effect=primary)
-            with self.assertLogs("govee_h6870.engine.driver_registry", level="WARNING"):
+            with self.assertLogs("wavefront.engine.driver_registry", level="WARNING"):
                 with self.assertRaises(type(primary)) as raised:
                     self.registry._create(self.config)
             self.assertIs(raised.exception, primary)

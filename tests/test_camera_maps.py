@@ -8,12 +8,12 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.engine.inventory import read_inventory
-from govee_h6870.devices import CalibrationLayout, DeviceCapabilities
-from govee_h6870.engine.camera_map import decode_camera_map
-from govee_h6870.engine.device_manager import DeviceManager
-from govee_h6870.outputs import H6870Output
-from govee_h6870.protocol import LED_COUNT
+from wavefront.engine.inventory import read_inventory
+from wavefront.devices import CalibrationLayout, DeviceCapabilities
+from wavefront.engine.camera_map import decode_camera_map
+from wavefront.engine.device_manager import DeviceManager
+from wavefront.outputs import H6870Output
+from wavefront.protocol import LED_COUNT
 
 
 def solved_map(strands=2):
@@ -29,7 +29,7 @@ def solved_map(strands=2):
 class TestCameraMaps(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        client = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
+        client = self.enterContext(patch("wavefront.engine.builtin_drivers.GoveeLanClient"))
         client.return_value.get_status.return_value = {"onOff": 1}
         self.manager = self._start()
         self.left, self.right, self.spare = [
@@ -130,7 +130,7 @@ class TestCameraMaps(unittest.TestCase):
     def test_last_removal_skips_joint_map_lookup(self):
         self.display.update_config(member_ids=[self.left])
         self.display.mapper_save_result(solved_map(1))
-        with self.assertNoLogs("govee_h6870.engine.display_runtime", level="WARNING"):
+        with self.assertNoLogs("wavefront.engine.display_runtime", level="WARNING"):
             self.manager.remove_device(self.left)
         self.assertNotIn(self.display_id, self.manager.displays)
 
@@ -179,7 +179,7 @@ class TestCameraMaps(unittest.TestCase):
             self.assertEqual(captures, [{"angle_deg": 15, "points": [{"index": 1}]}])
             return solved_map(1)
 
-        with patch("govee_h6870.engine.device_manager.triangulate_captures", solve), ThreadPoolExecutor(1) as pool:
+        with patch("wavefront.engine.device_manager.triangulate_captures", solve), ThreadPoolExecutor(1) as pool:
             for reset in (False, True):
                 entered.clear()
                 proceed.clear()
@@ -203,7 +203,7 @@ class TestCameraMaps(unittest.TestCase):
         before = self.display.get_map_info()
         changed = solved_map()
         changed["leds"][0]["x"] = 9
-        with patch("govee_h6870.engine.config.os.replace", side_effect=OSError("disk full")):
+        with patch("wavefront.engine.config.os.replace", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
                 self.display.mapper_save_result(changed)
         self.assertEqual(self.display.map_file.read_bytes(), self.original)
@@ -235,7 +235,7 @@ class TestCameraMaps(unittest.TestCase):
 
     def test_reorder_keeps_published_geometry_while_disk_read_blocks(self):
         entered, proceed = threading.Event(), threading.Event()
-        from govee_h6870.engine.display_runtime import read_joint_map
+        from wavefront.engine.display_runtime import read_joint_map
 
         def delayed(manager, key, ids):
             entered.set()
@@ -243,7 +243,7 @@ class TestCameraMaps(unittest.TestCase):
                 raise TimeoutError
             return read_joint_map(manager, key, ids)
 
-        with ThreadPoolExecutor(2) as pool, patch("govee_h6870.engine.display_runtime.read_joint_map", delayed):
+        with ThreadPoolExecutor(2) as pool, patch("wavefront.engine.display_runtime.read_joint_map", delayed):
             edit = pool.submit(self.display.update_config, member_ids=[self.right, self.left])
             try:
                 self.assertTrue(entered.wait(2))
@@ -282,7 +282,7 @@ class TestCameraMaps(unittest.TestCase):
         before = device.get_map_info(), device.map_file.read_bytes(), set(self.folder.iterdir())
         replacement = solved_map(1)
         replacement["leds"][0]["x"] = 99
-        with patch("govee_h6870.engine.config.os.replace", side_effect=OSError("disk full")):
+        with patch("wavefront.engine.config.os.replace", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
                 device.mapper_save_result(replacement)
         self.assertEqual((device.get_map_info(), device.map_file.read_bytes(), set(self.folder.iterdir())), before)

@@ -8,7 +8,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.engine import ControlSnapshot, DeviceControl, EngineConfig, EngineRuntime
+from wavefront.engine import ControlSnapshot, DeviceControl, EngineConfig, EngineRuntime
 
 
 class TestControlSnapshot(unittest.IsolatedAsyncioTestCase):

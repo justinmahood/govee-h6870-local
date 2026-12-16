@@ -2,13 +2,13 @@
 
 Render RGB frames for any ordered collection of 3D points. The package runs on Python 3.11 or later using only the standard library. It includes spatial effects, audio visualizers, layered presets, geometry helpers and xLights export. It opens no sockets and requires no controller.
 
-Install from this directory with `python -m pip install .`. In the bundled `govee-h6870` application, replace `govee_h6870_rendering` in the examples with `govee_h6870.rendering`.
+Install from this directory with `python -m pip install .`. In the bundled `wavefront` application, replace `wavefront_rendering` in the examples with `wavefront.rendering`.
 
 ## Preview a spatial effect
 
 ```python
-from govee_h6870_rendering import PALETTES, VirtualOutput, generate_cone_spiral
-from govee_h6870_rendering.spatial import STREAM_EFFECTS
+from wavefront_rendering import PALETTES, VirtualOutput, generate_cone_spiral
+from wavefront_rendering.spatial import STREAM_EFFECTS
 
 preview = VirtualOutput(37)
 points = generate_cone_spiral(preview.pixel_count)
@@ -29,8 +29,8 @@ To [write a new effect](https://github.com/justinmahood/wavefront/blob/main/docs
 ## Render a preset with synthetic audio
 
 ```python
-from govee_h6870_rendering import generate_cone_spiral
-from govee_h6870_rendering.composer import (
+from wavefront_rendering import generate_cone_spiral
+from wavefront_rendering.composer import (
     ComposedEffectRenderer, EffectPreset, SyntheticAudioGenerator,
 )
 
@@ -51,10 +51,10 @@ Load Designer JSON with `EffectPreset.from_dict` and save it with `preset.to_dic
 ## Use live audio features and export a layout
 
 ```python
-from govee_h6870_rendering import generate_cone_spiral
-from govee_h6870_rendering.audio import MusicEffectEngine
-from govee_h6870_rendering.audio_features import AudioState
-from govee_h6870_rendering.spatial import export_xlights_xml
+from wavefront_rendering import generate_cone_spiral
+from wavefront_rendering.audio import MusicEffectEngine
+from wavefront_rendering.audio_features import AudioState
+from wavefront_rendering.spatial import export_xlights_xml
 
 points = generate_cone_spiral(64)
 sample = AudioState(playing=True, bass=0.8, loudness=0.5)

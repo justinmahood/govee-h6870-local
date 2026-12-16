@@ -24,9 +24,9 @@ from typing import Callable
 if __spec__ is None:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from govee_h6870.outputs import H6870Output
-from govee_h6870.protocol import LED_COUNT, GoveeLanClient, RGB, resolve_device_ip
-from govee_h6870.rendering import Point3D, generate_cone_spiral
+from wavefront.outputs import H6870Output
+from wavefront.protocol import LED_COUNT, GoveeLanClient, RGB, resolve_device_ip
+from wavefront.rendering import Point3D, generate_cone_spiral
 
 # Preserve existing mapper captures and exports across the source move.
 _ROOT = Path(__file__).resolve().parents[2]

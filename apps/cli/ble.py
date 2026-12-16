@@ -10,7 +10,7 @@ if __spec__ is None:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 try:
-    from govee_h6870.protocol.ble import main
+    from wavefront.protocol.ble import main
 except ImportError as exc:
     print(
         f"Missing optional BLE dependency ({exc.name}). Install with:\n"

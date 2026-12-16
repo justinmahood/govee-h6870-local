@@ -4,9 +4,9 @@ import asyncio
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from govee_h6870_engine import EngineRuntime, RuntimeConfig
-from govee_h6870_rendering import generate_cone_spiral
-from govee_h6870_rendering.spatial import STREAM_EFFECTS
+from wavefront_engine import EngineRuntime, RuntimeConfig
+from wavefront_rendering import generate_cone_spiral
+from wavefront_rendering.spatial import STREAM_EFFECTS
 
 
 async def main() -> None:

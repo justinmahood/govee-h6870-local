@@ -9,7 +9,7 @@ python -m pip install ./packages/rendering ./packages/engine ./packages/bridges
 
 **Upgrading from 0.1** — Bridges 0.2 requires engine 0.2. A fresh install
 includes the renderer and engine for virtual and custom outputs. Hosts using
-Govee LAN devices should declare `govee-h6870-engine[h6870]` explicitly.
+Govee LAN devices should declare `wavefront-engine[h6870]` explicitly.
 From a checkout, install all four projects together.
 
 ```bash
@@ -40,8 +40,8 @@ import asyncio
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from govee_h6870_bridges import BridgeConfig, BridgeServices
-from govee_h6870_engine import EngineRuntime, RuntimeConfig
+from wavefront_bridges import BridgeConfig, BridgeServices
+from wavefront_engine import EngineRuntime, RuntimeConfig
 
 
 async def main():
@@ -65,7 +65,7 @@ asyncio.run(main())
 Embedded hosts can supply one `BridgeIdentity` to the enabled bridges.
 
 ```python
-from govee_h6870_bridges import BridgeConfig, BridgeIdentity
+from wavefront_bridges import BridgeConfig, BridgeIdentity
 
 config = BridgeConfig(
     identity=BridgeIdentity(
@@ -85,13 +85,13 @@ The other fields accept nonblank printable text up to 128 UTF-8 bytes each,
 without leading or trailing whitespace.
 
 By default, the bridges report Wavefront as the manufacturer and Wavefront Engine
-as the product. WLED uses the first registered device’s name when available.
+as the product. The default WLED hostname is `wavefront-<last six MAC digits>.local`. WLED uses the first registered device’s name when available.
 Changing these labels preserves the saved WLED MAC and Sendspin pairing identity. Direct bridge constructors also accept `identity=`.
 
 ## Lifecycle
 
 Construct a fresh service for each lifetime. Exit its context before closing
 the runtime so workers can finish and release the active inputs. To use the
-application bundle instead, change both imports to `govee_h6870.bridges` and
-`govee_h6870.engine` respectively. Always pair bridges with their matching
+application bundle instead, change both imports to `wavefront.bridges` and
+`wavefront.engine` respectively. Always pair bridges with their matching
 runtime, including when both distributions are installed.

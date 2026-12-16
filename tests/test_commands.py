@@ -6,16 +6,16 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from govee_h6870.devices import DeviceCapabilities
-from govee_h6870.engine.device_manager import DeviceManager
-from govee_h6870.engine import DisplayCommandError
+from wavefront.devices import DeviceCapabilities
+from wavefront.engine.device_manager import DeviceManager
+from wavefront.engine import DisplayCommandError
 
 
 class TestCommands(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.enterContext(patch("govee_h6870._h6870_output.time.sleep"))
-        clients = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
+        self.enterContext(patch("wavefront._h6870_output.time.sleep"))
+        clients = self.enterContext(patch("wavefront.engine.builtin_drivers.GoveeLanClient"))
         self.clients = [Mock(), Mock()]
         for client in self.clients:
             client.get_status.return_value = {"onOff": 1}
@@ -451,7 +451,7 @@ class TestCommands(unittest.TestCase):
         self.clients[0].set_brightness.side_effect = OSError("no route")
         self.clients[1].razer_colors.side_effect = lambda *_: wrote.set()
         with (
-            self.assertLogs("govee_h6870.engine.display_runtime", level="WARNING") as logs,
+            self.assertLogs("wavefront.engine.display_runtime", level="WARNING") as logs,
             patch.object(self.manager, "broadcast") as publish,
             self.assertRaises(DisplayCommandError) as caught,
         ):
@@ -487,7 +487,7 @@ class TestCommands(unittest.TestCase):
             dev.apply_command({"effect": preset.name, "music_visualizer": preset.name})
         self.clients[0].set_color.side_effect = OSError("no route")
         store.delete(preset.id)
-        with self.assertLogs("govee_h6870.engine.device_manager", level="WARNING"):
+        with self.assertLogs("wavefront.engine.device_manager", level="WARNING"):
             self.manager.on_preset_deleted(preset.name)
         for dev in (self.left, self.right):
             self.assertNotEqual(dev.music_visualizer, preset.name)
@@ -495,7 +495,7 @@ class TestCommands(unittest.TestCase):
         store.save(preset.to_dict())
         self.display.apply_command({"effect": preset.name})
         store.delete(preset.id)
-        with self.assertLogs("govee_h6870.engine.device_manager", level="WARNING"):
+        with self.assertLogs("wavefront.engine.device_manager", level="WARNING"):
             self.manager.on_preset_deleted(preset.name)
         self.assertEqual(self.display.mode, "color")
         self.assertIsNone(self.display._stream_thread)

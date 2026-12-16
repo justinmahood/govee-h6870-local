@@ -6,7 +6,7 @@ Wavefront keeps device registrations, displays and spaces in `inventory.sqlite3`
 
 ## Before and after an upgrade
 
-1. Record the running version and stop Wavefront Engine. On Home Assistant OS, create a backup that includes the Wavefront Engine app and its data. For a standalone installation, copy the whole data directory and keep any external options and pairing files with the backup. Keep the previous build available.
+1. Record the running version and stop Wavefront Engine. On Home Assistant OS, create a backup that includes the Wavefront app and its data. If the installed app ID ends in `_govee_h6870_engine`, [transfer its data to the new app](HOME_ASSISTANT.md#move-the-app-data). For a standalone installation, copy the whole data directory and keep any external options and pairing files with the backup. Keep the previous build available.
 2. Upgrade the engine using the same data directory and driver configuration. Use one engine per directory on local storage that supports SQLite locking and hard links. The Home Assistant app uses its own private `/data`.
 3. Start the engine. When the database is absent, Wavefront reads any existing `devices.json`, version 2 `displays.json` and version 1 `spaces.json`. It validates the inventory, commits a staging database and publishes it in one step. An interrupted import can be retried by restarting. Empty installations start with an empty inventory.
 4. Compare device order, display membership, maps, space placements and Music Assistant destinations with the previous installation. Check the Web UI or read `/api/devices`, `/api/displays` and `/api/spaces`. A display with missing outputs retains the original bindings for repair. Check the same items again after a restart.
@@ -20,10 +20,10 @@ This migration preserves current `device:`, `display:` and `space:` identities. 
 Run the following in the server's Python environment. Substitute the engine data directory and a new destination with an existing parent directory.
 
 ```bash
-python -m govee_h6870.engine.inventory_export --data-dir ./lights-state ./saved-inventory
+python -m wavefront.engine.inventory_export --data-dir ./lights-state ./saved-inventory
 ```
 
-For the standalone engine wheel, use `python -m govee_h6870_engine.engine.inventory_export` with the same arguments. The command reads one committed snapshot without starting drivers. It writes all three JSON files together and refuses an existing destination. Driver options are included. Protect the export accordingly.
+For the standalone engine wheel, use `python -m wavefront_engine.engine.inventory_export` with the same arguments. The command reads one committed snapshot without starting drivers. It writes all three JSON files together and refuses an existing destination. Driver options are included. Protect the export accordingly.
 
 To import, put the three files in a **fresh** data directory. Copy matching [maps, placement files, settings and identities](ARCHITECTURE.md#saved-files) from a stopped installation as needed. Restore the same driver configuration and start Wavefront against that directory. Existing databases always take precedence over JSON. A second running copy with the same identities can compete for lights or audio.
 

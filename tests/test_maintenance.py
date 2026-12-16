@@ -7,14 +7,14 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from govee_h6870.engine import DeviceManager
-from govee_h6870.engine.maintenance import maintain_devices
+from wavefront.engine import DeviceManager
+from wavefront.engine.maintenance import maintain_devices
 
 
 class TestMaintenance(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
-        transport = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
+        transport = self.enterContext(patch("wavefront.engine.builtin_drivers.GoveeLanClient"))
         self.client = transport.return_value
         self.client.get_status.return_value = {"onOff": 1}
         self.manager = DeviceManager({}, Path(tmp))
@@ -34,7 +34,7 @@ class TestMaintenance(unittest.IsolatedAsyncioTestCase):
             patch.object(idle, "prepare_speech") as unused,
             patch.object(broken, "prepare_speech", side_effect=OSError("offline")),
             patch.object(healthy, "_on_runtime_change", side_effect=lambda _: expired.set()),
-            self.assertLogs("govee_h6870.engine.maintenance", "ERROR") as logged,
+            self.assertLogs("wavefront.engine.maintenance", "ERROR") as logged,
         ):
             async with maintain_devices(self.manager, lease_interval=0.01):
                 self.assertTrue(await asyncio.to_thread(expired.wait, 2))
@@ -43,7 +43,7 @@ class TestMaintenance(unittest.IsolatedAsyncioTestCase):
         self.assertIn(broken.id, logged.output[0])
 
     async def test_display_color_settles_after_two_partial_replies_without_rewriting(self):
-        with patch("govee_h6870.engine.builtin_drivers.GoveeLanClient") as transport:
+        with patch("wavefront.engine.builtin_drivers.GoveeLanClient") as transport:
             second_client = transport.return_value
             second_client.get_status.return_value = {"onOff": 1}
             second = self.manager._add_device("192.0.2.2")
@@ -76,7 +76,7 @@ class TestMaintenance(unittest.IsolatedAsyncioTestCase):
 
     async def test_power_confirmation_stops_at_first_matching_read(self):
         self.client.get_status.side_effect = [{"onOff": 1}, {"onOff": 0}, {"onOff": 1}]
-        with patch("govee_h6870.engine.maintenance._READBACK_RETRY_DELAYS", (0, 0)):
+        with patch("wavefront.engine.maintenance._READBACK_RETRY_DELAYS", (0, 0)):
             async with maintain_devices(self.manager, readback_delay=0):
                 await asyncio.to_thread(self.first.apply_command, {"on": False})
                 async with asyncio.timeout(2):
@@ -92,7 +92,7 @@ class TestMaintenance(unittest.IsolatedAsyncioTestCase):
         for _ in range(2):
             self.first.poll_status_once()
         self.client.reset_mock()
-        with patch("govee_h6870.engine.maintenance._READBACK_RETRY_DELAYS", (0, 0)):
+        with patch("wavefront.engine.maintenance._READBACK_RETRY_DELAYS", (0, 0)):
             async with maintain_devices(self.manager, readback_delay=0):
                 await asyncio.to_thread(self.first.apply_command, {"on": False})
                 async with asyncio.timeout(2):
@@ -120,7 +120,7 @@ class TestMaintenance(unittest.IsolatedAsyncioTestCase):
         self.client.get_status.side_effect = read
         reports = []
         with patch.object(self.first, "_on_change", lambda dev: reports.append(dev.reported_state)), \
-                patch("govee_h6870.engine.maintenance._READBACK_RETRY_DELAYS", (0, 0)):
+                patch("wavefront.engine.maintenance._READBACK_RETRY_DELAYS", (0, 0)):
             async with maintain_devices(self.manager, readback_delay=0):
                 await asyncio.to_thread(self.first.apply_command, {"brightness": 42})
                 try:
@@ -139,7 +139,7 @@ class TestMaintenance(unittest.IsolatedAsyncioTestCase):
         ready = threading.Event()
         self.first.poll_status_once = Mock(return_value=False)
         other.poll_status_once = Mock(side_effect=lambda **kwargs: ready.set())
-        with patch("govee_h6870.engine.maintenance._READBACK_RETRY_DELAYS", (60,)):
+        with patch("wavefront.engine.maintenance._READBACK_RETRY_DELAYS", (60,)):
             async with asyncio.timeout(3), maintain_devices(self.manager, readback_delay=0):
                 self.manager.request_readback(self.first)
                 while not self.first.poll_status_once.called:
@@ -278,7 +278,7 @@ class TestMaintenance(unittest.IsolatedAsyncioTestCase):
         expired = threading.Event()
         self.first.expire_source = Mock(side_effect=OSError("offline"))
         other.expire_source = expired.set
-        with self.assertLogs("govee_h6870.engine.maintenance", level="ERROR"):
+        with self.assertLogs("wavefront.engine.maintenance", level="ERROR"):
             async with maintain_devices(self.manager, lease_interval=0.01):
                 with self.assertRaises(RuntimeError):
                     async with maintain_devices(self.manager):

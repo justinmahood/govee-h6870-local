@@ -20,7 +20,7 @@ from typing import Callable
 if __spec__ is None:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from govee_h6870.protocol import RAZER_COUNT, GoveeLanClient, RGB, discover
+from wavefront.protocol import RAZER_COUNT, GoveeLanClient, RGB, discover
 
 DEFAULT_COUNT = RAZER_COUNT
 

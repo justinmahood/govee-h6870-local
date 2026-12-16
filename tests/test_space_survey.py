@@ -9,11 +9,11 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.effects.fixtures import solve_fixture_keyframes
-from govee_h6870.effects.registration import Model, _register
-from govee_h6870.engine import DisplayLayout, DriverRegistry, EngineRuntime, LayoutConflictError, RuntimeConfig
-from govee_h6870.engine.survey import replay_survey, survey_file
-from govee_h6870.outputs import VirtualDriver
+from wavefront.effects.fixtures import solve_fixture_keyframes
+from wavefront.effects.registration import Model, _register
+from wavefront.engine import DisplayLayout, DriverRegistry, EngineRuntime, LayoutConflictError, RuntimeConfig
+from wavefront.engine.survey import replay_survey, survey_file
+from wavefront.outputs import VirtualDriver
 from test_reconstruction import FIXTURES, camera_walk
 
 
@@ -187,7 +187,7 @@ class TestSpaceSurvey(unittest.IsolatedAsyncioTestCase):
                 resume.wait(5)
                 return {"placements": {}, "quality": {}, "stats": {}, "captures_used": 2}
 
-            with patch("govee_h6870.engine.survey.register_displays", slow_solve):
+            with patch("wavefront.engine.survey.register_displays", slow_solve):
                 async with self.runtime.space_scan(self.sid, **opts) as scan:
                     for row in camera_walk()[:3]:
                         scan.submit_keyframe(**row)

@@ -9,10 +9,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-if find_spec("govee_h6870") is None:
+if find_spec("wavefront") is None:
     import govee_h6870_control as control
 else:
-    from govee_h6870 import protocol as control
+    from wavefront import protocol as control
 
 
 class TestControlExports(unittest.TestCase):
@@ -127,7 +127,7 @@ class TestStrandControl(unittest.TestCase):
         # Both layouts must look like projects except for the checkout path itself.
         for name, project, parent in (
             ("govee_h6870_control", venv, root),
-            ("govee_h6870/protocol", site, root / "work"),
+            ("wavefront/protocol", site, root / "work"),
         ):
             source = site / name / "lan.py"
             source.parent.mkdir(parents=True)

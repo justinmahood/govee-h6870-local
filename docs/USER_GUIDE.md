@@ -178,7 +178,7 @@ Use **Setup → Scan space** to [measure distances between displays](MAPPING.md#
 
 ## Sync a display or space to music
 
-Choose **Music** to try a visualizer with a sample beat. Live music requires Sendspin. Check the [Home Assistant app settings](../addon_h6870_engine/DOCS.md#sendspin) or [enable Sendspin on the standalone server](STANDALONE.md#enable-only-the-inputs-you-use).
+Choose **Music** to try a visualizer with a sample beat. Live music requires Sendspin. Check the [Home Assistant app settings](../addon_wavefront/DOCS.md#sendspin) or [enable Sendspin on the standalone server](STANDALONE.md#enable-only-the-inputs-you-use).
 
 ### Choose lights from Music Assistant
 
@@ -192,7 +192,7 @@ A space takes priority over its member displays. Unrelated displays can play ind
 
 ### Use the original whole-engine connection
 
-The original **Christmas Tree Lights** client remains available for existing links, visualizers and speech. [Pair that client](../addon_h6870_engine/DOCS.md#sendspin) and choose **Sendspin (Clock + Art)** on each participating device.
+The original **Christmas Tree Lights** client remains available for existing links, visualizers and speech. [Pair that client](../addon_wavefront/DOCS.md#sendspin) and choose **Sendspin (Clock + Art)** on each participating device.
 
 To direct that audio to a temporary selection, open **Setup → Playback**, choose displays or a space and tap **Music · Sendspin**. **Play preview** uses a synthetic 120 BPM beat. **Sync lights** starts listening. If the status says **Waiting for Sendspin**, play music through the linked speaker.
 
@@ -213,7 +213,7 @@ An assembly's setting applies to its own music. To block automatic inputs on a s
 
 ## Connect an external sender
 
-Enable the [standalone inputs](STANDALONE.md#enable-only-the-inputs-you-use) or check the [app ports](../addon_h6870_engine/DOCS.md#network-ports). On each participating device, choose **WLED Sync / DDP** for automatic inputs. Point the sender at the **engine host** on your trusted LAN.
+Enable the [standalone inputs](STANDALONE.md#enable-only-the-inputs-you-use) or check the [app ports](../addon_wavefront/DOCS.md#network-ports). On each participating device, choose **WLED Sync / DDP** for automatic inputs. Point the sender at the **engine host** on your trusted LAN.
 
 | Sender | Default destination | Format |
 | --- | --- | --- |

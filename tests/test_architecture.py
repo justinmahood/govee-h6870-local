@@ -18,8 +18,8 @@ from unittest.mock import Mock, patch
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
-import govee_h6870
-from govee_h6870.engine import (
+import wavefront
+from wavefront.engine import (
     SYNC_POLICIES,
     DeviceManager,
     EngineConfig,
@@ -31,12 +31,12 @@ from govee_h6870.engine import (
 )
 
 
-PACKAGE = ROOT / "govee_h6870"
-ENGINE = ROOT / "packages/engine/src/govee_h6870_engine"
-BRIDGES = ROOT / "packages/bridges/src/govee_h6870_bridges"
+PACKAGE = ROOT / "wavefront"
+ENGINE = ROOT / "packages/engine/src/wavefront_engine"
+BRIDGES = ROOT / "packages/bridges/src/wavefront_bridges"
 
 
-def _source_packages(root: Path, name: str = "govee_h6870") -> set[str]:
+def _source_packages(root: Path, name: str = "wavefront") -> set[str]:
     """Follow regular packages only. Build adapters live under non-package directories."""
     packages = {name}
     for init in root.glob("*/__init__.py"):
@@ -61,9 +61,9 @@ def _engine_sources() -> set[Path]:
 def _module_name(source: Path) -> str:
     path = source.parent if source.name == "__init__.py" else source.with_suffix("")
     if path.is_relative_to(BRIDGES):
-        return ".".join(("govee_h6870.bridges", *path.relative_to(BRIDGES).parts))
+        return ".".join(("wavefront.bridges", *path.relative_to(BRIDGES).parts))
     if path.is_relative_to(ENGINE):
-        return ".".join(("govee_h6870", *path.relative_to(ENGINE).parts))
+        return ".".join(("wavefront", *path.relative_to(ENGINE).parts))
     return ".".join(path.relative_to(ROOT).parts)
 
 
@@ -71,7 +71,7 @@ def _relative_import(package: str, node: ast.ImportFrom, name: str) -> tuple[str
     """Distinguish an imported child module from an attribute on its parent."""
     target = resolve_name("." * node.level + (node.module or ""), package)
     parts = target.split(".")[1:]
-    roots = [Path(root).joinpath(*parts) for root in govee_h6870.__path__]
+    roots = [Path(root).joinpath(*parts) for root in wavefront.__path__]
     # The standalone bridge sources extend the bridges package, not the app root.
     if parts[:1] == ["bridges"]:
         roots.append(BRIDGES.joinpath(*parts[1:]))
@@ -84,8 +84,8 @@ def _relative_import(package: str, node: ast.ImportFrom, name: str) -> tuple[str
 
 class TestPublicLibrarySurface(unittest.TestCase):
     def test_engine_exports_the_driver_and_frame_contracts_used_by_embedders(self) -> None:
-        from govee_h6870 import devices, engine, rendering
-        from govee_h6870.rendering import audio_features
+        from wavefront import devices, engine, rendering
+        from wavefront.rendering import audio_features
 
         for owner, names in (
             (devices, ("CalibrationLayout", "DeviceCapabilities", "DeviceDriver", "DisplayLayout")),
@@ -101,12 +101,12 @@ class TestPublicLibrarySurface(unittest.TestCase):
         shared = _engine_sources()
         # The bundle also executes effects/__init__.py and its compatibility imports.
         effects = set((PACKAGE / "effects").rglob("*.py")) | {PACKAGE / "_workspace.py"}
-        allowed = {_module_name(p) for p in shared} | {"govee_h6870.engine"}
+        allowed = {_module_name(p) for p in shared} | {"wavefront.engine"}
         bundled = {_module_name(p) for p in effects}
         libraries = {
-            "govee_h6870.protocol", "govee_h6870.rendering", "govee_h6870.rendering.audio",
-            "govee_h6870.rendering.audio_features", "govee_h6870.rendering.composer",
-            "govee_h6870.rendering.geometry", "govee_h6870.rendering.spatial",
+            "wavefront.protocol", "wavefront.rendering", "wavefront.rendering.audio",
+            "wavefront.rendering.audio_features", "wavefront.rendering.composer",
+            "wavefront.rendering.geometry", "wavefront.rendering.spatial",
         }
         allowed.update(libraries)
         required = {module: set() for module in libraries}
@@ -136,12 +136,12 @@ class TestPublicLibrarySurface(unittest.TestCase):
                                 ENGINE / "effects/beacons.py", ENGINE / "effects/reconstruction.py", ENGINE / "effects/fixtures.py",
                                 ENGINE / "effects/registration.py", ENGINE / "engine/survey.py",
                             }:
-                                self.assertNotIn(module, {"govee_h6870.outputs", "govee_h6870.protocol"})
-                            if module == "govee_h6870._h6870_output":
+                                self.assertNotIn(module, {"wavefront.outputs", "wavefront.protocol"})
+                            if module == "wavefront._h6870_output":
                                 self.assertEqual(source, ENGINE / "outputs.py")
-                            if module == "govee_h6870.engine.h6870_recovery":
+                            if module == "wavefront.engine.h6870_recovery":
                                 self.assertEqual(source, ENGINE / "engine/builtin_drivers.py")
-                            if source in shared and module == "govee_h6870.protocol":
+                            if source in shared and module == "wavefront.protocol":
                                 self.assertIn(source, {ENGINE / "engine/builtin_drivers.py", ENGINE / "_h6870_output.py"})
                             if source in shared and module in libraries and symbol is not None:
                                 required[module].add(symbol)
@@ -153,14 +153,14 @@ class TestPublicLibrarySurface(unittest.TestCase):
 
         # Keep deferred and type-only imports in sync with the standalone adapters too.
         # Preserve the public exports of the 0.1.0 protocol adapter.
-        required["govee_h6870.protocol"].update({"PALETTES", "RAZER_COUNT", "razer_index_to_physical_250"})
+        required["wavefront.protocol"].update({"PALETTES", "RAZER_COUNT", "razer_index_to_physical_250"})
         for module, symbols in required.items():
             with self.subTest(adapter=module):
                 self._check_standalone_adapter(module, symbols)
 
     def _check_standalone_adapter(self, module: str, symbols: set[str]) -> None:
-        relative = module.removeprefix("govee_h6870.")
-        provider = "govee_h6870_control" if relative == "protocol" else f"govee_h6870_{relative}"
+        relative = module.removeprefix("wavefront.")
+        provider = "govee_h6870_control" if relative == "protocol" else f"wavefront_{relative}"
         path = ENGINE.joinpath(*relative.split("."))
         path = path / "__init__.py" if path.is_dir() else path.with_suffix(".py")
 
@@ -179,7 +179,7 @@ class TestPublicLibrarySurface(unittest.TestCase):
 
     def test_shared_bridges_use_only_their_bindings_and_optional_dependencies(self) -> None:
         shared = set(BRIDGES.rglob("*.py")) - {BRIDGES / "__init__.py", BRIDGES / "_bindings.py"}
-        allowed = {_module_name(path) for path in shared} | {"govee_h6870.bridges._bindings"}
+        allowed = {_module_name(path) for path in shared} | {"wavefront.bridges._bindings"}
         required = set()
         for path in sorted(shared):
             package = _module_name(path.parent / "__init__.py")
@@ -195,7 +195,7 @@ class TestPublicLibrarySurface(unittest.TestCase):
                         if isinstance(node, ast.ImportFrom) and node.level:
                             module, symbol = _relative_import(package, node, alias.name)
                             self.assertIn(module, allowed)
-                            if module == "govee_h6870.bridges._bindings":
+                            if module == "wavefront.bridges._bindings":
                                 required.add(symbol)
                         else:
                             module = node.module if isinstance(node, ast.ImportFrom) else alias.name
@@ -211,12 +211,12 @@ class TestPublicLibrarySurface(unittest.TestCase):
                 self.assertCountEqual(exports[0], required)
 
     def _check_bridge_bindings(self, source: str, *, standalone: bool) -> None:
-        from govee_h6870 import engine
+        from wavefront import engine
 
         # Binding modules import named symbols so their origin can be checked
         # without loading an optional wheel or executing a hardware adapter.
-        engine_module = "govee_h6870_engine" if standalone else "engine"
-        rendering_module = "govee_h6870_rendering" if standalone else "rendering"
+        engine_module = "wavefront_engine" if standalone else "engine"
+        rendering_module = "wavefront_rendering" if standalone else "rendering"
         for node in ast.walk(ast.parse(source)):
             if isinstance(node, ast.Name):
                 self.assertNotEqual(node.id, "__import__")
@@ -248,14 +248,14 @@ class TestPublicLibrarySurface(unittest.TestCase):
             (False, (
                 "from ..engine import server as api", "from .. import protocol",
                 "from ..engine.h6870_recovery import plan_recovery",
-                "from govee_h6870_engine import EngineRuntime", "from ..rendering import *",
+                "from wavefront_engine import EngineRuntime", "from ..rendering import *",
             )),
             (True, (
-                "from ..engine import EngineRuntime", "from govee_h6870_engine import protocol",
-                "from govee_h6870_engine.protocol import GoveeLanClient",
-                "from govee_h6870_engine._h6870_output import H6870Driver",
-                "from govee_h6870_engine.engine.h6870_recovery import plan_recovery",
-                "from govee_h6870_rendering import *",
+                "from ..engine import EngineRuntime", "from wavefront_engine import protocol",
+                "from wavefront_engine.protocol import GoveeLanClient",
+                "from wavefront_engine._h6870_output import H6870Driver",
+                "from wavefront_engine.engine.h6870_recovery import plan_recovery",
+                "from wavefront_rendering import *",
             )),
         ):
             for statement in (*statements, "import builtins", "from importlib import import_module",
@@ -266,15 +266,15 @@ class TestPublicLibrarySurface(unittest.TestCase):
     def test_bundle_includes_each_checkout_package_from_its_source(self) -> None:
         build = tomllib.loads((ROOT / "pyproject.toml").read_text())["tool"]["setuptools"]
         packages = set()
-        for root in govee_h6870.__path__:
+        for root in wavefront.__path__:
             packages.update(_source_packages(Path(root)))
         # Some sources extend only a subpackage, such as the shared bridges.
-        for package, directory in govee_h6870._workspace.SHARED_MODULES.items():
+        for package, directory in wavefront._workspace.SHARED_MODULES.items():
             packages.update(_source_packages(ROOT / directory, package))
         self.assertEqual(packages, set(build["packages"]))
-        for module, directory in govee_h6870._workspace.PACKAGE_DIRS.items():
+        for module, directory in wavefront._workspace.PACKAGE_DIRS.items():
             with self.subTest(module=module):
-                self.assertEqual(module, f"govee_h6870.{Path(directory).name}")
+                self.assertEqual(module, f"wavefront.{Path(directory).name}")
                 spec = find_spec(module)
                 self.assertIsNotNone(spec, module)
                 self.assertIsNotNone(spec.origin, module)
@@ -292,13 +292,13 @@ class TestPublicLibrarySurface(unittest.TestCase):
             ("_installation", PACKAGE / "_installation.py"),
         ):
             with self.subTest(module=module):
-                spec = find_spec("govee_h6870." + module)
+                spec = find_spec("wavefront." + module)
                 self.assertIsNotNone(spec)
                 self.assertIsNotNone(spec.origin)
                 self.assertEqual(Path(spec.origin).resolve(), path.resolve())
 
     def test_only_application_adapters_shadow_shared_modules(self) -> None:
-        from govee_h6870._workspace import SHARED_MODULES
+        from wavefront._workspace import SHARED_MODULES
 
         shadowed = set()
         for package, directory in SHARED_MODULES.items():
@@ -312,7 +312,7 @@ class TestPublicLibrarySurface(unittest.TestCase):
                 if Path(spec.origin).resolve() != path.resolve():
                     shadowed.add(name)
         self.assertEqual(shadowed, {
-            "govee_h6870._installation", "govee_h6870.protocol", "govee_h6870.bridges._bindings",
+            "wavefront._installation", "wavefront.protocol", "wavefront.bridges._bindings",
         })
 
     def test_package_walk_stops_at_non_package_directories(self) -> None:
@@ -321,7 +321,7 @@ class TestPublicLibrarySurface(unittest.TestCase):
             (root / folder).mkdir(parents=True)
             (root / folder / "__init__.py").touch()
         self.assertEqual(_source_packages(root), {
-            "govee_h6870", "govee_h6870.engine", "govee_h6870.engine.sub",
+            "wavefront", "wavefront.engine", "wavefront.engine.sub",
         })
 
     def test_workspace_licenses_match_repository(self) -> None:
@@ -331,29 +331,29 @@ class TestPublicLibrarySurface(unittest.TestCase):
                 self.assertEqual((ROOT / member / "LICENSE").read_bytes(), (ROOT / "LICENSE").read_bytes())
 
     def test_checkout_lan_source_matches_dotenv_lookup(self) -> None:
-        from govee_h6870.protocol import lan
+        from wavefront.protocol import lan
 
         self.assertEqual(Path(lan.__file__).resolve().parent, ROOT / "packages/govee-h6870-control/src/protocol")
 
     def test_boundary_resolves_child_modules_even_when_aliased(self) -> None:
-        self.assertIn("govee_h6870.engine._api", {_module_name(p) for p in _engine_sources()})
+        self.assertIn("wavefront.engine._api", {_module_name(p) for p in _engine_sources()})
         for package, statement, expected in (
-            ("engine", "from ..protocol import ble as radio", ("govee_h6870.protocol.ble", None)),
-            ("engine", "from ..rendering import audio", ("govee_h6870.rendering.audio", None)),
-            ("engine", "from ..engine import server", ("govee_h6870.engine.server", None)),
-            ("engine", "from .. import bridges", ("govee_h6870.bridges", None)),
-            ("engine", "from ..protocol import LED_COUNT as count", ("govee_h6870.protocol", "LED_COUNT")),
-            ("bridges", "from . import ddp as receiver", ("govee_h6870.bridges.ddp", None)),
-            ("bridges", "from . import ha_speech", ("govee_h6870.bridges.ha_speech", None)),
+            ("engine", "from ..protocol import ble as radio", ("wavefront.protocol.ble", None)),
+            ("engine", "from ..rendering import audio", ("wavefront.rendering.audio", None)),
+            ("engine", "from ..engine import server", ("wavefront.engine.server", None)),
+            ("engine", "from .. import bridges", ("wavefront.bridges", None)),
+            ("engine", "from ..protocol import LED_COUNT as count", ("wavefront.protocol", "LED_COUNT")),
+            ("bridges", "from . import ddp as receiver", ("wavefront.bridges.ddp", None)),
+            ("bridges", "from . import ha_speech", ("wavefront.bridges.ha_speech", None)),
         ):
             with self.subTest(statement=statement):
                 node = ast.parse(statement).body[0]
-                self.assertEqual(_relative_import(f"govee_h6870.{package}", node, node.names[0].name), expected)
+                self.assertEqual(_relative_import(f"wavefront.{package}", node, node.names[0].name), expected)
 
     def test_cli_ddp_reverses_custom_frames_without_mutating_the_source(self) -> None:
         from cli.ddp_bridge import StrandOutput
 
-        client = Mock(spec=govee_h6870.GoveeLanClient)
+        client = Mock(spec=wavefront.GoveeLanClient)
         strand = StrandOutput("192.0.2.1", client, 0, led_count=3, reverse=True)
         original = ((10, 0, 0), (20, 0, 0), (30, 0, 0))
         frame = list(original)
@@ -367,51 +367,51 @@ class TestPublicLibrarySurface(unittest.TestCase):
     def test_cli_ddp_maps_full_strands_and_preserves_raw_pixel_counts(self) -> None:
         from cli.ddp_bridge import H6870Bridge, StrandOutput
 
-        full, short = Mock(spec=govee_h6870.GoveeLanClient), Mock(spec=govee_h6870.GoveeLanClient)
+        full, short = Mock(spec=wavefront.GoveeLanClient), Mock(spec=wavefront.GoveeLanClient)
         bridge = H6870Bridge([
             StrandOutput("192.0.2.1", full, 0, reverse=True),
             StrandOutput("192.0.2.2", short, 250, led_count=3, reverse=True),
         ])
         bridge.framebuffer[:] = bytes(v for i in range(253) for v in (i, 0, 0))
         bridge.push_frame()
-        expected = govee_h6870.map_250_to_243([(i, 0, 0) for i in reversed(range(250))])
+        expected = wavefront.map_250_to_243([(i, 0, 0) for i in reversed(range(250))])
         full.razer_colors.assert_called_once_with(expected)
         short.razer_colors.assert_called_once_with([(252, 0, 0), (251, 0, 0), (250, 0, 0)], gradient=False)
 
         bridge.strands[0].reverse = False
         bridge.push_frame(force=True)
-        full.razer_colors.assert_called_with(govee_h6870.map_250_to_243([(i, 0, 0) for i in range(250)]))
+        full.razer_colors.assert_called_with(wavefront.map_250_to_243([(i, 0, 0) for i in range(250)]))
 
     def test_top_level_point_type_loads_only_geometry_and_frames(self) -> None:
         check = dedent("""
             import sys
-            from govee_h6870 import Point3D
-            from govee_h6870.rendering import geometry
+            from wavefront import Point3D
+            from wavefront.rendering import geometry
 
             assert Point3D is geometry.Point3D
             for name in ("effects", "protocol", "rendering.spatial", "rendering.audio", "rendering.composer"):
-                assert f"govee_h6870.{name}" not in sys.modules, name
+                assert f"wavefront.{name}" not in sys.modules, name
         """)
         subprocess.run([sys.executable, "-B", "-S", "-c", check], cwd=ROOT, check=True)
 
     def test_renderer_is_independent_of_device_and_application(self) -> None:
         check = dedent("""
             import sys
-            import govee_h6870 as app
+            import wavefront as app
             state = app.AudioState()
-            from govee_h6870.rendering import audio_features, geometry
+            from wavefront.rendering import audio_features, geometry
             assert type(state) is audio_features.AudioState
             assert app.SPECTRUM_BINS == audio_features.SPECTRUM_BINS == len(state.spectrum)
             assert app.Point3D is geometry.Point3D
             for name in ("audio", "composer", "spatial"):
-                assert f"govee_h6870.rendering.{name}" not in sys.modules, name
+                assert f"wavefront.rendering.{name}" not in sys.modules, name
 
-            from govee_h6870.rendering import VirtualOutput, composer, generate_cone_spiral, spatial
+            from wavefront.rendering import VirtualOutput, composer, generate_cone_spiral, spatial
             for name in ("EffectPreset", "LayerSpec", "ModulatorSpec", "ComposedEffectRenderer", "SyntheticAudioGenerator"):
                 assert getattr(app, name) is getattr(composer, name), name
             assert app.STREAM_EFFECTS is spatial.STREAM_EFFECTS
-            assert "govee_h6870.rendering.audio" not in sys.modules
-            from govee_h6870.rendering import audio
+            assert "wavefront.rendering.audio" not in sys.modules
+            from wavefront.rendering import audio
             for name in ("MusicEffectEngine", "DEFAULT_VISUALIZER", "MUSIC_VISUALIZERS"):
                 assert getattr(app, name) is getattr(audio, name), name
 
@@ -427,16 +427,16 @@ class TestPublicLibrarySurface(unittest.TestCase):
             output.write_frame(music.render("Beat Scroll", sample, points, [], 0.6))
             output.write_frame(music.render("3D Singing Tree", sample, points, [], 0.7, speech_mode=True))
             for name in ("protocol", "effects", "devices", "outputs", "engine", "bridges", "server"):
-                assert f"govee_h6870.{name}" not in sys.modules, name
+                assert f"wavefront.{name}" not in sys.modules, name
         """)
         subprocess.run([sys.executable, "-B", "-S", "-c", check], cwd=ROOT, check=True)
 
     def test_renderer_preserves_bundled_defaults_and_legacy_exports(self) -> None:
-        from govee_h6870 import effects, protocol, rendering
-        from govee_h6870.effects import audio as legacy_audio, composer as legacy_composer, spatial as legacy_spatial
-        from govee_h6870.rendering import audio, audio_features, composer, spatial
+        from wavefront import effects, protocol, rendering
+        from wavefront.effects import audio as legacy_audio, composer as legacy_composer, spatial as legacy_spatial
+        from wavefront.rendering import audio, audio_features, composer, spatial
 
-        for module in (govee_h6870, effects, legacy_audio, legacy_composer, audio, composer):
+        for module in (wavefront, effects, legacy_audio, legacy_composer, audio, composer):
             with self.subTest(module=module.__name__):
                 self.assertIs(module.AudioState, audio_features.AudioState)
                 self.assertIs(module.SPECTRUM_BINS, audio_features.SPECTRUM_BINS)
@@ -458,9 +458,9 @@ class TestPublicLibrarySurface(unittest.TestCase):
         self.assertIn('name="Tree 3D"', spatial.export_xlights_xml(points))
 
     def test_spatial_compatibility_exports(self) -> None:
-        from govee_h6870 import protocol, rendering
-        from govee_h6870.effects import calibration, spatial as legacy
-        from govee_h6870.rendering import geometry, spatial
+        from wavefront import protocol, rendering
+        from wavefront.effects import calibration, spatial as legacy
+        from wavefront.rendering import geometry, spatial
 
         for owner, names in (
             (rendering, ("PALETTES", "RGB", "Point3D", "geometry")),
@@ -475,9 +475,9 @@ class TestPublicLibrarySurface(unittest.TestCase):
                     self.assertIn(name, legacy.__all__)
                     self.assertIs(getattr(legacy, name), getattr(owner, name))
 
-        points = govee_h6870.generate_cone_spiral()
+        points = wavefront.generate_cone_spiral()
         self.assertEqual(points, geometry.generate_cone_spiral(protocol.LED_COUNT))
-        self.assertEqual(govee_h6870.export_xlights_xml(points),
+        self.assertEqual(wavefront.export_xlights_xml(points),
                          spatial.export_xlights_xml(points, "Govee H6870 Tree 3D"))
 
     def test_bridges_without_http_require_no_server_extras(self) -> None:
@@ -486,8 +486,8 @@ class TestPublicLibrarySurface(unittest.TestCase):
             import sys
             from pathlib import Path
             import tempfile
-            from govee_h6870.bridges import BridgeServices, DdpArtnetReceiver
-            from govee_h6870.engine import EngineConfig, EngineRuntime
+            from wavefront.bridges import BridgeServices, DdpArtnetReceiver
+            from wavefront.engine import EngineConfig, EngineRuntime
 
             async def run(directory):
                 config = EngineConfig(data_dir=Path(directory), auto_discover=False,
@@ -496,8 +496,8 @@ class TestPublicLibrarySurface(unittest.TestCase):
                     for host in (runtime, runtime.manager):
                         async with BridgeServices(host, config).running():
                             assert "aiohttp" not in sys.modules
-                            assert "govee_h6870.engine.server" not in sys.modules
-                            assert "govee_h6870.server" not in sys.modules
+                            assert "wavefront.engine.server" not in sys.modules
+                            assert "wavefront.server" not in sys.modules
 
             with tempfile.TemporaryDirectory() as tmp:
                 asyncio.run(run(tmp))
@@ -507,8 +507,8 @@ class TestPublicLibrarySurface(unittest.TestCase):
     def test_engine_requires_no_server_or_bridge_imports(self) -> None:
         check = dedent("""
             import sys
-            from govee_h6870.engine import EngineConfig, EngineRuntime
-            for name in ("govee_h6870.engine.server", "govee_h6870.server", "govee_h6870.bridges", "govee_h6870.protocol.ble",
+            from wavefront.engine import EngineConfig, EngineRuntime
+            for name in ("wavefront.engine.server", "wavefront.server", "wavefront.bridges", "wavefront.protocol.ble",
                          "aiohttp", "zeroconf", "aiosendspin", "homeassistant"):
                 assert name not in sys.modules, name
         """)
@@ -518,16 +518,16 @@ class TestPublicLibrarySurface(unittest.TestCase):
         # Start fresh without site-packages, even if the test runner already loaded the server.
         check = dedent("""
             import sys
-            import govee_h6870 as app
-            from govee_h6870 import protocol
-            from govee_h6870.scenes.catalog import SceneCatalog, build_scene_frames
+            import wavefront as app
+            from wavefront import protocol
+            from wavefront.scenes.catalog import SceneCatalog, build_scene_frames
 
             assert app.GoveeLanClient is protocol.GoveeLanClient
             assert app.SceneCatalog is SceneCatalog is protocol.SceneCatalog
             assert app.build_scene_frames is build_scene_frames is protocol.build_scene_frames
             assert len(SceneCatalog().scenes) == 161
             for name in ("engine", "effects", "rendering", "bridges", "server", "protocol.ble"):
-                assert f"govee_h6870.{name}" not in sys.modules
+                assert f"wavefront.{name}" not in sys.modules
             assert set(app.__all__) <= set(dir(app))
             for name in app.__all__:
                 getattr(app, name)
@@ -552,14 +552,14 @@ class TestPublicLibrarySurface(unittest.TestCase):
             patch("builtins.print"),
         ):
             self.assertEqual(scenes.main(), 0)
-        scene = govee_h6870.SceneCatalog().find("Christmas Stripe B")
-        frames = govee_h6870.build_scene_frames(
+        scene = wavefront.SceneCatalog().find("Christmas Stripe B")
+        frames = wavefront.build_scene_frames(
             scene, speed=78, colors=[(255, 0, 0), (100, 3, 0)], type5_mode="keep-58"
         )
         client.return_value.__enter__.return_value.send_pt_real.assert_called_once_with(frames)
 
     def test_top_level_exports_and_py_typed(self) -> None:
-        self.assertTrue((ROOT / "govee_h6870" / "py.typed").is_file())
+        self.assertTrue((ROOT / "wavefront" / "py.typed").is_file())
         for sym in (
             "AudioState",
             "EngineConfig",
@@ -573,10 +573,51 @@ class TestPublicLibrarySurface(unittest.TestCase):
             "map_250_to_243",
             "triangulate_captures",
         ):
-            self.assertTrue(hasattr(govee_h6870, sym), f"Missing top-level export: {sym}")
+            self.assertTrue(hasattr(wavefront, sym), f"Missing top-level export: {sym}")
 
 
 class TestEngineConfigAndAtomicPersistence(unittest.TestCase):
+    def test_data_directory_prefers_app_then_wavefront_then_existing_inventory(self) -> None:
+        from wavefront.engine.runtime_config import default_data_dir
+
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with patch("wavefront.engine.runtime_config.Path", side_effect=lambda path: root / path.lstrip("/")):
+            current = root / "tmp/wavefront_data"
+            legacy = root / "tmp/h6870_data"
+            legacy.mkdir(parents=True)
+            self.assertEqual(default_data_dir(), current)
+            for name in ("inventory.sqlite3", "devices.json", "wled_identity.json", "sendspin_identity"):
+                with self.subTest(name=name):
+                    (legacy / name).touch()
+                    self.assertEqual(default_data_dir(), legacy)
+                    (legacy / name).unlink()
+            (legacy / "inventory.sqlite3").touch()
+            current.mkdir()
+            self.assertEqual(default_data_dir(), current)
+            (root / "data").mkdir()
+            self.assertEqual(default_data_dir(), root / "data")
+
+    def test_wavefront_environment_takes_precedence_over_legacy_settings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            options = Path(tmp) / "options.json"
+            options.write_text('{"api_port": 8201, "ddp_port": 0}')
+            legacy = {
+                "H6870_OPTIONS_FILE": str(options),
+                "H6870_API_PORT": "8202",
+                "H6870_IP": "192.0.2.1",
+                "GOVEE_H6870_IP": "192.0.2.2",
+            }
+            cfg = parse_cli_args([], env=legacy)
+            self.assertEqual((cfg.api_port, cfg.ddp_port), (8202, 0))
+            self.assertEqual([d["ip"] for d in cfg.devices], ["192.0.2.1", "192.0.2.2"])
+            env = dict(legacy, H6870_OPTIONS_FILE="missing", WAVEFRONT_OPTIONS_FILE=str(options),
+                       WAVEFRONT_API_PORT="8203", WAVEFRONT_DATA_DIR=tmp, WAVEFRONT_IP="192.0.2.3")
+            cfg = parse_cli_args([], env=env)
+            self.assertEqual((cfg.api_port, cfg.ddp_port, cfg.data_dir), (8203, 0, Path(tmp)))
+            self.assertEqual([d["ip"] for d in cfg.devices], ["192.0.2.3"])
+            self.assertEqual(parse_cli_args(["--port", "8204"], env=env).api_port, 8204)
+            self.assertEqual(parse_cli_args([], env=dict(env, WAVEFRONT_IP="")).devices, [])
+
     def test_precedence_defaults_file_env_cli(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             opt_file = Path(tmp) / "options.json"
@@ -720,7 +761,7 @@ class TestFrameArbiterAndDeviceArbitration(unittest.TestCase):
         self.assertFalse(arb.try_acquire("ddp", ttl_s=2.0, now=t + 0.4))
 
     def test_device_manager_decoupled_arbitration_and_generic_broadcast(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp, patch("govee_h6870.engine.builtin_drivers.GoveeLanClient") as mock_cls:
+        with tempfile.TemporaryDirectory() as tmp, patch("wavefront.engine.builtin_drivers.GoveeLanClient") as mock_cls:
             mock_inst = mock_cls.return_value
             mock_inst.get_status.return_value = {"onOff": 1, "brightness": 80, "color": {"r": 255, "g": 100, "b": 40}}
 

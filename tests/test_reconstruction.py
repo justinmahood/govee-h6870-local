@@ -5,8 +5,8 @@ import itertools
 import math
 import unittest
 
-from govee_h6870.effects.fixtures import solve_fixture_keyframes
-from govee_h6870.effects.reconstruction import image_observations, reconstruct
+from wavefront.effects.fixtures import solve_fixture_keyframes
+from wavefront.effects.reconstruction import image_observations, reconstruct
 
 
 FIXTURES = [(-1, .7, .3), (.3, .1, .1), (-.5, -.55, .5), (.2, -.6, 1.1),

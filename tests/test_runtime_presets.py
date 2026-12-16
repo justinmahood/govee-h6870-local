@@ -8,10 +8,10 @@ import time
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.engine import EngineConfig, EngineRuntime
-from govee_h6870.engine.config import atomic_write_json
-from govee_h6870.rendering.audio import AudioState, DEFAULT_VISUALIZER
-from govee_h6870.rendering.composer import ComposedEffectRenderer
+from wavefront.engine import EngineConfig, EngineRuntime
+from wavefront.engine.config import atomic_write_json
+from wavefront.rendering.audio import AudioState, DEFAULT_VISUALIZER
+from wavefront.rendering.composer import ComposedEffectRenderer
 
 
 class TestRuntimePresets(unittest.IsolatedAsyncioTestCase):
@@ -220,7 +220,7 @@ class TestRuntimePresets(unittest.IsolatedAsyncioTestCase):
                 await self.engine.save_preset({**self.draft, **bad} if isinstance(bad, dict) else bad)
         saved = (await self.engine.save_preset(self.draft))["preset"]
         await self.desk.command({"music_visualizer": saved["name"]})
-        with (patch("govee_h6870.engine.presets.atomic_write_json", side_effect=OSError("full")),
+        with (patch("wavefront.engine.presets.atomic_write_json", side_effect=OSError("full")),
               patch.object(self.engine.manager, "broadcast") as publish):
             with self.assertRaises(OSError):
                 await self.engine.save_preset({**saved, "name": "Other"})
@@ -265,7 +265,7 @@ class TestRuntimePresets(unittest.IsolatedAsyncioTestCase):
                 raise TimeoutError("write is blocked")
             atomic_write_json(path, data)
 
-        with patch("govee_h6870.engine.presets.atomic_write_json", delayed_write):
+        with patch("wavefront.engine.presets.atomic_write_json", delayed_write):
             saving = asyncio.create_task(self.engine.save_preset(self.draft))
             try:
                 self.assertTrue(await asyncio.to_thread(entered.wait, 2))

@@ -9,13 +9,13 @@ import unittest
 from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
-from govee_h6870.engine.inventory import read_inventory
-from govee_h6870.engine import live_display
-from govee_h6870.engine import (
+from wavefront.engine.inventory import read_inventory
+from wavefront.engine import live_display
+from wavefront.engine import (
     DriverRegistry, EngineConfig, EngineNotRunningError, EngineRuntime, DisplayCommandError, SceneCatalogSnapshot,
 )
-from govee_h6870.outputs import H6870Driver
-from govee_h6870.rendering.spatial import export_xlights_xml
+from wavefront.outputs import H6870Driver
+from wavefront.rendering.spatial import export_xlights_xml
 
 
 class TestHeadless(unittest.IsolatedAsyncioTestCase):
@@ -254,7 +254,7 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
             room = await engine.assemble_display(name="Room", member_ids=["desk", "shelf"])
             with (
                 patch.object(engine.manager.devices["shelf"], "apply_member_command", side_effect=OSError("offline")),
-                self.assertLogs("govee_h6870.engine.display_runtime", level="WARNING"),
+                self.assertLogs("wavefront.engine.display_runtime", level="WARNING"),
                 self.assertRaises(DisplayCommandError) as caught,
             ):
                 await room.command({"rgb": [20, 40, 60]})

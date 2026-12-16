@@ -7,7 +7,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.engine import AudioState, EngineNotRunningError, EngineRuntime, RuntimeConfig
+from wavefront.engine import AudioState, EngineNotRunningError, EngineRuntime, RuntimeConfig
 
 
 class MusicTargetsTest(unittest.IsolatedAsyncioTestCase):

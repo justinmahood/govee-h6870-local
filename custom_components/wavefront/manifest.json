@@ -1,0 +1,11 @@
+{
+  "domain": "wavefront",
+  "name": "Wavefront",
+  "codeowners": ["@justinmahood"],
+  "config_flow": true,
+  "documentation": "https://github.com/justinmahood/wavefront",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/justinmahood/wavefront/issues",
+  "requirements": [],
+  "version": "0.3.6"
+}

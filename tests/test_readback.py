@@ -4,8 +4,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
-from govee_h6870.devices import DeviceCapabilities
-from govee_h6870.engine.readback import ReadbackState, read_status
+from wavefront.devices import DeviceCapabilities
+from wavefront.engine.readback import ReadbackState, read_status
 
 
 class TestReadback(unittest.TestCase):

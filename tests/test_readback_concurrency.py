@@ -8,14 +8,14 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from govee_h6870.engine import DeviceCapabilities, DeviceManager, DriverRegistry
-from govee_h6870.engine.maintenance import _READBACK_WORKERS, maintain_devices
+from wavefront.engine import DeviceCapabilities, DeviceManager, DriverRegistry
+from wavefront.engine.maintenance import _READBACK_WORKERS, maintain_devices
 
 
 class TestReadbackConcurrency(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(TemporaryDirectory()))
-        make = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
+        make = self.enterContext(patch("wavefront.engine.builtin_drivers.GoveeLanClient"))
         self.lan = make.return_value
         self.lan.get_status.return_value = {"onOff": 1, "brightness": 10}
         self.outputs = {}
@@ -131,7 +131,7 @@ class TestReadbackConcurrency(unittest.IsolatedAsyncioTestCase):
 
         self.strand.poll_status_once = lambda **kw: visit(True, **kw)
         self.panel.poll_status_once = lambda **kw: visit(False, **kw)
-        with self.assertLogs("govee_h6870.engine.maintenance", "ERROR") as logs:
+        with self.assertLogs("wavefront.engine.maintenance", "ERROR") as logs:
             async with maintain_devices(self.manager, status_interval=0.01, readback_delay=0):
                 self.manager.request_readback(self.strand)
                 self.manager.request_readback(self.panel)
@@ -181,7 +181,7 @@ class TestReadbackConcurrency(unittest.IsolatedAsyncioTestCase):
 
         self.panel.poll_status_once = Mock(side_effect=superseded)
         self.strand.poll_status_once = lambda **kwargs: peer.set() or True
-        with patch("govee_h6870.engine.maintenance._READBACK_RETRY_DELAYS", (0,)):
+        with patch("wavefront.engine.maintenance._READBACK_RETRY_DELAYS", (0,)):
             async with maintain_devices(self.manager, readback_delay=0.02):
                 self.manager.request_readback(self.panel)
                 await self.wait_for(first)
@@ -248,7 +248,7 @@ class TestReadbackConcurrency(unittest.IsolatedAsyncioTestCase):
         self.lan.get_status.return_value = {"onOff": 1, "brightness": 50}
         self.output.read_status.return_value = {"on": True, "brightness": 50}
         with (
-            patch("govee_h6870.engine.builtin_drivers.discover", side_effect=scan),
+            patch("wavefront.engine.builtin_drivers.discover", side_effect=scan),
             patch.object(self.strand, "poll_status_once", poll_lan),
             patch.object(self.panel, "_on_change", on_change),
         ):

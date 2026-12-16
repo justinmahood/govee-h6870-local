@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.bridges import ha_speech
+from wavefront.bridges import ha_speech
 
 
 class TestSpeechSettings(unittest.IsolatedAsyncioTestCase):
@@ -35,6 +35,8 @@ class TestSpeechSettings(unittest.IsolatedAsyncioTestCase):
         api = ha_speech._supervisor()
         self.assertEqual(api.headers["Authorization"], "Bearer primary")
         self.assertEqual(api.base, "http://localhost/api")
+        self.env["WAVEFRONT_HA_API_URL"] = "http://localhost:8123/api/"
+        self.assertEqual(ha_speech._supervisor().base, "http://localhost:8123/api")
 
     async def test_chime_distinguishes_explicit_false_from_missing_and_null(self):
         self.prefs.write_text(json.dumps({"use_pre_announce": True}))

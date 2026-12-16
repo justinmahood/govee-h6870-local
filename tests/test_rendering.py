@@ -4,20 +4,20 @@ from importlib.util import find_spec
 import json
 import unittest
 
-if find_spec("govee_h6870") is None:
-    from govee_h6870_rendering import PALETTES, VirtualOutput, generate_cone_spiral
-    from govee_h6870_rendering.audio import MUSIC_VISUALIZERS, AudioState, MusicEffectEngine, SpatialMusicRenderer
-    from govee_h6870_rendering.composer import GENERATOR_SCHEMA, ComposedEffectRenderer, EffectPreset
-    from govee_h6870_rendering.composer import STARTER_TEMPLATES, SyntheticAudioGenerator
-    from govee_h6870_rendering.geometry import SpaceTransform, deinterleave, interleave, pixel_spans
-    from govee_h6870_rendering.spatial import STREAM_EFFECTS, export_xlights_xml, traveling_wave
+if find_spec("wavefront") is None:
+    from wavefront_rendering import PALETTES, VirtualOutput, generate_cone_spiral
+    from wavefront_rendering.audio import MUSIC_VISUALIZERS, AudioState, MusicEffectEngine, SpatialMusicRenderer
+    from wavefront_rendering.composer import GENERATOR_SCHEMA, ComposedEffectRenderer, EffectPreset
+    from wavefront_rendering.composer import STARTER_TEMPLATES, SyntheticAudioGenerator
+    from wavefront_rendering.geometry import SpaceTransform, deinterleave, interleave, pixel_spans
+    from wavefront_rendering.spatial import STREAM_EFFECTS, export_xlights_xml, traveling_wave
 else:
-    from govee_h6870.rendering import PALETTES, VirtualOutput, generate_cone_spiral
-    from govee_h6870.rendering.audio import MUSIC_VISUALIZERS, AudioState, MusicEffectEngine, SpatialMusicRenderer
-    from govee_h6870.rendering.composer import GENERATOR_SCHEMA, ComposedEffectRenderer, EffectPreset
-    from govee_h6870.rendering.composer import STARTER_TEMPLATES, SyntheticAudioGenerator
-    from govee_h6870.rendering.geometry import SpaceTransform, deinterleave, interleave, pixel_spans
-    from govee_h6870.rendering.spatial import STREAM_EFFECTS, export_xlights_xml, traveling_wave
+    from wavefront.rendering import PALETTES, VirtualOutput, generate_cone_spiral
+    from wavefront.rendering.audio import MUSIC_VISUALIZERS, AudioState, MusicEffectEngine, SpatialMusicRenderer
+    from wavefront.rendering.composer import GENERATOR_SCHEMA, ComposedEffectRenderer, EffectPreset
+    from wavefront.rendering.composer import STARTER_TEMPLATES, SyntheticAudioGenerator
+    from wavefront.rendering.geometry import SpaceTransform, deinterleave, interleave, pixel_spans
+    from wavefront.rendering.spatial import STREAM_EFFECTS, export_xlights_xml, traveling_wave
 
 
 class TestRendering(unittest.TestCase):

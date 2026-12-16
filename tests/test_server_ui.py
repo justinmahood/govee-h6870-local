@@ -8,7 +8,7 @@ from unittest.mock import patch
 from aiohttp import web
 from aiohttp.test_utils import AioHTTPTestCase
 
-from govee_h6870.server.ui import STATIC_DIR, attach_ui
+from wavefront.server.ui import STATIC_DIR, attach_ui
 
 
 class TestServerUI(AioHTTPTestCase):
@@ -18,7 +18,7 @@ class TestServerUI(AioHTTPTestCase):
         return app
 
     async def test_packaged_files_and_ingress_relative_urls(self):
-        from govee_h6870.engine import server as legacy
+        from wavefront.engine import server as legacy
 
         self.assertIs(legacy.STATIC_DIR, STATIC_DIR)
         index = await self.client.get("/advanced")
@@ -76,7 +76,7 @@ class TestServerUI(AioHTTPTestCase):
         (root / "outside.js").write_text("outside")
         (assets / "link.js").symlink_to(root / "outside.js")
         (assets / "ok.js").write_text("local")
-        with patch("govee_h6870.server.ui.STATIC_DIR", assets):
+        with patch("wavefront.server.ui.STATIC_DIR", assets):
             self.assertEqual(await (await self.client.get("/static/ok.js")).text(), "local")
             for filename in ("..%2Foutside.js", "..%5Coutside.js", "link.js", "nested%2Fchild.js"):
                 with self.subTest(filename=filename):

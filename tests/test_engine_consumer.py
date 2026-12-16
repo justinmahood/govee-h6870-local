@@ -10,26 +10,26 @@ import unittest
 from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
-if find_spec("govee_h6870") is None:
-    import govee_h6870_engine as engine
+if find_spec("wavefront") is None:
+    import wavefront_engine as engine
     control_spec = find_spec("govee_h6870_control")
     if control_spec is None or control_spec.origin is None:
         SceneCatalog = None
     else:
         from govee_h6870_control import SceneCatalog
-    from govee_h6870_engine.engine.inventory import read_inventory
-    from govee_h6870_engine.outputs import VirtualDriver
-    from govee_h6870_rendering.audio_features import AudioState
-    from govee_h6870_rendering.geometry import generate_cone_spiral
-    from govee_h6870_rendering.spatial import STREAM_EFFECTS
+    from wavefront_engine.engine.inventory import read_inventory
+    from wavefront_engine.outputs import VirtualDriver
+    from wavefront_rendering.audio_features import AudioState
+    from wavefront_rendering.geometry import generate_cone_spiral
+    from wavefront_rendering.spatial import STREAM_EFFECTS
 else:
-    from govee_h6870 import engine
-    from govee_h6870.engine.inventory import read_inventory
-    from govee_h6870.outputs import VirtualDriver
-    from govee_h6870.protocol import SceneCatalog
-    from govee_h6870.rendering.audio_features import AudioState
-    from govee_h6870.rendering.geometry import generate_cone_spiral
-    from govee_h6870.rendering.spatial import STREAM_EFFECTS
+    from wavefront import engine
+    from wavefront.engine.inventory import read_inventory
+    from wavefront.outputs import VirtualDriver
+    from wavefront.protocol import SceneCatalog
+    from wavefront.rendering.audio_features import AudioState
+    from wavefront.rendering.geometry import generate_cone_spiral
+    from wavefront.rendering.spatial import STREAM_EFFECTS
 
 
 class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
@@ -1118,7 +1118,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(registry.enabled_builtins, {"virtual"})
         with self.assertRaisesRegex(ValueError, "reserved"):
             registry.register("h6870", Mock())
-        hint = r"govee-h6870-engine\[h6870\]"
+        hint = r"wavefront-engine\[h6870\]"
         for builtins in (("h6870",), ("virtual", "h6870")):
             with self.subTest(builtins=builtins), self.assertRaisesRegex(ValueError, hint):
                 engine.DriverRegistry(builtins=builtins)
@@ -1149,7 +1149,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(ValueError, hint):
                     await runtime.add_device({"driver": "h6870", "ip": "192.0.2.1"})
                 with self.assertRaisesRegex(ValueError, hint):
-                    engine.H6870Device("tree", "192.0.2.1", "Tree", runtime.manager.catalog,
+                    engine.ManagedDevice("tree", "192.0.2.1", "Tree", runtime.manager.catalog,
                                       self.config.data_dir, Mock())
                 self.assertEqual(list(runtime.devices), ["desk"])
 
@@ -1166,8 +1166,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
         create.assert_not_called()
         scan.assert_not_called()
 
-    async def test_managed_device_preserves_the_legacy_class_identity(self):
-        self.assertIs(engine.H6870Device, engine.ManagedDevice)
+    async def test_runtime_uses_public_managed_device(self):
         async with engine.EngineRuntime(self.config) as runtime:
             self.assertIs(type(runtime.manager.devices["desk"]), engine.ManagedDevice)
 
@@ -1455,7 +1454,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(ValueError, "No discovery service") as error:
                     await runtime.discover(driver="h6870")
                 if SceneCatalog is not None:
-                    self.assertNotIn("govee-h6870-engine[h6870]", str(error.exception))
+                    self.assertNotIn("wavefront-engine[h6870]", str(error.exception))
 
     async def test_disabled_seed_is_rejected_before_factories_or_discovery(self):
         registry = engine.DriverRegistry(builtins=())
@@ -1484,7 +1483,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
               self.assertRaisesRegex(ValueError, "Unknown device driver.*h6870") as error):
             await engine.EngineRuntime(self.config, drivers=registry).start()
         if SceneCatalog is not None:
-            self.assertNotIn("govee-h6870-engine[h6870]", str(error.exception))
+            self.assertNotIn("wavefront-engine[h6870]", str(error.exception))
         create.assert_not_called()
         self.assertEqual(inventory.read_text(), original)
 

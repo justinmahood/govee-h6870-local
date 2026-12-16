@@ -8,12 +8,12 @@ import subprocess
 from tempfile import TemporaryDirectory
 import tomllib
 
-APP = Path("addon_h6870_engine")
+APP = Path("addon_wavefront")
 REPO = "justinmahood/wavefront"
 CONFIG = APP / "config.yaml"
 DOCKER = APP / "Dockerfile"
-INTEGRATION = Path("custom_components/govee_h6870")
-ASSET = "govee_h6870.zip"
+INTEGRATION = Path("custom_components/wavefront")
+ASSET = "wavefront.zip"
 
 
 def command(*args, stdin=None):
@@ -49,8 +49,8 @@ def stage(tag, source):
         raise ValueError(f"Release must be newer than {old}")
     edits = {
         Path("pyproject.toml"): f'version = "{old}"',
-        Path("uv.lock"): f'name = "govee-h6870"\nversion = "{old}"',
-        Path("govee_h6870/__init__.py"): f'__version__ = "{old}"',
+        Path("uv.lock"): f'name = "wavefront"\nversion = "{old}"',
+        Path("wavefront/__init__.py"): f'__version__ = "{old}"',
         INTEGRATION / "manifest.json": f'"version": "{old}"',
         CONFIG: f'version: "{old}"',
     }
@@ -60,8 +60,8 @@ def stage(tag, source):
         if text.count(token) != 1:
             raise ValueError(f"Check version in {path}")
         changes[path] = text.replace(token, token.replace(old, version))
-    dockerfile, count = re.subn(r"^ARG GOVEE_H6870_REF=[0-9a-f]{40}\nARG WAVEFRONT_TAG=$",
-                                f"ARG GOVEE_H6870_REF={source}\nARG WAVEFRONT_TAG={tag}",
+    dockerfile, count = re.subn(r"^ARG WAVEFRONT_REF=\nARG WAVEFRONT_TAG=$",
+                                f"ARG WAVEFRONT_REF={source}\nARG WAVEFRONT_TAG={tag}",
                                 DOCKER.read_text(), flags=re.MULTILINE)
     if count != 1:
         raise ValueError("Expected a single app source pin")
@@ -94,14 +94,16 @@ def channel_updates(version, tree):
         previous = git("for-each-ref", "--format=%(objectname)", ref)
         parents = []
         if previous:
-            config = git("show", f"{previous}:{CONFIG}")
+            # Each channel contains one app. The previous release can predate a folder rename.
+            previous_app, = git("ls-tree", "-d", "--name-only", previous).splitlines()
+            config = git("show", f"{previous}:{previous_app}/config.yaml")
             current, = re.findall(r'^version: "([^"]+)"$', config, re.MULTILINE)
             if version_key(version) < version_key(current):
                 if channel == "beta" and "b" not in version:
                     continue
                 raise ValueError(f"Refusing to downgrade {channel} from {current}")
             if version == current:
-                if git("rev-parse", f"{previous}:{APP}") != git("rev-parse", f"{tree}:{APP}"):
+                if previous_app != str(APP) or git("rev-parse", f"{previous}:{APP}") != git("rev-parse", f"{tree}:{APP}"):
                     raise ValueError(f"Conflicting {channel} build for {version}")
                 continue
             parents = ["-p", previous]

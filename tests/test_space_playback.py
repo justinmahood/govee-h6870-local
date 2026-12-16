@@ -7,7 +7,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.engine import (
+from wavefront.engine import (
     AudioState, EngineRuntime, LayoutConflictError, RuntimeConfig, SpacePlan, StreamUnavailableError,
 )
 
@@ -105,8 +105,8 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
             connect(brightness)
 
         async with self.runtime.audio_input() as audio:
-            with (patch("govee_h6870.engine.playback.time") as clock,
-                  patch("govee_h6870.engine.inputs.time") as inputs,
+            with (patch("wavefront.engine.playback.time") as clock,
+                  patch("wavefront.engine.inputs.time") as inputs,
                   patch.object(self.outputs[1], "ensure_stream", side_effect=slow)):
                 clock.monotonic.return_value = inputs.monotonic.return_value = 10.0
                 await self.arm()
@@ -170,7 +170,7 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
         for target in (self.left, self.right):
             await target.command({"brightness": 100})
         renderer = self.plan.renderer((await self.runtime.space_catalog())["wave_effect"], speed_mps=2)
-        with (patch("govee_h6870.engine.playback.time") as clock,
+        with (patch("wavefront.engine.playback.time") as clock,
               patch.object(SpacePlan, "renderer", wraps=renderer, return_value=renderer) as build,
               patch.object(right, "ensure_stream", side_effect=block),
               patch.object(right, "write_frame", wraps=right.write_frame) as writes):

@@ -9,13 +9,13 @@ from pathlib import Path
 from statistics import median
 from typing import Any
 
-from govee_h6870._legacy_calibration import LEGACY_LAYOUT
-from govee_h6870.devices import CalibrationLayout
-from govee_h6870.effects.calibration import CalibrationGeometry
-from govee_h6870.effects.mapper_sfm import CameraPathError, _check_camera_path, _solve_linear, solve_sfm_keyframes
-from govee_h6870.engine.survey import replay_survey
-from govee_h6870.engine.camera_map import encode_layouts
-from govee_h6870.engine.live_calibration import decode_replay, replay_fixtures
+from wavefront._legacy_calibration import LEGACY_LAYOUT
+from wavefront.devices import CalibrationLayout
+from wavefront.effects.calibration import CalibrationGeometry
+from wavefront.effects.mapper_sfm import CameraPathError, _check_camera_path, _solve_linear, solve_sfm_keyframes
+from wavefront.engine.survey import replay_survey
+from wavefront.engine.camera_map import encode_layouts
+from wavefront.engine.live_calibration import decode_replay, replay_fixtures
 
 
 def replay(scan: dict[str, Any]) -> dict[str, Any]:

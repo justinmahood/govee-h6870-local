@@ -10,8 +10,8 @@ from unittest.mock import patch
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from govee_h6870 import server
-from govee_h6870.engine import EngineConfig, server as legacy
+from wavefront import server
+from wavefront.engine import EngineConfig, server as legacy
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -29,11 +29,11 @@ class TestServerImports(unittest.TestCase):
     def test_ui_import_is_independent_of_the_application(self):
         check = dedent("""
             import sys
-            from govee_h6870.server.ui import STATIC_DIR
-            from govee_h6870 import server
+            from wavefront.server.ui import STATIC_DIR
+            from wavefront import server
             assert server.STATIC_DIR is STATIC_DIR
             for name in ("engine", "bridges", "server.app"):
-                assert f"govee_h6870.{name}" not in sys.modules, name
+                assert f"wavefront.{name}" not in sys.modules, name
         """)
         subprocess.run([sys.executable, "-B", "-c", check], cwd=ROOT, check=True)
 
@@ -43,11 +43,11 @@ class TestServerImports(unittest.TestCase):
             import sys
             root = logging.getLogger()
             before = (root.level, list(root.handlers))
-            from govee_h6870.server import create_app
+            from wavefront.server import create_app
             assert (root.level, root.handlers) == before
-            assert "govee_h6870.engine.server" not in sys.modules
+            assert "wavefront.engine.server" not in sys.modules
             assert "homeassistant" not in sys.modules
-            import govee_h6870.engine.server
+            import wavefront.engine.server
             assert (root.level, root.handlers) == before
         """)
         subprocess.run([sys.executable, "-B", "-c", check], cwd=ROOT, check=True)
@@ -58,7 +58,7 @@ class TestServerImports(unittest.TestCase):
             import os
             import tempfile
             from unittest.mock import patch
-            from govee_h6870 import server
+            from wavefront import server
 
             root = logging.getLogger()
             with tempfile.TemporaryDirectory() as tmp, patch("aiohttp.web.run_app") as run:
@@ -85,7 +85,7 @@ class TestServerImports(unittest.TestCase):
         result = subprocess.run(
             [sys.executable, "-B", "-c", check], cwd=ROOT, check=True, text=True, stderr=subprocess.PIPE,
         )
-        self.assertIn("[WARNING] govee_h6870.engine.config: Ignoring invalid H6870_API_PORT", result.stderr)
+        self.assertIn("[WARNING] wavefront.engine.config: Ignoring invalid H6870_API_PORT", result.stderr)
 
     def test_old_and_new_module_launchers_accept_the_same_options(self):
         def help_text(module):
@@ -93,10 +93,10 @@ class TestServerImports(unittest.TestCase):
                 [sys.executable, "-B", "-W", "error", "-m", module, "--help"], cwd=ROOT, text=True,
             )
 
-        current = help_text("govee_h6870.server")
-        self.assertIn("govee-h6870-server", current)
+        current = help_text("wavefront.server")
+        self.assertIn("wavefront-server", current)
         self.assertIn("--no-discover", current)
-        self.assertEqual(current, help_text("govee_h6870.engine.server"))
+        self.assertEqual(current, help_text("wavefront.engine.server"))
 
 
 class TestLegacyApplication(unittest.IsolatedAsyncioTestCase):

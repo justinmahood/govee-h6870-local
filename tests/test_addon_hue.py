@@ -12,11 +12,11 @@ from uuid import UUID
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from govee_h6870.engine.inventory import InventoryStore, read_inventory
-from govee_h6870.hue_control import Pairing
-from govee_h6870.server import KEY_RUNTIME
+from wavefront.engine.inventory import InventoryStore, read_inventory
+from wavefront.hue_control import Pairing
+from wavefront.server import KEY_RUNTIME
 
-ENTRY = Path(os.environ.get("TEST_ADDON_RUN", Path(__file__).resolve().parents[1] / "addon_h6870_engine/run.py"))
+ENTRY = Path(os.environ.get("TEST_ADDON_RUN", Path(__file__).resolve().parents[1] / "addon_wavefront/run.py"))
 entrypoint = runpy.run_path(str(ENTRY))
 hue_environment = entrypoint["hue_environment"]
 import_installation = entrypoint["import_installation"]
@@ -67,6 +67,21 @@ class TestMoveInstallation(unittest.TestCase):
         with self.assertRaises(SystemExit):
             import_installation(self.data, self.backup)
 
+    def test_import_legacy_json_and_reject_invalid_pairing_before_copy(self):
+        (self.backup / "inventory.sqlite3").unlink()
+        devices = self.backup / "devices.json"
+        devices.write_text("[]")
+        pairing = self.backup / "hue" / "hue-pairing.json"
+        pairing.write_text("invalid")
+        with self.assertRaises(SystemExit):
+            import_installation(self.data, self.backup)
+        self.assertFalse((self.data / "devices.json").exists())
+        pairing.unlink()
+        KEY.save(pairing)
+        import_installation(self.data, self.backup)
+        self.assertEqual((self.data / "devices.json").read_bytes(), devices.read_bytes())
+        self.assertEqual((self.data / "sendspin_identity").stat().st_mode & 0o077, 0)
+
 
 class TestAddonHue(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
@@ -84,7 +99,7 @@ class TestAddonHue(unittest.IsolatedAsyncioTestCase):
         KEY.save(self.incoming / "hue-pairing.json")
         env = hue_environment(self.data, self.incoming)
         key = self.private / "hue-pairing.json"
-        self.assertEqual(env, {"H6870_HUE_PAIRING_FILE": str(key)})
+        self.assertEqual(env, {"WAVEFRONT_HUE_PAIRING_FILE": str(key)})
         self.assertEqual(Pairing.load(key), KEY)
         self.assertEqual(key.stat().st_mode & 0o077, 0)
         self.assertEqual(self.private.stat().st_mode & 0o077, 0)
@@ -103,14 +118,14 @@ class TestAddonHue(unittest.IsolatedAsyncioTestCase):
         with patch.object(Pairing, "save", side_effect=OSError("disk full")), self.assertRaises(OSError):
             hue_environment(self.data, self.incoming)
         self.assertEqual(list(self.data.iterdir()), [self.incoming])
-        self.assertEqual(hue_environment(self.data, self.incoming)["H6870_HUE_LIGHT_IDS"], AREA)
+        self.assertEqual(hue_environment(self.data, self.incoming)["WAVEFRONT_HUE_LIGHT_IDS"], AREA)
 
     def test_light_selection_import_does_not_require_an_area(self):
         lights = [str(UUID(int=i)) for i in (2, 3)]
         KEY.save(self.incoming / "hue-pairing.json")
         (self.incoming / "light-ids").write_text("\n".join(lights) + "\n")
-        expected = {"H6870_HUE_PAIRING_FILE": str(self.private / "hue-pairing.json"),
-                    "H6870_HUE_LIGHT_IDS": ",".join(lights)}
+        expected = {"WAVEFRONT_HUE_PAIRING_FILE": str(self.private / "hue-pairing.json"),
+                    "WAVEFRONT_HUE_LIGHT_IDS": ",".join(lights)}
         self.assertEqual(hue_environment(self.data, self.incoming), expected)
         self.assertFalse((self.private / "area-id").exists())
         self.assertEqual(hue_environment(self.data, self.data / "absent"), expected)

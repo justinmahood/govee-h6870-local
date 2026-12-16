@@ -4,7 +4,7 @@
 
 [Mix Govee and Hue](docs/USER_GUIDE.md#combine-govee-and-hue) · [Run standalone](#run-standalone) · [Home Assistant](#run-with-home-assistant) · [Supported lights](#supported-lights) · [Add drivers and effects](docs/EXTENDING.md) · [API and Python](#build-with-wavefront) · [Docs](docs/README.md)
 
-**Using Home Assistant?** Run Wavefront Engine as an app on Home Assistant OS or on a separate host. The optional [HACS integration][wavefront-hacs] lets you control a whole display as one light in dashboards and automations. [Upgrade notes](docs/HOME_ASSISTANT.md#upgrading-an-existing-installation)
+**Using Home Assistant?** Install the Wavefront app on Home Assistant OS or run the engine on a separate host. The optional [HACS integration][wavefront-hacs] lets you control a whole display as one light in dashboards and automations. [Upgrade notes](docs/HOME_ASSISTANT.md#upgrading-an-existing-installation)
 
 [![Add the engine app repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)][wavefront-app] [![Add the Wavefront integration](https://my.home-assistant.io/badges/config_flow_start.svg)][wavefront-integration]
 
@@ -54,21 +54,23 @@ In [Control](docs/USER_GUIDE.md#control-a-display), you can rotate the 3D previe
 
 [Install the standalone server](docs/STANDALONE.md#install-from-a-checkout) to run the engine and Web UI on your own computer. Then [connect a Govee strand](docs/STANDALONE.md#connect-a-physical-strand), [pair a Hue Bridge](docs/HUE.md#pair-once) or [try a virtual display](docs/STANDALONE.md#try-a-virtual-tree) without hardware.
 
+For existing installations, [update the launch command, Python imports, storage and WLED hostname](docs/STANDALONE.md#upgrading-to-the-wavefront-names).
+
 ## Run with Home Assistant
 
 **Wavefront Engine** runs the lights and serves the Web UI. The optional **Wavefront integration** adds Home Assistant entities and actions. Run one engine for the lights you want to coordinate.
 
-**Already using Govee H6870 Local or Wavefront?** [Check the upgrade notes](docs/HOME_ASSISTANT.md#upgrading-an-existing-installation) before adding a repository or replacing a display.
+**Already using an earlier version?** The app and integration now both use the ID `wavefront`. [Move existing data before starting the new app and reconnect the integration](docs/HOME_ASSISTANT.md#upgrading-an-existing-installation).
 
-1. On Home Assistant OS, [add the stable app repository][wavefront-app] or [use beta](docs/HOME_ASSISTANT.md#beta-releases-and-changing-channels), install **Wavefront Engine** and choose **Start → Open Web UI**. With Home Assistant Container, [run the engine separately](docs/STANDALONE.md#connect-from-another-host).
+1. On Home Assistant OS, [add the stable app repository][wavefront-app] or [use beta](docs/HOME_ASSISTANT.md#beta-releases-and-changing-channels), install **Wavefront** and choose **Start → Open Web UI**. With Home Assistant Container, [run the engine separately](docs/STANDALONE.md#connect-from-another-host).
 2. In **Setup → Add lights**, [connect an H6870](docs/USER_GUIDE.md#connect-an-h6870), [select paired Hue lights](docs/HUE.md#choose-individual-lights) or [add a virtual tree](docs/USER_GUIDE.md#add-a-virtual-tree). Try **Control → Color → Set color**.
 3. For automations, [download Wavefront through HACS][wavefront-hacs] and restart Home Assistant Core. [Add the integration][wavefront-integration] using `http://localhost:8099` for the same-host app or [the engine URL reachable from Core](docs/HOME_ASSISTANT.md#choose-the-engine-url).
 
 [wavefront-app]: https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjustinmahood%2Fwavefront%23stable
 [wavefront-hacs]: https://my.home-assistant.io/redirect/hacs_repository/?owner=justinmahood&repository=wavefront&category=integration
-[wavefront-integration]: https://my.home-assistant.io/redirect/config_flow_start/?domain=govee_h6870
+[wavefront-integration]: https://my.home-assistant.io/redirect/config_flow_start/?domain=wavefront
 
-[Installation and automations](docs/HOME_ASSISTANT.md) · [App settings and ports](addon_h6870_engine/DOCS.md)
+[Installation and automations](docs/HOME_ASSISTANT.md) · [App settings and ports](addon_wavefront/DOCS.md)
 
 > **Network access** — Keep the engine on a trusted LAN. Its direct HTTP and WebSocket endpoints accept commands without authentication, including when you use Home Assistant Ingress.
 

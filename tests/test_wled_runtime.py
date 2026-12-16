@@ -11,10 +11,10 @@ from unittest.mock import AsyncMock, Mock, patch
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from govee_h6870.bridges import BridgeServices, WledBridge
-from govee_h6870.devices import DeviceCapabilities
-from govee_h6870.engine import DriverRegistry, EngineConfig, EngineRuntime, RuntimeTarget
-from govee_h6870.outputs import VirtualDriver
+from wavefront.bridges import BridgeServices, WledBridge
+from wavefront.devices import DeviceCapabilities
+from wavefront.engine import DriverRegistry, EngineConfig, EngineRuntime, RuntimeTarget
+from wavefront.outputs import VirtualDriver
 
 
 class TestWledRuntime(unittest.IsolatedAsyncioTestCase):
@@ -38,7 +38,7 @@ class TestWledRuntime(unittest.IsolatedAsyncioTestCase):
         self.desk_entry = dict(driver="virtual", device_id="desk", name="Desk", pixel_count=7)
         self.desk = await self.engine.add_device(self.desk_entry)
         self.bar = await self.engine.add_device(dict(driver="panel", device_id="bar", name="Bar"))
-        self.enterContext(patch("govee_h6870.bridges.wled.primary_lan_ip", return_value="127.0.0.1"))
+        self.enterContext(patch("wavefront.bridges.wled.primary_lan_ip", return_value="127.0.0.1"))
         services = BridgeServices(self.engine, self.cfg)
         self.wled = services.wled
         await self.enterAsyncContext(services.running())
@@ -318,7 +318,7 @@ class TestWledRuntime(unittest.IsolatedAsyncioTestCase):
 
     async def test_driver_failure_reports_error_without_replaying_completed_targets(self):
         with patch.object(self.panel, "set_brightness", side_effect=OSError("failed write")) as send:
-            with self.assertLogs("govee_h6870.bridges.wled", level="WARNING") as log:
+            with self.assertLogs("wavefront.bridges.wled", level="WARNING") as log:
                 self.assertIn("error", await self.post({"bri": 128}, 502))
             self.assertIn("failed write", log.output[0])
             send.assert_called_once_with(50)

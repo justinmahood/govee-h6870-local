@@ -7,10 +7,10 @@ import tempfile
 import unittest
 from unittest.mock import Mock, patch
 
-from govee_h6870.effects import mapper_sfm
-from govee_h6870.effects.mapper_sfm import solve_sfm_keyframes
-from govee_h6870.engine import CalibrationLayout, DeviceCapabilities, DriverRegistry, EngineRuntime, RuntimeConfig
-from govee_h6870.outputs import VirtualDriver
+from wavefront.effects import mapper_sfm
+from wavefront.effects.mapper_sfm import solve_sfm_keyframes
+from wavefront.engine import CalibrationLayout, DeviceCapabilities, DriverRegistry, EngineRuntime, RuntimeConfig
+from wavefront.outputs import VirtualDriver
 
 
 def walk_around(count, visible, *, turns=2, angles=(-50, -25, 0, 25, 50)):

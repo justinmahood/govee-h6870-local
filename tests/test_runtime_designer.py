@@ -7,10 +7,10 @@ import threading
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from govee_h6870.engine import DesignerFrame, DesignerSession, EngineConfig, EngineRuntime
-from govee_h6870.rendering.audio_features import AudioState
+from wavefront.engine import DesignerFrame, DesignerSession, EngineConfig, EngineRuntime
+from wavefront.rendering.audio_features import AudioState
 
-RENDER = "govee_h6870.engine.designer.ComposedEffectRenderer.render"
+RENDER = "wavefront.engine.designer.ComposedEffectRenderer.render"
 DESK = {"driver": "virtual", "device_id": "desk", "pixel_count": 2}
 SOLID = {"rgb": [10, 20, 30], "brightness": 100}
 
@@ -108,13 +108,13 @@ class TestRuntimeDesigner(unittest.IsolatedAsyncioTestCase):
     async def test_slow_reader_and_closed_preview_skip_pacing_sleep(self):
         async with self.engine.designer() as preview:
             frames = preview.frames()
-            with patch("govee_h6870.engine.designer.time") as clock:
+            with patch("wavefront.engine.designer.time") as clock:
                 clock.monotonic.side_effect = [1.0, 1.5, 1.5]
                 await anext(frames)
-                with patch("govee_h6870.engine.designer.asyncio", sleep=AsyncMock()) as scheduling:
+                with patch("wavefront.engine.designer.asyncio", sleep=AsyncMock()) as scheduling:
                     await anext(frames)
                     scheduling.sleep.assert_not_awaited()
-        with patch("govee_h6870.engine.designer.asyncio", sleep=AsyncMock()) as scheduling:
+        with patch("wavefront.engine.designer.asyncio", sleep=AsyncMock()) as scheduling:
             self.assertIsNone(await anext(frames, None))
             scheduling.sleep.assert_not_awaited()
 
@@ -134,7 +134,7 @@ class TestRuntimeDesigner(unittest.IsolatedAsyncioTestCase):
             await preview.configure({"target": self.desk, "live_output": True})
             frames = preview.frames()
             with patch.object(output, "write_frame", flaky):
-                with self.assertLogs("govee_h6870.engine.designer", "DEBUG"):
+                with self.assertLogs("wavefront.engine.designer", "DEBUG"):
                     first = await anext(frames)
                 self.assertEqual((await self.desk.snapshot())["mode"], "color")
                 second = await anext(frames)
@@ -237,7 +237,7 @@ class TestRuntimeDesigner(unittest.IsolatedAsyncioTestCase):
             restore(source)
             raise OSError("unreachable")
 
-        with self.assertLogs("govee_h6870.engine.designer", "WARNING"), patch.object(
+        with self.assertLogs("wavefront.engine.designer", "WARNING"), patch.object(
             self.device, "release_realtime_source", failed,
         ):
             async with self.engine.designer() as preview:
@@ -327,7 +327,7 @@ class TestRuntimeDesigner(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await self.desk.snapshot())["mode"], "color")
 
     async def test_designer_yields_to_live_camera_scan_then_resumes(self):
-        with patch("govee_h6870.engine.builtin_drivers.GoveeLanClient") as client:
+        with patch("wavefront.engine.builtin_drivers.GoveeLanClient") as client:
             client.return_value.get_status.return_value = {"onOff": 1}
             strand = await self.engine.add_lan_address("192.0.2.1")
             async with self.engine.designer() as preview:

@@ -7,9 +7,9 @@ import time
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.engine import EngineConfig, EngineRuntime, SpeechActivation
-from govee_h6870.engine.runtime import EngineNotRunningError
-from govee_h6870.rendering.audio import AudioState
+from wavefront.engine import EngineConfig, EngineRuntime, SpeechActivation
+from wavefront.engine.runtime import EngineNotRunningError
+from wavefront.rendering.audio import AudioState
 
 
 class TestRuntimeSpeech(unittest.IsolatedAsyncioTestCase):
@@ -96,9 +96,9 @@ class TestRuntimeSpeech(unittest.IsolatedAsyncioTestCase):
             raw = self.engine.manager.devices["desk"] if target is self.device else self.engine.manager.displays[target.display_id]
             # Pause just the automatic expiry for deterministic pre-tick reads.
             with (
-                patch("govee_h6870.engine.speech.time") as clock,
-                patch("govee_h6870.engine.device_manager.H6870Device.expire_speech"),
-                patch("govee_h6870.engine.display_runtime.ManagedDisplay.prepare_speech"),
+                patch("wavefront.engine.speech.time") as clock,
+                patch("wavefront.engine.device_manager.ManagedDevice.expire_speech"),
+                patch("wavefront.engine.display_runtime.ManagedDisplay.prepare_speech"),
             ):
                 clock.monotonic.return_value = 10.0
                 stale = await target.arm_speech()
@@ -112,14 +112,14 @@ class TestRuntimeSpeech(unittest.IsolatedAsyncioTestCase):
                 self.assertIsNone(raw._speech_override)
 
     async def test_calibration_preempts_speech_and_expiry_restores_custom_music(self):
-        lan = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
+        lan = self.enterContext(patch("wavefront.engine.builtin_drivers.GoveeLanClient"))
         lan.return_value.get_status.return_value = {"onOff": 1}
         target = await self.engine.add_lan_address("192.0.2.1")
         await self.engine.save_preset({"name": "Wave", "category": "music", "layers": [{"generator": "wave"}]})
         await target.command({"music_visualizer": "Wave"})
         audio = AudioState(playing=True, loudness=0.7, mids=0.8)
         push = self.engine.manager.push_music_audio
-        with patch("govee_h6870.engine.speech.time") as clock:
+        with patch("wavefront.engine.speech.time") as clock:
             clock.monotonic.return_value = time.monotonic()
             await target.show_calibration_pattern("off", arm=True)
             await target.arm_speech("santa")
@@ -150,7 +150,7 @@ class TestRuntimeSpeech(unittest.IsolatedAsyncioTestCase):
         for target in (self.device, self.display):
             async with self.engine.events() as events, asyncio.timeout(3):
                 await anext(events)
-                with patch("govee_h6870.engine.speech.time") as clock:
+                with patch("wavefront.engine.speech.time") as clock:
                     clock.monotonic.return_value = 10.0
                     await target.arm_speech("santa", ttl_s=1)
                     armed = await speech_change(events, target.display_id, active=True)

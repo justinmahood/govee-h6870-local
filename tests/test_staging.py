@@ -9,7 +9,7 @@ import tempfile
 import tomllib
 import unittest
 
-from govee_h6870 import __version__
+from wavefront import __version__
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,10 +20,10 @@ class TestReleaseVersion(unittest.TestCase):
         version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
         self.assertEqual(__version__, version)
         lock = tomllib.loads((ROOT / "uv.lock").read_text())
-        self.assertEqual([p["version"] for p in lock["package"] if p["name"] == "govee-h6870"], [version])
-        integration = ROOT / "custom_components/govee_h6870/manifest.json"
+        self.assertEqual([p["version"] for p in lock["package"] if p["name"] == "wavefront"], [version])
+        integration = ROOT / "custom_components/wavefront/manifest.json"
         self.assertEqual(json.loads(integration.read_text())["version"], version)
-        config = (ROOT / "addon_h6870_engine/config.yaml").read_text().splitlines()
+        config = (ROOT / "addon_wavefront/config.yaml").read_text().splitlines()
         self.assertEqual([line for line in config if line.startswith("version:")], [f'version: "{version}"'])
 
 
@@ -34,8 +34,8 @@ class TestStaging(unittest.TestCase):
         dest = base / "local add-on"
         script = ROOT / "scripts/stage_bundle.sh"
         subprocess.run([script, dest, "--addon"], cwd=base, check=True)
-        for name in ("Dockerfile", "build.yaml", "config.yaml", "run.py", ".dockerignore"):
-            self.assertEqual((dest / name).read_bytes(), (ROOT / "addon_h6870_engine" / name).read_bytes())
+        for name in ("Dockerfile", "build.yaml", "config.yaml", "run.py", ".dockerignore", "DOCS.md", "icon.png", "logo.png"):
+            self.assertEqual((dest / name).read_bytes(), (ROOT / "addon_wavefront" / name).read_bytes())
         for path in ("apps/cli", "cli", "tests", "exports", "custom_components", ".env", ".git"):
             self.assertFalse((dest / path).exists(), path)
         server = dest / "apps/server/src/server"
@@ -58,10 +58,11 @@ class TestStaging(unittest.TestCase):
         (repo / server / "static").mkdir(parents=True)
         (repo / server / "app.py").touch()
         (repo / server / "static/index.html").touch()
-        nested = repo / "govee_h6870" / "nested"
+        nested = repo / "wavefront" / "nested"
         nested.mkdir(parents=True)
         (nested / "module.py").touch()
-        for name in (".env", ".env.local", "hue-pairing.json", ".hue-provision/area-id", "tls.pem", "tls.key", "old.pyo", "old.pyc",
+        for name in (".env", ".env.local", "hue-pairing.json", ".hue-provision/area-id", ".wavefront-import/devices.json",
+                     "tls.pem", "tls.key", "old.pyo", "old.pyc",
                      ".venv/bin/python", ".pytest_cache/data", "__pycache__/code"):
             path = nested / name
             path.parent.mkdir(parents=True, exist_ok=True)

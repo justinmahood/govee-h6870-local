@@ -16,10 +16,10 @@ from unittest.mock import AsyncMock, Mock, patch
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from govee_h6870.bridges import BridgeConfig, BridgeServices, DdpArtnetReceiver, WledBridge
-from govee_h6870.engine import AudioInput, DeviceManager, EngineConfig, EngineNotRunningError, EngineRuntime
-from govee_h6870.server import KEY_DDP_RX, KEY_MANAGER, KEY_RUNTIME, KEY_SENDSPIN, KEY_WLED, create_app
-from govee_h6870.rendering.audio_features import AudioState
+from wavefront.bridges import BridgeConfig, BridgeServices, DdpArtnetReceiver, WledBridge
+from wavefront.engine import AudioInput, DeviceManager, EngineConfig, EngineNotRunningError, EngineRuntime
+from wavefront.server import KEY_DDP_RX, KEY_MANAGER, KEY_RUNTIME, KEY_SENDSPIN, KEY_WLED, create_app
+from wavefront.rendering.audio_features import AudioState
 
 
 class TestReceiver(unittest.TestCase):
@@ -27,7 +27,7 @@ class TestReceiver(unittest.TestCase):
         receiver = DdpArtnetReceiver(Mock(spec=DeviceManager))
         first, second = Mock(), Mock()
         second.bind.side_effect = OverflowError("port out of range")
-        with patch("govee_h6870.bridges.ddp.socket.socket", side_effect=[first, second]):
+        with patch("wavefront.bridges.ddp.socket.socket", side_effect=[first, second]):
             with self.assertRaises(OverflowError):
                 receiver.start()
         first.close.assert_called_once()
@@ -35,9 +35,9 @@ class TestReceiver(unittest.TestCase):
 
         sock = Mock()
         receiver.artnet_port = 0
-        with patch("govee_h6870.bridges.ddp.socket.socket", return_value=sock):
+        with patch("wavefront.bridges.ddp.socket.socket", return_value=sock):
             sock.bind.side_effect = OSError("busy")
-            with self.assertLogs("govee_h6870.bridges.ddp", level="WARNING"):
+            with self.assertLogs("wavefront.bridges.ddp", level="WARNING"):
                 receiver.start()
             sock.close.assert_called_once()
             sock.reset_mock()
@@ -60,8 +60,8 @@ class TestReceiver(unittest.TestCase):
             receiver._stop.wait(2)
 
         receiver._handle_ddp = process
-        with patch("govee_h6870.bridges.ddp._make_udp_socket", return_value=sock), \
-                patch("govee_h6870.bridges.ddp.select.select", return_value=([sock], [], [])):
+        with patch("wavefront.bridges.ddp._make_udp_socket", return_value=sock), \
+                patch("wavefront.bridges.ddp.select.select", return_value=([sock], [], [])):
             receiver.start()
             try:
                 self.assertTrue(entered.wait(2))
@@ -188,7 +188,7 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
                     patch("aiohttp.web.AppRunner", return_value=AsyncMock()),
                     patch("aiohttp.web.TCPSite", return_value=site),
                     patch.object(wled, "_start_mdns", new_callable=AsyncMock) as advertise,
-                    self.assertLogs("govee_h6870.bridges.wled", level="INFO") as logs,
+                    self.assertLogs("wavefront.bridges.wled", level="INFO") as logs,
                 ):
                     async with services.running():
                         self.assertEqual(wled.active_port, fallback)
@@ -480,10 +480,10 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
             modules = {"zeroconf": Mock(), "zeroconf.asyncio": Mock(AsyncZeroconf=Mock(return_value=azc))}
             with (
                 patch.dict(sys.modules, modules),
-                patch("govee_h6870.bridges.wled.primary_lan_ip", return_value="192.0.2.1"),
+                patch("wavefront.bridges.wled.primary_lan_ip", return_value="192.0.2.1"),
                 patch("aiohttp.web.AppRunner", return_value=runner),
                 patch("aiohttp.web.TCPSite", return_value=site),
-                self.assertLogs("govee_h6870.bridges.wled", level="WARNING"),
+                self.assertLogs("wavefront.bridges.wled", level="WARNING"),
             ):
                 await wled.start()
             runner.cleanup.assert_awaited_once()
@@ -519,9 +519,9 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
         self.config.wled_audiosync_port = 11988
         async with EngineRuntime(self.config) as runtime:
             wled = BridgeServices(runtime.manager, self.config).wled
-            with patch("govee_h6870.bridges.wled.socket.socket") as sock:
+            with patch("wavefront.bridges.wled.socket.socket") as sock:
                 sock.return_value.bind.side_effect = OSError("busy")
-                with self.assertLogs("govee_h6870.bridges.wled", level="WARNING"):
+                with self.assertLogs("wavefront.bridges.wled", level="WARNING"):
                     await wled.start()
                 sock.return_value.close.assert_called_once_with()
             runner = wled._runner = AsyncMock()
@@ -682,7 +682,7 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
                 services.sendspin.publish_status()
                 app = web.Application()
                 services.wled.attach_routes(app)
-                with patch("govee_h6870.bridges.wled.primary_lan_ip", return_value="127.0.0.1"):
+                with patch("wavefront.bridges.wled.primary_lan_ip", return_value="127.0.0.1"):
                     async with TestClient(TestServer(app)) as client:
                         response = await client.post("/json/state", json={"on": True, "bri": 255})
                         self.assertEqual(await response.json(), {"success": True})
@@ -702,7 +702,7 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
             bridge = WledBridge(engine, http_port=0, mdns_enabled=False)
             transport = Mock()
             loop = asyncio.get_running_loop()
-            with patch("govee_h6870.bridges.wled.socket.socket") as sock, patch.object(
+            with patch("wavefront.bridges.wled.socket.socket") as sock, patch.object(
                 loop, "create_datagram_endpoint", return_value=(transport, Mock()),
             ):
                 async with engine.audio_input("wled_audiosync"):
@@ -733,7 +733,7 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(RuntimeError, "loop that started it"):
                 await asyncio.to_thread(asyncio.run, bridge.start())
             first, second = Mock(), Mock()
-            with patch("govee_h6870.bridges.wled.socket.socket"), patch.object(
+            with patch("wavefront.bridges.wled.socket.socket"), patch.object(
                 asyncio.get_running_loop(), "create_datagram_endpoint", side_effect=[(first, None), (second, None)],
             ):
                 await bridge.start()
@@ -791,7 +791,7 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
 
             with (
                 patch.object(engine, "audio_input", monitored),
-                patch("govee_h6870.bridges.wled.socket.socket") as sock,
+                patch("wavefront.bridges.wled.socket.socket") as sock,
                 patch.object(asyncio.get_running_loop(), "create_datagram_endpoint", return_value=(transport, None)),
                 patch.object(bridge, "_start_mdns", register),
             ):
@@ -825,7 +825,7 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
         self.config.sendspin_enabled = True
         async with EngineRuntime(self.config) as engine:
             services = BridgeServices(engine, self.config)
-            with patch("govee_h6870.bridges.ddp._make_udp_socket") as bind:
+            with patch("wavefront.bridges.ddp._make_udp_socket") as bind:
                 with self.assertRaisesRegex(RuntimeError, "pixel input"):
                     services.ddp.start()
                 bind.assert_not_called()
@@ -910,7 +910,7 @@ class TestBridgeServices(unittest.IsolatedAsyncioTestCase):
             async with services.running():
                 tasks = await self.start_rendering(services)
                 with patch.object(runtime.manager, "release_source", side_effect=OSError("offline")) as release, \
-                        self.assertLogs("govee_h6870.bridges", level="WARNING") as logs:
+                        self.assertLogs("wavefront.bridges", level="WARNING") as logs:
                     primary._on_stream_end(None)
                     wled._audiosync_last_rx = time.monotonic() - 3
                     async with asyncio.timeout(2):
