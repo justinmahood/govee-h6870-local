@@ -260,8 +260,8 @@ class TestSpeechHTTP(AioHTTPTestCase):
         for invalid in (False, 0, []):
             response = await self.client.post("/api/speech/say", json=dict(self.payload, target_id=invalid))
             self.assertEqual(response.status, 400)
-        self.assertEqual((await self.client.post("/api/displays/assembly:missing/live/speech/arm")).status, 404)
-        for missing in ("missing", "assembly:missing", "device:missing"):
+        self.assertEqual((await self.client.post("/api/displays/display:missing/live/speech/arm")).status, 404)
+        for missing in ("missing", "display:missing", "device:missing"):
             response = await self.client.post("/api/speech/say", json=dict(self.payload, target_id=missing))
             self.assertEqual(response.status, 404)
         self.assertFalse((await self.app[KEY_RUNTIME].devices["desk"].snapshot())["speech_active"])

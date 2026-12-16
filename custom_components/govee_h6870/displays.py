@@ -13,7 +13,10 @@ def valid_display(row: Any) -> bool:
     if not isinstance(row, dict) or row.get("kind") not in ("device", "assembly"):
         return False
     local_id = row.get("local_id")
-    return isinstance(local_id, str) and bool(local_id) and row.get("id") == row["kind"] + ":" + local_id
+    if not isinstance(local_id, str) or not local_id:
+        return False
+    expected = device_display_id(local_id) if row["kind"] == "device" else "display:" + local_id
+    return row.get("id") == expected
 
 
 def inventory(snapshot: dict[str, Any], *, scope: str | None = None) -> list[dict[str, Any]]:

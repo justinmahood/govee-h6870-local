@@ -26,9 +26,9 @@ class TestAreaUpgrade(unittest.TestCase):
             ]},
             "spaces.json": {"version": 1, "spaces": [
                 {"name": "Test", "display_ids": ["xmas", "device:hue_123"]},
-                {"name": "Patio", "display_ids": ["xmas", "assembly:tree_display"]},
-                {"name": "Show", "display_ids": ["xmas", "device:another", "assembly:hue_only"],
-                 "placements": {"xmas": {"size": 2}, "assembly:hue_only": {"size": 1}}},
+                {"name": "Patio", "display_ids": ["xmas", "display:tree_display"]},
+                {"name": "Show", "display_ids": ["xmas", "device:another", "display:hue_only"],
+                 "placements": {"xmas": {"size": 2}, "display:hue_only": {"size": 1}}},
             ]},
         }
         for filename, value in self.original.items():

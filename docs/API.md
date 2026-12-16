@@ -73,9 +73,9 @@ For an editable multi-output area, check `placement.fixture_scan` and `placement
 
 The draft includes the original `revision`, `captures_used` and `channels` in logical order. Each row has an index, accepted view count, ray angle in degrees, median reprojection error as a percentage of image height and either a local XYZ `point` or a null point with a reason. Keep previous positions for unresolved channels. After review use the [layout endpoint](#display-geometry) with the exact original revision. A new scan, cancel or disconnect releases the previous session. A manual command takes priority.
 
-For a saved space send `{"type":"start_space_scan","space_id":"…","revision":"…","reference":"assembly:tree","height_m":2.1}`. Use the space catalog revision and one member display ID. Measure its vertical span from the lowest to the highest light. The scan requires idle, complete outputs with distinct local positions. All members flash together. Finish returns a draft with `placements`, `quality` per display, `space_id` and the original revision. Preview and save with the ordinary space endpoints. Only placements change. Download the last observation set with `GET /api/spaces/{id}/scan`. Its `space_scan_v1` models use anonymous indices in membership order.
+For a saved space send `{"type":"start_space_scan","space_id":"…","revision":"…","reference":"display:tree","height_m":2.1}`. Use the space catalog revision and one member display ID. Measure its vertical span from the lowest to the highest light. The scan requires idle, complete outputs with distinct local positions. All members flash together. Finish returns a draft with `placements`, `quality` per display, `space_id` and the original revision. Preview and save with the ordinary space endpoints. Only placements change. Download the last observation set with `GET /api/spaces/{id}/scan`. Its `space_scan_v1` models use anonymous indices in membership order.
 
-The browser sends `{"type":"start","display_id":"assembly:tree"}` on `/ws/mapper`. Use the full display ID. The server replies with `started` and the codebook before forwarding timing and preview events. Send `keyframe` for each decoded view, `set_speed` to change the slot interval and `finish` to solve and save. A new `start` or `cancel` releases the previous scan before acknowledging the request. The [runtime session](../packages/engine/src/govee_h6870_engine/engine/live_calibration.py) owns the beacon timing, lease and map checks for both the WebSocket and embedded Python clients.
+The browser sends `{"type":"start","display_id":"display:tree"}` on `/ws/mapper`. Use the full display ID. The server replies with `started` and the codebook before forwarding timing and preview events. Send `keyframe` for each decoded view, `set_speed` to change the slot interval and `finish` to solve and save. A new `start` or `cancel` releases the previous scan before acknowledging the request. The [runtime session](../packages/engine/src/govee_h6870_engine/engine/live_calibration.py) owns the beacon timing, lease and map checks for both the WebSocket and embedded Python clients.
 
 A `preview_status` with `reason: "camera_path"` warns about a sudden change in camera position. A later `preview_3d` clears the warning. A rejected final solve leaves the active map unchanged.
 
@@ -121,6 +121,8 @@ To identify a light on an idle device with editable positions, post `{"revision"
 ## Logical displays
 
 `GET /api/displays` reads the engine's display catalog. Fetch it on demand. Geometry stays out of the regular device status feed.
+
+Every configured display has a `display:<id>` key. Use the exact key returned by the catalog for playback, space membership, pulse origins and edits. Read `source` and `assembly` to determine how to edit a display. A whole device also has an automatic `device:<id>` layout. Renaming a display preserves its key. Deleting and recreating one generates a new key.
 
 | Field | Meaning |
 | --- | --- |
@@ -303,10 +305,10 @@ Deleting an assembled display keeps the strands. Deleting a device removes it fr
 Replace one destination's preferences with `PUT /api/sendspin/targets`. Use the latest revision and include the full preferences. Omitting a setting restores its default, except that clients omitting `style` retain the current style. Pass `style: {}` to reset it. Use `speed_mps` and `origin_id` only with Bass Pulse.
 
 ```json
-{"id":"assembly:tree","revision":"current-target-revision","enabled":true,"effect":"Bass Pulse","speed_mps":3}
+{"id":"display:tree","revision":"current-target-revision","enabled":true,"effect":"Bass Pulse","speed_mps":3}
 ```
 
-A stale revision or invalid setting returns 400. Reload before retrying. Unknown destinations return 404. Changing an effect, speed or pulse origin updates the active renderer in place. Renaming or hiding the destination changes the connection. Membership or geometry changes are reconciled within a few seconds. A separate `POST /api/sendspin/targets/pairing` with only `{"id":"assembly:tree"}` returns its private pairing token when available. The catalog and broadcast status never include pairing tokens.
+A stale revision or invalid setting returns 400. Reload before retrying. Unknown destinations return 404. Changing an effect, speed or pulse origin updates the active renderer in place. Renaming or hiding the destination changes the connection. Membership or geometry changes are reconciled within a few seconds. A separate `POST /api/sendspin/targets/pairing` with only `{"id":"display:tree"}` returns its private pairing token when available. The catalog and broadcast status never include pairing tokens.
 
 Each targeted stream uses its own renderer. At a visualizer stream boundary, a playing destination keeps its writers open for up to 650 ms for the next track. An explicit group stop, pause or disconnect skips this delay. A shared space takes precedence over its member displays, and an explicit playback request takes precedence over automatic music. An invalid or incomplete layout cannot silently take over the rest of a device. `sync_source: "sendspin_targets"` admits only coordinated Sendspin, including explicitly armed selections. `off` blocks automatic sources.
 

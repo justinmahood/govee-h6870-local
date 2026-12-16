@@ -1998,21 +1998,9 @@ class DeviceManager:
         cleaned_members = list(dict.fromkeys(str(m) for m in (member_ids or []) if str(m) in self.devices))
         if len(cleaned_members) < 1:
             raise ValueError("Select at least one registered strand")
-        if local_id is not None and (
-            not isinstance(local_id, str) or not local_id.isascii() or not local_id.isprintable()
-            or len(local_id) > 80 or not slugify_id(local_id)
-        ):
-            raise ValueError("Expected a printable ASCII display ID of at most 80 characters")
-        raw = local_id or "display_" + "".join(c if c.isascii() else "_" for c in cleaned_name)
-        stem = slugify_id(raw)[:80].rstrip("_") or "display"
-        gid = stem
-        idx = 2
-        while "assembly:" + gid in self.displays:
-            suffix = f"_{idx}"
-            gid = stem[:80 - len(suffix)].rstrip("_") + suffix
-            idx += 1
+        key = self.display_file.read().allocate_id(local_id)
         display = ManagedDisplay(
-            gid,
+            key,
             cleaned_name[:80],
             cleaned_members,
             manager=self,

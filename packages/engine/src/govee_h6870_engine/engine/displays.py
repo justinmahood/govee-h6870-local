@@ -16,7 +16,7 @@ from ..rendering.audio import SpatialMusicRenderer
 from .animations import FIXED_COLORS, STREAM_NAMES, WAVE, Animation, EffectStyle
 from .commands import MAX_CUSTOM_COLORS
 from .display_assembly import DisplayAssembly, assembly_outputs, validate_assembly_fields
-from .display_storage import fixed_definition, validate_unique
+from .display_storage import DisplayRecords, fixed_definition, saved_display_id, validate_unique
 from .placement import LayoutConflictError
 
 if TYPE_CHECKING:
@@ -242,7 +242,8 @@ class DisplayStore:
     def _catalog(self, devices: list[dict], assemblies: list[dict], rows: list[dict]) -> dict:
         revision = catalog_digest([self._generation, devices, assemblies, rows])
         available = {key for device in devices for key in device["outputs"]}
-        saved = [{**row, "missing": [i for i, key in enumerate(row["outputs"]) if key not in available]}
+        saved = [{**row, "id": saved_display_id(row["id"]),
+                  "missing": [i for i, key in enumerate(row["outputs"]) if key not in available]}
                  for row in rows]
         return {"revision": revision, "items": _items(devices, assemblies, saved),
                 "devices": devices, "displays": [*assemblies, *saved],
@@ -262,27 +263,54 @@ class DisplayStore:
         with self.snapshot() as catalog:
             return catalog
 
-    def _edit_assembly(self, revision: str, key: str | None, values: dict | None) -> dict:
-        # Share the existing registration and persistence transaction. Keep the
-        # catalog → inventory lock order used by snapshots and space editing.
+    def _edit_fixed(
+        self, records: DisplayRecords, key: str | None, values: dict | None, devices: list[dict],
+    ) -> str:
+        rows = records.fixed
+        if key is None:
+            if values is None:
+                raise ValueError("Expected a new display")
+            index, local_id = len(rows), records.allocate_id()
+        else:
+            index = next((i for i, row in enumerate(rows) if saved_display_id(row["id"]) == key), -1)
+            if index == -1:
+                raise KeyError(key)
+            local_id = rows[index]["id"]
+        if values is None:
+            del rows[index]
+        else:
+            if not isinstance(values, dict) or "id" in values:
+                raise ValueError("The engine assigns display IDs")
+            if "assembly" in values:
+                raise ValueError("A fixed layout cannot be replaced with a device assembly")
+            row = fixed_definition({**values, "id": local_id})
+            available = {key for d in devices for key in d["outputs"]}
+            if not available.issuperset(row["outputs"]):
+                raise ValueError("Replace or remove missing outputs before saving")
+            rows[index:index + 1] = [row]
+        # The writer reloads the current settings under the file lock.
+        with self.manager.display_file.lock:
+            self.manager.display_file.write(fixed=rows)
+        return saved_display_id(local_id)
+
+    def edit(self, revision: str, display_id: str | None, values: dict | None) -> dict:
+        if not isinstance(revision, str) or not revision:
+            raise ValueError("Provide the display catalog revision")
+        if display_id is not None and not isinstance(display_id, str):
+            raise KeyError(display_id)
         manager = self.manager
+        # Resolve the source from the registered display, never from the ID
+        # or a replacement payload. Keep the catalog → inventory lock order.
         with self._lock, manager._state_lock:
-            target = manager.displays.get(key) if key else None
+            target = manager.displays.get(display_id) if display_id is not None else None
             previous = target.assembly if target else None
             devices, assemblies = _sources(manager)
-            rows = self._read()
-            if revision != catalog_digest([self._generation, devices, assemblies, rows]):
+            records = manager.display_file.read()
+            if revision != catalog_digest([self._generation, devices, assemblies, records.fixed]):
                 raise LayoutConflictError("Displays or outputs changed. Reload before saving.")
-            if key is not None and (not target or not any(row["id"] == key for row in assemblies)):
-                raise KeyError(key)
-            if target is None:
-                if values is None:
-                    raise ValueError("Expected a new display")
-                # Never bind an old space, pairing or orphaned camera map by name.
-                fields = _assembly_fields(values, devices, None)
-                created = manager.register_display(local_id=uuid4().hex, **fields)
-                key = created.display_id
-            else:
+            if target is not None:
+                if not any(row["id"] == display_id for row in assemblies):
+                    raise KeyError(display_id)
                 with target._state_lock:
                     # A scan can commit independently of the inventory lock.
                     if target.assembly is not previous:
@@ -291,50 +319,14 @@ class DisplayStore:
                         manager.remove_display(target.display_id)
                     else:
                         manager.update_display(target.display_id, _assembly_fields(values, devices, previous))
+            elif display_id is None and isinstance(values, dict) and "assembly" in values:
+                created = manager.register_display(**_assembly_fields(values, devices, None))
+                display_id = created.display_id
+            else:
+                display_id = self._edit_fixed(records, display_id, values, devices)
             self._generation = uuid4().hex
-            result = self._catalog(*_sources(manager), rows)
+            result = self._catalog(*_sources(manager), records.fixed)
             manager.broadcast("displays_update", {"revision": result["revision"]})
-            return {**result, "display_id": key}
-
-    def edit(self, revision: str, display_id: str | None, values: dict | None) -> dict:
-        if not isinstance(revision, str) or not revision:
-            raise ValueError("Provide the display catalog revision")
-        if isinstance(display_id, str) and display_id.startswith("assembly:"):
-            return self._edit_assembly(revision, display_id, values)
-        if display_id is None and isinstance(values, dict) and "assembly" in values:
-            return self._edit_assembly(revision, None, values)
-        with self._lock:
-            devices, assemblies = _sources(self.manager)
-            rows = self._read()
-            if revision != catalog_digest([self._generation, devices, assemblies, rows]):
-                raise LayoutConflictError("Displays or outputs changed. Reload before saving.")
-            if display_id is None:
-                if values is None:
-                    raise ValueError("Expected a new display")
-                index, display_id = len(rows), uuid4().hex
-            else:
-                index = next((i for i, row in enumerate(rows) if row["id"] == display_id), -1)
-                if index == -1:
-                    raise KeyError(display_id)
-            if values is None:
-                del rows[index]
-            else:
-                if not isinstance(values, dict) or "id" in values:
-                    raise ValueError("The engine assigns display IDs")
-                if "assembly" in values:
-                    raise ValueError("A fixed layout cannot be replaced with a device assembly")
-                row = fixed_definition({**values, "id": display_id})
-                available = {key for d in devices for key in d["outputs"]}
-                if not available.issuperset(row["outputs"]):
-                    raise ValueError("Replace or remove missing outputs before saving")
-                rows[index:index + 1] = [row]
-                validate_unique(rows)
-            # Preserve a concurrent brightness or playback preference change.
-            with self.manager.display_file.lock:
-                self.manager.display_file.write(fixed=rows)
-            self._generation = uuid4().hex
-            result = self._catalog(devices, assemblies, rows)
-            self.manager.broadcast("displays_update", {"revision": result["revision"]})
             return {**result, "display_id": display_id}
 
     def compile(self, ids: list[str]) -> DisplayPlan:

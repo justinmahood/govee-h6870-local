@@ -511,7 +511,7 @@ async function exerciseDisplays() {
         { id: 'device:tree', device_id: 'tree', name: 'Tree', kind: 'cloud', outputs: ['led'],
           labels: ['LED 1'], points: [[1, 0, 0]] },
       ],
-      displays: [{ id: 'assembly:all', assembly: {device_ids: ['area','tree']}, name: 'Joint scan', outputs: ['lamp', 'shelf', 'led'],
+      displays: [{ id: 'display:all', assembly: {device_ids: ['area','tree']}, name: 'Joint scan', outputs: ['lamp', 'shelf', 'led'],
                  points: [[0, 0, 0], [0, 0, 0.5], [0, -1.08, 1]] }] };
     let written, preview, playbackRequest, reject = true, rejectStatus = 400, delay = null, failGet = false, gets = 0;
     window.fetch = async (url, options = {}) => {
@@ -618,7 +618,7 @@ async function exerciseDisplays() {
     check(el('Library').value === 'saved' && el('Name').value === 'Desk and tree', 'Discard after 409 did not reload');
     reject = false;
     el('New').click();
-    change('Source', 'assembly:all');
+    change('Source', 'display:all');
     check(boxes()[2].disabled && boxes()[1].disabled && !boxes()[0].disabled, 'Assigned lights available');
     el('All').click();
     check(el('Sample').options.length === 1 && el('Z').value === '0', 'Assembly coordinates ignored');
@@ -652,25 +652,26 @@ async function exerciseSpaces() {
     const catalog = { revision: 'one', display_revision: 'base', preview_effects: ['Wave'], wave_effect: 'Wave', preview_fps: 15,
       music_effects: ['Bass Pulse', '3D Spectrum', 'Album Pulse'], pulse_effect: 'Bass Pulse', audio_sources: ['sendspin'],
       spaces: [], displays: [
-        { id: 'tree', name: 'Tree <b>outside</b>', primary: true, complete: false, count: 2, conflicts: ['device:a'] },
-        { id: 'lamp', name: 'Yard lamp', primary: true, complete: true, count: 1, conflicts: [] },
+        { id: 'display:tree', name: 'Tree <b>outside</b>', primary: true, complete: false, count: 2, conflicts: ['device:a'] },
+        { id: 'display:lamp', name: 'Yard lamp', primary: true, complete: true, count: 1, conflicts: [] },
         { id: 'device:a', source: 'device', device_ids: ['a'], primary: false, automatic: true,
-          name: 'Strand', count: 2, conflicts: ['tree'] },
+          name: 'Strand', count: 2, conflicts: ['display:tree'] },
       ] };
     let written, played, unblock, delay, playbackFailure = null;
     let live = { state: 'idle' }, started, stopped;
     window.fetch = async (url, options = {}) => {
       const directMatch = url.match(/\/api\/displays\/([^/]+)\//);
       const direct = !!directMatch;
-      const directId = directMatch?.[1];
+      const directId = direct && decodeURIComponent(directMatch[1]);
       if (!direct && !url.includes('/api/spaces') && !url.endsWith('/api/playback')) return fetch(url, options);
       const body = options.body && JSON.parse(options.body);
       const reply = data => ({ ok: true, json: async () => structuredClone(data) });
       if (direct) {
+        check(catalog.displays.some(d => d.id === directId), 'Unknown display target ' + directId);
         check(body.revision === catalog.display_revision && !body.display_ids && !body.placements,
               'Display used space settings');
         if (url.endsWith('/preview') && !body.effect) return reply({ points: [[0, 0, 1]],
-          outputs: [{ device_id: directId, selected: 1, total: 1 }],
+          outputs: [{ device_id: directId.slice('display:'.length), selected: 1, total: 1 }],
           members: [{ id: directId, start: 0, count: 1, position: [0, 0, 1], rotation: [0, 0, 0], scale: [1, 1, 1] }] });
       }
       if (url.endsWith('/playback')) {
@@ -687,7 +688,7 @@ async function exerciseSpaces() {
             };
           }
           started = body;
-          live = { ...body, display_ids: direct ? ['lamp'] : body.display_ids,
+          live = { ...body, display_ids: direct ? ['display:lamp'] : body.display_ids,
             session_id: 'session-1', state: body.audio_source ? 'waiting' : 'playing' };
         } else if (options.method === 'DELETE') {
           stopped = body;
@@ -722,12 +723,12 @@ async function exerciseSpaces() {
     await tick();
     check(el('Library').value === 'display:lamp' && el('Placement').hidden,
           'Expected a complete display without space editing');
-    check(el('Library').querySelector('optgroup[label="More displays"] option').value === 'display:device:a' &&
+    check(el('Library').querySelector('optgroup[label="More displays"] option').value === 'device:a' &&
           !el('Library').querySelector('b'), 'Unsafe or duplicate display list');
     check(!started && !written && !el('Start').disabled, 'Browsing started playback or failed to load');
-    const treeSession = { session_id: 'tree-live', target_id: 'tree', display_ids: ['tree'],
+    const treeSession = { session_id: 'tree-live', target_id: 'display:tree', display_ids: ['display:tree'],
       device_ids: ['a'], state: 'playing', effect: 'Wave' };
-    const lampSession = { session_id: 'lamp-live', target_id: 'lamp', display_ids: ['lamp'],
+    const lampSession = { session_id: 'lamp-live', target_id: 'display:lamp', display_ids: ['display:lamp'],
       device_ids: ['lamp'], state: 'playing', effect: 'Wave' };
     live = { ...treeSession, sessions: [treeSession] };
     socket.emit({ type: 'space_playback_update' });
@@ -783,17 +784,17 @@ async function exerciseSpaces() {
     check(el('Play').disabled && el('Start').disabled, 'Invalid speed allowed');
     input('Speed', '2.5');
     el('Music').click();
-    check(!el('Source').hidden && el('Speed').value === '3' && el('Origin').value === 'tree', 'Wrong pulse defaults');
-    el('Origin').value = 'lamp';
+    check(!el('Source').hidden && el('Speed').value === '3' && el('Origin').value === 'display:tree', 'Wrong pulse defaults');
+    el('Origin').value = 'display:lamp';
     el('Origin').dispatchEvent(new Event('change'));
     input('Speed', '4');
     el('Play').click();
     await tick();
-    check(!started && !played.audio_source && played.origin_id === 'lamp' && played.speed_mps === 4,
+    check(!started && !played.audio_source && played.origin_id === 'display:lamp' && played.speed_mps === 4,
           'Test beat reserved audio or lost pulse configuration');
     el('Start').click();
     await tick();
-    check(started.audio_source === 'sendspin' && started.effect === 'Bass Pulse' && started.origin_id === 'lamp' &&
+    check(started.audio_source === 'sendspin' && started.effect === 'Bass Pulse' && started.origin_id === 'display:lamp' &&
           started.speed_mps === 4 && !el('Stop').hidden && el('Live').textContent.includes('Waiting for Sendspin'),
           'Cannot arm and stop music while waiting');
     for (const state of ['playing', 'pausing', 'waiting']) {
@@ -818,7 +819,7 @@ async function exerciseSpaces() {
     el('Play').click();
     await tick();
     check(!written && !started && played.effect === 'Wave' && played.speed_mps === 2.5 &&
-          played.display_ids.join() === 'tree,lamp', 'Preview affected live lights or lost settings');
+          played.display_ids.join() === 'display:tree,display:lamp', 'Preview affected live lights or lost settings');
     check(el('Save').disabled && el('Play').textContent.includes('Stop'), 'Preview needs no saved name');
     el('Start').click();
     await tick();
@@ -849,7 +850,7 @@ async function exerciseSpaces() {
     await tick();
     check(el('Live').textContent.includes('HTTP 502') && !el('Live').textContent.includes('SyntaxError'),
           'Non-JSON 502 error leaked SyntaxError or lost HTTP status');
-    live = { state: 'playing', session_id: 'other-tab', effect: 'Wave', display_ids: ['tree', 'lamp'] };
+    live = { state: 'playing', session_id: 'other-tab', effect: 'Wave', display_ids: ['display:tree', 'display:lamp'] };
     playbackFailure = { status: 409, error: 'Stop the current playback first' };
     el('Start').click();
     await tick();
@@ -870,18 +871,18 @@ async function exerciseSpaces() {
     await new Promise(resolve => setTimeout(resolve, 170));
     el('Save').click();
     await tick();
-    check(written.placements.tree.position[0] === -2.5 && written.placements.tree.rotation[2] === 90 &&
-          written.placements.tree.scale[0] === 0.75, 'Incorrect transform');
+    check(written.placements['display:tree'].position[0] === -2.5 && written.placements['display:tree'].rotation[2] === 90 &&
+          written.placements['display:tree'].scale[0] === 0.75, 'Incorrect transform');
     check(el('Library').value === 'saved' && !el('Play').disabled, 'Save event invalidated own edit');
     // Saved mirror_depth survives transform edits and clears on Reset.
-    catalog.spaces[0].placements.tree.mirror_depth = true;
+    catalog.spaces[0].placements['display:tree'].mirror_depth = true;
     el('Reload').click();
     await tick();
     input('X', '-1.5');
     await new Promise(resolve => setTimeout(resolve, 170));
     el('Save').click();
     await tick();
-    check(written.placements.tree.position[0] === -1.5 && written.placements.tree.mirror_depth === true,
+    check(written.placements['display:tree'].position[0] === -1.5 && written.placements['display:tree'].mirror_depth === true,
           'Transform edit dropped mirror_depth');
     el('Reset').click();
     await tick();
@@ -890,7 +891,7 @@ async function exerciseSpaces() {
     await new Promise(resolve => setTimeout(resolve, 170));
     el('Save').click();
     await tick();
-    check(written.placements.tree.position[0] === -2.5 && !written.placements.tree.mirror_depth,
+    check(written.placements['display:tree'].position[0] === -2.5 && !written.placements['display:tree'].mirror_depth,
           'Reset did not clear mirror_depth');
     el('Reset').click();
     await tick();
@@ -918,8 +919,8 @@ async function exerciseSpaces() {
     await tick();
     check(el('Library').value === 'display:lamp' && !el('Play').disabled, 'Could not reopen direct display');
     catalog.displays = [
-      ...catalog.displays.filter(d => d.id !== 'lamp'),
-      { id: 'porch', name: 'Porch', primary: true, complete: true, count: 1, conflicts: [] },
+      ...catalog.displays.filter(d => d.id !== 'display:lamp'),
+      { id: 'display:porch', name: 'Porch', primary: true, complete: true, count: 1, conflicts: [] },
     ];
     catalog.display_revision = 'after-lamp-delete';
     catalog.revision = 'after-lamp-delete';
@@ -927,7 +928,7 @@ async function exerciseSpaces() {
     await tick();
     check(el('Library').value === 'display:porch' && !el('Status').classList.contains('problem') && !el('Play').disabled,
           'Deleted direct display stranded Playback after reload');
-    catalog.displays = catalog.displays.filter(d => d.id !== 'porch');
+    catalog.displays = catalog.displays.filter(d => d.id !== 'display:porch');
     catalog.display_revision = 'after-porch-delete';
     catalog.revision = 'after-porch-delete';
     document.querySelector('[data-tab="control"]').click();
@@ -942,7 +943,7 @@ async function exerciseSpaces() {
 }
 
 function homeTransport(editDisplays = false) {
-  const tree = { id: 'assembly:tree', primary: true, complete: true, name: 'Tree' };
+  const tree = { id: 'display:tree', primary: true, complete: true, name: 'Tree' };
   if (editDisplays) Object.assign(tree, {source: 'assembly', device_ids: ['b', 'a'], has_joint_camera_map: true,
     assembly: {device_ids: ['b', 'a'], arrangement: 'joint_camera_map', offsets: {b: [0.5, 0, 0]}}});
   const lamp = { id: 'device:lamp', primary: true, complete: true, name: 'Wall', source: 'device', device_ids: ['a'] };
@@ -1064,7 +1065,7 @@ async function exerciseConcurrentHome() {
     check(el('action').hidden && el('stop').hidden && !el('managePlayback').hidden &&
       el('feedback').textContent.includes('Tree') && el('feedback').textContent.includes('Wall'),
       'The overlapping space did not identify both active displays');
-    await choose('assembly:tree');
+    await choose('display:tree');
     check(el('action').textContent === 'Apply' && el('stop').dataset.session === 'started',
       'Starting the lamp lost ownership of the tree');
     el('action').click();
@@ -1281,19 +1282,19 @@ async function exerciseHome() {
       socket.onopen();
       const start = frames.at(-1);
       expect(start.type === 'start_space_scan' && start.space_id === 'test' && start.revision === 'spaces' &&
-        start.reference === 'assembly:tree' && start.height_m === 2.1, 'wrong space calibration');
+        start.reference === 'display:tree' && start.height_m === 2.1, 'wrong space calibration');
       socket.emit({type: 'preview_3d', map: {stats: {measured: 10}}});
       el('scanFinish').click();
       socket.emit({type: 'draft', map: {
         revision: 'spaces', space_id: 'test', placements: {
-          'assembly:tree': {position: [0, 0, 0], mirror_depth: true}, 'device:lamp': {position: [2.3, 0, 0]},
+          'display:tree': {position: [0, 0, 0], mirror_depth: true}, 'device:lamp': {position: [2.3, 0, 0]},
         }, quality: {
-          'assembly:tree': {matched: 5, median_error_m: .01}, 'device:lamp': {matched: 5, median_error_m: .02},
+          'display:tree': {matched: 5, median_error_m: .01}, 'device:lamp': {matched: 5, median_error_m: .02},
         },
       }});
       if (delay) return;
       await wait(() => !el('surveyReview').hidden && !el('surveySave').disabled);
-      expect(writes.length === 4 && proposed.placements['assembly:tree'].mirror_depth &&
+      expect(writes.length === 4 && proposed.placements['display:tree'].mirror_depth &&
         el('surveyMatches').textContent.includes('2.30 m'), 'space preview wrote to hardware or lost placement');
     };
     await survey();
@@ -1312,8 +1313,8 @@ async function exerciseHome() {
     await ready();
     const save = writes.pop();
     expect(save.method === 'PUT' && save.url === './api/spaces/test' && save.body.revision === 'spaces' &&
-      save.body.name === 'Test' && save.body.display_ids.join() === 'assembly:tree,device:lamp' &&
-      save.body.placements['assembly:tree'].mirror_depth && el('name').textContent === 'Test', 'space save');
+      save.body.name === 'Test' && save.body.display_ids.join() === 'display:tree,device:lamp' &&
+      save.body.placements['display:tree'].mirror_depth && el('name').textContent === 'Test', 'space save');
     await survey();
     window.stale = true;
     el('surveySave').click();
@@ -1325,7 +1326,7 @@ async function exerciseHome() {
     choose('half');
     await wait(() => el('feedback').textContent.includes('Preview only'));
     expect(el('action').disabled && el('power').disabled && el('level').disabled, 'partial device');
-    choose('assembly:tree');
+    choose('display:tree');
     await ready();
     window.stale = true;
     document.querySelector('[data-mode=color]').click();
@@ -1347,7 +1348,7 @@ async function exerciseTargetLink() {
     await new Promise(resolve => setTimeout(resolve, 10));
     window.device = { id: 'first', name: 'First strand', mode: 'off' };
     const tree = {
-      id: 'assembly:tree', local_id: 'tree', kind: 'assembly', name: 'Tree', on: true, mode: 'stream',
+      id: 'display:tree', local_id: 'tree', kind: 'assembly', name: 'Tree', on: true, mode: 'stream',
       effect: '3D: Spin', palette: 'Aurora', sync_source: 'sendspin', music_visualizer: 'Bass Pulse',
       speech_active: true, speech_mood: 'santa', arrangement: 'joint_camera_map', has_joint_camera_map: true,
       led_count: 500, member_ids: ['first'],
@@ -1365,8 +1366,8 @@ async function exerciseTargetLink() {
     socket.emit({ type: 'live_display_update', display: { id: 'fixed:1', kind: 'fixed', name: 'Fixed' } });
     byId('btnOn').click();
     await new Promise(resolve => setTimeout(resolve, 10));
-    const base = '/api/displays/assembly:tree/live/';
-    check(selector.value === 'assembly:tree' && selector.options.length === 2 &&
+    const base = '/api/displays/display:tree/live/';
+    check(selector.value === 'display:tree' && selector.options.length === 2 &&
       selector.selectedOptions[0].text.includes('New Tree') && !byId('legacyDisplays') &&
       byId('tab-scenes').classList.contains('active') &&
       controlPaths.some(url => url.endsWith(base + 'map')) && controlPaths.some(url => url.endsWith(base + 'command')),
@@ -1398,11 +1399,11 @@ async function exerciseTargetLink() {
     check(!selector.value && previous === controlPaths.length, 'recreated display silently rebound live controls');
 
     // Explicitly choosing the recreated display re-enables live control.
-    selector.value = 'assembly:tree';
+    selector.value = 'display:tree';
     selector.dispatchEvent(new Event('change'));
     byId('btnOn').click();
     await new Promise(resolve => setTimeout(resolve, 10));
-    check(selector.value === 'assembly:tree' && controlPaths.length > previous,
+    check(selector.value === 'display:tree' && controlPaths.length > previous,
       'explicit re-selection of recreated display failed');
 
     // Emptying the entire live inventory after a target was selected must not silently retarget later.
@@ -1491,7 +1492,7 @@ function homeEdgeTransport() {
     { name: 'BadMps', effect: 'Wave', style: { palette: 'Default', speed: 50, custom_colors: [] }, speed_mps: 0 },
     { name: 'ValidLook', effect: '3D: Spin', style: { palette: 'Default', speed: 60, custom_colors: [[10, 20, 30]] } },
   ]));
-  const tree = { id: 'assembly:tree', primary: true, complete: true, name: 'Tree' };
+  const tree = { id: 'display:tree', primary: true, complete: true, name: 'Tree' };
   const lamp = { id: 'device:lamp', primary: true, complete: true, name: 'Wall', source: 'device', device_ids: ['a'] };
   const spaces = [{ id: 'test', display_ids: [tree.id, lamp.id], name: 'Test' }];
   const devices = [{ id: 'a', brightness: 70, on: true, layout_revision: 'layout1' }, { id: 'b', brightness: 90, on: false }];
@@ -1784,7 +1785,7 @@ test('failed boot waits for the WebSocket driver catalog',
      browser, t => runBrowser(t, exerciseFailedBoot, true));
 
 test('a display link and live controls survive an early HTTP response and an inventory rename',
-  browser, t => runBrowser(t, exerciseTargetLink, false, 'index.html', installTransport, '?target=assembly%3Atree#scenes'));
+  browser, t => runBrowser(t, exerciseTargetLink, false, 'index.html', installTransport, '?target=display%3Atree#scenes'));
 
 test('canonical device: deep links resolve, reject malformed empty IDs, and do not silently rebind after removal', browser, t => {
   runBrowser(t, exerciseDeviceTargetLink, false, 'index.html', installTransport, '?target=device%3Atree#mapper');
@@ -1964,7 +1965,7 @@ async function exerciseDisplaySetup() {
     }
     throw Error('Waiting for Setup. ' + el('displayMessage').textContent + el('assemblyHint').textContent);
   }
-  const tree = () => el('setupDisplays').querySelector('[data-key="assembly:tree"]');
+  const tree = () => el('setupDisplays').querySelector('[data-key="display:tree"]');
   const light = id => el('assemblyLights').querySelector('[data-id="' + id + '"]');
   const ready = () => el('displayEditor').open && !el('displayFields').hidden && !el('displayFields').disabled;
   const setName = name => {
@@ -1980,7 +1981,7 @@ async function exerciseDisplaySetup() {
     await wait(ready);
     check(el('assemblyName').value === 'Tree' && order.value === 'joint_camera_map' &&
       light('b').querySelector('b').textContent === '1' && !light('b').querySelector('strong') &&
-      !el('mapAssembly').hidden && el('mapAssembly').getAttribute('href') === './advanced?target=assembly%3Atree#mapper',
+      !el('mapAssembly').hidden && el('mapAssembly').getAttribute('href') === './advanced?target=display%3Atree#mapper',
       'Lost tree or map');
     light('b').click();
     light('b').click();
@@ -1992,7 +1993,7 @@ async function exerciseDisplaySetup() {
     save.click();
     await wait(() => !el('displayEditor').open);
     const edit = writes[0];
-    check(edit.method === 'PUT' && edit.url === './api/displays/assembly%3Atree' &&
+    check(edit.method === 'PUT' && edit.url === './api/displays/display%3Atree' &&
       edit.body.revision === 'v4' && edit.body.name === 'New tree' &&
       edit.body.assembly.device_ids.join() === 'b,a' && edit.body.assembly.arrangement === 'joint_camera_map' &&
       edit.body.assembly.offsets.b[0] === 0.5, 'Lost scan, order or offsets on rename');

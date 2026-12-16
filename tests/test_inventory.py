@@ -43,7 +43,7 @@ class TestInventory(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(list(second.devices), ["door", "desk", "shelf"])
             desk = await second.devices["desk"].snapshot()
             self.assertEqual((desk["name"], desk["reverse"], desk["top_down"], desk["turns"]), ("Desk", True, True, 7))
-            pair = second.live_displays["assembly:my_room"]
+            pair = second.live_displays["display:my_room"]
             state = await pair.snapshot()
             self.assertEqual((state["name"], state["arrangement"]), ("Pair", "side_by_side"))
             self.assertEqual(state["offsets"]["door"], [2, 0, 1])

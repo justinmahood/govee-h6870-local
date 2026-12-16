@@ -184,7 +184,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(stored["assemblies"][0]["device_ids"], assembly["device_ids"])
             self.assertEqual(stored["displays"], [])
             handle = runtime.display_target(key)
-            self.assertEqual(key, "assembly:" + handle.id)
+            self.assertEqual(key, "display:" + handle.id)
             space = await runtime.save_space(dict(name="Yard", display_ids=[key, "device:path"]),
                                              revision=(await runtime.space_catalog())["revision"])
             await handle.update_config({"name": "New name"})

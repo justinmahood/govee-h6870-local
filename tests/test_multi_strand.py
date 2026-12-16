@@ -660,7 +660,7 @@ class TestMultiStrandServer(AioHTTPTestCase):
                     target_id = "desk"
                 else:
                     target_id = (await engine.assemble_display(name="Room", member_ids=["desk"])).id
-                resource = "assembly:" + target_id if kind == "display" else target_id
+                resource = "display:" + target_id if kind == "display" else target_id
                 path = f"/api/displays/{resource}/live" if kind == "display" else f"/api/devices/{resource}"
                 with patch.object(web.Request, "json", slow_read):
                     request = (self.client.patch(path, json={"name": "Wrong"}) if patch_config
@@ -672,19 +672,19 @@ class TestMultiStrandServer(AioHTTPTestCase):
                             await asyncio.to_thread(manager.remove_device, target_id)
                             await asyncio.to_thread(manager.add_virtual_device, config)
                         else:
-                            await asyncio.to_thread(manager.remove_display, "assembly:" + target_id)
-                            replacement = await engine.assemble_display(name="Room", member_ids=["desk"])
+                            await asyncio.to_thread(manager.remove_display, "display:" + target_id)
+                            replacement = await engine.assemble_display(name="Room", member_ids=["desk"], local_id=target_id)
                             self.assertEqual(replacement.id, target_id)
                     finally:
                         resume.set()
                     response = await command
                 self.assertEqual(response.status, 404)
                 self.assertEqual(await response.json(), {"error": f"Unknown {kind} {resource}"})
-                replacement = engine.display_target(("device:" if kind == "device" else "assembly:") + target_id)
+                replacement = engine.display_target(("device:" if kind == "device" else "display:") + target_id)
                 self.assertNotEqual((await replacement.snapshot())["name"], "Wrong")
                 self.assertFalse((await engine.devices["desk"].snapshot())["on"])
                 if kind == "display":
-                    self.assertFalse((await engine.live_displays["assembly:" + target_id].snapshot())["on"])
+                    self.assertFalse((await engine.live_displays["display:" + target_id].snapshot())["on"])
 
     async def test_websocket_reports_expired_handle_and_keeps_listening(self):
         engine = self.app[KEY_RUNTIME]

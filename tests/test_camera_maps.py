@@ -267,11 +267,11 @@ class TestCameraMaps(unittest.TestCase):
             self.group.mapper_show_pattern("all")
 
     def test_corrupt_file_or_wrong_group_is_rejected(self):
-        for extra in ({"display_id": "assembly:other"}, {"led_count": 500.0}, {"led_count": 250}):
+        for extra in ({"display_id": "display:other"}, {"led_count": 500.0}, {"led_count": 250}):
             with self.assertRaises(ValueError):
                 self.group.mapper_save_result({**solved_map(), **extra})
         self.assertEqual(self.group.map_file.read_bytes(), self.original)
-        for raw in ("{", "[]", json.dumps({**json.loads(self.original), "display_id": "assembly:other"})):
+        for raw in ("{", "[]", json.dumps({**json.loads(self.original), "display_id": "display:other"})):
             self.group.map_file.write_text(raw)
             self.assertFalse(self._start().displays[self.gid].has_joint_camera_map)
 

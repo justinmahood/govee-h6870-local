@@ -474,7 +474,7 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
         paired = dict(display_ids=["device:shelf", "device:lamp"])
         tree = await self.start()
         with self.assertRaises(LayoutConflictError):
-            await self.runtime.start_display("assembly:" + group.id, revision=catalog["display_revision"])
+            await self.runtime.start_display("display:" + group.id, revision=catalog["display_revision"])
         with self.assertRaises(LayoutConflictError):
             await self.runtime.start_space(dict(display_ids=["device:lamp", "device:left"]), revision=self.revision)
         self.assertIsNone(self.runtime.manager.devices["lamp"]._owner)

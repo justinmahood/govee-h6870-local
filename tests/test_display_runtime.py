@@ -367,7 +367,7 @@ class TestDisplayRuntime(unittest.TestCase):
             save.assert_not_called()
 
     def test_only_full_display_ids_can_edit_an_assembly(self):
-        for key in (self.group.id, "assembly:missing", None):
+        for key in (self.group.id, "display:missing", None):
             for name, op in (
                 ("getitem", lambda k=key: self.manager.displays[k]),
                 ("update_display", lambda k=key: self.manager.update_display(k, {})),

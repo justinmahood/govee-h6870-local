@@ -14,7 +14,7 @@ function createSpaces({ relUrl }) {
   // A single display has its own revision. Adding members starts a draft
   // and leaves the original display and any saved space untouched.
   const direct = () => !!single && !dirty;
-  const choice = () => single ? 'display:' + single : current;
+  const choice = () => single || current;
   const effects = new Map(), speeds = new Map();
   const selectedPlayback = () => playbackSelection(playback, layout, ids,
     direct() ? single : current && !dirty ? 'space:' + current : null);
@@ -401,10 +401,7 @@ function createSpaces({ relUrl }) {
   }
 
   function openSpace(id) {
-    // Prefix only the selector value. The underlying IDs are opaque and a
-    // saved display and a saved space can have the same identifier.
-    const candidate = id.startsWith('display:') ? id.slice('display:'.length) : '';
-    single = catalog.displays.some(d => d.id === candidate) ? candidate : '';
+    single = catalog.displays.some(d => d.id === id) ? id : '';
     const saved = catalog.spaces.find(s => s.id === id);
     current = saved?.id || '';
     name.value = saved?.name || '';
@@ -431,19 +428,19 @@ function createSpaces({ relUrl }) {
       busy = false;
       stale = false;
       library.replaceChildren(new Option('Choose displays', ''), ...displayOptions(catalog.displays,
-        d => new Option(d.name + (d.missing ? ' · Missing lights' : ''), 'display:' + d.id), catalog.spaces));
+        d => new Option(d.name + (d.missing ? ' · Missing lights' : ''), d.id), catalog.spaces));
       showEffects(display ? false : music, display?.effect || el('Effect').value);
       const first = primaryDisplays(catalog.displays).find(d => d.complete);
-      const initial = first ? 'display:' + first.id : catalog.spaces[0]?.id || '';
-      const raw = display ? 'display:' + display.id : id;
-      const missingDisplay = raw?.startsWith('display:') &&
-        !catalog.displays.some(d => d.id === raw.slice('display:'.length));
+      const initial = first?.id || catalog.spaces[0]?.id || '';
+      const raw = display?.id || id;
+      const missingDisplay = (display || (single && raw === single)) &&
+        !catalog.displays.some(d => d.id === raw);
       let requested = raw == null || missingDisplay ? initial : raw;
       if (read && id == null && !display) {
         const destination = new URLSearchParams(location.search).get('destination');
         if (location.hash === '#new-space') requested = '';
         else if (location.hash === '#destinations' && destination) {
-          const key = destination.startsWith('space:') ? destination.slice(6) : 'display:' + destination;
+          const key = destination.startsWith('space:') ? destination.slice(6) : destination;
           if ([...library.options].some(option => option.value === key)) requested = key;
         }
       }

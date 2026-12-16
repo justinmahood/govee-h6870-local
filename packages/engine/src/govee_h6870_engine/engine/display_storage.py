@@ -8,6 +8,7 @@ import logging
 from pathlib import Path
 import re
 from threading import Lock
+from uuid import uuid4
 
 from .config import atomic_write_json
 from .display_assembly import validate_assembly_fields
@@ -15,6 +16,11 @@ from .registration import slugify_id
 
 _LOGGER = logging.getLogger(__name__)
 _MAX_COORDINATE = 10_000
+
+
+def saved_display_id(local_id: str) -> str:
+    """The public identifier is independent of the source of the geometry."""
+    return "display:" + local_id
 
 
 def fixed_definition(raw: dict) -> dict:
@@ -81,6 +87,33 @@ class DisplayRecords:
     fixed: list[dict]
     assemblies: list[dict]
 
+    def __post_init__(self) -> None:
+        if {row["id"] for row in self.fixed}.intersection(row["id"] for row in self.assemblies):
+            raise ValueError("Duplicate display ID")
+
+    def allocate_id(self, suggested: str | None = None) -> str:
+        """Allocate from one namespace, including displays with missing hardware."""
+        if suggested is not None and (
+            not isinstance(suggested, str) or not suggested.isascii() or not suggested.isprintable()
+            or len(suggested) > 80 or not slugify_id(suggested)
+        ):
+            raise ValueError("Expected a printable ASCII display ID of at most 80 characters")
+        used = {row["id"] for row in (*self.fixed, *self.assemblies)}
+        if suggested is None:
+            # Recreating a name must not recover an old space, pairing or camera map.
+            key = uuid4().hex
+            while key in used:
+                key = uuid4().hex
+            return key
+        stem = slugify_id(suggested)
+        key = stem
+        index = 2
+        while key in used:
+            suffix = f"_{index}"
+            key = stem[:80 - len(suffix)].rstrip("_") + suffix
+            index += 1
+        return key
+
 
 class DisplayFile:
     """Read and atomically replace the display catalog.
@@ -119,6 +152,7 @@ class DisplayFile:
             next_fixed = [fixed_definition(row) for row in fixed]
             validate_unique(next_fixed)
         next_assemblies = current.assemblies if assemblies is None else _validate_assemblies(assemblies)
+        records = DisplayRecords(next_fixed, next_assemblies)
         atomic_write_json(self.path, {
-            "version": 2, "displays": next_fixed, "assemblies": next_assemblies,
+            "version": 2, "displays": records.fixed, "assemblies": records.assemblies,
         })

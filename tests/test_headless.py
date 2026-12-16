@@ -181,9 +181,9 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
         }
         async with EngineRuntime(self.config, drivers=registry) as engine:
             await engine.assemble_display(name="Pair", local_id="pair", member_ids=ids)
-            engine.manager.displays["assembly:pair"].mapper_save_result(saved)
+            engine.manager.displays["display:pair"].mapper_save_result(saved)
         async with EngineRuntime(self.config, drivers=registry) as engine:
-            pair = engine.display_target("assembly:pair")
+            pair = engine.display_target("display:pair")
             info = await pair.map_info()
             self.assertEqual((info["source"], info["led_count"]), ("joint_camera", 500))
             info["stats"]["views"].clear()

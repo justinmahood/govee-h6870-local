@@ -8,6 +8,7 @@ from uuid import uuid4
 
 from ..engine import EngineConfig
 from ..engine.config import atomic_write_json
+from ..engine.display_storage import saved_display_id
 
 
 def retire_area_devices(config: EngineConfig) -> None:
@@ -44,7 +45,7 @@ def retire_area_devices(config: EngineConfig) -> None:
             offsets = {k: v for k, v in (assembly.get("offsets") or {}).items() if k in members}
             remaining.append({**assembly, "device_ids": members, "offsets": offsets})
         else:
-            obsolete.add("assembly:" + assembly["id"])
+            obsolete.add(saved_display_id(assembly["id"]))
 
     spaces = read("spaces.json", {"version": 1, "spaces": []})
     if spaces.get("version") != 1 or not isinstance(spaces.get("spaces"), list):

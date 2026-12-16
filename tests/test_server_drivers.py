@@ -73,7 +73,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
     def client(self):
         return TestClient(TestServer(create_app(self.config, drivers=self.registry)))
 
-    async def test_whole_devices_use_the_display_api_and_share_legacy_inventory(self):
+    async def test_whole_devices_and_fixed_layouts_share_the_display_api(self):
         self.registry = DriverRegistry(builtins=("virtual",))
         self.config.devices = [{"driver": "virtual", "device_id": k, "pixel_count": 3} for k in ("a", "b")]
         path = "/api/displays"
@@ -117,6 +117,11 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                 "points": [[0, 0, 0]], "outputs": initial["devices"][0]["outputs"][:1],
             })).json()
             fixed_id = fixed["display_id"]
+            for key in (catalog["display_id"], fixed_id):
+                self.assertRegex(key, r"^display:[0-9a-f]{32}$")
+            self.assertNotEqual(fixed_id, catalog["display_id"])
+            self.assertEqual((await client.delete(path + "/" + fixed_id.split(":")[1],
+                                                  json={"revision": fixed["revision"]})).status, 404)
             stale_assembly = {"name": "Bad", "revision": cleared_offsets["revision"], "assembly": {"device_ids": ["a"]}}
             fresh_assembly = {**stale_assembly, "revision": fixed["revision"]}
             for target_id in ("device:a", "missing", fixed_id):
@@ -157,7 +162,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             row = catalog["devices"][0]
             fixed = await engine.save_display(dict(name="Fixed", kind="strip", points=row["points"],
                                                    outputs=row["outputs"]), revision=catalog["revision"])
-            for key in ("tree", "assembly:missing", fixed["display_id"]):
+            for key in ("tree", "display:missing", fixed["display_id"]):
                 base = "/api/displays/" + key + "/live"
                 self.assertEqual((await client.get(base + "/map")).status, 404)
                 self.assertEqual((await client.post(base + "/command", json={"on": False})).status, 404)

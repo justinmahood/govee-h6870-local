@@ -281,7 +281,7 @@ class TestUnifiedSpatialAndAudio(unittest.TestCase):
         )
         self.assertEqual(displays_mod.inventory({"devices": None, "groups": "bad"}), [])
 
-        assembly = {"id": "assembly:s1", "kind": "assembly", "local_id": "s1"}
+        assembly = {"id": "display:s1", "kind": "assembly", "local_id": "s1"}
         rows = {"live_displays": [
             valid_live, assembly, None, {}, {**assembly, "kind": "device"},
             {**valid_live, "local_id": "other"}, {**assembly, "id": "group:s1"},
@@ -649,7 +649,7 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
         self.assertEqual(solve_r.status, 200)
         solved = await solve_r.json()
         self.assertEqual(solved["led_count"], 500)
-        self.assertTrue((self._data_dir / "display_maps" / f"map_{gid.removeprefix('assembly:')}.json").is_file())
+        self.assertTrue((self._data_dir / "display_maps" / f"map_{gid.removeprefix('display:')}.json").is_file())
 
         # DELETE display
         rdel = await self.edit_display(gid)
@@ -744,7 +744,7 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
         grp.release_realtime_source("designer:late")
         await dws.close()
         await asyncio.sleep(0.08)
-        # No lingering assembly:<gid> lease on any member strand
+        # No lingering display:<gid> lease on any member strand
         for dev in mgr.ordered_devices():
             self.assertNotEqual(dev._owner, gid)
 
@@ -826,7 +826,7 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
         # Build fake registries with a unified display device + entity
         display_ha_dev = types.SimpleNamespace(
             id="ha_dev_grp_1",
-            identifiers={("govee_h6870", "assembly:tree")},
+            identifiers={("govee_h6870", "display:tree")},
             area_id="living_room",
             labels={"holiday"},
         )
@@ -923,7 +923,7 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
                     "live_displays": [
                         {"id": "device:s1", "kind": "device", "local_id": "s1"},
                         {"id": "device:s2", "kind": "device", "local_id": "s2"},
-                        {"id": "assembly:tree", "kind": "assembly", "local_id": "tree", "member_ids": ["s1", "s2"]},
+                        {"id": "display:tree", "kind": "assembly", "local_id": "tree", "member_ids": ["s1", "s2"]},
                     ],
                 })
                 fake_client.async_arm_speech = _fake_arm
@@ -947,13 +947,13 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
                 )
 
                 res_ent = ha_init._resolve_targets(fake_hass, types.SimpleNamespace(data={"entity_id": "light.megatree"}))
-                self.assertEqual(res_ent, [(fake_client, "assembly:tree")])
+                self.assertEqual(res_ent, [(fake_client, "display:tree")])
 
                 res_dev = ha_init._resolve_targets(fake_hass, types.SimpleNamespace(data={"device_id": "ha_dev_grp_1"}))
-                self.assertEqual(res_dev, [(fake_client, "assembly:tree")])
+                self.assertEqual(res_dev, [(fake_client, "display:tree")])
 
                 res_area = ha_init._resolve_targets(fake_hass, types.SimpleNamespace(data={"area_id": "living_room"}))
-                self.assertEqual(res_area, [(fake_client, "assembly:tree")])
+                self.assertEqual(res_area, [(fake_client, "display:tree")])
 
                 # Register and invoke govee_h6870.speak targeting the existing HA light entity
                 ha_init._async_register_services(fake_hass)
@@ -970,7 +970,7 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
                         }
                     )
                 )
-                self.assertEqual([arm["tid"] for arm in arm_calls], ["assembly:tree"])
+                self.assertEqual([arm["tid"] for arm in arm_calls], ["display:tree"])
                 self.assertEqual(arm_calls[0]["mood"], "santa")
                 fake_tts_ms.generate_media_source_id.assert_called_once()
                 self.assertEqual(ma_calls[0][0], "music_assistant")

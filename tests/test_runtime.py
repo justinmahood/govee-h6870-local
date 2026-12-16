@@ -160,7 +160,7 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
         with patch("govee_h6870.engine.device_manager.ManagedDisplay", side_effect=create):
             with self.assertRaisesRegex(OSError, "invalid group"):
                 await self.engine.start()
-        self.assertTrue(manager.displays["assembly:one"]._closed)
+        self.assertTrue(manager.displays["display:one"]._closed)
         self.assertTrue(manager.devices["desk"]._closed)
         self.assertIsNone(manager._loop)
 
@@ -168,7 +168,7 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
         await self.engine.start()
         manager = self.engine.manager
         for name in ("one", "two"):
-            manager.register_display(name=name, member_ids=["desk"])
+            manager.register_display(name=name, member_ids=["desk"], local_id=name)
         order = []
 
         def record(target):
@@ -177,7 +177,7 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
             def wrapped():
                 order.append(target.id)
                 close()
-                if target.id == "display_one":
+                if target.id == "one":
                     raise OSError("group close failed")
 
             self.enterContext(patch.object(target, "close", wrapped))
@@ -186,7 +186,7 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
             record(target)
         with self.assertRaisesRegex(OSError, "group close failed"):
             await self.engine.stop()
-        self.assertEqual(order, ["display_one", "display_two", "desk"])
+        self.assertEqual(order, ["one", "two", "desk"])
         self.assertIsNone(manager._loop)
 
     async def test_failed_start_closes_partial_inventory(self):
@@ -328,7 +328,7 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
                             task = asyncio.create_task(op)
                             self.assertTrue(await asyncio.to_thread(waiting.wait, 2))
                             await stale.remove()
-                            replacement = (await engine.assemble_display(name="Room", member_ids=["desk"])
+                            replacement = (await engine.assemble_display(name="Room", member_ids=["desk"], local_id=stale.id)
                                            if group else await engine.add_device(self.config.devices[0]))
                         with self.assertRaises(KeyError):
                             await task
@@ -358,7 +358,7 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
                 task = asyncio.create_task(engine.assemble_display(name="Room", member_ids=["desk"]))
                 try:
                     self.assertTrue(await asyncio.to_thread(published.wait, 2))
-                    handle = engine.live_displays["assembly:display_room"]
+                    handle, = [row for key, row in engine.live_displays.items() if key.startswith("display:")]
                     self.assertEqual((await handle.snapshot())["member_ids"], ["desk"])
                     saved.set()
                     self.assertTrue(await asyncio.to_thread(binding.wait, 2))
@@ -386,7 +386,8 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
                 self.assertRaisesRegex(OSError, "full"),
             ):
                 await engine.assemble_display(name="Room", member_ids=["desk"])
-            self.assertEqual(closed, ["display_room"])
+            self.assertEqual(len(closed), 1)
+            self.assertRegex(closed[0], r"^[0-9a-f]{32}$")
             self.assertEqual(set(engine.live_displays), {"device:" + key for key in engine.devices})
             self.assertFalse(engine.manager.displays)
 
@@ -417,7 +418,7 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
                     read = asyncio.create_task(getattr(stale, operation)())
                     self.assertTrue(await asyncio.to_thread(waiting.wait, 2))
                     await asyncio.to_thread(engine.manager.remove_display, stale.display_id)
-                    replacement = await engine.assemble_display(name="Room", member_ids=["desk"])
+                    replacement = await engine.assemble_display(name="Room", member_ids=["desk"], local_id=stale.id)
                 self.assertEqual(replacement.id, stale.id)
                 with self.assertRaises(KeyError):
                     await read

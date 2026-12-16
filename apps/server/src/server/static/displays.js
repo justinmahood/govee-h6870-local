@@ -351,7 +351,7 @@ function createDisplays({ relUrl, openPlayback }) {
   };
   return {
     open(target, displayId) {
-      const sourceId = target && (target.startsWith('assembly:') ? target : 'device:' + target);
+      const sourceId = target && (target.startsWith('display:') ? target : 'device:' + target);
       if (!dirty) request('GET', displayId || sourceId);
     },
     changed,

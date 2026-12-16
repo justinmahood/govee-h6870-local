@@ -69,7 +69,7 @@ class SendspinTargetsTest(unittest.IsolatedAsyncioTestCase):
             self.assertIs(self.clients[key], lamp)
             self.assertTrue(lamp.connected)
             self.assertEqual(lamp.audio_input.effect, "3D Spectrum")
-            group_key = "assembly:" + group.id
+            group_key = "display:" + group.id
             active = self.clients[group_key]
             await group.remove()
             after = await self.catalog(web)
