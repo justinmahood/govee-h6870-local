@@ -32,19 +32,53 @@ class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):
 
     async def test_restart_preserves_state_and_does_not_recreate_deleted_display(self):
         async with EngineRuntime(self.config) as rt:
-            target = rt.display_target("assembly:pine")
+            target = rt.display_target("display:pine")
             self.assertEqual((await target.snapshot())["brightness"], 41)
             self.assertEqual((await rt.display_catalog())["displays"][0]["assembly"]["offsets"],
                              self.pine["offsets"])
             await target.remove()
         async with EngineRuntime(self.config) as rt:
-            self.assertNotIn("assembly:pine", rt.live_displays)
+            self.assertNotIn("display:pine", rt.live_displays)
             self.assertEqual([d["name"] for d in (await rt.display_catalog())["displays"]], ["Copy"])
         self.assertEqual(json.loads(self.path.read_text())["displays"], [self.fixed])
 
+    async def test_ids_are_unique_across_sources_even_when_a_saved_layout_is_missing_outputs(self):
+        fixed_id = "display:" + self.fixed["id"]
+        async with EngineRuntime(self.config) as rt:
+            tree = await rt.assemble_display(name="Copy", member_ids=["upper"], local_id=self.fixed["id"])
+            self.assertEqual(tree.display_id, fixed_id + "_2")
+            with self.assertRaises(KeyError):
+                rt.display_target(fixed_id)
+            catalog = await rt.display_catalog()
+            self.assertEqual([d["id"] for d in catalog["displays"]],
+                             ["display:pine", tree.display_id, fixed_id])
+            await rt.delete_display(fixed_id, revision=catalog["revision"])
+        async with EngineRuntime(self.config) as rt:
+            self.assertEqual(rt.display_target(tree.display_id).id, tree.id)
+            self.assertNotIn(fixed_id, [d["id"] for d in (await rt.display_catalog())["displays"]])
+
+    def test_cross_source_id_collision_cannot_overwrite_either_record(self):
+        store = DisplayFile(self.root)
+        duplicate = {**self.pine, "id": self.fixed["id"]}
+        with self.assertRaisesRegex(ValueError, "Duplicate display ID"):
+            store.write(assemblies=[duplicate])
+        self.assertEqual(self.path.read_text(), self.original)
+        self.path.write_text(json.dumps({"version": 2, "assemblies": [duplicate], "displays": [self.fixed]}))
+        with self.assertRaisesRegex(OSError, "Cannot read displays"):
+            store.read()
+
+    async def test_recreating_a_display_by_name_does_not_reuse_its_identity(self):
+        async with EngineRuntime(self.config) as rt:
+            first = await rt.assemble_display(name="Pine", member_ids=["upper"])
+            await first.remove()
+            second = await rt.assemble_display(name="Pine", member_ids=["upper"])
+            self.assertNotEqual(first.display_id, second.display_id)
+            with self.assertRaises(KeyError):
+                rt.display_target(first.display_id)
+
     async def test_fixed_edits_and_display_settings_share_one_writer(self):
         async with EngineRuntime(self.config) as rt:
-            tree = rt.display_target("assembly:pine")
+            tree = rt.display_target("display:pine")
             catalog = await rt.display_catalog()
             output = catalog["devices"][0]["outputs"][0]
             _, updated = await asyncio.gather(
@@ -54,7 +88,7 @@ class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):
             )
             self.assertEqual(len(updated["displays"]), 3)
         async with EngineRuntime(self.config) as rt:
-            self.assertEqual((await rt.display_target("assembly:pine").snapshot())["brightness"], 62)
+            self.assertEqual((await rt.display_target("display:pine").snapshot())["brightness"], 62)
             self.assertEqual([d["name"] for d in (await rt.display_catalog())["displays"]], ["Pine", "Copy", "First"])
 
     async def test_invalid_or_unsupported_catalog_is_never_overwritten(self):
@@ -124,26 +158,26 @@ class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):
             "leds": [{"x": 0.0, "y": 0.0, "z": i / 6} for i in range(6)],
         }
         async with EngineRuntime(config, drivers=registry) as rt:
-            display = rt.manager.displays["assembly:pine"]
+            display = rt.manager.displays["display:pine"]
             with self.assertRaises(ValueError):
-                display.mapper_save_result({**payload, "display_id": "assembly:other"})
+                display.mapper_save_result({**payload, "display_id": "display:other"})
             with self.assertRaises(ValueError):
                 display.mapper_save_result({**payload, "device_id": "pine"})
             self.assertFalse(display.map_file.exists())
 
             saved = display.mapper_save_result({**payload, "display_id": display.display_id})
-            self.assertEqual(saved["display_id"], "assembly:pine")
+            self.assertEqual(saved["display_id"], "display:pine")
             map_file = display.map_file
             on_disk = json.loads(map_file.read_text())
-            self.assertEqual(on_disk["display_id"], "assembly:pine")
+            self.assertEqual(on_disk["display_id"], "display:pine")
 
         async with EngineRuntime(config, drivers=registry) as rt:
-            self.assertTrue(rt.manager.displays["assembly:pine"].has_joint_camera_map)
+            self.assertTrue(rt.manager.displays["display:pine"].has_joint_camera_map)
 
         legacy_map = {k: v for k, v in on_disk.items() if k != "display_id"}
         legacy_map["group_id"] = "pine"
         map_file.write_text(json.dumps(legacy_map))
         async with EngineRuntime(config, drivers=registry) as rt:
-            reloaded = rt.manager.displays["assembly:pine"]
+            reloaded = rt.manager.displays["display:pine"]
             self.assertFalse(reloaded.has_joint_camera_map)
             self.assertEqual(reloaded.arrangement, "stacked")

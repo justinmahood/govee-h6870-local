@@ -21,10 +21,10 @@ class TestRuntimeSpeech(unittest.IsolatedAsyncioTestCase):
         )
         self.engine = await self.enterAsyncContext(EngineRuntime(cfg))
         self.device = self.engine.devices["desk"]
-        self.group = await self.engine.assemble_display(name="Room", member_ids=["desk"])
+        self.display = await self.engine.assemble_display(name="Room", member_ids=["desk"])
 
     async def test_arm_and_disarm_are_detached_and_tokens_belong_to_one_announcement(self):
-        for target in (self.device, self.group):
+        for target in (self.device, self.display):
             first: SpeechActivation = await target.arm_speech(" Santa ")
             self.assertEqual(first["state"]["speech_mood"], "santa")
             self.assertNotIn("token", first["state"])
@@ -43,7 +43,7 @@ class TestRuntimeSpeech(unittest.IsolatedAsyncioTestCase):
             self.assertFalse((await target.disarm_speech())["speech_active"])
 
     async def test_concurrent_callers_receive_their_own_token(self):
-        for target in (self.device, self.group):
+        for target in (self.device, self.display):
             arms = await asyncio.gather(target.arm_speech("santa"), target.arm_speech("sleepy"))
             active = (await target.snapshot())["speech_mood"]
             current, stale = sorted(arms, key=lambda arm: arm["state"]["speech_mood"] != active)
@@ -52,7 +52,7 @@ class TestRuntimeSpeech(unittest.IsolatedAsyncioTestCase):
             self.assertFalse((await target.disarm_speech(token=current["token"]))["speech_active"])
 
     async def test_invalid_inputs_do_not_replace_active_speech(self):
-        for target in (self.device, self.group):
+        for target in (self.device, self.display):
             arm = await target.arm_speech("sleepy")
             for ttl in (True, False, None, "5", float("nan"), float("inf"), float("-inf"), 10**400):
                 with self.assertRaises(ValueError):
@@ -65,26 +65,26 @@ class TestRuntimeSpeech(unittest.IsolatedAsyncioTestCase):
 
     async def test_synchronous_speech_validates_lifetime_and_stops_on_close(self):
         manager = self.engine.manager
-        device, group = manager.devices["desk"], manager.displays[self.group.display_id]
-        for target in (group, device):
+        device, display = manager.devices["desk"], manager.displays[self.display.display_id]
+        for target in (display, device):
             target.arm_speech("sleepy")
             for ttl in (float("nan"), float("-inf"), float("inf"), 10**400, False, None):
                 with self.assertRaises(ValueError):
                     target.arm_speech("santa", ttl)
             self.assertEqual(target.active_speech_mood(), "sleepy")
         await self.engine.stop()
-        with patch.object(device, "_notify") as changed, patch.object(group, "_on_runtime_change") as updated:
-            for target in (group, device):
+        with patch.object(device, "_notify") as changed, patch.object(display, "_on_runtime_change") as updated:
+            for target in (display, device):
                 self.assertIsNone(target.active_speech_mood())
                 self.assertFalse(target.arm_speech()["speech_active"])
                 self.assertFalse(target.disarm_speech()["speech_active"])
             device.expire_speech()
-            self.assertIsNone(group.prepare_speech())
+            self.assertIsNone(display.prepare_speech())
             changed.assert_not_called()
             updated.assert_not_called()
 
     async def test_foreign_loop_cannot_arm_or_disarm(self):
-        for target in (self.device, self.group):
+        for target in (self.device, self.display):
             first = await target.arm_speech("santa")
             for call in (target.arm_speech, target.disarm_speech):
                 with self.assertRaisesRegex(RuntimeError, "loop"):
@@ -92,7 +92,7 @@ class TestRuntimeSpeech(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await target.snapshot(), first["state"])
 
     async def test_upper_lifetime_and_token_checks_before_next_maintenance_tick(self):
-        for target in (self.device, self.group):
+        for target in (self.device, self.display):
             raw = self.engine.manager.devices["desk"] if target is self.device else self.engine.manager.displays[target.display_id]
             # Pause just the automatic expiry for deterministic pre-tick reads.
             with (
@@ -138,7 +138,7 @@ class TestRuntimeSpeech(unittest.IsolatedAsyncioTestCase):
                         break
 
     async def test_silent_expiry_publishes_even_after_a_snapshot(self):
-        for target in (self.device, self.group):
+        for target in (self.device, self.display):
             async with self.engine.events() as events, asyncio.timeout(3):
                 await anext(events)
                 with patch("govee_h6870.engine.speech.time") as clock:
@@ -156,10 +156,10 @@ class TestRuntimeSpeech(unittest.IsolatedAsyncioTestCase):
                     self.assertNotIn("token", expired["display"])
 
     async def test_removal_and_replacement_invalidate_both_handles_and_tokens(self):
-        for target in (self.group, self.device):
+        for target in (self.display, self.device):
             old = await target.arm_speech()
             await target.remove()
-            if target is self.group:
+            if target is self.display:
                 new = await self.engine.assemble_display(name="Room", member_ids=["desk"], local_id=target.id)
             else:
                 new = await self.engine.add_device(self.entry)
@@ -173,7 +173,7 @@ class TestRuntimeSpeech(unittest.IsolatedAsyncioTestCase):
 
     async def test_stop_rejects_new_speech_operations(self):
         await self.engine.stop()
-        for target in (self.device, self.group):
+        for target in (self.device, self.display):
             with self.assertRaises(EngineNotRunningError):
                 await target.arm_speech()
             with self.assertRaises(EngineNotRunningError):

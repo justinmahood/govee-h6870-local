@@ -22,7 +22,7 @@ class TestMaintenance(unittest.IsolatedAsyncioTestCase):
         self.first = self.manager._add_device("192.0.2.1")
         self.client.reset_mock()
 
-    async def test_speech_expiry_skips_idle_groups_and_isolates_failures(self):
+    async def test_speech_expiry_skips_idle_displays_and_isolates_failures(self):
         for name in ("idle", "broken", "healthy"):
             self.manager.register_display(name=name, member_ids=[self.first.id])
         idle, broken, healthy = self.manager.ordered_displays()
@@ -42,12 +42,12 @@ class TestMaintenance(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(healthy._speech_override)
         self.assertIn(broken.id, logged.output[0])
 
-    async def test_group_color_settles_after_two_partial_replies_without_rewriting(self):
+    async def test_display_color_settles_after_two_partial_replies_without_rewriting(self):
         with patch("govee_h6870.engine.builtin_drivers.GoveeLanClient") as transport:
             second_client = transport.return_value
             second_client.get_status.return_value = {"onOff": 1}
             second = self.manager._add_device("192.0.2.2")
-        group = self.manager.register_display(name="Pair", member_ids=[self.first.id, second.id])
+        display = self.manager.register_display(name="Pair", member_ids=[self.first.id, second.id])
         rgb = {"r": 55, "g": 90, "b": 105}
         second_client.reset_mock()
         second_client.get_status.return_value = {"onOff": 1, "brightness": 20, "colorTemInKelvin": 0, "color": rgb}
@@ -60,7 +60,7 @@ class TestMaintenance(unittest.IsolatedAsyncioTestCase):
         with patch.object(self.first, "_on_change", lambda dev: reports.append(dev.reported_state)):
             async with maintain_devices(self.manager):
                 await asyncio.to_thread(
-                    group.apply_command, {"brightness": 20, "rgb": [55, 90, 105]},
+                    display.apply_command, {"brightness": 20, "rgb": [55, 90, 105]},
                 )
                 async with asyncio.timeout(4):
                     while len([r for r in reports if "kelvin" in r]) < 3:

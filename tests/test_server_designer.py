@@ -141,10 +141,10 @@ class TestDesignerSocket(AioHTTPTestCase):
             self.assertIn("Turn on", refusal["message"])
             await desk.command({"rgb": [1, 2, 3]})
             for selection in ({"group_id": "gone", "device_id": "desk"},
-                              {"device_id": "unknown"}, {"display_id": "assembly:missing"},
+                              {"device_id": "unknown"}, {"display_id": "display:missing"},
                               {"display_id": "desk", "device_id": "desk"}, {"display_id": ""},
-                              {"display_id": "assembly:gone"}, {"display_id": None},
-                              {"device_id": "assembly:gone"}, {"device_id": "assembly:"}):
+                              {"display_id": "display:gone"}, {"display_id": None},
+                              {"device_id": "display:gone"}, {"device_id": "display:"}):
                 await ws.send_json({**selection, "send_to_tree": True})
                 refusal = await self.event(ws, "tree_output")
                 self.assertFalse(refusal["enabled"])
@@ -193,17 +193,17 @@ class TestDesignerSocket(AioHTTPTestCase):
                     await asyncio.sleep(0.01)
             self.assertEqual(await wall.virtual_frame(), ((1, 2, 3),) * 3)
 
-    async def test_group_alias_removal_and_explicit_reselection(self):
+    async def test_display_removal_and_explicit_reselection(self):
         engine = self.app[KEY_RUNTIME]
-        group = await engine.assemble_display(name="Room", member_ids=["desk", "wall"])
-        await group.command({"rgb": [4, 5, 6]})
+        display = await engine.assemble_display(name="Room", member_ids=["desk", "wall"])
+        await display.command({"rgb": [4, 5, 6]})
         desk, wall = engine.devices.values()
         async with self.client.ws_connect("/ws/designer") as ws:
-            await ws.send_json({"display_id": group.display_id, "send_to_tree": True})
+            await ws.send_json({"display_id": display.display_id, "send_to_tree": True})
             await self.frame(ws, 5)
             for device in (desk, wall):
                 self.assertEqual((await device.snapshot())["mode"], "designer")
-            await group.remove()
+            await display.remove()
             self.assertFalse((await self.event(ws, "tree_output"))["enabled"])
             for device in (desk, wall):
                 self.assertEqual((await device.snapshot())["mode"], "color")

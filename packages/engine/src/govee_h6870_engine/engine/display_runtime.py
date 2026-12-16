@@ -28,6 +28,7 @@ from .camera_map import CalibrationConflictError, camera_metadata, decode_camera
 from .commands import MAX_CUSTOM_COLORS, OnboardScenes, normalize_command
 from .config import atomic_write_json
 from .display_assembly import AssemblyLayout, DisplayAssembly, VALID_ARRANGEMENTS
+from .display_storage import saved_display_id
 from .pacing import FramePacer
 from .presets import PresetStore
 from .speech import SpeechOverride, new_speech_override, speech_mood
@@ -293,7 +294,7 @@ class ManagedDisplay:
     @property
     def display_id(self) -> str:
         """The stable catalog key shared with spaces, music and output leases."""
-        return f"assembly:{self.id}"
+        return saved_display_id(self.id)
 
     def _dispatch_parallel(
         self,

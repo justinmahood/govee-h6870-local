@@ -6,7 +6,8 @@ from unittest.mock import patch
 
 
 def display(row, kind="device"):
-    return {**row, "local_id": row["id"], "id": kind + ":" + row["id"], "kind": kind}
+    prefix = "device:" if kind == "device" else "display:"
+    return {**row, "local_id": row["id"], "id": prefix + row["id"], "kind": kind}
 
 
 def device_info_field(entity, key):
@@ -85,7 +86,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertFalse(light.engine_available)
         self.assertFalse(priority.available)
 
-    def test_virtual_light_and_changing_group_capabilities(self):
+    def test_virtual_light_and_changing_display_capabilities(self):
         from homeassistant.components.light import ColorMode
         from homeassistant.core import HomeAssistant
         from custom_components.govee_h6870 import coordinator
@@ -98,8 +99,8 @@ class TestHomeAssistantHealth(unittest.TestCase):
             "id": "short", "driver": "virtual", "sku": "Virtual RGB", "on": True, "brightness": 100,
             "rgb": [5, 6, 7], "reported_state": {}, "capabilities": caps,
         }
-        group = {"id": "pair", "led_count": 287, "capabilities": {**caps, "pixel_count": 287}}
-        client._handle_ws_message({"type": "snapshot", "live_displays": [display(strand), display(group, "assembly")]})
+        assembled = {"id": "pair", "led_count": 287, "capabilities": {**caps, "pixel_count": 287}}
+        client._handle_ws_message({"type": "snapshot", "live_displays": [display(strand), display(assembled, "assembly")]})
         light = H6870Light(client, "device:short")
         self.assertTrue(light.is_on)
         self.assertEqual(light.brightness, 255)
@@ -116,10 +117,10 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertFalse(light.available)
         self.assertEqual(light.supported_color_modes, {ColorMode.RGB})
         self.assertIsNone(light.max_color_temp_kelvin)
-        canvas = H6870Light(client, "assembly:pair")
+        canvas = H6870Light(client, "display:pair")
         self.assertEqual(canvas.supported_color_modes, {ColorMode.RGB})
         self.assertEqual(canvas.extra_state_attributes["led_count"], 287)
-        updated = {**group, "capabilities": {"kelvin_range": [2700, 6500]}, "mode": "white"}
+        updated = {**assembled, "capabilities": {"kelvin_range": [2700, 6500]}, "mode": "white"}
         client._handle_ws_message({"type": "live_displays_update", "scope": "assembly",
                                    "live_displays": [display(updated, "assembly")]})
         self.assertEqual(canvas.supported_color_modes, {ColorMode.RGB, ColorMode.COLOR_TEMP})
@@ -175,15 +176,14 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertEqual(sens1.native_value, "sendspin_streaming")
         self.assertEqual(sens2.native_value, "disabled")
 
-        # devices_update reorders and prunes cleanly
+        # Device inventory changes reorder and prune cleanly
         client._handle_ws_message({"type": "live_displays_update", "scope": "device", "live_displays": [display(s2)]})
         self.assertEqual(list(client.displays), ["device:s2"])
         self.assertTrue(discover.available)
 
-        # Unified group entity tracks groups_update and exposes 500-LED metadata
-
-        grp = {
-            "id": "grp_tree",
+        # The assembled light tracks live display updates and exposes 500-LED metadata
+        pair = {
+            "id": "twin_trees",
             "name": "Twin Trees",
             "member_ids": ["s1", "s2"],
             "member_names": ["Left", "Right"],
@@ -197,24 +197,24 @@ class TestHomeAssistantHealth(unittest.TestCase):
             "effects": ["3D: Rings"],
         }
         client._handle_ws_message({"type": "live_displays_update", "scope": "assembly",
-                                   "live_displays": [display(grp, "assembly")]})
-        glight = H6870Light(client, "assembly:grp_tree")
-        self.assertTrue(glight.available)
-        self.assertTrue(glight.is_on)
-        self.assertEqual(glight.effect, "3D: Rings")
-        self.assertEqual(glight.extra_state_attributes["led_count"], 500)
-        self.assertEqual(device_info_field(glight, "manufacturer"), "Wavefront")
-        self.assertEqual(device_info_field(glight, "via_device"), client.hub_identifier)
+                                   "live_displays": [display(pair, "assembly")]})
+        tree_light = H6870Light(client, "display:twin_trees")
+        self.assertTrue(tree_light.available)
+        self.assertTrue(tree_light.is_on)
+        self.assertEqual(tree_light.effect, "3D: Rings")
+        self.assertEqual(tree_light.extra_state_attributes["led_count"], 500)
+        self.assertEqual(device_info_field(tree_light, "manufacturer"), "Wavefront")
+        self.assertEqual(device_info_field(tree_light, "via_device"), client.hub_identifier)
         for name in ("", None):
             with self.subTest(name=name):
                 client._handle_ws_message({"type": "live_displays_update", "scope": "assembly",
-                                   "live_displays": [display({**grp, "name": name}, "assembly")]})
-                self.assertEqual(device_info_field(glight, "name"), "Display (grp_tree)")
+                                   "live_displays": [display({**pair, "name": name}, "assembly")]})
+                self.assertEqual(device_info_field(tree_light, "name"), "Display (twin_trees)")
         client._handle_ws_message({"type": "live_displays_update", "scope": "assembly",
-                                   "live_displays": [display(grp, "assembly")]})
-        self.assertEqual(device_info_field(glight, "name"), "Twin Trees")
+                                   "live_displays": [display(pair, "assembly")]})
+        self.assertEqual(device_info_field(tree_light, "name"), "Twin Trees")
 
-        # Synthetic group music labels must be treated as external effects so turn_on won't HTTP 400
+        # Synthetic display music labels must be treated as external effects so turn_on won't HTTP 400
         from custom_components.govee_h6870.light import _EXTERNAL_EFFECT_PREFIXES
 
         self.assertTrue("Music (Twin Trees): Spectrum".startswith(_EXTERNAL_EFFECT_PREFIXES))
@@ -279,7 +279,7 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
                          ["old", "tree"])
         self.assertIn("preview", [e._registry_id for e in entities])
 
-    async def test_scene_broadcast_includes_hardware_in_mixed_group_and_checks_explicit_targets(self):
+    async def test_scene_broadcast_includes_hardware_in_mixed_display_and_checks_explicit_targets(self):
         from homeassistant.exceptions import HomeAssistantError
         from custom_components.govee_h6870 import _async_dispatch_targets, dr, er
         from custom_components.govee_h6870.const import DOMAIN
@@ -300,9 +300,9 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         client.async_send_display_command.assert_awaited_once()
         client.async_send_display_command.reset_mock()
         await _async_dispatch_targets(hass, unittest.mock.Mock(data={}), {"stop_effect": True})
-        client.async_send_display_command.assert_awaited_once_with("assembly:pair", {"stop_effect": True})
+        client.async_send_display_command.assert_awaited_once_with("display:pair", {"stop_effect": True})
 
-    async def test_scene_collections_filter_before_group_dedup_but_explicit_targets_still_fail(self):
+    async def test_scene_collections_filter_before_display_dedup_but_explicit_targets_still_fail(self):
         from types import SimpleNamespace
         from homeassistant.exceptions import HomeAssistantError
         from custom_components.govee_h6870 import _async_dispatch_targets, dr, er
@@ -315,7 +315,7 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         hass = unittest.mock.Mock(data={DOMAIN: {"entry": client}})
         devices = {
             key: SimpleNamespace(id=key, identifiers={(DOMAIN, name)}, area_id="room", labels=set())
-            for key, name in (("a", "tree"), ("b", "desk"), ("c", "assembly:pair"))
+            for key, name in (("a", "tree"), ("b", "desk"), ("c", "display:pair"))
         }
         entities = {
             f"light.{key}": SimpleNamespace(device_id=key, platform=DOMAIN, area_id=None, labels={"holiday"})
@@ -329,7 +329,7 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
                     await _async_dispatch_targets(hass, SimpleNamespace(data=data), payload)
                     client.async_send_display_command.assert_awaited_once_with("device:tree", payload)
                     client.async_send_display_command.reset_mock()
-            for data in ({"device_id": "assembly:pair"}, {"device_id": "c", "label_id": "holiday"},
+            for data in ({"device_id": "display:pair"}, {"device_id": "c", "label_id": "holiday"},
                          {"entity_id": "light.b", "area_id": "room"}, {"entity_id": "light.c"}):
                 with self.assertRaisesRegex(HomeAssistantError, "does not support"):
                     await _async_dispatch_targets(hass, SimpleNamespace(data=data), {"scene": "Custom"})
@@ -341,7 +341,7 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         client = self.make_client(devices=[{"id": "tree"}], assemblies=[{"id": "tree"}])
         response = client.session.post.return_value.__aenter__.return_value
         response.status = 502
-        for key, message in (("device:tree", "Command failed for tree"), ("assembly:tree", "Failed on left")):
+        for key, message in (("device:tree", "Command failed for tree"), ("display:tree", "Failed on left")):
             response.json = unittest.mock.AsyncMock(return_value={"error": message, "members": {"failed": ["left"]}})
             with self.assertRaisesRegex(HomeAssistantError, message):
                 await client.async_send_display_command(key, {"brightness": 41})
@@ -363,12 +363,12 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         expected = (
             {"entry_discover", "entry_reconnect_sendspin", "entry_music_latency_ms"}
             | {"tree_" + suffix for suffix in shared | hardware}
-            | {"assembly:tree_" + suffix for suffix in shared}
+            | {"display:tree_" + suffix for suffix in shared}
         )
         self.assertCountEqual([entity.unique_id for entity in entities], expected)
         by_id = {entity.unique_id: entity for entity in entities}
-        tree = by_id["assembly:tree_light"]
-        self.assertEqual(device_info_field(tree, "identifiers"), {(DOMAIN, "assembly:tree")})
+        tree = by_id["display:tree_light"]
+        self.assertEqual(device_info_field(tree, "identifiers"), {(DOMAIN, "display:tree")})
         self.assertEqual(device_info_field(by_id["tree_light"], "identifiers"), {(DOMAIN, "tree")})
         self.assertEqual(tree.extra_state_attributes["member_ids"], ["a", "b"])
 
@@ -382,31 +382,31 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         self.assertIs(type(tree), type(by_id["tree_light"]))
         client._handle_ws_message({"type": "live_display_update", "display": {**rows[1], "reachable": False}})
         self.assertFalse(tree.available)
-        self.assertTrue(by_id["assembly:tree_sync_source"].available)
+        self.assertTrue(by_id["display:tree_sync_source"].available)
         client._handle_ws_message({"type": "live_display_update", "display": rows[1]})
         self.assertTrue(tree.available)
 
         send = client.async_send_display_command = unittest.mock.AsyncMock()
         await tree.async_turn_on(effect="Music (Tree): Bars")
-        await by_id["assembly:tree_speed"].async_set_native_value(23)
-        await by_id["assembly:tree_palette"].async_select_option("Default")
-        await by_id["assembly:tree_music_visualizer"].async_select_option("Beat Scroll")
-        await by_id["assembly:tree_sync_source"].async_select_option("off")
-        await by_id["assembly:tree_stop_effect"].async_press()
+        await by_id["display:tree_speed"].async_set_native_value(23)
+        await by_id["display:tree_palette"].async_select_option("Default")
+        await by_id["display:tree_music_visualizer"].async_select_option("Beat Scroll")
+        await by_id["display:tree_sync_source"].async_select_option("off")
+        await by_id["display:tree_stop_effect"].async_press()
         await by_id["tree_light"].async_turn_off()
         self.assertEqual(send.await_args_list, [
-            unittest.mock.call("assembly:tree", {"on": True}),
-            unittest.mock.call("assembly:tree", {"speed": 23}),
-            unittest.mock.call("assembly:tree", {"palette": "Default"}),
-            unittest.mock.call("assembly:tree", {"music_visualizer": "Beat Scroll"}),
-            unittest.mock.call("assembly:tree", {"sync_source": "off"}),
-            unittest.mock.call("assembly:tree", {"stop_effect": True}),
+            unittest.mock.call("display:tree", {"on": True}),
+            unittest.mock.call("display:tree", {"speed": 23}),
+            unittest.mock.call("display:tree", {"palette": "Default"}),
+            unittest.mock.call("display:tree", {"music_visualizer": "Beat Scroll"}),
+            unittest.mock.call("display:tree", {"sync_source": "off"}),
+            unittest.mock.call("display:tree", {"stop_effect": True}),
             unittest.mock.call("device:tree", {"on": False}),
         ])
         client._handle_ws_message({"type": "live_display_update", "display": {
-            "id": "assembly:other", "local_id": "other", "kind": "assembly",
+            "id": "display:other", "local_id": "other", "kind": "assembly",
         }})
-        self.assertCountEqual([entity.unique_id for entity in entities], expected | {"assembly:other_" + s for s in shared})
+        self.assertCountEqual([entity.unique_id for entity in entities], expected | {"display:other_" + s for s in shared})
         for call in entry.async_on_unload.call_args_list:
             call.args[0]()
         count = len(entities)
@@ -418,9 +418,9 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
 
         client = self.make_client(devices=[{"id": "tree"}], assemblies=[{"id": "tree"}])
         post = client._async_post_json = unittest.mock.AsyncMock(return_value={"display": display({"id": "tree", "on": True}, "assembly")})
-        await client.async_send_display_command("assembly:tree", {"on": True})
-        post.assert_awaited_once_with("/api/displays/assembly%3Atree/live/command", {"on": True})
-        self.assertTrue(client.displays["assembly:tree"]["on"])
+        await client.async_send_display_command("display:tree", {"on": True})
+        post.assert_awaited_once_with("/api/displays/display%3Atree/live/command", {"on": True})
+        self.assertTrue(client.displays["display:tree"]["on"])
         self.assertNotIn("on", client.displays["device:tree"])
         added = []
         remove = client.add_new_display_listener(lambda d: added.append(d["id"]))
@@ -428,20 +428,20 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         client._handle_ws_message({"type": "snapshot", "live_displays": rows})
         self.assertEqual(added, [])
         post.return_value = {"display": rows[1], "token": "opaque"}
-        result = await client.async_arm_speech("assembly:tree")
+        result = await client.async_arm_speech("display:tree")
         self.assertEqual(result["token"], "opaque")
-        post.assert_awaited_with("/api/displays/assembly%3Atree/live/speech/arm", {"mood": "cheerful", "ttl_s": 25.0})
+        post.assert_awaited_with("/api/displays/display%3Atree/live/speech/arm", {"mood": "cheerful", "ttl_s": 25.0})
         client._handle_ws_message({"type": "live_displays_update", "scope": "assembly", "live_displays": []})
         self.assertEqual(list(client.displays), ["device:tree"])
         post.reset_mock()
         with self.assertRaisesRegex(HomeAssistantError, "Unknown"):
-            await client.async_send_display_command("assembly:tree", {"on": False})
+            await client.async_send_display_command("display:tree", {"on": False})
         post.assert_not_awaited()
         client._handle_ws_message({"type": "live_display_update", "display": rows[1]})
-        self.assertEqual(added, ["assembly:tree"])
+        self.assertEqual(added, ["display:tree"])
         remove()
         client._handle_ws_message({"type": "snapshot", "live_displays": [display({"id": "new"})]})
-        self.assertEqual(added, ["assembly:tree"])
+        self.assertEqual(added, ["display:tree"])
         self.assertEqual(list(client.displays), ["device:new"])
         post.return_value = {"display": display({"id": "new"})}
         await client.async_arm_speech("device:new", disarm=True, token="opaque")
@@ -450,7 +450,7 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
     async def test_late_display_reply_cannot_replace_a_recreated_target_or_retry_on_an_alias(self):
         from homeassistant.exceptions import HomeAssistantError
 
-        row = {"id": "assembly:tree", "local_id": "tree", "kind": "assembly"}
+        row = {"id": "display:tree", "local_id": "tree", "kind": "assembly"}
         client = self.make_client(live_displays=[row])
 
         async def recreate(*args):
@@ -465,7 +465,7 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         post.side_effect = HomeAssistantError("Unknown display")
         with self.assertRaisesRegex(HomeAssistantError, "Unknown display"):
             await client.async_send_display_command(row["id"], {"on": False})
-        post.assert_awaited_once_with("/api/displays/assembly%3Atree/live/command", {"on": False})
+        post.assert_awaited_once_with("/api/displays/display%3Atree/live/command", {"on": False})
 
     async def test_exact_display_ids_registry_aliases_and_covered_members(self):
         from types import SimpleNamespace
@@ -476,14 +476,14 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
                                   assemblies=[{"id": "tree", "member_ids": ["left"]}])
         hass = unittest.mock.Mock(data={DOMAIN: {"entry": client}})
         devices = {
-            key: SimpleNamespace(identifiers={(DOMAIN, name)}) for key, name in (("ha1", "assembly:tree"), ("ha2", "tree"))
+            key: SimpleNamespace(identifiers={(DOMAIN, name)}) for key, name in (("ha1", "display:tree"), ("ha2", "tree"))
         }
         with patch.object(dr, "async_get", return_value=SimpleNamespace(async_get=devices.get)), patch.object(er, "async_get"):
             def resolve(*keys):
                 return [key for _, key in _resolve_targets(hass, SimpleNamespace(data={"device_id": keys}))]
             self.assertEqual(resolve("tree", "device:tree", "ha2"), ["device:tree"])
-            self.assertEqual(resolve("assembly:tree", "ha1", "left"), ["assembly:tree"])
-            self.assertEqual(resolve("assembly:tree", "device:tree"), ["assembly:tree", "device:tree"])
+            self.assertEqual(resolve("display:tree", "ha1", "left"), ["display:tree"])
+            self.assertEqual(resolve("display:tree", "device:tree"), ["display:tree", "device:tree"])
             client._handle_ws_message({"type": "live_displays_update", "scope": "device", "live_displays": []})
             self.assertEqual(resolve("ha2", "device:tree", "tree", "group_tree"), [])
 

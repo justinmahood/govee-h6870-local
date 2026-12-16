@@ -496,7 +496,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
         await runtime.devices[first_dev_id].remove()
         self.assertEqual((await self.client.get(url)).status, 409)
 
-        # WebSocket unknown space_id returns "Saved space not found." (distinct from strand/group error)
+        # WebSocket unknown space_id returns "Saved space not found." (distinct from strand/display error)
         async with self.client.ws_connect("/ws/mapper") as ws, asyncio.timeout(4):
             rev = (await runtime.space_catalog())["revision"]
             await ws.send_json({
@@ -639,7 +639,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
                     self.assertFalse(device.map_file.exists())
                     self.assertIsNone(device._owner)
 
-    async def test_group_alias_speed_restart_and_failed_start_on_one_connection(self):
+    async def test_display_speed_restart_and_failed_start_on_one_connection(self):
         engine = self.app[KEY_RUNTIME]
         room = await engine.assemble_display(name="Pair", member_ids=list(engine.devices))
         async with self.client.ws_connect("/ws/mapper") as ws, asyncio.timeout(5):
@@ -785,9 +785,9 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
     async def test_reorder_during_final_solve_rejects_stale_result(self):
         manager = self.app[KEY_MANAGER]
         ids = [dev.id for dev in manager.ordered_devices()]
-        group = manager.register_display(name="Pair", member_ids=ids)
-        group.mapper_save_result({"leds": [{"x": 1, "y": 2, "z": 3}] * group.led_count})
-        original = group.map_file.read_bytes()
+        display = manager.register_display(name="Pair", member_ids=ids)
+        display.mapper_save_result({"leds": [{"x": 1, "y": 2, "z": 3}] * display.led_count})
+        original = display.map_file.read_bytes()
         entered, release = threading.Event(), threading.Event()
 
         def solve(_views, *, count, layouts, fast_preview):
@@ -797,30 +797,30 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
 
         with patch("govee_h6870.engine.live_calibration.solve_sfm_keyframes", side_effect=solve):
             async with self.client.ws_connect("/ws/mapper") as ws:
-                await ws.send_json({"type": "start", "display_id": group.display_id})
+                await ws.send_json({"type": "start", "display_id": display.display_id})
                 self.assertEqual((await self._next_result(ws))["type"], "started")
                 await ws.send_json({"type": "finish"})
                 try:
                     self.assertTrue(await asyncio.to_thread(entered.wait, 2))
-                    await asyncio.to_thread(manager.update_display, group.display_id, {"member_ids": ids[::-1]})
+                    await asyncio.to_thread(manager.update_display, display.display_id, {"member_ids": ids[::-1]})
                 finally:
                     release.set()
                 response = await self._next_result(ws)
                 self.assertEqual(response["type"], "error")
                 self.assertIn("member", response["message"].lower())
-        self.assertEqual(group.map_file.read_bytes(), original)
+        self.assertEqual(display.map_file.read_bytes(), original)
         self.assertTrue(all(d._owner is None for d in manager.ordered_devices()))
 
     async def test_member_replacement_stops_beacons_and_releases_original_strands(self):
         manager = self.app[KEY_MANAGER]
         first, second = manager.ordered_devices()
         spare = manager._add_device("192.0.2.12")
-        gid = manager.register_display(name="Pair", member_ids=[first.id, second.id]).display_id
+        display_id = manager.register_display(name="Pair", member_ids=[first.id, second.id]).display_id
         async with self.client.ws_connect("/ws/mapper") as ws:
-            await ws.send_json({"type": "start", "display_id": gid})
+            await ws.send_json({"type": "start", "display_id": display_id})
             self.assertEqual((await self._next_result(ws))["type"], "started")
             self.assertEqual((await ws.receive_json(timeout=3))["type"], "slot")
-            await asyncio.to_thread(manager.update_display, gid, {"member_ids": [first.id, spare.id]})
+            await asyncio.to_thread(manager.update_display, display_id, {"member_ids": [first.id, spare.id]})
             error = await self._next_result(ws)
             self.assertEqual(error["type"], "error")
             self.assertIn("member", error["message"].lower())
@@ -838,19 +838,19 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
     async def test_removal_during_scan_restores_surviving_members(self):
         manager = self.app[KEY_MANAGER]
         first, second = manager.ordered_devices()
-        for remove_group in (True, False):
-            gid = manager.register_display(name="Pair", member_ids=[first.id, second.id]).display_id
+        for remove_display in (True, False):
+            display_id = manager.register_display(name="Pair", member_ids=[first.id, second.id]).display_id
             async with self.client.ws_connect("/ws/mapper") as ws:
-                await ws.send_json({"type": "start", "display_id": gid})
+                await ws.send_json({"type": "start", "display_id": display_id})
                 self.assertEqual((await self._next_result(ws))["type"], "started")
                 self.assertEqual((await ws.receive_json(timeout=3))["type"], "slot")
-                if remove_group:
-                    await asyncio.to_thread(manager.remove_display, gid)
+                if remove_display:
+                    await asyncio.to_thread(manager.remove_display, display_id)
                 else:
                     await asyncio.to_thread(manager.remove_device, first.id)
                 error = await self._next_result(ws)
                 self.assertEqual(error["type"], "error")
-                self.assertIn("removed" if remove_group else "member", error["message"].lower())
+                self.assertIn("removed" if remove_display else "member", error["message"].lower())
                 self.assertIsNone(second._owner)
                 self.assertFalse(second._hw_brightness_dimmed)
 
@@ -887,18 +887,18 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
             self.assertIsNone(dev._owner)
             self.assertFalse(dev._hw_brightness_dimmed)
 
-    async def test_ws_mapper_group_scan_preview_save_and_release(self) -> None:
+    async def test_ws_mapper_display_scan_preview_save_and_release(self) -> None:
         tree = await self.app[KEY_RUNTIME].assemble_display(
             name="Mega Tree", member_ids=["h6870_0210", "h6870_0211"], arrangement="interleaved",
         )
-        gid = tree.display_id
+        display_id = tree.display_id
 
         cone = generate_cone_spiral(LED_COUNT)
         gt = compose_unified_points([cone, cone], arrangement="interleaved")
         keyframes = _simulate_corner_walk_keyframes(gt, num_views=5, arc_deg=90.0, seed=19)
 
         async with self.client.ws_connect("/ws/mapper") as ws:
-            await ws.send_json({"type": "start", "display_id": gid, "slot_ms": 120})
+            await ws.send_json({"type": "start", "display_id": display_id, "slot_ms": 120})
             started = await ws.receive_json(timeout=5.0)
             self.assertEqual(started["type"], "started", started)
             self.assertEqual(started["led_count"], 500)
@@ -947,15 +947,15 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
             self.assertEqual(len(smap["leds"]), 500)
             self.assertEqual(len(smap["cameras"]), 5)
 
-        # Verify persisted group map & clean lease release on both strands
-        resp = await self.client.get(f"/api/displays/{gid}/live/map")
+        # Verify persisted display map & clean lease release on both strands
+        resp = await self.client.get(f"/api/displays/{display_id}/live/map")
         self.assertEqual(resp.status, 200)
         gmap = await resp.json()
         self.assertTrue(gmap["has_joint_camera_map"])
         self.assertEqual(gmap["method"], "live_video_sfm")
         self.assertEqual(gmap["stats"]["final_reproj_p95_pct"], smap["stats"]["final_reproj_p95_pct"])
         self.assertNotIn("keyframes", gmap)
-        replay_response = await self.client.get(f"/api/displays/{gid}/live/map/replay")
+        replay_response = await self.client.get(f"/api/displays/{display_id}/live/map/replay")
         self.assertEqual(replay_response.status, 200)
         self.assertEqual(replay_response.headers["Cache-Control"], "no-store")
         exported = await replay_response.json()

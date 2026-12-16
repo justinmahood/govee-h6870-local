@@ -17,7 +17,7 @@ class MusicTargetsTest(unittest.IsolatedAsyncioTestCase):
             devices=[dict(driver="virtual", device_id=k, pixel_count=3) for k in ("a", "b", "lamp")])
         self.engine = await self.enterAsyncContext(EngineRuntime(self.config))
         self.tree = await self.engine.assemble_display(name="MEGATREE", member_ids=["a", "b"])
-        self.key = "assembly:" + self.tree.id
+        self.key = "display:" + self.tree.id
         self.lamp = "device:lamp"
         self.ids = [self.key, self.lamp]
         result = await self.engine.save_space(dict(name="Test", display_ids=self.ids),

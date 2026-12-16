@@ -113,7 +113,7 @@ def _speech_target(runtime: EngineRuntime, target_id: str) -> RuntimeTarget | No
     if target_id:
         return runtime.display_target(target_id)
     displays = runtime.live_displays
-    return next((d for key, d in displays.items() if key.startswith("assembly:")), next(iter(displays.values()), None))
+    return next((d for key, d in displays.items() if key.startswith("display:")), next(iter(displays.values()), None))
 
 
 async def _release_announcement(target: RuntimeTarget, token: str) -> None:

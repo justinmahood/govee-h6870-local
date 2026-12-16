@@ -52,10 +52,10 @@ class TestRuntimeCalibration(unittest.IsolatedAsyncioTestCase):
         )
         self.engine = await self.enterAsyncContext(EngineRuntime(self.config))
         self.left, self.right = self.engine.devices.values()
-        self.group = await self.engine.assemble_display(name="Pair", member_ids=list(self.engine.devices))
+        self.display = await self.engine.assemble_display(name="Pair", member_ids=list(self.engine.devices))
 
     async def test_capture_solve_and_reset_both_kinds(self):
-        for target, size, source in ((self.left, LED_COUNT, "camera"), (self.group, LED_COUNT * 2, "joint_camera")):
+        for target, size, source in ((self.left, LED_COUNT, "camera"), (self.display, LED_COUNT * 2, "joint_camera")):
             pts = [{"index": i, "u": i / 10, "v": 0.4} for i in range(10)]
             self.assertEqual(await target.add_calibration_capture(0, []), 1)
             self.assertEqual(await target.add_calibration_capture(0, pts), 1)
@@ -77,7 +77,7 @@ class TestRuntimeCalibration(unittest.IsolatedAsyncioTestCase):
             self.assertNotEqual((await target.map_info())["source"], source)
 
     async def test_sessions_address_raw_pixels_and_release_only_their_own_lease(self):
-        show = self.group.show_calibration_pattern
+        show = self.display.show_calibration_pattern
         await show("off", session="one", arm=True)
         with self.assertRaises(ValueError):
             await self.left.show_calibration_pattern("all", arm=True, session="two")
@@ -125,23 +125,23 @@ class TestRuntimeCalibration(unittest.IsolatedAsyncioTestCase):
         await self.left.show_calibration_pattern("single", k=1)
         await self.left.show_calibration_pattern("release")
 
-    async def test_partial_group_arm_preserves_running_stream(self):
-        group = self.engine.manager.displays[self.group.display_id]
+    async def test_partial_display_arm_preserves_running_stream(self):
+        display = self.engine.manager.displays[self.display.display_id]
         left, right = self.engine.manager.ordered_devices()
-        await self.group.command({"effect": "3D: Double Helix"})
+        await self.display.command({"effect": "3D: Double Helix"})
 
         async def streaming():
             async with asyncio.timeout(3):
-                while not all(d.mode == "stream" and d._owner == group.display_id for d in (left, right)):
+                while not all(d.mode == "stream" and d._owner == display.display_id for d in (left, right)):
                     await asyncio.sleep(0.01)
 
         await streaming()
         with patch.object(right._output, "write_calibration", side_effect=RuntimeError("failed")):
             with self.assertRaisesRegex(RuntimeError, "failed"):
-                await self.group.show_calibration_pattern("all", arm=True)
+                await self.display.show_calibration_pattern("all", arm=True)
         await streaming()
-        await self.group.show_calibration_pattern("off", arm=True)
-        await self.group.show_calibration_pattern("release")
+        await self.display.show_calibration_pattern("off", arm=True)
+        await self.display.show_calibration_pattern("release")
         await streaming()
 
     async def test_invalid_geometry_cannot_overwrite_a_saved_map(self):
@@ -162,8 +162,8 @@ class TestRuntimeCalibration(unittest.IsolatedAsyncioTestCase):
 
     async def test_unsupported_layouts_and_foreign_loop(self):
         virtual = await self.engine.add_device({"driver": "virtual", "device_id": "desk", "pixel_count": 12})
-        await self.group.update_config({"member_ids": [self.left.id, virtual.id]})
-        for target in (virtual, self.group):
+        await self.display.update_config({"member_ids": [self.left.id, virtual.id]})
+        for target in (virtual, self.display):
             for mode in ("single", "off"):
                 with self.assertRaisesRegex(ValueError, "calibration"):
                     await target.show_calibration_pattern(mode, arm=True)
@@ -171,7 +171,7 @@ class TestRuntimeCalibration(unittest.IsolatedAsyncioTestCase):
             await asyncio.to_thread(asyncio.run, self.left.show_calibration_pattern("off", arm=True))
 
     async def test_removal_excludes_commit_until_close_and_expires_even_failed_solves(self):
-        for target, module, fail in ((self.group, "display_runtime", False), (self.left, "device_manager", False),
+        for target, module, fail in ((self.display, "display_runtime", False), (self.left, "device_manager", False),
                                      (self.right, "device_manager", True)):
             obj = target._target
             entered, resume = threading.Event(), threading.Event()
@@ -212,10 +212,10 @@ class TestRuntimeCalibration(unittest.IsolatedAsyncioTestCase):
     async def test_edits_or_another_solve_invalidate_an_in_progress_solve(self):
         for target, module, edit in (
             (self.left, "device_manager", self.left.reset_calibration),
-            (self.group, "display_runtime", self.group.reset_calibration),
+            (self.display, "display_runtime", self.display.reset_calibration),
             (self.left, "device_manager", lambda: self.left.add_calibration_capture(0, [])),
-            (self.group, "display_runtime", lambda: self.group.update_config({"member_ids": [self.right.id]})),
-            (self.group, "display_runtime", self.group.solve_calibration),
+            (self.display, "display_runtime", lambda: self.display.update_config({"member_ids": [self.right.id]})),
+            (self.display, "display_runtime", self.display.solve_calibration),
         ):
             await target.add_calibration_capture(0, [{"index": 0, "u": 0, "v": 0}])
             entered, resume = threading.Event(), threading.Event()
@@ -264,15 +264,15 @@ class TestRuntimeCalibration(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(self.left._target.map_file.exists())
 
     async def test_expired_handles_and_shutdown(self):
-        await self.group.remove()
-        await self.engine.assemble_display(name="New", member_ids=[self.left.id], local_id=self.group.id)
-        for call in (self.group.reset_calibration, self.group.solve_calibration):
+        await self.display.remove()
+        await self.engine.assemble_display(name="New", member_ids=[self.left.id], local_id=self.display.id)
+        for call in (self.display.reset_calibration, self.display.solve_calibration):
             with self.assertRaises(KeyError):
                 await call()
         with self.assertRaises(KeyError):
-            await self.group.show_calibration_pattern("all", arm=True)
+            await self.display.show_calibration_pattern("all", arm=True)
         with self.assertRaises(KeyError):
-            await self.group.add_calibration_capture(0, [])
+            await self.display.add_calibration_capture(0, [])
         await self.engine.stop()
         with self.assertRaises(RuntimeError):
             await self.left.add_calibration_capture(0, [])

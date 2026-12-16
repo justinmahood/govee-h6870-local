@@ -22,7 +22,7 @@ class TestRuntimeEvents(unittest.IsolatedAsyncioTestCase):
         self.engine = await self.enterAsyncContext(EngineRuntime(config))
         self.device = self.engine.devices["desk"]
 
-    async def test_initial_state_then_ordered_commands_and_group_registration(self):
+    async def test_initial_state_then_ordered_commands_and_display_registration(self):
         async with self.engine.events() as events, asyncio.timeout(3):
             await self.device.command({"rgb": [10, 20, 30]})
             initial = await anext(events)

@@ -99,17 +99,17 @@ class TestRuntimePresets(unittest.IsolatedAsyncioTestCase):
         async with EngineRuntime(self.config) as restored:
             self.assertEqual(await restored.list_presets(), saved)
 
-    async def test_preempted_group_cannot_resume_an_unavailable_preset(self):
+    async def test_preempted_display_cannot_resume_an_unavailable_preset(self):
         manager = self.engine.manager
-        group = manager.displays[self.room.display_id]
+        display = manager.displays[self.room.display_id]
         for action in ("delete", "rename", "music"):
             with self.subTest(action=action):
                 name = "Preset " + action
                 preset = (await self.engine.save_preset({**self.draft, "name": name}))["preset"]
                 await self.room.command({"effect": name, "music_visualizer": name})
-                worker = group._stream_thread
+                worker = display._stream_thread
                 async with asyncio.timeout(2):
-                    while manager.devices["desk"]._owner != group.display_id:
+                    while manager.devices["desk"]._owner != display.display_id:
                         await asyncio.sleep(0.01)
                 await asyncio.to_thread(manager.push_music_audio, AudioState(playing=True), "sendspin", time.monotonic())
                 self.assertEqual((await self.room.snapshot())["mode"], "music")
@@ -120,18 +120,18 @@ class TestRuntimePresets(unittest.IsolatedAsyncioTestCase):
                 else:
                     await self.engine.save_preset({**preset, "category": "music"})
                 self.assertFalse(worker.is_alive())
-                self.assertIsNone(group._stream_thread)
+                self.assertIsNone(display._stream_thread)
                 expected = name if action == "music" else DEFAULT_VISUALIZER
-                self.assertEqual(group.music_visualizer, expected)
+                self.assertEqual(display.music_visualizer, expected)
                 for target in (self.room, self.desk):
                     state = await target.snapshot()
                     self.assertEqual(state["mode"], "music")
                     self.assertTrue(state["effect"].endswith(": " + expected), state["effect"])
-                self.assertTrue(group._music_sessions["sendspin"][1].endswith(": " + expected))
+                self.assertTrue(display._music_sessions["sendspin"][1].endswith(": " + expected))
                 if action != "music":
                     await self.engine.save_preset({**self.draft, "name": name})
                 await asyncio.to_thread(manager.release_source, "sendspin")
-                self.assertIsNone(group._stream_thread)
+                self.assertIsNone(display._stream_thread)
                 self.assertEqual((await self.room.snapshot())["mode"], "color")
                 self.assertIsNone(manager.devices["desk"]._owner)
 
@@ -166,7 +166,7 @@ class TestRuntimePresets(unittest.IsolatedAsyncioTestCase):
             await self.engine.delete_preset(same_label["id"])
         self.assertEqual(device.effect, name)
 
-    async def test_group_renderer_updates_in_place(self):
+    async def test_display_renderer_updates_in_place(self):
         preset = (await self.engine.save_preset(self.draft))["preset"]
         changed = threading.Event()
         update = ComposedEffectRenderer.update_preset

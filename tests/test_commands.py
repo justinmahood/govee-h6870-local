@@ -1,4 +1,4 @@
-"""The same light command must be safe for both strands and groups."""
+"""The same light command must be safe for both strands and displays."""
 
 from pathlib import Path
 import tempfile
@@ -24,13 +24,13 @@ class TestCommands(unittest.TestCase):
         self.addCleanup(self.manager.close_all)
         self.left, self.right = [self.manager._add_device(f"192.0.2.{i}") for i in (1, 2)]
         pair = self.manager.register_display(name="pair", member_ids=[self.left.id, self.right.id])
-        self.group = pair
+        self.display = pair
 
     def assert_rejected(self, cmd):
         def saved():
             return {p.name: p.read_bytes() for p in self.folder.glob("*.json")}
 
-        for target in (self.left, self.group):
+        for target in (self.left, self.display):
             with self.subTest(target=target.id, cmd=cmd):
                 for client in self.clients:
                     client.reset_mock()
@@ -49,22 +49,22 @@ class TestCommands(unittest.TestCase):
         expected = {"pixel_count": 250, "calibration_pixel_count": 243, "kelvin_range": [2000, 9000],
                     "onboard_scenes": True, "status_readback": True}
         self.assertEqual(self.left.to_dict()["capabilities"], expected)
-        self.assertEqual(self.group.to_dict()["capabilities"],
+        self.assertEqual(self.display.to_dict()["capabilities"],
                          {**expected, "pixel_count": 500, "calibration_pixel_count": 486})
         self.left.to_dict()["capabilities"]["kelvin_range"].clear()
         self.assertEqual(self.left.to_dict()["capabilities"], expected)
 
-    def test_unsupported_commands_cannot_change_a_device_or_any_group_member(self):
+    def test_unsupported_commands_cannot_change_a_device_or_any_display_member(self):
         restricted = DeviceCapabilities(pixel_count=250)
         with patch.object(self.left._output, "capabilities", restricted):
-            for target in (self.left, self.group):
+            for target in (self.left, self.display):
                 snapshot = target.to_dict()
                 self.assertEqual(snapshot["effects"], snapshot["stream_effects"])
                 self.assertEqual(snapshot["capabilities"]["calibration_pixel_count"], 0)
                 self.assertIsNone(snapshot["capabilities"]["kelvin_range"])
             for command in ({"scene": "Classic Christmas"}, {"effect": "Classic Christmas"}, {"kelvin": 3000}):
                 self.assert_rejected({"speed": 90, "brightness": 20, **command})
-            for target in (self.left, self.group):
+            for target in (self.left, self.display):
                 with self.assertRaisesRegex(ValueError, "calibration"):
                     target.mapper_show_pattern("all", arm=True)
                 with self.assertRaisesRegex(ValueError, "calibration"):
@@ -73,17 +73,17 @@ class TestCommands(unittest.TestCase):
             self.assertIsNone(self.left._owner)
             for client in self.clients:
                 self.assertEqual(client.mock_calls, [])
-            self.group.apply_command({"effect": "Off"})
+            self.display.apply_command({"effect": "Off"})
             self.assertEqual(self.left.mode, "color")
 
     def test_white_temperature_uses_the_intersection_before_dispatch(self):
         with patch.object(self.left._output, "capabilities", DeviceCapabilities(250, kelvin_range=(1800, 5000))):
-            self.assertEqual(self.group.to_dict()["capabilities"]["kelvin_range"], [2000, 5000])
+            self.assertEqual(self.display.to_dict()["capabilities"]["kelvin_range"], [2000, 5000])
             self.left.apply_command({"kelvin": 1000})
             self.assertEqual(self.left.kelvin, 1800)
             for kelvin, expected in [(1000, 2000), (9500, 5000)]:
-                self.group.apply_command({"kelvin": kelvin})
-                self.assertEqual(self.group.kelvin, expected)
+                self.display.apply_command({"kelvin": kelvin})
+                self.assertEqual(self.display.kelvin, expected)
                 for client in self.clients:
                     client.set_color.assert_called_with(0, 0, 0, kelvin=expected)
 
@@ -95,20 +95,20 @@ class TestCommands(unittest.TestCase):
         ):
             for cmd in ({"stop_effect": True}, {"effect": "Off"}, {"scene": None}, {"on": True}):
                 with self.subTest(ranges=(left_range, right_range), cmd=cmd):
-                    self.group.update_config(member_ids=[self.left.id])
-                    self.group.apply_command({"rgb": [1, 2, 3]})
-                    self.group.apply_command({"kelvin": 7000})
-                    self.group.apply_command({"on": False} if "on" in cmd else {"scene": "Classic Christmas"})
+                    self.display.update_config(member_ids=[self.left.id])
+                    self.display.apply_command({"rgb": [1, 2, 3]})
+                    self.display.apply_command({"kelvin": 7000})
+                    self.display.apply_command({"on": False} if "on" in cmd else {"scene": "Classic Christmas"})
                     with (
                         patch.object(self.left._output, "capabilities", DeviceCapabilities(250, kelvin_range=left_range)),
                         patch.object(self.right._output, "capabilities", DeviceCapabilities(250, kelvin_range=right_range)),
                     ):
-                        self.group.update_config(member_ids=[self.left.id, self.right.id])
+                        self.display.update_config(member_ids=[self.left.id, self.right.id])
                         for client in self.clients:
                             client.reset_mock()
-                        self.group.apply_command(cmd)
+                        self.display.apply_command(cmd)
                         mode = "white" if expected else "color"
-                        for target in (self.group, self.left, self.right):
+                        for target in (self.display, self.left, self.right):
                             self.assertEqual((target.mode, target.effect), (mode, ""))
                             if expected:
                                 self.assertEqual(target.kelvin, expected)
@@ -119,47 +119,47 @@ class TestCommands(unittest.TestCase):
                                 client.set_color.assert_called_once_with(0, 0, 0, kelvin=expected)
                             else:
                                 client.set_color.assert_called_once_with(1, 2, 3, kelvin=0)
-                        self.assertEqual(self.group.to_storage_dict()["state"]["mode"], mode)
+                        self.assertEqual(self.display.to_storage_dict()["state"]["mode"], mode)
 
     def test_removing_running_preset_restores_rgb_after_adding_rgb_only_member(self):
-        self.group.update_config(member_ids=[self.left.id])
-        self.group.apply_command({"kelvin": 7000})
+        self.display.update_config(member_ids=[self.left.id])
+        self.display.apply_command({"kelvin": 7000})
         store = self.manager.preset_store
         preset = store.save({"name": "Glow", "category": "stream", "layers": [{"generator": "helix"}]})
-        self.group.apply_command({"effect": preset.name})
+        self.display.apply_command({"effect": preset.name})
         with patch.object(self.right._output, "capabilities", DeviceCapabilities(250)):
             wrote = threading.Event()
             self.clients[1].razer_colors.side_effect = lambda *_: wrote.set()
-            self.group.update_config(member_ids=[self.left.id, self.right.id])
+            self.display.update_config(member_ids=[self.left.id, self.right.id])
             self.assertTrue(wrote.wait(2))
             store.delete(preset.id)
             self.manager.on_preset_deleted(preset.name)
-            self.assertIsNone(self.group._stream_thread)
-            for target in (self.group, self.left, self.right):
+            self.assertIsNone(self.display._stream_thread)
+            for target in (self.display, self.left, self.right):
                 self.assertEqual((target.mode, target.effect), ("color", ""))
             for client in self.clients:
-                client.set_color.assert_called_with(*self.group.rgb, kelvin=0)
+                client.set_color.assert_called_with(*self.display.rgb, kelvin=0)
 
-    def test_disjoint_white_is_rejected_before_any_group_write(self):
+    def test_disjoint_white_is_rejected_before_any_display_write(self):
         with (
             patch.object(self.left._output, "capabilities", DeviceCapabilities(250, kelvin_range=(2000, 3000))),
             patch.object(self.right._output, "capabilities", DeviceCapabilities(250, kelvin_range=(3200, 5000))),
         ):
-            before = self.group.to_dict()
+            before = self.display.to_dict()
             self.assertIsNone(before["capabilities"]["kelvin_range"])
             with self.assertRaisesRegex(ValueError, "white temperature"):
-                self.group.apply_command({"kelvin": 3000, "brightness": 32})
-            self.assertEqual(self.group.to_dict(), before)
+                self.display.apply_command({"kelvin": 3000, "brightness": 32})
+            self.assertEqual(self.display.to_dict(), before)
             for client in self.clients:
                 client.set_brightness.assert_not_called()
                 client.set_color.assert_not_called()
 
     def test_unsupported_scene_refresh_saves_preferences_without_uploads(self):
-        self.group.apply_command({"scene": "Christmas Stripe B"})
+        self.display.apply_command({"scene": "Christmas Stripe B"})
         for client in self.clients:
             client.reset_mock()
         with patch.object(self.left._output, "capabilities", DeviceCapabilities(250)):
-            for target in (self.group, self.left):
+            for target in (self.display, self.left):
                 target.apply_command({"speed": 75})
                 target.apply_command({"palette": "Aurora"})
                 target.apply_command({"custom_colors": ["#112233"]})
@@ -168,32 +168,32 @@ class TestCommands(unittest.TestCase):
                 self.assertEqual(client.mock_calls, [])
 
     def test_missing_members_report_skips_and_no_capabilities(self):
-        self.group.apply_command({"kelvin": 4100})
-        self.group.apply_command({"on": False})
-        self.group.commit_edit(self.group.plan_edit(["gone1", "gone2"]))
-        before = self.group.to_dict()
+        self.display.apply_command({"kelvin": 4100})
+        self.display.apply_command({"on": False})
+        self.display.commit_edit(self.display.plan_edit(["gone1", "gone2"]))
+        before = self.display.to_dict()
         self.assertIsNone(before["capabilities"])
-        self.assertEqual(self.group.to_storage_dict()["state"]["last_solid_mode"], "white")
+        self.assertEqual(self.display.to_storage_dict()["state"]["last_solid_mode"], "white")
         with self.assertRaisesRegex(ValueError, "integer for kelvin"):
-            self.group.apply_command({"kelvin": "invalid"})
+            self.display.apply_command({"kelvin": "invalid"})
         for cmd in ({"kelvin": 3100}, {"scene": "Classic Christmas"}, {"on": True}, {"stop_effect": True}):
             with self.subTest(cmd=cmd):
                 with self.assertRaises(DisplayCommandError) as error:
-                    self.group.apply_command(cmd)
+                    self.display.apply_command(cmd)
                 self.assertEqual(error.exception.members, {
                     "skipped": ["gone1", "gone2"], "failed": [], "succeeded": [],
                 })
-                self.assertEqual(self.group.to_dict(), before)
+                self.assertEqual(self.display.to_dict(), before)
 
     def test_missing_scene_members_keep_preferences_without_attempting_an_upload(self):
         scene = next(item for item in self.manager.catalog.scenes if item["customizable"])
-        self.group.apply_command({"scene": scene["label"]})
-        self.group.commit_edit(self.group.plan_edit(["gone"]))
-        with patch.object(self.group, "_dispatch_command") as dispatch:
-            self.group.apply_command({"speed": 72})
-            self.group.apply_command({"palette": "Aurora"})
+        self.display.apply_command({"scene": scene["label"]})
+        self.display.commit_edit(self.display.plan_edit(["gone"]))
+        with patch.object(self.display, "_dispatch_command") as dispatch:
+            self.display.apply_command({"speed": 72})
+            self.display.apply_command({"palette": "Aurora"})
             dispatch.assert_not_called()
-        state = self.group.to_storage_dict()["state"]
+        state = self.display.to_storage_dict()["state"]
         self.assertEqual((state["mode"], state["effect"]), ("scene", scene["label"]))
         self.assertEqual((state["speed"], state["palette"]), (72, "Aurora"))
 
@@ -252,7 +252,7 @@ class TestCommands(unittest.TestCase):
             self.assert_rejected(invalid)
 
     def test_normalization_preserves_input_and_limits(self):
-        for target in (self.left, self.group):
+        for target in (self.left, self.display):
             cmd = {"custom_colors": ["#FF100a", (1, 2, 3)], "sync_source": " OFF ",
                    "brightness": "110", "speed": -1, "music_smoothing": 99, "music_sensitivity": 2}
             target.apply_command(cmd)
@@ -263,7 +263,7 @@ class TestCommands(unittest.TestCase):
             self.assertEqual((target.music_smoothing, target.music_sensitivity), (95, 10))
 
     def test_stop_effect_restores_last_white_or_explicit_color(self):
-        for target in (self.left, self.group):
+        for target in (self.left, self.display):
             target.apply_command({"kelvin": 3300})
             target.apply_command({"effect": "Classic Christmas"})
             self.assertEqual(target.mode, "scene")
@@ -284,7 +284,7 @@ class TestCommands(unittest.TestCase):
             "name": scene["label"], "category": "stream",
             "layers": [{"generator": "helix", "params": {}}],
         })
-        for target in (self.left, self.group):
+        for target in (self.left, self.display):
             with patch.object(target, "_start_stream") as start:
                 target.apply_command({"effect": preset.id})
                 start.assert_called_once_with(preset.name, preset=preset)
@@ -293,7 +293,7 @@ class TestCommands(unittest.TestCase):
                 self.assertEqual(self.left.mode, "scene")
 
     def test_legacy_source_flags_and_explicit_sync_source(self):
-        for target in (self.left, self.group):
+        for target in (self.left, self.display):
             target.apply_command({"ddp_enabled": True})
             self.assertEqual(target.sync_source, "wled_ddp")
             target.apply_command({"music_sync_enabled": True, "ddp_enabled": False})
@@ -307,11 +307,11 @@ class TestCommands(unittest.TestCase):
         for count in (16, 256):
             self.assert_rejected({"scene": "Christmas Stripe B", "custom_colors": ["#ff0000"] * count,
                                   "brightness": 14})
-        self.group.apply_command({"custom_colors": ["#ff0000"] * 15})
-        self.assertEqual(len(self.group.custom_colors), 15)
+        self.display.apply_command({"custom_colors": ["#ff0000"] * 15})
+        self.assertEqual(len(self.display.custom_colors), 15)
 
-    def test_rejection_preserves_running_worker_and_group_leases(self):
-        for target in (self.left, self.group):
+    def test_rejection_preserves_running_worker_and_display_leases(self):
+        for target in (self.left, self.display):
             wrote = threading.Event()
             self.clients[0].razer_colors.side_effect = lambda *_: wrote.set()
             target.apply_command({"effect": "3D: Rings"})
@@ -321,8 +321,8 @@ class TestCommands(unittest.TestCase):
                 target.apply_command({"on": False, "scene": "3D: Rings", "brightness": 1})
             self.assertTrue(worker.is_alive())
             self.assertIs(target._stream_thread, worker)
-            if target is self.group:
-                self.assertTrue(self.left.has_lease(self.group.display_id))
+            if target is self.display:
+                self.assertTrue(self.left.has_lease(self.display.display_id))
             target.apply_command({"stop_effect": True})
 
     def test_restricted_device_keeps_streams_and_leases_on_unsupported_commands(self):
@@ -330,7 +330,7 @@ class TestCommands(unittest.TestCase):
             "name": "Classic Christmas", "category": "stream", "layers": [{"generator": "helix"}],
         })
         with patch.object(self.left._output, "capabilities", DeviceCapabilities(250)):
-            for target in (self.left, self.group):
+            for target in (self.left, self.display):
                 for effect in ("3D: Rings", preset.name):
                     with self.subTest(target=target.id, effect=effect):
                         wrote = threading.Event()
@@ -347,14 +347,14 @@ class TestCommands(unittest.TestCase):
                             target.mapper_show_colors([], arm=True)
                         self.assertTrue(worker.is_alive())
                         self.assertIs(target._stream_thread, worker)
-                        if target is self.group:
-                            self.assertTrue(self.left.has_lease(self.group.display_id))
+                        if target is self.display:
+                            self.assertTrue(self.left.has_lease(self.display.display_id))
                         target.apply_command({"stop_effect": True})
         self.clients[0].send_pt_real.assert_not_called()
 
     def test_preset_removed_during_dispatch_uses_validated_snapshot(self):
         store = self.manager.preset_store
-        for target in (self.left, self.group):
+        for target in (self.left, self.display):
             preset = store.save({"name": "Cached Glow", "category": "stream", "layers": [{"generator": "helix"}]})
             self.clients[0].set_brightness.side_effect = lambda _: store.delete(preset.id)
             target.apply_command({"effect": preset.name, "brightness": 42})
@@ -363,11 +363,11 @@ class TestCommands(unittest.TestCase):
             self.clients[0].set_brightness.side_effect = None
             target.apply_command({"stop_effect": True})
 
-    def test_group_reports_partial_write_and_retries_only_on_next_request(self):
+    def test_display_reports_partial_write_and_retries_only_on_next_request(self):
         self.clients[0].set_brightness.side_effect = OSError("no route")
         original = self.left.brightness
         with self.assertRaises(DisplayCommandError) as caught:
-            self.group.apply_command({"brightness": 44, "kelvin": 3300})
+            self.display.apply_command({"brightness": 44, "kelvin": 3300})
         self.assertEqual(caught.exception.members, {
             "succeeded": [self.right.id], "failed": [self.left.id], "skipped": [],
         })
@@ -375,26 +375,26 @@ class TestCommands(unittest.TestCase):
         self.assertEqual(self.right.brightness, 44)
         self.clients[0].set_brightness.assert_called_once_with(44)
         self.clients[1].set_color.assert_called_once_with(0, 0, 0, kelvin=3300)
-        self.assertEqual((self.group.mode, self.group.kelvin), ("white", 3300))
+        self.assertEqual((self.display.mode, self.display.kelvin), ("white", 3300))
         self.clients[0].set_brightness.side_effect = None
-        self.group.apply_command({"brightness": 47})
+        self.display.apply_command({"brightness": 47})
         self.assertEqual((self.left.brightness, self.right.brightness), (47, 47))
 
-    def test_group_all_failed_cannot_launch_worker_or_replace_solid(self):
-        self.group.apply_command({"kelvin": 3200, "brightness": 41})
+    def test_display_all_failed_cannot_launch_worker_or_replace_solid(self):
+        self.display.apply_command({"kelvin": 3200, "brightness": 41})
         for client in self.clients:
             client.set_brightness.side_effect = OSError("disconnected")
         with self.assertRaises(DisplayCommandError) as caught:
-            self.group.apply_command({"effect": "3D: Rings", "brightness": 55})
+            self.display.apply_command({"effect": "3D: Rings", "brightness": 55})
         self.assertEqual(caught.exception.members["failed"], [self.left.id, self.right.id])
-        self.assertEqual((self.group.mode, self.group.brightness), ("white", 41))
-        self.assertIsNone(self.group._stream_thread)
+        self.assertEqual((self.display.mode, self.display.brightness), ("white", 41))
+        self.assertIsNone(self.display._stream_thread)
 
-    def test_group_skipped_closed_or_missing_members(self):
+    def test_display_skipped_closed_or_missing_members(self):
         self.left.close()
-        self.group.commit_edit(self.group.plan_edit([*self.group.member_ids, "missing"]))
+        self.display.commit_edit(self.display.plan_edit([*self.display.member_ids, "missing"]))
         with self.assertRaises(DisplayCommandError) as caught:
-            self.group.apply_command({"on": False})
+            self.display.apply_command({"on": False})
         self.assertEqual(caught.exception.members, {
             "succeeded": [self.right.id], "failed": [], "skipped": [self.left.id, "missing"],
         })
@@ -402,17 +402,17 @@ class TestCommands(unittest.TestCase):
         self.clients[1].set_power.assert_called_once_with(False)
 
     def test_failed_scene_replacement_retires_old_worker_and_preserves_manual_mode(self):
-        self.group.apply_command({"kelvin": 3200})
-        self.group.apply_command({"effect": "3D: Rings"})
-        worker = self.group._stream_thread
+        self.display.apply_command({"kelvin": 3200})
+        self.display.apply_command({"effect": "3D: Rings"})
+        worker = self.display._stream_thread
         self.assertTrue(worker.is_alive())
         for client in self.clients:
             client.send_pt_real.side_effect = OSError("scene upload failed")
         with self.assertRaises(DisplayCommandError):
-            self.group.apply_command({"scene": "Classic Christmas"})
+            self.display.apply_command({"scene": "Classic Christmas"})
         self.assertFalse(worker.is_alive())
-        self.assertEqual((self.group.mode, self.group.kelvin, self.group.effect), ("white", 3200, ""))
-        self.assertEqual(self.group.to_storage_dict()["state"]["mode"], "white")
+        self.assertEqual((self.display.mode, self.display.kelvin, self.display.effect), ("white", 3200, ""))
+        self.assertEqual(self.display.to_storage_dict()["state"]["mode"], "white")
 
     def test_failed_solid_scene_or_off_retires_stream_and_publishes_partial_write(self):
         for cmd, method in (({"rgb": [1, 2, 3]}, "set_color"), ({"kelvin": 3000}, "set_color"),
@@ -455,7 +455,7 @@ class TestCommands(unittest.TestCase):
             patch.object(self.manager, "broadcast") as publish,
             self.assertRaises(DisplayCommandError) as caught,
         ):
-            self.group.apply_command({"effect": "3D: Rings", "brightness": 55})
+            self.display.apply_command({"effect": "3D: Rings", "brightness": 55})
         self.assertIn("no route", logs.output[0])
         self.assertIn(self.left.id, logs.output[0])
         self.assertEqual(caught.exception.members, {
@@ -464,23 +464,23 @@ class TestCommands(unittest.TestCase):
         self.assertTrue(any(c.args[0] == "live_display_update" and c.args[1]["display"]["mode"] == "stream"
                             for c in publish.call_args_list))
         self.assertTrue(wrote.wait(2))
-        self.assertTrue(self.group._stream_thread.is_alive())
+        self.assertTrue(self.display._stream_thread.is_alive())
 
     def test_combined_brightness_and_scene_refresh_dispatches_once_per_member(self):
         scene = next(item for item in self.manager.catalog.scenes if item["customizable"])
-        self.group.apply_command({"scene": scene["label"]})
+        self.display.apply_command({"scene": scene["label"]})
         for fail_both in (False, True):
             for i, client in enumerate(self.clients):
                 client.reset_mock()
                 client.send_pt_real.side_effect = OSError("no route") if i == 0 or fail_both else None
             with self.assertRaises(DisplayCommandError) as caught:
-                self.group.apply_command({"brightness": 45, "speed": 17, "custom_colors": ["#ff0123"]})
+                self.display.apply_command({"brightness": 45, "speed": 17, "custom_colors": ["#ff0123"]})
             self.assertEqual(caught.exception.members["succeeded"], [] if fail_both else [self.right.id])
             for client in self.clients:
                 client.set_brightness.assert_called_once_with(45)
                 client.send_pt_real.assert_called_once()
 
-    def test_deleted_preset_cleanup_continues_after_strand_or_group_failure(self):
+    def test_deleted_preset_cleanup_continues_after_strand_or_display_failure(self):
         store = self.manager.preset_store
         preset = store.save({"name": "Retired", "category": "both", "layers": [{"generator": "helix"}]})
         for dev in (self.left, self.right):
@@ -493,9 +493,9 @@ class TestCommands(unittest.TestCase):
             self.assertNotEqual(dev.music_visualizer, preset.name)
             self.assertEqual(dev.mode, "color")
         store.save(preset.to_dict())
-        self.group.apply_command({"effect": preset.name})
+        self.display.apply_command({"effect": preset.name})
         store.delete(preset.id)
         with self.assertLogs("govee_h6870.engine.device_manager", level="WARNING"):
             self.manager.on_preset_deleted(preset.name)
-        self.assertEqual(self.group.mode, "color")
-        self.assertIsNone(self.group._stream_thread)
+        self.assertEqual(self.display.mode, "color")
+        self.assertIsNone(self.display._stream_thread)

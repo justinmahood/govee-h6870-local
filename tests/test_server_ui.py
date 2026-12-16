@@ -46,7 +46,7 @@ class TestServerUI(AioHTTPTestCase):
         self.assertIn('href="#setup"', html)
         self.assertIn('href="#music"', html)
         self.assertNotIn('id="devSelect"', html)
-        advanced = await (await self.client.get("/?target=assembly%3Atree")).text()
+        advanced = await (await self.client.get("/?target=display%3Atree")).text()
         self.assertEqual(advanced, await (await self.client.get("/advanced")).text())
         self.assertIn('href="./home"', advanced)
         for name in ("home.css", "home.js", "home_stage.js", "home_library.js", "position_editor.js",

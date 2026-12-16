@@ -144,7 +144,7 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
         await asyncio.to_thread(manager.broadcast, "state", {})
         manager.detach_loop()
 
-    async def test_partial_group_load_closes_constructed_groups(self):
+    async def test_partial_display_load_closes_constructed_displays(self):
         manager = self.engine.manager
         rows = [{"id": key, "name": key, "device_ids": ["desk"], "arrangement": "stacked",
                  "offsets": {}, "state": {}} for key in ("one", "two")]
@@ -152,23 +152,23 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
             "version": 2, "displays": [], "assemblies": rows,
         }))
 
-        def create(gid, *args, **kwargs):
-            if gid == "two":
-                raise OSError("invalid group")
-            return ManagedDisplay(gid, *args, **kwargs)
+        def create(display_id, *args, **kwargs):
+            if display_id == "two":
+                raise OSError("invalid display")
+            return ManagedDisplay(display_id, *args, **kwargs)
 
         with patch("govee_h6870.engine.device_manager.ManagedDisplay", side_effect=create):
-            with self.assertRaisesRegex(OSError, "invalid group"):
+            with self.assertRaisesRegex(OSError, "invalid display"):
                 await self.engine.start()
-        self.assertTrue(manager.displays["assembly:one"]._closed)
+        self.assertTrue(manager.displays["display:one"]._closed)
         self.assertTrue(manager.devices["desk"]._closed)
         self.assertIsNone(manager._loop)
 
-    async def test_group_failure_still_closes_remaining_groups_before_devices(self):
+    async def test_display_failure_still_closes_remaining_displays_before_devices(self):
         await self.engine.start()
         manager = self.engine.manager
         for name in ("one", "two"):
-            manager.register_display(name=name, member_ids=["desk"])
+            manager.register_display(name=name, member_ids=["desk"], local_id=name)
         order = []
 
         def record(target):
@@ -177,22 +177,22 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
             def wrapped():
                 order.append(target.id)
                 close()
-                if target.id == "display_one":
-                    raise OSError("group close failed")
+                if target.id == "one":
+                    raise OSError("display close failed")
 
             self.enterContext(patch.object(target, "close", wrapped))
 
         for target in [*manager.ordered_displays(), *manager.ordered_devices()]:
             record(target)
-        with self.assertRaisesRegex(OSError, "group close failed"):
+        with self.assertRaisesRegex(OSError, "display close failed"):
             await self.engine.stop()
-        self.assertEqual(order, ["display_one", "display_two", "desk"])
+        self.assertEqual(order, ["one", "two", "desk"])
         self.assertIsNone(manager._loop)
 
     async def test_failed_start_closes_partial_inventory(self):
         manager = self.engine.manager
-        with patch.object(manager, "_load_displays", side_effect=OSError("bad groups")):
-            with self.assertRaisesRegex(OSError, "bad groups"):
+        with patch.object(manager, "_load_displays", side_effect=OSError("bad displays")):
+            with self.assertRaisesRegex(OSError, "bad displays"):
                 await self.engine.start()
         self.assertTrue(manager.devices["desk"]._closed)
         self.assertFalse(self.engine.running)
@@ -266,7 +266,7 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(device._closed)
         self.assertFalse(self.engine._pending)
 
-    async def test_snapshot_during_group_command_and_member_removal(self):
+    async def test_snapshot_during_display_command_and_member_removal(self):
         async with self.engine as engine:
             manager = engine.manager
             manager.add_virtual_device({"device_id": "shelf", "pixel_count": 12})
@@ -303,7 +303,7 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([d["local_id"] for d in state["live_displays"] if d["kind"] == "device"], ids)
                 self.assertEqual(state["live_displays"][-1]["member_ids"], ids)
 
-    async def test_member_removed_while_waiting_for_registration_cannot_create_partial_group(self):
+    async def test_member_removed_while_waiting_for_registration_cannot_create_partial_display(self):
         async with self.engine as engine:
             manager = engine.manager
             manager.add_virtual_device({"device_id": "shelf", "pixel_count": 12})
@@ -318,26 +318,26 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
 
     async def test_pending_edits_cannot_reach_a_reused_id(self):
         async with self.engine as engine:
-            for group in (False, True):
+            for assembled in (False, True):
                 for delete in (False, True):
-                    with self.subTest(group=group, delete=delete):
+                    with self.subTest(assembled=assembled, delete=delete):
                         stale = (await engine.assemble_display(name="Room", member_ids=["desk"])
-                                 if group else engine.devices["desk"])
+                                 if assembled else engine.devices["desk"])
                         with pause_before_first_lock(engine.manager) as waiting:
                             op = stale.remove() if delete else stale.update_config({"name": "Wrong"})
                             task = asyncio.create_task(op)
                             self.assertTrue(await asyncio.to_thread(waiting.wait, 2))
                             await stale.remove()
-                            replacement = (await engine.assemble_display(name="Room", member_ids=["desk"])
-                                           if group else await engine.add_device(self.config.devices[0]))
+                            replacement = (await engine.assemble_display(name="Room", member_ids=["desk"], local_id=stale.id)
+                                           if assembled else await engine.add_device(self.config.devices[0]))
                         with self.assertRaises(KeyError):
                             await task
                         self.assertEqual(stale.id, replacement.id)
                         self.assertNotEqual((await replacement.snapshot())["name"], "Wrong")
-                        if group:
+                        if assembled:
                             await replacement.remove()
 
-    async def test_group_is_resolvable_at_publication_and_locked_until_handle_binding(self):
+    async def test_display_is_resolvable_at_publication_and_locked_until_handle_binding(self):
         async with self.engine as engine:
             manager = engine.manager
             save, create = manager._save_displays, manager.register_display
@@ -358,7 +358,7 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
                 task = asyncio.create_task(engine.assemble_display(name="Room", member_ids=["desk"]))
                 try:
                     self.assertTrue(await asyncio.to_thread(published.wait, 2))
-                    handle = engine.live_displays["assembly:display_room"]
+                    handle, = [row for key, row in engine.live_displays.items() if key.startswith("display:")]
                     self.assertEqual((await handle.snapshot())["member_ids"], ["desk"])
                     saved.set()
                     self.assertTrue(await asyncio.to_thread(binding.wait, 2))
@@ -371,14 +371,14 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
                 created = await task
             self.assertEqual(created.id, handle.id)
 
-    async def test_unpublished_group_is_closed_on_storage_failure(self):
+    async def test_unpublished_display_is_closed_on_storage_failure(self):
         async with self.engine as engine:
             closed = []
             close = ManagedDisplay.close
 
-            def record(group):
-                close(group)
-                closed.append(group.id)
+            def record(display):
+                close(display)
+                closed.append(display.id)
 
             with (
                 patch.object(ManagedDisplay, "close", record),
@@ -386,7 +386,8 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
                 self.assertRaisesRegex(OSError, "full"),
             ):
                 await engine.assemble_display(name="Room", member_ids=["desk"])
-            self.assertEqual(closed, ["display_room"])
+            self.assertEqual(len(closed), 1)
+            self.assertRegex(closed[0], r"^[0-9a-f]{32}$")
             self.assertEqual(set(engine.live_displays), {"device:" + key for key in engine.devices})
             self.assertFalse(engine.manager.displays)
 
@@ -407,17 +408,17 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
                         await task
                     self.assertFalse((await engine.devices["desk"].snapshot())["on"])
 
-    async def test_group_reads_waiting_for_lock_reject_replacement(self):
+    async def test_display_reads_waiting_for_lock_reject_replacement(self):
         async with self.engine as engine:
             replacement = await engine.assemble_display(name="Room", member_ids=["desk"])
             for operation in ("snapshot", "map_info", "export_xmodel"):
                 stale = replacement
-                group = engine.manager.displays[stale.display_id]
-                with pause_before_first_lock(group) as waiting:
+                display = engine.manager.displays[stale.display_id]
+                with pause_before_first_lock(display) as waiting:
                     read = asyncio.create_task(getattr(stale, operation)())
                     self.assertTrue(await asyncio.to_thread(waiting.wait, 2))
                     await asyncio.to_thread(engine.manager.remove_display, stale.display_id)
-                    replacement = await engine.assemble_display(name="Room", member_ids=["desk"])
+                    replacement = await engine.assemble_display(name="Room", member_ids=["desk"], local_id=stale.id)
                 self.assertEqual(replacement.id, stale.id)
                 with self.assertRaises(KeyError):
                     await read

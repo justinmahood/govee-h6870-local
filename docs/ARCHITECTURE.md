@@ -112,6 +112,8 @@ The engine registers one [ManagedDisplay](../packages/engine/src/govee_h6870_eng
 
 ### Display storage
 
+Fixed layouts and whole-device assemblies use one ID namespace. Each public ID combines `display:` with a stable local key. A display's source determines its geometry and available operations. The catalog rejects duplicate keys across sources, including records with missing devices.
+
 The engine reads version 2 of `displays.json`. Fixed layouts and whole-device assemblies share a file lock and an atomic writer. An absent catalog starts empty. A damaged or unsupported catalog is left untouched, and devices remain available individually.
 
 Joint camera maps and scan replays live in `display_maps/`. Spaces and Sendspin settings retain the display IDs that were saved with them. The engine never searches older inventories or reassigns references by name.

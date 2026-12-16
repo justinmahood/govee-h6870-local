@@ -33,7 +33,7 @@ class TestMixedCalibration(unittest.IsolatedAsyncioTestCase):
         self.drivers.register("panel", create_panel)
         self.engine = await self.enterAsyncContext(EngineRuntime(self.config, drivers=self.drivers))
         self.target = await self.engine.assemble_display(name="Mixed", member_ids=["strip", "tree"])
-        self.group = self.engine.manager.displays[self.target.display_id]
+        self.display = self.engine.manager.displays[self.target.display_id]
 
     async def test_pattern_boundary_and_split_beacon_frames(self):
         snapshot = await self.target.snapshot()
@@ -43,7 +43,7 @@ class TestMixedCalibration(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await self.target.show_calibration_pattern("single", k=255, arm=True)
         with self.assertRaises(ValueError):
-            self.group.mapper_show_colors([(0, 0, 0)] * 254, arm=True)
+            self.display.mapper_show_colors([(0, 0, 0)] * 254, arm=True)
         self.panel.write_calibration.assert_not_called()
         self.client.razer_colors.assert_not_called()
         await self.target.show_calibration_pattern("single", k=11, arm=True)
@@ -54,10 +54,10 @@ class TestMixedCalibration(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.client.razer_colors.call_args.args[0][0], (255, 255, 255))
         await self.target.show_calibration_pattern("release")
         frame = [(i, 0, 0) for i in range(255)]
-        self.group.mapper_show_colors(frame, arm=True)
+        self.display.mapper_show_colors(frame, arm=True)
         self.assertEqual(self.panel.write_calibration.call_args.args[0], frame[:12])
         self.assertEqual(self.client.razer_colors.call_args.args[0], frame[12:])
-        self.group.mapper_show_pattern("release")
+        self.display.mapper_show_pattern("release")
         async with self.target.live_calibration() as scan:
             self.assertEqual(scan.info["calibration_counts"], [12, 243])
             self.assertEqual((scan.info["led_count"], scan.info["codebook"]["count"]), (262, 255))
@@ -68,7 +68,7 @@ class TestMixedCalibration(unittest.IsolatedAsyncioTestCase):
 
     async def test_invalid_rearm_preserves_current_pattern_lease(self):
         await self.target.show_calibration_pattern("off", arm=True)
-        members = self.group.members()
+        members = self.display.members()
         owners = [device._owner for device in members]
         self.assertTrue(all(owners))
         self.panel.write_calibration.reset_mock()
@@ -76,9 +76,9 @@ class TestMixedCalibration(unittest.IsolatedAsyncioTestCase):
         for invalid in (-1, 255):
             with self.subTest(k=invalid), self.assertRaises(ValueError):
                 await self.target.show_calibration_pattern("single", k=invalid, arm=True)
-            # Exercise group-level validation directly, bypassing the runtime guard.
+            # Exercise display-level validation directly, bypassing the runtime guard.
             with self.assertRaises(ValueError):
-                self.group.mapper_show_pattern("single", k=invalid, arm=True, source=owners[0])
+                self.display.mapper_show_pattern("single", k=invalid, arm=True, source=owners[0])
             self.assertEqual([device._owner for device in members], owners)
         self.panel.write_calibration.assert_not_called()
         self.client.razer_colors.assert_not_called()
@@ -109,7 +109,7 @@ class TestMixedCalibration(unittest.IsolatedAsyncioTestCase):
         saved = await self._solve()
         self.assertEqual([m["pixel_count"] for m in saved["calibration_layouts"]], [12, 250])
         self.assertEqual([p["observed_views"] for p in saved["leds"][10:15]], [0, 1, 2, 2, 0])
-        original = self.group.map_file.read_bytes()
+        original = self.display.map_file.read_bytes()
         await self.target.update_config({"member_ids": ["tree", "strip"]})
         info = await self.target.map_info()
         self.assertEqual(info["source"], "joint_camera")
@@ -121,22 +121,22 @@ class TestMixedCalibration(unittest.IsolatedAsyncioTestCase):
             target = runtime.live_displays[self.target.display_id]
             self.assertEqual((await target.map_info())["leds"], info["leds"])
             self.assertEqual((await target.snapshot())["calibration_counts"], [243, 12])
-        self.assertEqual(self.group.map_file.read_bytes(), original)
+        self.assertEqual(self.display.map_file.read_bytes(), original)
 
     async def test_changed_wiring_or_missing_metadata_cannot_reactivate_the_map(self):
         saved = await self._solve()
-        original = self.group.map_file.read_bytes()
+        original = self.display.map_file.read_bytes()
         saved["leds"][12]["strand_index"] = 0
         with self.assertRaisesRegex(ValueError, "index"):
-            self.group.mapper_save_result(saved)
-        self.assertEqual(self.group.map_file.read_bytes(), original)
+            self.display.mapper_save_result(saved)
+        self.assertEqual(self.display.map_file.read_bytes(), original)
         await self.engine.stop()
         self.layout = CalibrationLayout(12, self.layout.addresses[::-1])
         async with EngineRuntime(self.config, drivers=self.drivers) as runtime:
             self.assertEqual((await runtime.live_displays[self.target.display_id].map_info())["source"], "stacked")
-        self.assertEqual(self.group.map_file.read_bytes(), original)
+        self.assertEqual(self.display.map_file.read_bytes(), original)
         raw = json.loads(original)
         del raw["calibration_layouts"]
-        self.group.map_file.write_text(json.dumps(raw))
+        self.display.map_file.write_text(json.dumps(raw))
         async with EngineRuntime(self.config, drivers=self.drivers) as runtime:
             self.assertEqual((await runtime.live_displays[self.target.display_id].map_info())["source"], "stacked")

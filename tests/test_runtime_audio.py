@@ -45,13 +45,13 @@ class TestAudioInput(unittest.IsolatedAsyncioTestCase):
                 await producer.push(self.audio)
             self.assertEqual((await self.desk.snapshot())["mode"], "music")
 
-    async def test_group_routing_and_competing_sources_restore_original(self):
+    async def test_display_routing_and_competing_sources_restore_original(self):
         other = await self.engine.add_device(dict(driver="virtual", device_id="other", pixel_count=17))
         await other.command({"rgb": [1, 2, 3]})
-        group = await self.engine.assemble_display(name="Pair", member_ids=["desk", "other"])
+        display = await self.engine.assemble_display(name="Pair", member_ids=["desk", "other"])
         async with self.engine.audio_input("wled_audiosync") as wled, self.engine.audio_input() as primary:
             await wled.push(self.audio)
-            self.assertTrue((await group.snapshot())["effect"].startswith("WLED Sync (Pair)"))
+            self.assertTrue((await display.snapshot())["effect"].startswith("WLED Sync (Pair)"))
             await self.desk.arm_speech("sleepy")
             await primary.push(self.audio)
             self.assertEqual((await self.desk.snapshot())["effect"], "Speaking: sleepy")
@@ -257,12 +257,12 @@ class TestAudioInput(unittest.IsolatedAsyncioTestCase):
         async with self.engine.audio_input() as producer:
             await producer.push(self.audio)
 
-    async def test_group_release_drains_members_and_reports_failed_restore(self):
+    async def test_display_release_drains_members_and_reports_failed_restore(self):
         other = await self.engine.add_device(dict(driver="virtual", device_id="other", pixel_count=12))
-        group = await self.engine.assemble_display(name="Pair", member_ids=["desk", "other"])
-        await group.command({"rgb": [10, 20, 30]})
+        display = await self.engine.assemble_display(name="Pair", member_ids=["desk", "other"])
+        await display.command({"rgb": [10, 20, 30]})
         dev = self.engine.manager.devices["desk"]
-        raw = self.engine.manager.displays[group.display_id]
+        raw = self.engine.manager.displays[display.display_id]
         with patch.object(raw, "_dispatch_parallel", wraps=raw._dispatch_parallel) as dispatch:
             async with self.engine.audio_input() as producer:
                 await producer.push(self.audio)
@@ -270,7 +270,7 @@ class TestAudioInput(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaisesRegex(OSError, "restore failed"):
                         await producer.release()
             self.assertEqual([c.kwargs["timeout"] for c in dispatch.call_args_list], [None, None])
-        self.assertEqual((await group.snapshot())["mode"], "color")
+        self.assertEqual((await display.snapshot())["mode"], "color")
         self.assertEqual((await other.virtual_frame())[0], (10, 20, 30))
         self.assertIsNone(dev._owner)
 

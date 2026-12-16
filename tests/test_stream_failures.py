@@ -29,8 +29,8 @@ class TestStreamFailures(unittest.TestCase):
         self.manager = DeviceManager({}, Path(directory))
         self.addCleanup(self.manager.close_all)
         self.left, self.right = [self.manager._add_device(f"192.0.2.{n}") for n in (1, 2)]
-        gid = self.manager.register_display(name="pair", member_ids=[self.left.id, self.right.id]).display_id
-        self.group = self.manager.displays[gid]
+        display_id = self.manager.register_display(name="pair", member_ids=[self.left.id, self.right.id]).display_id
+        self.display = self.manager.displays[display_id]
 
     def test_temporary_write_failure_retries_and_keeps_the_animation_running(self):
         recovered = threading.Event()
@@ -66,19 +66,19 @@ class TestStreamFailures(unittest.TestCase):
         self.left.apply_command({"effect": EFFECT})
         self.assertEqual(self.left.to_dict()["stream_error_count"], 0)
 
-    def test_group_renderer_failure_releases_leases_and_restores_members(self):
+    def test_display_renderer_failure_releases_leases_and_restores_members(self):
         def render(_t):
             if self.clients[0].razer_colors.call_count:
                 raise ValueError("bad renderer")
             return [(0, 1, 2)] * 500
 
-        self.group.apply_command({"kelvin": 3200})
+        self.display.apply_command({"kelvin": 3200})
         with patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"probe": lambda *_: render}):
-            self.group.apply_command({"effect": "probe"})
-            self.group._stream_thread.join(2)
-        self.assertFalse(self.group._stream_thread.is_alive())
-        self.assertEqual((self.group.mode, self.group.effect), ("white", ""))
-        self.assertIn("bad renderer", self.group.to_dict()["last_stream_error"])
+            self.display.apply_command({"effect": "probe"})
+            self.display._stream_thread.join(2)
+        self.assertFalse(self.display._stream_thread.is_alive())
+        self.assertEqual((self.display.mode, self.display.effect), ("white", ""))
+        self.assertIn("bad renderer", self.display.to_dict()["last_stream_error"])
         for dev in (self.left, self.right):
             self.assertIsNone(dev._owner)
             self.assertEqual(dev.mode, "white")
@@ -108,55 +108,55 @@ class TestStreamFailures(unittest.TestCase):
         self.assertIsNone(self.left.to_dict()["last_stream_error"])
         self.assertTrue(self.left._stream_thread.is_alive())
 
-    def test_group_keeps_healthy_strand_running_and_reports_recovery(self):
+    def test_display_keeps_healthy_strand_running_and_reports_recovery(self):
         failed, recovered = threading.Event(), threading.Event()
         self.clients[0].razer_colors.side_effect = OSError("unavailable")
-        original = self.group._on_runtime_change
+        original = self.display._on_runtime_change
 
-        def observe(group):
-            if group.to_dict()["failed_stream_members"] == [self.left.id]:
+        def observe(display):
+            if display.to_dict()["failed_stream_members"] == [self.left.id]:
                 failed.set()
             elif failed.is_set():
                 recovered.set()
-            original(group)
+            original(display)
 
         frame = [(1, 2, 3)] * 250 + [(4, 5, 6)] * 250
         with (
-            patch.object(self.group, "_on_runtime_change", observe),
+            patch.object(self.display, "_on_runtime_change", observe),
             patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"probe": lambda *_: lambda _t: frame}),
         ):
-            self.group.apply_command({"kelvin": 3200})
-            self.group.apply_command({"effect": "probe"})
+            self.display.apply_command({"kelvin": 3200})
+            self.display.apply_command({"effect": "probe"})
             self.assertTrue(failed.wait(2))
             self.clients[0].razer_colors.side_effect = None
             self.assertTrue(recovered.wait(2))
-            self.assertTrue(self.group._stream_thread.is_alive())
+            self.assertTrue(self.display._stream_thread.is_alive())
             self.assertGreater(self.clients[1].razer_colors.call_count, 1)
-            self.assertEqual(self.group.to_dict()["failed_stream_members"], [])
+            self.assertEqual(self.display.to_dict()["failed_stream_members"], [])
             self.assertEqual(self.clients[0].razer_colors.call_args.args[0][0], (1, 2, 3))
             self.assertGreaterEqual(self.clients[0].razer_colors.call_count, 2)
             for write in self.clients[1].razer_colors.call_args_list:
                 self.assertEqual(write.args[0][0], (4, 5, 6))
             for dev in (self.left, self.right):
                 dev.apply_command({"on": False})
-            self.group._stream_thread.join(2)
-            self.assertIsNotNone(self.group.to_dict()["last_stream_error"])
-            self.assertEqual((self.group.on, self.group.mode, self.group.effect), (False, "off", ""))
+            self.display._stream_thread.join(2)
+            self.assertIsNotNone(self.display.to_dict()["last_stream_error"])
+            self.assertEqual((self.display.on, self.display.mode, self.display.effect), (False, "off", ""))
 
     def test_all_members_failing_stops_worker(self):
         for client in self.clients:
             client.razer_colors.side_effect = OSError("offline")
-        self.group.apply_command({"effect": EFFECT})
-        self.group._stream_thread.join(2)
-        self.assertFalse(self.group._stream_thread.is_alive())
-        # Startup powered the strands on. An unused group's initial idle
+        self.display.apply_command({"effect": EFFECT})
+        self.display._stream_thread.join(2)
+        self.assertFalse(self.display._stream_thread.is_alive())
+        # Startup powered the strands on. An unused display's initial idle
         # snapshot must not make the controller report those strands as off.
         self.assertTrue(self.left.on and self.right.on)
-        self.assertEqual((self.group.to_dict()["on"], self.group.mode, self.group.effect), (True, "color", ""))
-        self.assertEqual(self.group.to_dict()["failed_stream_members"], [self.left.id, self.right.id])
+        self.assertEqual((self.display.to_dict()["on"], self.display.mode, self.display.effect), (True, "color", ""))
+        self.assertEqual(self.display.to_dict()["failed_stream_members"], [self.left.id, self.right.id])
         self.assertTrue(all(dev._owner is None for dev in (self.left, self.right)))
 
-    def test_failed_restore_cannot_leave_a_lease_after_group_worker_exits(self):
+    def test_failed_restore_cannot_leave_a_lease_after_display_worker_exits(self):
         def fail(_frame):
             for client in self.clients:
                 client.set_brightness.side_effect = OSError("offline")
@@ -164,8 +164,8 @@ class TestStreamFailures(unittest.TestCase):
 
         for client in self.clients:
             client.razer_colors.side_effect = fail
-        self.group.apply_command({"effect": EFFECT})
-        self.group._stream_thread.join(2)
+        self.display.apply_command({"effect": EFFECT})
+        self.display._stream_thread.join(2)
         for dev in (self.left, self.right):
             self.assertIsNone(dev._owner)
             self.assertIsNone(dev._baseline)
@@ -174,12 +174,12 @@ class TestStreamFailures(unittest.TestCase):
     def test_member_structural_exit_during_slow_close_is_silent(self):
         frame, waiting, resume = threading.Event(), threading.Event(), threading.Event()
         self.clients[1].razer_colors.side_effect = lambda *_: frame.set()
-        deadline, commit, close = self.left.next_frame_time, self.group.commit_edit, self.left.close
+        deadline, commit, close = self.left.next_frame_time, self.display.commit_edit, self.left.close
 
         def pending_deadline(source):
             # Freeze the display worker after delivery, just before its last
             # read of the removed device's lock-protected pacing information.
-            if threading.current_thread() is self.group._stream_thread:
+            if threading.current_thread() is self.display._stream_thread:
                 waiting.set()
                 if not resume.wait(4):
                     raise AssertionError("Removal did not commit")
@@ -192,26 +192,26 @@ class TestStreamFailures(unittest.TestCase):
         def delayed():
             self.assertTrue(self.left._closed)
             self.assertFalse(worker.is_alive())
-            self.assertEqual(self.group.mode, "stream")
+            self.assertEqual(self.display.mode, "stream")
             frame.clear()
             close()
 
         with (patch.object(self.left, "next_frame_time", pending_deadline),
-              patch.object(self.group, "commit_edit", committed),
+              patch.object(self.display, "commit_edit", committed),
               patch.object(self.left, "close", delayed),
               patch.object(self.left._output, "close", wraps=self.left._output.close) as close_driver):
             try:
-                self.group.apply_command({"effect": EFFECT})
+                self.display.apply_command({"effect": EFFECT})
                 self.assertTrue(waiting.wait(2))
-                worker = self.group._stream_thread
+                worker = self.display._stream_thread
                 self.manager.remove_device(self.left.id)
                 close()
                 close_driver.assert_called_once_with()
             finally:
                 resume.set()
         self.assertTrue(frame.wait(2))
-        self.assertIsNot(self.group._stream_thread, worker)
-        self.assertEqual(self.group.effect, EFFECT)
+        self.assertIsNot(self.display._stream_thread, worker)
+        self.assertEqual(self.display.effect, EFFECT)
 
     def test_bad_pixels_in_one_or_both_slices_end_immediately(self):
         for client in self.clients:
@@ -222,12 +222,12 @@ class TestStreamFailures(unittest.TestCase):
                 frame[100 + 250 * i] = invalid
             renderer = Mock(return_value=frame)
             with patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"bad": lambda *_: renderer}):
-                self.group.apply_command({"effect": "bad"})
-                self.group._stream_thread.join(2)
-            self.assertFalse(self.group._stream_thread.is_alive())
+                self.display.apply_command({"effect": "bad"})
+                self.display._stream_thread.join(2)
+            self.assertFalse(self.display._stream_thread.is_alive())
             renderer.assert_called_once()
-            self.assertRegex(self.group.to_dict()["last_stream_error"], "TypeError|ValueError|IndexError")
-            self.assertEqual(self.group.to_dict()["failed_stream_members"], [])
+            self.assertRegex(self.display.to_dict()["last_stream_error"], "TypeError|ValueError|IndexError")
+            self.assertEqual(self.display.to_dict()["failed_stream_members"], [])
 
     def test_strand_renderer_arm_and_restore_failures(self):
         self.clients[0].set_color.side_effect = OSError("restore error")
@@ -244,7 +244,7 @@ class TestStreamFailures(unittest.TestCase):
         self.assertEqual(self.right.mode, "color")
 
     def test_failed_writes_do_not_extend_lease_and_restore_clears_owner(self):
-        request = FrameSource("stream", "assembly:pair", "assembly:pair", override="stream")
+        request = FrameSource("stream", "display:pair", "display:pair", override="stream")
         def send():
             self.left.push_display_frame([(1, 2, 3)] * 250, source=request, mode="stream", label="pair")
 
@@ -272,7 +272,7 @@ class TestStreamFailures(unittest.TestCase):
         self.assertTrue(self.left._manual_off)
         self.assertEqual((self.left.on, self.left.mode), (False, "off"))
 
-    def test_failed_animation_does_not_restart_after_group_music(self):
+    def test_failed_animation_does_not_restart_after_display_music(self):
         ready, resume = threading.Event(), threading.Event()
 
         def render(_):
@@ -280,19 +280,19 @@ class TestStreamFailures(unittest.TestCase):
             resume.wait(3)
             raise ValueError("bad renderer")
 
-        self.group.apply_command({"kelvin": 3500})
+        self.display.apply_command({"kelvin": 3500})
         with patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"bad": lambda *_: render}):
-            self.group.apply_command({"effect": "bad"})
+            self.display.apply_command({"effect": "bad"})
             self.assertTrue(ready.wait(2))
             self.manager.push_display_audio(AudioState(playing=True), "sendspin", time.monotonic())
             resume.set()
-            worker = self.group._stream_thread
+            worker = self.display._stream_thread
             worker.join(2)
-            self.assertEqual(self.group.mode, "music")
+            self.assertEqual(self.display.mode, "music")
             self.manager.release_source("sendspin")
-            self.assertEqual(self.group.mode, "white")
+            self.assertEqual(self.display.mode, "white")
             self.assertFalse(worker.is_alive())
-            self.assertIs(self.group._stream_thread, worker)
+            self.assertIs(self.display._stream_thread, worker)
 
     def test_recoveries_do_not_count_as_new_failures(self):
         runner = StreamRunner(FramePacer(50), threading.RLock(), Mock())
