@@ -58,6 +58,25 @@ class TestRelease(unittest.TestCase):
                 release.publish(version, branch)
         self.assertFalse(git("ls-remote", "--tags", "origin"))
 
+    def test_beta_advances_to_final_and_never_rolls_back(self):
+        git = release.git
+        old = release.manifest_version("origin/main")
+        for version in ("999.0.0b1", "999.0.0", "999.1.0b1", "999.0.1"):
+            git("switch", "main")
+            release.prepare(version, "Test version", f"codex/release-{version}")
+            sha = git("rev-parse", "HEAD")
+            release.advance_beta(version, sha)
+            beta = git("rev-parse", "origin/beta")
+            release.advance_beta(version, sha)
+            self.assertEqual(git("rev-parse", "origin/beta"), beta)
+            self.assertIn("Wavefront (beta)", git("show", "origin/beta:repository.yaml"))
+            self.assertEqual(release.manifest_version("origin/main"), old)
+            if version == "999.0.1":
+                self.assertEqual(release.manifest_version("origin/beta"), "999.1.0b1")
+            else:
+                self.assertEqual(release.manifest_version("origin/beta"), version)
+                self.assertFalse(git("diff", "origin/beta", sha, "--", release.APP))
+
     def test_inconsistent_version_does_not_partially_stamp(self):
         release.CONFIG.write_text('version: "bad"\n')
         with self.assertRaisesRegex(ValueError, "config.yaml"):

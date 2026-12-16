@@ -102,6 +102,28 @@ def publish(version, branch):
     return sha
 
 
+def advance_beta(version, sha):
+    """Publish a fast-forward-only store snapshot without switching the checkout."""
+    previous = git("branch", "-r", "--list", "origin/beta")
+    parents = []
+    if previous:
+        current = manifest_version(previous)
+        if version_key(version) <= version_key(current):
+            print(f"Keeping beta at {current}")
+            return
+        parents = ["-p", git("rev-parse", previous)]
+    repo = git("show", f"{sha}:repository.yaml")
+    if not repo.startswith("name: Wavefront\n"):
+        raise ValueError("Unexpected repository name")
+    beta = repo.replace("name: Wavefront", "name: Wavefront (beta)", 1) + "\n"
+    blob = git("hash-object", "-w", "--stdin", stdin=beta)
+    # The app tree is byte-for-byte identical to the published tag.
+    app = git("ls-tree", sha, APP)
+    tree = git("mktree", stdin=f"{app}\n100644 blob {blob}\trepository.yaml\n")
+    commit = git("commit-tree", tree, *parents, "-p", sha, "-m", f"Offer Wavefront {version} on beta")
+    git("push", "origin", f"{commit}:refs/heads/beta")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("action", choices=["prepare", "publish"])
@@ -123,9 +145,15 @@ def main():
     if args.action == "prepare":
         if not (args.note or "").strip():
             parser.error("Supply --note for the Home Assistant changelog")
+        if "b" in version and git("branch", "-r", "--list", "origin/beta"):
+            if key <= version_key(manifest_version("origin/beta")):
+                parser.error("Version must advance the beta channel")
         prepare(version, args.note, branch)
     else:
-        publish(version, branch)
+        sha = publish(version, branch)
+        advance_beta(version, sha)
+        if "b" not in version:
+            print(f"Open a PR from {branch} to main for stable Home Assistant users.")
 
 
 if __name__ == "__main__":

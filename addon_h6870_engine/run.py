@@ -2,9 +2,11 @@
 
 import logging
 import os
+import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from govee_h6870.engine.inventory import DATABASE, read_inventory
 from govee_h6870.hue import parse_light_ids
 from govee_h6870.hue_control import Pairing
 from govee_h6870.server import main
@@ -56,11 +58,41 @@ def hue_environment(data: Path, incoming: Path) -> dict[str, str]:
     return env
 
 
+def import_installation(data: Path, source: Path) -> None:
+    """Transfer an offline app backup only into a fresh Supervisor data volume."""
+    pending = data / ".wavefront-importing"
+    if pending.exists():
+        raise SystemExit("Incomplete Wavefront migration. Restore the original or retry on a fresh install.")
+    if (data / DATABASE).exists() or not source.exists():
+        return
+    if source.is_symlink() or not source.is_dir() or any(p.name != "options.json" for p in data.iterdir()):
+        raise SystemExit("Wavefront migration requires a fresh installation and a private backup directory.")
+    try:
+        # Keep Supervisor's own options. Copy links as links so they can never
+        # cause reads outside the supplied directory, then reject them.
+        with TemporaryDirectory(dir=data) as tmp:
+            stage = Path(tmp) / "data"
+            shutil.copytree(source, stage, symlinks=True, ignore=shutil.ignore_patterns("options.json"))
+            if (stage / pending.name).exists() or any(p.is_symlink() for p in stage.rglob("*")):
+                raise ValueError("Unsafe backup")
+            read_inventory(stage)
+            if (stage / "hue").exists():
+                _read_pairing(stage / "hue")
+            # Fail closed across a power loss while publishing several files.
+            pending.touch(exist_ok=False)
+            for path in stage.iterdir():
+                path.rename(data / path.name)
+            pending.unlink()
+    except (OSError, ValueError):
+        raise SystemExit("Wavefront migration failed. Check the offline app backup.") from None
+
+
 if __name__ == "__main__":
     # The base image's init process can clear Docker's environment before CMD.
     revision = Path(__file__).with_name("revision")
     if revision.is_file():
         os.environ["WAVEFRONT_REVISION"] = revision.read_text().strip()
     data = Path(os.environ.get("H6870_DATA_DIR", "/data"))
+    import_installation(data, Path("/config/.wavefront-import"))
     os.environ.update(hue_environment(data, Path("/config/.hue-provision")))
     main()

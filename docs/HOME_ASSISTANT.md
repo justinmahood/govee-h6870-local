@@ -10,7 +10,7 @@ The **Wavefront Engine app** runs the lights and serves the Web UI. The **Wavefr
 
 [Back up the engine app and its data](INVENTORY.md) before upgrading. Wavefront imports devices, displays and spaces into SQLite on first start. The original JSON files are retained for recovery.
 
-Update the engine and integration together and restart Home Assistant Core. Check which of these changes applies to your installation.
+For routine updates, open **Settings → Apps → Wavefront Engine → Update**. Home Assistant builds the new version on the host. The optional integration updates separately through HACS. Restart Home Assistant Core after updating the integration. Check which of these changes applies to your installation.
 
 - **Repository rename.** Keep the installed app, HACS entry and integration, even if they still say Govee H6870 Local. The app slug and `govee_h6870` domain are unchanged. Keep the original app store repository URL. GitHub redirects it to Wavefront, and [Supervisor derives the repository ID from the URL](https://github.com/home-assistant/supervisor/blob/main/supervisor/store/repository.py). Adding both URLs can show two copies of the app.
 - **Older group or assembly IDs.** Configured displays now use `display:<id>`. If you're migrating from older IDs, reselect displays in spaces, review Sendspin pairings and pulse origins, and update dashboards and automations that referred to the retired entities. Joint maps bound to an old ID require a new capture. Individual hardware identifiers stay the same. [Reclaim a suffixed entity ID](#reclaim-an-entity-id-after-replacing-a-display) only after identifying the retired display.
@@ -24,6 +24,19 @@ Update the engine and integration together and restart Home Assistant Core. Chec
 1. [Add the repository](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjustinmahood%2Fwavefront) to the app store. To add it manually, open **Settings → Apps**, open the app store and choose **⋮ → Repositories**. Older versions call [apps](https://www.home-assistant.io/docs/apps-and-integrations/) add-ons.
 2. Paste `https://github.com/justinmahood/wavefront` if adding manually. Install **Wavefront Engine**. Review the [app options and ports](../addon_h6870_engine/DOCS.md) and leave the API on 8099 for Ingress.
 3. Select **Start**, then **Open Web UI**. The app opens on **Control**. Choose **Setup → Add lights** to [connect a strand](USER_GUIDE.md#connect-an-h6870), [choose paired Hue lights](HUE.md#home-assistant-app) or [create a virtual device](USER_GUIDE.md#add-a-virtual-tree). Turn it on and try **Control → Color → Set color** before proceeding.
+
+### Beta releases and changing channels
+
+For a new beta installation, use [the beta repository](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjustinmahood%2Fwavefront%23beta) or paste `https://github.com/justinmahood/wavefront#beta` instead in step 2. Choose **Wavefront (beta)** in the store. Beta subscribers also receive final releases unless already on a newer beta. Leave automatic updates off if you want to review changes first.
+
+**Already installed?** Keep your original repository URL for ordinary upgrades. Home Assistant treats a local installation, stable and beta as three different apps with separate private storage. Never start two engines on the same host. A portable inventory export omits credentials and map files.
+
+To move a current SQLite installation between these apps, an administrator can do a one-time offline transfer. Keep a full backup and keep the old app installed for rollback.
+
+1. Install the new app but leave it stopped. Match its Configuration options to the old app. Turn off automatic startup and the watchdog on the old app, stop it, then take a fresh backup of that app.
+2. On the host, extract only the old app backup’s **data directory contents** into the new app's private configuration folder under `.wavefront-import/`. It should contain `inventory.sqlite3` directly. Keep the directory private, including Hue keys, Sendspin identities and maps. The engine ignores the old Supervisor `options.json`. Never upload this folder to GitHub.
+3. Start the new app. On a fresh installation it validates and copies the files once into private storage. Check displays, map coverage, pairings and music connections. Remove the temporary import directory, restart and verify again before enabling automatic startup.
+4. If validation fails, stop the new app, disable its automatic startup and restart the untouched old app. An interrupted import requires a fresh destination. Changes made on the new app do not flow back to the old one.
 
 ### Home Assistant Container or a separate host
 
