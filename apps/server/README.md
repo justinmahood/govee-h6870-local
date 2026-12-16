@@ -21,7 +21,7 @@ Use a second client with the [virtual tree](../../docs/STANDALONE.md#try-a-virtu
 
 **Virtual output** uses sampled RGB frames from up to four virtual devices. **Saved layout** shows geometry only, including for physical devices and when reduced motion is enabled. The map uses the latest saved coordinates. A running program can still have earlier placements or membership.
 
-Run `node --test tests/test_current_state.js` for ownership, reconnect, geometry and ingress checks. Install Chrome or set `CHROME_BIN` to include the browser journey.
+Run `node --test tests/test_current_state.js tests/test_device_ui.js` for ownership, reconnect, geometry and ingress checks. Install Chrome or set `CHROME_BIN` to include the browser journey.
 
 ## Register a custom driver
 

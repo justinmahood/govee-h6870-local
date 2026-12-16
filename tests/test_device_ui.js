@@ -1998,26 +1998,20 @@ test('Advanced UI #add relocates driver form and .home-link targets the right Ho
   }
 });
 
-test('Home fragment forwarder redirects legacy bookmarks to ./advanced with return-tab targeting', browser, async t => {
+async function runBrowserPages(t, pages, urls, prefix = '') {
   const assets = path.resolve(__dirname, '../apps/server/src/server/static');
   const mime = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css' };
-  const advancedHtml = fs.readFileSync(path.join(assets, 'index.html'), 'utf8')
-    .replace('<body>', '<body><script>(' + installTransport + ')(false)</script>')
-    .replace('</body>', '<script>(' + exerciseAddAndHomeLinks + ')()</script></body>');
-  const homeHtml = fs.readFileSync(path.join(assets, 'home.html'), 'utf8');
   const server = http.createServer((req, res) => {
     const pathname = new URL(req.url, 'http://127.0.0.1').pathname;
-    if (pathname === '/home') {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      return res.end(homeHtml);
+    if (!pathname.startsWith(prefix + '/')) return res.writeHead(404).end();
+    const route = pathname.slice(prefix.length);
+    if (Object.hasOwn(pages, route)) {
+      res.writeHead(200, { 'Content-Type': mime['.html'] });
+      return res.end(pages[route]);
     }
-    if (pathname === '/advanced') {
-      res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
-      return res.end(advancedHtml);
-    }
-    if (pathname.startsWith('/static/')) {
-      const file = path.join(assets, pathname.slice('/static/'.length));
-      if (fs.existsSync(file)) {
+    if (route.startsWith('/static/')) {
+      const file = path.join(assets, path.basename(route));
+      if (fs.existsSync(file) && fs.statSync(file).isFile()) {
         res.writeHead(200, { 'Content-Type': mime[path.extname(file)] || 'application/octet-stream' });
         return res.end(fs.readFileSync(file));
       }
@@ -2026,17 +2020,86 @@ test('Home fragment forwarder redirects legacy bookmarks to ./advanced with retu
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => server.close());
-  const { port } = server.address();
-  for (const suffix of ['?target=a#mapper', '#displays', '#spaces']) {
+  for (const route of urls) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'h6870-ui-'));
     t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 }));
     const { stdout: dom } = await execFileAsync(chrome, [
       '--headless', '--disable-background-networking', '--no-first-run', '--disable-gpu',
-      '--user-data-dir=' + path.join(dir, 'profile'), '--virtual-time-budget=1000',
-      '--dump-dom', `http://127.0.0.1:${port}/home${suffix}`,
+      '--user-data-dir=' + path.join(dir, 'profile'), '--virtual-time-budget=2000',
+      '--dump-dom', 'http://127.0.0.1:' + server.address().port + prefix + route,
     ], { encoding: 'utf8', timeout: 20000 });
-    assert.equal(dom.match(/<body[^>]*data-result="([^"]+)"/)?.[1], 'pass', `forwarding failed for ${suffix}`);
+    assert.equal(dom.match(/<body[^>]*data-result="([^"]+)"/)?.[1], 'pass', route);
   }
+}
+
+test('Home fragment forwarder redirects legacy bookmarks to ./advanced with return-tab targeting', browser, async t => {
+  const assets = path.resolve(__dirname, '../apps/server/src/server/static');
+  const advancedHtml = fs.readFileSync(path.join(assets, 'index.html'), 'utf8')
+    .replace('<body>', '<body><script>(' + installTransport + ')(false)</script>')
+    .replace('</body>', '<script>(' + exerciseAddAndHomeLinks + ')()</script></body>');
+  const homeHtml = fs.readFileSync(path.join(assets, 'home.html'), 'utf8');
+  await runBrowserPages(t, {'/home': homeHtml, '/advanced': advancedHtml},
+    ['/home?target=a#mapper', '/home#displays', '/home#spaces']);
+});
+
+// Run the shipped page under an ingress prefix, without a real engine or any
+// ability to dispatch commands. Test selection against live inventory updates.
+function exerciseCurrent(initial, empty) {
+  const calls = [];
+  let socket;
+  window.WebSocket = class {
+    constructor(url) { socket = this; calls.push(new URL(url).pathname); }
+    send() { calls.push('write'); }
+    emit(event) { this.onmessage({data: JSON.stringify(event)}); }
+  };
+  window.fetch = async (path, options) => {
+    calls.push((options.method || 'GET') + ' ' + path);
+    return {ok: true, json: async () => ({devices: [], displays: []})};
+  };
+  addEventListener('load', async () => {
+    const get = id => document.getElementById(id);
+    const check = ok => { if (!ok) throw new Error('failed'); };
+    try {
+      socket.emit(initial);
+      check(get('choose').textContent === 'MEGATREE');
+      check(get('effect').textContent === 'Bass Pulse');
+      check(get('owners').textContent.includes('lamp'));
+      get('owners').querySelector('button').click();
+      check(get('choose').textContent === 'Holiday lights');
+      check(get('members').children.length === 3);
+      document.body.dataset.result = 'waiting for Back';
+      const back = new Promise(resolve => addEventListener('popstate', resolve, {once: true}));
+      get('back').click();
+      await back;
+      check(get('choose').textContent === 'MEGATREE');
+      socket.emit(empty);
+      check(get('empty').textContent.includes('unavailable') && get('inspector').hidden);
+      check(location.search.includes('tree'));
+      get('choose').click();
+      get('choices').querySelector('button').click();
+      check(get('choose').textContent === 'lamp');
+      socket.emit(initial);
+      check(get('choose').textContent === 'lamp');
+      await new Promise(resolve => setTimeout(resolve, 150));
+      check(calls.filter(v => v === '/ingress/key/ws').length === 1);
+      check(calls.every(v => v === '/ingress/key/ws' || /^GET \.\/api\/(displays|spaces|playback)$/.test(v)));
+      document.body.dataset.result = 'pass';
+    } catch (error) {
+      document.body.dataset.result = error.stack;
+    }
+  });
+}
+
+test('Control follows the owner and returns to the same display without writes', browser, async t => {
+  const {snapshot, music} = require('./current_fixture');
+  const assets = path.resolve(__dirname, '../apps/server/src/server/static');
+  const initial = snapshot(null, music);
+  const empty = {type: 'snapshot', light_targets: {primary: ['device:lamp'], spaces: []},
+    live_displays: [snapshot().live_displays[2]]};
+  const script = '(' + exerciseCurrent + ')(' + JSON.stringify(initial) + ',' + JSON.stringify(empty) + ')';
+  const html = fs.readFileSync(path.join(assets, 'current.html'), 'utf8')
+    .replace('<head>', '<head><script>' + script + '</script>');
+  await runBrowserPages(t, {'/next': html}, ['/next?target=display%3Atree'], '/ingress/key');
 });
 
 function runBrowser(t, exercise, failInfo = false, pageName = 'index.html', transport = installTransport, suffix = '') {
