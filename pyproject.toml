@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "govee-h6870"
-version = "0.3.6"
+version = "0.4.0b2"
 description = "Wavefront renders spatial lighting effects and music visualizers locally across displays."
 readme = "README.md"
 license = "MIT"
