@@ -61,6 +61,14 @@ The H6870 light shows power, brightness, RGB, and white temperature from the str
 
 An H6870 starts unavailable until it replies. After three consecutive missed polls its entities become unavailable, and the next reply brings them back. Live Sync Priority, the engine diagnostics sensors, discovery, and Sendspin bridge controls remain available while Home Assistant is connected to the engine and the strand is listed. Live Sync Priority survives engine restarts.
 
+### Reclaim an entity ID after replacing a display
+
+If Home Assistant adds a suffix such as `light.megatree_2`, open **Settings → Devices & services → Entities**. Confirm which controls belong to the replacement display before making changes. A light can also be unavailable while its hardware is offline.
+
+1. Delete only the entities that belonged to the retired display. Include disabled entities when checking for remaining controls.
+2. Edit the live entity ID, or select the replacement controls and choose **Recreate entity IDs of selected**. Review the proposed names and check any dashboards or automations that used the suffixed IDs. Live controls keep their Wavefront bindings.
+3. To remove the empty device, open its device page and choose **Delete** from the menu. Wavefront checks the connected engine before allowing Home Assistant to remove the record. It protects the engine hub, current devices and displays, and records with dependent devices or entities. This action only changes Home Assistant.
+
 ## Actions
 
 Use **Developer tools → Actions** to test a single action before adding it to an automation. Replace the sample entity IDs with your own.

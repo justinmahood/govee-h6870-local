@@ -53,20 +53,46 @@ def register_display_entities(
     entry.async_on_unload(client.add_new_display_listener(add))
 
 
-class H6870BaseEntity(Entity):
-    """One live display with stable HA registry identifiers."""
+def hub_device_fields(client: GoveeH6870Client) -> dict[str, Any]:
+    """Use the same hub at entry setup and on every hub entity."""
+    return {
+        "identifiers": {client.hub_identifier or (DOMAIN, "engine")},
+        "name": "Wavefront Engine",
+        "manufacturer": "Wavefront",
+        "model": "Engine",
+        "sw_version": client.version or None,
+        "configuration_url": _public_configuration_url(client.base_url),
+    }
+
+
+class _WavefrontEntity(Entity):
+    """Subscribe to the engine for the lifetime of this entity."""
 
     _attr_should_poll = False
     _attr_has_entity_name = True
 
-    def __init__(self, client: GoveeH6870Client, display_id: str) -> None:
+    def __init__(self, client: GoveeH6870Client) -> None:
         self._client = client
+
+    async def async_added_to_hass(self) -> None:
+        self.async_on_remove(self._client.add_listener(self.async_write_ha_state))
+
+    @callback
+    def async_entity_id_changed(self, old_entity_id: str) -> None:
+        """Allow in-place renames. Our subscription follows the entity instance."""
+        super().async_entity_id_changed(old_entity_id)
+
+
+class H6870BaseEntity(_WavefrontEntity):
+    """One live display with stable HA registry identifiers."""
+
+    def __init__(self, client: GoveeH6870Client, display_id: str) -> None:
+        super().__init__(client)
         self._display_id = display_id
         row = client.displays[display_id]
         self._registry_id = registry_id(row)
         self._local_id = row["local_id"]
         self._assembled = row["kind"] == "assembly"
-        self._unsub: Any = None
 
     @property
     def _display(self) -> dict[str, Any]:
@@ -104,21 +130,13 @@ class H6870BaseEntity(Entity):
             "sw_version": self._client.version or None,
             "configuration_url": _public_configuration_url(self._client.base_url),
         }
-        if self._client.hub_identifier is not None:
+        if hasattr(DeviceInfo, "via_device_id"):
+            if self._client.hub_device_id is not None:
+                kwargs["via_device_id"] = self._client.hub_device_id
+        elif self._client.hub_identifier is not None:
+            # Earlier Core releases accept only the identifier tuple.
             kwargs["via_device"] = self._client.hub_identifier
         return DeviceInfo(**kwargs)
-
-    async def async_added_to_hass(self) -> None:
-        @callback
-        def _handle_update() -> None:
-            self.async_write_ha_state()
-
-        self._unsub = self._client.add_listener(_handle_update)
-
-    async def async_will_remove_from_hass(self) -> None:
-        if self._unsub:
-            self._unsub()
-            self._unsub = None
 
 
 class H6870EngineEntity(H6870BaseEntity):
@@ -129,15 +147,8 @@ class H6870EngineEntity(H6870BaseEntity):
         return self.engine_available
 
 
-class H6870HubEntity(Entity):
+class H6870HubEntity(_WavefrontEntity):
     """Engine-wide entity (LAN discovery, Sendspin clock/reconnect) on the Wavefront Engine hub."""
-
-    _attr_should_poll = False
-    _attr_has_entity_name = True
-
-    def __init__(self, client: GoveeH6870Client) -> None:
-        self._client = client
-        self._unsub: Any = None
 
     @property
     def available(self) -> bool:
@@ -145,24 +156,4 @@ class H6870HubEntity(Entity):
 
     @property
     def device_info(self) -> DeviceInfo:
-        ident = self._client.hub_identifier or (DOMAIN, "engine")
-        return DeviceInfo(
-            identifiers={ident},
-            name="Wavefront Engine",
-            manufacturer="Wavefront",
-            model="Engine",
-            sw_version=self._client.version or None,
-            configuration_url=_public_configuration_url(self._client.base_url),
-        )
-
-    async def async_added_to_hass(self) -> None:
-        @callback
-        def _handle_update() -> None:
-            self.async_write_ha_state()
-
-        self._unsub = self._client.add_listener(_handle_update)
-
-    async def async_will_remove_from_hass(self) -> None:
-        if self._unsub:
-            self._unsub()
-            self._unsub = None
+        return DeviceInfo(**hub_device_fields(self._client))
