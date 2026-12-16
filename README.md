@@ -4,6 +4,10 @@
 
 [Mix Govee and Hue](docs/USER_GUIDE.md#combine-govee-and-hue) · [Try the demo](#run-standalone) · [Home Assistant](#run-with-home-assistant) · [Supported lights](#supported-lights) · [Add drivers and effects](docs/EXTENDING.md) · [API and Python](#build-with-wavefront) · [Docs](docs/README.md)
 
+**Using Home Assistant?** Run Wavefront Engine as an app on Home Assistant OS or on a separate host. The optional HACS integration lets you control a whole display as one light in dashboards and automations. [Upgrade notes](docs/HOME_ASSISTANT.md#upgrading-an-existing-installation)
+
+[![Add the engine app repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)][wavefront-app] [![Open Wavefront in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)][wavefront-hacs] [![Add the Wavefront integration](https://my.home-assistant.io/badges/config_flow_start.svg)][wavefront-integration]
+
 ## The Wavefront stack
 
 ![The Wavefront UI, Home Assistant and WLED JSON clients control lights and select effects. WLED AudioSync and Music Assistant feed visualizers. Rendered effects and external frames from xLights or LedFx share per-device frame delivery. Power, brightness and solid color use separate driver commands.](docs/images/wavefront-stack.svg)
@@ -68,11 +72,13 @@ The demo uses virtual lights on this computer. **Ctrl+C** stops the server and d
 
 **Already using Govee H6870 Local or Wavefront?** [Check the upgrade notes](docs/HOME_ASSISTANT.md#upgrading-an-existing-installation) before adding a repository or replacing a display.
 
-1. On Home Assistant OS, add the app repository, install **Wavefront Engine** and choose **Start → Open Web UI**. With Home Assistant Container, [run the engine separately](docs/STANDALONE.md#connect-from-another-host).
+1. On Home Assistant OS, [add the app repository][wavefront-app], install **Wavefront Engine** and choose **Start → Open Web UI**. With Home Assistant Container, [run the engine separately](docs/STANDALONE.md#connect-from-another-host).
 2. In **Setup → Add lights**, [connect an H6870](docs/USER_GUIDE.md#connect-an-h6870), [select paired Hue lights](docs/HUE.md#choose-individual-lights) or [add a virtual tree](docs/USER_GUIDE.md#add-a-virtual-tree). Try **Control → Color → Set color**.
-3. For automations, download **Wavefront** through HACS and restart Home Assistant Core. Add the integration using `http://localhost:8099` for the same-host app or [the engine URL reachable from Core](docs/HOME_ASSISTANT.md#choose-the-engine-url).
+3. For automations, [download Wavefront through HACS][wavefront-hacs] and restart Home Assistant Core. [Add the integration][wavefront-integration] using `http://localhost:8099` for the same-host app or [the engine URL reachable from Core](docs/HOME_ASSISTANT.md#choose-the-engine-url).
 
-[![Add the engine app repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjustinmahood%2Fwavefront) [![Open Wavefront in HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=justinmahood&repository=wavefront&category=integration) [![Add the Wavefront integration](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=govee_h6870)
+[wavefront-app]: https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjustinmahood%2Fwavefront
+[wavefront-hacs]: https://my.home-assistant.io/redirect/hacs_repository/?owner=justinmahood&repository=wavefront&category=integration
+[wavefront-integration]: https://my.home-assistant.io/redirect/config_flow_start/?domain=govee_h6870
 
 [Installation and automations](docs/HOME_ASSISTANT.md) · [App settings and ports](addon_h6870_engine/DOCS.md)
 
