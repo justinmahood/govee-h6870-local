@@ -94,11 +94,17 @@ def publish(version, branch):
     if not existing:
         git("push", "origin", f"{sha}:refs/tags/{tag}")
     gh = ["gh", "release", "-R", REPO]
-    if subprocess.run([*gh, "view", tag], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+    view = [*gh, "view", tag, "--json", "isDraft,isPrerelease,tagName"]
+    try:
+        status = json.loads(command(*view))
+    except subprocess.CalledProcessError:
         flags = ["--prerelease", "--latest=false"] if "b" in version else ["--latest"]
         notes = (APP / "CHANGELOG.md").read_text().split("\n## ", 1)[0].strip()
         print(command(*gh, "create", tag, "--verify-tag", "--title", f"Wavefront {version}",
                       "--notes", notes, "--generate-notes", *flags))
+        status = json.loads(command(*view))
+    if status != {"isDraft": False, "isPrerelease": "b" in version, "tagName": tag}:
+        raise ValueError("Expected a published GitHub release on the matching channel")
     return sha
 
 

@@ -58,6 +58,24 @@ class TestRelease(unittest.TestCase):
                 release.publish(version, branch)
         self.assertFalse(git("ls-remote", "--tags", "origin"))
 
+    def test_existing_draft_cannot_advance_the_store(self):
+        version = "999.0.0b1"
+        branch = f"codex/release-{version}"
+        release.prepare(version, "Preview", branch)
+        release.git("push", "origin", f"HEAD:refs/tags/v{version}")
+        real = release.command
+
+        def command(*args):
+            if args[0] == "git":
+                return real(*args)
+            if args[1] == "run":
+                return '[{"conclusion":"success"}]'
+            return '{"isDraft":true,"isPrerelease":true,"tagName":"v999.0.0b1"}'
+
+        with patch.object(release, "command", side_effect=command):
+            with self.assertRaisesRegex(ValueError, "published GitHub release"):
+                release.publish(version, branch)
+
     def test_beta_advances_to_final_and_never_rolls_back(self):
         git = release.git
         old = release.manifest_version("origin/main")
