@@ -212,6 +212,24 @@ class TestRuntimeDesigner(unittest.IsolatedAsyncioTestCase):
             await preview.configure({"live_output": False})
             self.assertEqual((await self.desk.snapshot())["mode"], "color")
 
+    async def test_preview_disconnect_cannot_revive_a_run_after_off_or_replace_a_new_color(self):
+        for replacement in (None, {"rgb": [70, 80, 90]}):
+            with self.subTest(replacement=replacement):
+                await self.desk.command(SOLID)
+                await self.desk.command({"effect": "3D: Rings"})
+                async with self.engine.designer() as preview:
+                    await preview.configure({"target": self.desk, "live_output": True})
+                    await anext(preview.frames())
+                    self.assertEqual((await self.desk.snapshot())["mode"], "designer")
+                    await self.desk.command({"on": False})
+                    if replacement:
+                        await self.desk.command(replacement)
+                current = await self.desk.snapshot()
+                self.assertIsNone(self.engine.manager.control.direct(self.device))
+                self.assertEqual(current["on"], bool(replacement))
+                if replacement:
+                    self.assertEqual(await self.desk.virtual_frame(), ((70, 80, 90),) * 2)
+
     async def test_switch_pause_and_disconnect_release_only_this_session(self):
         await self.desk.command(SOLID)
         await self.wall.command(SOLID)

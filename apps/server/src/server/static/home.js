@@ -45,6 +45,8 @@
   let reclaimedSession;
   function notice(message, session) {
     reclaimedSession = session;
+    get('notice').setAttribute('role', session ? 'status' : 'alert');
+    get('retry').hidden = !!session;
     get('notice').hidden = !message;
     get('notice').querySelector('span').textContent = message || '';
   }
@@ -505,12 +507,14 @@
       manage.hidden = !!take;
       const scope = choices.get(owner);
       if (scope && !take) manage.onclick = e => { e.preventDefault(); select(scope); };
-      const count = visitor.device_ids?.length || 1;
+      const deviceCount = visitor.device_ids?.length || 1;
+      const coverage = deviceCount > 1 ? ' (all ' + deviceCount + ' devices)' : '';
       note = take && visitor.execution === 'external_frames' ?
         'Take control to ignore incoming frames until the sender goes quiet for three seconds.' :
-        take && visitor.one_way ? 'Take control to ignore this audio feed until the stream ends.' :
-        take ? 'Take control to leave Music Assistant on ' + selected.name +
-        (count > 1 ? ' (all ' + count + ' lights)' : '') + '. Any active effect will resume if still running.' :
+        take && visitor.one_way ? 'Take control to ignore this audio feed on ' + selected.name + coverage +
+          ' until the stream ends.' :
+        take ? 'Take control to remove ' + selected.name + coverage +
+          ' from the Music Assistant group. An interrupted effect resumes if it’s still running.' :
         'Manage ' + (scope?.name || 'the full destination') + ' to take control.';
     }
     get('feedback').textContent = partial ? 'Preview only. This selection covers part of a device.' : note;

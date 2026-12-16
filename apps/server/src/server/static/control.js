@@ -18,5 +18,6 @@ function takeControlMessage(result) {
   if (result.error) return result.error;
   if (result.local === 'degraded') return 'Couldn’t restore ' + result.failed_members.join(', ') + '.';
   if (result.departure === 'unconfirmed') return 'You have control. Couldn’t confirm departure from Music Assistant.';
+  if (result.departure === 'confirmed') return 'You have control. The lights left the Music Assistant group.';
   return 'You have control.';
 }

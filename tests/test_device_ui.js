@@ -1149,15 +1149,18 @@ async function exerciseSharedControls() {
     await wait(() => !el('stop').disabled);
     check(writes.at(-1).body.stop_effect && writes.at(-1).body.if_control === 'run-1', 'Direct Stop');
     Object.assign(treeControls, {mode: 'music', control: {mode: 'external', owner_target_id: key,
+      device_ids: ['upper', 'lower'],
       actions: ['take_control'], guard: 'guard', control_session_id: 'owner', effect: '3D: Rings'}});
     refresh();
     await wait(() => el('stop').textContent === 'Take control');
     check(el('action').disabled, 'No replacement while Music Assistant owns the display');
+    check(el('feedback').textContent.includes('all 2 devices'), 'Count physical devices separately from pixels');
     el('stop').click();
     await wait(() => !el('stop').disabled);
     check(writes.at(-1).url === './api/control/take' && writes.at(-1).body.if_control === 'guard' &&
       writes.at(-1).body.control_session_id === 'owner' && writes.at(-1).body.target_id === key, 'Guarded reclaim');
     check(!el('notice').hidden && el('notice').textContent.includes('confirm departure'), 'Report the leave outcome');
+    check(el('retry').hidden && el('notice').getAttribute('role') === 'status', 'Local success must not prompt a reload');
     treeControls.control.control_session_id = 'reselected';
     refresh();
     await wait(() => el('notice').hidden);

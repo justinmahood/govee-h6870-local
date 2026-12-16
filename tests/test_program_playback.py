@@ -88,8 +88,8 @@ class TestProgramPlayback(unittest.IsolatedAsyncioTestCase):
             else:
                 self.assertEqual(await target.virtual_frame(), expected)
 
-    async def interrupt(self):
-        await self.room(strip=True)
+    async def interrupt(self, *, strip=True):
+        await self.room(strip=strip)
         saved = await self.engine.save_space({"name": "Room", **self.selection}, revision=self.plan.revision)
         self.plan = await self.engine.compile_space(self.selection)
         self.room_id = "space:" + saved["space_id"]
@@ -114,7 +114,13 @@ class TestProgramPlayback(unittest.IsolatedAsyncioTestCase):
         return channel
 
     async def test_reclaim_mid_show_keeps_original_time_and_device_returns(self):
-        channel = await self.interrupt()
+        await self.check_mid_show_reclaim(strip=True)
+
+    async def test_reclaim_mid_show_with_one_pixel_spot(self):
+        await self.check_mid_show_reclaim(strip=False)
+
+    async def check_mid_show_reclaim(self, *, strip):
+        channel = await self.interrupt(strip=strip)
         owner = channel.status()["control"]
         await self.spot.command({"brightness": 40})
         self.levels[-1] = 40

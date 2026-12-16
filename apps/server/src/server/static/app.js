@@ -173,8 +173,9 @@
   const lightCommands = createLightCommands({
     post: api,
     selected: () => targetApiBase(currentDev()),
-    showError(message) {
+    showMessage(message, reclaimed) {
       const alert = $('commandError');
+      alert.setAttribute('role', reclaimed ? 'status' : 'alert');
       if (alert.textContent !== message) alert.textContent = message;
       alert.hidden = !message;
     },

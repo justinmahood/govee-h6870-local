@@ -2,8 +2,12 @@
 
 // One status per live display. Only the latest request for a target
 // may update its controls, even after deleting and recreating that target.
-function createLightCommands({ post, selected, showError, restoreControls }) {
+function createLightCommands({ post, selected, showMessage, restoreControls }) {
   const statuses = new Map();
+
+  function display(status) {
+    showMessage(status?.message || '', !!status?.reclaimed);
+  }
 
   function updateTargets(bases, externalSession) {
     const active = new Set(bases);
@@ -13,12 +17,12 @@ function createLightCommands({ post, selected, showError, restoreControls }) {
     const base = selected();
     const status = statuses.get(base);
     if (externalSession && status?.reclaimed && status.reclaimed !== externalSession) statuses.delete(base);
-    showError(statuses.get(base)?.message || '');
+    display(statuses.get(base));
   }
 
   async function dispatch(data, base, take) {
     if (!base) return;
-    const status = { message: statuses.get(base)?.message };
+    const status = {};
     statuses.set(base, status);
     try {
       const result = await post(take ? './api/control/take' : `${base}/command`, data);
@@ -28,7 +32,7 @@ function createLightCommands({ post, selected, showError, restoreControls }) {
       status.message = 'The lighting engine did not return a valid response. Check the connection and try again.';
     }
     if (statuses.get(base) !== status || base !== selected()) return;
-    showError(status.message || '');
+    display(status);
     if (status.message && !take) restoreControls();
   }
 

@@ -15,7 +15,7 @@ function setup() {
   const commands = browser.createLightCommands({
     selected: () => view.selected,
     post: (path, data) => view.post(path, data),
-    showError: message => { view.alert = message; },
+    showMessage: (message, reclaimed) => { view.alert = message; view.reclaimed = reclaimed; },
     restoreControls: () => { view.brightness = 80; },
   });
   return { ...commands, view };
@@ -32,6 +32,7 @@ test('reclaim feedback survives a redraw but expires on reselection or a newer c
   await takeControl(data);
   updateTargets(['pair']);
   assert.match(view.alert, /confirm departure/);
+  assert.equal(view.reclaimed, true);
   updateTargets(['pair'], 'new-music');
   assert.equal(view.alert, '');
   let finish;
@@ -43,6 +44,7 @@ test('reclaim feedback survives a redraw but expires on reselection or a newer c
   await pending;
   updateTargets(['pair']);
   assert.equal(view.alert, 'Power failed');
+  assert.equal(view.reclaimed, false);
 });
 
 test('rejection restores the selected controls and retry clears the message', async () => {
