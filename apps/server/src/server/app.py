@@ -410,7 +410,7 @@ def create_app(
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
         except DisplayCommandError as exc:
-            return web.json_response({"error": str(exc), "members": exc.members}, status=502)
+            return web.json_response({"error": str(exc), **exc.details()}, status=502)
         except OSError:
             return web.json_response({"error": "Could not read the layout"}, status=500)
 
@@ -548,7 +548,7 @@ def create_app(
             return web.json_response({"error": str(exc)}, status=400)
         except DisplayCommandError as exc:
             _LOGGER.warning("Incomplete display command for %s: %s", key, exc)
-            return web.json_response({"error": str(exc), "members": exc.members}, status=502)
+            return web.json_response({"error": str(exc), **exc.details()}, status=502)
         except OSError as exc:
             _LOGGER.warning("Command failed for %s: %s", key, exc)
             return web.json_response({"error": f"Command failed for {key}"}, status=502)

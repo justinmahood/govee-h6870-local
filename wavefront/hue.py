@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import logging
 import math
@@ -35,6 +35,7 @@ class _WhiteRestore:
     mirek: int
     expected: LightState
     edited_brightness: bool
+    confirm_level: bool = False
 
     def matches(self, observed: LightState) -> bool:
         # Only a new brightness edit can be quantized by the Bridge.
@@ -135,7 +136,7 @@ class _HueDriver:
 
     def set_brightness(self, brightness: int) -> None:
         self._check_open()
-        self._pending_white = None
+        pending, self._pending_white = self._pending_white, None
         # A peer leaving can disconnect the shared transport before this
         # fixture closes. Its final RGB restore already includes brightness.
         streaming = self._stream.joined if isinstance(self._stream, FixtureStream) else self._stream.connected
@@ -144,6 +145,13 @@ class _HueDriver:
         else:
             level = brightness if self._readback else brightness * self._solid_value
             self._set_lights(brightness=min(100.0, max(0.1, level)))
+            # A dim just after Stop can also be swallowed by Entertainment.
+            # Only a changed level gives us a new value to verify. Keep the
+            # original deadline and require the next idle read to match.
+            if pending and (pending.confirm_level or round(pending.expected.brightness) != brightness):
+                pending.expected = replace(pending.expected, brightness=brightness)
+                pending.edited_brightness = pending.confirm_level = True
+                self._pending_white = pending
         self._brightness = brightness
 
     def set_rgb(self, rgb: RGB, *, brightness: int | None = None) -> None:
@@ -206,7 +214,7 @@ class _HueDriver:
         return restored
 
     def settle_stream_restore(self, reported: dict | None) -> None:
-        """Reassert only white temperature once, while the original target still holds."""
+        """Confirm native white once, only while the last requested state still holds."""
         pending = self._pending_white
         if pending is None:
             return
@@ -221,7 +229,10 @@ class _HueDriver:
             return
         self._pending_white = None
         try:
-            self._set_lights(mirek=pending.mirek, expected=observed)
+            if pending.confirm_level:
+                self._set_lights(mirek=pending.mirek, brightness=observed.brightness, expected=observed)
+            else:
+                self._set_lights(mirek=pending.mirek, expected=observed)
         except OSError:
             logging.getLogger(__name__).warning("Could not confirm Hue white temperature after playback")
 

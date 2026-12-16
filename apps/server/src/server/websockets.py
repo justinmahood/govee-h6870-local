@@ -379,7 +379,7 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
                                 except DisplayCommandError as exc:
                                     await send_json({
                                         "type": "error", "message": str(exc),
-                                        field: target_id, "members": exc.members,
+                                        field: target_id, **exc.details(),
                                     })
                                 except Exception as exc:
                                     await send_json({"type": "error", "message": str(exc)})

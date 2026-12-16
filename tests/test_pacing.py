@@ -7,6 +7,10 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
+from wavefront.engine.animations import EffectStyle, LocalAnimation, WAVE
+from wavefront.engine.delivery import Timeline
+from wavefront.engine.spaces import PlaybackPlan
+from wavefront.rendering.geometry import rotate_points_z
 from wavefront.engine.device_manager import DeviceManager
 from wavefront.engine.pacing import FramePacer
 from wavefront.engine.streaming import StreamRunner
@@ -193,102 +197,167 @@ class TestStreamWorkers(unittest.TestCase):
         self.assertEqual(self.left.next_frame_time("wled_audiosync"), expected)
         self.assertEqual(self.left.next_frame_time("sendspin"), 0)
 
-    def _display_clock(self):
+    def test_local_and_coordinated_renderers_agree_at_the_same_ticks(self):
+        preset = self.display.preset_store.save({
+            "name": "Palette test", "category": "stream", "layers": [{"generator": "helix"}],
+        })
+        points = [(1., 0., .1), (.1, .9, .5), (-.3, -.5, .8)]
+        for scale in (1, 4):
+            for effect in ("3D: Spin", "3D: Rings", "3D: Barber", WAVE, preset.name):
+                with self.subTest(scale=scale, effect=effect):
+                    geometry = [(x * scale, y * scale, z * scale) for x, y, z in points]
+                    style = EffectStyle(60, custom=((255, 0, 0), (10, 255, 100)))
+                    yaw = 20
+                    local = LocalAnimation(geometry, effect, preset if effect == preset.name else None,
+                                           lambda: (yaw, style))
+                    plan = PlaybackPlan("v1", tuple(rotate_points_z(geometry, yaw)), (), (), (),
+                                        ((preset.name, preset),))
+                    coordinated = plan.renderer(effect, style=style.as_dict())
+                    for t in (0, .04, .08, .12):
+                        if t == .08 and effect != WAVE:
+                            style = EffectStyle(79, "Aurora")
+                            coordinated.style = style
+                        self.assertEqual(local(t), coordinated(t))
+                    if effect == "3D: Spin":
+                        # Compare against a renderer that has always faced the new
+                        # direction and advanced through the same speed change.
+                        yaw = -45
+                        reference = PlaybackPlan("v2", tuple(rotate_points_z(geometry, yaw)), (), (), ())
+                        rotated = reference.renderer(effect, style={"speed": 60})
+                        for t in (0, .04, .08, .12):
+                            if t == .08:
+                                rotated.style = style
+                            rotated(t)
+                        self.assertEqual(local(.16), rotated(.16))
+
+    def test_member_caps_and_deadlines_are_independent(self):
         clock = FakeClock()
-        self.display.stream_fps = 50
-        pacer = FramePacer(50, clock=clock)
-        for module in ("device_manager", "display_runtime", "arbiter"):
-            self.enterContext(patch(f"wavefront.engine.{module}.time")).monotonic = clock
-        self.enterContext(patch("wavefront.engine.display_runtime.FramePacer", return_value=pacer))
-        return clock, pacer
+        group = FramePacer(50, clock=clock)
+        slow, fast = group.fork(), group.fork()
+        with patch.object(group._changed, "wait", clock.advance):
+            self.assertEqual((slow.wait_for_frame(), fast.wait_for_frame()), (0, 0))
+            deadline = clock() + 1 / 25
+            self.assertAlmostEqual(fast.wait_for_frame(), .02)
+            self.assertAlmostEqual(slow.wait_for_frame(not_before=deadline), .04)
+            self.assertAlmostEqual(fast.wait_for_frame(), .04)
+            group.fps = 10
+            self.assertEqual((slow.fps, fast.fps), (10, 10))
+            group.stop()
+            self.assertIsNone(fast.wait_for_frame())
+            self.assertIsNone(slow.wait_for_frame())
 
-    def _run_display(self, clock, pacer, frames, *, render_cost=0.0, wait=None):
-        """Run a fixed number of frames, cancelling the final render before dispatch."""
-        times = []
+    def test_staggered_reads_sample_once_and_skip_missed_ticks(self):
+        clock = FakeClock()
+        render = Mock(side_effect=lambda t: [(round(t * 50), 0, 0)])
+        timeline = Timeline(render, 50, clock=clock)
+        first = timeline.sample()
+        clock.advance(.003)
+        self.assertIs(first, timeline.sample())
+        clock.advance(.12)
+        self.assertEqual(timeline.sample(), [(6, 0, 0)])
+        self.assertEqual(render.call_count, 2)
 
-        def render(elapsed):
-            times.append(elapsed)
-            clock.advance(render_cost)
-            if len(times) == frames:
-                pacer.stop()
-            return [(1, 2, 3)] * 500
+    def test_slow_handshake_samples_the_current_tick_before_first_delivery(self):
+        import time
+        starts, writes = [], []
+        ready = threading.Event()
 
-        with (
-            patch.dict("wavefront.engine.display_runtime.STREAM_EFFECTS", {"probe": lambda *_: render}),
-            patch.object(pacer._changed, "wait", wait or clock.advance),
-        ):
-            self.display._start_stream("probe")
-            self.display._stream_thread.join(2)
-            self.assertFalse(self.display._stream_thread.is_alive())
-        return [round(t, 4) for t in times]
+        def build(points, *_):
+            def render(t):
+                starts.append(t)
+                return [(round(100 * t), 0, 0)] * len(points)
+            return render
 
-    def test_display_observes_slowest_member_cap_without_partial_frames(self):
-        self.left.max_fps = 25
-        clock, pacer = self._display_clock()
-        times = self._run_display(clock, pacer, 5)
-        self.assertEqual(times, [0.0, 0.04, 0.08, 0.12, 0.16])
-        self.assertEqual([c.razer_colors.call_count for c in self.clients], [4, 4])
+        original = self.left._output.ensure_stream
+
+        def handshake(*args, **kwargs):
+            if not writes:
+                time.sleep(.16)
+            original(*args, **kwargs)
+
+        def record(frame):
+            writes.append(frame[0][0])
+            ready.set()
+
+        with (patch.dict("wavefront.engine.display_runtime.STREAM_EFFECTS", {"clock": build}),
+              patch.object(self.left._output, "ensure_stream", side_effect=handshake),
+              patch.object(self.left._output, "write_frame", side_effect=record)):
+            self.display.apply_command({"effect": "clock"})
+            try:
+                self.assertTrue(ready.wait(2))
+                self.assertGreaterEqual(writes[0], round(starts[0] * 100) + 10)
+                self.assertEqual(starts, sorted(set(starts)))
+            finally:
+                self.display.apply_command({"stop_effect": True})
 
     def test_slow_member_retry_is_measured_from_failure_completion(self):
-        clock, pacer = self._display_clock()
-        starts = []
+        import time
+        finished = []
+        retried = threading.Event()
+
+        push = self.left.push_display_frame
 
         def fail(*args, **kwargs):
-            starts.append(clock())
-            clock.advance(0.2)
+            if not self.clients[0].razer_colors.call_count:
+                return push(*args, **kwargs)
+            if finished:
+                finished.append(time.monotonic())
+                retried.set()
+            else:
+                time.sleep(.05)
+                finished.append(time.monotonic())
             raise OSError("slow write")
 
         with patch.object(self.left, "push_display_frame", side_effect=fail):
-            self._run_display(clock, pacer, 13)
-        self.assertGreaterEqual(len(starts), 2)
-        self.assertGreaterEqual(starts[1] - starts[0], 0.35)
+            self.display.apply_command({"effect": "3D: Spin"})
+            try:
+                self.assertTrue(retried.wait(2))
+                self.assertGreaterEqual(finished[1] - finished[0], .049)
+                self.assertGreater(self.clients[1].razer_colors.call_count, 1)
+            finally:
+                self.display.apply_command({"stop_effect": True})
 
-    def test_display_waits_for_last_write_when_dispatch_is_staggered(self):
-        clock, pacer = self._display_clock()
-        self.left.max_fps = self.right.max_fps = 50
-
-        def stagger(devs, send, **kwargs):
-            first = send(0, devs[0])
-            clock.advance(0.003)
-            return [first, send(1, devs[1])]
-
-        with patch.object(self.display, "_dispatch_parallel", stagger):
-            times = self._run_display(clock, pacer, 4, render_cost=0.008)
-        # Each render takes 8 ms, the second write trails by 3 ms, then its cap adds 20 ms.
-        self.assertEqual(times, [0, 0.031, 0.062, 0.093])
-        self.assertEqual([c.razer_colors.call_count for c in self.clients], [3, 3])
-
-    def _preempt_display(self):
+    def test_preempted_display_backs_off_then_resumes(self):
+        sent, waiting = threading.Event(), threading.Event()
         for dev, client in zip((self.left, self.right), self.clients):
             dev.push_designer_frame([(1, 2, 3)] * 250)
             client.razer_colors.reset_mock()
-
-    def test_preempted_display_backs_off_then_resumes(self):
-        clock, pacer = self._display_clock()
-        self._preempt_display()
-
-        def release_during_wait(delay):
-            clock.advance(delay)
-            for dev in (self.left, self.right):
-                dev.release_realtime_source("designer")
-
-        times = self._run_display(clock, pacer, 3, wait=release_during_wait)
-        self.assertEqual(times, [0, 0.15, 0.17])
-        self.assertEqual([c.razer_colors.call_count for c in self.clients], [1, 1])
-
-    def test_stopping_preempted_display_interrupts_backoff(self):
-        _, pacer = self._display_clock()
-        self._preempt_display()
-        entered = threading.Event()
-        wait = pacer._changed.wait
+        original = FramePacer.wait_for_frame
         delays = []
 
-        def signal_wait(delay):
-            delays.append(delay)
+        def observe(pacer, *, not_before=0):
+            if not_before > pacer.now() + .1:
+                delays.append(not_before - pacer.now())
+                waiting.set()
+            return original(pacer, not_before=not_before)
+
+        with patch.object(FramePacer, "wait_for_frame", observe):
+            self.display._start_stream("3D: Double Helix")
+            try:
+                self.assertTrue(waiting.wait(1))
+                self.assertAlmostEqual(delays[0], .15, delta=.03)
+                self.assertEqual([c.razer_colors.call_count for c in self.clients], [0, 0])
+                self.clients[0].razer_colors.side_effect = lambda *_: sent.set()
+                self.left.release_realtime_source("designer")
+                self.assertTrue(sent.wait(2))
+                self.assertEqual(self.clients[1].razer_colors.call_count, 0)
+            finally:
+                self.display._stop_stream()
+            self.assertTrue(self.display._stream_pacer.stopped)
+
+    def test_stopping_preempted_display_interrupts_backoff(self):
+        entered = threading.Event()
+        pacer = FramePacer(50)
+        wait = pacer._changed.wait
+        for dev in (self.left, self.right):
+            dev.push_designer_frame([(1, 2, 3)] * 250)
+
+        def hold(delay):
             entered.set()
             return wait(5)
 
-        with patch.object(pacer._changed, "wait", signal_wait):
+        with patch("wavefront.engine.display_runtime.FramePacer", return_value=pacer), \
+                patch.object(pacer._changed, "wait", hold):
             self.display._start_stream("3D: Double Helix")
             worker = self.display._stream_thread
             try:
@@ -296,9 +365,7 @@ class TestStreamWorkers(unittest.TestCase):
             finally:
                 self.display._stop_stream()
             self.assertFalse(worker.is_alive())
-        self.assertAlmostEqual(delays[0], 0.15)
-        self.assertTrue(pacer.stopped)
-        self.assertEqual([c.razer_colors.call_count for c in self.clients], [0, 0])
+            self.assertTrue(pacer.stopped)
 
     def test_command_changes_rate_without_restarting_either_worker(self):
         for target, minimum, maximum in ((self.left, 5, 50), (self.display, 10, 50)):

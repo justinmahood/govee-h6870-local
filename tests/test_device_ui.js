@@ -31,6 +31,7 @@ function installTransport(failInfo) {
   window.fetch = async (url, options = {}) => {
     const reply = data => ({ ok: true, json: async () => data });
     if (url.endsWith('/map') || url.endsWith('/command')) controlPaths.push(decodeURIComponent(url));
+    if (url.endsWith('/command')) window.lastCommand = JSON.parse(options.body);
     if (url.endsWith('/api/displays') && new URLSearchParams(location.search).has('display')) {
       const row = {id: 'mantle', name: 'Mantle', kind: 'cloud', outputs: ['left', 'right'],
         points: [[-1, 0, 0.5], [1, 0, 0.5]]};
@@ -1502,6 +1503,17 @@ async function exerciseTargetLink() {
       byId('desGeoTag').textContent.includes('Joint 3D') &&
       chipIds.every(id => byId(id).querySelector('.selected')),
       'active badges or chips missing before removal');
+    check(byId('btnRecallSolid').hidden && byId('btnRetrySave').hidden, 'unexpected saved light controls');
+    socket.emit({ type: 'live_display_update', display: { ...tree, name: 'New Tree',
+      has_saved_solid: true, unsaved_preferences: 'prefs-1',
+      control: { guard: 'run-1', owner_target_id: tree.id, actions: ['stop'] } } });
+    check(!byId('btnRecallSolid').hidden && !byId('btnRetrySave').hidden, 'missing saved light controls');
+    byId('btnRecallSolid').click();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    check(lastCommand.recall_saved_solid && lastCommand.if_control === 'run-1', 'wrong recall guard');
+    byId('btnRetrySave').click();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    check(lastCommand.retry_save === 'prefs-1' && Object.keys(lastCommand).length === 1, 'save replayed a command');
 
     const previous = controlPaths.length;
     socket.emit({ type: 'live_displays_update', scope: 'assembly', live_displays: [] });

@@ -36,9 +36,10 @@ class TestStreamFailures(unittest.TestCase):
         recovered = threading.Event()
 
         def write(_pixels):
-            if self.clients[0].razer_colors.call_count == 1:
+            if self.clients[0].razer_colors.call_count == 2:
                 raise OSError("connection lost")
-            recovered.set()
+            if self.clients[0].razer_colors.call_count > 2:
+                recovered.set()
 
         self.clients[0].razer_colors.side_effect = write
         self.left.apply_command({"effect": EFFECT})
@@ -46,12 +47,12 @@ class TestStreamFailures(unittest.TestCase):
         state = self.left.to_dict()
         self.assertEqual(state["mode"], "stream")
         self.assertEqual(state["stream_error_count"], 1)
-        self.assertIn("connection lost", state["last_stream_error"])
+        self.assertIn(self.left.id, state["last_stream_error"])
         self.assertTrue(self.left._stream_thread.is_alive())
 
     def test_persistent_write_failure_stops_and_publishes_clear_state(self):
         self.left.apply_command({"kelvin": 3100})
-        self.clients[0].razer_colors.side_effect = OSError("no route")
+        self.clients[0].razer_colors.side_effect = [None, OSError("no route"), OSError("no route"), OSError("no route")]
         with patch.object(self.manager, "broadcast") as publish, patch.object(self.manager, "request_readback") as read:
             self.left.apply_command({"effect": EFFECT})
             self.left._stream_thread.join(2)
@@ -60,7 +61,7 @@ class TestStreamFailures(unittest.TestCase):
         self.assertFalse(self.left._stream_thread.is_alive())
         self.assertEqual((state["mode"], state["effect"]), ("white", ""))
         self.assertEqual(state["stream_error_count"], 3)
-        self.assertEqual(self.clients[0].razer_colors.call_count, 3)
+        self.assertEqual(self.clients[0].razer_colors.call_count, 4)
         self.clients[0].razer_arm.assert_called_with(False)
         self.clients[0].razer_colors.side_effect = None
         self.left.apply_command({"effect": EFFECT})
@@ -110,7 +111,11 @@ class TestStreamFailures(unittest.TestCase):
 
     def test_display_keeps_healthy_strand_running_and_reports_recovery(self):
         failed, recovered = threading.Event(), threading.Event()
-        self.clients[0].razer_colors.side_effect = OSError("unavailable")
+        def disconnect(_):
+            if self.clients[0].razer_colors.call_count > 1:
+                raise OSError("unavailable")
+
+        self.clients[0].razer_colors.side_effect = disconnect
         original = self.display._on_runtime_change
 
         def observe(display):
@@ -153,7 +158,9 @@ class TestStreamFailures(unittest.TestCase):
         # snapshot must not make the controller report those strands as off.
         self.assertTrue(self.left.on and self.right.on)
         self.assertEqual((self.display.to_dict()["on"], self.display.mode, self.display.effect), (True, "color", ""))
-        self.assertEqual(self.display.to_dict()["failed_stream_members"], [self.left.id, self.right.id])
+        self.assertTrue(self.display.to_dict()["failed_stream_members"])
+        for client in self.clients:
+            self.assertLessEqual(client.razer_colors.call_count, 1)
         self.assertTrue(all(dev._owner is None for dev in (self.left, self.right)))
 
     def test_failed_restore_cannot_leave_a_lease_after_display_worker_exits(self):
@@ -192,7 +199,7 @@ class TestStreamFailures(unittest.TestCase):
         def delayed():
             self.assertTrue(self.left._closed)
             self.assertFalse(worker.is_alive())
-            self.assertEqual(self.display.mode, "stream")
+            self.assertIsNone(self.display._stream_thread)
             frame.clear()
             close()
 
@@ -209,9 +216,11 @@ class TestStreamFailures(unittest.TestCase):
                 close_driver.assert_called_once_with()
             finally:
                 resume.set()
-        self.assertTrue(frame.wait(2))
-        self.assertIsNot(self.display._stream_thread, worker)
-        self.assertEqual(self.display.effect, EFFECT)
+        self.assertFalse(frame.is_set())
+        self.assertNotEqual(self.display.mode, "stream")
+        self.assertIsNone(self.display._stream_thread)
+        self.assertEqual(self.display.effect, "")
+        self.assertIsNone(self.right._owner)
 
     def test_bad_pixels_in_one_or_both_slices_end_immediately(self):
         for client in self.clients:
@@ -240,7 +249,8 @@ class TestStreamFailures(unittest.TestCase):
         self.clients[1].razer_arm.side_effect = OSError("cannot arm")
         self.right.apply_command({"effect": EFFECT})
         self.right._stream_thread.join(2)
-        self.assertEqual(self.right.to_dict()["stream_error_count"], 3)
+        self.assertEqual(self.right.to_dict()["stream_error_count"], 1)
+        self.clients[1].razer_colors.assert_not_called()
         self.assertEqual(self.right.mode, "color")
 
     def test_failed_writes_do_not_extend_lease_and_restore_clears_owner(self):

@@ -152,7 +152,9 @@ class TestRuntimePresets(unittest.IsolatedAsyncioTestCase):
                     await self.engine.save_preset({**self.draft, "name": name})
                 await asyncio.to_thread(manager.release_source, "sendspin")
                 self.assertIsNone(display._stream_thread)
-                self.assertEqual((await self.room.snapshot())["mode"], "color")
+                # The display was initially off. Neither the deleted preset
+                # nor the music that preempted it may leave the lamp on.
+                self.assertEqual((await self.room.snapshot())["mode"], "off")
                 self.assertIsNone(manager.devices["desk"]._owner)
 
     async def test_power_on_and_live_lease_do_not_restore_reused_name(self):
@@ -165,7 +167,7 @@ class TestRuntimePresets(unittest.IsolatedAsyncioTestCase):
                     await self.desk.command({"on": False})
                 else:
                     await asyncio.to_thread(device.push_designer_frame, [(1, 2, 3)] * 4)
-                    self.assertEqual(device._baseline["effect"], preset["name"])
+                    self.assertEqual(device._baseline["effect"], "")
                 await self.engine.delete_preset(preset["id"])
                 await self.engine.save_preset(preset)
                 if action == "off":
@@ -186,20 +188,29 @@ class TestRuntimePresets(unittest.IsolatedAsyncioTestCase):
             await self.engine.delete_preset(same_label["id"])
         self.assertEqual(device.effect, name)
 
-    async def test_display_renderer_updates_in_place(self):
+    async def test_playback_pins_preset_until_next_start(self):
         preset = (await self.engine.save_preset(self.draft))["preset"]
+        seen = []
         changed = threading.Event()
-        update = ComposedEffectRenderer.update_preset
+        render = ComposedEffectRenderer.render
 
-        def observe(renderer, new):
-            update(renderer, new)
-            if new.layers[0].generator == "gradient":
-                changed.set()
+        def observe(renderer, *args, **kwargs):
+            seen.append(renderer.preset.layers[0].generator)
+            changed.set()
+            return render(renderer, *args, **kwargs)
 
-        with patch.object(ComposedEffectRenderer, "update_preset", observe):
+        with patch.object(ComposedEffectRenderer, "render", observe):
             await self.room.command({"effect": preset["name"]})
-            await self.engine.save_preset({**preset, "layers": [{"generator": "gradient"}]})
             self.assertTrue(await asyncio.to_thread(changed.wait, 2))
+            await self.engine.save_preset({**preset, "layers": [{"generator": "gradient"}]})
+            changed.clear()
+            self.assertTrue(await asyncio.to_thread(changed.wait, 2))
+            self.assertEqual(set(seen), {"wave"})
+            await self.room.command({"stop_effect": True})
+            changed.clear()
+            await self.room.command({"effect": preset["name"]})
+            self.assertTrue(await asyncio.to_thread(changed.wait, 2))
+            self.assertEqual(seen[-1], "gradient")
 
     async def test_validation_and_foreign_loop(self):
         for layer in ({"opacity": "inf"}, {"modulators": [{"lfo_hz": "nan"}]}, {"params": {"speed": "nan"}}):

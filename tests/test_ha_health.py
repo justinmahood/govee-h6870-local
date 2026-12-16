@@ -472,12 +472,14 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
             for start_in_ha in (True, False):
                 await client.async_fetch_initial()
                 light = WavefrontLight(client, key)
+                if start_in_ha:
+                    await light.async_turn_on(effect="3D: Spin")
+                else:
+                    response = await web.post(path + "/live/command", json={"effect": "3D: Spin"})
+                    self.assertEqual(response.status, 200)
+                while not all(d.frame_source for d in engine.manager.ordered_devices()):
+                    await asyncio.sleep(.01)
                 with patch.object(upper, "write_frame", side_effect=OSError("offline")):
-                    if start_in_ha:
-                        await light.async_turn_on(effect="3D: Spin")
-                    else:
-                        response = await web.post(path + "/live/command", json={"effect": "3D: Spin"})
-                        self.assertEqual(response.status, 200)
                     while not (await tree.snapshot())["control"]["failed_members"]:
                         await asyncio.sleep(.01)
                     async with web.ws_connect("/ws") as ws:
@@ -557,7 +559,8 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
                 calls = [stack.enter_context(patch.object(output, name, wraps=getattr(output, name)))
                          for name in ("set_power", "set_brightness", "set_rgb", "ensure_stream", "write_frame")]
                 await _async_dispatch_targets(hass, unittest.mock.Mock(data={}), {"stop_effect": True})
-                self.assertEqual((await tree.snapshot())["mode"], "color")
+                self.assertEqual((await tree.snapshot())["mode"], "off")
+                self.assertFalse(any(d.on for d in engine.manager.ordered_devices()))
                 # HA still holds the first run's guard.
                 await tree.command({"effect": "3D: Rings"})
                 await _async_dispatch_targets(hass, unittest.mock.Mock(data={}), {"stop_effect": True})

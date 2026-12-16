@@ -9,10 +9,12 @@ import hashlib
 import json
 import math
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeVar
 
-from ..rendering import Point3D, RGB
+from ..rendering import Point3D
 from ..rendering.geometry import compose_unified_points, deinterleave, interleave, rotate_points_z
+
+_T = TypeVar("_T")
 
 if TYPE_CHECKING:
     from .device_manager import ManagedDevice
@@ -257,7 +259,7 @@ class DisplayLayoutSnapshot:
         for dev, indices in zip(self.devices, self.sample_indices):
             yield from reversed(indices) if dev.reverse else indices
 
-    def to_physical_frame(self, frame: list[RGB]) -> list[RGB]:
+    def to_physical_frame(self, frame: list[_T]) -> list[_T]:
         if self.output_map is not None:
             if (not self.sample_indices or len(frame) != len(self.output_map.points)
                     or tuple(map(len, self.sample_indices)) != self.sizes):

@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any, Callable
 
 from ..rendering import PALETTES, Point3D, RGB
 from ..rendering.composer import ComposedEffectRenderer, EffectPreset
-from ..rendering.geometry import effect_coordinates
+from ..rendering.geometry import effect_coordinates, rotate_points_z
 from ..rendering.spatial import STREAM_EFFECTS, traveling_wave
 from .commands import MAX_CUSTOM_COLORS, custom_color
+
+if TYPE_CHECKING:
+    from .device_manager import ManagedDevice
+    from .display_runtime import ManagedDisplay
 
 WAVE = "Wave · 1 m/s"
 # Keep the familiar first choices and include the rest of the stream registry.
@@ -52,6 +56,26 @@ class EffectStyle:
         return self.custom or PALETTES[self.palette]
 
 
+def apply_style(target: ManagedDisplay | ManagedDevice, cmd: dict[str, Any]) -> EffectStyle | None:
+    """Resolve a normalized command against the active style or the idle defaults."""
+    playing = target._stream_style if target.mode == "stream" else None
+    if cmd.get("on") is False or cmd.keys() & {"scene", "rgb", "kelvin", "stop_effect"}:
+        playing = None
+    if not playing and "effect" not in cmd and not cmd.keys() & {"custom_colors", "palette", "speed"}:
+        return None
+    default = playing or EffectStyle(target.speed, target.palette, tuple(map(tuple, target.custom_colors)))
+    colors = cmd.get("custom_colors", () if "palette" in cmd else default.custom)
+    style = EffectStyle(cmd.get("speed", default.speed), cmd.get("palette", default.palette), tuple(map(tuple, colors)))
+    if "effect" in cmd:
+        return style
+    if playing:
+        target._stream_style = style
+        return style
+    target.speed, target.palette = style.speed, style.palette
+    target.custom_colors = [list(c) for c in style.custom]
+    return None
+
+
 class Animation:
     """One stateful renderer. Stream callbacks read new settings without losing phase."""
 
@@ -61,6 +85,7 @@ class Animation:
         self.style = style
         self.speed_mps = speed_mps
         self.name = preset.name if preset else effect
+        self._geometry: list[Point3D] = []
         if effect == WAVE:
             speed = 1.0 if speed_mps is None else speed_mps
             if type(speed) not in (int, float) or not 0 < speed <= 100:
@@ -72,15 +97,39 @@ class Animation:
             raise ValueError("Only Wave takes a speed in meters per second")
         elif preset:
             composed = ComposedEffectRenderer(preset)
-            geometry = effect_coordinates(points)
+            self._geometry = geometry = effect_coordinates(points)
             self._render = lambda t: composed.render(
                 geometry, t, palette=self.style.colors, speed_pct=self.style.speed,
             )
         elif isinstance(effect, str) and effect in STREAM_EFFECTS:
-            geometry = list(points) if effect in ("3D: Spin", "3D: Rings") else effect_coordinates(points)
+            self._geometry = geometry = list(points) if effect in ("3D: Spin", "3D: Rings") else effect_coordinates(points)
             self._render = STREAM_EFFECTS[effect](geometry, lambda: self.style.speed, lambda: self.style.colors)
         else:
             raise ValueError("Unknown animation or outdated Designer preset. Refresh the effect list.")
 
+    def orient(self, points: list[Point3D], yaw: int) -> None:
+        """Keep the same renderer and time origin while updating its local coordinates."""
+        rotated = rotate_points_z(points, yaw)
+        self._geometry[:] = (rotated if self.effect in ("3D: Spin", "3D: Rings")
+                             else effect_coordinates(rotated))
+
     def __call__(self, t: float) -> list[RGB]:
         return self._render(t)
+
+
+class LocalAnimation:
+    """Pin the effect and layout. Apply live style and yaw on the next sampled tick."""
+
+    def __init__(self, points: list[Point3D], effect: str, preset: EffectPreset | None,
+                 controls: Callable[[], tuple[int, EffectStyle]]) -> None:
+        self._points = points
+        self._controls = controls
+        self._yaw, style = controls()
+        self.animation = Animation(tuple(rotate_points_z(points, self._yaw)), effect, style, preset=preset)
+
+    def __call__(self, t: float) -> list[RGB]:
+        yaw, self.animation.style = self._controls()
+        if yaw != self._yaw:
+            self.animation.orient(self._points, yaw)
+            self._yaw = yaw
+        return self.animation(t)

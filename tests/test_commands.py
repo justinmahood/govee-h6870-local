@@ -7,6 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from wavefront.devices import DeviceCapabilities
+from wavefront.engine.animations import EffectStyle
 from wavefront.engine.device_manager import DeviceManager
 from wavefront.engine import DisplayCommandError
 
@@ -126,7 +127,7 @@ class TestCommands(unittest.TestCase):
                                 client.set_color.assert_called_once_with(1, 2, 3, kelvin=0)
                         self.assertEqual(self.display.to_storage_dict()["state"]["mode"], mode)
 
-    def test_removing_running_preset_restores_rgb_after_adding_rgb_only_member(self):
+    def test_removing_running_preset_restores_each_member_after_adding_rgb_only_member(self):
         self.display.update_config(member_ids=[self.left.id])
         self.display.apply_command({"kelvin": 7000})
         store = self.manager.preset_store
@@ -136,14 +137,19 @@ class TestCommands(unittest.TestCase):
             wrote = threading.Event()
             self.clients[1].razer_colors.side_effect = lambda *_: wrote.set()
             self.display.update_config(member_ids=[self.left.id, self.right.id])
+            self.assertIsNone(self.display._stream_thread)
+            self.assertFalse(wrote.is_set())
+            self.clients[1].set_brightness.assert_not_called()
+            self.display.apply_command({"effect": preset.name})
             self.assertTrue(wrote.wait(2))
             store.delete(preset.id)
             self.manager.on_preset_deleted(preset.name)
             self.assertIsNone(self.display._stream_thread)
-            for target in (self.display, self.left, self.right):
-                self.assertEqual((target.mode, target.effect), ("color", ""))
-            for client in self.clients:
-                client.set_color.assert_called_with(*self.display.rgb, kelvin=0)
+            self.assertEqual((self.display.mode, self.display.effect), ("color", ""))
+            self.assertEqual((self.left.mode, self.left.kelvin), ("white", 7000))
+            self.assertEqual(self.right.mode, "color")
+            self.clients[0].set_color.assert_called_with(0, 0, 0, kelvin=7000)
+            self.clients[1].set_color.assert_called_with(*self.right.rgb, kelvin=0)
 
     def test_disjoint_white_is_rejected_before_any_display_write(self):
         with (
@@ -293,7 +299,8 @@ class TestCommands(unittest.TestCase):
         for target in (self.left, self.display):
             with patch.object(target, "_start_stream") as start:
                 target.apply_command({"effect": preset.id})
-                start.assert_called_once_with(preset.name, preset=preset)
+                start.assert_called_once_with(preset.name, preset=preset, style=EffectStyle(),
+                                              **({"wake": False} if target is self.display else {}))
                 target.apply_command({"scene": scene["label"]})
                 self.assertEqual(target.mode, "scene")
                 self.assertEqual(self.left.mode, "scene")
@@ -465,16 +472,15 @@ class TestCommands(unittest.TestCase):
                 self.left.apply_command({"effect": "3D: Rings"})
             self.assertEqual((self.left.on, self.left.mode, self.left.effect), (False, "off", ""))
             self.left._pre_off_mode, self.left._pre_off_effect = "stream", "3D: Rings"
-            with self.assertRaises(TimeoutError):
-                self.left.apply_command({"on": True})
-            self.assertEqual((self.left.on, self.left.mode, self.left.effect), (False, "off", ""))
+            self.left.apply_command({"on": True})
+            self.assertEqual((self.left.on, self.left.mode, self.left.effect), (True, "color", ""))
 
-    def test_partial_stream_start_reports_failure_and_animates_healthy_member(self):
+    def test_partial_brightness_failure_prevents_stream_start(self):
         wrote = threading.Event()
         self.clients[0].set_brightness.side_effect = OSError("no route")
         self.clients[1].razer_colors.side_effect = lambda *_: wrote.set()
         with (
-            self.assertLogs("wavefront.engine.display_runtime", level="WARNING") as logs,
+            self.assertLogs("wavefront.engine.member_commands", level="WARNING") as logs,
             patch.object(self.manager, "broadcast") as publish,
             self.assertRaises(DisplayCommandError) as caught,
         ):
@@ -484,10 +490,10 @@ class TestCommands(unittest.TestCase):
         self.assertEqual(caught.exception.members, {
             "succeeded": [self.right.id], "failed": [self.left.id], "skipped": [],
         })
-        self.assertTrue(any(c.args[0] == "live_display_update" and c.args[1]["display"]["mode"] == "stream"
-                            for c in publish.call_args_list))
-        self.assertTrue(wrote.wait(2))
-        self.assertTrue(self.display._stream_thread.is_alive())
+        self.assertFalse(any(c.args[0] == "live_display_update" and c.args[1]["display"]["mode"] == "stream"
+                             for c in publish.call_args_list))
+        self.assertFalse(wrote.is_set())
+        self.assertIsNone(self.display._stream_thread)
 
     def test_combined_brightness_and_scene_refresh_dispatches_once_per_member(self):
         scene = next(item for item in self.manager.catalog.scenes if item["customizable"])
@@ -516,7 +522,10 @@ class TestCommands(unittest.TestCase):
             self.assertNotEqual(dev.music_visualizer, preset.name)
             self.assertEqual(dev.mode, "color")
         store.save(preset.to_dict())
+        wrote = threading.Event()
+        self.clients[0].razer_colors.side_effect = lambda *_: wrote.set()
         self.display.apply_command({"effect": preset.name})
+        self.assertTrue(wrote.wait(2))
         store.delete(preset.id)
         with self.assertLogs("wavefront.engine.device_manager", level="WARNING"):
             self.manager.on_preset_deleted(preset.name)

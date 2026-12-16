@@ -72,9 +72,12 @@
               <span id="ownerDot" class="dot"></span>
               <span id="ownerLabel" class="owner-label">Waiting for device...</span>
             </span>
-            <button id="btnStopEffect" class="warn mini-btn" type="button" disabled title="Stop active stream or onboard scene and return to solid color">
+            <button id="btnStopEffect" class="warn mini-btn" type="button" disabled title="Stop the active effect and restore the lights">
               Stop
             </button>
+            <button id="btnRetrySave" class="warn mini-btn" type="button" hidden>Applied, could not save · Retry</button>
+            <button id="btnRecallSolid" class="mini-btn" type="button" hidden
+                    title="Apply this display’s last saved color and brightness to every member">Recall solid</button>
           </div>
 
           <div class="health-pills">

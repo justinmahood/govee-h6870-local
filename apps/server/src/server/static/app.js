@@ -186,7 +186,7 @@
     const target = currentDev();
     const control = target?.control;
     if (!base && control?.guard && control.owner_target_id === liveId(target) &&
-        ['effect', 'speed', 'palette', 'custom_colors', 'stop_effect'].some(key => key in data)) {
+        ['effect', 'speed', 'palette', 'custom_colors', 'stop_effect', 'recall_saved_solid'].some(key => key in data)) {
       data = { ...data, if_control: control.guard };
     }
     return lightCommands.send(data, base);
@@ -875,6 +875,7 @@
       $('btnPowerToggle').setAttribute('aria-pressed', 'false');
       $('powerLabel').textContent = 'OFF';
       $('btnStopEffect').disabled = true;
+      $('btnRecallSolid').hidden = true;
       $('btnExitScene').disabled = true;
       $('pillMapText').textContent = 'No display';
       $('pillMap').className = 'pill-btn';
@@ -882,6 +883,8 @@
       if ($('desGeoTag')) $('desGeoTag').textContent = 'No display';
       const talkBadge = $('talkStatusBadge');
       if (talkBadge) talkBadge.style.display = 'none';
+      $('btnRecallSolid').hidden = true;
+      $('btnRetrySave').hidden = true;
       $('syncSourceHint').textContent = '';
       $('paletteStudio')?.classList.remove('active-type5');
       ['streamChips', 'paletteChips', 'musicChips', 'syncSourceGroup', 'sceneList'].forEach(id => {
@@ -917,6 +920,8 @@
     $('ownerDot').className = 'dot' + (mInfo.dot ? ' ' + mInfo.dot : '');
 
     const canStop = d.control?.actions.includes('stop');
+    $('btnRecallSolid').hidden = !d.has_saved_solid;
+    $('btnRetrySave').hidden = !d.unsaved_preferences;
     $('btnStopEffect').disabled = !canStop && d.mode !== 'designer';
     $('btnExitScene').disabled = !canStop || d.mode !== 'scene';
     if (d.control?.failed_members?.length) {
@@ -1235,6 +1240,11 @@
       sendCmd({ stop_effect: true });
     }
   };
+  $('btnRetrySave').onclick = () => {
+    const token = currentDev()?.unsaved_preferences;
+    if (token) sendCmd({ retry_save: token });
+  };
+  $('btnRecallSolid').onclick = () => sendCmd({ recall_saved_solid: true });
   $('btnExitScene').onclick = () => sendCmd({ stop_effect: true });
 
   $('rngBri').oninput = e => { $('lblBri').textContent = e.target.value + '%'; };

@@ -16,6 +16,7 @@ from .pacing import FramePacer
 from .placement import LayoutConflictError
 
 if TYPE_CHECKING:
+    from .animations import EffectStyle
     from .device_manager import ManagedDevice
     from .display_runtime import ManagedDisplay
     from .playback import _Session
@@ -66,6 +67,19 @@ class ControlCoordinator:
         self._runs: dict[ManagedDevice, Run] = {}
         self._busy: set[ManagedDevice] = set()
         self._stopping: set[Run] = set()
+        self._pending: set[ManagedDevice] = set()
+
+    def fence(self, devices: set[ManagedDevice]) -> None:
+        with self._lock:
+            self._pending.update(devices)
+
+    def unfence(self, device: ManagedDevice) -> None:
+        with self._lock:
+            self._pending.discard(device)
+
+    def pending(self, device: ManagedDevice) -> bool:
+        with self._lock:
+            return device in self._pending
 
     @contextmanager
     def transition(self, devices: list[ManagedDevice]) -> Iterator[tuple[Run, ...]]:
@@ -74,7 +88,7 @@ class ControlCoordinator:
             scope = set(devices)
             for run in runs:
                 scope.update(run.devices)
-            if self._busy.intersection(scope):
+            if self._busy.intersection(scope) or self._pending.intersection(scope):
                 raise LayoutConflictError("Another command is changing these lights")
             self._busy.update(scope)
         try:
@@ -93,7 +107,7 @@ class ControlCoordinator:
                 if not run.target_id or not run.target_id.startswith(("device:", "display:")):
                     continue
                 key = (run.target_id, run.key)
-                if key not in keys or self._busy.intersection(run.devices):
+                if key not in keys or (self._busy | self._pending).intersection(run.devices):
                     continue
                 if run.kind == "playback" and not run.worker.playback.complete:
                     continue
@@ -134,12 +148,26 @@ class ControlCoordinator:
                 payload: dict[str, Any], check_registered: Callable[[], None]) -> dict[str, Any]:
         """Validate on the original registration, drain peers, then recheck before writing."""
         assembled = target_id.startswith("display:")
+        # Do not wait on a state lock held by a timed-out driver.
+        if not assembled and self.pending(target):
+            raise LayoutConflictError("A previous write is still in progress")
         payload = payload.copy()
         guarded = "if_control" in payload
         expected = payload.pop("if_control", None)
         with target._state_lock:
             check_registered()
             devices = target.members() if assembled else [target]
+            if "retry_save" in payload:
+                if not assembled or guarded or len(payload) != 1 or not isinstance(payload["retry_save"], str):
+                    raise ValueError("Use retry_save alone on an assembled display")
+                if payload["retry_save"] != target.unsaved_preferences:
+                    raise LayoutConflictError("Settings changed. Refresh before retrying.")
+                target._on_change(target)
+                return deepcopy(target.to_dict())
+            if "recall_saved_solid" in payload:
+                if not assembled or len(payload) != 1 or payload["recall_saved_solid"] is not True:
+                    raise ValueError("Use recall_saved_solid alone on an assembled display")
+                payload = target.recall_saved_solid()
             cmd = normalize_command(payload, catalog=target.catalog, presets=target.preset_store,
                                     sync_source=target.sync_source,
                                     capabilities=DeviceCapabilities.combined([d.capabilities for d in devices]))
@@ -204,7 +232,7 @@ class ControlCoordinator:
             if run.kind == "scene" or key is None:
                 continue
             for d in run.devices:
-                if d in devices and d._owner == key:
+                if d in devices and not self.pending(d) and d._owner == key:
                     if power_off:
                         # Never compensate a failed Off by powering the lamp on.
                         d.discard_stream(key)
@@ -219,7 +247,7 @@ class ControlCoordinator:
         pacer = owner._stream_pacer if kind == "stream" else None
         run = Run(key, target_id, tuple(binding or devices), owner, kind, pacer)
         with self._lock:
-            if kind == "playback" and self._busy.intersection(devices):
+            if kind == "playback" and (self._busy | self._pending).intersection(devices):
                 raise LayoutConflictError("Another command is changing these lights")
             if kind != "scene" and any(
                 (prior := self._runs.get(d)) and prior.kind != "scene" and prior.worker is not owner
@@ -264,7 +292,8 @@ class ControlCoordinator:
             rows.append({**row, "device_ids": [d.id for d in members]})
         return rows
 
-    def view(self, target_id: str, devices: list[ManagedDevice]) -> dict[str, Any]:
+    def view(self, target_id: str, devices: list[ManagedDevice]) -> tuple[dict[str, Any], EffectStyle | None]:
+        """Use the owner's style even before the last output acquires its first lease."""
         with self._lock:
             registrations = {d: self._runs[d] for d in devices if d in self._runs}
             runs = set(registrations.values())
@@ -272,14 +301,19 @@ class ControlCoordinator:
         if len(runs) != 1:
             if runs:
                 return {"mode": "mixed", "actions": [],
-                        "owners": sorted({r.target_id for r in runs if r.target_id})}
-            return {"mode": "idle", "actions": []}
+                        "owners": sorted({r.target_id for r in runs if r.target_id})}, None
+            return {"mode": "idle", "actions": []}, None
         run, = runs
         if not run.foreground():
             # effective_controls describes the current input from its lease.
-            return {"mode": "idle", "actions": [], "suspended_playback_id": run.key}
+            return {"mode": "idle", "actions": [], "suspended_playback_id": run.key}, None
         owned = run.matches(target_id, devices)
-        return self._describe(run, owned, stopping, list(registrations))
+        style = None
+        if owned and run.kind == "playback":
+            style = run.worker.playback.settings.style
+        elif owned and run.kind == "stream":
+            style = run.worker._stream_style
+        return self._describe(run, owned, stopping, list(registrations)), style
 
     @staticmethod
     def _describe(run: Run, owned: bool, stopping: bool, members: list[ManagedDevice]) -> dict[str, Any]:

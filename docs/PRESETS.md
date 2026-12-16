@@ -18,6 +18,8 @@ Try [a small preset you can import](EXTENDING.md#build-an-effect-in-designer). F
 4. Give the preset a unique name and choose its category. **Save Preset** stores it. **Save & Apply** also starts a stream for a stream or dual-purpose preset. For a music-only preset it selects the visualizer, which needs [live audio](USER_GUIDE.md#choose-a-live-input).
 5. To share a preset, use **Export** to copy the JSON. On the other engine, choose **Import**, paste it, review the preview and save it.
 
+A running animation keeps the preset it started with. **Save Preset** updates the next start. Use **Save & Apply** to play your edits now.
+
 To audition edits on the lights before saving, power on the target and enable **Send Live to Tree**. Turn that option off again to release the output. To make a copy of a saved effect, export it and import it as a new draft before renaming it. Changing the name of an existing preset and saving it updates that preset in place.
 
 | Designer category | JSON value | Where to use it |

@@ -209,20 +209,9 @@ class TestWledRuntime(unittest.IsolatedAsyncioTestCase):
             read.assert_awaited_once_with()
             self.assertIsNone(self.wled._pending_poll)
 
-    async def test_poll_waiting_on_one_strand_does_not_block_pixels_on_another(self):
+    async def test_poll_and_unrelated_pixels_proceed_while_a_driver_is_blocked(self):
         entered, resume = threading.Event(), threading.Event()
         original = self.panel.set_brightness
-        bar = self.engine.manager.devices["bar"]
-        lock = bar._state_lock
-        waiting = threading.Event()
-
-        class ObservedLock:
-            def __enter__(self):
-                waiting.set()
-                lock.acquire()
-
-            def __exit__(self, *args):
-                lock.release()
 
         def blocked(level):
             entered.set()
@@ -236,17 +225,15 @@ class TestWledRuntime(unittest.IsolatedAsyncioTestCase):
                 change = asyncio.create_task(self.bar.command({"brightness": 50}))
                 try:
                     self.assertTrue(await asyncio.to_thread(entered.wait, 2))
-                    with patch.object(bar, "_state_lock", ObservedLock()):
-                        poll = asyncio.create_task(self.get("/json/state"))
-                        async with asyncio.timeout(2):
-                            self.assertTrue(await asyncio.to_thread(waiting.wait, 1))
-                            await asyncio.to_thread(pixels.push_from_thread, desk, [(56, 40, 12)] * 7)
-                            self.assertEqual(await self.desk.virtual_frame(), ((56, 40, 12),) * 7)
-                            self.assertFalse(poll.done())
+                    async with asyncio.timeout(2):
+                        pending = await self.get("/json/state")
+                        self.assertEqual(pending["seg"][1]["bri"], 255)
+                        await asyncio.to_thread(pixels.push_from_thread, desk, [(56, 40, 12)] * 7)
+                        self.assertEqual(await self.desk.virtual_frame(), ((56, 40, 12),) * 7)
                 finally:
                     resume.set()
                 await change
-                self.assertEqual((await poll)["seg"][1]["bri"], 128)
+                self.assertEqual((await self.get("/json/state"))["seg"][1]["bri"], 128)
 
     async def post(self, body, status=200, path="/json/state"):
         async with self.client.post(path, json=body) as response:

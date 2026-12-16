@@ -14,26 +14,28 @@ from typing import TYPE_CHECKING, Any, Callable
 from .._legacy_calibration import calibration_layout_for
 from ..devices import DeviceCapabilities
 from ..effects.calibration import triangulate_captures
-from ..rendering import PALETTES, Point3D, RGB
+from ..rendering import PALETTES, Frame, Point3D, RGB
 from ..rendering.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
-from ..rendering.composer import ComposedEffectRenderer, EffectPreset
+from ..rendering.composer import EffectPreset
 from ..rendering.geometry import (
     normalize_yaw_deg,
     pixel_spans,
-    rotate_points_z,
 )
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
-from .animations import EffectStyle
+from . import member_commands
+from .member_commands import DisplayCommandError
+from .animations import EffectStyle, LocalAnimation, apply_style
 from .arbiter import SYNC_POLICIES, FrameSource
 from .camera_map import CalibrationConflictError, camera_metadata, decode_camera_map, encode_layouts, replay_path
 from .commands import MAX_CUSTOM_COLORS, normalize_command, resolve_stop
 from .config import atomic_write_json
+from .delivery import DirectSession, Output
 from .display_definition import DisplayLayoutSnapshot, DisplayDefinition, VALID_ARRANGEMENTS
 from .display_storage import saved_display_id
 from .pacing import FramePacer
 from .speech import SpeechOverride, new_speech_override, speech_mood
 from .sources import effective_controls
-from .streaming import FrameDeliveryError, StreamEvent, StreamRunner, StreamStatus
+from .streaming import StreamEvent, StreamRunner, StreamStatus
 
 if TYPE_CHECKING:
     from .device_manager import DeviceManager, ManagedDevice
@@ -73,19 +75,6 @@ def _saved_rgb(raw: Any) -> list[int] | None:
         return None
 
 
-class DisplayCommandError(OSError):
-    """At least one member did not complete a manual display command."""
-
-    def __init__(self, members: dict[str, list[str]]) -> None:
-        self.members = members
-        problems = []
-        if members["failed"]:
-            problems.append("Failed on " + ", ".join(members["failed"]))
-        if members["skipped"]:
-            problems.append("Skipped " + ", ".join(members["skipped"]))
-        super().__init__(". ".join(problems) or "No members available")
-
-
 def _sizes(devs: list[ManagedDevice]) -> tuple[int, ...]:
     return tuple(d.capabilities.pixel_count for d in devs)
 
@@ -123,7 +112,6 @@ class DisplayEdit:
 
     definition: DisplayDefinition
     previous_members: list[ManagedDevice] | None
-    rebuild: bool
 
 
 class ManagedDisplay:
@@ -151,10 +139,13 @@ class ManagedDisplay:
         # Member writers can run in parallel while the display lock is held.
         # Signal a refresh without entering that lock or doing controller I/O.
         self._members_changed = threading.Event()
+        self.unsaved_preferences: str | None = None
         self._state_lock = threading.RLock()
+        self._published_state: dict[str, Any] | None = None
         self._closed: bool = False
         self._stream_thread: threading.Thread | None = None
         self._stream_status = StreamStatus()
+        self._stream_style: EffectStyle | None = None
         self._executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix=f"display-{self.id[:8]}")
         self._music_engines: dict[str, MusicEffectEngine] = {}
 
@@ -174,6 +165,9 @@ class ManagedDisplay:
                 self.effect = scene["label"]
         self._last_solid_mode = "white" if st.get("last_solid_mode", mode) == "white" else "color"
         self.brightness = _saved_int(st.get("brightness"), 100, 1, 100)
+        # A whole-display solid can be recalled separately from stopping a run.
+        solid_level = st.get("solid_brightness", self.brightness if mode in ("color", "white") else None)
+        self._solid_brightness = solid_level if type(solid_level) is int and 1 <= solid_level <= 100 else None
         self.rgb = _saved_rgb(st.get("rgb")) or [255, 180, 100]
         caps = self._control_capabilities(self.members())
         # Keep the saved preference when the current members lack a shared
@@ -360,11 +354,14 @@ class ManagedDisplay:
         with self._state_lock:
             self._stream_pacer.fps = max(10, min(50, int(value)))
 
-    def _stop_stream(self) -> None:
+    def _stop_stream(self, *, deadline: float | None = None) -> None:
         if self._stream_thread and self._stream_thread.is_alive():
             self._stream_pacer.stop()
-            self._stream_thread.join(timeout=1.5)
+            # Leave time to dispatch restoration even if a writer is still in I/O.
+            timeout = 1.5 if deadline is None else max(0, deadline - time.monotonic()) / 2
+            self._stream_thread.join(timeout=timeout)
         self._stream_thread = None
+        self._stream_style = None
         self._control.retire(self)
 
     def yield_stream(self, *, release_members: set[str] | None = None) -> bool:
@@ -416,31 +413,26 @@ class ManagedDisplay:
         if release_stream or sessions:
             self._dispatch_parallel(targets, _rel)
 
-    def _start_stream(self, effect_name: str, *, preset: EffectPreset | None = None) -> None:
+    def _start_stream(self, effect_name: str, *, preset: EffectPreset | None = None,
+                      wake: bool = False, style: EffectStyle | None = None) -> None:
         self._stop_stream()
         layout = self.layout_snapshot()
         devs = layout.devices
         if not devs:
             return
         spans = pixel_spans(layout.sizes)
-        base_pts = layout.base_render_points()
-        last_yaw = self.front_yaw_deg
-        pts = rotate_points_z(base_pts, last_yaw)
-        if effect_name in STREAM_EFFECTS:
-            renderer = STREAM_EFFECTS[effect_name](pts, lambda: float(self.speed), self.active_palette_rgb)
-        else:
-            preset = preset or self.preset_store.find_by_name(effect_name)
-            if preset is None or preset.category not in ("stream", "both"):
-                raise ValueError(f"Unknown stream effect or custom preset: {effect_name}")
-            composed = ComposedEffectRenderer(preset)
+        # Compile the scatter once. Both direct and coordinated writers
+        # gather from a shared logical frame via their pinned slot lists.
+        slots = layout.to_physical_frame(list(range(spans[-1].stop)))
 
-            def renderer(t: float) -> list[RGB]:
-                latest = self.preset_store.get(preset.id)
-                if (latest is not None and latest is not composed.preset and latest.name == effect_name
-                        and latest.category in ("stream", "both")):
-                    composed.update_preset(latest)
-                return composed.render(pts, t, palette=self.active_palette_rgb(), speed_pct=float(self.speed))
+        def controls() -> tuple[int, EffectStyle]:
+            return self.front_yaw_deg, self._stream_style or style
 
+        style = style or EffectStyle(self.speed, self.palette, tuple(map(tuple, self.custom_colors)))
+        self._stream_style = style
+        if effect_name not in STREAM_EFFECTS and preset is None:
+            preset = self.preset_store.find_by_name(effect_name)
+        renderer = LocalAnimation(layout.base_render_points(), effect_name, preset, controls)
         pacer = self._stream_pacer = FramePacer(self.stream_fps)
         request = FrameSource("stream", self.display_id, self.display_id, override="stream",
                               cancelled=lambda: pacer.stopped)
@@ -450,6 +442,7 @@ class ManagedDisplay:
             if self._closed or self._stream_pacer is not pacer:
                 return
             if event != "running":
+                self._stream_style = None
                 self._control.retire(self)
                 # Only retire this stream. A live source may still be driving
                 # the same display and must keep its independent lease.
@@ -466,90 +459,49 @@ class ManagedDisplay:
                         self._restore_mode((any_on, self._last_solid_mode, ""))
             self._on_runtime_change(self)
 
-        retry_after: dict[str, float] = {}
-
-        def step(elapsed: float) -> float | None:
-            nonlocal last_yaw, layout, base_pts, request
-            cur_devs = self.members()
-            if self._closed or cur_devs != devs or spans[-1].stop != len(pts):
-                # Inventory edits own the next worker and its state. This
-                # worker must not publish a manual override while they run.
-                pacer.stop()
-                return None
-            cur_yaw = self.front_yaw_deg
-            # Position lists are replaced atomically. Recompose only on an
-            # edit and keep the running stream, channel routing and phase.
-            changed = any(d.points_3d is not old for d, old in zip(devs, layout.member_points))
-            if changed:
-                layout = replace(layout, member_points=[d.points_3d for d in devs])
-                base_pts = layout.base_render_points()
-            if changed or cur_yaw != last_yaw:
-                pts[:] = rotate_points_z(base_pts, cur_yaw)
-                last_yaw = cur_yaw
-            style = EffectStyle(self.speed, self.palette, tuple(tuple(c) for c in self.custom_colors))
+        def render(elapsed: float) -> list[RGB]:
+            nonlocal request
+            colors = renderer(elapsed)
+            if len(colors) != spans[-1].stop:
+                raise ValueError(f"Expected {spans[-1].stop} pixels, got {len(colors)}")
+            style = renderer.animation.style
             if request.direct_style != style:
                 request = replace(request, direct_style=style)
-            frame = layout.to_physical_frame(renderer(elapsed))
-            if pacer.stopped or self._closed:
+            return colors
+
+        def send(output: Output, sample: Callable[[], Frame]) -> float | None:
+            if self._closed or self.members() != devs:
+                pacer.stop()
                 return None
-            if len(frame) != len(pts):
-                raise ValueError(f"Expected {len(pts)} pixels, got {len(frame)}")
-            now = pacer.now()
-
-            def _send(idx: int, d: ManagedDevice) -> bool:
-                if pacer.stopped or self._closed or now < retry_after.get(d.id, 0):
-                    return False
-                chunk = frame[spans[idx]]
-                return d.push_display_frame(chunk, source=request, mode="stream", label=label)
-
-            # False means preemption or backoff. Dispatch returns None for a
-            # failed call. A failed member never shifts another member's slice.
-            accepted = self._dispatch_parallel(cur_devs, _send, recoverable=OSError)
-            failed = tuple(
-                d.id for d, ok in zip(cur_devs, accepted)
-                if ok is None or now < retry_after.get(d.id, 0)
-            )
-            if not any(accepted):
-                if any(d.id not in failed and not d._closed and not d._manual_off and d._owner is not None
-                       for d in cur_devs):
-                    runner.report_members(failed)
-                    return pacer.now() + 0.15
-                if failed:
-                    retry_after.clear()
-                    raise FrameDeliveryError(failed)
+            device = output.device
+            # Prepare the tick before acquiring the device lock. Re-sample
+            # after a slow handshake so this output skips missed frames.
+            sample()
+            if pacer.stopped:
                 return None
-            for dev, ok in zip(cur_devs, accepted):
-                if ok is None:
-                    retry_after[dev.id] = pacer.now() + 0.15
-                elif ok:
-                    retry_after.pop(dev.id, None)
-            runner.report_members(failed)
-            # Wait for the last member to be ready to avoid partial frames.
-            return max(d.next_frame_time(request.session_id) for d in cur_devs)
+            if device.push_display_frame(sample, source=request, mode="stream", label=label,
+                                         wake_revision=output.revision if wake else None):
+                output.sent = True
+                return device.next_frame_time(request.session_id)
+            if not device._closed and not device._manual_off and device._owner is not None:
+                return pacer.now() + 0.15
+            return None
 
+        outputs = [Output(d, d._control_revision, pacer.fork(), slots[span])
+                   for d, span in zip(devs, spans, strict=True)]
         runner = StreamRunner(pacer, self._state_lock, publish)
-        self._stream_status = runner.status
-        self._stream_thread = threading.Thread(target=runner.run, args=(step,), name=f"display-stream-{self.id}", daemon=True)
-        self._control.register(self, devs, self.display_id, "stream")
-        try:
-            self._stream_thread.start()
-        except RuntimeError:
-            self._control.retire(self)
-            raise
+        DirectSession(render, outputs, runner, send).start(self, self.display_id)
 
     def _dispatch_command(
         self, devs: list[ManagedDevice], payload: dict[str, Any],
     ) -> dict[str, list[str]]:
-        """Collect display-ordered outcomes. Only the manual command path uses these semantics."""
-        results = self._dispatch_parallel(
-            devs, lambda _i, d: d.apply_member_command(payload), log_level=logging.WARNING
-        )
-        outcomes = {d.id: result for d, result in zip(devs, results)}
-        return {
-            "succeeded": [mid for mid in self.member_ids if outcomes.get(mid) is True],
-            "failed": [mid for mid in self.member_ids if mid in outcomes and outcomes[mid] is None],
-            "skipped": [mid for mid in self.member_ids if outcomes.get(mid, False) is False],
-        }
+        return member_commands.dispatch(self._manager, devs, lambda d: d.apply_member_command(payload))
+
+    def recall_saved_solid(self) -> dict[str, Any]:
+        if self._solid_brightness is None:
+            raise ValueError("Set a display color before recalling it")
+        color = {"kelvin": self.kelvin} if self._last_solid_mode == "white" else {"rgb": list(self.rgb)}
+        return {**color, "brightness": self._solid_brightness}
 
     def _scene_command(self, label: str, brightness: int) -> dict[str, Any]:
         payload = {"scene": label, "brightness": brightness, "speed": self.speed}
@@ -580,17 +532,14 @@ class ManagedDisplay:
                 devs = [d for d in devs if self._control.owns(self, [d])]
             if not cmd:
                 return self.to_dict()
-            if "speed" in cmd:
-                self.speed = cmd["speed"]
+            style = apply_style(self, cmd)
+            if style and cmd.keys() <= {"speed", "palette", "custom_colors", "on"}:
+                self._on_runtime_change(self)
+                return self.to_dict()
             if "front_yaw_deg" in cmd:
                 self.front_yaw_deg = cmd["front_yaw_deg"]
             if "stream_fps" in cmd:
                 self.stream_fps = cmd["stream_fps"]
-            if "palette" in cmd:
-                self.palette = cmd["palette"]
-                self.custom_colors = []
-            if "custom_colors" in cmd:
-                self.custom_colors = cmd["custom_colors"]
             if "music_visualizer" in cmd:
                 self.music_visualizer = cmd["music_visualizer"]
             if "music_sensitivity" in cmd:
@@ -601,8 +550,31 @@ class ManagedDisplay:
                 self.sync_source = cmd["sync_source"]
                 self._drop_ineligible_music()
 
-            # Resolve one member command. Do not publish a new scene or start
-            # an animation unless at least one member completed the command.
+            if cmd.get("stop_effect") and self.mode == "stream":
+                # A direct animation owns leases, not a display-wide return color.
+                # Only restore devices that actually accepted this generation.
+                deadline = time.monotonic() + member_commands.COMMAND_TIMEOUT
+                self._stop_stream(deadline=deadline)
+
+                def restore(device: ManagedDevice) -> bool:
+                    device.release_realtime_source(self.display_id)
+                    return True
+
+                try:
+                    outcomes = member_commands.dispatch(self._manager, devs, restore, deadline=deadline)
+                finally:
+                    mode = self._manual_state if self._manual_state[0] else (
+                        any(d.on for d in devs), self._last_solid_mode, "")
+                    self._restore_mode(mode, capabilities)
+                    self._on_runtime_change(self)
+                if outcomes["failed"] or outcomes["skipped"]:
+                    raise DisplayCommandError(outcomes)
+                if "brightness" not in cmd:
+                    return self.to_dict()
+                del cmd["stop_effect"]
+
+            # Resolve one member command. An explicit level still requires a
+            # successful write before admission.
             # Control can dim the members directly, including during coordinated
             # playback. Keep their shared level across Stop and the next start.
             # Only fall back to the saved display level for mixed or missing levels.
@@ -627,7 +599,15 @@ class ManagedDisplay:
                 payload = {"on": False}
                 next_state = (False, "off", "")
             elif "effect" in cmd:
-                payload = {"on": True, "brightness": brightness}
+                # Let each output capture its own baseline before its first
+                # write. Never pre-wake or normalize a mixed display.
+                if "brightness" not in cmd:
+                    self._restore_mode((True, "stream", cmd["effect"]), capabilities)
+                    self._start_stream(self.effect, preset=cmd.get("stream_preset"),
+                                       wake=bool(cmd.get("on")), style=style)
+                    self._on_runtime_change(self)
+                    return self.to_dict()
+                payload = {"brightness": brightness}
                 next_state = (True, "stream", cmd["effect"])
             elif "scene" in cmd:
                 label = cmd["scene"]["label"]
@@ -669,18 +649,21 @@ class ManagedDisplay:
                 return self.to_dict()
 
             results = self._dispatch_command(devs, payload)
-            if scene_stop:
+            if not scene_stop:
                 addressed = {d.id for d in devs}
-                results["skipped"] = [mid for mid in results["skipped"] if mid in addressed]
+                results["skipped"] = [mid for mid in self.member_ids
+                                      if mid not in addressed or mid in results["skipped"]]
             if cmd.get("stop_effect") and results["failed"]:
                 for device in devs:
                     if device.id in results["failed"]:
                         device.discard_stream(self.display_id)
-            if not results["succeeded"]:
+            if not results["succeeded"] or ("effect" in cmd and (results["failed"] or results["skipped"])):
                 self._on_change(self)
                 raise DisplayCommandError(results)
 
             self.brightness = brightness
+            if "rgb" in cmd or "kelvin" in cmd:
+                self._solid_brightness = brightness
             if "scene" in payload:
                 applied = [d for d in devs if d.id in results["succeeded"]]
                 self._control.register(self, applied, self.display_id, "scene", binding=devs)
@@ -693,9 +676,8 @@ class ManagedDisplay:
                     self._last_solid_mode = "color"
                 self._restore_mode(next_state, capabilities)
                 if "effect" in cmd:
-                    self._start_stream(self.effect, preset=cmd.get("stream_preset"))
-                elif self.mode == "stream" and not (self._stream_thread and self._stream_thread.is_alive()):
-                    self._rebuild_stream()
+                    self._start_stream(self.effect, preset=cmd.get("stream_preset"),
+                                       wake=bool(cmd.get("on")), style=style)
 
             if self.mode in ("off", "color", "white", "scene"):
                 self._manual_state = (self.on, self.mode, self.effect)
@@ -908,7 +890,7 @@ class ManagedDisplay:
             return
         self._restore_music_baseline()
         if self.mode == "stream" and not (self._stream_thread and self._stream_thread.is_alive()):
-            self._rebuild_stream()
+            self._restore_mode(self._manual_state)
 
     def forget_stream_preset(self, name: str) -> None:
         """Retire a suspended renderer without releasing the current music session."""
@@ -1093,7 +1075,6 @@ class ManagedDisplay:
             with self._geometry_lock:
                 self.definition = self.definition.with_camera_map(points, meta)
                 self._calibration_revision += 1
-            self._rebuild_stream()
             self._on_change(self)
             return result
 
@@ -1122,7 +1103,6 @@ class ManagedDisplay:
             with self._geometry_lock:
                 self.definition = self.definition.with_camera_map(None, {})
                 self._calibration_revision += 1
-            self._rebuild_stream()
             self._on_change(self)
 
     # ---------- Config, Maps, Export, Serialization ----------
@@ -1131,8 +1111,7 @@ class ManagedDisplay:
         """Retire old output leases before a different binding can start writing."""
         current = self.definition
         rebind = (current.device_ids != definition.device_ids or current.sample_indices != definition.sample_indices)
-        return DisplayEdit(definition, self.members() if rebind else None,
-                           rebind or replace(current, name=definition.name) != definition)
+        return DisplayEdit(definition, self.members() if rebind else None)
 
     def plan_edit(
         self, ids: list[str], *, name: str | None = None, arrangement: str | None = None,
@@ -1180,29 +1159,11 @@ class ManagedDisplay:
         if edit.previous_members is not None:
             self._stop_stream()
             self._release_display_leases([d for d in edit.previous_members if not d._closed])
-        if not self.live or (edit.previous_members is not None and self.definition.output_map is not None):
-            # Rebinding an explicit map never transfers an effect to replacement lights.
+        if not self.live or edit.previous_members is not None:
+            # A changed route needs a fresh start. Never replay by name or
+            # apply the old group's level to newly bound hardware.
             self._speech_override = None
             self._restore_mode(self._manual_state)
-        elif edit.rebuild:
-            self._rebuild_stream(sync_brightness=True)
-
-    def _rebuild_stream(self, *, sync_brightness: bool = False) -> None:
-        if self._closed or not self.member_ids or self.mode != "stream":
-            return
-        if self.effect in self.stream_effect_names():
-            if sync_brightness:
-                changed = [d for d in self.members() if d.brightness != self.brightness]
-                self._dispatch_parallel(changed, lambda _i, d: d.apply_command({"brightness": self.brightness}))
-            try:
-                self._start_stream(self.effect)
-                return
-            except ValueError as exc:
-                # A preset can disappear while an inventory edit is underway.
-                _LOGGER.warning("Cannot rebuild stream for %s: %s", self.id, exc)
-        self._stop_stream()
-        self._release_display_leases()
-        self._restore_mode(self._manual_state)
 
     def update_config(
         self,
@@ -1289,6 +1250,7 @@ class ManagedDisplay:
             "state": {
                 "on": on,
                 "brightness": self.brightness,
+                "solid_brightness": self._solid_brightness,
                 "mode": mode,
                 "last_solid_mode": self._last_solid_mode,
                 "rgb": list(self.rgb),
@@ -1385,6 +1347,8 @@ class ManagedDisplay:
             "has_joint_camera_map": assembly.joint_points is not None,
             "reachable": any_reachable,
             "all_reachable": all_reachable,
+            "has_saved_solid": self._solid_brightness is not None,
+            "unsaved_preferences": self.unsaved_preferences,
             "on": levels.get("on", self.on),
             "brightness": self.brightness,
             **controls,
@@ -1392,6 +1356,7 @@ class ManagedDisplay:
             "kelvin": self.kelvin,
             "stream_fps": self.stream_fps,
             "stream_error_count": self._stream_status.errors,
+            "direct_delivery": self._stream_status.delivery() if self._stream_style else {},
             "last_stream_error": self._stream_status.last_error,
             "failed_stream_members": list(self._stream_status.failed_members),
             "front_yaw_deg": self.front_yaw_deg,

@@ -198,7 +198,7 @@ Keep controller identity, effect settings, delivered frames, last valid [hardwar
 | Milestone | What becomes possible | Evidence needed to move on |
 |---|---|---|
 | M1 · One owner per display | Start in HA, inspect and stop from a phone, then reverse the clients. | An off lamp receives zero writes. A stale Stop cannot end a replacement. Both clients identify the owning target even if a strand fails. |
-| M2 · One playback and delivery path | Direct effects on devices, displays and spaces share the existing coordinated player. | A blocked strand cannot stall healthy outputs. Dim and Stop restore the right states on a real Govee tree and Hue fixtures. |
+| M2 · One playback and delivery path | Direct effects on devices and displays share the frame clock, scheduling and driver write path with spaces. | A blocked strand cannot stall healthy outputs. Dim and Stop restore the right states on a real Govee tree and Hue fixtures. See [M2 measurements](CONTROL_OWNERSHIP_PLAN.md#m2-hardware-repeat). |
 | M3 · Extensible programs and inputs | The same player runs an effect or a timed show. A host can supply a new audio feed or driver. | The direct show, provider swap and mixed-driver trials in [T27–T29](#three-proving-exercises) pass without fixture-specific engine changes. |
 | M4 · External control and reclaim | Music Assistant can borrow a display or space. Take control restores eligible playback. One-way senders respect reclaim. | Verify actual group departure, uninterrupted speakers and fresh rejoin. Interrupt the show on both driver configurations and verify restart on the active deployment. |
 

@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import threading
 from typing import Callable, Literal
 
@@ -13,10 +13,33 @@ StreamEvent = Literal["running", "ended", "failed"]
 
 
 @dataclass
+class FrameStats:
+    """Sender completion times. No driver references or per-frame events."""
+    frames: int = 0
+    delivery_errors: int = 0
+    first_frame_ms: int | None = None
+    max_gap_ms: int | None = None
+    last: float | None = None
+
+    def delivered(self, now: float, origin: float) -> None:
+        if self.last is None:
+            self.first_frame_ms = round((now - origin) * 1000)
+        else:
+            self.max_gap_ms = max(self.max_gap_ms or 0, round((now - self.last) * 1000))
+        self.last = now
+        self.frames += 1
+
+
+@dataclass
 class StreamStatus:
     errors: int = 0
     last_error: str | None = None
     failed_members: tuple[str, ...] = ()
+    outputs: dict[str, FrameStats] = field(default_factory=dict)
+
+    def delivery(self) -> dict[str, dict]:
+        return {key: dict(frames=s.frames, first_frame_ms=s.first_frame_ms, max_gap_ms=s.max_gap_ms,
+                          delivery_errors=s.delivery_errors) for key, s in self.outputs.items()}
 
 
 class FrameDeliveryError(OSError):
@@ -54,11 +77,18 @@ class StreamRunner:
             finally:
                 self._lock.release()
 
-    def report_members(self, failed: tuple[str, ...]) -> None:
-        """Publish partial failures and recoveries only when the set changes."""
-        if self.status.failed_members != failed:
+    def finish(self, error: str | None) -> None:
+        """Publish group completion after all independent writers have drained."""
+        # Per-writer delivery failures have already been counted by report_members.
+        self._update("failed" if error else "ended",
+                     error=error if error != self.status.last_error else None,
+                     members=self.status.failed_members)
+
+    def report_members(self, failed: tuple[str, ...], *, error: str | None = None) -> None:
+        """Count each failed attempt and publish the current set on recovery."""
+        if error or self.status.failed_members != failed:
             new_failures = set(failed).difference(self.status.failed_members)
-            reason = f"FrameDeliveryError: {FrameDeliveryError(failed)}" if new_failures else None
+            reason = error or (f"FrameDeliveryError: {FrameDeliveryError(failed)}" if new_failures else None)
             self._update("running", error=reason, members=failed)
 
     def run(self, step: Callable[[float], float | None], *,

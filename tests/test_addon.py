@@ -397,7 +397,7 @@ class TestAddonServerAPI(AioHTTPTestCase):
             self.assertEqual(ev_stop["display"]["mode"], "color")
             self.assertEqual(ev_stop["display"]["effect"], "")
 
-            # Trigger 3D streaming -> turn off (clears effect) -> turn on (resumes stream) -> exit via effect="off"
+            # Power cycling leaves a retired animation stopped.
             await self.client.post(f"/api/devices/{dev_id}/command", json={"effect": "3D: Barber"})
             ev2 = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
             self.assertEqual(ev2["display"]["mode"], "stream")
@@ -411,8 +411,8 @@ class TestAddonServerAPI(AioHTTPTestCase):
 
             await self.client.post(f"/api/devices/{dev_id}/command", json={"on": True})
             ev4 = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
-            self.assertEqual(ev4["display"]["mode"], "stream")
-            self.assertEqual(ev4["display"]["effect"], "3D: Barber")
+            self.assertEqual(ev4["display"]["mode"], "color")
+            self.assertEqual(ev4["display"]["effect"], "")
 
             await self.client.post(
                 f"/api/devices/{dev_id}/command",
@@ -442,6 +442,9 @@ class TestAddonServerAPI(AioHTTPTestCase):
             self.assertTrue(ev_sp["display"]["ddp_enabled"])
             self.assertTrue(ev_sp["display"]["music_sync_enabled"])
 
+            await self.client.post(f"/api/devices/{dev_id}/command", json={"effect": "3D: Barber"})
+            restarted = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
+            self.assertEqual(restarted["display"]["mode"], "stream")
             await self.client.post(f"/api/devices/{dev_id}/command", json={"effect": "off"})
             ev5 = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
             self.assertEqual(ev5["display"]["mode"], "color")

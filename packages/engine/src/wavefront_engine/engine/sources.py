@@ -42,16 +42,18 @@ class PlaybackSource:
 def effective_controls(target: ManagedDevice | ManagedDisplay, target_id: str,
                        devices: list[ManagedDevice]) -> dict[str, Any]:
     """Use the delivered frames, never a coincidentally identical set of members."""
+    control, style = target._control.view(target_id, devices)
     controls: dict[str, Any] = {
         "mode": target.mode, "effect": target.effect, "speed": target.speed,
         "palette": target.palette, "custom_colors": [list(c) for c in target.custom_colors],
         "source": {"kind": "direct", "target_id": target_id},
-        "control": target._control.view(target_id, devices),
+        "control": control,
     }
+    if style:
+        controls.update(style.as_dict())
     requests = [d.frame_source for d in devices]
     request = requests[0] if requests else None
     device = target_id.startswith("device:")
-    control = controls["control"]
     if control["mode"] == "idle" and any(requests):
         if not request or any(r != request for r in requests):
             control["mode"] = "mixed"
