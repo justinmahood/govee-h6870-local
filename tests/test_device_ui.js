@@ -16,6 +16,15 @@ const chrome = process.env.CHROME_BIN || [
   '/usr/bin/google-chrome', '/usr/bin/chromium', '/usr/bin/chromium-browser',
 ].find(file => fs.existsSync(file));
 
+// The first Chrome process on a fresh Linux runner can take over 30 seconds
+// to start. Keep the virtual time budget for each page independent of launch.
+let coldStart = process.platform === 'linux';
+function chromeTimeout() {
+  const timeout = coldStart ? 60_000 : 20_000;
+  coldStart = false;
+  return timeout;
+}
+
 // Run the shipped DOM and scripts with deterministic WebSocket vs HTTP ordering.
 function installTransport(failInfo) {
   window.asDisplay = d => ({ ...d, kind: 'device', id: 'device:' + d.id, local_id: d.id });
@@ -2027,7 +2036,7 @@ async function runBrowserPages(t, pages, urls, prefix = '') {
       '--headless', '--disable-background-networking', '--no-first-run', '--disable-gpu',
       '--user-data-dir=' + path.join(dir, 'profile'), '--virtual-time-budget=2000',
       '--dump-dom', 'http://127.0.0.1:' + server.address().port + prefix + route,
-    ], { encoding: 'utf8', timeout: 20000 });
+    ], { encoding: 'utf8', timeout: chromeTimeout() });
     assert.equal(dom.match(/<body[^>]*data-result="([^"]+)"/)?.[1], 'pass', route);
   }
 }
@@ -2120,7 +2129,7 @@ function runBrowser(t, exercise, failInfo = false, pageName = 'index.html', tran
     '--headless', '--disable-background-networking', '--no-first-run', '--disable-gpu',
     '--user-data-dir=' + path.join(dir, 'profile'), '--virtual-time-budget=2000',
     '--dump-dom', pathToFileURL(page).href + suffix,
-  ], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] });
+  ], { encoding: 'utf8', timeout: chromeTimeout(), stdio: ['ignore', 'pipe', 'pipe'] });
   assert.equal(dom.match(/<body[^>]*data-result="([^"]+)"/)?.[1], 'pass');
 }
 
