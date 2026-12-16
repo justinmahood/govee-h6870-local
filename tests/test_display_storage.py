@@ -92,21 +92,46 @@ class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([d["name"] for d in (await rt.display_catalog())["displays"]], ["Pine", "Copy", "First"])
 
     async def test_invalid_or_unsupported_catalog_is_never_overwritten(self):
-        for version, rows in ((1, []), (2, [{}]), (3, [])):
-            content = json.dumps({"version": version, "displays": [], "assemblies": rows})
-            self.path.write_text(content)
-            async with EngineRuntime(self.config) as rt:
-                self.assertEqual(set(rt.live_displays), {"device:" + key for key in rt.devices})
-                self.assertEqual(len(rt.devices), 2)
-                with self.assertRaises(OSError):
-                    await rt.assemble_display(name="Replacement", member_ids=["upper"])
-            self.assertEqual(self.path.read_text(), content)
+        store = DisplayFile(self.root)
+        payloads = (
+            json.dumps({"version": 1, "displays": [], "assemblies": []}).encode(),
+            json.dumps({"version": 2, "displays": [], "assemblies": [{}]}).encode(),
+            json.dumps({"version": 2, "displays": [], "assemblies": [{**self.pine, "name": "x" * 81}]}).encode(),
+            json.dumps({"version": 3, "displays": [], "assemblies": []}).encode(),
+            b"{not json",
+            b"\xff\xfe",
+            b"\x80\xff",
+        )
+        for raw in payloads:
+            with self.subTest(raw=raw):
+                self.path.write_bytes(raw)
+                async with EngineRuntime(self.config) as rt:
+                    self.assertEqual(set(rt.live_displays), {"device:" + key for key in rt.devices})
+                    self.assertEqual(len(rt.devices), 2)
+                    state = await rt.devices["upper"].command({"brightness": 55})
+                    self.assertEqual(state["brightness"], 55)
+                    with self.assertRaises(OSError):
+                        await rt.assemble_display(name="Replacement", member_ids=["upper"])
+                    with self.assertRaises(OSError):
+                        store.write(fixed=[self.fixed])
+                self.assertEqual(self.path.read_bytes(), raw)
+
+    async def test_legacy_groups_file_is_ignored_and_untouched(self):
+        self.path.unlink()
+        legacy = self.root / "groups.json"
+        legacy_content = json.dumps({"pine": {"name": "Pine", "member_ids": ["lower", "upper"]}})
+        legacy.write_text(legacy_content)
+        async with EngineRuntime(self.config) as rt:
+            self.assertEqual(set(rt.live_displays), {"device:" + key for key in rt.devices})
+            self.assertEqual((await rt.display_catalog())["displays"], [])
+        self.assertFalse(self.path.exists())
+        self.assertEqual(legacy.read_text(), legacy_content)
 
     def test_write_rejects_invalid_v2_assembly_without_touching_files(self):
         store = DisplayFile(self.root)
         valid = {"id": "pine", "name": "Pine", "device_ids": ["upper"],
                  "arrangement": "stacked", "offsets": {}, "state": {}}
-        for bad in ({**valid, "name": "   "}, {**valid, "device_ids": ["upper", ""]}):
+        for bad in ({**valid, "name": "   "}, {**valid, "name": "x" * 81}, {**valid, "device_ids": ["upper", ""]}):
             with self.assertRaises(ValueError):
                 store.write(assemblies=[bad])
             self.assertEqual(self.path.read_text(), self.original)
@@ -142,5 +167,17 @@ class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):
 
             saved = display.mapper_save_result({**payload, "display_id": display.display_id})
             self.assertEqual(saved["display_id"], "display:pine")
-            on_disk = json.loads(display.map_file.read_text())
+            map_file = display.map_file
+            on_disk = json.loads(map_file.read_text())
             self.assertEqual(on_disk["display_id"], "display:pine")
+
+        async with EngineRuntime(config, drivers=registry) as rt:
+            self.assertTrue(rt.manager.displays["display:pine"].has_joint_camera_map)
+
+        legacy_map = {k: v for k, v in on_disk.items() if k != "display_id"}
+        legacy_map["group_id"] = "pine"
+        map_file.write_text(json.dumps(legacy_map))
+        async with EngineRuntime(config, drivers=registry) as rt:
+            reloaded = rt.manager.displays["display:pine"]
+            self.assertFalse(reloaded.has_joint_camera_map)
+            self.assertEqual(reloaded.arrangement, "stacked")

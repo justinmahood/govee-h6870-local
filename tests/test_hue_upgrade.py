@@ -91,12 +91,26 @@ class TestAreaUpgrade(unittest.TestCase):
 
     def test_rejects_malformed_v2_or_unknown_displays_version_without_fallback(self):
         for bad in (
+            {"version": 1, "displays": []},
+            {"version": 2, "assemblies": []},
             {"version": 2, "displays": []},
             {"version": 2, "displays": [], "assemblies": {}},
+            {"version": 2, "displays": [], "assemblies": [{}]},
             {"version": 3, "displays": [], "assemblies": []},
         ):
-            (self.root / "displays.json").write_text(json.dumps(bad))
-            with self.assertRaisesRegex(ValueError, r"Cannot upgrade this version of displays\.json"):
-                hue_upgrade.retire_area_devices(self.config)
-            for name, value in self.original.items():
-                self.assertEqual(self.read(name), bad if name == "displays.json" else value)
+            with self.subTest(bad=bad):
+                (self.root / "displays.json").write_text(json.dumps(bad))
+                with self.assertRaisesRegex(ValueError, r"Cannot upgrade this version of displays\.json"):
+                    hue_upgrade.retire_area_devices(self.config)
+                for name, value in self.original.items():
+                    self.assertEqual(self.read(name), bad if name == "displays.json" else value)
+                self.assertFalse((self.root / "hue-area-backup.json").exists())
+
+        (self.root / "displays.json").write_text("{not json")
+        with self.assertRaises(ValueError):
+            hue_upgrade.retire_area_devices(self.config)
+        self.assertEqual((self.root / "displays.json").read_text(), "{not json")
+        for name, value in self.original.items():
+            if name != "displays.json":
+                self.assertEqual(self.read(name), value)
+        self.assertFalse((self.root / "hue-area-backup.json").exists())
