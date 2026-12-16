@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 from wavefront.engine import DesignerFrame, DesignerSession, EngineConfig, EngineRuntime
 from wavefront.rendering.audio_features import AudioState
 
-RENDER = "wavefront.engine.designer.ComposedEffectRenderer.render"
+RENDER = "wavefront.engine.animations.ComposedEffectRenderer.render"
 DESK = {"driver": "virtual", "device_id": "desk", "pixel_count": 2}
 SOLID = {"rgb": [10, 20, 30], "brightness": 100}
 
@@ -56,6 +56,33 @@ class TestRuntimeDesigner(unittest.IsolatedAsyncioTestCase):
             preview.tap_beat()
         with self.assertRaisesRegex(RuntimeError, "closed"):
             await preview.configure({})
+
+    async def test_draft_tracks_saved_program_across_geometry_and_live_layer_edits(self):
+        from wavefront.engine.animations import Animation, EffectStyle
+        from wavefront.engine.programs import Program
+        from wavefront.rendering.composer import EffectPreset, STARTER_TEMPLATES
+
+        draft = next(p for p in STARTER_TEMPLATES if p["name"] == "Candy Cane Vortex")
+        points = [(-4., 2., 3.), (3., -1., 7.)]
+        audio = AudioState(playing=True, bass=.8)
+        style = EffectStyle(61, custom=tuple(self.device.active_palette_rgb()))
+        saved = Program.effect(Animation(tuple(points), "preset:test", style, preset=EffectPreset.from_dict(draft)))
+        self.enterContext(patch.object(self.device, "render_points", return_value=points))
+        async with self.engine.designer() as preview:
+            await preview.configure({"target": self.desk, "preset": draft, "speed": 61})
+            self.assertEqual(preview._program.audio, saved.audio)
+            samples = []
+            for i, t in enumerate((10., 10.1, 10.2)):
+                if i == 1:
+                    await preview.configure({"preset": {**draft, "name": "Edited in place"}})
+                if i == 2:
+                    points.reverse()
+                    saved.animation.orient(points, 0)
+                pixels = preview._render(t, "manual", audio).pixels
+                self.assertEqual(pixels, tuple(saved.sample(t, audio)))
+                samples.append(pixels)
+            self.assertNotEqual(samples[0], samples[1])
+        self.assertFalse((await self.desk.snapshot())["on"])
 
     async def test_preview_size_applies_only_without_target_geometry(self):
         display = await self.engine.assemble_display(name="Pair", member_ids=["desk", "wall"])
