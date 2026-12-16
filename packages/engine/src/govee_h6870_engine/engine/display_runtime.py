@@ -982,10 +982,12 @@ class ManagedDisplay:
         with self._state_lock:
             members = self.calibration_members(expected_members)
             ids = [d.id for d in members]
-            if result.get("display_id", self.display_id) != self.display_id or result.get("member_ids", ids) != ids:
+            if (result.get("group_id", self.id) != self.id
+                    or result.get("display_id", self.display_id) != self.display_id
+                    or result.get("member_ids", ids) != ids):
                 raise ValueError("Camera map does not match this display and member order")
             result = {
-                **result,
+                **{k: v for k, v in result.items() if k != "group_id"},
                 "display_id": self.display_id,
                 "member_ids": ids,
                 "arrangement": "joint_camera_map",
