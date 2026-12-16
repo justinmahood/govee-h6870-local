@@ -5,9 +5,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
-from wavefront.engine import AudioState, EngineNotRunningError, EngineRuntime, RuntimeConfig
+from wavefront.engine import AudioState, EngineNotRunningError, EngineRuntime, LayoutConflictError, RuntimeConfig
 
 
 class MusicTargetsTest(unittest.IsolatedAsyncioTestCase):
@@ -35,6 +35,169 @@ class MusicTargetsTest(unittest.IsolatedAsyncioTestCase):
             while channel.status()["state"] == "starting":
                 await asyncio.sleep(.01)
         self.assertEqual(channel.status()["state"], "playing", channel.status())
+
+    async def test_explicit_reclaim_checks_scope_drains_first_and_coalesces_leave(self):
+        channel = await self.listen(self.space)
+        sent, finish = asyncio.Event(), asyncio.Event()
+
+        async def leave():
+            sent.set()
+            await finish.wait()
+            raise OSError("offline")
+
+        callback = AsyncMock(side_effect=leave)
+        key = await channel.begin(leave=callback)
+        await self.play(channel)
+        ctrl = channel.status()["control"]
+        member = (await self.tree.snapshot())["control"]
+        self.assertEqual(member["owner_target_id"], self.space)
+        self.assertEqual(member["actions"], [])
+        self.assertIsNone(member["guard"])
+        for target, seen, guard in [(self.lamp, key, ctrl["guard"]), (self.space, key, "old"),
+                                    (self.space, "old", ctrl["guard"])]:
+            with self.assertRaises(LayoutConflictError):
+                await self.engine.take_control(target, control_session_id=seen, if_control=guard)
+        callback.assert_not_called()
+        with self.assertRaises(LayoutConflictError):
+            await self.engine.devices["lamp"].command({"rgb": [0, 0, 1]})
+        await self.engine.devices["lamp"].command({"brightness": 50, "on": True})
+        self.assertEqual(channel.status()["control"], ctrl)
+
+        def reclaim():
+            return self.engine.take_control(self.space, control_session_id=key, if_control=ctrl["guard"])
+
+        first = asyncio.create_task(reclaim())
+        await asyncio.wait_for(sent.wait(), 2)
+        try:
+            self.assertTrue(all(d._owner is None for d in self.devices))
+            await channel.push(self.beat)
+            self.assertEqual(channel.status()["state"], "reclaimed")
+            duplicate = asyncio.create_task(reclaim())
+            await asyncio.sleep(.02)
+        finally:
+            finish.set()
+        a, b = await asyncio.gather(first, duplicate)
+        self.assertEqual(a, b)
+        self.assertEqual((a["local"], a["departure"]), ("reclaimed", "unconfirmed"))
+        callback.assert_awaited_once()
+        await channel.release()
+        await self.play(channel)
+        self.assertNotEqual(channel.status()["session_id"], key)
+        with self.assertRaises(LayoutConflictError):
+            await reclaim()
+        await channel.release()
+        callback.assert_awaited_once()
+
+    async def test_direct_local_writers_survive_named_space_and_return_independently(self):
+        await self.tree.command({"effect": "3D: Rings"})
+        await self.engine.devices["lamp"].command({"effect": "3D: Rings"})
+        await asyncio.sleep(.1)
+        direct = [self.engine.manager.control.direct(d) for d in self.devices]
+        self.assertTrue(all(direct))
+        channel = await self.listen(self.space)
+        await self.play(channel)
+        await asyncio.sleep(.15)
+        self.assertTrue(all(d._owner == channel.session_id for d in self.devices))
+        await channel.release()
+        await asyncio.sleep(.2)
+        self.assertEqual([self.engine.manager.control.direct(d) for d in self.devices], direct)
+        self.assertTrue(all(d.mode == "stream" and d.effect.endswith("Rings") for d in self.devices))
+        self.assertTrue(all(not run.pacer.stopped for run in direct))
+
+    async def test_armed_effect_yields_to_named_input_free_effect(self):
+        row = await self.engine.start_display(self.lamp, revision=(await self.engine.display_catalog())["revision"],
+                                              effect="Bass Pulse", audio_source="sendspin")
+        async with self.engine.audio_input() as passive:
+            await passive.push(self.beat)
+            await asyncio.sleep(.1)
+            channel = await self.enterAsyncContext(self.engine.target_audio_input(self.lamp, effect="3D: Rings"))
+            await self.play(channel, AudioState(playing=True))
+            ctrl = channel.status()["control"]
+            self.assertEqual(ctrl["effect"], "3D: Rings")
+            self.assertEqual((await self.engine.playback_status())["state"], "suspended")
+            await channel.set_effect("Bass Pulse", speed_mps=None, origin_id=None)
+            self.assertEqual(channel.status()["control"]["guard"], ctrl["guard"])
+            await channel.release()
+            await passive.push(self.beat)
+            await asyncio.sleep(.1)
+            self.assertEqual(self.devices[-1]._owner, row["session_id"])
+            self.assertEqual((await self.engine.playback_status())["state"], "playing")
+
+    async def test_destination_can_select_a_dual_purpose_preset_without_restarting(self):
+        await self.engine.save_preset({"name": "Custom", "category": "both", "layers": [{"generator": "gradient"}]})
+        catalog = await self.engine.music_catalog()
+        preset, = [k for k, name in catalog["preset_names"].items() if name == "Custom"]
+        self.assertIn(preset, catalog["effects"])
+        channel = await self.listen(self.key)
+        await self.play(channel)
+        key = channel.session_id
+        await channel.set_effect(preset, speed_mps=None, origin_id=None)
+        await self.play(channel)
+        self.assertEqual(channel.status()["audio_requirement"], "optional")
+        self.assertEqual(channel.status()["session_id"], key)
+
+    async def test_partial_first_write_failure_restores_original_direct_writers(self):
+        row = await self.engine.start_display(self.key, revision=(await self.engine.display_catalog())["revision"],
+                                              effect="3D: Rings")
+        await asyncio.sleep(.1)
+        channel = await self.listen(self.space)
+        with patch.object(self.devices[-1]._output, "write_frame", side_effect=OSError("lost bridge")):
+            await channel.push(self.beat)
+            async with asyncio.timeout(3):
+                while channel.status()["state"] != "failed":
+                    await asyncio.sleep(.01)
+        await asyncio.sleep(.1)
+        self.assertTrue(all(d._owner == row["session_id"] for d in self.devices[:2]))
+        self.assertIsNone(self.devices[-1]._owner)
+        self.assertEqual((await self.engine.playback_status())["state"], "playing")
+
+    async def test_passive_input_gap_during_borrow_does_not_retire_the_arm(self):
+        row = await self.engine.start_display(self.lamp, revision=(await self.engine.display_catalog())["revision"],
+                                              effect="Bass Pulse", audio_source="sendspin")
+        async with self.engine.audio_input() as passive:
+            await passive.push(self.beat)
+            await asyncio.sleep(.1)
+            channel = await self.listen(self.lamp)
+            await self.play(channel)
+            await passive.release()
+            self.assertEqual((await self.engine.playback_status())["state"], "waiting")
+            await channel.release()
+            await passive.push(self.beat)
+            await asyncio.sleep(.1)
+            self.assertEqual(self.devices[-1]._owner, row["session_id"])
+
+    async def test_ineligible_space_never_interrupts_the_admitted_display(self):
+        tree, room = await self.listen(self.key), await self.listen(self.space)
+        await self.play(tree)
+        key = tree.session_id
+        await self.engine.devices["lamp"].command({"sync_source": "off"})
+        await room.push(self.beat)
+        self.assertEqual(room.status()["state"], "failed")
+        await self.play(tree)
+        self.assertEqual(tree.session_id, key)
+
+    async def test_off_retires_the_space_once_and_delayed_release_cannot_end_its_successor(self):
+        room = await self.listen(self.space)
+        leave = AsyncMock(return_value=False)
+        old = await room.begin(leave=leave)
+        await self.play(room)
+        await self.engine.devices["lamp"].command({"on": False})
+        async with asyncio.timeout(2):
+            while not leave.await_count:
+                await asyncio.sleep(.005)
+        self.assertFalse(self.devices[-1].on)
+        self.assertTrue(all(d._owner is None for d in self.devices))
+        await self.engine.devices["lamp"].command({"on": True})
+        await room.push(self.beat)
+        self.assertEqual(room.status()["state"], "reclaimed")
+        await room.release(old)
+        await self.play(room)
+        current = room.session_id
+        await room.release(old)
+        room.feed(old, self.beat)
+        self.assertEqual(room.status()["session_id"], current)
+        self.assertNotEqual(old, current)
+        leave.assert_awaited_once()
 
     async def test_defaults_deduplicate_copy_and_keep_space_references(self):
         source, = (d := await self.engine.display_catalog())["displays"]

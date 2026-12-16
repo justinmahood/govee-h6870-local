@@ -283,8 +283,10 @@ class SpaceStore:
             append(item, "device" if item["source"] == "device" else "display", item["primary"])
         for space in spaces:
             append(space, "space", True)
+        presets = {key: p.name for key, p in self._presets() if p.category == "both"}
         return {"targets": targets, "revision": revision, "display_revision": catalog["revision"],
-                "effects": list(SpatialMusicRenderer.EFFECTS)}
+                "effects": list(dict.fromkeys([*SpatialMusicRenderer.EFFECTS, *catalog["preview_effects"], *presets])),
+                "preset_names": presets}
 
     def _check(self, catalog: dict, rows: list[dict], revision: str) -> None:
         if not isinstance(revision, str) or not revision:

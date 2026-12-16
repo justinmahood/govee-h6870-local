@@ -10,7 +10,7 @@ import unittest
 from unittest.mock import patch
 
 from examples.rgb_output import RGBStreamDriver
-from wavefront.engine import DriverRegistry, EngineConfig, EngineRuntime, LayoutConflictError
+from wavefront.engine import AudioState, DriverRegistry, EngineConfig, EngineRuntime, LayoutConflictError
 from wavefront.engine.animations import Animation, EffectStyle, WAVE
 from wavefront.engine.programs import TimedProgram
 from wavefront.rendering.spatial import lerp_palette, scale_rgb
@@ -87,6 +87,134 @@ class TestProgramPlayback(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.stream.getvalue()[-51:], bytes(v for rgb in expected for v in rgb))
             else:
                 self.assertEqual(await target.virtual_frame(), expected)
+
+    async def interrupt(self, *, strip=True):
+        await self.room(strip=strip)
+        saved = await self.engine.save_space({"name": "Room", **self.selection}, revision=self.plan.revision)
+        self.plan = await self.engine.compile_space(self.selection)
+        self.room_id = "space:" + saved["space_id"]
+        channel = await self.enterAsyncContext(self.engine.target_audio_input(self.room_id))
+        self.clock = self.enterContext(patch("wavefront.engine.playback.time"))
+        self.enterContext(patch("wavefront.engine.target_audio.time", self.clock))
+        self.clock.monotonic.return_value = 100.
+        self.restores = [self.enterContext(patch.object(d._output, "set_rgb", wraps=d._output.set_rgb))
+                         for d in self.engine.manager.ordered_devices()]
+        self.original = (await self.start())["session_id"]
+        await self.wait(lambda row: row["state"] == "playing")
+        self.clock.monotonic.return_value = 111.
+        await self.wait(lambda row: 11 in self.trace)
+        await channel.push(AudioState(playing=True))
+        async with asyncio.timeout(3):
+            while channel.status()["state"] == "starting":
+                await asyncio.sleep(.005)
+        self.assertEqual(channel.status()["state"], "playing")
+        await asyncio.sleep(.12)
+        row = await self.engine.playback_status()
+        self.assertEqual(row["state"], "suspended", row)
+        self.assertEqual(row["session_id"], self.original)
+        return channel
+
+    async def advance_with_music(self, channel, until):
+        # Keep the destination's audio fresh as the interrupted show ages.
+        while self.clock.monotonic.return_value < until:
+            self.clock.monotonic.return_value += 1.
+            await channel.push(AudioState(playing=True))
+
+    async def test_reclaim_mid_show_keeps_original_time_and_device_returns(self):
+        await self.check_mid_show_reclaim(strip=True)
+
+    async def test_reclaim_mid_show_with_one_pixel_spot(self):
+        await self.check_mid_show_reclaim(strip=False)
+
+    async def check_mid_show_reclaim(self, *, strip):
+        channel = await self.interrupt(strip=strip)
+        owner = channel.status()["control"]
+        await self.spot.command({"brightness": 40})
+        self.levels[-1] = 40
+        await self.advance_with_music(channel, 116.)
+        counts = (await self.engine.playback_status())["frames"]
+        await self.engine.take_control(self.room_id, control_session_id=owner["control_session_id"],
+                                       if_control=owner["guard"])
+        await channel.push(AudioState(playing=True))
+        row = await self.wait(lambda r: all(r["frames"][k] > n + 1 for k, n in counts.items()))
+        self.assertEqual(row["session_id"], self.original)
+        self.assertFalse(any(r.called for r in self.restores))
+        await self.check_outputs([lerp_palette(EffectStyle().colors, (x - 6) / 4)
+                                  for x, _, _ in self.plan.points])
+        self.clock.monotonic.return_value = 130.
+        await self.wait(lambda row: row["state"] == "stopped")
+        self.assertEqual([r.call_count for r in self.restores], [1, 1, 1])
+
+    async def test_expired_show_cannot_resume_on_natural_release(self):
+        channel = await self.interrupt()
+        await self.advance_with_music(channel, 130.)
+        await self.wait(lambda row: row["state"] == "stopped")
+        self.assertEqual(channel.status()["state"], "playing")
+        self.assertFalse(any(r.called for r in self.restores))
+        await channel.release()
+        self.assertEqual([r.call_count for r in self.restores], [1, 1, 1])
+        self.assertNotIn(30, self.trace)
+
+    async def test_stop_while_suspended_does_not_disturb_the_borrower(self):
+        channel = await self.interrupt()
+        await self.engine.stop_playback(self.original)
+        self.assertEqual(channel.status()["state"], "playing")
+        self.assertFalse(any(r.called for r in self.restores))
+        await channel.release()
+        self.assertEqual([r.call_count for r in self.restores], [1, 1, 1])
+
+    async def test_logical_frame_producer_scatters_spot_first_without_a_renderer(self):
+        await self.room()
+        plan = await self.engine.compile_space({**self.selection, "display_ids": self.ids[::-1]})
+        colors = [(i % 256, (i * 13) % 251, 255 - i // 2) for i in range(501)]
+        async with self.engine.pixel_input() as pixels:
+            targets = {target.id: target for target in pixels.targets()}
+            buffers = {k: [(0, 0, 0)] * v.pixel_count for k, v in targets.items()}
+            with patch.object(type(plan), "bind", side_effect=AssertionError("Unexpected renderer")):
+                plan.scatter(colors, buffers)
+                for key, frame in buffers.items():
+                    await pixels.push(targets[key], frame)
+            await self.check_outputs(colors[1:] + colors[:1])
+            snapshot = await self.engine.snapshot()
+            self.assertEqual(snapshot["active_runs"], [])
+            self.assertEqual([c["execution"] for c in snapshot["external_controls"]], ["external_frames"] * 3)
+        await self.check_outputs([self.colors[0]] * 250 + [self.colors[1]] * 250 + [self.colors[2]])
+
+    async def test_partial_raw_interruption_suppresses_only_continuous_traffic_on_upper(self):
+        await self.room()
+        key = (await self.start())["session_id"]
+        await self.wait(lambda r: r["state"] == "playing")
+        raw = [(i, i // 2, 0) for i in range(250)]
+        async with self.engine.pixel_input() as pixels:
+            upper, lower, _ = pixels.targets()
+            with patch("wavefront.engine.device_manager._packet_time", return_value=10.) as clock:
+                await pixels.push(upper, raw)
+                owner = (await self.tree[0].snapshot())["control"]
+                self.assertEqual(owner["execution"], "external_frames")
+                self.assertEqual(owner["owner_target_id"], "device:upper")
+                counts = (await self.engine.playback_status())["frames"]
+                row = await self.wait(lambda r: r["frames"]["lower"] > counts["lower"] + 2)
+                self.assertEqual(row["suspended_device_ids"], ["upper"])
+                self.assertEqual(row["frames"]["upper"], counts["upper"])
+                self.assertEqual(await self.tree[0].virtual_frame(), tuple(raw))
+                result = await self.engine.take_control("device:upper", control_session_id=owner["control_session_id"],
+                                                        if_control=owner["guard"])
+                self.assertEqual(result["departure"], "not_applicable")
+                for t in range(11, 18):
+                    clock.return_value = float(t)
+                    await pixels.push(upper, raw)
+                await self.wait(lambda r: r["frames"]["upper"] > counts["upper"] + 1)
+                self.assertNotEqual(await self.tree[0].virtual_frame(), tuple(raw))
+                await pixels.push(lower, raw)
+                self.assertEqual(await self.tree[1].virtual_frame(), scaled(raw, self.levels[1]))
+                clock.return_value = 20.
+                await pixels.push(upper, raw)
+                self.assertEqual(await self.tree[0].virtual_frame(), tuple(raw))
+                with self.assertRaises(LayoutConflictError):
+                    await self.engine.take_control("device:upper", control_session_id=owner["control_session_id"],
+                                                   if_control=owner["guard"])
+        row = await self.wait(lambda r: r["frames"]["lower"] > counts["lower"] + 4)
+        self.assertEqual((row["session_id"], row["state"]), (key, "playing"))
 
     async def exercise(self, strip):
         await self.room(strip)

@@ -8,6 +8,8 @@ The **Wavefront app** runs the lights and serves the Web UI. The **Wavefront int
 
 ## Upgrading an existing installation
 
+Use the same release for the app and the HACS integration. [Back up the installation](INVENTORY.md#before-and-after-an-upgrade), update both components, restart Core after updating HACS and reload open browser tabs. The playback actions depend on the current engine's control fields. A local development app is a separate installation from the [beta channel](#beta-releases-and-changing-channels).
+
 **Check the IDs even if the old installation already says Wavefront.** Home Assistant tracks the [app by repository and slug](https://contributors.home-assistant.io/apps/how-apps-work/) and the [integration by domain](https://contributors.home-assistant.io/core/integrations/manifest/#domain). Each change below needs a one-time migration. If both IDs already use `wavefront`, use **Settings → Apps → Wavefront → Update** and update the integration through HACS and restart Core after the HACS update.
 
 | Component | Previous ID | Current ID |
@@ -106,6 +108,8 @@ The engine hub keeps Discover Devices, Reconnect Sendspin and Sendspin Sync Offs
 
 If you start an animation in Wavefront, open the **same display** in Home Assistant. The light shows the running effect. Change **Effect Speed**, **Palette** or the effect itself to edit that session. **Stop Effect** releases it and restores the previous output. For an effect started directly on a light, **Stop Effect** returns to the last solid RGB or white setting. Use Wavefront for Wave's speed in meters per second and for coordinated music settings.
 
+Use the **Take control** action (`wavefront.take_control`) with a single Wavefront light or device. For a music group, select its exact display or enabled space light. The action rejects a member of a larger destination, area and label filters, and an empty selection. The integration logs a warning if Wavefront reclaimed the lights but could not confirm departure. With automatic AudioSync or whole-engine Sendspin, select the owning display or device. With DDP or Art-Net, select the affected device. These [one-way inputs](API.md#reclaim-an-external-destination) can only be ignored locally. **Stop Effect** never requests group departure.
+
 The light’s `engine_source` and `engine_target_id` describe the last delivered frames. Check `engine_owner` and `engine_actions` for control rights. When one strand fails, `engine_health` and `engine_failed_members` identify the problem and the owning display can still offer Stop. If two displays use the same strands, only the selected display controls the session. A second display can report `engine_mode: shared`. For a space or temporary selection, use **Setup → Playback** in Wavefront.
 
 Under **Live Sync Priority**, choose **Displays & spaces only** to let a device follow targeted music or **Off (Manual)** to block automatic inputs on the device. An assembly's setting only controls music for that assembly. Explicit speech and calibration still work.
@@ -135,6 +139,7 @@ Use **Developer tools → Actions** to test a single action before adding it to 
 | `wavefront.play_scene` | Run a scene by name or scene code. Accepts optional `brightness` (1–100). |
 | `wavefront.play_custom_scene` | Play a customizable scene with optional `speed` (0–100), colors, and `brightness` (1–100). Supply `color_1` through `color_3` or a `colors` list of hex strings or RGB triplets. The list takes precedence. |
 | `wavefront.stop_effect` | End eligible direct effects on the selected displays. With no target, stop all eligible owners once, including nonprimary displays. Idle lights stay unchanged. A replacement animation keeps playing if the request arrives late. |
+| `wavefront.take_control` | [Reclaim one external destination](#take-control-of-one-destination). Select one exact light or device. Broadcast and area targets are rejected. |
 | `wavefront.speak` | Play a TTS announcement on a speaker and arm the selected lights for Sendspin speech animation. |
 | `wavefront.discover` | Start discovery on all configured engines. |
 
@@ -151,6 +156,16 @@ data:
   media_player_entity_id: media_player.living_room
   tts_entity_id: tts.example
   mood: cheerful
+```
+
+### Take control of one destination
+
+Use the exact destination currently following a group. For a space, enable its light entity and target that entity. A member cannot reclaim the whole space. The action requires one explicit entity or device and rejects areas, labels and empty targets.
+
+```yaml
+action: wavefront.take_control
+target:
+  entity_id: light.christmas_tree
 ```
 
 ### Scenes and targets

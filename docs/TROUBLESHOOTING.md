@@ -35,7 +35,10 @@ The 3D view simulates your selection. To confirm output on the virtual tree, ope
 | **Play on lights** | Check the selected name, turn the lights on, set brightness and press the button. Use **Apply** for changes to a running animation. |
 | **Preview only** | Select a display covering every output on its devices. If you intend to darken the other pixels on a strand, review the warning in [Playback](USER_GUIDE.md#play-on-lights). |
 | **Manage playback** or no **Stop** button | Open **Setup → Playback** and check which session uses the lights. A closed browser tab can leave a session running. Stop only the session you mean to release. |
-| **Music is using these lights** | Pause the speaker in Music Assistant or [change the device input](USER_GUIDE.md#choose-a-live-input). |
+| Music is using these lights | Choose **Take control** on the display or space named in Control. This requests removal of that destination while the rest of the group keeps playing. To keep the destination grouped, pause music instead. |
+| Wavefront cannot confirm departure | Check group membership in Music Assistant. Control has returned locally. A group change, connection loss or timeout can prevent confirmation. |
+| A sender keeps transmitting after Take control | Wavefront ignores that [one-way input](USER_GUIDE.md#take-control-from-a-one-way-sender) locally. Stop sending to the affected outputs for three seconds for DDP or Art-Net, or 2.5 seconds for automatic audio, before restarting the sender. |
+| The owner changed or an action returned 409 | Refresh and check the destination and its available actions before sending a new command. Do not reuse a guard from the old session. |
 | A saved layout changed but the animation didn't | Stop and restart the session. A running session keeps the positions it started with. |
 | **Effect unavailable** in Saved | The original preset may have changed or been removed. Select the current effect and [save a new look](USER_GUIDE.md#save-a-look). Browser looks stay in the browser that created them. |
 

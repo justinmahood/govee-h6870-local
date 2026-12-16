@@ -141,6 +141,13 @@ class SendspinVisualizerBridge:
         self._render_task: asyncio.Task[None] | None = None
         self._stop = False
         self._client: Any = None
+        self._group_id: str | None = None
+        self._previous_group: str | None = None
+        self._departure: asyncio.Future[bool] | None = None
+        self._interval = 0
+        self._ended = False
+        self._new_selection = False
+        self._session: str | None = None
         self._store: Any = None
         self._last_pair_check_t: float = 0.0
         self._frame_heap: list[tuple[int, int, Any]] = []
@@ -257,9 +264,51 @@ class SendspinVisualizerBridge:
                     with suppress(EngineNotRunningError):
                         await self.audio_input.release()
 
+    async def _leave(self, client: Any, group: str | None, interval: int) -> bool:
+        # client/leave has no expected group field. Never send on a new
+        # connection, after an end or against a different observed group.
+        if (not self.connected or client is not self._client or self._group_id != group
+                or interval != self._interval or not hasattr(client, "send_leave")):
+            return False
+        # Arm before the write. group/update may arrive before send_leave
+        # returns. The engine bounds the entire operation, including this wait.
+        if not group or self._departure is not None:
+            return False
+        receipt = self._departure = asyncio.get_running_loop().create_future()
+        try:
+            await client.send_leave()
+            return await receipt
+        finally:
+            if self._departure is receipt:
+                self._departure = None
+
+    def _finish_departure(self, confirmed: bool) -> None:
+        receipt, self._departure = self._departure, None
+        if receipt is not None and not receipt.done():
+            receipt.set_result(confirmed)
+
+    async def _deliver_destination(self, channel: Any) -> None:
+        if self._new_selection:
+            self._new_selection = False
+            self._session = None
+            await channel.release()
+        if not self.streaming or channel.reclaimed:
+            return
+        if not channel.claimed and not channel.blocked and not channel.failure:
+            client, group, interval = self._client, self._group_id, self._interval
+            self._session = await channel.begin(leave=lambda: self._leave(client, group, interval))
+            if interval != self._interval or client is not self._client:
+                return
+        if self._session:
+            channel.feed(self._session, self.audio)
+
     def _on_visualizer_frames(self, frames: list[Any]) -> None:
         if not self._client or not frames:
             return
+        if self.target_id and self.audio_input is not None:
+            if self.audio_input.reclaimed and not self._new_selection:
+                return
+            self._ended = False
         self._last_frame_rx_t = time.monotonic()
         if not self.streaming:
             # A track can restart before the render loop releases the previous one.
@@ -351,6 +400,13 @@ class SendspinVisualizerBridge:
     async def _disconnect(self, client: Any) -> None:
         # Queued frames must no longer be accepted while disconnect() yields.
         self._client = None
+        self._finish_departure(False)
+        # Keep the previous ID for replay detection only. This connection
+        # cannot authorize a leave on behalf of a later connection.
+        if self._group_id:
+            self._previous_group, self._group_id = self._group_id, None
+        self._new_selection = False
+        self._interval += 1
         self.connected = False
         self._end_stream()
         try:
@@ -363,7 +419,24 @@ class SendspinVisualizerBridge:
     def _on_group_update(self, payload: Any) -> None:
         pb = getattr(payload, "playback_state", None)
         pb_val = getattr(pb, "value", str(pb)).lower() if pb is not None else ""
+        group = getattr(payload, "group_id", None)
+        previous = self._group_id or self._previous_group
+        changed = bool(group and previous and previous != group)
+        # The server moves a departing member to a fresh stopped group.
+        # This proves exit from the observed group, not a membership count.
+        if changed or pb_val == "paused" or (self._ended and pb_val == "playing"):
+            self._finish_departure(changed and pb_val == "stopped")
+        if group:
+            self._group_id = group
+        if self.target_id and (changed or (self._ended and pb_val == "playing")):
+            self._new_selection = True
+            self._ended = False
+            self._interval += 1
+            self._end_stream()
         if pb_val in ("stopped", "paused"):
+            self._new_selection = False
+            self._interval += 1
+            self._ended = True
             if self.streaming:
                 self._end_stream()
                 self.publish_status()
@@ -443,17 +516,23 @@ class SendspinVisualizerBridge:
                     visualizer_support=vis_support,
                     visualizer_state=vis_state,
                 )
-                client.add_visualizer_listener(self._on_visualizer_frames)
-                client.add_color_listener(self._on_color)
+                def current(callback, connection=client):
+                    def receive(payload):
+                        if self._client is connection:
+                            callback(payload)
+                    return receive
+
+                client.add_visualizer_listener(current(self._on_visualizer_frames))
+                client.add_color_listener(current(self._on_color))
                 if self.target_id:
-                    client.add_metadata_listener(self._on_metadata)
-                client.add_stream_clear_listener(self._on_stream_clear)
-                client.add_stream_end_listener(self._on_stream_end)
-                client.add_group_update_listener(self._on_group_update)
+                    client.add_metadata_listener(current(self._on_metadata))
+                client.add_stream_clear_listener(current(self._on_stream_clear))
+                client.add_stream_end_listener(current(self._on_stream_end))
+                client.add_group_update_listener(current(self._on_group_update))
                 client.add_disconnect_listener(disconnected.set)
 
-                await client.connect(self.url)
                 self._client = client
+                await client.connect(self.url)
                 self.connected = True
                 self.server_name = getattr(client.server_info, "name", "Music Assistant")
                 await self._refresh_paired_state()
@@ -519,8 +598,13 @@ class SendspinVisualizerBridge:
             t0 = time.monotonic()
             if self._release_pending and t0 >= self._release_at:
                 self._release_pending = False
+                self._interval += 1
+                session, self._session = self._session, None
                 try:
-                    await audio_input.release()
+                    if not self.target_id:
+                        await audio_input.release()
+                    elif not audio_input.reclaimed:
+                        await audio_input.release(session)
                 except EngineNotRunningError:
                     return
                 except OSError as exc:
@@ -536,7 +620,10 @@ class SendspinVisualizerBridge:
                     self._consume_due_frames()
                     self.audio.playing = True
                     try:
-                        await audio_input.push(self.audio)
+                        if self.target_id:
+                            await self._deliver_destination(audio_input)
+                        else:
+                            await audio_input.push(self.audio)
                     except EngineNotRunningError:
                         return
             if self.target_id and not self.streaming and not self._release_pending and not self._stop:

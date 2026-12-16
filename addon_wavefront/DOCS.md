@@ -85,18 +85,20 @@ If another service on your host already occupies TCP port `80`, set `wled_port: 
 
 ## Music Assistant and external sync
 
-Choose a mode under **Setup → Advanced controls → Music & External Sync** for each strand. Home Assistant calls this setting **Live Sync Priority**. Explicit commands through the API still work in every mode.
+Choose a mode under **Setup → Advanced controls → Music & External Sync** for each strand. Home Assistant calls this setting **Live Sync Priority**. These modes govern automatic inputs. Direct effects can bind an audio feed independently. When an external session controls the lights, choose **Take control** on its exact display, device or space before changing color or starting another effect.
 
 | Mode | Behavior |
 | --- | --- |
 | **Off (Manual)** | Blocks automatic takeover by Sendspin, DDP, Art-Net, and WLED AudioSync. |
 | **Displays & spaces only** | Allows targeted Sendspin and manually armed selections. Blocks automatic whole-engine music and external pixel and AudioSync streams. |
 | **Sendspin (Clock + Art)** | Gives Sendspin priority. DDP, Art-Net, and WLED AudioSync can drive the strand when higher-priority sources are idle. |
-| **WLED Sync / DDP** | Blocks Sendspin from driving the strand. DDP and Art-Net take priority over WLED AudioSync. |
+| **WLED Sync / DDP** | Blocks automatic Sendspin takeover. DDP and Art-Net take priority over WLED AudioSync. |
 
 ### Sendspin
 
 For a display or space, open **Setup → Music Assistant**, expand its name, check **Show in Music Assistant** and save. Use **Show pairing token** if prompted. Link the destination to a speaker in Music Assistant. Each has its own pairing, identity and effect. See [music setup](https://github.com/justinmahood/wavefront/blob/main/docs/USER_GUIDE.md#sync-a-display-or-space-to-music).
+
+Taking control of a named destination asks Music Assistant to remove just that display or space from the group. An interrupted effect resumes if still active. In Home Assistant, use [`wavefront.take_control`](https://github.com/justinmahood/wavefront/blob/main/docs/HOME_ASSISTANT.md#actions) on one exact target. **Stop Effect** ends direct playback.
 
 For the original whole-engine client, including Talking Tree, use the configured `sendspin_name`.
 

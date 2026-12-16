@@ -306,6 +306,12 @@ html, body {
   overflow-wrap: anywhere;
 }
 
+#commandError[role="status"] {
+  border-color: var(--border-subtle);
+  background: var(--bg-elevated);
+  color: inherit;
+}
+
 .hw-strip {
   display: flex;
   align-items: center;

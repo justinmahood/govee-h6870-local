@@ -153,6 +153,115 @@ class SendspinTargetsTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await web.put(self.path, json=hide)).status, 200)
             self.assertTrue(all(d._owner is None for d in runtime.manager.ordered_devices()))
 
+    async def test_http_take_control_drops_replay_and_leaves_only_the_observed_group(self):
+        async with TestClient(TestServer(app := create_app(self.config))) as web:
+            await self.catalog(web)
+            await asyncio.sleep(0)
+            key = "device:lamp"
+            bridge = self.clients[key]
+            lamp = app[KEY_RUNTIME].manager.devices["lamp"]
+            client = bridge._client
+            client.send_leave = AsyncMock()
+            bridge._on_group_update(SimpleNamespace(group_id="group", playback_state="playing"))
+            self.assertIsNone(lamp._owner)
+            frames = [SimpleNamespace(loudness=0, spectrum=None, is_downbeat=False, peak_strength=None)]
+            bridge._on_visualizer_frames(frames)
+            async with asyncio.timeout(2):
+                while bridge.audio_input.status()["state"] != "playing":
+                    await asyncio.sleep(.01)
+            ctrl = bridge.audio_input.status()["control"]
+            payload = dict(target_id=key, control_session_id=ctrl["control_session_id"], if_control=ctrl["guard"])
+            path = "/api/control/take"
+            self.assertEqual((await web.post(path, json={})).status, 400)
+            self.assertEqual((await web.post(path, json=dict(payload, target_id="device:a"))).status, 409)
+            client.send_leave.assert_not_called()
+            response = await web.post(path, json=payload)
+            self.assertEqual(response.status, 200)
+            self.assertEqual((await response.json())["departure"], "unconfirmed")
+            self.assertEqual((await web.post(path, json=payload)).status, 409)
+            client.send_leave.assert_awaited_once()
+            self.assertIsNone(lamp._owner)
+            bridge._on_stream_end(None)
+            await asyncio.sleep(.1)
+            bridge._on_visualizer_frames(frames)
+            await asyncio.sleep(.1)
+            self.assertIsNone(lamp._owner)
+            bridge._on_group_update(SimpleNamespace(group_id="new", playback_state="playing"))
+            bridge._on_visualizer_frames(frames)
+            async with asyncio.timeout(2):
+                while lamp._owner is None:
+                    await asyncio.sleep(.01)
+            self.assertNotEqual(lamp._owner, ctrl["control_session_id"])
+            client.send_leave.assert_awaited_once()
+
+    async def test_departure_requires_a_different_stopped_group_on_the_same_connection(self):
+        async with TestClient(TestServer(create_app(self.config))) as web:
+            await self.catalog(web)
+            await asyncio.sleep(0)
+            bridge = self.clients["device:lamp"]
+            client = bridge._client
+
+            def update(group, state):
+                bridge._on_group_update(SimpleNamespace(group_id=group, playback_state=state))
+
+            for group, state, expected in (("fresh", "stopped", True), ("other", "playing", False),
+                                           ("group", "paused", False), ("other", "paused", False)):
+                with self.subTest(group=group, state=state):
+                    update("group", "playing")
+                    # A reply may arrive while the transport is still flushing.
+                    client.send_leave = AsyncMock(side_effect=lambda: update(group, state))
+                    async with asyncio.timeout(1):
+                        result = await bridge._leave(client, "group", bridge._interval)
+                    self.assertIs(result, expected)
+                    client.send_leave.assert_awaited_once()
+
+            update("group", "playing")
+            sent = asyncio.Event()
+            client.send_leave = AsyncMock(side_effect=sent.set)
+            task = asyncio.create_task(bridge._leave(client, "group", bridge._interval))
+            async with asyncio.timeout(1):
+                await sent.wait()
+                update("group", "stopped")
+                self.assertFalse(task.done())
+                await bridge._disconnect(client)
+                update("fresh", "stopped")
+                self.assertFalse(await task)
+
+    async def test_raced_departure_and_reconnect_cannot_leave_a_new_group_or_replay_audio(self):
+        async with TestClient(TestServer(create_app(self.config))) as web:
+            await self.catalog(web)
+            await asyncio.sleep(0)
+            bridge = self.clients["device:lamp"]
+            client = bridge._client
+            client.send_leave = AsyncMock()
+            bridge._on_group_update(SimpleNamespace(group_id="g", playback_state="playing"))
+            frames = [SimpleNamespace(loudness=0, spectrum=None, is_downbeat=False, peak_strength=None)]
+            bridge._on_visualizer_frames(frames)
+            async with asyncio.timeout(2):
+                while bridge.audio_input.status()["state"] != "playing":
+                    await asyncio.sleep(.01)
+            ctrl = bridge.audio_input.status()["control"]
+            stop = bridge.audio_input.stop
+
+            async def replace_group():
+                await stop()
+                bridge._on_group_update(SimpleNamespace(group_id="solo", playback_state="stopped"))
+
+            with patch.object(bridge.audio_input, "stop", replace_group):
+                response = await web.post("/api/control/take", json=dict(target_id="device:lamp",
+                    control_session_id=ctrl["control_session_id"], if_control=ctrl["guard"]))
+            self.assertEqual((await response.json())["departure"], "unconfirmed")
+            client.send_leave.assert_not_called()
+            bridge._on_visualizer_frames(frames)
+            self.assertFalse(bridge.streaming)
+            await bridge._disconnect(client)
+            bridge._client = SimpleNamespace(is_time_synchronized=lambda: False, now_us=lambda: 5,
+                                             disconnect=AsyncMock(), send_leave=AsyncMock())
+            bridge.connected = True
+            bridge._on_visualizer_frames(frames)
+            self.assertFalse(bridge.streaming)
+            bridge._client.send_leave.assert_not_called()
+
     async def test_short_track_gap_reuses_writers_but_long_gap_and_stop_release(self):
         async with TestClient(TestServer(app := create_app(self.config))) as web:
             await self.catalog(web)

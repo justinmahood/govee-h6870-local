@@ -68,6 +68,8 @@ The demo strand appears in several inventories. Pick the ID and revision that be
 | Preview, play or control a display, including a fixed layout | `GET /api/displays` → `items[].id` and `revision` | `POST /api/displays/device%3Atree/playback` |
 | Play a saved space or a temporary set of displays | `GET /api/spaces` → `spaces[].id` or `displays[].id`, plus `revision` | `POST /api/spaces/playback` with `space_id` or `display_ids` |
 | Update or stop one manual session | Start response or `GET /api/playback` → `sessions[].session_id` | `PATCH /api/playback` or `DELETE /api/playback` |
+| Stop observed direct runs | `GET /api/info` → `active_runs[]` with `stop` permission | [`POST /api/control/stop`](#guarding-edits-and-stop) |
+| Reclaim an external controller | `GET /api/info` → `external_controls[]` with `take_control` permission | [`POST /api/control/take`](#reclaim-an-external-destination) |
 | Configure a Music Assistant destination | `GET /api/sendspin/targets` → `targets[].id` and `revision` | `PUT /api/sendspin/targets` |
 
 Direct controls support the full set of [light commands](#light-commands). A saved layout gets live controls when it covers every output on its devices. For a space, use [selection commands](#play-one-display) for power, brightness or RGB, and use playback for effects. Selection commands require complete output coverage. For an HTTP 409 on a layout edit, read the catalog again and check the selection before retrying.
@@ -107,6 +109,12 @@ Send JSON bodies with `Content-Type: application/json`. Replace `{id}` with the 
 | `GET /api/spaces/playback`, `DELETE /api/spaces/playback` | Inspect or stop sessions in the same registry |
 
 ### Direct control and calibration
+
+| Method and path | Purpose |
+| --- | --- |
+| `POST /api/control/stop` | [Stop a nonempty list of observed direct owners](#guarding-edits-and-stop) |
+| `POST /api/control/take` | [Reclaim one observed external session](#reclaim-an-external-destination) |
+
 
 Use `/api/devices/{id}` with a local device ID or `/api/displays/{id}/live` with the full, URL-encoded ID from `live_displays`. Partial layouts and layouts with missing outputs return HTTP 404 on live routes. Append one of the following suffixes.
 
@@ -216,9 +224,11 @@ For a direct stream on a device or display, `speed`, `palette` and `custom_color
 
 For automatic Sendspin or WLED AudioSync, read `devices[].live_sync_delivery` from `GET /api/devices`. It holds the same four counters for that device and returns to `null` on release. A direct effect with a bound input reports its counters under `GET /api/playback`. These measure driver deliveries. Visual synchronization still needs a separate observation.
 
-For a manual animation playing on this exact display, `effect`, `speed`, `palette` and `custom_colors` edit the running session. Omitted settings stay unchanged. Use the playback API for Wave's speed in meters per second. Brightness changes keep playback running. `stop_effect` releases the session and restores the previous output. Power off, RGB, white and onboard scenes take manual control. Edit a space, temporary selection or coordinated music stream at its own source.
+For a manual animation playing on this exact display, `effect`, `speed`, `palette` and `custom_colors` edit the running session. Omitted settings stay unchanged. Use the playback API for Wave's speed in meters per second. Brightness changes keep playback running. `stop_effect` releases the session and restores the previous output. Power off cancels the return to that run. With no external controller, RGB, white and onboard scenes can replace direct playback. During external control, reclaim the exact owner first or these replacements return 409. Edit a space, temporary selection or coordinated music stream at its own source.
 
 ### Guarding edits and Stop
+
+While a device is busy, a snapshot can return its last published state with `state_pending: true`. The first read can wait if nothing has been published yet. Keep the last known values visible and wait for a fresh update before treating a pending write as complete. Use `reported_state` for hardware observations.
 
 Read `control` from the live row, a WebSocket snapshot or the corresponding row of `GET /api/devices`. The separate `source` field describes frame delivery. A healthy strand can keep playing while another strand reports an error, so a mixed delivery state can still have a single owner.
 
@@ -235,6 +245,34 @@ For a multi-display Stop, send a nonempty list to `POST /api/control/stop`. A ma
 ```
 
 The response has one `results` entry per distinct pair in request order. Each entry echoes both fields and sets `status` to `stopped`, `stale` or `failed`. A missing or replaced run or a conflict produces `stale`. Check for failed restorations even on HTTP 200. Incomplete display writes include the member outcomes. Use the session-specific playback endpoint for a space or temporary selection.
+
+### Reclaim an external destination
+
+Read the active owner's `control` on a live display or find the matching entry in `GET /api/info` → `external_controls`. A named Music Assistant destination also exposes `playback.control` in `GET /api/sendspin/targets`. Offer **Take control** only when `actions` includes `take_control`. A member of a larger destination points to the owner. Show the entire scope before acting on a space.
+
+Send `POST /api/control/take` with all three fields from that observation.
+
+```json
+{
+  "target_id": "display:tree",
+  "control_session_id": "<control_session_id>",
+  "if_control": "<guard>"
+}
+```
+
+The Python equivalent is `await engine.take_control(target_id, control_session_id=session, if_control=guard)`. A malformed body returns 400. A stale owner, alias, session or guard returns 409. Refresh the view and require a new user action before trying again.
+
+The response includes `operation_id`, `target_id`, `control_session_id`, `local` and `departure`. Local reclaim drains the interrupted writers first. Check `local` for `reclaimed` or `degraded`. On a restoration failure, inspect `error` for a named destination or `failed_members` for a one-way input. Remote failure leaves local control intact.
+
+| External controller | Scope and result |
+|---|---|
+| Named Sendspin destination | The whole selected display or space. After local release, allow up to two seconds for departure. The bridge reports `confirmed` when the same connection changes from the observed group to a different stopped group. A socket write, pause, timeout or disconnect alone leaves it `unconfirmed`. The bridge cannot count the remaining speakers. |
+| Automatic WLED AudioSync or whole-engine Sendspin | `one_way: true`, `execution: "wavefront"`. Ignore that feed on the claimed display or device until the producer releases it or samples stop for 2.5 seconds. Other subscriptions and direct audio bindings continue. |
+| DDP or Art-Net | `one_way: true`, `execution: "external_frames"`. Ignore valid traffic on the addressed device until the range has been quiet for three seconds. Other devices continue independently. |
+
+Both one-way cases return `departure: "not_applicable"`. Suppressed traffic extends the quiet period without renewing hardware control. The next eligible interval receives a fresh session and guard. A direct effect with an audio binding uses the normal playback controls.
+
+Direct sessions keep their original playback IDs. Look for `suspended_device_ids` in playback status. A fully interrupted playing session reports `suspended`. A partial interruption leaves the other outputs playing. Direct Stop by playback ID cancels the return without stopping the external writer.
 
 ### Incomplete writes and delayed state
 
@@ -397,7 +435,7 @@ Displays, temporary selections and saved spaces can run together on disjoint dev
 
 After the first start, both GET routes include `sessions` in start order and `recent` with up to eight finished sessions, newest result first. Top-level session fields describe the newest active session or the last result if none remain. Each row and each transition event carries `session_id`, the pinned `device_ids` and `display_ids`, and a `target_id` equal to the display ID, `space:<id>` for a saved space or `null` for a temporary selection. Match controls by `session_id`. Writes and WebSocket events describe just the affected session. Published Music Assistant destinations still report separately through `GET /api/sendspin/targets`.
 
-Coordinated playback status at `GET /api/playback` and `GET /api/spaces/playback` includes per-device maps for the same delivery metrics used by direct streams. `first_frame_ms` measures from the latest worker launch to the first completed driver write, or is `null` until then. It excludes time waiting for audio. `max_gap_ms` is the largest interval between consecutive completed writes in the session, initially `null`. Pauses between worker launches are excluded. These timings cannot measure when a lamp visibly changes. `delivery_errors` counts I/O failures across the session, including recovered attempts. A failed attempt adds no frame.
+Coordinated playback status at `GET /api/playback` and `GET /api/spaces/playback` includes per-device maps for the same delivery metrics used by direct streams. `first_frame_ms` measures from the latest worker launch to the first completed driver write, or is `null` until then. It excludes time waiting for audio. `max_gap_ms` is the largest interval between consecutive completed writes in the session, initially `null`. Pauses between worker launches are excluded. A suspended writer can stay alive while another controller delivers frames. Its next successful write then includes the interruption in the gap. These timings cannot measure when a lamp visibly changes. `delivery_errors` counts I/O failures across the session, including recovered attempts. A failed attempt adds no frame.
 
 Send `DELETE /api/spaces/playback` with `{"session_id":"space:…"}` to stop the session and wait for cleanup. A browser disconnect leaves playback running. Stop needs no catalog revision. An expired or incorrect session ID, overlapping start, stale catalog or busy device returns 409. Invalid input returns 400 and a missing saved space returns 404. Driver failures after acceptance appear in session status. See [playback behavior](SPATIAL.md#placement-in-a-space) for takeover and restoration behavior.
 

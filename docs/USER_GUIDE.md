@@ -49,7 +49,7 @@ Choose **Setup → Add lights → Virtual RGB**. If the Hue picker opens, choose
 
 **Control** also follows effects started from Home Assistant. The status by the display name shows what is running while you preview another effect. Other clients can change the running effect without discarding your unapplied preview. To switch from a direct effect to Wave, stop the direct effect first.
 
-Power and brightness act immediately. When only some lights are on, tapping power turns them all on. **Avg. brightness** shows the mean across devices. Release the slider to set a common level. **Color → Set color** takes manual control of the selected lights.
+Power and brightness act immediately. When only some lights are on, tapping power turns them all on. **Avg. brightness** shows the mean across devices. Release the slider to set a common level. If an external controller owns the lights, use **Take control** before setting a color or starting another effect.
 
 ### Save a look
 
@@ -154,13 +154,13 @@ Save the space as **Porch**. Select **Wave** at 1 m/s and press **Play preview**
 
 ## Play on lights
 
-For independent animations, play an effect on the tree in **Control**, switch to a different display and start another effect. Switch back to adjust or stop the tree alone. If you select a space that includes the tree, **Manage playback** shows which sessions already use those lights. Pause Music Assistant if music is using them.
+For independent animations, play an effect on the tree in **Control**, switch to a different display and start another effect. Switch back to adjust or stop the tree alone. If you select a space that includes the tree, **Manage playback** shows which sessions already use those lights. If music is using the lights, [take control](#choose-lights-from-music-assistant) to leave the speaker playing.
 
 For a temporary selection, choose **Setup → Playback**, select displays and try **Play preview**. **Play on lights** starts the effect. **Stop live** releases that session. Editing a layout leaves existing sessions on their starting layout. Stop and restart to use new positions.
 
 **Partial selections** are preview-only in **Control**. In **Setup → Playback**, you can explicitly allow the remaining pixels on a strand to go dark. This reserves the entire strand for that session. Individually registered Hue lights count as separate devices.
 
-A disconnect, a manual color change or a higher-priority input can end a coordinated effect. Wavefront tries to restore previous settings on the devices it still controls. See [Hue restoration limits](HUE.md#behavior-and-limits).
+Closing the browser leaves the effect running. A temporary takeover can suspend delivery on some or all devices. A still-active effect resumes at its current time when the other controller releases the lights. A new solid color or power-off can end direct playback. Wavefront tries to restore previous settings on the devices it still controls. See [Hue restoration limits](HUE.md#behavior-and-limits).
 
 ## Map your lights
 
@@ -193,6 +193,16 @@ Choose **Music** to try a visualizer with a sample beat. Music Assistant uses Se
 5. Start music on that speaker. Check for **Playing** under **Setup → Music Assistant**. You can close the browser or change the effect while music plays. Pausing or stopping the group releases the lights.
 
 A space takes priority over its member displays. Unrelated displays can play independently. Automatic music needs every output on each participating device. An exact copy of a tree keeps its original positions. Choose the original to follow future scans. Renaming a destination keeps its pairing. Hiding it disconnects the client and keeps its settings and identity.
+
+A linked speaker can also run an effect like **Rings** that needs no audio. Choosing the destination gives Music Assistant control. Dimming or changing its effect keeps it connected. When music ends, an interrupted animation resumes at its current time if it is still running.
+
+To switch back yourself, open the destination in Control and choose **Take control**. If a space owns the lights, open that space first. Wavefront releases the lights locally and asks Music Assistant to remove just that destination. If the app cannot confirm departure, check the group in Music Assistant. You can still control the lights locally. Adding the destination back to a playing group starts a new session.
+
+### Take control from a one-way sender
+
+For automatic WLED AudioSync or the whole-engine Sendspin connection, choose **Take control** on the display or device that is following the feed. Wavefront ignores the feed there until it ends or sends no updates for 2.5 seconds. A quiet passage still counts as playback if updates keep arriving. A visualizer you start yourself can still use that audio.
+
+For DDP or Art-Net, choose the individual device receiving pixels. The sender must stop sending to that device for three seconds before it can take over again. Other strands can keep playing. Neither action changes your saved Live Sync settings.
 
 ### Use the original whole-engine connection
 

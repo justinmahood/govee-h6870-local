@@ -100,6 +100,16 @@ stop_effect:
     device:
       integration: wavefront
 
+take_control:
+  name: Take control
+  description: Reclaim one selected Wavefront destination and request that it leave Music Assistant.
+  target:
+    entity:
+      integration: wavefront
+      domain: light
+    device:
+      integration: wavefront
+
 discover:
   name: Discover Devices
   description: Scan for new devices using the engine's enabled discovery providers.

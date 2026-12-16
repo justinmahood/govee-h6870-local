@@ -85,6 +85,7 @@ class EngineSnapshot(TypedDict):
 
     live_displays: list[dict[str, Any]]
     active_runs: list[dict[str, Any]]
+    external_controls: list[dict[str, Any]]
 
 
 class SceneCatalogSnapshot(TypedDict):
@@ -538,9 +539,12 @@ class EngineRuntime:
 
     def _snapshot(self) -> EngineSnapshot:
         with self.manager._state_lock:
-            return {"live_displays": [
-                live_display(row) for assembled in (False, True) for row in self._states(assembled=assembled)
-            ], "active_runs": self.manager.control.active_runs()}
+            return {
+                "live_displays": [live_display(row) for assembled in (False, True)
+                                  for row in self._states(assembled=assembled)],
+                "active_runs": self.manager.control.active_runs(),
+                "external_controls": self.manager.control.external_views(),
+            }
 
     async def snapshot(self) -> EngineSnapshot:
         """Read the live display inventory without polling hardware or blocking the loop."""
@@ -767,9 +771,10 @@ class EngineRuntime:
         control = self.manager.control
         replacing = "rgb" in command or command.get("on") is False
         with control.transition(devices) as runs:
+            control.check_external(devices, command)
             try:
                 if replacing:
-                    await self._call(lambda: control.replace(runs, devices))
+                    await self._call(lambda: control.replace(runs, devices, power_off=command.get("on") is False))
                 members = await self._call(lambda: dispatch(
                     self.manager, devices, lambda d: d.apply_member_command(command)))
             finally:
@@ -793,6 +798,28 @@ class EngineRuntime:
     def normalize_effect_style(style: dict | None) -> dict:
         """Validate and detach saved destination preferences before persisting them."""
         return EffectStyle.parse(style).as_dict()
+
+    async def take_control(self, target_id: str, *, control_session_id: str, if_control: str) -> dict[str, Any]:
+        """Reclaim only the observed destination, even if its registration has since changed."""
+        self.require_running()
+        if not all(isinstance(v, str) and v.strip() for v in (target_id, control_session_id, if_control)):
+            raise ValueError("Provide a target, control session and guard")
+        owner = self.manager.control.reclaim_input(target_id, control_session_id, if_control, time.monotonic())
+        if owner:
+            def release():
+                failed = []
+                for device in owner.devices:
+                    try:
+                        device.reclaim_input(owner)
+                    except OSError:
+                        failed.append(device.id)
+                return failed
+
+            failed = await self._call(release)
+            return {"target_id": target_id, "control_session_id": control_session_id,
+                    "operation_id": uuid4().hex, "local": "degraded" if failed else "reclaimed",
+                    "failed_members": failed, "departure": "not_applicable"}
+        return await drain(self._music_targets.take_control(target_id, control_session_id, if_control))
 
     async def music_catalog(self) -> dict[str, Any]:
         """Return logical audio targets and their physical eligibility."""

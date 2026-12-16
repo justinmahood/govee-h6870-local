@@ -23,6 +23,7 @@ from .const import (
     SERVICE_PLAY_SCENE,
     SERVICE_SPEAK,
     SERVICE_STOP_EFFECT,
+    SERVICE_TAKE_CONTROL,
 )
 from .coordinator import WavefrontClient, supports_onboard_scenes
 from .displays import device_display_id, registry_id, resolve_display_id, valid_display
@@ -184,6 +185,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
             SERVICE_PLAY_SCENE,
             SERVICE_PLAY_CUSTOM_SCENE,
             SERVICE_STOP_EFFECT,
+            SERVICE_TAKE_CONTROL,
             SERVICE_DISCOVER,
             SERVICE_SPEAK,
         ):
@@ -322,6 +324,30 @@ async def _async_dispatch_targets(
         return
     for client, display_id in targets:
         await client.async_send_display_command(display_id, payload)
+
+
+async def _async_take_control(hass: HomeAssistant, call: ServiceCall) -> None:
+    """Unlike Stop, leave always requires one explicitly selected destination."""
+    entities = _as_str_list(call.data.get("entity_id"))
+    devices = _as_str_list(call.data.get("device_id"))
+    if len(entities) + len(devices) != 1 or call.data.keys() & {"area_id", "label_id"}:
+        raise HomeAssistantError("Choose one Wavefront light or device to take control")
+    if entities:
+        entry = er.async_get(hass).async_get(entities[0])
+        if not entry or entry.platform != DOMAIN:
+            raise HomeAssistantError("Choose a Wavefront light")
+        client = hass.data[DOMAIN].get(entry.config_entry_id)
+        space = entry.unique_id.removesuffix("_light")
+        if client and space in client.spaces:
+            await client.async_take_control(space)
+            return
+    targets = _resolve_targets(hass, call)
+    if entities:
+        targets = [(c, k) for c, k in targets if c is client]
+    if len(targets) != 1:
+        raise HomeAssistantError("Choose one unambiguous Wavefront destination")
+    selected, key = targets[0]
+    await selected.async_take_control(key)
 
 
 def _async_register_services(hass: HomeAssistant) -> None:
@@ -481,6 +507,12 @@ def _async_register_services(hass: HomeAssistant) -> None:
         schema=vol.Schema({**_TARGET_SCHEMA_FIELDS}),
     )
 
+    async def handle_take_control(call: ServiceCall) -> None:
+        await _async_take_control(hass, call)
+
+    hass.services.async_register(
+        DOMAIN, SERVICE_TAKE_CONTROL, handle_take_control, schema=vol.Schema({**_TARGET_SCHEMA_FIELDS}),
+    )
     hass.services.async_register(DOMAIN, SERVICE_DISCOVER, handle_discover)
 
     hass.services.async_register(

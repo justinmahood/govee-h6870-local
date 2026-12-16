@@ -2,7 +2,7 @@
 
 [Documentation](README.md) / Roadmap
 
-**Next up** — Verify the [Phase 1B inventory upgrade](INVENTORY.md) on the Home Assistant installation. Compare the tree map, Hue layouts and music destinations before and after a restart. Then move to reproducible releases in Phase 1C.
+**Current focus** — Keep the [M1–M4 playback contract](ARCHITECTURE.md#control-during-playback) stable through the beta cycle. Validate upgrades, rollback and device recovery before expanding the feature set. The [installation record](CONTROL_OWNERSHIP_PLAN.md#m4-installation-checks) covers the Govee and Hue trials.
 
 Wavefront started as a Home Assistant add-on for Govee H6870 strands. The standalone engine now runs across hardware families. Keep the [current package boundaries](ARCHITECTURE.md#component-boundaries) in the monorepo and let the next product milestones guide further changes.
 
@@ -16,7 +16,9 @@ Start with one light. Add two strands and see one tree. Scan it with a phone. Pl
 | Display | The thing you control. It has an identity, local geometry and bindings to physical outputs. A single device gets one automatically. |
 | Space | Optional coordination of displays, with positions, orientations and dimensions in meters. |
 | Effect | How light changes with time, position and inputs such as audio. |
-| Input | What drives playback, from Sendspin audio to external pixel streams. |
+| Input | A signal such as audio that can modulate a Wavefront effect. External RGB senders supply finished frames. |
+| Controller | A direct user action or an external session that determines who may direct playback. |
+| Playback | A running program and its clock, bound to specific outputs. An interruption can suspend delivery while time advances. |
 
 ## What works today
 
@@ -24,21 +26,21 @@ The [unified display model](https://github.com/justinmahood/wavefront/pull/212) 
 
 | Area | Available today | Remaining work |
 | --- | --- | --- |
-| Architecture | The server and Python applications can run the headless engine. Home Assistant is optional. Hardware control, rendering and streaming bridges have separate packages. | Verify the [migration to Wavefront packages and storage paths](STANDALONE.md#upgrading-to-the-wavefront-names) with existing clients. |
+| Architecture | The server and Python applications can run the headless engine. Home Assistant is optional. Hardware control, rendering and streaming bridges have separate packages. | Keep [package and storage upgrades](STANDALONE.md#upgrading-to-the-wavefront-names) covered by release checks. |
 | Hardware | Govee H6870, virtual outputs and experimental [Philips Hue](HUE.md) support through a shared driver interface. | Exercise outages and recovery on physical devices. |
-| Playback | Displays replaced the legacy Group resource. Independent animations on a mapped tree and Hue lights have run together on hardware, with separate stops and state restoration. | Recheck independent stops and state restoration after the inventory upgrade. |
+| Playback | The [four milestones](CONTROL_OWNERSHIP_PLAN.md#four-architectural-milestones) covered guarded commands, shared delivery, input binding and external reclaim. Independent displays and a shared space were exercised on hardware. | Continue regression tests for interruption, lost connections and incomplete restoration. |
 | Spatial lighting | The first five [spatial milestones](SPATIAL.md#delivery-order) work, from editing positions to shared effects. Phone scans and joint surveys are available. | Measure accuracy and repeatability. Finish calibration and model import. |
 | Creation and music | Mobile controls, palettes, [layered presets](PRESETS.md), browser-saved looks and [Music Assistant destinations](USER_GUIDE.md#sync-a-display-or-space-to-music) for displays and spaces. | Make looks portable across clients and build shows from them. |
-| Distribution | [Release checks](../CONTRIBUTING.md#release-checks) exercise packages, the app image and Home Assistant. | Publish versioned builds and verify upgrades and rollbacks. |
+| Distribution | [Release checks](../CONTRIBUTING.md#release-checks) exercise packages, the app image and Home Assistant. | Tags publish the beta app channel and HACS ZIP. Prebuilt multi-architecture images and a full rollback rehearsal remain open. |
 
 ## Phase 1 — Make the platform dependable
 
 1. **1A. Unify display controls.** The [display catalog](API.md#logical-displays) includes whole-device arrangements and saved output maps. Complete displays share the [live inventory](API.md#websocket-events) and [Home Assistant controls](HOME_ASSISTANT.md#entities). [Virtual integration tests](../tests/test_ha_health.py) cover combined commands and cross-client brightness updates. The two-strand tree and Hue layouts have also been exercised on hardware.
-2. **1B. Make inventory changes atomic.** The engine imports devices, displays and spaces into [SQLite (#196)](https://github.com/justinmahood/wavefront/issues/196). [Recovery tests](../tests/test_inventory_recovery.py) interrupt migration and device removal, reopen the inventory and check JSON round trips. Validate the upgrade against the live installation before release.
+2. **1B. Make inventory changes atomic.** The engine imports devices, displays and spaces into [SQLite (#196)](https://github.com/justinmahood/wavefront/issues/196). [Recovery tests](../tests/test_inventory_recovery.py) interrupt migration and device removal, reopen the inventory and check JSON round trips. The [live migration](CONTROL_OWNERSHIP_PLAN.md#m1-hardware-check--16-december-2026) preserved the installation and HA entity identities. Keep the upgrade and restart comparison in the release checklist.
 3. **1C. Make installs reproducible.** Publish [versioned multi-architecture images (#198)](https://github.com/justinmahood/wavefront/issues/198). Exercise a clean install, upgrade and rollback.
 4. **1D. Test recovery.** Interrupt Hue Bridge connectivity during playback. Reproduce [missed color changes](https://github.com/justinmahood/wavefront/issues/84), [stale brightness](https://github.com/justinmahood/wavefront/issues/104) and [probe timeouts](https://github.com/justinmahood/wavefront/issues/116) on H6870.
 
-**First acceptance test** — Compare a two-strand tree and a fixed layout covering whole Hue lights. Verify that both clients offer the same supported power, brightness, color and playback controls for each display. Change brightness in one client and watch the other update. Run two animations, stop either independently and reject a competing session on the same controller. Check that a partial layout cannot silently change unselected lights.
+**Playback regression check** — Compare a two-strand tree and a fixed layout covering whole Hue lights. Verify that both clients offer the same supported power, brightness, color and playback controls for each display. Change brightness in one client and watch the other update. Run two animations, stop either independently and reject a competing session on the same controller. Check that a partial layout cannot silently change unselected lights.
 
 **Done when** an upgrade, restart or interrupted edit preserves a consistent installation. A failed device leaves unrelated playback running, and users can see when restoration was incomplete.
 

@@ -216,7 +216,7 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
             await audio.push(beat)
             self.assertTrue((await display.snapshot())["effect"].startswith("Music (Tree)"))
 
-    async def test_active_display_continues_only_on_unselected_members(self):
+    async def test_reclaim_precedes_arming_and_next_interval_uses_only_unselected_members(self):
         other = await self.runtime.add_device(dict(driver="virtual", device_id="other", pixel_count=1))
         display = await self.runtime.assemble_display(name="All", member_ids=["left", "right", "other"])
         self.revision = (await self.runtime.space_catalog())["revision"]
@@ -227,7 +227,16 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
             display_key = manager.devices["other"]._owner
             self.assertEqual(manager.devices["left"]._owner, display_key)
             self.assertIn(display.id, display_key)
+            with self.assertRaises(LayoutConflictError):
+                await self.arm()
+            control = (await display.snapshot())["control"]
+            await self.runtime.take_control(display.display_id, control_session_id=control["control_session_id"],
+                                            if_control=control["guard"])
             session = await self.arm()
+            await audio.push(beat)
+            await self.wait_for(lambda s: s["state"] == "playing")
+            self.assertIsNone(manager.devices["other"]._owner)
+            await audio.release()
             await audio.push(beat)
             await self.wait_for(lambda s: s["state"] == "playing")
             self.assertEqual(manager.devices["left"]._owner, session["session_id"])

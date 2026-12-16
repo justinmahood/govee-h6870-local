@@ -168,6 +168,10 @@
       "name": "Stop Effect",
       "description": "Stop a running animation or scene and restore the previous light setting."
     },
+    "take_control": {
+      "name": "Take control",
+      "description": "Reclaim one selected Wavefront destination and request that it leave Music Assistant."
+    },
     "discover": {
       "name": "Discover Devices",
       "description": "Scan for new devices using the engine's enabled discovery providers."

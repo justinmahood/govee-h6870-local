@@ -106,6 +106,7 @@ small, #detail, p { display: block; color: var(--muted); font-size: .83rem; line
 #feedback:empty { display: none }
 #feedback { margin-top: 11px }
 #notice { margin: 0 0 15px; justify-content: space-between; color: #ffc6b4; overflow-wrap: anywhere }
+#notice[role="status"] { color: inherit }
 nav { background: #151620; position: fixed; bottom: 0; inset-inline: 0; padding: 8px 0 calc(9px + env(safe-area-inset-bottom)); border-top: 1px solid #ffffff11; z-index: 1 }
 nav a { width: 25%; flex-direction: column; justify-content: center; min-height: 47px; gap: 3px; font-size: .72rem; color: #a6a8c1; text-decoration: none; font-weight: 600 }
 nav a[aria-current], nav a:hover { color: var(--accent); filter: drop-shadow(0 0 8px #8689ff55) }

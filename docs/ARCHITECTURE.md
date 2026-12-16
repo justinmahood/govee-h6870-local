@@ -38,9 +38,14 @@ flowchart TD
     subgraph Engine["Headless engine"]
         Runtime["EngineRuntime"] --> Manager["DeviceManager"]
         Registry["DriverRegistry"] -->|Creates drivers| Manager
-        Manager --> Device["Managed devices and displays"]
+        Manager --> Coordinator["ControlCoordinator · direct runs and external sessions"]
+        Coordinator -->|Permitted outputs| Device["Managed devices and displays"]
+        Runtime -->|Display or space| Plan["Compiled geometry and routes"]
+        Plan --> Playback["Wavefront program and frame timeline"]
+        Playback -->|Paced output writers| Device
+        Runtime -->|Finished RGB by registration| Device
     end
-    Rendering["Rendering library"] -->|Logical RGB frames| Device
+    Rendering["Rendering library"] -->|Logical RGB frames| Playback
     Device --> Virtual["Virtual driver"]
     Device --> Custom["Application driver"]
     Device --> Hue["Hue light driver"]
@@ -285,20 +290,53 @@ Device and display snapshots report `stream_error_count` and `last_stream_error`
 
 An assembled light reports the session's effect only when its ID and complete output coverage match. A second layout using the same strands reports shared control. Members with different owners report mixed control. A live command can edit or stop the matching manual session through the [runtime](../packages/engine/src/wavefront_engine/engine/runtime.py). The engine releases the target lock before waiting for a stop, since the workers need device locks to restore the lights.
 
+### Control during playback
+
+Start with the [product model](ARCHITECTURE_RECOMMENDATION.md#the-product-model) for terminology and the [extension guide](EXTENDING.md#choose-an-integration-point) for code and tests. The [migration record](CONTROL_OWNERSHIP_PLAN.md#m4-implementation-checkpoint) documents the old paths and live trials.
+
+The [control coordinator](../packages/engine/src/wavefront_engine/engine/control.py) tracks a direct run and the current external controller for each device registration. The [playback clock](../packages/engine/src/wavefront_engine/engine/playback.py) keeps advancing while an output is suspended. An eligible writer rejoins at the current tick. Ending the program or switching off a device can remove its right to resume. Disjoint displays remain independent.
+
+| How playback started | What runs | How control returns |
+|---|---|---|
+| The user starts a Wavefront effect with optional or required audio | A direct program samples the chosen input. | The input can become idle or change without taking ownership. Use the direct controls to edit or stop the program. |
+| A named Music Assistant destination starts receiving visualizer frames | A [destination session](../packages/engine/src/wavefront_engine/engine/target_audio.py) controls the display or space. Wavefront renders its effect, including effects that use no audio. | Pause or stop releases the lights. Explicit reclaim also asks [Sendspin](../packages/bridges/src/wavefront_bridges/sendspin.py) to leave the observed group. |
+| Automatic AudioSync or whole-engine Sendspin starts on eligible lights | Wavefront renders the automatic effect for a display or device. | Reclaim blocks that feed locally on the affected registrations until release or a 2.5-second input gap. A display cannot reacquire those registrations through individual fallback. |
+| A DDP or Art-Net sender supplies finished pixels | The receiver writes the addressed device range directly. | Reclaim ignores that range until three seconds without valid traffic. |
+
+Clients use the [observed controller, guard and exact scope](API.md#reclaim-an-external-destination) for Take control. The engine revokes local permission before any remote request. The bridge confirms exit from the previous group only upon observing a different stopped group on the same connection. A group change before dispatch cancels the send. The bridge never sends a group Stop or retries against another group.
+
+#### Following a command through the code
+
+1. [EngineRuntime](../packages/engine/src/wavefront_engine/engine/runtime.py) exposes device and display commands, selection playback, input channels and guarded operations. [SpaceStore](../packages/engine/src/wavefront_engine/engine/spaces.py) compiles a playback selection into positions and output routes.
+2. [ControlCoordinator](../packages/engine/src/wavefront_engine/engine/control.py) records registered runs and interruptions. Its view determines which actions a client can offer. [FrameArbiter](../packages/engine/src/wavefront_engine/engine/arbiter.py) checks per-device priority and lease expiry.
+3. [DirectSession and LiveSession](../packages/engine/src/wavefront_engine/engine/delivery.py) handle local streams and automatic audio. [SpacePlayback](../packages/engine/src/wavefront_engine/engine/playback.py) handles coordinated playback, including a single display started through the playback API. These paths share frame sampling and pacing. A [program](../packages/engine/src/wavefront_engine/engine/programs.py) declares its audio requirement independently of who started it.
+4. The [managed device](../packages/engine/src/wavefront_engine/engine/device_manager.py) serializes delivery, releases the exact source and restores eligible state through its driver. Native scenes execute on firmware. External RGB bypasses Wavefront rendering.
+
+Keep these identifiers separate when writing clients.
+
+| Observed value | Use |
+|---|---|
+| Catalog `revision` | Validate the layout used for a selection or edit. |
+| `control.owner_target_id` and `control.guard` | [Edit or stop](API.md#guarding-edits-and-stop) the exact direct owner when the action is offered. |
+| Playback `session_id` and `input_guard` | Address one coordinated session. [Rebind audio](API.md#direct-audio-inputs) with that session's current input guard. |
+| External `control_session_id`, target and guard | [Reclaim](API.md#reclaim-an-external-destination) only the observed external session. |
+
+A stale operation needs a fresh snapshot and new intent. A rejected command must never be replayed automatically against a replacement.
+
 ### Live input priority
 
 Each strand's [FrameArbiter](../packages/engine/src/wavefront_engine/engine/arbiter.py) gives live inputs priority and time-limited leases. A `FrameSource` describes the input kind, session ID, optional display and explicit override. The strand checks the input kind against its Live Sync policy and releases leases by session ID. Changing policy also revokes ineligible leases hidden behind a higher-priority session.
 
 | Live Sync Priority | Eligible automatic sources, highest first |
 | --- | --- |
-| `sendspin` (H6870 and virtual default) | Armed selection (23), published destination (22), whole-engine Sendspin (20), DDP/Art-Net (12), WLED AudioSync (10) |
-| `sendspin_targets` (Hue default) | Manually armed Sendspin selections (23), published displays and spaces (22) |
+| `sendspin` (H6870 and virtual default) | Published destination (23), armed selection (22), whole-engine Sendspin (20), DDP/Art-Net (12), WLED AudioSync (10) |
+| `sendspin_targets` (Hue default) | Published displays and spaces (23), manually armed Sendspin selections (22) |
 | `wled_ddp` | DDP/Art-Net (15), WLED AudioSync (10) |
 | `off` | None |
 
 Sendspin and WLED AudioSync renew 2.5-second leases and DDP/Art-Net renews a 3-second lease. DDP/Art-Net always targets strands directly. A display can render music only where both the display and the strand allow that input. Display `off` disables unified music for that display alone. Strand `off` blocks all automatic inputs, including music from every display.
 
-Each [audio input](PYTHON.md#supply-live-audio) routes one sample at a time. [Spatial music](PYTHON.md#coordinate-music-across-displays) uses priority 22 for published music destinations and 23 for a manually armed Sendspin selection. A display or space receives a separate Sendspin connection and renderer. The engine lets a space suspend its member displays, which resume on their next live sample after release. Equal-priority destinations sharing a device wait for their turn. Device policy still applies. Music on an assembled display adds one point (21). Speech retains priority over both. Ordinary displays process remaining outputs in registry order, keeping the original sample positions of skipped members. Unclaimed devices can render individually. An existing equal-priority lease wins a tie.
+Each [audio input](PYTHON.md#supply-live-audio) routes one sample at a time. [Spatial music](PYTHON.md#coordinate-music-across-displays) uses priority 23 for published music destinations and 22 for a manually armed Sendspin selection. A display or space receives a separate Sendspin connection and renderer. The engine lets a space suspend its member displays, which resume on their next live sample after release. Equal-priority destinations sharing a device wait for their turn. Device policy still applies. Music on an assembled display adds one point (21). Speech retains priority over both. Ordinary displays process remaining outputs in registry order, keeping the original sample positions of skipped members. Unclaimed devices can render individually. An existing equal-priority lease wins a tie.
 
 For automatic music, [LiveSession](../packages/engine/src/wavefront_engine/engine/delivery.py) waits for the first delivery decision on each member so an eligible individual light can take a declined slice. A slow first connection can delay that routing call. Once admitted, writers pull the current frame independently. Each tick consumes pending peak and downbeat values once. Release, expiry, manual control and speech transitions invalidate the affected writer. A late cleanup checks the exact output instance so it cannot release a replacement with the same input name. Failed writes retry after 50 and 100 ms. An exhausted writer releases its output and can try a fresh admission on a later input.
 

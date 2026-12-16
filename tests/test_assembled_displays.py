@@ -696,15 +696,26 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
         self.assertEqual(g_hex["custom_colors"], [[255, 16, 10], [10, 220, 35], [255, 175, 25]])
         self.assertGreater(self._mock_clients[0].send_pt_real.call_count, before_pt)
 
-        # 3. Switching from live Sendspin music to a 3D stream releases music leases and streams
+        # 3. A new effect cannot silently reclaim a whole-engine Sendspin interval.
+        original_guard = display.to_dict()["control"]["guard"]
         audio = AudioState(loudness=0.8, bass=0.9, mids=0.6, highs=0.6, spectrum=[0.5] * 16, playing=True)
         claimed = await asyncio.to_thread(mgr.push_display_audio, audio, "sendspin", time.monotonic())
         self.assertEqual(claimed, {d0, d1})
         self.assertEqual(display.mode, "music")
+        denied = await self.client.post(f"/api/displays/{display_id}/live/command", json={"effect": "3D: Rings"})
+        self.assertEqual(denied.status, 409)
+        owner = display.to_dict()["control"]
+        take = await self.client.post("/api/control/take", json={
+            "target_id": display_id, "control_session_id": owner["control_session_id"], "if_control": owner["guard"],
+        })
+        self.assertEqual(take.status, 200)
+        self.assertEqual((await take.json())["departure"], "not_applicable")
+        self.assertEqual(display.to_dict()["control"]["guard"], original_guard)
+        self.assertEqual(len(mgr.control.active_runs()), 1)
 
         self._mock_clients[0].razer_colors.reset_mock()
         r_stream = await self.client.post(f"/api/displays/{display_id}/live/command", json={"effect": "3D: Rings"})
-        self.assertEqual(r_stream.status, 200)
+        self.assertEqual(r_stream.status, 200, await r_stream.text())
         await asyncio.sleep(0.15)
         self.assertEqual(display.mode, "stream")
         self.assertGreater(self._mock_clients[0].razer_colors.call_count, 0)

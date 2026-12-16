@@ -15,6 +15,7 @@ from ..rendering.audio import AudioState
 from ..rendering.spatial import EffectRenderer
 from .animations import Animation, WAVE
 from .arbiter import FrameSource
+from .control import OneWaySession
 from .pacing import FramePacer
 from .programs import Program
 from .streaming import FrameDeliveryError, FrameStats, StreamEvent, StreamRunner
@@ -179,6 +180,8 @@ class LiveSession(FrameSession):
         self.request = request
         self.label = label
         self._on_idle = on_idle
+        self.control = (None if request.override else
+                        OneWaySession(request, tuple(o.device for o in outputs), label))
         self._retired = False
         self._started = time.monotonic()
         self._timeline.push_live(program, audio)
@@ -214,7 +217,7 @@ class LiveSession(FrameSession):
 
     def admit(self, index: int, device: ManagedDevice) -> bool:
         output = self._outputs[index]
-        if not device.admit_music(output, self.sampler(output), self.request, self.label):
+        if not device.admit_music(output, self.sampler(output), self.request, self.label, self.control):
             return False
         output.stats.delivered(time.monotonic(), self._started)
         try:

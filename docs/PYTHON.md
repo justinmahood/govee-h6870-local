@@ -307,7 +307,7 @@ finally:
     await engine.stop_playback(session["session_id"])
 ```
 
-`start_space` returns while outputs connect. The older `space_playback` and `stop_space` names are aliases for `playback_status` and `stop_playback`. Check `state` for `playing` or `failed` and `frames` for per-device delivery counts. Start additional displays or spaces independently when they use different devices. The engine raises `LayoutConflictError` for an overlapping selection. Read `(await engine.playback_status()).get("sessions", [])` and match each `session_id`. The top-level fields show the most recently started active session or the last result when all have finished. The `recent` list holds up to eight terminal results. Stop waits for each worker to release its lease. A stale session ID cannot stop a newer run. Runtime shutdown stops playback too.
+`start_space` returns while outputs connect. The older `space_playback` and `stop_space` names are aliases for `playback_status` and `stop_playback`. Check `state` for `playing`, `waiting`, `suspended` or `failed` and `frames` for per-device delivery counts. During a partial takeover, check `suspended_device_ids`. The original session can still advance on other outputs. Start additional displays or spaces independently when they use different devices. The engine raises `LayoutConflictError` for an overlapping selection. Read `(await engine.playback_status()).get("sessions", [])` and match each `session_id`. The top-level fields show the most recently started active session or the last result when all have finished. The `recent` list holds up to eight terminal results. Stop waits for each worker to release its lease. A stale session ID cannot stop a newer run. Runtime shutdown stops playback too.
 
 Inspect `plan.layout()["outputs"]` before starting a subset. If `selected` is less than `total` for any device, the engine rejects playback unless you explicitly pass `blackout_unselected=True`. That sends black to all unselected slots on the affected controllers. An unrelated controller receives no commands.
 
@@ -340,6 +340,20 @@ Call `engine.audio_providers()` for registered feeds and producer availability. 
 ## Coordinate music across displays
 
 For independent producers, get target IDs from `await engine.music_catalog()`. Use `async with engine.target_audio_input(target_id, effect="Bass Pulse") as channel` and `await channel.push(audio)` for each live sample. Call `await channel.release()` when playback stops. The application server reserves inputs for published Music Assistant displays. Avoid opening a second producer on the same target.
+
+For a producer with explicit activity boundaries, use `session = await channel.begin(leave=leave)` on a genuine start. If admitted, call `channel.feed(session, audio)` with each live sample and `await channel.release(session)` at the end. Audio levels may be zero. The optional async `leave` callback belongs to this interval and should verify that the observed connection and group still match before sending anything. Return true only when departure is confirmed. The callback runs on the producer loop after local delivery drains.
+
+To reclaim an exact destination, capture an entry from `(await engine.snapshot())["external_controls"]` when the user chooses it. Keep that observed entry until the action completes.
+
+```python
+result = await engine.take_control(
+    owner["owner_target_id"],
+    control_session_id=owner["control_session_id"],
+    if_control=owner["guard"],
+)
+```
+
+Check [local and remote results](API.md#reclaim-an-external-destination) separately. A stale action raises `LayoutConflictError`. For a one-way pixel input the action affects a single physical registration. Incoming frames on that registration stay suppressed until the sender is idle for three seconds. For automatic audio, the block follows the feed and affected outputs. Call `await feed.release()` at the end of an interval or allow a 2.5-second gap. A direct effect bound to that feed can still consume samples.
 
 For the older whole-engine Live Sync mode, arm one display or a saved space with `audio_source="sendspin"`. A single producer supplies this shared input. If a Sendspin bridge is already running, use its channel and omit the `audio_input` block below. Insert this after [saving the space](#save-a-space) to supply a test beat through the same public interface.
 

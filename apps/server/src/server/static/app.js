@@ -173,8 +173,9 @@
   const lightCommands = createLightCommands({
     post: api,
     selected: () => targetApiBase(currentDev()),
-    showError(message) {
+    showMessage(message, reclaimed) {
       const alert = $('commandError');
+      alert.setAttribute('role', reclaimed ? 'status' : 'alert');
       if (alert.textContent !== message) alert.textContent = message;
       alert.hidden = !message;
     },
@@ -855,7 +856,8 @@
     }
 
     const d = currentDev();
-    lightCommands.updateTargets([...devices, ...liveDisplays].map(targetApiBase));
+    lightCommands.updateTargets([...devices, ...liveDisplays].map(targetApiBase),
+      d?.control?.mode === 'external' ? d.control.control_session_id : null);
     renderStrandStrip();
     renderStrandManagement();
     renderDiagnostics(d);
@@ -919,7 +921,14 @@
     $('ownerPill').className = 'owner-pill' + (mInfo.cls ? ' ' + mInfo.cls : '');
     $('ownerDot').className = 'dot' + (mInfo.dot ? ' ' + mInfo.dot : '');
 
-    const canStop = d.control?.actions.includes('stop');
+    const take = takeControlRequest(d.control, liveId(d));
+    const canStop = take || d.control?.actions.includes('stop');
+    $('btnStopEffect').textContent = take ? 'Take control' : 'Stop';
+    $('btnStopEffect').title = take ? 'Reclaim this destination from ' + externalLabel(d.control) : 'Stop the active effect';
+    if (d.control?.mode === 'external' && d.control.control_session_id) {
+      $('ownerLabel').textContent = externalLabel(d.control) +
+        (take ? '' : ' · Manage ' + d.control.owner_target_id);
+    }
     $('btnRecallSolid').hidden = !d.has_saved_solid;
     $('btnRetrySave').hidden = !d.unsaved_preferences;
     $('btnStopEffect').disabled = !canStop && d.mode !== 'designer';
@@ -1230,8 +1239,15 @@
   $('btnOn').onclick = () => sendCmd({ on: true });
   $('btnOff').onclick = () => sendCmd({ on: false });
 
-  $('btnStopEffect').onclick = () => {
+  $('btnStopEffect').onclick = async () => {
     const d = currentDev();
+    const take = takeControlRequest(d?.control, liveId(d));
+    if (take) {
+      $('btnStopEffect').disabled = true;
+      await lightCommands.takeControl(take);
+      renderUI();
+      return;
+    }
     if (d && d.mode === 'designer' && desSendToTree) {
       desSendToTree = false;
       updateDesTreeBtn();

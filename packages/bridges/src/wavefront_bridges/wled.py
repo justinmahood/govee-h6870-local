@@ -589,7 +589,10 @@ class WledBridge:
         """Synchronous compatibility entry point for standalone manager hosts."""
         devices = self.manager.ordered_devices()
         view = _View(devices, self.build_effects(devices))
-        for index, command in self._commands(body, view):
+        commands = self._commands(body, view)
+        for index, command in commands:
+            self.manager.control.check_external([devices[index]], command)
+        for index, command in commands:
             self.manager.command_device(devices[index], command)
         if body.get("v"):
             return self.build_state()
@@ -605,6 +608,9 @@ class WledBridge:
             # Resolve WLED's unguarded Solid against the captured inventory,
             # even when a previous segment takes a long time to finish.
             device = snapshot.devices[index]
+            if (device.control_mode == "external" and command.get("on") is not False
+                    and command.keys() & {"stop_effect", "effect", "rgb", "kelvin", "speed", "palette"}):
+                raise LayoutConflictError("Take control of the external input first")
             if command.get("stop_effect") and not command.keys() & {"rgb", "kelvin"}:
                 if device.control_guard:
                     command["if_control"] = device.control_guard

@@ -62,7 +62,9 @@ The engine checks for conflicts using the devices in each compiled route. Separa
 
 Playback freezes the plan at start. Each output requests the current animation tick after opening its stream. Workers share one renderer and cache just the most recent frame. Each controller keeps its own rate and writes outside the renderer lock. A slow output skips elapsed ticks while other outputs continue. Network latency and the time lights take to show a received frame can still differ.
 
-Changing the layout takes effect on the next start. Reversing a route, losing an output or manually taking control ends the session. The engine attempts to restore its previous power, color or effect on the devices it still owns. It cannot reconstruct individual bulb colors last set by another app. Drivers that fail to acquire an idle output without changing it can raise `StreamUnavailableError` to suppress restoration commands.
+A named Music Assistant destination can temporarily borrow a whole space. Select that space to reclaim it. A member display can show the controlling space but cannot remove it from the group. Automatic audio can take over an individual display, and DDP or Art-Net can take over just one physical device. Other outputs keep advancing. The original program keeps its clock and resumes at the current tick on release if it is still running. Use [Take control](API.md#reclaim-an-external-destination) on the exact owner to return early.
+
+Changing the layout takes effect on the next start. Reversing a route, losing an output or explicitly replacing the direct program can end the session. The engine attempts to restore its previous power, color or effect on the devices it still owns. It cannot reconstruct individual bulb colors last set by another app. Drivers that fail to acquire an idle output without changing it can raise `StreamUnavailableError` to suppress restoration commands.
 
 ## Music in shared coordinates
 

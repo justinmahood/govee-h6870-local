@@ -14,6 +14,8 @@
 
 ![The Wavefront UI, Home Assistant and WLED JSON clients control lights and select effects. WLED AudioSync and Music Assistant feed visualizers. Rendered effects and external frames from xLights or LedFx share per-device frame delivery. Power, brightness and solid color use separate driver commands.](docs/images/wavefront-stack.svg)
 
+Each display can run its own effect. Linking a display or space to a playing Music Assistant group temporarily gives that group control. Choose [**Take control**](docs/USER_GUIDE.md#choose-lights-from-music-assistant) to reclaim the lights and resume an interrupted effect while the speaker keeps playing. You can also [start an effect with audio input](docs/USER_GUIDE.md#choose-an-audio-input-for-direct-playback) directly in Wavefront.
+
 Your own apps can use the same [documented REST and WebSocket API](docs/API.md) as the Wavefront UI and the Home Assistant integration.
 
 For an xLights show, [export the layout from Wavefront](docs/MAPPING.md#export-or-reset-a-map), build your sequence in xLights and [send the finished frames back](docs/USER_GUIDE.md#connect-an-external-sender) over DDP. The same drivers handle incoming frames and Wavefront’s own effects.
@@ -85,6 +87,8 @@ Wavefront’s drivers translate the same RGB effects for each lighting platform.
 | [Virtual RGB](docs/USER_GUIDE.md#add-a-virtual-tree) | Try layouts, effects and integrations with 1–4096 pixels per device. |
 
 ## Build with Wavefront
+
+Start with the [playback architecture](docs/ARCHITECTURE.md#control-during-playback) and [integration points](docs/EXTENDING.md#choose-an-integration-point). The [milestone record](docs/CONTROL_OWNERSHIP_PLAN.md#m4-installation-checks) covers hardware tests and failure cases.
 
 ### Add drivers and effects
 

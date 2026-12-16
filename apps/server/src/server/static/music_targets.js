@@ -53,7 +53,7 @@ function setupMusicTargets(api) {
       fields.append(wrap);
       return wrap;
     }
-    effect.replaceChildren(...data.effects.map(e => new Option(e, e)));
+    effect.replaceChildren(...data.effects.map(e => new Option(data.preset_names?.[e] || e, e)));
     effect.value = row.effect;
     field(effect, 'Music effect');
     origin.replaceChildren(...row.display_ids.map(id => new Option(names.get(id) || 'Unavailable', id)));
