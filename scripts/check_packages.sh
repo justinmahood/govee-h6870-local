@@ -268,10 +268,10 @@ for module in ("protocol", "effects", "devices", "outputs", "engine", "bridges",
 
 from govee_h6870 import EngineConfig, SceneCatalog
 from govee_h6870 import engine
-from govee_h6870.engine import EngineRuntime, GroupCommandError, RuntimeTarget
+from govee_h6870.engine import EngineRuntime, DisplayCommandError, RuntimeTarget
 from govee_h6870.scenes.catalog import SceneCatalog as LegacyCatalog
 
-assert {"EngineConfig", "RuntimeConfig", "EngineRuntime", "EngineSnapshot", "RuntimeTarget", "GroupCommandError"} <= set(engine.__all__)
+assert {"EngineConfig", "RuntimeConfig", "EngineRuntime", "EngineSnapshot", "RuntimeTarget", "DisplayCommandError"} <= set(engine.__all__)
 assert "EngineNotRunningError" in engine.__all__
 assert {"H6870Device", "ManagedDevice"} <= set(engine.__all__)
 assert {"PresetCatalog", "PresetChange", "SceneCatalogSnapshot"} <= set(engine.__all__)
@@ -289,7 +289,7 @@ assert {"CalibrationLayout", "DeviceCapabilities", "DeviceDriver", "Frame", "Fra
 assert {"AudioState", "SPECTRUM_BINS"} <= set(engine.__all__)
 for name in engine.__all__:
     getattr(engine, name)
-assert issubclass(GroupCommandError, OSError)
+assert issubclass(DisplayCommandError, OSError)
 assert find_spec("govee_h6870_control") is None
 assert find_spec("govee_h6870_rendering") is None
 assert find_spec("govee_h6870_engine") is None

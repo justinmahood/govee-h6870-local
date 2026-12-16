@@ -8,6 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from govee_h6870.engine import EngineConfig, EngineRuntime
+from govee_h6870.engine.display_storage import DisplayFile
 
 
 class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):
@@ -109,3 +110,52 @@ class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(OSError):
                     await rt.assemble_display(name="Replacement", member_ids=["upper"])
             self.assertEqual(self.path.read_text(), content)
+
+    async def test_legacy_migration_normalizes_whitespace_names_duplicates_and_unicode_ids(self):
+        self.old.write_text(json.dumps([
+            {"id": "pine", "name": "   ", "member_ids": ["upper", "upper", ""]},
+            {"id": "\u0130", "name": "   ", "member_ids": ["lower", "lower"]},
+        ]))
+        expected = [("assembly:pine", "pine", ["upper"]), ("assembly:i", "i", ["lower"])]
+        async with EngineRuntime(self.config) as rt:
+            catalog = await rt.display_catalog()
+            self.assertEqual(
+                [(g["id"], g["name"], g["assembly"]["device_ids"])
+                 for g in catalog["displays"] if "assembly" in g],
+                expected,
+            )
+        async with EngineRuntime(self.config) as rt:
+            catalog = await rt.display_catalog()
+            self.assertEqual(
+                [(g["id"], g["name"], g["assembly"]["device_ids"])
+                 for g in catalog["displays"] if "assembly" in g],
+                expected,
+            )
+
+    def test_write_rejects_invalid_v2_assembly_without_touching_files(self):
+        store = DisplayFile(self.root)
+        valid = {"id": "pine", "name": "Pine", "device_ids": ["upper"],
+                 "arrangement": "stacked", "offsets": {}, "state": {}}
+        for bad in ({**valid, "name": "   "}, {**valid, "device_ids": ["upper", ""]}):
+            with self.assertRaises(ValueError):
+                store.write(assemblies=[bad])
+            self.assertEqual(self.path.read_text(), self.original)
+            self.assertFalse(self.backup.exists())
+
+    def test_corrupt_legacy_groups_reports_groups_filename(self):
+        self.old.write_text("{not json")
+        with self.assertRaisesRegex(OSError, r"Cannot read groups\.json"):
+            DisplayFile(self.root).read()
+
+    def test_mismatched_v1_backup_blocks_upgrade(self):
+        self.backup.write_bytes(b"different backup")
+        with self.assertRaisesRegex(OSError, r"displays\.v1\.json"):
+            DisplayFile(self.root).write(assemblies=[])
+        self.assertEqual(self.path.read_text(), self.original)
+        self.assertEqual(self.backup.read_bytes(), b"different backup")
+
+    def test_v1_backup_preserves_non_utf8_bytes_verbatim(self):
+        raw_v1 = self.original.encode("utf-16")
+        self.path.write_bytes(raw_v1)
+        DisplayFile(self.root).write(assemblies=[])
+        self.assertEqual(self.backup.read_bytes(), raw_v1)

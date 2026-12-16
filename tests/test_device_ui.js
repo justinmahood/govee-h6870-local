@@ -1339,26 +1339,118 @@ async function exerciseHome() {
 }
 
 async function exerciseTargetLink() {
-  // Let /info finish with no devices before the full inventory arrives.
-  await new Promise(resolve => setTimeout(resolve, 10));
-  window.device = { id: 'first', name: 'First strand', mode: 'off' };
-  const tree = { id: 'assembly:tree', local_id: 'tree', kind: 'assembly', name: 'Tree', mode: 'off', led_count: 500, member_ids: ['first'] };
-  socket.emit({ type: 'snapshot', live_displays: [asDisplay(device), tree] });
-  const selector = document.getElementById('devSelect');
-  socket.emit({type: 'live_display_update', display: {...tree, name: 'New Tree'}});
-  document.getElementById('btnOn').click();
-  await new Promise(resolve => setTimeout(resolve, 10));
-  const base = '/api/displays/assembly:tree/live/';
-  const selected = selector.value === 'assembly:tree' && selector.options.length === 2 &&
-    selector.selectedOptions[0].text.includes('New Tree') && !document.getElementById('legacyDisplays') &&
-    document.getElementById('tab-scenes').classList.contains('active') &&
-    controlPaths.some(url => url.endsWith(base + 'map')) && controlPaths.some(url => url.endsWith(base + 'command'));
-  const previous = controlPaths.length;
-  socket.emit({type: 'live_displays_update', scope: 'assembly', live_displays: []});
-  document.getElementById('btnOn').click();
-  await new Promise(resolve => setTimeout(resolve, 10));
-  document.body.dataset.result = selected && !selector.value && previous === controlPaths.length ?
-    'pass' : 'wrong display selection or control request: ' + controlPaths.join();
+  const byId = id => document.getElementById(id);
+  const check = (ok, message) => { if (!ok) throw Error(message); };
+  const chipIds = ['streamChips', 'paletteChips', 'musicChips', 'syncSourceGroup'];
+  try {
+    // Let /info finish with no devices before the full inventory arrives.
+    await new Promise(resolve => setTimeout(resolve, 10));
+    window.device = { id: 'first', name: 'First strand', mode: 'off' };
+    const tree = {
+      id: 'assembly:tree', local_id: 'tree', kind: 'assembly', name: 'Tree', on: true, mode: 'stream', effect: '3D: Spin', palette: 'Aurora',
+      sync_source: 'sendspin', music_visualizer: 'Bass Pulse', speech_active: true, speech_mood: 'santa',
+      arrangement: 'joint_camera_map', has_joint_camera_map: true, led_count: 500, member_ids: ['first'],
+    };
+    socket.emit({
+      type: 'snapshot', live_displays: [asDisplay(device), tree],
+      stream_effects: ['3D: Spin'], palettes: ['Default', 'Aurora'], music_visualizers: ['Bass Pulse'],
+    });
+    const selector = byId('devSelect');
+    socket.emit({ type: 'live_display_update', display: { ...tree, name: 'New Tree' } });
+    byId('btnOn').click();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    const base = '/api/displays/assembly:tree/live/';
+    check(selector.value === 'assembly:tree' && selector.options.length === 2 &&
+      selector.selectedOptions[0].text.includes('New Tree') && !byId('legacyDisplays') &&
+      byId('tab-scenes').classList.contains('active') &&
+      controlPaths.some(url => url.endsWith(base + 'map')) && controlPaths.some(url => url.endsWith(base + 'command')),
+      'wrong display selection or control request: ' + controlPaths.join());
+    check(byId('talkStatusBadge').style.display !== 'none' &&
+      byId('pillMapText').textContent.includes('Joint 3D') &&
+      byId('pillMap').classList.contains('live') &&
+      byId('desGeoTag').textContent.includes('Joint 3D') &&
+      chipIds.every(id => byId(id).querySelector('.selected')),
+      'active badges or chips missing before removal');
+
+    const previous = controlPaths.length;
+    socket.emit({ type: 'live_displays_update', scope: 'assembly', live_displays: [] });
+    byId('btnOn').click();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    check(!selector.value && previous === controlPaths.length, 'removed display kept selection or sent command');
+    check(byId('talkStatusBadge').style.display === 'none' &&
+      byId('pillMapText').textContent === 'No display' &&
+      !byId('pillMap').classList.contains('live') &&
+      !byId('pillMapDot').classList.contains('ok') &&
+      byId('desGeoTag').textContent === 'No display' &&
+      chipIds.every(id => !byId(id).querySelector('.selected')),
+      'stale badges or active chip highlights lingered after removal');
+
+    // Recreating a display with the same ID must not silently rebind live controls.
+    socket.emit({ type: 'live_displays_update', scope: 'assembly', live_displays: [{ ...tree, name: 'Recreated Tree' }] });
+    byId('btnOn').click();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    check(!selector.value && previous === controlPaths.length, 'recreated display silently rebound live controls');
+
+    // Explicitly choosing the recreated display re-enables live control.
+    selector.value = 'assembly:tree';
+    selector.dispatchEvent(new Event('change'));
+    byId('btnOn').click();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    check(selector.value === 'assembly:tree' && controlPaths.length > previous,
+      'explicit re-selection of recreated display failed');
+    document.body.dataset.result = 'pass';
+  } catch (error) {
+    document.body.dataset.result = String(error);
+  }
+}
+
+async function exerciseDeviceTargetLink() {
+  const byId = id => document.getElementById(id);
+  const check = (ok, message) => { if (!ok) throw Error(message); };
+  const chipIds = ['streamChips', 'paletteChips', 'musicChips', 'syncSourceGroup'];
+  try {
+    await new Promise(resolve => setTimeout(resolve, 10));
+    const first = { id: 'first', name: 'First strand', mode: 'off' };
+    const tree = {
+      id: 'tree', name: 'Tree', on: true, mode: 'stream', effect: '3D: Spin', palette: 'Aurora',
+      sync_source: 'sendspin', music_visualizer: 'Bass Pulse', speech_active: true, has_camera_map: true,
+    };
+    window.device = tree;
+    socket.emit({
+      type: 'snapshot', live_displays: [asDisplay(first), asDisplay(tree)],
+      stream_effects: ['3D: Spin'], palettes: ['Default', 'Aurora'], music_visualizers: ['Bass Pulse'],
+    });
+    const selector = byId('devSelect');
+    const rawTarget = new URLSearchParams(location.search).get('target');
+    if (rawTarget === 'device:') {
+      check(!selector.value && byId('ownerLabel').textContent.includes('Display unavailable'),
+        'malformed device: target did not resolve as unavailable');
+      document.body.dataset.result = 'pass';
+      return;
+    }
+    byId('btnOn').click();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    const base = '/api/displays/device:tree/live/';
+    check(selector.value === 'tree' && byId('tab-mapper').classList.contains('active') &&
+      controlPaths.some(url => url.endsWith(base + 'map')) && controlPaths.some(url => url.endsWith(base + 'command')),
+      'canonical device: target failed: ' + controlPaths.join());
+
+    const previous = controlPaths.length;
+    socket.emit({ type: 'live_displays_update', scope: 'device', live_displays: [asDisplay(first)] });
+    check(!selector.value && byId('talkStatusBadge').style.display === 'none' &&
+      byId('pillMapText').textContent === 'No display' &&
+      byId('desGeoTag').textContent === 'No display' &&
+      chipIds.every(id => !byId(id).querySelector('.selected')),
+      'removing device left stale UI state');
+    socket.emit({ type: 'live_display_update', display: asDisplay({ ...tree, name: 'Recreated Tree' }) });
+    byId('btnOn').click();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    check(!selector.value && previous === controlPaths.length,
+      'recreating removed device silently rebound live controls');
+    document.body.dataset.result = 'pass';
+  } catch (error) {
+    document.body.dataset.result = String(error);
+  }
 }
 
 function homeEdgeTransport() {
@@ -1665,6 +1757,11 @@ test('failed boot waits for the WebSocket driver catalog',
 
 test('a display link and live controls survive an early HTTP response and an inventory rename',
   browser, t => runBrowser(t, exerciseTargetLink, false, 'index.html', installTransport, '?target=assembly%3Atree#scenes'));
+
+test('canonical device: deep links resolve, reject malformed empty IDs, and do not silently rebind after removal', browser, t => {
+  runBrowser(t, exerciseDeviceTargetLink, false, 'index.html', installTransport, '?target=device%3Atree#mapper');
+  runBrowser(t, exerciseDeviceTargetLink, false, 'index.html', installTransport, '?target=device%3A#mapper');
+});
 
 test('Home runs independent displays and explains why a space using both is busy',
   browser, t => runBrowser(t, exerciseConcurrentHome, false, 'home.html', homeTransport));

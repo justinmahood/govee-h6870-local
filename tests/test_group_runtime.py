@@ -368,3 +368,15 @@ class TestGroupRuntime(unittest.TestCase):
             self.assertEqual(self.group.mode, "off")
             self.assertTrue(any(c.args[0] == "live_display_update" for c in publish.call_args_list))
             save.assert_not_called()
+
+    def test_only_full_display_ids_can_edit_an_assembly(self):
+        for key in (self.group.id, "assembly:missing", None):
+            for name, op in (
+                ("getitem", lambda k=key: self.manager.displays[k]),
+                ("update_display", lambda k=key: self.manager.update_display(k, {})),
+                ("remove_display", lambda k=key: self.manager.remove_display(k)),
+            ):
+                with self.subTest(op=name, key=key):
+                    with self.assertRaises(KeyError) as ctx:
+                        op()
+                    self.assertEqual(ctx.exception.args, (key,))

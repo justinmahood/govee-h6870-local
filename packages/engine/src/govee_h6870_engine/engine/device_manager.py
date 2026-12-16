@@ -1968,13 +1968,15 @@ class DeviceManager:
             if not isinstance(row, dict):
                 continue
             gid = slugify_id(str(row.get("id") or row.get("name") or ""))
+            while gid != (normalized := slugify_id(gid)):
+                gid = normalized
             if not gid or "assembly:" + gid in self.displays:
                 continue
-            name = str(row.get("name") or gid).strip()[:80]
+            name = str(row.get("name") or "").strip()[:80] or gid
             if not isinstance(row.get(membership), list):
                 _LOGGER.warning("Skipping display %s with malformed member IDs", gid)
                 continue
-            members = [m for m in row[membership] if isinstance(m, str) and m]
+            members = list(dict.fromkeys(m for m in row[membership] if isinstance(m, str) and m))
             if not members:
                 continue
             if "group_" + gid not in self.devices:
@@ -2126,6 +2128,8 @@ class DeviceManager:
             # A previous frame can still be waiting for the device lock to
             # check pacing. Drain it before a potentially slow driver close.
             try:
+                for display in (*edits, *dropped):
+                    display._stream_pacer.stop()
                 for display in (*edits, *dropped):
                     display._stop_stream()
             finally:
