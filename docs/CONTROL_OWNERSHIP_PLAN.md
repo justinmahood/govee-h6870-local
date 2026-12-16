@@ -85,7 +85,7 @@ On the repeat, the HA dialog, Control and both physical Govee readbacks stayed a
 
 [Control tests](../tests/test_control_contract.py) exercise overlapping and disjoint starts, a rejected standalone acquisition, saved preferences after live edits, and route reuse after failed and successful geometry changes. Run settings stay visible even while a member is still connecting. The catalog caches immutable slot assignments and checks current registrations at command time.
 
-**Local verification.** The application suite passed 1,198 tests and 2,949 subtests. The separate HA Core suite passed 32 tests and Node passed 29. Package builds and isolated installation checks passed. Fault injection used virtual drivers. The composite show and external reclaim portions of T29 belong to M3 and M4.
+**Local verification.** The application suite with the Hue fix passed 1,199 tests and 2,956 subtests. The separate HA Core suite passed 32 tests and Node passed 29. Package builds and isolated installation checks passed. Fault injection used virtual drivers. The composite show and external reclaim portions of T29 belong to M3 and M4.
 
 #### M2 hardware check
 
@@ -103,6 +103,23 @@ All four runs reported zero delivery errors. The mixed run finished with 165 wri
 **Delayed Hue regression.** Immediately after the mixed Stop, set both accents back to 100% and restore coordinated Spin on the tree. All 13 readbacks initially matched the starting snapshot. A second check over two minutes later found both Hue accents at 60% in color mode. The Bridge's initial response can reflect a cached setting. A brightness change just after Stop cleared Wavefront's pending white confirmation.
 
 Restored 165 mirek and 100% through the native Home Assistant light entities. The [Hue regression test](../tests/test_hue_fixtures.py) failed for both exact and rounded brightness on the original driver. The fix preserves the original confirmation window after a changed level. A matching read allows one guarded write of that level and temperature. The bridge adapter rechecks the exact state immediately before writing. A failed command, missing or changed reading, explicit power or color command, new stream or expired window cancels the confirmation.
+
+#### M2 hardware repeat
+
+Deployed `92dff7ecc1c14b4e9ca7d5d7d0bce30632b72612` after the Hue change in `442f6a9`. The only changes in the deployed bundle were the Hue adapter and revision stamp. Verified the running revision and repeated all four cases. The stale guard again returned 409. Each direction retained the requested levels and the initially off accent went back off.
+
+| Spin start → Stop | First completed writes | Largest gap per output | Stop duration |
+|---|---|---|---|
+| HA → Control, tree | 126 / 125 ms | 44 / 45 ms | 96 ms |
+| Control → HA, tree | 114 / 115 ms | 35 / 35 ms | 92 ms |
+| HA → Control, Mantle | 1,912 / 1,911 ms | 35 / 36 ms | 2,369 ms |
+| Temporary coordinated selection, 502 pixels | Tree 117 / 117 ms, Hue 1,544 / 1,545 ms | Tree 41 / 40 ms, Hue 36 / 36 ms | 2,208 ms |
+
+The mixed run accepted the request in 12 ms. The tree completed 166 writes per strand and Hue completed 123 per accent. All four outputs advanced after independent brightness edits. There were zero delivery errors. Stop restored 80% on the tree and 60% native white on the accents.
+
+For a repeatable check, return the levels to 100% immediately after the first matching readback. Resume the original coordinated tree effect. Compare all device readbacks against the starting values for at least three minutes, including a check after 150 seconds. Verify advancing frame counts, delivery errors, active session count, layout data and music destinations. A single fresh Bridge reading right after Stop missed the original regression.
+
+**Result.** All ten samples through 180 seconds matched the original 13 device readings. Both accents held 100% at 6,061 K. At 180 seconds Spin had advanced to 5,451 frames per strand without a delivery error. The final comparison confirmed all 13 devices reachable with newer readings, identical saved geometry and playback settings, three connected idle music destinations and one healthy tree run at 100%, speed 50 and Default palette. The local app remains on automatic startup.
 
 ### First implementation check
 
