@@ -21,6 +21,10 @@ class FrameStats:
     max_gap_ms: int | None = None
     last: float | None = None
 
+    def snapshot(self) -> dict:
+        return dict(frames=self.frames, first_frame_ms=self.first_frame_ms, max_gap_ms=self.max_gap_ms,
+                    delivery_errors=self.delivery_errors)
+
     def delivered(self, now: float, origin: float) -> None:
         if self.last is None:
             self.first_frame_ms = round((now - origin) * 1000)
@@ -38,8 +42,7 @@ class StreamStatus:
     outputs: dict[str, FrameStats] = field(default_factory=dict)
 
     def delivery(self) -> dict[str, dict]:
-        return {key: dict(frames=s.frames, first_frame_ms=s.first_frame_ms, max_gap_ms=s.max_gap_ms,
-                          delivery_errors=s.delivery_errors) for key, s in self.outputs.items()}
+        return {key: stats.snapshot() for key, stats in self.outputs.items()}
 
 
 class FrameDeliveryError(OSError):

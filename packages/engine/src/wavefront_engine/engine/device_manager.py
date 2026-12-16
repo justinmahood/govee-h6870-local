@@ -39,7 +39,7 @@ from .control import ControlCoordinator
 from .config import atomic_write_json
 from .driver_registry import DriverDiscovery, DriverRegistry, close_after_failure, discovery_replies
 from .events import EventBuffer, live_display
-from .delivery import DirectSession, Output
+from .delivery import DirectSession, LiveSession, Output
 from .programs import Program
 from .display_definition import DisplayDefinition, OutputMap, physical_outputs
 from .display_runtime import DisplayEdit, ManagedDisplay, read_joint_map
@@ -178,6 +178,8 @@ class ManagedDevice:
         self.music_sensitivity: int = 100   # 10..300%
         self.music_smoothing: int = 35      # 0..95%
         self._music_engines: dict[str, MusicEffectEngine] = {}
+        self._live_output: Output | None = None
+        self._live_session: LiveSession | None = None
         self._speech_override: SpeechOverride | None = None
         self._manual_off = False
         self._owner: str | None = None
@@ -520,6 +522,7 @@ class ManagedDevice:
             "stream_fps": self.stream_fps,
             "stream_error_count": self._stream_status.errors,
             "direct_delivery": self._stream_status.delivery() if self._stream_style else {},
+            "live_sync_delivery": self._live_output.stats.snapshot() if self._live_output else None,
             "last_stream_error": self._stream_status.last_error,
             "sync_source": self.sync_source,
             "ddp_enabled": self.ddp_enabled,
@@ -908,6 +911,7 @@ class ManagedDevice:
         if self._closed:
             return False
         if self._eligible(music) and self._arbiter.downgrade_speech(music, now):
+            self._stop_music_writer()
             self.effect = label
             self._notify()
             return True
@@ -950,7 +954,14 @@ class ManagedDevice:
         except OSError as exc:
             _LOGGER.debug("Brightness restore skipped for %s: %s", self.id, exc)
 
+    def _stop_music_writer(self) -> None:
+        if self._live_output is not None:
+            self._live_output.pacer.stop()
+            self._live_output = None
+            self._live_session = None
+
     def _clear_owner(self) -> None:
+        self._stop_music_writer()
         self._control_revision += 1
         self._arbiter.clear()
         self._owner = None
@@ -970,6 +981,7 @@ class ManagedDevice:
         if self._baseline is None:
             self._baseline = self._return_state()
         if self._owner != source:
+            self._stop_music_writer()
             self._control_revision += 1
             self._command_check = None
             self._pending_edit = None
@@ -997,6 +1009,7 @@ class ManagedDevice:
         if source == "sendspin":
             self._speech_override = None
         if source == self._owner:
+            self._stop_music_writer()
             self._command_check = None
             self._pending_edit = None
             successor = self._arbiter.active_source()
@@ -1192,8 +1205,54 @@ class ManagedDevice:
         self._push_live_frame(leds_250, request, "music", label, 2.5, priority=priority, allow_when_off=allow_when_off)
 
     @serialized
+    def admit_music(self, output: Output, sample: Callable[[], Frame], request: FrameSource, label: str) -> bool:
+        if output.pacer.stopped or self._control_revision != output.revision:
+            return False
+        if request.display_id:
+            accepted = self.push_display_frame(sample, source=request, mode="music", label=label)
+        else:
+            accepted = self._push_live_frame(sample, request, "music", label, 2.5)
+        if not accepted:
+            return False
+        self._stop_music_writer()
+        self._live_output = output
+        return True
+
+    @serialized
+    def continue_music(self, output: Output, sample: Callable[[], Frame], request: FrameSource,
+                       label: str) -> float | None:
+        if self._live_output is not output or output.pacer.stopped or not self.has_lease(request.session_id):
+            return None
+        if not self._push_live_frame(sample, request, "music", label, 2.5):
+            return None
+        return self.next_frame_time(request.session_id)
+
+    @serialized
+    def finish_music(self, output: Output, request: FrameSource, error: str | None = None) -> None:
+        if self._live_output is output:
+            if error:
+                self._stream_status.errors += 1
+                self._stream_status.last_error = error
+            self.release_realtime_source(request.session_id)
+
     def render_and_push_music(self, audio: AudioState, source: str, now: float) -> None:
-        """Render a direct input only when this strand can accept it."""
+        """Keep an admitted solo writer fed even while its transport is busy."""
+        current = self._live_session
+        if current and current.request.kind == source and self._speech_override is None:
+            if not self._state_lock.acquire(blocking=False):
+                # The writer checks its binding again under the device lock.
+                # Leave settings and any new admission to the next free tick.
+                current.feed(None, audio, current.request, current.label, [self])
+                return
+            try:
+                self._route_music(audio, source, now)
+            finally:
+                self._state_lock.release()
+        else:
+            with self._state_lock:
+                self._route_music(audio, source, now)
+
+    def _route_music(self, audio: AudioState, source: str, now: float) -> None:
         mood = self.touch_speech_override(now) if source == "sendspin" else None
         request = FrameSource.music(source, speech=mood is not None)
         if not self.can_accept_source(request):
@@ -1205,8 +1264,16 @@ class ManagedDevice:
             effect=self.music_visualizer, preset=None if mood else self.preset_store.find_by_name(self.music_visualizer),
             speed=self.speed, sensitivity=self.music_sensitivity, smoothing=self.music_smoothing, mood=mood,
         )
-        leds = program.sample(now, audio)
-        self.push_music_frame(leds, request, label=f"Speaking: {mood}" if mood else None)
+        prefix = "WLED Sync" if request.kind == "wled_audiosync" else "Music"
+        label = f"Speaking: {mood}" if mood else f"{prefix}: {self.music_visualizer}"
+        current = self._live_session
+        if current and current.feed(program, audio, request, label, [self]):
+            return
+        output = Output(self, self._control_revision, FramePacer(self.stream_fps, clock=time.monotonic),
+                        list(range(self._output.pixel_count)))
+        session = LiveSession(program, [output], request, label, audio)
+        if session.admit(0, self):
+            self._live_session = session
 
     def forget_stream_preset(self, name: str) -> None:
         """Remove deferred restores during a live lease or while powered off."""
@@ -1749,9 +1816,9 @@ class DeviceManager:
         if source == "sendspin":
             # Retire expired overrides before any overlapping target tests eligibility.
             for dev in self.ordered_devices():
-                # Never wait for an ordinary spatial writer's I/O lock on the
-                # audio thread. A targeted announcement still takes precedence.
-                if reserved and dev.id in reserved and dev._speech_override is None:
+                # Skip the device lock on ordinary ticks. Only an outstanding
+                # speech override needs synchronous priority resolution.
+                if dev._speech_override is None:
                     continue
                 try:
                     dev.expire_speech(now)

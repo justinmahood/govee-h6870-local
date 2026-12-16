@@ -306,6 +306,10 @@ class TestMusicRouting(unittest.TestCase):
 
     def test_entire_canvas_declined_mid_render_retires_music(self):
         self.route_audio()
+        # Changing the effect requires a new admission and a synchronous
+        # eligibility result, even while the prior player is still active.
+        self.pair.music_visualizer = "3D Sparkle Twinkle"
+
         def lose_targets(*args, **kwargs):
             self.left.apply_command({"on": False})
             self.right.apply_command({"on": False})

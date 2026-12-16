@@ -15,7 +15,7 @@ from ..devices import StreamUnavailableError
 from ..rendering import Frame
 from ..rendering.audio import AudioState
 from .arbiter import FrameSource
-from .delivery import FrameSession, Output
+from .delivery import AUDIO_TIMEOUT, FrameSession, Output
 from .device_manager import ManagedDevice
 from .displays import bind_outputs
 from .pacing import FramePacer
@@ -25,7 +25,6 @@ from .sources import PlaybackSource
 from .spaces import WAVE, DisplaySelection, PlaybackPlan, SpaceStore
 from .streaming import StreamEvent, StreamRunner
 
-_AUDIO_TIMEOUT = 2.5
 # 1.35 s total backoff leaves headroom within a 2.5 s output lease. Each
 # attempt must still pass the normal ownership and input freshness checks.
 _MUSIC_RETRY_DELAYS = (0.05, 0.10, 0.20, 0.40, 0.60)
@@ -313,7 +312,7 @@ class _Session(FrameSession):
                 self._expire()
             if self.subscription:
                 with self._lock:
-                    if self._last_audio is not None and time.monotonic() - self._last_audio > _AUDIO_TIMEOUT:
+                    if self._last_audio is not None and time.monotonic() - self._last_audio > AUDIO_TIMEOUT:
                         self._pause()
             return pacer.stopped
 
