@@ -10,7 +10,7 @@
 
 **Using Music Assistant?** [Link a display or 3D space to a speaker or playback group](docs/USER_GUIDE.md#choose-lights-from-music-assistant) through Sendspin. 
 
-## The Wavefront stack
+## How Wavefront works
 
 ![The Wavefront UI, Home Assistant and WLED JSON clients control lights and select effects. WLED AudioSync and Music Assistant feed visualizers. Rendered effects and external frames from xLights or LedFx share per-device frame delivery. Power, brightness and solid color use separate driver commands.](docs/images/wavefront-stack.svg)
 
