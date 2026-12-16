@@ -6,6 +6,8 @@ The engine controls the lights and serves the Web UI. The integration adds entit
 
 ## Upgrading an existing installation
 
+[Back up the engine app and its data](INVENTORY.md) before upgrading. Wavefront imports devices, displays and spaces into SQLite on first start. The original JSON files are retained for recovery.
+
 If you installed Govee H6870 Local or Wavefront before the repository moved, keep your installed app, HACS entry and integration. Wavefront retains the app slug, the `govee_h6870` integration domain and your entity identifiers. Existing entries may still show their previous names.
 
 Keep the original repository URL in the Home Assistant app store. GitHub redirects it to Wavefront. [Supervisor derives the repository ID from that URL](https://github.com/home-assistant/supervisor/blob/main/supervisor/store/repository.py), so adding the new URL alongside the old one can show a second copy of the app. Use the links below for new installations.

@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from govee_h6870.engine.inventory import read_inventory
 from govee_h6870.devices import DeviceCapabilities
 from govee_h6870.engine.device_manager import DeviceManager
 from govee_h6870.outputs import H6870Output
@@ -59,6 +60,7 @@ class TestStrandHealth(unittest.TestCase):
         self.assertFalse(restored.can_accept_source("ddp"))
 
     def test_legacy_inventory_adopts_discovery_identity_across_address_change(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         path = self.directory / "devices.json"
         path.write_text(json.dumps([{"ip": "192.0.2.7", "name": "Original"}]))
         manager = self.start()
@@ -71,7 +73,7 @@ class TestStrandHealth(unittest.TestCase):
         self.assertEqual(self.client.get_status.call_count, 2)
         restored, = self.start().ordered_devices()
         self.assertEqual((restored.id, restored.ip, restored.name), (old.id, "192.0.2.9", "Original"))
-        self.assertEqual(json.loads(path.read_text())[0]["hardware_id"], "AA:01")
+        self.assertEqual(read_inventory(self.directory).devices[0]["hardware_id"], "AA:01")
 
     def test_missing_replies_and_recovery_preserve_last_observation(self):
         self.client.get_status.return_value = None
@@ -254,6 +256,7 @@ class TestStrandHealth(unittest.TestCase):
             self.assertEqual(dev.reported_state, {"on": False, "brightness": 99})
 
     def test_corrupt_inventory_error_names_file(self):
+        self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         path = self.directory / "devices.json"
         for invalid in ("{", "{}"):
             path.write_text(invalid)

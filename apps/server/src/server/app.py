@@ -861,9 +861,10 @@ def main(argv: Sequence[str] | None = None) -> None:
         cfg.data_dir,
     )
     drivers = _host_drivers(os.environ)
-    if drivers is not None:
-        from .hue_upgrade import retire_area_devices
+    from .hue_upgrade import paired_importer
 
-        retire_area_devices(cfg)
+    importer = paired_importer(cfg) if drivers is not None else None
     app = create_app(cfg, drivers=drivers)
+    if importer is not None:
+        app[KEY_MANAGER].import_inventory = importer
     web.run_app(app, host=cfg.api_host, port=cfg.api_port, print=None)

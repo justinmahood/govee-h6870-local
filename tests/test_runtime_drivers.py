@@ -8,6 +8,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
+from govee_h6870.engine.inventory import read_inventory
 from govee_h6870.devices import DeviceCapabilities, DeviceDriver
 from govee_h6870.engine.registration import validate_device_entry
 from govee_h6870.engine import live_display
@@ -51,7 +52,7 @@ class TestRuntimeDrivers(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(self.outputs[0].last_frame, ((10, 20, 30),) * 12)
             with self.assertRaises(OSError):
                 self.outputs[0].set_power(True)
-            saved, = json.loads(self.file.read_text())
+            saved, = read_inventory(self.folder).devices
             self.assertEqual((saved["driver"], saved["options"]), ("panel", {"sizes": [7, 5]}))
             self.assertNotIn("ip", saved)
             self.config.devices = []
@@ -82,7 +83,7 @@ class TestRuntimeDrivers(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(self.outputs[0].last_frame, ((10, 20, 30),) * 12)
             self.assertEqual(await desk.virtual_frame(), ((10, 20, 30),) * 3)
             await engine.add_device({"driver": "virtual", "device_id": "lamp", "pixel_count": 1})
-            self.assertEqual(json.loads(self.file.read_text())[1]["options"], {"sizes": [7, 5]})
+            self.assertEqual(read_inventory(self.folder).devices[1]["options"], {"sizes": [7, 5]})
         with self.assertRaises(RuntimeError):
             await engine.add_device(self.entry)
 
@@ -102,7 +103,7 @@ class TestRuntimeDrivers(unittest.IsolatedAsyncioTestCase):
                     await EngineRuntime(self.config, drivers=self.registry).start()
             client.assert_not_called()
         self.assertFalse(self.outputs)
-        self.assertFalse(self.file.exists())
+        self.assertFalse((self.folder / "inventory.sqlite3").exists())
 
     async def test_runtime_freezes_registrations_and_requires_factory_on_restart(self):
         registry = DriverRegistry()
@@ -115,10 +116,10 @@ class TestRuntimeDrivers(unittest.IsolatedAsyncioTestCase):
         create.assert_not_called()
         async with EngineRuntime(self.config, drivers=self.registry) as engine:
             await engine.add_device(self.entry)
-        saved = self.file.read_bytes()
+        saved = read_inventory(self.folder)
         with self.assertRaisesRegex(ValueError, "Unknown device driver"):
             await EngineRuntime(self.config).start()
-        self.assertEqual(self.file.read_bytes(), saved)
+        self.assertEqual(read_inventory(self.folder), saved)
 
     def test_registry_names_and_option_validation(self):
         for name in ("panel", "virtual", "h6870"):
@@ -147,7 +148,7 @@ class TestRuntimeDrivers(unittest.IsolatedAsyncioTestCase):
                 self.config.devices = [entry]
                 with self.assertRaises(ValueError):
                     await EngineRuntime(self.config, drivers=self.registry).start()
-        self.assertFalse(self.file.exists())
+        self.assertEqual(read_inventory(self.folder).devices, [])
         self.assertFalse(self.outputs)
 
     async def test_saved_options_checked_before_seed_override_and_preserved_on_edit(self):
@@ -165,7 +166,7 @@ class TestRuntimeDrivers(unittest.IsolatedAsyncioTestCase):
                 await asyncio.to_thread(engine.manager.update_device, "wall", {"options": {}})
             changes = {"name": "Updated", "reverse": True, "turns": 3.0, "top_down": True}
             await asyncio.to_thread(engine.manager.update_device, "wall", changes)
-        row, = json.loads(self.file.read_text())
+        row, = read_inventory(self.folder).devices
         self.assertEqual(row["options"], {"sizes": [4, 6]})
         self.assertEqual({key: row[key] for key in changes}, changes)
         self.config.devices = [{"device_id": "wall", "driver": "virtual", "pixel_count": 10}]
@@ -189,7 +190,7 @@ class TestRuntimeDrivers(unittest.IsolatedAsyncioTestCase):
                         self.outputs[-1].set_power(True)
                 broadcast.assert_not_called()
                 self.assertFalse(engine.devices)
-                self.assertFalse(self.file.exists())
+                self.assertEqual(read_inventory(self.folder).devices, [])
 
     async def test_explicit_lan_identity_cannot_rebind_or_move_an_existing_strand(self):
         entry = {"ip": "192.0.2.1", "hardware_id": "aa", "device_id": "tree"}
@@ -197,12 +198,12 @@ class TestRuntimeDrivers(unittest.IsolatedAsyncioTestCase):
             lan.return_value.get_status.return_value = {"onOff": 1}
             async with EngineRuntime(self.config) as engine:
                 await engine.add_device(entry)
-                saved = self.file.read_bytes()
+                saved = read_inventory(self.folder)
                 for fields in ({}, {"device_id": "other"}, {"device_id": "other", "ip": "192.0.2.2"}):
                     with self.assertRaises(ValueError):
                         await engine.add_device({**entry, **fields})
                 self.assertEqual((await engine.add_device({"ip": entry["ip"]})).id, "tree")
-                self.assertEqual(self.file.read_bytes(), saved)
+                self.assertEqual(read_inventory(self.folder), saved)
                 lan.assert_called_once_with(entry["ip"])
 
     async def test_optional_capabilities_and_expired_handle(self):
@@ -233,7 +234,7 @@ class TestRuntimeDrivers(unittest.IsolatedAsyncioTestCase):
             await EngineRuntime(self.config, drivers=self.registry).start()
         with self.assertRaises(OSError):
             self.outputs[0].set_power(True)
-        self.assertFalse(self.file.exists())
+        self.assertEqual(read_inventory(self.folder).devices, [])
 
     async def test_shutdown_drains_cancelled_registration_and_closes_output(self):
         entered, release = threading.Event(), threading.Event()
@@ -263,4 +264,4 @@ class TestRuntimeDrivers(unittest.IsolatedAsyncioTestCase):
             await stopping
         with self.assertRaises(OSError):
             driver.set_power(True)
-        self.assertEqual(json.loads(self.file.read_text())[0]["device_id"], "strip")
+        self.assertEqual(read_inventory(self.folder).devices[0]["device_id"], "strip")

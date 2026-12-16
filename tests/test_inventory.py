@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from govee_h6870.engine.inventory import read_inventory
 from govee_h6870.engine import live_display
 from govee_h6870.engine import EngineConfig, EngineRuntime
 
@@ -80,8 +81,7 @@ class TestInventory(unittest.IsolatedAsyncioTestCase):
         await self.engine.assemble_display(name="Solo", member_ids=["desk"])
         points = device.points_3d
         before = await self.engine.snapshot()
-        files = [manager._devices_file(), manager.display_file.path]
-        contents = [p.read_bytes() for p in files]
+        contents = read_inventory(manager.data_dir)
         for method, op in (
             ("_save_inventory", self.desk.update_config({"name": "New", "reverse": True, "turns": 7})),
             ("_save_displays", self.room.update_config({"member_ids": ["door"], "name": "Changed"})),
@@ -96,7 +96,7 @@ class TestInventory(unittest.IsolatedAsyncioTestCase):
                     await op
                 publish.assert_not_called()
                 self.assertEqual(await self.engine.snapshot(), before)
-                self.assertEqual([p.read_bytes() for p in files], contents)
+                self.assertEqual(read_inventory(manager.data_dir), contents)
                 self.assertIs(device.points_3d, points)
                 self.assertFalse(device._output.reverse)
                 self.assertFalse(device._closed)

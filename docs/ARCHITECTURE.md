@@ -112,9 +112,9 @@ A complete display can accept whole-device commands. A partial or unresolved out
 
 ### Display storage
 
-Each public display ID combines `display:` with a stable local key. [DisplayFile](../packages/engine/src/govee_h6870_engine/engine/display_storage.py) translates the version 2 arrays in `displays.json` into a single inventory. It keeps optional preferences for output maps under `settings` by local ID. Device slots are resolved at registration and never persisted. Existing maps default to automatic input off so upgrading cannot start a second music stream. Directed playback remains available.
+Each public display ID combines `display:` with a stable local key. [DisplayRecords](../packages/engine/src/govee_h6870_engine/engine/display_storage.py) translates the version 2 arrays in `displays.json` into a single inventory. It keeps optional preferences for output maps under `settings` by local ID. Device slots are resolved at registration and never persisted. Existing maps default to automatic input off so upgrading cannot start a second music stream. Directed playback remains available.
 
-The engine publishes edits after the atomic write. An absent catalog starts empty. A damaged or unsupported catalog is left untouched, and devices remain available individually.
+The engine publishes inventory edits after the database commits. An absent JSON catalog starts empty on first import. A damaged or unsupported catalog stops the import before any driver opens. Repair the indicated source and restart. Once the database exists, changes to the old files have no effect.
 
 Joint camera maps and scan replays live in `display_maps/`. Spaces and Sendspin settings retain the display IDs that were saved with them. The engine never searches older inventories or reassigns references by name.
 
@@ -176,7 +176,7 @@ For offline validation, pass the same registry to `validate_device_entry(row, dr
 
 Both callbacks are synchronous and receive separate copies of a resolved `DriverConfig`. Keep `validate(config)` free of I/O and raise `ValueError` for invalid options. Validation is optional. At startup the engine validates the entire inventory before opening any drivers. The factory `create(config)` returns a new [DeviceDriver](../packages/engine/src/govee_h6870_engine/devices.py) per strand. If creation fails, the factory must release any resources it opened. After a successful return the engine owns the output, including cleanup if registration fails. Use the device's capabilities to declare its size and optional features.
 
-Custom entries use the same stable ID rules as virtual strands. Supply `driver` and `device_id`, plus optional `name`, `reverse`, `turns`, `top_down` and a JSON `options` object. Keep credentials in the application. Options are stored in plain text in `devices.json` and excluded from state snapshots. Supply the registry again when reopening that directory. An unknown driver stops startup without rewriting the saved inventory.
+Custom entries use the same stable ID rules as virtual strands. Supply `driver` and `device_id`, plus optional `name`, `reverse`, `turns`, `top_down` and a JSON `options` object. Keep credentials in the application. Options are stored in plain text in `inventory.sqlite3` and excluded from state snapshots. Supply the registry again when reopening that directory. An unknown driver stops startup without rewriting the saved inventory.
 
 Use `RuntimeConfig.devices` for startup or `await engine.add_device(entry)` for a running engine. The latter persists the device and returns a `RuntimeTarget`. Like a command, a cancelled registration can still complete.
 
@@ -340,10 +340,8 @@ The package has no mandatory dependencies. Install `[server]` for HTTP, WebSocke
 
 | File under the data directory | Contents |
 | --- | --- |
-| `devices.json` | Stable strand IDs, names and geometry, physical addresses, SKUs and discovered hardware IDs, virtual `driver` and `pixel_count`, custom `driver` and JSON `options` |
+| `inventory.sqlite3` | Ordered device registrations and driver options, display definitions and settings, ordered bindings or member IDs and offsets, space membership and placements |
 | `layout_<id>.json` | Local device position overrides keyed by output identity |
-| `displays.json` | Version 2 contains fixed point, strip and cloud layouts plus live assemblies, their ordered device IDs, arrangements, offsets and settings |
-| `spaces.json` | Named selections and optional per-space display transforms keyed by display ID |
 | `settings_<id>.json` | Strand's live sync priority and facing angle (`front_yaw_deg`) |
 | `map_<id>.json` | Saved camera reconstruction for a strand |
 | `display_maps/map_<id>.json` | Joint camera reconstruction with ordered device IDs |
@@ -352,7 +350,11 @@ The package has no mandatory dependencies. Install `[server]` for HTTP, WebSocke
 | `sendspin_pairing.json` | Pairing identity and credentials |
 | `wled_identity.json` | Virtual WLED controller MAC shared by JSON and mDNS |
 
-The write helpers flush a temporary file and replace the destination. Discovery associates a hardware ID with the existing strand at its current address. Once recorded, that ID lets the engine follow a DHCP address change while retaining the entity ID and camera map. Inventories from older releases that contain only addresses and names use the same address-derived IDs as before.
+The [inventory store](../packages/engine/src/govee_h6870_engine/engine/inventory.py) uses Python's built-in SQLite support. On first startup the engine imports `devices.json`, version 2 `displays.json` and version 1 `spaces.json` into a private staging file. Only the complete, committed database is published. The source files stay in place for recovery. There is no second writer to keep them up to date.
+
+Inventory operations run on workers. A single writer serializes transactions and checks a revision token to reject a second engine's stale edits. Run one engine per data directory. The manager holds the relevant registration locks through commit and publication. Display preferences share a lock with display edits. Removing a device and editing or retiring its displays uses one transaction. Spaces retain missing references for repair. Rendering and frame delivery use the in-memory registrations. Shutdown waits for pending work and each transaction closes its own connection.
+
+Separate JSON write helpers flush a temporary file and replace the destination. Discovery associates a hardware ID with the existing strand at its current address. Once recorded, that ID lets the engine follow a DHCP address change while retaining the entity ID and camera map. Inventories from older releases that contain only addresses and names use the same address-derived IDs as before.
 
 Displays save the last manual setting (off, color, white or onboard scene) and preferences such as speed and brightness. Local animations, speech, music and other live sessions only run in memory. Startup reads the saved settings without replaying commands. An explicit display power-on restores its saved solid color or white temperature across the members. Older files that recorded temporary activity start idle. A brightness change leaves a running animation's clock intact. Removing a strand rebuilds a running display for the remaining members and drops the display when its last member is removed.
 

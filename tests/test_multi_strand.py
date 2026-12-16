@@ -17,6 +17,7 @@ sys.path.insert(0, str(ROOT))
 
 from aiohttp import WSMsgType, web
 from aiohttp.test_utils import AioHTTPTestCase
+from govee_h6870.engine.inventory import read_inventory
 from govee_h6870 import __version__ as VERSION
 from govee_h6870.bridges.ddp import (
     DDP_FLAG_PUSH, DDP_FLAG_QUERY, DDP_FLAG_VER1, DDP_ID_CONFIG, DDP_ID_STATUS, DdpArtnetReceiver,
@@ -920,8 +921,8 @@ class TestMultiStrandServer(AioHTTPTestCase):
         self.assertEqual(ws_msg["type"], "live_displays_update")
         self.assertEqual([d["local_id"] for d in ws_msg["live_displays"]], [dev2["id"], dev1["id"]])
 
-        # Check persisted devices.json matches new order & patched fields
-        persisted = json.loads((self._data_dir / "devices.json").read_text(encoding="utf-8"))
+        # Check saved order and patched fields
+        persisted = read_inventory(self._data_dir).devices
         self.assertEqual([d["ip"] for d in persisted], ["192.0.2.20", "192.0.2.10"])
         self.assertEqual(persisted[1]["name"], "Front Tree")
         self.assertTrue(persisted[1]["reverse"])

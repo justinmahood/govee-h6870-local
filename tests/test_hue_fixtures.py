@@ -13,6 +13,7 @@ from uuid import UUID
 
 from aiohttp.test_utils import TestClient, TestServer
 
+from govee_h6870.engine.inventory import read_inventory
 from govee_h6870 import hue_control as hue
 from govee_h6870._hue_session import FixtureStream, HueSession
 from govee_h6870.engine import AudioState, EngineConfig
@@ -161,7 +162,7 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
             candidates = (await response.json())["candidates"]
             self.assertEqual({f["name"] for f in candidates}, {"Desk", "Shelf", "Hall"})
             self.assertTrue(all(f.keys() == {"device_id", "name"} for f in candidates))
-            self.assertFalse((self.data / "devices.json").exists())
+            self.assertEqual(read_inventory(self.data).devices, [])
             chosen = candidates[0]
             response = await client.post("/api/devices", json={"driver": "hue_light", **chosen})
             self.assertEqual(response.status, 200)
@@ -208,7 +209,7 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
                 "driver": "hue_light", "device_id": "unselected",
             })).status, 400)
             public = json.dumps(devices) + (await (await client.get("/api/info")).text())
-            public += (self.data / "devices.json").read_text()
+            public += str(read_inventory(self.data).devices)
             for secret in (KEY.username, KEY.clientkey, KEY.host, str(self.path), DESK.id, DESK.renderer):
                 self.assertNotIn(secret, public)
         self.bridge.fixtures.return_value = (SHELF, replace(DESK, name="Renamed", renderer=HALL.renderer))
