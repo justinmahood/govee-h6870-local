@@ -86,7 +86,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertFalse(light.engine_available)
         self.assertFalse(priority.available)
 
-    def test_virtual_light_and_changing_group_capabilities(self):
+    def test_virtual_light_and_changing_display_capabilities(self):
         from homeassistant.components.light import ColorMode
         from homeassistant.core import HomeAssistant
         from custom_components.govee_h6870 import coordinator
@@ -99,8 +99,8 @@ class TestHomeAssistantHealth(unittest.TestCase):
             "id": "short", "driver": "virtual", "sku": "Virtual RGB", "on": True, "brightness": 100,
             "rgb": [5, 6, 7], "reported_state": {}, "capabilities": caps,
         }
-        group = {"id": "pair", "led_count": 287, "capabilities": {**caps, "pixel_count": 287}}
-        client._handle_ws_message({"type": "snapshot", "live_displays": [display(strand), display(group, "assembly")]})
+        assembled = {"id": "pair", "led_count": 287, "capabilities": {**caps, "pixel_count": 287}}
+        client._handle_ws_message({"type": "snapshot", "live_displays": [display(strand), display(assembled, "assembly")]})
         light = H6870Light(client, "device:short")
         self.assertTrue(light.is_on)
         self.assertEqual(light.brightness, 255)
@@ -120,7 +120,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
         canvas = H6870Light(client, "display:pair")
         self.assertEqual(canvas.supported_color_modes, {ColorMode.RGB})
         self.assertEqual(canvas.extra_state_attributes["led_count"], 287)
-        updated = {**group, "capabilities": {"kelvin_range": [2700, 6500]}, "mode": "white"}
+        updated = {**assembled, "capabilities": {"kelvin_range": [2700, 6500]}, "mode": "white"}
         client._handle_ws_message({"type": "live_displays_update", "scope": "assembly",
                                    "live_displays": [display(updated, "assembly")]})
         self.assertEqual(canvas.supported_color_modes, {ColorMode.RGB, ColorMode.COLOR_TEMP})
@@ -176,15 +176,14 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertEqual(sens1.native_value, "sendspin_streaming")
         self.assertEqual(sens2.native_value, "disabled")
 
-        # devices_update reorders and prunes cleanly
+        # Device inventory changes reorder and prune cleanly
         client._handle_ws_message({"type": "live_displays_update", "scope": "device", "live_displays": [display(s2)]})
         self.assertEqual(list(client.displays), ["device:s2"])
         self.assertTrue(discover.available)
 
-        # Unified group entity tracks groups_update and exposes 500-LED metadata
-
-        grp = {
-            "id": "grp_tree",
+        # The assembled light tracks live display updates and exposes 500-LED metadata
+        pair = {
+            "id": "twin_trees",
             "name": "Twin Trees",
             "member_ids": ["s1", "s2"],
             "member_names": ["Left", "Right"],
@@ -198,24 +197,24 @@ class TestHomeAssistantHealth(unittest.TestCase):
             "effects": ["3D: Rings"],
         }
         client._handle_ws_message({"type": "live_displays_update", "scope": "assembly",
-                                   "live_displays": [display(grp, "assembly")]})
-        glight = H6870Light(client, "display:grp_tree")
-        self.assertTrue(glight.available)
-        self.assertTrue(glight.is_on)
-        self.assertEqual(glight.effect, "3D: Rings")
-        self.assertEqual(glight.extra_state_attributes["led_count"], 500)
-        self.assertEqual(device_info_field(glight, "manufacturer"), "Wavefront")
-        self.assertEqual(device_info_field(glight, "via_device"), client.hub_identifier)
+                                   "live_displays": [display(pair, "assembly")]})
+        tree_light = H6870Light(client, "display:twin_trees")
+        self.assertTrue(tree_light.available)
+        self.assertTrue(tree_light.is_on)
+        self.assertEqual(tree_light.effect, "3D: Rings")
+        self.assertEqual(tree_light.extra_state_attributes["led_count"], 500)
+        self.assertEqual(device_info_field(tree_light, "manufacturer"), "Wavefront")
+        self.assertEqual(device_info_field(tree_light, "via_device"), client.hub_identifier)
         for name in ("", None):
             with self.subTest(name=name):
                 client._handle_ws_message({"type": "live_displays_update", "scope": "assembly",
-                                   "live_displays": [display({**grp, "name": name}, "assembly")]})
-                self.assertEqual(device_info_field(glight, "name"), "Display (grp_tree)")
+                                   "live_displays": [display({**pair, "name": name}, "assembly")]})
+                self.assertEqual(device_info_field(tree_light, "name"), "Display (twin_trees)")
         client._handle_ws_message({"type": "live_displays_update", "scope": "assembly",
-                                   "live_displays": [display(grp, "assembly")]})
-        self.assertEqual(device_info_field(glight, "name"), "Twin Trees")
+                                   "live_displays": [display(pair, "assembly")]})
+        self.assertEqual(device_info_field(tree_light, "name"), "Twin Trees")
 
-        # Synthetic group music labels must be treated as external effects so turn_on won't HTTP 400
+        # Synthetic display music labels must be treated as external effects so turn_on won't HTTP 400
         from custom_components.govee_h6870.light import _EXTERNAL_EFFECT_PREFIXES
 
         self.assertTrue("Music (Twin Trees): Spectrum".startswith(_EXTERNAL_EFFECT_PREFIXES))
@@ -280,7 +279,7 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
                          ["old", "tree"])
         self.assertIn("preview", [e._registry_id for e in entities])
 
-    async def test_scene_broadcast_includes_hardware_in_mixed_group_and_checks_explicit_targets(self):
+    async def test_scene_broadcast_includes_hardware_in_mixed_display_and_checks_explicit_targets(self):
         from homeassistant.exceptions import HomeAssistantError
         from custom_components.govee_h6870 import _async_dispatch_targets, dr, er
         from custom_components.govee_h6870.const import DOMAIN
@@ -303,7 +302,7 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         await _async_dispatch_targets(hass, unittest.mock.Mock(data={}), {"stop_effect": True})
         client.async_send_display_command.assert_awaited_once_with("display:pair", {"stop_effect": True})
 
-    async def test_scene_collections_filter_before_group_dedup_but_explicit_targets_still_fail(self):
+    async def test_scene_collections_filter_before_display_dedup_but_explicit_targets_still_fail(self):
         from types import SimpleNamespace
         from homeassistant.exceptions import HomeAssistantError
         from custom_components.govee_h6870 import _async_dispatch_targets, dr, er

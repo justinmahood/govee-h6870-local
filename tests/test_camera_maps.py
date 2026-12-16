@@ -1,4 +1,4 @@
-"""Camera maps belong to physical strands, including after group edits and restart."""
+"""Camera maps belong to physical strands, including after display edits and restart."""
 
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -34,10 +34,10 @@ class TestCameraMaps(unittest.TestCase):
         self.left, self.right, self.spare = [
             self.manager._add_device(f"192.0.2.{i}").id for i in range(1, 4)
         ]
-        self.gid = self.manager.register_display(name="pair", member_ids=[self.left, self.right]).display_id
-        self.group = self.manager.displays[self.gid]
-        self.group.mapper_save_result(solved_map())
-        self.original = self.group.map_file.read_bytes()
+        self.display_id = self.manager.register_display(name="pair", member_ids=[self.left, self.right]).display_id
+        self.display = self.manager.displays[self.display_id]
+        self.display.mapper_save_result(solved_map())
+        self.original = self.display.map_file.read_bytes()
 
     def _start(self):
         manager = DeviceManager({"auto_discover": False}, self.folder)
@@ -46,42 +46,42 @@ class TestCameraMaps(unittest.TestCase):
         return manager
 
     def test_reorder_remaps_coordinates_and_views_in_memory_and_on_reload(self):
-        self.manager.update_display(self.gid, {"member_ids": [self.right, self.left]})
-        for group in (self.group, self._start().displays[self.gid]):
-            info = group.get_map_info()
+        self.manager.update_display(self.display_id, {"member_ids": [self.right, self.left]})
+        for display in (self.display, self._start().displays[self.display_id]):
+            info = display.get_map_info()
             self.assertEqual(info["source"], "joint_camera")
             self.assertEqual(info["member_ids"], [self.right, self.left])
-            points = group.points_3d
+            points = display.points_3d
             for i, led in enumerate(info["leds"]):
                 block = 1 - i // LED_COUNT
                 self.assertEqual(points[i], (block, i % LED_COUNT, 0))
                 self.assertEqual(led["observed_views"], 3 + block)
                 self.assertEqual((led["index"], led["strand_index"]), (i, i // LED_COUNT))
-        self.assertEqual(self.group.map_file.read_bytes(), self.original)
+        self.assertEqual(self.display.map_file.read_bytes(), self.original)
 
     def test_legacy_joint_map_without_layouts_survives_reorder(self):
         legacy = json.loads(self.original)
         del legacy["calibration_layouts"]
-        self.group.map_file.write_text(json.dumps(legacy))
-        self.manager.update_display(self.gid, {"member_ids": [self.right, self.left]})
-        restored = self._start().displays[self.gid].get_map_info()
+        self.display.map_file.write_text(json.dumps(legacy))
+        self.manager.update_display(self.display_id, {"member_ids": [self.right, self.left]})
+        restored = self._start().displays[self.display_id].get_map_info()
         self.assertEqual(restored["source"], "joint_camera")
         self.assertEqual([led["observed_views"] for led in restored["leds"]], [4] * 250 + [3] * 250)
-        self.assertEqual(json.loads(self.group.map_file.read_text()), legacy)
+        self.assertEqual(json.loads(self.display.map_file.read_text()), legacy)
 
     def test_legacy_h6870_maps_cannot_activate_on_equal_length_one_to_one_strips(self):
         device = self.manager.devices[self.left]
         device.map_file.write_text(json.dumps(solved_map(1)))
         joint = json.loads(self.original)
         del joint["calibration_layouts"]
-        self.group.map_file.write_text(json.dumps(joint))
-        before = device.map_file.read_bytes(), self.group.map_file.read_bytes()
+        self.display.map_file.write_text(json.dumps(joint))
+        before = device.map_file.read_bytes(), self.display.map_file.read_bytes()
         caps = DeviceCapabilities(250, calibration_layout=CalibrationLayout.one_to_one(250))
         with patch.object(H6870Output, "capabilities", caps):
             restored = self._start()
             self.assertEqual(restored.devices[self.left].get_map_info()["source"], "cone")
-            self.assertEqual(restored.displays[self.gid].get_map_info()["source"], "stacked")
-        self.assertEqual((device.map_file.read_bytes(), self.group.map_file.read_bytes()), before)
+            self.assertEqual(restored.displays[self.display_id].get_map_info()["source"], "stacked")
+        self.assertEqual((device.map_file.read_bytes(), self.display.map_file.read_bytes()), before)
 
     def test_malformed_layout_metadata_is_rejected(self):
         layout = CalibrationLayout.one_to_one(2)
@@ -96,59 +96,59 @@ class TestCameraMaps(unittest.TestCase):
 
     def test_deeply_nested_joint_map_falls_back_without_rewriting_file(self):
         nested = "[" * 5000 + "]" * 5000
-        self.group.map_file.write_text(nested)
-        self.assertEqual(self._start().displays[self.gid].get_map_info()["source"], "stacked")
-        self.assertEqual(self.group.map_file.read_text(), nested)
+        self.display.map_file.write_text(nested)
+        self.assertEqual(self._start().displays[self.display_id].get_map_info()["source"], "stacked")
+        self.assertEqual(self.display.map_file.read_text(), nested)
 
     def test_replacement_preserves_file_and_discards_pending_captures(self):
-        self.group.mapper_add_capture(0, [{"index": 1}])
-        self.manager.update_display(self.gid, {"member_ids": [self.left, self.spare]})
-        for group in (self.group, self._start().displays[self.gid]):
-            info = group.get_map_info()
+        self.display.mapper_add_capture(0, [{"index": 1}])
+        self.manager.update_display(self.display_id, {"member_ids": [self.left, self.spare]})
+        for display in (self.display, self._start().displays[self.display_id]):
+            info = display.get_map_info()
             self.assertEqual(info["source"], "stacked")
             self.assertFalse(info["has_joint_camera_map"])
             self.assertEqual(info["pending_captures"], [])
             self.assertIsNone(info["saved_at"])
             self.assertEqual(len(info["leds"]), 2 * LED_COUNT)
-        self.assertEqual(self.group.map_file.read_bytes(), self.original)
-        self.manager.update_display(self.gid, {"member_ids": [self.left, self.right], "arrangement": "joint_camera_map"})
-        self.assertTrue(self.group.has_joint_camera_map)
-        self.assertEqual(self.group.points_3d[LED_COUNT], (1, 0, 0))
+        self.assertEqual(self.display.map_file.read_bytes(), self.original)
+        self.manager.update_display(self.display_id, {"member_ids": [self.left, self.right], "arrangement": "joint_camera_map"})
+        self.assertTrue(self.display.has_joint_camera_map)
+        self.assertEqual(self.display.points_3d[LED_COUNT], (1, 0, 0))
 
     def test_virtual_member_suspends_joint_map_even_at_hardware_length(self):
         preview = self.manager.add_virtual_device({"device_id": "preview", "pixel_count": LED_COUNT})
-        self.group.update_config(member_ids=[self.left, preview.id, self.right])
-        info = self.group.get_map_info()
+        self.display.update_config(member_ids=[self.left, preview.id, self.right])
+        info = self.display.get_map_info()
         self.assertEqual((info["arrangement"], info["razer_count"]), ("stacked", 0))
         self.assertFalse(info["has_joint_camera_map"])
-        self.assertEqual(self.group.map_file.read_bytes(), self.original)
-        self.group.update_config(member_ids=[self.left, self.right], arrangement="joint_camera_map")
-        self.assertEqual(self.group.get_map_info()["source"], "joint_camera")
-        self.assertEqual(self.group.map_file.read_bytes(), self.original)
+        self.assertEqual(self.display.map_file.read_bytes(), self.original)
+        self.display.update_config(member_ids=[self.left, self.right], arrangement="joint_camera_map")
+        self.assertEqual(self.display.get_map_info()["source"], "joint_camera")
+        self.assertEqual(self.display.map_file.read_bytes(), self.original)
 
     def test_last_removal_skips_joint_map_lookup(self):
-        self.group.update_config(member_ids=[self.left])
-        self.group.mapper_save_result(solved_map(1))
+        self.display.update_config(member_ids=[self.left])
+        self.display.mapper_save_result(solved_map(1))
         with self.assertNoLogs("govee_h6870.engine.display_runtime", level="WARNING"):
             self.manager.remove_device(self.left)
-        self.assertNotIn(self.gid, self.manager.displays)
+        self.assertNotIn(self.display_id, self.manager.displays)
 
     def test_device_removal_invalidates_joint_map_and_captures(self):
-        self.group.mapper_add_capture(0, [{"index": 1}])
+        self.display.mapper_add_capture(0, [{"index": 1}])
         with patch.object(self.manager, "broadcast") as publish:
             self.manager.remove_device(self.left)
             self.assertTrue(any(c.args[0] == "live_displays_update" for c in publish.call_args_list))
         self.assertEqual(json.loads((self.folder / "displays.json").read_text())["assemblies"][0]["arrangement"], "stacked")
-        self.assertFalse(self.group.has_joint_camera_map)
-        self.assertEqual(self.group.get_map_info()["pending_captures"], [])
-        self.assertEqual(self.group.arrangement, "stacked")
-        self.assertEqual(len(self.group.points_3d), LED_COUNT)
-        self.assertEqual(self.group.map_file.read_bytes(), self.original)
+        self.assertFalse(self.display.has_joint_camera_map)
+        self.assertEqual(self.display.get_map_info()["pending_captures"], [])
+        self.assertEqual(self.display.arrangement, "stacked")
+        self.assertEqual(len(self.display.points_3d), LED_COUNT)
+        self.assertEqual(self.display.map_file.read_bytes(), self.original)
 
     def test_invalid_replacement_cannot_overwrite_active_map(self):
         device = self.manager.devices[self.left]
         device.mapper_save_result(solved_map(1))
-        for target, count in ((device, 1), (self.group, 2)):
+        for target, count in ((device, 1), (self.display, 2)):
             before = target.map_file.read_bytes()
             original = target.get_map_info()
             for invalid in ({"x": float("nan")}, {"y": float("inf")}, {"observed_views": "bad"}, {"index": 3},
@@ -199,24 +199,24 @@ class TestCameraMaps(unittest.TestCase):
                 self.assertFalse(device.map_file.exists())
 
     def test_failed_atomic_replace_keeps_previous_file_and_active_coordinates(self):
-        before = self.group.get_map_info()
+        before = self.display.get_map_info()
         changed = solved_map()
         changed["leds"][0]["x"] = 9
         with patch("govee_h6870.engine.config.os.replace", side_effect=OSError("disk full")):
             with self.assertRaises(OSError):
-                self.group.mapper_save_result(changed)
-        self.assertEqual(self.group.map_file.read_bytes(), self.original)
-        self.assertEqual(self.group.get_map_info(), before)
+                self.display.mapper_save_result(changed)
+        self.assertEqual(self.display.map_file.read_bytes(), self.original)
+        self.assertEqual(self.display.get_map_info(), before)
 
     def test_invalid_saved_geometry_falls_back_for_both_target_types(self):
         device = self.manager.devices[self.left]
         device.mapper_save_result(solved_map(1))
-        for target in (device, self.group):
+        for target in (device, self.display):
             data = json.loads(target.map_file.read_bytes())
             data["leds"][-1]["x"] = float("nan")
             target.map_file.write_text(json.dumps(data))
         restored = self._start()
-        self.assertEqual(restored.displays[self.gid].get_map_info()["source"], "stacked")
+        self.assertEqual(restored.displays[self.display_id].get_map_info()["source"], "stacked")
         self.assertEqual(restored.devices[self.left].get_map_info()["source"], "cone")
 
     def test_unidentified_or_corrupt_map_is_not_activated_on_load(self):
@@ -227,14 +227,14 @@ class TestCameraMaps(unittest.TestCase):
             else:
                 data["member_ids"] = ids
             with self.subTest(ids=ids):
-                self.group.map_file.write_text(json.dumps(data))
-                group = self._start().displays[self.gid]
-                self.assertFalse(group.has_joint_camera_map)
-                self.assertEqual(group.arrangement, "stacked")
+                self.display.map_file.write_text(json.dumps(data))
+                display = self._start().displays[self.display_id]
+                self.assertFalse(display.has_joint_camera_map)
+                self.assertEqual(display.arrangement, "stacked")
 
     def test_reorder_keeps_published_geometry_while_disk_read_blocks(self):
         entered, proceed = threading.Event(), threading.Event()
-        read_map = self.group._read_joint_map
+        read_map = self.display._read_joint_map
 
         def delayed(ids):
             entered.set()
@@ -242,38 +242,38 @@ class TestCameraMaps(unittest.TestCase):
                 raise TimeoutError
             return read_map(ids)
 
-        with ThreadPoolExecutor(2) as pool, patch.object(self.group, "_read_joint_map", delayed):
-            edit = pool.submit(self.group.update_config, member_ids=[self.right, self.left])
+        with ThreadPoolExecutor(2) as pool, patch.object(self.display, "_read_joint_map", delayed):
+            edit = pool.submit(self.display.update_config, member_ids=[self.right, self.left])
             try:
                 self.assertTrue(entered.wait(2))
-                state = pool.submit(self.group.to_dict).result(timeout=1)
+                state = pool.submit(self.display.to_dict).result(timeout=1)
                 self.assertEqual(state["member_ids"], [self.left, self.right])
                 self.assertTrue(state["has_joint_camera_map"])
-                self.assertEqual(pool.submit(lambda: self.group.points_3d[0]).result(timeout=1), (0, 0, 0))
+                self.assertEqual(pool.submit(lambda: self.display.points_3d[0]).result(timeout=1), (0, 0, 0))
             finally:
                 proceed.set()
             edit.result(timeout=2)
-        self.assertEqual(self.group.points_3d[0], (1, 0, 0))
+        self.assertEqual(self.display.points_3d[0], (1, 0, 0))
 
     def test_invalid_edit_preserves_calibration_and_name(self):
-        self.group.mapper_add_capture(0, [{"index": 1}])
-        before = self.group.get_map_info()
+        self.display.mapper_add_capture(0, [{"index": 1}])
+        before = self.display.get_map_info()
         with self.assertRaises(ValueError):
-            self.group.update_config(name="new", member_ids=[self.spare], arrangement="bad")
-        self.assertEqual(self.group.name, "pair")
-        self.assertEqual(self.group.get_map_info(), before)
-        self.group.member_ids.append("missing")
+            self.display.update_config(name="new", member_ids=[self.spare], arrangement="bad")
+        self.assertEqual(self.display.name, "pair")
+        self.assertEqual(self.display.get_map_info(), before)
+        self.display.member_ids.append("missing")
         with self.assertRaises(ValueError):
-            self.group.mapper_show_pattern("all")
+            self.display.mapper_show_pattern("all")
 
-    def test_corrupt_file_or_wrong_group_is_rejected(self):
+    def test_corrupt_file_or_wrong_display_is_rejected(self):
         for extra in ({"display_id": "display:other"}, {"led_count": 500.0}, {"led_count": 250}):
             with self.assertRaises(ValueError):
-                self.group.mapper_save_result({**solved_map(), **extra})
-        self.assertEqual(self.group.map_file.read_bytes(), self.original)
+                self.display.mapper_save_result({**solved_map(), **extra})
+        self.assertEqual(self.display.map_file.read_bytes(), self.original)
         for raw in ("{", "[]", json.dumps({**json.loads(self.original), "display_id": "display:other"})):
-            self.group.map_file.write_text(raw)
-            self.assertFalse(self._start().displays[self.gid].has_joint_camera_map)
+            self.display.map_file.write_text(raw)
+            self.assertFalse(self._start().displays[self.display_id].has_joint_camera_map)
 
     def test_failed_strand_replace_preserves_map_and_cleans_temp_file(self):
         device = self.manager.devices[self.left]

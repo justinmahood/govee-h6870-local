@@ -42,7 +42,7 @@ class TestLiveCalibration(unittest.IsolatedAsyncioTestCase):
         )))
         self.left, self.right = self.engine.devices.values()
         self.device = self.engine.manager.devices[self.left.id]
-        self.group = await self.engine.assemble_display(name="Pair", member_ids=list(self.engine.devices))
+        self.display = await self.engine.assemble_display(name="Pair", member_ids=list(self.engine.devices))
 
     async def test_beacons_observations_preview_and_single_commit(self):
         def solve(views, *, count, layouts, fast_preview):
@@ -57,7 +57,7 @@ class TestLiveCalibration(unittest.IsolatedAsyncioTestCase):
         points.extend([{"index": 0, "u": 4, "v": -2, "conf": 2}, {"index": 0, "u": 1, "v": 0, "conf": 0.4}])
         points.extend([{"index": 6, "u": float("inf"), "v": 1}, {"index": 500, "u": 0, "v": 0}])
         with patch(SOLVER, side_effect=solve) as solver:
-            async with self.group.live_calibration(slot_ms=1) as scan:
+            async with self.display.live_calibration(slot_ms=1) as scan:
                 self.assertIsInstance(scan, LiveCalibrationSession)
                 self.assertEqual(scan.info["slot_ms"], 120)
                 self.assertEqual(scan.info["led_count"], 2 * LED_COUNT)
@@ -81,13 +81,13 @@ class TestLiveCalibration(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(ValueError, "No active"):
                     await scan.finish()
             self.assertEqual(solver.call_count, 2)
-        self.assertEqual((await self.group.map_info())["source"], "joint_camera")
-        record = await self.group.calibration_replay()
+        self.assertEqual((await self.display.map_info())["source"], "joint_camera")
+        record = await self.display.calibration_replay()
         self.assertEqual(record["keyframes"][0]["points"][0], {"index": 0, "u": 2, "v": -1, "conf": 1})
         self.assertNotIn("member_ids", record)
-        await self.group.update_config({"member_ids": list(self.engine.devices)[::-1]})
+        await self.display.update_config({"member_ids": list(self.engine.devices)[::-1]})
         with self.assertRaisesRegex(ValueError, "strand order"):
-            await self.group.calibration_replay()
+            await self.display.calibration_replay()
 
     async def test_rejected_finish_preserves_map_and_archives_only_bounded_solver_input(self):
         self.device.mapper_save_result(solved(count=LED_COUNT))
@@ -366,19 +366,19 @@ class TestLiveCalibration(unittest.IsolatedAsyncioTestCase):
         async with self.left.live_calibration() as first:
             await next_event(first, "slot")
             owner = self.device._owner
-            for target in (self.left, self.group):
+            for target in (self.left, self.display):
                 async with target.live_calibration() as second:
                     self.assertIn("Another session", (await next_event(second, "error"))["message"])
                 self.assertEqual(self.device._owner, owner)
                 self.assertIsNone(self.right._target._owner)
                 await next_event(first, "slot")
 
-    async def test_group_edits_stop_beacons_and_release_original_members(self):
+    async def test_display_edits_stop_beacons_and_release_original_members(self):
         members = self.engine.manager.ordered_devices()
         for ids in ([self.right.id, self.left.id], [self.left.id]):
-            async with self.group.live_calibration() as scan:
+            async with self.display.live_calibration() as scan:
                 await next_event(scan, "slot")
-                await self.group.update_config({"member_ids": ids})
+                await self.display.update_config({"member_ids": ids})
                 self.assertIn("member", (await next_event(scan, "error"))["message"])
                 self.assertTrue(all(d._owner is None and not d._hw_brightness_dimmed for d in members))
 
@@ -394,23 +394,23 @@ class TestLiveCalibration(unittest.IsolatedAsyncioTestCase):
                 return solved(*args, **kwargs)
 
             with patch(SOLVER, delayed):
-                async with self.group.live_calibration() as scan:
+                async with self.display.live_calibration() as scan:
                     finish = asyncio.create_task(scan.finish())
                     try:
                         self.assertTrue(await asyncio.to_thread(entered.wait, 2))
                         if edit == "revert":
-                            await self.group.update_config({"member_ids": [self.right.id, self.left.id]})
-                            await self.group.update_config({"member_ids": [self.left.id, self.right.id]})
+                            await self.display.update_config({"member_ids": [self.right.id, self.left.id]})
+                            await self.display.update_config({"member_ids": [self.left.id, self.right.id]})
                         else:
-                            await self.group.remove()
-                            self.group = await self.engine.assemble_display(
-                                name="New", local_id=self.group.id, member_ids=list(self.engine.devices),
+                            await self.display.remove()
+                            self.display = await self.engine.assemble_display(
+                                name="New", local_id=self.display.id, member_ids=list(self.engine.devices),
                             )
                     finally:
                         resume.set()
                     with self.assertRaises(ValueError if edit == "revert" else KeyError):
                         await finish
-                    self.assertFalse(self.group._target.map_file.exists())
+                    self.assertFalse(self.display._target.map_file.exists())
 
     async def test_cancellation_and_shutdown_wait_for_accepted_commit(self):
         entered, resume = threading.Event(), threading.Event()

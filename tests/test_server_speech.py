@@ -228,10 +228,10 @@ class TestSpeechHTTP(AioHTTPTestCase):
         self.assertEqual(send.call_count, 2)
         self.assertFalse((await self.app[KEY_RUNTIME].devices["desk"].snapshot())["speech_active"])
 
-    async def test_device_and_group_share_token_and_response_contract(self):
+    async def test_device_and_display_share_token_and_response_contract(self):
         runtime = self.app[KEY_RUNTIME]
-        group = await runtime.assemble_display(name="Room", member_ids=["desk"])
-        for target in (runtime.devices["desk"], group):
+        display = await runtime.assemble_display(name="Room", member_ids=["desk"])
+        for target in (runtime.devices["desk"], display):
             kind = "display"
             url = f"/api/displays/{target.display_id}/live/speech/arm"
             first = await (await self.client.post(url)).json()
@@ -313,7 +313,7 @@ class TestSpeechHTTP(AioHTTPTestCase):
 
     async def test_announcement_tail_cannot_end_newer_speech(self):
         runtime = self.app[KEY_RUNTIME]
-        group = await runtime.assemble_display(name="Room", member_ids=["desk"])
+        display = await runtime.assemble_display(name="Room", member_ids=["desk"])
         self.resume.clear()
         released = asyncio.Event()
         disarm = RuntimeTarget.disarm_speech
@@ -330,28 +330,28 @@ class TestSpeechHTTP(AioHTTPTestCase):
             request = asyncio.create_task(self.client.post("/api/speech/say", json=self.payload))
             try:
                 await asyncio.wait_for(self.started.wait(), 2)
-                self.assertTrue((await group.snapshot())["speech_active"])
-                await group.arm_speech("sleepy")
+                self.assertTrue((await display.snapshot())["speech_active"])
+                await display.arm_speech("sleepy")
             finally:
                 self.resume.set()
             self.assertEqual((await request).status, 200)
             await asyncio.wait_for(released.wait(), 2)
-        self.assertEqual((await group.snapshot())["speech_mood"], "sleepy")
+        self.assertEqual((await display.snapshot())["speech_mood"], "sleepy")
 
     async def test_tts_fallback_keeps_override_and_playback_failure_releases_it(self):
         runtime = self.app[KEY_RUNTIME]
-        group = await runtime.assemble_display(name="Room", member_ids=["desk"])
+        display = await runtime.assemble_display(name="Room", member_ids=["desk"])
         self.ma_status = 404
-        stale = await self.client.post("/api/speech/say", json=dict(self.payload, target_id=group.id))
+        stale = await self.client.post("/api/speech/say", json=dict(self.payload, target_id=display.id))
         self.assertEqual(stale.status, 404)
-        response = await self.client.post("/api/speech/say", json=dict(self.payload, target_id=group.display_id))
+        response = await self.client.post("/api/speech/say", json=dict(self.payload, target_id=display.display_id))
         self.assertEqual((await response.json())["method"], "tts.speak")
-        self.assertTrue((await group.snapshot())["speech_active"])
-        await group.disarm_speech()
+        self.assertTrue((await display.snapshot())["speech_active"])
+        await display.disarm_speech()
         response = await self.client.post("/api/speech/say", json=dict(self.payload, target_id="device:desk"))
         self.assertEqual((await response.json())["method"], "tts.speak")
         self.assertTrue((await runtime.devices["desk"].snapshot())["speech_active"])
-        self.assertFalse((await group.snapshot())["speech_active"])
+        self.assertFalse((await display.snapshot())["speech_active"])
         self.tts_status = 500
         response = await self.client.post("/api/speech/say", json=dict(self.payload, target_id="device:desk"))
         self.assertEqual(response.status, 502)

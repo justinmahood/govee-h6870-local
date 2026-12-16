@@ -69,19 +69,19 @@ class TestServerShutdown(AioHTTPTestCase):
 
         for kind, key in (("Device", "desk"), ("Display", "room")):
             base = f"/api/{kind.lower()}s"
-            group = kind == "Display"
-            if group:
+            assembled = kind == "Display"
+            if assembled:
                 await engine.assemble_display(name="Room", local_id=key, member_ids=["desk"])
             for resource in ("map", "xmodel"):
-                await missing(await self.client.get(f"{base}/display:missing/live/{resource}" if group else f"{base}/missing/{resource}"), kind, resource)
-                target = (engine.manager.displays["display:" + key] if group else engine.manager.devices[key])
-                handle = engine.display_target(("display:" if group else "device:") + key)
-                path = f"{base}/display:{key}/live/{resource}" if group else f"{base}/{key}/{resource}"
+                await missing(await self.client.get(f"{base}/display:missing/live/{resource}" if assembled else f"{base}/missing/{resource}"), kind, resource)
+                target = (engine.manager.displays["display:" + key] if assembled else engine.manager.devices[key])
+                handle = engine.display_target(("display:" if assembled else "device:") + key)
+                path = f"{base}/display:{key}/live/{resource}" if assembled else f"{base}/{key}/{resource}"
                 with pause_before_first_lock(target) as waiting:
                     request = asyncio.create_task(self.client.get(path))
                     self.assertTrue(await asyncio.to_thread(waiting.wait, 2))
                     await handle.remove()
-                    if group:
+                    if assembled:
                         await engine.assemble_display(name="New room", local_id=key, member_ids=["desk"])
                     else:
                         await engine.add_device({"driver": "virtual", "device_id": key, "pixel_count": 3})
@@ -124,13 +124,13 @@ class TestServerShutdown(AioHTTPTestCase):
             for operation in ("pattern", "capture", "reset", "solve"):
                 await self.assert_unavailable(await self.client.post(path + operation))
 
-    async def test_mapper_on_capable_device_and_group(self):
+    async def test_mapper_on_capable_device_and_display(self):
         engine = self.app[KEY_RUNTIME]
         client = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
         client.return_value.get_status.return_value = {"onOff": 0}
         strand = await engine.add_lan_address("192.0.2.1")
-        group = await engine.assemble_display(name="Room", member_ids=[strand.id])
-        for target in (strand, group):
+        display = await engine.assemble_display(name="Room", member_ids=[strand.id])
+        for target in (strand, display):
             path = f"/api/displays/{target.display_id}/live/mapper/"
             for session, status in (("a", 200), ("b", 409)):
                 response = await self.client.post(path + "pattern", json={"arm": True, "session": session})
@@ -188,19 +188,19 @@ class TestServerShutdown(AioHTTPTestCase):
         engine = self.app[KEY_RUNTIME]
         await engine.assemble_display(name="Room", member_ids=["desk"], local_id="room")
         for kind, key in (("Display", "room"), ("Device", "desk")):
-            group = kind == "Display"
+            assembled = kind == "Display"
             base = f"/api/{kind.lower()}s"
             for operation in ("pattern", "capture", "reset", "solve"):
-                response = await self.client.post(f"{base}/display:missing/live/mapper/{operation}" if group else f"{base}/missing/mapper/{operation}")
+                response = await self.client.post(f"{base}/display:missing/live/mapper/{operation}" if assembled else f"{base}/missing/mapper/{operation}")
                 self.assertEqual(response.status, 404)
                 self.assertEqual(await response.json(), {"error": f"{kind} not found"})
-            owner = (engine.manager.displays["display:" + key] if group else engine.manager.devices[key])
+            owner = (engine.manager.displays["display:" + key] if assembled else engine.manager.devices[key])
             with pause_before_first_lock(owner) as waiting:
                 pending = asyncio.create_task(self.client.post(
-                    f"{base}/display:{key}/live/mapper/capture" if group else f"{base}/{key}/mapper/capture", json={"angle_deg": 45},
+                    f"{base}/display:{key}/live/mapper/capture" if assembled else f"{base}/{key}/mapper/capture", json={"angle_deg": 45},
                 ))
                 self.assertTrue(await asyncio.to_thread(waiting.wait, 2))
-                if group:
+                if assembled:
                     await engine.live_displays["display:" + key].remove()
                     fresh = await engine.assemble_display(name="New room", local_id=key, member_ids=["desk"])
                 else:
@@ -225,15 +225,15 @@ class TestServerShutdown(AioHTTPTestCase):
             self.assertEqual(len(updated["pending_captures"]), count)
 
     async def test_shutdown_drains_an_accepted_download_without_blocking_http(self):
-        await self._drain_download(group=False)
+        await self._drain_download(assembled=False)
 
-    async def test_shutdown_drains_an_accepted_group_download(self):
-        await self._drain_download(group=True)
+    async def test_shutdown_drains_an_accepted_display_download(self):
+        await self._drain_download(assembled=True)
 
-    async def _drain_download(self, *, group):
+    async def _drain_download(self, *, assembled):
         engine = self.app[KEY_RUNTIME]
         device = engine.manager.devices["desk"]
-        if group:
+        if assembled:
             room = await engine.assemble_display(name="Room", member_ids=["desk"])
             path, filename = f"/api/displays/{room.display_id}/live", f"{room.id}_unified_3d.xmodel"
         else:
@@ -249,7 +249,7 @@ class TestServerShutdown(AioHTTPTestCase):
             request = asyncio.create_task(self.client.get(path + "/xmodel"))
             try:
                 self.assertTrue(await asyncio.to_thread(entered.wait, 2))
-                # XML generation no longer holds the device or group lock.
+                # XML generation no longer holds the device or display lock.
                 layout = await asyncio.wait_for(self.client.get(path + "/map"), 1)
                 self.assertEqual((await layout.json())["led_count"], 2)
                 stopping = asyncio.create_task(engine.stop())

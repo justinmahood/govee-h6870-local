@@ -181,7 +181,7 @@ class TestStrandHealth(unittest.TestCase):
         self.assertEqual(dev.reported_state["kelvin"], 3500)
 
     def test_confirmed_white_after_early_off_reply_keeps_next_rgb_edit_fast(self):
-        # Replay the H6870's two wake-up replies before the next group edit.
+        # Replay the H6870's two wake-up replies before the next display edit.
         self.client.get_status.return_value = {"onOff": 0}
         dev = self.manager._add_device("192.0.2.7")
         with patch("govee_h6870._h6870_output.time") as clock:

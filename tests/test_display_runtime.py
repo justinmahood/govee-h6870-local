@@ -34,8 +34,8 @@ class TestDisplayRuntime(unittest.TestCase):
         self.manager = self.start()
         self.left, self.right = [self.manager._add_device(f"192.0.2.{i}") for i in (1, 2)]
         self.ids = [self.left.id, self.right.id]
-        self.gid = self.manager.register_display(name="pair", member_ids=self.ids).display_id
-        self.group = self.manager.displays[self.gid]
+        self.display_id = self.manager.register_display(name="pair", member_ids=self.ids).display_id
+        self.display = self.manager.displays[self.display_id]
 
     def start(self):
         manager = DeviceManager({"auto_discover": False}, self.folder)
@@ -44,12 +44,12 @@ class TestDisplayRuntime(unittest.TestCase):
         return manager
 
     def test_restart_during_stream_keeps_white_setting_and_preferences_without_replaying(self):
-        self.group.apply_command({"kelvin": 3200, "brightness": 48})
-        self.group.apply_command({"effect": "3D: Rings", "speed": 77})
-        self.group.apply_command({"stream_fps": 25})
-        self.assertEqual(self.group.mode, "stream")
+        self.display.apply_command({"kelvin": 3200, "brightness": 48})
+        self.display.apply_command({"effect": "3D: Rings", "speed": 77})
+        self.display.apply_command({"stream_fps": 25})
+        self.assertEqual(self.display.mode, "stream")
         self.manager.close_all()
-        restored = self.start().displays[self.gid]
+        restored = self.start().displays[self.display_id]
         self.assertEqual((restored.mode, restored.effect, restored.kelvin), ("white", "", 3200))
         self.assertEqual((restored.speed, restored.stream_fps, restored.brightness), (77, 25, 48))
         self.assertIsNone(restored._stream_thread)
@@ -60,10 +60,10 @@ class TestDisplayRuntime(unittest.TestCase):
     def test_rgb_only_restart_keeps_saved_temperature_until_members_support_white(self):
         warm = DeviceCapabilities(250, kelvin_range=(1400, 4000))
         with patch.object(H6870Output, "capabilities", warm):
-            self.group.apply_command({"kelvin": 1600})
+            self.display.apply_command({"kelvin": 1600})
             self.manager.close_all()
         with patch.object(H6870Output, "capabilities", DeviceCapabilities(250)):
-            restored = self.start().displays[self.gid]
+            restored = self.start().displays[self.display_id]
             self.assertEqual((restored.mode, restored.kelvin), ("color", 1600))
             with self.assertRaisesRegex(ValueError, "white temperature"):
                 restored.apply_command({"kelvin": 1800})
@@ -85,20 +85,20 @@ class TestDisplayRuntime(unittest.TestCase):
         ]
         self.file.write_text(json.dumps({"version": 2, "displays": [], "assemblies": rows}))
         with patch.object(H6870Output, "capabilities", DeviceCapabilities(250)):
-            groups = {d.id: d for d in self.start().ordered_displays()}
+            displays = {d.id: d for d in self.start().ordered_displays()}
             for kind in ("rgb", "empty"):
                 for i, (value, expected) in enumerate(cases):
                     with self.subTest(kind=kind, value=value):
-                        group = groups[f"{kind}_{i}"]
-                        self.assertEqual(group.kelvin, expected)
-                        self.assertEqual(group.to_storage_dict()["state"]["kelvin"], expected)
+                        display = displays[f"{kind}_{i}"]
+                        self.assertEqual(display.kelvin, expected)
+                        self.assertEqual(display.to_storage_dict()["state"]["kelvin"], expected)
 
     def test_reload_uses_registered_members_temperature_limits(self):
         caps = DeviceCapabilities(250, kelvin_range=(1800, 5000))
         with patch.object(H6870Output, "capabilities", caps):
-            self.group.apply_command({"kelvin": 1800})
+            self.display.apply_command({"kelvin": 1800})
             self.manager.close_all()
-            restored = self.start().displays[self.gid]
+            restored = self.start().displays[self.display_id]
             self.assertEqual((restored.mode, restored.kelvin), ("white", 1800))
             for client in self.clients[-2:]:
                 client.set_color.assert_not_called()
@@ -106,41 +106,41 @@ class TestDisplayRuntime(unittest.TestCase):
     def test_calibration_metadata_matches_solver_layout_requirements(self):
         for caps in (DeviceCapabilities(250, 100), DeviceCapabilities(37, 243)):
             with patch.object(self.left._output, "capabilities", caps):
-                self.assertEqual(self.group.to_dict()["capabilities"]["calibration_pixel_count"], 0)
+                self.assertEqual(self.display.to_dict()["capabilities"]["calibration_pixel_count"], 0)
                 with self.assertRaisesRegex(ValueError, "calibration"):
-                    self.group.calibration_members()
+                    self.display.calibration_members()
 
     def test_missing_second_member_clears_the_remaining_calibration_layout(self):
-        self.group.commit_edit(self.group.plan_edit([self.left.id, "missing"]))
-        self.assertEqual(self.group.to_dict()["capabilities"]["calibration_pixel_count"], 0)
+        self.display.commit_edit(self.display.plan_edit([self.left.id, "missing"]))
+        self.assertEqual(self.display.to_dict()["capabilities"]["calibration_pixel_count"], 0)
 
     def test_display_assembly_is_published_only_after_a_successful_layout_save(self):
-        original = self.group.assembly
+        original = self.display.assembly
         edit = {"name": "Tree", "member_ids": self.ids[::-1], "arrangement": "side_by_side",
                 "offsets": {self.left.id: [1, 0, 0]}}
         with patch("govee_h6870.engine.display_storage.atomic_write_json", side_effect=OSError("full")):
             with self.assertRaises(OSError):
-                self.manager.update_display(self.gid, edit)
-        self.assertIs(self.group.assembly, original)
-        self.manager.update_display(self.gid, edit)
+                self.manager.update_display(self.display_id, edit)
+        self.assertIs(self.display.assembly, original)
+        self.manager.update_display(self.display_id, edit)
         stored = dict(edit)
         stored["device_ids"] = stored.pop("member_ids")
         self.assertEqual(original.device_ids, tuple(self.ids))
-        self.assertEqual(self.group.assembly.storage_fields(), stored)
-        self.assertEqual(self.group.layout_snapshot().devices, [self.right, self.left])
-        self.group.to_storage_dict()["offsets"][self.left.id][0] = 7
-        self.group.to_dict()["offsets"][self.left.id][0] = 9
-        self.group.offsets[self.left.id][0] = 8
-        self.group.member_ids.append("extra")
-        self.assertEqual(self.group.assembly.storage_fields(), stored)
+        self.assertEqual(self.display.assembly.storage_fields(), stored)
+        self.assertEqual(self.display.layout_snapshot().devices, [self.right, self.left])
+        self.display.to_storage_dict()["offsets"][self.left.id][0] = 7
+        self.display.to_dict()["offsets"][self.left.id][0] = 9
+        self.display.offsets[self.left.id][0] = 8
+        self.display.member_ids.append("extra")
+        self.assertEqual(self.display.assembly.storage_fields(), stored)
         with self.assertRaises(TypeError):
-            self.group.assembly.offsets["extra"] = (0.0, 0.0, 0.0)
+            self.display.assembly.offsets["extra"] = (0.0, 0.0, 0.0)
         with self.assertRaises(TypeError):
-            self.group.assembly.map_meta["extra"] = 1
+            self.display.assembly.map_meta["extra"] = 1
         self.manager.close_all()
-        restored = self.start().displays[self.gid]
+        restored = self.start().displays[self.display_id]
         self.assertEqual(restored.assembly.storage_fields(), stored)
-        self.assertEqual(restored.points_3d, self.group.assembly.layout([self.right, self.left]).points_3d())
+        self.assertEqual(restored.points_3d, self.display.assembly.layout([self.right, self.left]).points_3d())
 
     def test_sanitize_offsets_rejects_non_finite_and_bool_values(self):
         sanitized = _sanitize_offsets({
@@ -180,47 +180,47 @@ class TestDisplayRuntime(unittest.TestCase):
             self.assertEqual([c["angle_deg"] for c in captures], [0])
             return {}
 
-        self.group.mapper_add_capture(0, [])
+        self.display.mapper_add_capture(0, [])
         with patch("govee_h6870.engine.display_runtime.triangulate_captures", triangulate), ThreadPoolExecutor(1) as pool:
-            solve = pool.submit(self.group.mapper_solve)
+            solve = pool.submit(self.display.mapper_solve)
             try:
                 self.assertTrue(entered.wait(2))
-                self.assertTrue(self.group._state_lock.acquire(blocking=False))
+                self.assertTrue(self.display._state_lock.acquire(blocking=False))
                 try:
-                    self.group.mapper_reset()
+                    self.display.mapper_reset()
                 finally:
-                    self.group._state_lock.release()
+                    self.display._state_lock.release()
             finally:
                 release.set()
             with self.assertRaisesRegex(ValueError, "changed during solve"):
                 solve.result(timeout=2)
-        self.assertFalse(self.group.map_file.exists())
+        self.assertFalse(self.display.map_file.exists())
 
     def test_music_and_stream_failure_cannot_restore_unsupported_white(self):
-        self.group.apply_command({"kelvin": 3100})
+        self.display.apply_command({"kelvin": 3100})
         self.manager.push_display_audio(AudioState(playing=True), "sendspin", time.monotonic())
-        self.assertEqual(self.group.mode, "music")
+        self.assertEqual(self.display.mode, "music")
         with patch.object(self.left._output, "capabilities", DeviceCapabilities(250)):
             self.manager.release_source("sendspin")
-            self.assertEqual((self.group.mode, self.group.effect), ("color", ""))
+            self.assertEqual((self.display.mode, self.display.effect), ("color", ""))
 
         def fail(_elapsed):
             raise ValueError("renderer failed")
 
-        self.group.apply_command({"kelvin": 3100})
+        self.display.apply_command({"kelvin": 3100})
         with (
             patch.object(self.left._output, "capabilities", DeviceCapabilities(250)),
             patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"probe": lambda *_: fail}),
         ):
-            self.group.apply_command({"effect": "probe"})
-            self.group._stream_thread.join(2)
-            self.assertFalse(self.group._stream_thread.is_alive())
-            self.assertEqual((self.group.mode, self.group.effect), ("color", ""))
+            self.display.apply_command({"effect": "probe"})
+            self.display._stream_thread.join(2)
+            self.assertFalse(self.display._stream_thread.is_alive())
+            self.assertEqual((self.display.mode, self.display.effect), ("color", ""))
 
     def test_saved_solid_reaches_members_only_on_explicit_power_on(self):
-        self.group.apply_command({"kelvin": 3200, "brightness": 48})
+        self.display.apply_command({"kelvin": 3200, "brightness": 48})
         self.manager.close_all()
-        restored = self.start().displays[self.gid]
+        restored = self.start().displays[self.display_id]
         for client in self.clients[-2:]:
             client.set_color.assert_not_called()
         restored.apply_command({"on": True})
@@ -228,23 +228,23 @@ class TestDisplayRuntime(unittest.TestCase):
             client.set_color.assert_called_with(0, 0, 0, kelvin=3200)
 
     def test_white_power_cycle_before_and_after_restart(self):
-        self.group.apply_command({"kelvin": 3300})
-        self.group.apply_command({"on": False})
-        self.group.apply_command({"on": True})
-        self.assertEqual((self.group.mode, self.left.mode), ("white", "white"))
-        self.group.apply_command({"on": False})
+        self.display.apply_command({"kelvin": 3300})
+        self.display.apply_command({"on": False})
+        self.display.apply_command({"on": True})
+        self.assertEqual((self.display.mode, self.left.mode), ("white", "white"))
+        self.display.apply_command({"on": False})
         self.manager.close_all()
-        restored = self.start().displays[self.gid]
+        restored = self.start().displays[self.display_id]
         restored.apply_command({"on": True})
         self.assertEqual(restored.mode, "white")
         for client in self.clients[-2:]:
             client.set_color.assert_called_with(0, 0, 0, kelvin=3300)
 
     def test_stop_after_restarting_in_scene_restores_previous_white(self):
-        self.group.apply_command({"kelvin": 4100})
-        self.group.apply_command({"scene": "Classic Christmas"})
+        self.display.apply_command({"kelvin": 4100})
+        self.display.apply_command({"scene": "Classic Christmas"})
         self.manager.close_all()
-        restored = self.start().displays[self.gid]
+        restored = self.start().displays[self.display_id]
         self.assertEqual(restored.mode, "scene")
         restored.apply_command({"stop_effect": True})
         self.assertEqual((restored.mode, restored.kelvin), ("white", 4100))
@@ -254,12 +254,12 @@ class TestDisplayRuntime(unittest.TestCase):
     def test_music_and_speech_publish_without_saving_transient_state(self):
         with patch.object(self.manager, "_save_displays", wraps=self.manager._save_displays) as save:
             with patch.object(self.manager, "broadcast") as publish:
-                self.group.arm_speech("santa")
+                self.display.arm_speech("santa")
                 self.manager.push_display_audio(AudioState(playing=True), "sendspin", time.monotonic())
                 self.assertTrue(any(args[0] == "live_display_update" for args, _ in publish.call_args_list))
-            self.assertEqual(self.group.mode, "music")
+            self.assertEqual(self.display.mode, "music")
             save.assert_not_called()
-            self.group.apply_command({"speed": 80})
+            self.display.apply_command({"speed": 80})
             state = json.loads(self.file.read_text())["assemblies"][0]["state"]
             self.assertEqual((state["on"], state["mode"], state["effect"]), (False, "off", ""))
             self.assertEqual(state["speed"], 80)
@@ -278,25 +278,25 @@ class TestDisplayRuntime(unittest.TestCase):
             {**row, "id": "last", "state": {"on": True, "mode": "color", "rgb": [4, 5, 6]}},
         ]
         self.file.write_text(json.dumps({"version": 2, "displays": [], "assemblies": rows}))
-        groups = {d.id: d for d in self.start().ordered_displays()}
+        displays = {d.id: d for d in self.start().ordered_displays()}
         for entry in rows[:6]:
-            current = groups[entry["id"]]
+            current = displays[entry["id"]]
             self.assertEqual((current.on, current.mode, current.effect, current.speed), (False, "off", "", 65))
-        self.assertEqual((groups["bad"].brightness, groups["bad"].stream_fps, groups["bad"].speed), (100, 30, 70))
-        self.assertEqual(groups["last"].rgb, [4, 5, 6])
-        bad = groups["null"]
+        self.assertEqual((displays["bad"].brightness, displays["bad"].stream_fps, displays["bad"].speed), (100, 30, 70))
+        self.assertEqual(displays["last"].rgb, [4, 5, 6])
+        bad = displays["null"]
         self.assertEqual((bad.mode, bad.on, bad.effect), ("off", False, ""))
         self.assertEqual((bad.brightness, bad.rgb, bad.music_visualizer), (100, [255, 180, 100], DEFAULT_VISUALIZER))
 
     def test_brightness_preserves_worker_and_removal_rebuilds_only_for_remaining_members(self):
-        self.group.update_config(offsets={mid: [1, 2, 3] for mid in self.ids})
+        self.display.update_config(offsets={mid: [1, 2, 3] for mid in self.ids})
         wrote = threading.Event()
         self.clients[1].razer_colors.side_effect = lambda *_: wrote.set()
-        self.group.apply_command({"effect": "3D: Rings"})
+        self.display.apply_command({"effect": "3D: Rings"})
         self.assertTrue(wrote.wait(2))
-        original = self.group._stream_thread
-        self.group.apply_command({"on": True, "brightness": 51})
-        self.assertIs(self.group._stream_thread, original)
+        original = self.display._stream_thread
+        self.display.apply_command({"on": True, "brightness": 51})
+        self.assertIs(self.display._stream_thread, original)
         for client in self.clients:
             client.set_brightness.assert_called_with(51)
         self.manager.remove_device(self.left.id)
@@ -309,20 +309,20 @@ class TestDisplayRuntime(unittest.TestCase):
         self.clients[1].set_brightness.assert_called_with(51)
         self.assertEqual(json.loads(self.file.read_text())["assemblies"][0]["state"]["brightness"], 51)
         self.assertFalse(original.is_alive())
-        self.assertEqual(self.group.member_ids, [self.right.id])
-        self.assertEqual(list(self.group.offsets), [self.right.id])
-        self.assertEqual(self.group.mode, "stream")
-        self.assertTrue(self.group._stream_thread.is_alive())
+        self.assertEqual(self.display.member_ids, [self.right.id])
+        self.assertEqual(list(self.display.offsets), [self.right.id])
+        self.assertEqual(self.display.mode, "stream")
+        self.assertTrue(self.display._stream_thread.is_alive())
         self.manager.remove_device(self.right.id)
-        self.assertTrue(self.group._closed)
+        self.assertTrue(self.display._closed)
         self.assertEqual(self.manager.assembly_states(), [])
         self.assertEqual(json.loads(self.file.read_text())["assemblies"], [])
 
     def test_renamed_preset_cannot_abort_removal_or_resurrect_empty_display(self):
         store = self.manager.preset_store
         preset = store.save({"name": "My Glow", "category": "stream", "layers": [{"generator": "helix"}]})
-        self.group.apply_command({"kelvin": 3100})
-        self.group.apply_command({"effect": preset.name})
+        self.display.apply_command({"kelvin": 3100})
+        self.display.apply_command({"effect": preset.name})
         store.save({**preset.to_dict(), "name": "Holiday Glow"})
         solo = self.manager.register_display(name="solo", member_ids=[self.left.id])
         removed = solo
@@ -330,12 +330,12 @@ class TestDisplayRuntime(unittest.TestCase):
 
         def check_close():
             self.assertNotIn(removed, self.manager.ordered_displays())
-            self.assertEqual([r["id"] for r in json.loads(self.file.read_text())["assemblies"]], [self.group.id])
+            self.assertEqual([r["id"] for r in json.loads(self.file.read_text())["assemblies"]], [self.display.id])
             close()
 
         with patch.object(removed, "close", side_effect=check_close):
             self.manager.remove_device(self.left.id)
-        self.assertEqual((self.group.mode, self.group.effect), ("white", ""))
+        self.assertEqual((self.display.mode, self.display.effect), ("white", ""))
         self.assertEqual(json.loads(self.file.read_text())["assemblies"][0]["device_ids"], [self.right.id])
 
     def test_live_brightness_survives_release_and_display_rebuild_resyncs(self):
@@ -343,31 +343,31 @@ class TestDisplayRuntime(unittest.TestCase):
         self.left.apply_command({"brightness": 32})
         self.left.release_realtime_source("ddp")
         self.assertEqual(self.left.brightness, 32)
-        self.group.apply_command({"effect": "3D: Rings", "brightness": 51})
+        self.display.apply_command({"effect": "3D: Rings", "brightness": 51})
         self.right.apply_command({"brightness": 21})
         self.manager.remove_device(self.left.id)
         self.assertEqual(self.right.brightness, 51)
 
     def test_disarm_and_manual_member_override_only_publish_runtime(self):
-        self.group.arm_speech()
+        self.display.arm_speech()
         self.manager.push_display_audio(AudioState(playing=True), "sendspin", time.monotonic())
         with patch.object(self.manager, "_save_displays") as save, patch.object(self.manager, "broadcast") as publish:
-            self.group.disarm_speech()
+            self.display.disarm_speech()
             save.assert_not_called()
-            self.assertEqual(sum(c.args[0] == "live_display_update" and c.args[1]["display"]["id"] == self.group.display_id
+            self.assertEqual(sum(c.args[0] == "live_display_update" and c.args[1]["display"]["id"] == self.display.display_id
                                  for c in publish.call_args_list), 1)
         self.manager.release_source("sendspin")
-        self.group.apply_command({"effect": "3D: Rings"})
+        self.display.apply_command({"effect": "3D: Rings"})
         with patch.object(self.manager, "_save_displays") as save, patch.object(self.manager, "broadcast") as publish:
             self.left.apply_command({"on": False})
             self.right.apply_command({"on": False})
-            self.group._stream_thread.join(2)
-            self.assertEqual(self.group.mode, "off")
+            self.display._stream_thread.join(2)
+            self.assertEqual(self.display.mode, "off")
             self.assertTrue(any(c.args[0] == "live_display_update" for c in publish.call_args_list))
             save.assert_not_called()
 
     def test_only_full_display_ids_can_edit_an_assembly(self):
-        for key in (self.group.id, "display:missing", None):
+        for key in (self.display.id, "display:missing", None):
             for name, op in (
                 ("getitem", lambda k=key: self.manager.displays[k]),
                 ("update_display", lambda k=key: self.manager.update_display(k, {})),

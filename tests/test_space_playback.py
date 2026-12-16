@@ -41,8 +41,8 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
         return await self.runtime.start_space(self.selection, revision=self.revision, effect="Bass Pulse",
                                               audio_source="sendspin", speed_mps=2, **kwargs)
 
-    async def test_wait_play_pause_restart_stop_and_normal_group_fallback(self):
-        group = await self.runtime.assemble_display(name="Tree", member_ids=["left", "right"])
+    async def test_wait_play_pause_restart_stop_and_normal_display_fallback(self):
+        display = await self.runtime.assemble_display(name="Tree", member_ids=["left", "right"])
         self.revision = (await self.runtime.space_catalog())["revision"]
         original = [(80, 40, 20), (10, 35, 45)]
         for target, rgb in zip((self.left, self.right), original):
@@ -67,24 +67,24 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual([d.last_frame[0] for d in self.outputs], original)
             self.assertEqual((await self.runtime.stop_space(key))["state"], "stopped")
             await audio.push(beat)
-            self.assertTrue((await group.snapshot())["effect"].startswith("Music (Tree)"))
+            self.assertTrue((await display.snapshot())["effect"].startswith("Music (Tree)"))
 
-    async def test_active_group_continues_only_on_unselected_members(self):
+    async def test_active_display_continues_only_on_unselected_members(self):
         other = await self.runtime.add_device(dict(driver="virtual", device_id="other", pixel_count=1))
-        group = await self.runtime.assemble_display(name="All", member_ids=["left", "right", "other"])
+        display = await self.runtime.assemble_display(name="All", member_ids=["left", "right", "other"])
         self.revision = (await self.runtime.space_catalog())["revision"]
         manager = self.runtime.manager
         beat = AudioState(playing=True, bass=1)
         async with self.runtime.audio_input() as audio:
             await audio.push(beat)
-            group_key = manager.devices["other"]._owner
-            self.assertEqual(manager.devices["left"]._owner, group_key)
-            self.assertIn(group.id, group_key)
+            display_key = manager.devices["other"]._owner
+            self.assertEqual(manager.devices["left"]._owner, display_key)
+            self.assertIn(display.id, display_key)
             session = await self.arm()
             await audio.push(beat)
             await self.wait_for(lambda s: s["state"] == "playing")
             self.assertEqual(manager.devices["left"]._owner, session["session_id"])
-            self.assertEqual(manager.devices["other"]._owner, group_key)
+            self.assertEqual(manager.devices["other"]._owner, display_key)
             self.assertEqual((await other.snapshot())["mode"], "music")
             await audio.release()
             self.assertEqual((await self.runtime.space_playback())["state"], "waiting")
@@ -465,16 +465,16 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(LayoutConflictError):
             await self.runtime.update_animation(a, effect="3D: Rings")
 
-    async def test_disjoint_spaces_survive_failure_of_one_and_guard_group_aliases(self):
+    async def test_disjoint_spaces_survive_failure_of_one_and_guard_display_aliases(self):
         for key in ("shelf", "lamp"):
             await self.runtime.add_device(dict(driver="virtual", device_id=key, pixel_count=1))
-        group = await self.runtime.assemble_display(name="Tree", member_ids=["left", "right"])
+        display = await self.runtime.assemble_display(name="Tree", member_ids=["left", "right"])
         catalog = await self.runtime.space_catalog()
         self.revision = catalog["revision"]
         paired = dict(display_ids=["device:shelf", "device:lamp"])
         tree = await self.start()
         with self.assertRaises(LayoutConflictError):
-            await self.runtime.start_display("display:" + group.id, revision=catalog["display_revision"])
+            await self.runtime.start_display("display:" + display.id, revision=catalog["display_revision"])
         with self.assertRaises(LayoutConflictError):
             await self.runtime.start_space(dict(display_ids=["device:lamp", "device:left"]), revision=self.revision)
         self.assertIsNone(self.runtime.manager.devices["lamp"]._owner)

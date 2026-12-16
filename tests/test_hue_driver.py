@@ -36,7 +36,7 @@ DEVICE_ID = "hue_" + UUID(AREA.id).hex
 
 
 def synthetic_output(bridge, area, reverse=False):
-    """Exercise multi-output calibration and group behavior with a recording transport."""
+    """Exercise multi-output calibration and display behavior with a recording transport."""
     members = [ch.members for ch in area.channels]
     stable = all(members) and len(set(members)) == len(members)
     points = tuple((x, y, (z + 1) / 2) for x, y, z in (ch.position for ch in area.channels))
@@ -743,8 +743,8 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
         app = create_app(self.config, drivers=drivers)
         async with TestClient(TestServer(app)):
             engine = app[KEY_RUNTIME]
-            group = await engine.assemble_display(name="Mixed", member_ids=["tree", DEVICE_ID])
-            self.assertEqual((await group.snapshot())["led_count"], 39)
+            display = await engine.assemble_display(name="Mixed", member_ids=["tree", DEVICE_ID])
+            self.assertEqual((await display.snapshot())["led_count"], 39)
             target = engine.devices[DEVICE_ID]
             await target.command({"rgb": [0, 255, 0], "brightness": 40})
             async with engine.pixel_input() as pixels:

@@ -172,13 +172,13 @@ class TestCommandRecovery(unittest.IsolatedAsyncioTestCase):
         self.client.set_color.assert_called_once()
         self.client.set_brightness.assert_called_once_with(20)
 
-    async def test_group_only_resends_color_on_the_member_still_reporting_white(self):
+    async def test_display_only_resends_color_on_the_member_still_reporting_white(self):
         other, peer = self.add("192.0.2.2", WHITE)
-        group = self.manager.register_display(name="Pair", member_ids=[self.dev.id, other.id])
+        display = self.manager.register_display(name="Pair", member_ids=[self.dev.id, other.id])
         peer.get_status.return_value = RGB
         self.client.get_status.side_effect = [WHITE, OLD_COLOR, OLD_COLOR, RGB]
         async with maintain_devices(self.manager, readback_delay=0):
-            await asyncio.to_thread(group.apply_command, COMMAND)
+            await asyncio.to_thread(display.apply_command, COMMAND)
             await self.wait_reads(4)
         self.assertEqual(self.dev.reported_state, other.reported_state)
         self.assertEqual(self.dev.reported_state["rgb"], COMMAND["rgb"])
@@ -188,10 +188,10 @@ class TestCommandRecovery(unittest.IsolatedAsyncioTestCase):
             client.set_power.assert_called_once_with(True)
             client.set_brightness.assert_called_once_with(20)
 
-    async def test_group_returns_to_rgb_before_white_confirmation_arrives(self):
+    async def test_display_returns_to_rgb_before_white_confirmation_arrives(self):
         dev, client = self.add("192.0.2.2", RGB)
-        group = self.manager.register_display(name="Single", member_ids=[dev.id])
-        apply = group.apply_command
+        display = self.manager.register_display(name="Single", member_ids=[dev.id])
+        apply = display.apply_command
         white = dict(WHITE, brightness=15, colorTemInKelvin=3500)
         missed = dict(white, brightness=20)
         entered, release = threading.Event(), threading.Event()
@@ -502,14 +502,14 @@ class TestCommandRecovery(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(self.dev.brightness, 14)
         self.client.set_brightness.assert_called_once_with(14)
 
-    async def test_group_brightness_only_retries_the_ddp_member(self):
+    async def test_display_brightness_only_retries_the_ddp_member(self):
         other, peer = self.add("192.0.2.2", WHITE)
-        group = self.manager.register_display(name="Pair", member_ids=[self.dev.id, other.id])
+        display = self.manager.register_display(name="Pair", member_ids=[self.dev.id, other.id])
         self.dev.push_external_ddp_frame([(1, 2, 3)] * 250)
         self.client.reset_mock()
         self.client.get_status.side_effect = [WHITE] * 3 + [dict(WHITE, brightness=14)]
         async with maintain_devices(self.manager, readback_delay=0):
-            group.apply_command({"brightness": 14})
+            display.apply_command({"brightness": 14})
             await self.wait_reads(4)
         self.assertEqual(self.client.set_brightness.call_args_list, [call(14)] * 2)
         peer.set_brightness.assert_called_once_with(14)

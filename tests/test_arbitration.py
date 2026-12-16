@@ -37,7 +37,7 @@ class TestSourcePolicy(unittest.TestCase):
             self.assertFalse(arbiter.try_acquire(request, custom_priority=25))
         self.assertTrue(arbiter.try_acquire("local_mic", custom_priority=25))
 
-    def test_equal_priority_group_lease_survives_compatible_policy_change_until_expiry(self):
+    def test_equal_priority_display_lease_survives_compatible_policy_change_until_expiry(self):
         arbiter = FrameArbiter()
         first = FrameSource.music("wled", "first")
         second = FrameSource.music("wled", "second")
@@ -61,14 +61,14 @@ class TestMusicRouting(unittest.TestCase):
         self.manager = DeviceManager({}, self.folder)
         self.addCleanup(self.manager.close_all)
         self.left, self.right = [self.manager._add_device(f"192.0.2.{n}") for n in (1, 2)]
-        self.pair = self.group("pair", self.left, self.right)
+        self.pair = self.make_display("pair", self.left, self.right)
         self.audio = AudioState(loudness=0.8, playing=True)
 
-    def group(self, name, *members):
+    def make_display(self, name, *members):
         data = self.manager.register_display(name=name, member_ids=[d.id for d in members])
         return data
 
-    def groups(self, source="sendspin"):
+    def route_audio(self, source="sendspin"):
         return self.manager.push_display_audio(self.audio, source, time.monotonic())
 
     def sendspin_tick(self):
@@ -84,7 +84,7 @@ class TestMusicRouting(unittest.TestCase):
             with self.subTest(source=source), patch.object(
                 self.pair._music_engine_for(source), "render", return_value=[(0, 0, 0)] * LED_COUNT + FRAME
             ):
-                self.assertEqual(self.groups(source), {self.right.id})
+                self.assertEqual(self.route_audio(source), {self.right.id})
                 self.assertEqual(self.clients[1].razer_colors.call_args.args[0][0], FRAME[0])
                 self.manager.push_music_audio(self.audio, source, time.monotonic())
                 self.manager.release_source(source)
@@ -92,19 +92,19 @@ class TestMusicRouting(unittest.TestCase):
         self.clients[0].razer_colors.assert_not_called()
         self.assertIsNone(self.left._owner)
 
-    def test_individual_speech_receives_real_bridge_tick_and_rejoins_group(self):
+    def test_individual_speech_receives_real_bridge_tick_and_rejoins_display(self):
         self.left.arm_speech("santa")
         self.sendspin_tick()
         self.assertEqual(self.left.effect, "Speaking: santa")
         self.assertEqual(self.right.effect, self.pair.effect)
         self.assertEqual([c.razer_colors.call_count for c in self.clients[:2]], [1, 1])
         self.left.disarm_speech()
-        self.assertEqual(self.groups(), {self.left.id, self.right.id})
+        self.assertEqual(self.route_audio(), {self.left.id, self.right.id})
         self.assertEqual(self.left.effect, self.pair.effect)
         self.manager.release_source("sendspin")
         self.assertEqual((self.left.mode, self.right.mode), ("color", "color"))
 
-    def test_group_off_leaves_members_eligible_for_direct_input(self):
+    def test_display_off_leaves_members_eligible_for_direct_input(self):
         self.pair.apply_command({"sync_source": "off"})
         self.sendspin_tick()
         self.assertEqual((self.left._owner, self.right._owner), ("sendspin", "sendspin"))
@@ -112,7 +112,7 @@ class TestMusicRouting(unittest.TestCase):
         self.left.push_external_ddp_frame(FRAME)
         self.assertEqual(self.left._owner, "ddp")
 
-    def test_wled_falls_back_only_for_a_member_that_declined_the_group_frame(self):
+    def test_wled_falls_back_only_for_a_member_that_declined_the_display_frame(self):
         bridge = WledBridge(self.manager, enabled=False)
         bridge._audiosync_active = True
         bridge._audiosync_last_rx = time.monotonic()
@@ -132,17 +132,17 @@ class TestMusicRouting(unittest.TestCase):
             return FRAME * 2
 
         with patch.object(self.pair._music_engine_for("sendspin"), "render", side_effect=start_mapping):
-            self.assertEqual(self.groups(), {self.right.id})
+            self.assertEqual(self.route_audio(), {self.right.id})
         self.clients[0].razer_colors.assert_not_called()
         self.assertEqual(self.left._owner, "mapper")
 
     def test_overlap_speech_and_mapper_route_each_member_once(self):
         third = self.manager._add_device("192.0.2.3")
-        other = self.group("other", self.right, third)
+        other = self.make_display("other", self.right, third)
         third.mapper_show_pattern("all", arm=True, source="mapper:test")
         self.clients[2].reset_mock()
         other.arm_speech("santa")
-        self.assertEqual(self.groups(), {self.left.id, self.right.id})
+        self.assertEqual(self.route_audio(), {self.left.id, self.right.id})
         self.assertEqual([c.razer_colors.call_count for c in self.clients], [1, 1, 0])
         self.assertEqual(self.left.effect, self.pair.effect)
         self.assertEqual(self.right.effect, "Speaking (other): santa")
@@ -151,8 +151,8 @@ class TestMusicRouting(unittest.TestCase):
         third.mapper_show_pattern("release", source="mapper:test")
         self.assertEqual([d.mode for d in (self.left, self.right, third)], ["color"] * 3)
 
-    def test_policy_change_revokes_hidden_group_lease(self):
-        self.groups()
+    def test_policy_change_revokes_hidden_display_lease(self):
+        self.route_audio()
         self.left.push_designer_frame(FRAME)
         self.left.apply_command({"sync_source": "off"})
         self.right.apply_command({"sync_source": "wled_ddp"})
@@ -160,23 +160,23 @@ class TestMusicRouting(unittest.TestCase):
         self.assertIsNone(self.right._owner)
         self.left.release_realtime_source("designer")
         self.assertIsNone(self.left._owner)
-        self.assertEqual(self.groups(), set())
+        self.assertEqual(self.route_audio(), set())
         self.assertEqual(self.pair.mode, "off")
-        self.assertEqual(self.groups("wled"), {self.right.id})
+        self.assertEqual(self.route_audio("wled"), {self.right.id})
 
-    def test_ddp_beats_group_audiosync_but_yields_to_sendspin(self):
+    def test_ddp_beats_display_audiosync_but_yields_to_sendspin(self):
         self.left.push_external_ddp_frame(FRAME)
-        self.assertEqual(self.groups("wled_audiosync"), {self.right.id})
-        self.assertEqual(self.groups(), {self.left.id, self.right.id})
+        self.assertEqual(self.route_audio("wled_audiosync"), {self.right.id})
+        self.assertEqual(self.route_audio(), {self.left.id, self.right.id})
         self.pair.apply_command({"sync_source": "wled_ddp"})
         self.assertEqual(self.left._owner, "ddp")
         self.pair.apply_command({"sync_source": "off"})
         self.assertIsNone(self.right._owner)
 
-    def test_mixed_member_policies_and_handoff_keep_group_status_stable(self):
+    def test_mixed_member_policies_and_handoff_keep_display_status_stable(self):
         self.right.apply_command({"sync_source": "wled_ddp"})
-        self.assertEqual(self.groups(), {self.left.id})
-        self.assertEqual(self.groups("wled"), {self.right.id})
+        self.assertEqual(self.route_audio(), {self.left.id})
+        self.assertEqual(self.route_audio("wled"), {self.right.id})
         self.assertEqual(self.pair.effect, self.left.effect)
         self.manager.release_source("sendspin")
         self.assertIsNone(self.left._owner)
@@ -185,7 +185,7 @@ class TestMusicRouting(unittest.TestCase):
         self.assertEqual(self.pair.mode, "off")
         self.assertEqual(self.right.mode, "color")
 
-    def test_expired_individual_speech_yields_to_group_speech_then_off(self):
+    def test_expired_individual_speech_yields_to_display_speech_then_off(self):
         self.left.apply_command({"sync_source": "off"})
         self.right.apply_command({"on": False})
         self.pair.arm_speech("cheerful")
@@ -202,13 +202,13 @@ class TestMusicRouting(unittest.TestCase):
         self.assertIsNone(self.left._owner)
         self.assertIsNone(self.right._owner)
 
-    def test_group_speech_can_wake_strands_then_restore_manual_off_and_designer(self):
+    def test_display_speech_can_wake_strands_then_restore_manual_off_and_designer(self):
         self.left.apply_command({"on": False})
         self.right.apply_command({"sync_source": "off"})
         self.right.push_designer_frame(FRAME)
         self.pair.apply_command({"sync_source": "off"})
         self.pair.arm_speech("santa")
-        self.assertEqual(self.groups(), {self.left.id, self.right.id})
+        self.assertEqual(self.route_audio(), {self.left.id, self.right.id})
         self.pair.disarm_speech()
         self.assertFalse(self.left.on)
         self.assertEqual(self.right._owner, "designer")
@@ -271,24 +271,24 @@ class TestMusicRouting(unittest.TestCase):
             self.assertEqual(self.left._owner, "mapper" if mapper else "designer")
             self.left.release_realtime_source(self.left._owner)
 
-    def test_overlap_respects_existing_group_until_expiry(self):
+    def test_overlap_respects_existing_display_until_expiry(self):
         third = self.manager._add_device("192.0.2.3")
-        other = self.group("other", self.right, third)
+        other = self.make_display("other", self.right, third)
         self.pair.apply_command({"sync_source": "off"})
         with patch("time.monotonic", return_value=100) as clock:
-            self.groups()
+            self.route_audio()
             self.pair.apply_command({"sync_source": "sendspin"})
-            self.groups()
+            self.route_audio()
             self.assertEqual(self.left.effect, self.pair.effect)
             self.assertEqual(self.right.effect, other.effect)
             clock.return_value = 103
-            self.groups()
+            self.route_audio()
             self.assertEqual(self.right.effect, self.pair.effect)
 
     def test_mixed_renderers_and_batched_session_cleanup(self):
         self.right.apply_command({"sync_source": "wled_ddp"})
-        self.groups()
-        self.groups("wled")
+        self.route_audio()
+        self.route_audio("wled")
         engines = self.pair._music_engines
         self.assertIsNot(engines["sendspin"], engines["wled_audiosync"])
         with patch.object(self.manager, "broadcast") as publish:
@@ -296,17 +296,17 @@ class TestMusicRouting(unittest.TestCase):
             self.assertEqual([c.args[1]["display"]["mode"] for c in publish.call_args_list
                               if c.args[0] == "live_display_update" and c.args[1]["display"]["id"] == self.pair.display_id], ["off"])
         self.pair.arm_speech()
-        self.groups()
+        self.route_audio()
         self.pair.release_music_source("speech")
         self.assertEqual(self.pair.mode, "off")
         self.assertFalse(self.pair._music_sessions)
 
     def test_entire_canvas_declined_mid_render_retires_music(self):
-        self.groups()
+        self.route_audio()
         def lose_targets(*args, **kwargs):
             self.left.apply_command({"on": False})
             self.right.apply_command({"on": False})
             return FRAME * 2
         with patch.object(self.pair._music_engine_for("sendspin"), "render", side_effect=lose_targets):
-            self.assertFalse(self.groups())
+            self.assertFalse(self.route_audio())
         self.assertEqual(self.pair.mode, "off")

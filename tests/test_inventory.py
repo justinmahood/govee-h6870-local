@@ -28,13 +28,13 @@ class TestInventory(unittest.IsolatedAsyncioTestCase):
             device = await self.desk.update_config({"name": "Desk", "reverse": True, "top_down": True, "turns": 7})
             self.assertEqual((await asyncio.wait_for(anext(events), 2))["display"], live_display(device))
             self.assertEqual((await asyncio.wait_for(anext(events), 2))["display"]["member_names"], ["Desk"])
-            group = await self.room.update_config({
+            display = await self.room.update_config({
                 "member_ids": ["door", "desk"], "arrangement": "side_by_side",
                 "offsets": {"door": [2, 0, 1], "shelf": [2, 4, 0]}, "name": "Pair",
             })
-            self.assertEqual((await asyncio.wait_for(anext(events), 2))["display"], live_display(group))
-            self.assertNotIn("shelf", group["offsets"])
-            group["offsets"]["door"][0] = 99
+            self.assertEqual((await asyncio.wait_for(anext(events), 2))["display"], live_display(display))
+            self.assertNotIn("shelf", display["offsets"])
+            display["offsets"]["door"][0] = 99
             rows = await engine.reorder_devices(["door", "door", "missing"])
             self.assertEqual([r["id"] for r in rows], ["door", "desk", "shelf"])
             self.assertEqual((await asyncio.wait_for(anext(events), 2))["live_displays"], [live_display(row) for row in rows])
@@ -60,7 +60,7 @@ class TestInventory(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(list(third.devices), ["shelf"])
             self.assertEqual(set(third.live_displays), {"device:" + key for key in third.devices})
 
-    async def test_group_stream_keeps_ownership_during_member_geometry_edit(self):
+    async def test_display_stream_keeps_ownership_during_member_geometry_edit(self):
         await self.room.command({"effect": "3D: Double Helix"})
         device = self.engine.manager.devices["desk"]
         async with asyncio.timeout(3):
@@ -101,7 +101,7 @@ class TestInventory(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(device._output.reverse)
                 self.assertFalse(device._closed)
 
-    async def test_close_error_does_not_skip_group_cleanup_or_events(self):
+    async def test_close_error_does_not_skip_display_cleanup_or_events(self):
         manager = self.engine.manager
         device = manager.devices["desk"]
         original = manager.displays[self.room.display_id]
@@ -115,7 +115,7 @@ class TestInventory(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await anext(events), {"type": "live_displays_update", "scope": "assembly", "live_displays": []})
             self.assertEqual(await anext(events), {"type": "live_displays_update", "scope": "device", "live_displays": [live_display(row) for row in remaining]})
 
-    async def test_group_id_allocation_and_restart(self):
+    async def test_display_id_allocation_and_restart(self):
         async def create(key):
             return await self.engine.assemble_display(local_id=key, name="Room", member_ids=["desk"])
         for key in ("", "!!!", "İ", "a" * 81, "ab\n", 5):

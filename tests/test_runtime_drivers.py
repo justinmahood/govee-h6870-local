@@ -61,7 +61,7 @@ class TestRuntimeDrivers(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(state["on"])
             self.assertIsNot(self.outputs[0], self.outputs[1])
 
-    async def test_dynamic_registration_and_mixed_group(self):
+    async def test_dynamic_registration_and_mixed_display(self):
         engine = EngineRuntime(self.config, drivers=self.registry)
         with self.assertRaises(RuntimeError):
             await engine.add_device(self.entry)

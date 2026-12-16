@@ -26,7 +26,7 @@ test('rejection restores the selected controls and retry clears the message', as
   await send({ brightness: 30 });
   assert.equal(view.alert, 'Failed on left');
   assert.equal(view.brightness, 80);
-  view.post = async () => ({ group: {} });
+  view.post = async () => ({ display: {} });
   await send({ brightness: 30 });
   assert.equal(view.alert, '');
 });
@@ -51,7 +51,7 @@ test('late rejection cannot overwrite a newer success or a recreated target', as
       updateTargets([]);
       updateTargets(['pair']);
     } else {
-      view.post = async () => ({ group: {} });
+      view.post = async () => ({ display: {} });
       await send({ on: true });
     }
     finish({ error: 'outdated' });

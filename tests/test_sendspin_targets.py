@@ -56,7 +56,7 @@ class SendspinTargetsTest(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await token.json())["pairing_token"], "secret")
             self.assertEqual(token.headers["Cache-Control"], "no-store")
             self.assertNotIn("secret", await (await web.get("/api/info")).text())
-            group = await runtime.assemble_display(name="Tree", member_ids=["a", "b"])
+            display = await runtime.assemble_display(name="Tree", member_ids=["a", "b"])
             data = await self.catalog(web)
             self.assertFalse(self.clients["device:a"].connected)
             self.assertIs(self.clients[key], lamp)
@@ -69,9 +69,8 @@ class SendspinTargetsTest(unittest.IsolatedAsyncioTestCase):
             self.assertIs(self.clients[key], lamp)
             self.assertTrue(lamp.connected)
             self.assertEqual(lamp.audio_input.effect, "3D Spectrum")
-            group_key = "display:" + group.id
-            active = self.clients[group_key]
-            await group.remove()
+            active = self.clients[display.display_id]
+            await display.remove()
             after = await self.catalog(web)
             self.assertFalse(active.connected)
             hide = dict(id=key, revision=after["revision"], enabled=False, effect="3D Spectrum")
@@ -193,14 +192,14 @@ class SendspinTargetsTest(unittest.IsolatedAsyncioTestCase):
             runtime = app[KEY_RUNTIME]
             await self.catalog(web)
             await asyncio.sleep(.01)
-            group = await runtime.assemble_display(name="Tree", member_ids=["a", "b"])
+            display = await runtime.assemble_display(name="Tree", member_ids=["a", "b"])
             await self.catalog(web)
             await asyncio.sleep(.01)
             self.assertFalse(self.clients["device:a"].connected)
             self.assertFalse(self.clients["device:b"].connected)
             # Reserve device:a directly so SendspinTargets._open() hits RuntimeError.
             async with runtime.target_audio_input("device:a"):
-                await group.remove()
+                await display.remove()
                 data = await self.catalog(web)
                 await asyncio.sleep(.01)
                 rows = {row["id"]: row for row in data["targets"]}

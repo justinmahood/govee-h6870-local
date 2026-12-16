@@ -181,8 +181,8 @@ class TestStreamWorkers(unittest.TestCase):
         self.addCleanup(manager.close_all)
         self.left = manager._add_device("192.0.2.1")
         self.right = manager._add_device("192.0.2.2")
-        group = manager.register_display(name="pair", member_ids=[self.left.id, self.right.id])
-        self.group = group
+        display = manager.register_display(name="pair", member_ids=[self.left.id, self.right.id])
+        self.display = display
 
     def test_next_frame_time_uses_the_same_source_alias_as_delivery(self):
         with patch("govee_h6870.engine.device_manager.time") as device_time:
@@ -193,16 +193,16 @@ class TestStreamWorkers(unittest.TestCase):
         self.assertEqual(self.left.next_frame_time("wled_audiosync"), expected)
         self.assertEqual(self.left.next_frame_time("sendspin"), 0)
 
-    def _group_clock(self):
+    def _display_clock(self):
         clock = FakeClock()
-        self.group.stream_fps = 50
+        self.display.stream_fps = 50
         pacer = FramePacer(50, clock=clock)
         for module in ("device_manager", "display_runtime", "arbiter"):
             self.enterContext(patch(f"govee_h6870.engine.{module}.time")).monotonic = clock
         self.enterContext(patch("govee_h6870.engine.display_runtime.FramePacer", return_value=pacer))
         return clock, pacer
 
-    def _run_group(self, clock, pacer, frames, *, render_cost=0.0, wait=None):
+    def _run_display(self, clock, pacer, frames, *, render_cost=0.0, wait=None):
         """Run a fixed number of frames, cancelling the final render before dispatch."""
         times = []
 
@@ -217,20 +217,20 @@ class TestStreamWorkers(unittest.TestCase):
             patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"probe": lambda *_: render}),
             patch.object(pacer._changed, "wait", wait or clock.advance),
         ):
-            self.group._start_stream("probe")
-            self.group._stream_thread.join(2)
-            self.assertFalse(self.group._stream_thread.is_alive())
+            self.display._start_stream("probe")
+            self.display._stream_thread.join(2)
+            self.assertFalse(self.display._stream_thread.is_alive())
         return [round(t, 4) for t in times]
 
-    def test_group_observes_slowest_member_cap_without_partial_frames(self):
+    def test_display_observes_slowest_member_cap_without_partial_frames(self):
         self.left.max_fps = 25
-        clock, pacer = self._group_clock()
-        times = self._run_group(clock, pacer, 5)
+        clock, pacer = self._display_clock()
+        times = self._run_display(clock, pacer, 5)
         self.assertEqual(times, [0.0, 0.04, 0.08, 0.12, 0.16])
         self.assertEqual([c.razer_colors.call_count for c in self.clients], [4, 4])
 
     def test_slow_member_retry_is_measured_from_failure_completion(self):
-        clock, pacer = self._group_clock()
+        clock, pacer = self._display_clock()
         starts = []
 
         def fail(*args, **kwargs):
@@ -239,12 +239,12 @@ class TestStreamWorkers(unittest.TestCase):
             raise OSError("slow write")
 
         with patch.object(self.left, "push_display_frame", side_effect=fail):
-            self._run_group(clock, pacer, 13)
+            self._run_display(clock, pacer, 13)
         self.assertGreaterEqual(len(starts), 2)
         self.assertGreaterEqual(starts[1] - starts[0], 0.35)
 
-    def test_group_waits_for_last_write_when_dispatch_is_staggered(self):
-        clock, pacer = self._group_clock()
+    def test_display_waits_for_last_write_when_dispatch_is_staggered(self):
+        clock, pacer = self._display_clock()
         self.left.max_fps = self.right.max_fps = 50
 
         def stagger(devs, send, **kwargs):
@@ -252,33 +252,33 @@ class TestStreamWorkers(unittest.TestCase):
             clock.advance(0.003)
             return [first, send(1, devs[1])]
 
-        with patch.object(self.group, "_dispatch_parallel", stagger):
-            times = self._run_group(clock, pacer, 4, render_cost=0.008)
+        with patch.object(self.display, "_dispatch_parallel", stagger):
+            times = self._run_display(clock, pacer, 4, render_cost=0.008)
         # Each render takes 8 ms, the second write trails by 3 ms, then its cap adds 20 ms.
         self.assertEqual(times, [0, 0.031, 0.062, 0.093])
         self.assertEqual([c.razer_colors.call_count for c in self.clients], [3, 3])
 
-    def _preempt_group(self):
+    def _preempt_display(self):
         for dev, client in zip((self.left, self.right), self.clients):
             dev.push_designer_frame([(1, 2, 3)] * 250)
             client.razer_colors.reset_mock()
 
-    def test_preempted_group_backs_off_then_resumes(self):
-        clock, pacer = self._group_clock()
-        self._preempt_group()
+    def test_preempted_display_backs_off_then_resumes(self):
+        clock, pacer = self._display_clock()
+        self._preempt_display()
 
         def release_during_wait(delay):
             clock.advance(delay)
             for dev in (self.left, self.right):
                 dev.release_realtime_source("designer")
 
-        times = self._run_group(clock, pacer, 3, wait=release_during_wait)
+        times = self._run_display(clock, pacer, 3, wait=release_during_wait)
         self.assertEqual(times, [0, 0.15, 0.17])
         self.assertEqual([c.razer_colors.call_count for c in self.clients], [1, 1])
 
-    def test_stopping_preempted_group_interrupts_backoff(self):
-        _, pacer = self._group_clock()
-        self._preempt_group()
+    def test_stopping_preempted_display_interrupts_backoff(self):
+        _, pacer = self._display_clock()
+        self._preempt_display()
         entered = threading.Event()
         wait = pacer._changed.wait
         delays = []
@@ -289,19 +289,19 @@ class TestStreamWorkers(unittest.TestCase):
             return wait(5)
 
         with patch.object(pacer._changed, "wait", signal_wait):
-            self.group._start_stream("3D: Double Helix")
-            worker = self.group._stream_thread
+            self.display._start_stream("3D: Double Helix")
+            worker = self.display._stream_thread
             try:
                 self.assertTrue(entered.wait(1))
             finally:
-                self.group._stop_stream()
+                self.display._stop_stream()
             self.assertFalse(worker.is_alive())
         self.assertAlmostEqual(delays[0], 0.15)
         self.assertTrue(pacer.stopped)
         self.assertEqual([c.razer_colors.call_count for c in self.clients], [0, 0])
 
     def test_command_changes_rate_without_restarting_either_worker(self):
-        for target, minimum, maximum in ((self.left, 5, 50), (self.group, 10, 50)):
+        for target, minimum, maximum in ((self.left, 5, 50), (self.display, 10, 50)):
             with self.subTest(target=target.id):
                 target.apply_command({"effect": "3D: Double Helix", "stream_fps": 30})
                 worker = target._stream_thread

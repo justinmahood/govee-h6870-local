@@ -58,13 +58,13 @@ class TestRuntimeDesigner(unittest.IsolatedAsyncioTestCase):
             await preview.configure({})
 
     async def test_preview_size_applies_only_without_target_geometry(self):
-        group = await self.engine.assemble_display(name="Pair", member_ids=["desk", "wall"])
+        display = await self.engine.assemble_display(name="Pair", member_ids=["desk", "wall"])
         async with self.engine.designer(preview_pixels=37) as preview:
             frames = preview.frames()
             self.assertEqual(len((await anext(frames)).pixels), 37)
             await preview.configure({"target": self.wall})
             self.assertEqual(len((await anext(frames)).pixels), 3)
-            await preview.configure({"target": group})
+            await preview.configure({"target": display})
             self.assertEqual(len((await anext(frames)).pixels), 5)
             await preview.configure({"target": None})
             self.assertEqual(len((await anext(frames)).pixels), 37)
@@ -209,11 +209,11 @@ class TestRuntimeDesigner(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await self.wall.snapshot())["mode"], "designer")
         self.assertEqual((await self.wall.snapshot())["mode"], "color")
 
-    async def test_interleaved_group_releases_original_members_across_edits_and_deletion(self):
-        group = await self.engine.assemble_display(name="Pair", member_ids=["desk", "wall"], arrangement="interleaved")
-        await group.command(SOLID)
+    async def test_interleaved_display_releases_original_members_across_edits_and_deletion(self):
+        display = await self.engine.assemble_display(name="Pair", member_ids=["desk", "wall"], arrangement="interleaved")
+        await display.command(SOLID)
         async with self.engine.designer() as preview:
-            await preview.configure({"target": group, "live_output": True})
+            await preview.configure({"target": display, "live_output": True})
             frames = preview.frames()
             pixels = [(i, 0, 0) for i in range(5)]
             with patch(RENDER, return_value=pixels):
@@ -221,16 +221,16 @@ class TestRuntimeDesigner(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(frame.pixels, tuple(pixels[i] for i in (0, 2, 1, 3, 4)))
             self.assertEqual(await self.desk.virtual_frame(), frame.pixels[:2])
             self.assertEqual(await self.wall.virtual_frame(), frame.pixels[2:])
-            await group.update_config({"member_ids": ["wall"]})
+            await display.update_config({"member_ids": ["wall"]})
             self.assertEqual(len((await anext(frames)).pixels), 3)
             self.assertEqual((await self.desk.snapshot())["mode"], "color")
-            await group.remove()
+            await display.remove()
             self.assertEqual((await anext(frames)).output_disabled, "unavailable")
             self.assertEqual((await self.wall.snapshot())["mode"], "color")
 
     async def test_failed_member_restore_does_not_skip_other_members(self):
-        group = await self.engine.assemble_display(name="Pair", member_ids=["desk", "wall"])
-        await group.command(SOLID)
+        display = await self.engine.assemble_display(name="Pair", member_ids=["desk", "wall"])
+        await display.command(SOLID)
         restore = self.device.release_realtime_source
 
         def failed(source):
@@ -241,7 +241,7 @@ class TestRuntimeDesigner(unittest.IsolatedAsyncioTestCase):
             self.device, "release_realtime_source", failed,
         ):
             async with self.engine.designer() as preview:
-                await preview.configure({"target": group, "live_output": True})
+                await preview.configure({"target": display, "live_output": True})
                 await anext(preview.frames())
                 self.assertEqual((await self.wall.snapshot())["mode"], "designer")
         self.assertEqual((await self.wall.snapshot())["mode"], "color")
@@ -270,9 +270,9 @@ class TestRuntimeDesigner(unittest.IsolatedAsyncioTestCase):
             await anext(preview.frames())
             self.assertEqual((await replacement.snapshot())["mode"], "color")
 
-    async def test_group_edit_while_rendering_skips_stale_write_then_tracks_member_removal(self):
-        group = await self.engine.assemble_display(name="Pair", member_ids=["desk", "wall"])
-        await group.command(SOLID)
+    async def test_display_edit_while_rendering_skips_stale_write_then_tracks_member_removal(self):
+        display = await self.engine.assemble_display(name="Pair", member_ids=["desk", "wall"])
+        await display.command(SOLID)
         entered, resume = threading.Event(), threading.Event()
 
         def render(points, *args, **kwargs):
@@ -281,13 +281,13 @@ class TestRuntimeDesigner(unittest.IsolatedAsyncioTestCase):
             return [(1, 2, 3)] * len(points)
 
         async with self.engine.designer() as preview:
-            await preview.configure({"target": group, "live_output": True})
+            await preview.configure({"target": display, "live_output": True})
             frames = preview.frames()
             with patch(RENDER, side_effect=render):
                 rendering = asyncio.create_task(anext(frames))
                 try:
                     self.assertTrue(await asyncio.to_thread(entered.wait, 1))
-                    await asyncio.wait_for(group.update_config({"member_ids": ["wall", "desk"]}), 1)
+                    await asyncio.wait_for(display.update_config({"member_ids": ["wall", "desk"]}), 1)
                 finally:
                     resume.set()
                 self.assertIsNone((await rendering).output_disabled)
@@ -355,9 +355,9 @@ class TestRuntimeDesigner(unittest.IsolatedAsyncioTestCase):
         await self.desk.command(SOLID)
         await self._check_shutdown_order(self.desk)
 
-    async def test_group_shutdown_drains_all_members_and_only_preview_waits_without_timeout(self):
-        group = await self.engine.assemble_display(name="Pair", member_ids=["desk", "wall"])
-        executor = self.engine.manager.displays[group.display_id]._executor
+    async def test_display_shutdown_drains_all_members_and_only_preview_waits_without_timeout(self):
+        display = await self.engine.assemble_display(name="Pair", member_ids=["desk", "wall"])
+        executor = self.engine.manager.displays[display.display_id]._executor
         submit = executor.submit
         timeouts = []
 
@@ -373,11 +373,11 @@ class TestRuntimeDesigner(unittest.IsolatedAsyncioTestCase):
             return future
 
         with patch.object(executor, "submit", track_submit):
-            await group.command(SOLID)
+            await display.command(SOLID)
             self.assertEqual(set(timeouts), {3.0})
             timeouts.clear()
-            await self._check_shutdown_order(group)
-            # Only the two preview writes wait indefinitely. Group cleanup
+            await self._check_shutdown_order(display)
+            # Only the two preview writes wait indefinitely. Display cleanup
             # also dispatches to the executor and keeps its usual timeout.
             self.assertEqual(timeouts[:2], [None, None])
             self.assertTrue(all(value == 3.0 for value in timeouts[2:]))

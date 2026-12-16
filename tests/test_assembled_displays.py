@@ -379,11 +379,11 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
     async def test_invalid_light_commands_return_errors_without_writing(self) -> None:
         devices = (await (await self.client.get("/api/devices")).json())["devices"]
         ids = [d["id"] for d in devices]
-        gid = (await self.create_display("Pair", ids))["id"]
+        display_id = (await self.create_display("Pair", ids))["id"]
         invalid = {"brightness": 14, "effect": "no such effect"}
         async with self.client.ws_connect("/ws") as ws:
             await ws.receive_json()
-            for target in ("device:" + ids[0], gid):
+            for target in ("device:" + ids[0], display_id):
                 for body in ({"json": invalid}, {"json": []}, {"data": "{"}):
                     response = await self.client.post(f"/api/displays/{target}/live/command", **body)
                     self.assertEqual(response.status, 400)
@@ -407,14 +407,14 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
     async def test_display_command_reports_partial_failure_on_http_and_ws(self) -> None:
         devices = (await (await self.client.get("/api/devices")).json())["devices"]
         left, right = [d["id"] for d in devices]
-        gid = (await self.create_display("Pair", [left, right]))["id"]
+        display_id = (await self.create_display("Pair", [left, right]))["id"]
         self._mock_clients[0].set_brightness.side_effect = OSError("no route")
         payload = {"brightness": 22}
         single = await self.client.post(f"/api/devices/{left}/command", json=payload)
         self.assertEqual(single.status, 502)
         self.assertIn(left, (await single.json())["error"])
         expected = {"succeeded": [right], "failed": [left], "skipped": []}
-        response = await self.client.post(f"/api/displays/{gid}/live/command", json=payload)
+        response = await self.client.post(f"/api/displays/{display_id}/live/command", json=payload)
         self.assertEqual(response.status, 502)
         result = await response.json()
         self.assertIn(left, result["error"])
@@ -423,16 +423,16 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
 
         async with self.client.ws_connect("/ws") as ws:
             await ws.receive_json()
-            await ws.send_json({"type": "display_command", "display_id": gid, "data": {"brightness": 42}})
+            await ws.send_json({"type": "display_command", "display_id": display_id, "data": {"brightness": 42}})
             async with asyncio.timeout(2):
                 while (reply := await ws.receive_json())["type"] != "error":
                     self.assertIn(reply["type"], ("live_display_update",))
             self.assertEqual(reply["members"], expected)
-            self.assertEqual(reply["display_id"], gid)
+            self.assertEqual(reply["display_id"], display_id)
             self._mock_clients[1].set_brightness.assert_called_with(42)
 
         self._mock_clients[0].set_brightness.side_effect = None
-        retry = await self.client.post(f"/api/displays/{gid}/live/command", json=payload)
+        retry = await self.client.post(f"/api/displays/{display_id}/live/command", json=payload)
         self.assertEqual(retry.status, 200)
         self.assertEqual((await retry.json())["display"]["brightness"], 22)
 
@@ -465,11 +465,11 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
         snap = await ws.receive_json()
         self.assertEqual(snap["type"], "snapshot")
         self.assertEqual([d["local_id"] for d in snap["live_displays"]], [d0, d1])
-        grp = await self.create_display("Giant 500 Tree", [d0, d1])
-        gid = grp["id"]
-        self.assertEqual(grp["led_count"], 500)
-        self.assertEqual(grp["razer_count"], 486)
-        self.assertEqual(grp["arrangement"], "stacked")
+        display = await self.create_display("Giant 500 Tree", [d0, d1])
+        display_id = display["id"]
+        self.assertEqual(display["led_count"], 500)
+        self.assertEqual(display["razer_count"], 486)
+        self.assertEqual(display["arrangement"], "stacked")
 
         ws_ev = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
         self.assertEqual(ws_ev["type"], "live_displays_update")
@@ -481,44 +481,44 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
         self.assertEqual(persisted[0]["device_ids"], [d0, d1])
 
         # Verify /map and /xmodel return 500 LEDs
-        rmap = await self.client.get(f"/api/displays/{gid}/live/map")
+        rmap = await self.client.get(f"/api/displays/{display_id}/live/map")
         self.assertEqual(rmap.status, 200)
         map_data = await rmap.json()
         self.assertEqual(map_data["led_count"], 500)
         self.assertEqual(map_data["leds"][0]["strand_index"], 0)
         self.assertEqual(map_data["leds"][250]["strand_index"], 1)
 
-        rxm = await self.client.get(f"/api/displays/{gid}/live/xmodel")
+        rxm = await self.client.get(f"/api/displays/{display_id}/live/xmodel")
         self.assertEqual(rxm.status, 200)
         xml_txt = await rxm.text()
         self.assertIn("500", xml_txt)
 
         # PATCH to interleaved (both strands span z=0..1, 180 deg offset)
-        ri = await self.edit_display(gid, {"arrangement": "interleaved"})
+        ri = await self.edit_display(display_id, {"arrangement": "interleaved"})
         self.assertEqual(ri.status, 200)
-        int_map = await (await self.client.get(f"/api/displays/{gid}/live/map")).json()
+        int_map = await (await self.client.get(f"/api/displays/{display_id}/live/map")).json()
         self.assertEqual(int_map["arrangement"], "interleaved")
         self.assertAlmostEqual(int_map["leds"][0]["x"], -int_map["leds"][250]["x"], places=3)
 
         # PATCH to side_by_side with offsets
         rp = await self.edit_display(
-            gid, {"arrangement": "side_by_side", "offsets": {d0: [-1.5, 0, 0], d1: [1.5, 0, 0]}},
+            display_id, {"arrangement": "side_by_side", "offsets": {d0: [-1.5, 0, 0], d1: [1.5, 0, 0]}},
         )
         self.assertEqual(rp.status, 200)
-        sbs_map = await (await self.client.get(f"/api/displays/{gid}/live/map")).json()
+        sbs_map = await (await self.client.get(f"/api/displays/{display_id}/live/map")).json()
         self.assertLess(sbs_map["leds"][0]["x"], 0.0)
         self.assertGreater(sbs_map["leds"][250]["x"], 0.0)
 
         # Start single-pass 500-LED stream and confirm both physical controllers receive Razer frames
-        rcmd = await self.client.post(f"/api/displays/{gid}/live/command", json={"effect": "3D: Tree Face"})
+        rcmd = await self.client.post(f"/api/displays/{display_id}/live/command", json={"effect": "3D: Tree Face"})
         self.assertEqual(rcmd.status, 200)
         await asyncio.sleep(0.12)
         # Rotate Facing Angle live on the fly without interrupting the active stream
-        ryaw = await self.client.post(f"/api/displays/{gid}/live/command", json={"front_yaw_deg": 45})
+        ryaw = await self.client.post(f"/api/displays/{display_id}/live/command", json={"front_yaw_deg": 45})
         self.assertEqual(ryaw.status, 200)
-        ryaw_grp = (await ryaw.json())["display"]
-        self.assertEqual(ryaw_grp["front_yaw_deg"], 45)
-        self.assertEqual(ryaw_grp["mode"], "stream")
+        yaw_state = (await ryaw.json())["display"]
+        self.assertEqual(yaw_state["front_yaw_deg"], 45)
+        self.assertEqual(yaw_state["mode"], "stream")
         persisted_yaw = json.loads((self._data_dir / "displays.json").read_text(encoding="utf-8"))["assemblies"]
         self.assertEqual(persisted_yaw[0]["state"]["front_yaw_deg"], 45)
         # Also verify single-device front_yaw_deg command, disk persistence, and non-finite rejection
@@ -530,14 +530,14 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
 
         # Non-finite / boundary yaw values must never raise OverflowError (HTTP 500)
         for bad_val in ("inf", "-inf", "nan", True):
-            rg_bad = await self.client.post(f"/api/displays/{gid}/live/command", json={"front_yaw_deg": bad_val})
+            rg_bad = await self.client.post(f"/api/displays/{display_id}/live/command", json={"front_yaw_deg": bad_val})
             self.assertEqual(rg_bad.status, 200)
             self.assertEqual((await rg_bad.json())["display"]["front_yaw_deg"], 0)
             rd_bad = await self.client.post(f"/api/devices/{d0}/command", json={"front_yaw_deg": bad_val})
             self.assertEqual(rd_bad.status, 200)
             self.assertEqual((await rd_bad.json())["device"]["front_yaw_deg"], 0)
 
-        rg_180 = await self.client.post(f"/api/displays/{gid}/live/command", json={"front_yaw_deg": 180})
+        rg_180 = await self.client.post(f"/api/displays/{display_id}/live/command", json={"front_yaw_deg": 180})
         self.assertEqual(rg_180.status, 200)
         self.assertEqual((await rg_180.json())["display"]["front_yaw_deg"], 180)
         rd_180 = await self.client.post(f"/api/devices/{d0}/command", json={"front_yaw_deg": 180})
@@ -550,7 +550,7 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
         reloaded = DeviceManager(self.app[KEY_MANAGER].options, self._data_dir)
         reloaded.initialize_devices()
         self.assertEqual(reloaded.devices[d0].front_yaw_deg, 180)
-        self.assertEqual(reloaded.displays[gid].front_yaw_deg, 180)
+        self.assertEqual(reloaded.displays[display_id].front_yaw_deg, 180)
         for d in list(reloaded.devices.values()):
             d.close()
         for g in list(reloaded.ordered_displays()):
@@ -568,21 +568,21 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
         await asyncio.to_thread(mgr.release_source, "sendspin")
 
         # Speech override: start 3D: Gyroid, arm santa speech, send Sendspin audio, verify baseline restores!
-        rgyr = await self.client.post(f"/api/displays/{gid}/live/command", json={"effect": "3D: Gyroid", "music_visualizer": "Beat Scroll"})
+        rgyr = await self.client.post(f"/api/displays/{display_id}/live/command", json={"effect": "3D: Gyroid", "music_visualizer": "Beat Scroll"})
         self.assertEqual(rgyr.status, 200)
-        rarm = await self.client.post(f"/api/displays/{gid}/live/speech/arm", json={"mood": "santa", "ttl_s": 20})
+        rarm = await self.client.post(f"/api/displays/{display_id}/live/speech/arm", json={"mood": "santa", "ttl_s": 20})
         self.assertEqual(rarm.status, 200)
         self.assertTrue((await rarm.json())["display"]["speech_active"])
         claimed_sp = await asyncio.to_thread(mgr.push_display_audio, audio, "sendspin", time.monotonic())
         self.assertEqual(claimed_sp, {d0, d1})
-        grp_live = mgr.displays[gid].to_dict()
-        self.assertEqual(grp_live["mode"], "music")
-        self.assertIn("Speaking (", grp_live["effect"])
+        live_state = mgr.displays[display_id].to_dict()
+        self.assertEqual(live_state["mode"], "music")
+        self.assertIn("Speaking (", live_state["effect"])
         await asyncio.to_thread(mgr.release_source, "sendspin")
-        grp_restored = mgr.displays[gid].to_dict()
-        self.assertFalse(grp_restored["speech_active"])
-        self.assertEqual(grp_restored["mode"], "stream")
-        self.assertEqual(grp_restored["effect"], "3D: Gyroid")
+        restored_state = mgr.displays[display_id].to_dict()
+        self.assertFalse(restored_state["speech_active"])
+        self.assertEqual(restored_state["mode"], "stream")
+        self.assertEqual(restored_state["effect"], "3D: Gyroid")
 
         # Device speech arm/disarm endpoint and /api/speech/options check
         rdarm = await self.client.post(f"/api/devices/{d0}/speech/arm", json={"mood": "mischievous", "ttl_s": 15})
@@ -596,13 +596,13 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
         self.assertIn("moods", await ropts.json())
 
         # Turn off display
-        roff = await self.client.post(f"/api/displays/{gid}/live/command", json={"on": False})
+        roff = await self.client.post(f"/api/displays/{display_id}/live/command", json={"on": False})
         self.assertEqual(roff.status, 200)
         self.assertFalse((await roff.json())["display"]["on"])
 
         # Designer WS streams 1500-byte (500-LED) frames for the unified display
         dws = await self.client.ws_connect("/ws/designer")
-        await dws.send_json({"type": "config", "display_id": gid, "audio_mode": "beat_120", "paused": False})
+        await dws.send_json({"type": "config", "display_id": display_id, "audio_mode": "beat_120", "paused": False})
         got_1500 = False
         for _ in range(10):
             msg = await asyncio.wait_for(dws.receive(), timeout=2.0)
@@ -614,45 +614,45 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
 
         # Joint 500-LED calibration pattern (matching UI flow: off+arm -> single -> release), capture, and solve
         p0 = await self.client.post(
-            f"/api/displays/{gid}/live/mapper/pattern",
+            f"/api/displays/{display_id}/live/mapper/pattern",
             json={"mode": "off", "arm": True, "session": "s1"},
         )
         self.assertEqual(p0.status, 200)
         # Concurrent competing session must be rejected with 409 (not silently swallowed!)
         p_conflict = await self.client.post(
-            f"/api/displays/{gid}/live/mapper/pattern",
+            f"/api/displays/{display_id}/live/mapper/pattern",
             json={"mode": "off", "arm": True, "session": "s2"},
         )
         self.assertEqual(p_conflict.status, 409)
         p1 = await self.client.post(
-            f"/api/displays/{gid}/live/mapper/pattern",
+            f"/api/displays/{display_id}/live/mapper/pattern",
             json={"mode": "single", "k": 10, "arm": False, "session": "s1"},
         )
         self.assertEqual(p1.status, 200)
         p2 = await self.client.post(
-            f"/api/displays/{gid}/live/mapper/pattern",
+            f"/api/displays/{display_id}/live/mapper/pattern",
             json={"mode": "single", "k": 260, "arm": False, "session": "s1"},
         )
         self.assertEqual(p2.status, 200)
         await self.client.post(
-            f"/api/displays/{gid}/live/mapper/pattern",
+            f"/api/displays/{display_id}/live/mapper/pattern",
             json={"mode": "release", "session": "s1"},
         )
         for ang in (0.0, 90.0):
             pts = [{"index": k, "u": (k / 486.0 - 0.5) * 0.8, "v": k / 486.0} for k in range(0, 486, 6)]
             cap_r = await self.client.post(
-                f"/api/displays/{gid}/live/mapper/capture",
+                f"/api/displays/{display_id}/live/mapper/capture",
                 json={"angle_deg": ang, "points": pts},
             )
             self.assertEqual(cap_r.status, 200)
-        solve_r = await self.client.post(f"/api/displays/{gid}/live/mapper/solve", json={})
+        solve_r = await self.client.post(f"/api/displays/{display_id}/live/mapper/solve", json={})
         self.assertEqual(solve_r.status, 200)
         solved = await solve_r.json()
         self.assertEqual(solved["led_count"], 500)
-        self.assertTrue((self._data_dir / "display_maps" / f"map_{gid.removeprefix('display:')}.json").is_file())
+        self.assertTrue((self._data_dir / "display_maps" / f"map_{display_id.removeprefix('display:')}.json").is_file())
 
         # DELETE display
-        rdel = await self.edit_display(gid)
+        rdel = await self.edit_display(display_id)
         self.assertEqual(rdel.status, 200)
         self.assertEqual((await rdel.json())["displays"], [])
 
@@ -661,26 +661,26 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
     async def test_display_onboard_scenes_hex_colors_priorities_and_clean_delete(self) -> None:
         devs = (await (await self.client.get("/api/devices")).json())["devices"]
         d0, d1 = devs[0]["id"], devs[1]["id"]
-        gid = (await self.create_display("Left & Right", [d0, d1], "interleaved"))["id"]
+        display_id = (await self.create_display("Left & Right", [d0, d1], "interleaved"))["id"]
         mgr = self.app[KEY_MANAGER]
-        grp = mgr.displays[gid]
+        display = mgr.displays[display_id]
 
         # 1. Onboard scenes work via both `scene` and `effect` (no AttributeError on dict catalog entry)
         custom_scene = next(s for s in mgr.catalog.scenes if s.get("customizable"))
-        r_scene = await self.client.post(f"/api/displays/{gid}/live/command", json={"scene": custom_scene["label"]})
+        r_scene = await self.client.post(f"/api/displays/{display_id}/live/command", json={"scene": custom_scene["label"]})
         self.assertEqual(r_scene.status, 200)
         body = (await r_scene.json())["display"]
         self.assertEqual(body["mode"], "scene")
         self.assertEqual(body["effect"], custom_scene["label"])
 
-        r_eff_scene = await self.client.post(f"/api/displays/{gid}/live/command", json={"effect": custom_scene["label"]})
+        r_eff_scene = await self.client.post(f"/api/displays/{display_id}/live/command", json={"effect": custom_scene["label"]})
         self.assertEqual(r_eff_scene.status, 200)
         self.assertEqual((await r_eff_scene.json())["display"]["mode"], "scene")
 
         # 2. Hex string custom_colors parse and re-dispatch customizable type=5 scene
         before_pt = self._mock_clients[0].send_pt_real.call_count
         r_hex = await self.client.post(
-            f"/api/displays/{gid}/live/command",
+            f"/api/displays/{display_id}/live/command",
             json={"custom_colors": ["#ff100a", "#0adc23", "#ffaf19"], "speed": 72},
         )
         self.assertEqual(r_hex.status, 200)
@@ -692,25 +692,25 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
         audio = AudioState(loudness=0.8, bass=0.9, mids=0.6, highs=0.6, spectrum=[0.5] * 16, playing=True)
         claimed = await asyncio.to_thread(mgr.push_display_audio, audio, "sendspin", time.monotonic())
         self.assertEqual(claimed, {d0, d1})
-        self.assertEqual(grp.mode, "music")
+        self.assertEqual(display.mode, "music")
 
         self._mock_clients[0].razer_colors.reset_mock()
-        r_stream = await self.client.post(f"/api/displays/{gid}/live/command", json={"effect": "3D: Rings"})
+        r_stream = await self.client.post(f"/api/displays/{display_id}/live/command", json={"effect": "3D: Rings"})
         self.assertEqual(r_stream.status, 200)
         await asyncio.sleep(0.15)
-        self.assertEqual(grp.mode, "stream")
+        self.assertEqual(display.mode, "stream")
         self.assertGreater(self._mock_clients[0].razer_colors.call_count, 0)
 
         # 4. Higher-priority WLED AudioSync / Sendspin can preempt the display stream (prio 5) and resume on release
         claimed_wled = await asyncio.to_thread(mgr.push_display_audio, audio, "wled_audiosync", time.monotonic())
         self.assertEqual(claimed_wled, {d0, d1})
-        self.assertEqual(grp.mode, "music")
+        self.assertEqual(display.mode, "music")
         await asyncio.sleep(0.18)
-        self.assertIsNotNone(grp._stream_thread)
-        self.assertTrue(grp._stream_thread.is_alive(), "Display stream worker should yield on preemption, not die")
+        self.assertIsNotNone(display._stream_thread)
+        self.assertTrue(display._stream_thread.is_alive(), "Display stream worker should yield on preemption, not die")
         await asyncio.to_thread(mgr.release_source, "wled_audiosync")
-        self.assertEqual(grp.mode, "stream")
-        self.assertEqual(grp.effect, "3D: Rings")
+        self.assertEqual(display.mode, "stream")
+        self.assertEqual(display.effect, "3D: Rings")
 
         # 5. Concurrent atomic_write_json calls never collide on a shared temp filename
         import concurrent.futures
@@ -733,30 +733,30 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
         await ws.receive_json()  # snapshot
         dws = await self.client.ws_connect("/ws/designer")
         await dws.send_json(
-            {"type": "config", "display_id": gid, "audio_mode": "beat_120", "paused": False, "send_to_tree": True}
+            {"type": "config", "display_id": display_id, "audio_mode": "beat_120", "paused": False, "send_to_tree": True}
         )
         await asyncio.sleep(0.12)
 
-        rdel = await self.edit_display(gid)
+        rdel = await self.edit_display(display_id)
         self.assertEqual(rdel.status, 200)
-        self.assertTrue(grp._closed)
+        self.assertTrue(display._closed)
         # Releasing realtime source after executor shutdown must not raise RuntimeError
-        grp.release_realtime_source("designer:late")
+        display.release_realtime_source("designer:late")
         await dws.close()
         await asyncio.sleep(0.08)
-        # No lingering display:<gid> lease on any member strand
+        # No lingering display:<display_id> lease on any member strand
         for dev in mgr.ordered_devices():
-            self.assertNotEqual(dev._owner, gid)
+            self.assertNotEqual(dev._owner, display_id)
 
         # Stale _broadcast_display after delete must not emit zombie live_display_update
-        mgr._broadcast_display(grp)
+        mgr._broadcast_display(display)
         seen_zombie = False
         for _ in range(5):
             try:
                 ev = await asyncio.wait_for(ws.receive_json(), timeout=0.15)
             except asyncio.TimeoutError:
                 break
-            if ev.get("type") == "live_display_update" and (ev.get("display") or {}).get("id") == gid:
+            if ev.get("type") == "live_display_update" and (ev.get("display") or {}).get("id") == display_id:
                 seen_zombie = True
         self.assertFalse(seen_zombie, "Deleted display resurrected via live_display_update")
         await ws.close()
@@ -1065,10 +1065,10 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
     async def test_speech_arbitration_hard_ttl_concurrency_and_api_validation(self) -> None:
         devs = (await (await self.client.get("/api/devices")).json())["devices"]
         d0, d1 = devs[0]["id"], devs[1]["id"]
-        gid = (await self.create_display("Talk Tree", [d0, d1], "stacked"))["id"]
+        display_id = (await self.create_display("Talk Tree", [d0, d1], "stacked"))["id"]
         mgr = self.app[KEY_MANAGER]
         dev0 = mgr.devices[d0]
-        grp = mgr.displays[gid]
+        display = mgr.displays[display_id]
 
         # 1. Single-device speech priority 32 preempts Designer (30) and yields to Mapper (40)
         dev0.apply_command({"on": True, "rgb": [255, 180, 100]})
@@ -1097,25 +1097,25 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
 
         # 2. Hard TTL cap stops speech from sticking permanently during continuous music playback
         audio = AudioState(loudness=0.8, bass=0.7, mids=0.9, highs=0.5, spectrum=[0.6] * 16, playing=True)
-        grp.arm_speech("santa", 5.0)
-        tok1 = grp._speech_override["token"]
+        display.arm_speech("santa", 5.0)
+        tok1 = display._speech_override["token"]
         t_start = time.monotonic()
-        self.assertTrue(grp.render_and_push_music(audio, "sendspin", t_start))
-        self.assertTrue(grp.effect.startswith("Speaking ("))
+        self.assertTrue(display.render_and_push_music(audio, "sendspin", t_start))
+        self.assertTrue(display.effect.startswith("Speaking ("))
         # Simulate time passing beyond hard_expires_at while music keeps streaming
-        grp._speech_override["hard_expires_at"] = t_start - 1.0
-        grp._speech_override["expires_at"] = t_start + 50.0
-        self.assertTrue(grp.render_and_push_music(audio, "sendspin", t_start + 0.1))
-        self.assertTrue(grp.effect.startswith("Music ("), f"Expected regular music after hard TTL, got {grp.effect}")
+        display._speech_override["hard_expires_at"] = t_start - 1.0
+        display._speech_override["expires_at"] = t_start + 50.0
+        self.assertTrue(display.render_and_push_music(audio, "sendspin", t_start + 0.1))
+        self.assertTrue(display.effect.startswith("Music ("), f"Expected regular music after hard TTL, got {display.effect}")
 
         # 3. Token-guarded disarm prevents stale utterance timer from cancelling a newer utterance
-        grp.arm_speech("mischievous", 20.0)
-        tok2 = grp._speech_override["token"]
+        display.arm_speech("mischievous", 20.0)
+        tok2 = display._speech_override["token"]
         self.assertNotEqual(tok1, tok2)
-        grp.disarm_speech(token=tok1)
-        self.assertEqual(grp.active_speech_mood(), "mischievous")
-        grp.disarm_speech(token=tok2)
-        self.assertIsNone(grp.active_speech_mood())
+        display.disarm_speech(token=tok1)
+        self.assertEqual(display.active_speech_mood(), "mischievous")
+        display.disarm_speech(token=tok2)
+        self.assertIsNone(display.active_speech_mood())
         mgr.release_source("sendspin")
 
         # 4. Concurrent touch_speech_override + disarm_speech never raises TypeError
@@ -1139,7 +1139,7 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
         # 5. Speech API input validation returns HTTP 400 (never 500)
         for bad_body in ("[]", "null", "{bad json"):
             r_arm = await self.client.post(
-                f"/api/displays/{gid}/live/speech/arm",
+                f"/api/displays/{display_id}/live/speech/arm",
                 data=bad_body,
                 headers={"Content-Type": "application/json"},
             )
@@ -1158,11 +1158,11 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
             self.assertEqual(r_say.status, 400)
 
         for bad_ttl in ("abc", True, "inf", "nan"):
-            r_bad_ttl = await self.client.post(f"/api/displays/{gid}/live/speech/arm", json={"ttl_s": bad_ttl})
+            r_bad_ttl = await self.client.post(f"/api/displays/{display_id}/live/speech/arm", json={"ttl_s": bad_ttl})
             self.assertEqual(r_bad_ttl.status, 400)
 
         # With SUPERVISOR_TOKEN present, invalid volume / entity prefixes fail 400 BEFORE arming speech
-        grp.disarm_speech()
+        display.disarm_speech()
         with patch.dict("os.environ", {"SUPERVISOR_TOKEN": "test_token"}):
             for bad_payload in (
                 {"message": "hi", "media_player_entity_id": "media_player.sp", "tts_entity_id": "tts.g", "announcement_volume": "loud"},
@@ -1173,7 +1173,7 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
             ):
                 r_bad = await self.client.post("/api/speech/say", json=bad_payload)
                 self.assertEqual(r_bad.status, 400, f"Expected 400 for {bad_payload}")
-                self.assertIsNone(grp.active_speech_mood(), "Failed validation must not arm speech")
+                self.assertIsNone(display.active_speech_mood(), "Failed validation must not arm speech")
 
 
 if __name__ == "__main__":
