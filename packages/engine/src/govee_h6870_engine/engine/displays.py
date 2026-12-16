@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from threading import Lock
 from typing import TYPE_CHECKING, Any
@@ -235,10 +235,11 @@ class DisplayStore:
                 "music_effects": list(SpatialMusicRenderer.EFFECTS), "pulse_effect": SpatialMusicRenderer.PULSE}
 
     @contextmanager
-    def snapshot(self) -> Iterator[dict]:
+    def snapshot(self, *, editing: bool = False) -> Iterator[dict]:
         """Serialize dependent edits against one detached set of display definitions."""
-        with self._lock:
-            self.manager.display_file.read()  # Report damage rather than presenting an empty catalog.
+        # Hold registration stable through a dependent space commit. Read-only
+        # clients release the manager lock as soon as _sources returns.
+        with self._lock, self.manager._state_lock if editing else nullcontext():
             yield self._catalog(*_sources(self.manager))
 
     def catalog(self) -> dict:
@@ -257,7 +258,6 @@ class DisplayStore:
             target = manager.displays.get(display_id) if display_id is not None else None
             previous = target.definition if target else None
             devices, rows = _sources(manager)
-            records = manager.display_file.read()
             if revision != catalog_digest([self._generation, devices, rows]):
                 raise LayoutConflictError("Displays or outputs changed. Reload before saving.")
             if display_id is not None and not any(row["id"] == display_id for row in rows):
@@ -282,7 +282,7 @@ class DisplayStore:
             else:
                 if previous is not None and previous.output_map is None:
                     raise ValueError("Provide a display name and an assembly of whole devices")
-                local_id = target.id if target is not None else records.allocate_id()
+                local_id = target.id if target is not None else manager.allocate_display_id()
                 row = fixed_definition({**values, "id": local_id})
                 definition = DisplayDefinition.bind(row["name"], OutputMap.from_fields(row), manager.output_index())
                 if definition.missing:

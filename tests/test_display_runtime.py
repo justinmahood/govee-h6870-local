@@ -9,6 +9,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
+from govee_h6870.engine.inventory import read_inventory
 from govee_h6870.devices import DeviceCapabilities
 from govee_h6870.effects.audio import AudioState, DEFAULT_VISUALIZER
 from govee_h6870.engine.device_manager import DeviceManager
@@ -19,7 +20,6 @@ from govee_h6870.outputs import H6870Output
 class TestDisplayRuntime(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.file = self.folder / "displays.json"
         clients = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
         self.enterContext(patch("govee_h6870._h6870_output.time.sleep"))
         self.clients = []
@@ -36,6 +36,12 @@ class TestDisplayRuntime(unittest.TestCase):
         self.ids = [self.left.id, self.right.id]
         self.display_id = self.manager.register_display(name="pair", member_ids=self.ids).display_id
         self.display = self.manager.displays[self.display_id]
+
+    def seed_display_preferences(self, rows):
+        devices = read_inventory(self.folder).devices
+        self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (self.folder / "devices.json").write_text(json.dumps(devices))
+        (self.folder / "displays.json").write_text(json.dumps({"version": 2, "displays": [], "assemblies": rows}))
 
     def start(self):
         manager = DeviceManager({"auto_discover": False}, self.folder)
@@ -83,7 +89,7 @@ class TestDisplayRuntime(unittest.TestCase):
             for kind, members in (("rgb", self.ids), ("empty", ["gone"]))
             for i, (value, _) in enumerate(cases)
         ]
-        self.file.write_text(json.dumps({"version": 2, "displays": [], "assemblies": rows}))
+        self.seed_display_preferences(rows)
         with patch.object(H6870Output, "capabilities", DeviceCapabilities(250)):
             displays = {d.id: d for d in self.start().ordered_displays()}
             for kind in ("rgb", "empty"):
@@ -118,7 +124,7 @@ class TestDisplayRuntime(unittest.TestCase):
         original = self.display.definition
         edit = {"name": "Tree", "member_ids": self.ids[::-1], "arrangement": "side_by_side",
                 "offsets": {self.left.id: [1, 0, 0]}}
-        with patch("govee_h6870.engine.display_storage.atomic_write_json", side_effect=OSError("full")):
+        with patch("govee_h6870.engine.inventory.InventoryStore.save", side_effect=OSError("full")):
             with self.assertRaises(OSError):
                 self.manager.update_display(self.display_id, edit)
         self.assertIs(self.display.definition, original)
@@ -280,14 +286,14 @@ class TestDisplayRuntime(unittest.TestCase):
             self.assertEqual(self.display.mode, "music")
             save.assert_not_called()
             self.display.apply_command({"speed": 80})
-            state = json.loads(self.file.read_text())["assemblies"][0]["state"]
+            state = read_inventory(self.folder).displays[0]["state"]
             self.assertEqual((state["on"], state["mode"], state["effect"]), (False, "off", ""))
             self.assertEqual(state["speed"], 80)
             self.manager.release_source("sendspin")
             save.assert_called_once()
 
     def test_transient_activity_and_bad_settings_do_not_block_later_displays(self):
-        row = json.loads(self.file.read_text())["assemblies"][0]
+        row = read_inventory(self.folder).displays[0]
         rows = [{**row, "id": mode, "state": {"on": True, "mode": mode, "effect": "stale", "speed": 65}}
                 for mode in ("stream", "music", "mapper", "ddp", "designer", "unknown")]
         rows += [
@@ -297,7 +303,7 @@ class TestDisplayRuntime(unittest.TestCase):
                                               "brightness": True, "rgb": [True, False, True], "music_visualizer": None}},
             {**row, "id": "last", "state": {"on": True, "mode": "color", "rgb": [4, 5, 6]}},
         ]
-        self.file.write_text(json.dumps({"version": 2, "displays": [], "assemblies": rows}))
+        self.seed_display_preferences(rows)
         displays = {d.id: d for d in self.start().ordered_displays()}
         for entry in rows[:6]:
             current = displays[entry["id"]]
@@ -327,7 +333,7 @@ class TestDisplayRuntime(unittest.TestCase):
         self.assertEqual(len(self.clients[1].razer_colors.call_args.args[0]), 243)
         self.assertEqual(self.right.brightness, 51)
         self.clients[1].set_brightness.assert_called_with(51)
-        self.assertEqual(json.loads(self.file.read_text())["assemblies"][0]["state"]["brightness"], 51)
+        self.assertEqual(read_inventory(self.folder).displays[0]["state"]["brightness"], 51)
         self.assertFalse(original.is_alive())
         self.assertEqual(self.display.member_ids, [self.right.id])
         self.assertEqual(list(self.display.offsets), [self.right.id])
@@ -336,7 +342,7 @@ class TestDisplayRuntime(unittest.TestCase):
         self.manager.remove_device(self.right.id)
         self.assertTrue(self.display._closed)
         self.assertEqual(self.manager.assembly_states(), [])
-        self.assertEqual(json.loads(self.file.read_text())["assemblies"], [])
+        self.assertEqual(read_inventory(self.folder).displays, [])
 
     def test_renamed_preset_cannot_abort_removal_or_resurrect_empty_display(self):
         store = self.manager.preset_store
@@ -350,13 +356,13 @@ class TestDisplayRuntime(unittest.TestCase):
 
         def check_close():
             self.assertNotIn(removed, self.manager.ordered_displays())
-            self.assertEqual([r["id"] for r in json.loads(self.file.read_text())["assemblies"]], [self.display.id])
+            self.assertEqual([r["id"] for r in read_inventory(self.folder).displays], [self.display.id])
             close()
 
         with patch.object(removed, "close", side_effect=check_close):
             self.manager.remove_device(self.left.id)
         self.assertEqual((self.display.mode, self.display.effect), ("white", ""))
-        self.assertEqual(json.loads(self.file.read_text())["assemblies"][0]["device_ids"], [self.right.id])
+        self.assertEqual(read_inventory(self.folder).displays[0]["device_ids"], [self.right.id])
 
     def test_live_brightness_survives_release_and_display_rebuild_resyncs(self):
         self.left.push_external_ddp_frame([(1, 2, 3)] * 250)

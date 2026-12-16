@@ -1,13 +1,13 @@
 """Discovery providers feed the same registration and persistence path as manual adds."""
 
 import asyncio
-import json
 from pathlib import Path
 import tempfile
 import threading
 import unittest
 from unittest.mock import Mock, patch
 
+from govee_h6870.engine.inventory import read_inventory
 from govee_h6870.engine import live_display
 from govee_h6870.engine import DriverRegistry, EngineConfig, EngineRuntime
 from govee_h6870.engine.builtin_drivers import _reply_lock
@@ -47,7 +47,7 @@ class TestDriverDiscovery(unittest.IsolatedAsyncioTestCase):
             row, = await engine.discover(driver="panel")
             self.assertEqual((row["name"], row["capabilities"]["pixel_count"]), ("Custom", 4))
             self.create.assert_called_once()
-        saved, = json.loads((self.folder / "devices.json").read_text())
+        saved, = read_inventory(self.folder).devices
         self.assertEqual((saved["driver"], saved["options"]), ("panel", {"size": 4}))
         async with EngineRuntime(self.config, drivers=self.registry) as restored:
             self.assertEqual(list(restored.devices), ["wall"])
@@ -75,7 +75,7 @@ class TestDriverDiscovery(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(entry=entry), self.assertRaisesRegex(ValueError, "Unknown device driver.*virtual"):
                     runtime.manager.add_virtual_device(entry)
             self.assertFalse(runtime.devices)
-        self.assertFalse((self.folder / "devices.json").exists())
+        self.assertEqual(read_inventory(self.folder).devices, [])
 
     async def test_startup_isolates_provider_io_errors_and_copies_registry(self):
         self.config.auto_discover = True
@@ -122,7 +122,7 @@ class TestDriverDiscovery(unittest.IsolatedAsyncioTestCase):
                     await engine.discover(driver=name)
             scan.assert_not_called()
             self.lan.assert_not_called()
-            with (patch("govee_h6870.engine.device_manager.atomic_write_json", side_effect=OSError("full")),
+            with (patch("govee_h6870.engine.inventory.InventoryStore.save", side_effect=OSError("full")),
                   self.assertRaisesRegex(OSError, "full")):
                 await engine.discover(driver="panel")
             self.assertFalse(engine.devices)

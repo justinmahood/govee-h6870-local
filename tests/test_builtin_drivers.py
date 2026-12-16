@@ -2,13 +2,13 @@
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
-import json
 from pathlib import Path
 import tempfile
 import threading
 import unittest
 from unittest.mock import Mock, patch
 
+from govee_h6870.engine.inventory import read_inventory
 from govee_h6870.devices import DeviceCapabilities, DeviceDriver
 from govee_h6870.engine import DeviceManager, EngineConfig, EngineRuntime, H6870Device
 from govee_h6870.engine.registration import DriverConfig
@@ -28,7 +28,7 @@ class TestBuiltins(unittest.TestCase):
 
     def test_builtin_validation_precedes_io_and_address_matching(self):
         demo = self.manager.add_virtual_device({"device_id": "demo", "pixel_count": 6})
-        before = (self.folder / "devices.json").read_bytes()
+        before = read_inventory(self.folder).devices
         for cfg in (DriverConfig("h6870", "one", "One", "H6870", hardware_id="mac"),
                     DriverConfig("h6870", "one", "One", "H6870", ip="bad"),
                     DriverConfig("virtual", "two", "Two", "RGB"),
@@ -41,7 +41,7 @@ class TestBuiltins(unittest.TestCase):
             self.manager._add_device("bad")
         self.lan.assert_not_called()
         self.assertIsNone(demo.hardware_id)
-        self.assertEqual((self.folder / "devices.json").read_bytes(), before)
+        self.assertEqual(read_inventory(self.folder).devices, before)
 
     def test_discovery_ignores_invalid_replies_and_conflicting_identity(self):
         original = self.manager._add_device("192.0.2.7", hardware_id="AA:01")
@@ -56,7 +56,7 @@ class TestBuiltins(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Conflicting"):
             self.manager._add_device(other.ip, hardware_id=original.hardware_id)
         self.assertEqual(self.lan.call_count, 2)
-        rows = json.loads((self.folder / "devices.json").read_text())
+        rows = read_inventory(self.folder).devices
         self.assertEqual([(row["ip"], row["hardware_id"]) for row in rows],
                          [("192.0.2.7", "AA:01"), ("192.0.2.8", None)])
 
@@ -71,7 +71,7 @@ class TestBuiltins(unittest.TestCase):
         self.manager._accept_discovery("h6870", {**reply, "ip": "192.0.2.8"})
         self.assertIs(self.manager.devices["mine"], original)
         self.assertEqual((original.hardware_id, original.ip, original.reverse), ("AA:01", "192.0.2.8", True))
-        saved, = json.loads((self.folder / "devices.json").read_text())
+        saved, = read_inventory(self.folder).devices
         self.assertNotIn("driver", saved)
         self.assertEqual((saved["device_id"], saved["ip"], saved["hardware_id"]), ("mine", "192.0.2.8", "AA:01"))
         self.lan.assert_called_once()
@@ -99,7 +99,7 @@ class TestBuiltins(unittest.TestCase):
     def test_failed_dhcp_save_preserves_address_in_memory_on_disk_and_on_driver(self):
         old_ip, new_ip = "192.0.2.7", "192.0.2.8"
         original = self.manager._add_device(old_ip, hardware_id="AA:01")
-        before = (self.folder / "devices.json").read_bytes()
+        before = read_inventory(self.folder).devices
         reply = {"sku": "H6870", "device_id": "AA:01", "ip": new_ip}
         with (patch.object(self.manager, "_save_inventory", side_effect=OSError("full")),
               patch.object(original._output, "update_address") as update,
@@ -109,7 +109,7 @@ class TestBuiltins(unittest.TestCase):
             update.assert_not_called()
             poll.assert_not_called()
         self.assertEqual(original.ip, old_ip)
-        self.assertEqual((self.folder / "devices.json").read_bytes(), before)
+        self.assertEqual(read_inventory(self.folder).devices, before)
         self.manager._accept_discovery("h6870", reply)
         self.assertEqual((original.ip, self.client.ip), (new_ip, new_ip))
         self.lan.assert_called_once()
@@ -135,7 +135,7 @@ class TestBuiltins(unittest.TestCase):
                     self.manager.options["devices"] = rows
                     self.manager.initialize_devices()
             first.close.assert_called_once()
-            self.assertFalse((self.folder / "devices.json").exists())
+            self.assertEqual(read_inventory(self.folder).devices, [])
 
     def test_cleanup_does_not_mask_construction_or_storage_errors(self):
         self.client.close.side_effect = OSError("close failed")

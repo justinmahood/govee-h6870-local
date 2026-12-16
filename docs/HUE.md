@@ -57,7 +57,7 @@ Each selected light is a point with one RGB value. The picker requires dimming, 
 
 ## Upgrading from an area
 
-The paired server reuses your key. The old `area-id` file and `H6870_HUE_AREA_ID` setting no longer select lights. On first startup Wavefront archives affected inventory files in `hue-area-backup.json` in its data directory. It retires whole-area devices, removes their direct references from assemblies and spaces, and drops empty assemblies and spaces with fewer than two displays.
+The paired server reuses your key. The old `area-id` file and `H6870_HUE_AREA_ID` setting no longer select lights. On [first import](INVENTORY.md), Wavefront leaves the original JSON files untouched and saves the upgraded inventory in `inventory.sqlite3`. It retires whole-area devices, removes their direct references from assemblies and spaces, and drops empty assemblies and spaces with fewer than two displays.
 
 Choose lights again in Setup. Fixed layouts keep their saved points. If they used old area outputs, [replace the missing lights](USER_GUIDE.md#choose-individual-pixels-or-make-a-fixed-copy) in the display editor. Recreate any affected Music Assistant destinations. Existing Hue app areas stay on the Bridge.
 

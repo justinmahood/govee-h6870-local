@@ -1,38 +1,38 @@
-"""Retire the old whole-area driver before opening a paired server inventory."""
+"""Retire the old whole-area driver only during a paired server's JSON import."""
 
 from __future__ import annotations
 
-import json
-import logging
-from uuid import uuid4
+from collections.abc import Callable
+from functools import partial
+from pathlib import Path
 
 from ..engine import EngineConfig
-from ..engine.config import atomic_write_json
 from ..engine.display_storage import saved_display_id
+from ..engine.inventory import Inventory
+from ..engine.inventory_json import read_json_inventory
 
 
-def retire_area_devices(config: EngineConfig) -> None:
-    """Archive affected records and drop only explicit old driver references.
+def paired_importer(config: EngineConfig) -> Callable[[Path], Inventory]:
+    """Filter retired seeds on every startup. Leave archived files and the Bridge alone."""
+    areas = [d for d in config.devices if isinstance(d, dict) and d.get("driver") == "hue_area"]
+    if any(not isinstance(d.get("device_id"), str) or not d["device_id"] for d in areas):
+        raise ValueError("Missing retired Hue device ID in configuration")
+    retired = {d["device_id"] for d in areas}
+    config.devices = [d for d in config.devices if not (isinstance(d, dict) and d.get("driver") == "hue_area")]
 
-    No Bridge I/O. Commit dependents before devices so an interrupted pass
-    can safely resume while the retiring IDs are still available.
-    """
-    directory = config.data_dir
+    return partial(read_json_inventory, prepare=partial(_retire_area_devices, retired))
 
-    def read(name: str, default):
-        try:
-            return json.loads((directory / name).read_bytes())
-        except FileNotFoundError:
-            return default
 
-    saved = read("devices.json", [])
-    if not isinstance(saved, list) or not all(isinstance(row, dict) for row in saved):
+def _retire_area_devices(retired: set[str], saved: list[dict], catalog: dict, spaces: dict) -> None:
+    if not all(isinstance(row, dict) for row in saved):
         raise ValueError("Invalid Wavefront device inventory")
-    removed = {row["device_id"] for row in (*saved, *config.devices) if row.get("driver") == "hue_area"}
+    areas = [row for row in saved if row.get("driver") == "hue_area"]
+    if any(not isinstance(row.get("device_id"), str) or not row["device_id"] for row in areas):
+        raise ValueError("Missing retired Hue device ID in devices.json")
+    removed = retired | {row["device_id"] for row in areas}
     if not removed:
         return
     obsolete = {"device:" + key for key in removed}
-    catalog = read("displays.json", {"version": 2, "displays": [], "assemblies": []})
     if (not isinstance(catalog, dict) or type(catalog.get("version")) is not int
             or catalog["version"] != 2 or not isinstance(catalog.get("displays"), list)
             or not isinstance(catalog.get("assemblies"), list)
@@ -50,8 +50,9 @@ def retire_area_devices(config: EngineConfig) -> None:
         else:
             obsolete.add(saved_display_id(assembly["id"]))
 
-    spaces = read("spaces.json", {"version": 1, "spaces": []})
-    if spaces.get("version") != 1 or not isinstance(spaces.get("spaces"), list):
+    if (not isinstance(spaces, dict) or type(spaces.get("version")) is not int or spaces["version"] != 1
+            or not isinstance(spaces.get("spaces"), list)
+            or not all(isinstance(row, dict) and isinstance(row.get("display_ids"), list) for row in spaces["spaces"])):
         raise ValueError("Cannot upgrade this version of spaces.json")
     kept = []
     for space in spaces["spaces"]:
@@ -62,19 +63,6 @@ def retire_area_devices(config: EngineConfig) -> None:
             placements = {k: v for k, v in (space.get("placements") or {}).items() if k in ids}
             kept.append({**space, "display_ids": ids, "placements": placements})
 
-    changes = [
-        ("spaces.json", spaces, {**spaces, "spaces": kept}),
-        ("displays.json", catalog, {**catalog, "assemblies": remaining}),
-        ("devices.json", saved, [d for d in saved if d.get("driver") != "hue_area"]),
-    ]
-    originals = {name: old for name, old, new in changes if old != new}
-    if originals:
-        backup = directory / "hue-area-backup.json"
-        if backup.exists():
-            backup = directory / f"hue-area-backup-{uuid4().hex}.json"
-        atomic_write_json(backup, originals, overwrite=False)
-        for name, _, new in changes:
-            if name in originals:
-                atomic_write_json(directory / name, new)
-        logging.getLogger(__name__).info("Retired %d Hue area devices. Originals saved to %s", len(removed), backup.name)
-    config.devices = [d for d in config.devices if d.get("driver") != "hue_area"]
+    spaces["spaces"] = kept
+    catalog["assemblies"] = remaining
+    saved[:] = [d for d in saved if d.get("driver") != "hue_area"]

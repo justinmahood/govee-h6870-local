@@ -49,7 +49,7 @@ class TestRuntimeEvents(unittest.IsolatedAsyncioTestCase):
         key = saved["display_id"]
         await self.engine.command_display(key, {"on": True, "brightness": 60, "rgb": [1, 2, 3]},
                                           revision=saved["revision"])
-        before = (self.engine.manager.data_dir / "displays.json").read_bytes()
+        before = self.engine.manager.inventory_store.path.read_bytes()
         async with self.engine.events() as events, asyncio.timeout(3):
             await anext(events)
             await other.command({"brightness": 21})
@@ -63,7 +63,7 @@ class TestRuntimeEvents(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(state["mixed_brightness"])
                     self.assertEqual(state["brightness"], 41)
                     pending.remove(row["id"])
-        self.assertEqual((self.engine.manager.data_dir / "displays.json").read_bytes(), before)
+        self.assertEqual(self.engine.manager.inventory_store.path.read_bytes(), before)
         self.assertEqual((await self.engine.display_catalog())["revision"], saved["revision"])
 
     async def test_bridge_status_from_worker_is_detached_for_each_reader(self):

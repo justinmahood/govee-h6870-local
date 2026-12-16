@@ -9,6 +9,7 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
+from govee_h6870.engine.inventory import read_inventory
 from govee_h6870.devices import DeviceCapabilities
 from govee_h6870.effects.audio import AudioState
 from govee_h6870.engine.config import EngineConfig
@@ -211,7 +212,7 @@ class TestVirtualInventory(unittest.TestCase):
         manager.reorder_devices([other.id, physical.id, virtual.id])
         manager.close_all()
 
-        rows = json.loads((self.directory / "devices.json").read_text())
+        rows = read_inventory(self.directory).devices
         self.assertNotIn("ip", rows[0])
         self.assertNotIn("driver", rows[1])
         self.assertNotIn("capabilities", rows[2])

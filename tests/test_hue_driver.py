@@ -17,6 +17,7 @@ from uuid import UUID
 
 from aiohttp.test_utils import TestClient, TestServer
 
+from govee_h6870.engine.inventory import read_inventory
 from govee_h6870 import hue_control
 from govee_h6870.engine import AudioState, DisplayLayout, DriverRegistry, EngineConfig
 from govee_h6870.engine.device_manager import DeviceManager
@@ -291,13 +292,13 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
             self.bridge.set_lights.assert_not_called()
             self.bridge.start.assert_not_called()
             public = (await (await client.get("/api/info")).text()) + str(app[KEY_OPTIONS])
-            public += (self.data / "devices.json").read_text()
+            public += str(read_inventory(self.data).devices)
             for secret in (KEY.host, KEY.username, KEY.clientkey, KEY.fingerprint, str(self.path)):
                 self.assertNotIn(secret, public)
             response = await client.post(f"/api/devices/{DEVICE_ID}/command", json={"rgb": [255, 0, 0]})
             self.assertEqual(response.status, 200)
             self.bridge.set_lights.assert_called_with(AREA, on=True, brightness=100, xy=(0.2, 0.3))
-        saved, = json.loads((self.data / "devices.json").read_text())
+        saved, = read_inventory(self.data).devices
         self.assertEqual(saved["options"], {})
         async with TestClient(TestServer(create_app(self.config, drivers=registry))) as client:
             info = await (await client.get("/api/info")).json()

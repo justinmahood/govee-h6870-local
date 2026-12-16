@@ -8,7 +8,7 @@ Wavefront lets you combine lights from different hardware platforms into virtual
 | --- | --- |
 | Home Assistant OS | [Install Wavefront Engine](HOME_ASSISTANT.md#install-the-engine), review [app options and ports](../addon_h6870_engine/DOCS.md) and [add the integration](HOME_ASSISTANT.md#install-the-integration) for automations. |
 | A computer or Home Assistant Container | [Install the standalone server](STANDALONE.md) and choose [who can reach it](STANDALONE.md#connect-from-another-host). |
-| An existing installation | Check [Home Assistant upgrade notes](HOME_ASSISTANT.md#upgrading-an-existing-installation), [standalone backups](STANDALONE.md#configuration-and-upgrades) or [migration from a Hue area](HUE.md#upgrading-from-an-area). |
+| An existing installation | [Back up or restore the inventory](INVENTORY.md). Check [Home Assistant upgrade notes](HOME_ASSISTANT.md#upgrading-an-existing-installation), [standalone backups](STANDALONE.md#configuration-and-upgrades) or [migration from a Hue area](HUE.md#upgrading-from-an-area). |
 | The Web UI is open | Add a [Govee H6870](USER_GUIDE.md#connect-an-h6870), [Philips Hue lights](HUE.md) (experimental) or a [virtual device](USER_GUIDE.md#add-a-virtual-tree). |
 
 ## Use the lights

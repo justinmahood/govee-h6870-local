@@ -17,12 +17,14 @@ if find_spec("govee_h6870") is None:
         SceneCatalog = None
     else:
         from govee_h6870_control import SceneCatalog
+    from govee_h6870_engine.engine.inventory import read_inventory
     from govee_h6870_engine.outputs import VirtualDriver
     from govee_h6870_rendering.audio_features import AudioState
     from govee_h6870_rendering.geometry import generate_cone_spiral
     from govee_h6870_rendering.spatial import STREAM_EFFECTS
 else:
     from govee_h6870 import engine
+    from govee_h6870.engine.inventory import read_inventory
     from govee_h6870.outputs import VirtualDriver
     from govee_h6870.protocol import SceneCatalog
     from govee_h6870.rendering.audio_features import AudioState
@@ -69,7 +71,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             catalog = await runtime.display_catalog()
             desk, wall = catalog["devices"]
             self.assertEqual((desk["id"], catalog["displays"]), ("device:desk", []))
-            self.assertFalse((self.config.data_dir / "displays.json").exists())
+            self.assertEqual(read_inventory(self.config.data_dir).displays, [])
             strip = dict(name="Edges", kind="strip", points=[[1, 0, 0], [-1.08, 0, 1]],
                          outputs=[wall["outputs"][1], desk["outputs"][0]])
             saved = await runtime.save_display(strip, revision=catalog["revision"])
@@ -151,7 +153,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(result["displays"][0]["outputs"], [])
             self.assertEqual(result["devices"][1]["outputs"], [])
             self.assertNotIn("slot:", json.dumps(result))
-            self.assertNotIn("slot:", (self.config.data_dir / "displays.json").read_text())
+            self.assertNotIn("slot:", json.dumps(read_inventory(self.config.data_dir).displays))
             for member in ("device:panel", "device:desk"):
                 self.assertIn(member, item["conflicts"])
                 with self.assertRaisesRegex(ValueError, "assigned to both"):
@@ -180,9 +182,9 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(runtime.display_target(key).display_id, key)
             self.assertTrue(item["primary"])
             self.assertFalse(item["has_joint_camera_map"])
-            stored = json.loads((self.config.data_dir / "displays.json").read_text())
-            self.assertEqual(stored["assemblies"][0]["device_ids"], assembly["device_ids"])
-            self.assertEqual(stored["displays"], [])
+            stored, = read_inventory(self.config.data_dir).displays
+            self.assertEqual(stored["device_ids"], assembly["device_ids"])
+            self.assertNotIn("outputs", stored)
             handle = runtime.display_target(key)
             self.assertEqual(key, "display:" + handle.id)
             space = await runtime.save_space(dict(name="Yard", display_ids=[key, "device:path"]),
@@ -313,10 +315,9 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
 
     async def test_spaces_keep_ordered_references_and_do_not_claim_light_outputs(self):
         self.config.devices.append({"driver": "virtual", "device_id": "wall", "pixel_count": 3})
-        path = self.config.data_dir / "spaces.json"
         async with engine.EngineRuntime(self.config) as runtime:
             first = await runtime.space_catalog()
-            self.assertFalse(path.exists())
+            self.assertEqual(read_inventory(self.config.data_dir).spaces, [])
             desk, wall = first["displays"]
             self.assertTrue(desk["automatic"])
             values = {"name": "Front yard", "display_ids": [wall["id"], desk["id"]]}
@@ -324,7 +325,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             key = saved["space_id"]
             saved["spaces"][0]["display_ids"].clear()
             self.assertEqual((await runtime.space_catalog())["spaces"][0]["display_ids"], values["display_ids"])
-            self.assertFalse((self.config.data_dir / "displays.json").exists())
+            self.assertEqual(read_inventory(self.config.data_dir).displays, [])
             self.assertEqual(await runtime.devices["wall"].virtual_frame(), ((0, 0, 0),) * 3)
 
         async with engine.EngineRuntime(self.config) as runtime:
@@ -358,7 +359,6 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
 
     async def test_metric_preview_keeps_local_geometry_and_routes_across_restart(self):
         self.config.devices.append({"driver": "virtual", "device_id": "wall", "pixel_count": 1})
-        path = self.config.data_dir / "spaces.json"
         async with engine.EngineRuntime(self.config) as runtime:
             display = await runtime.display_catalog()
             saved = await runtime.save_display(dict(name="Arch", kind="strip", points=[[-1, 0, 0], [1, 0, 1]],
@@ -369,7 +369,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             revision = (await runtime.space_catalog())["revision"]
             defaults = await runtime.compile_space({"display_ids": ids}, revision=revision)
             self.assertIsInstance(defaults, engine.SpacePlan)
-            self.assertFalse(path.exists())
+            self.assertEqual(read_inventory(self.config.data_dir).spaces, [])
             self.assertLess(defaults.points[0][0], defaults.points[-1][0])
             draft = dict(display_ids=ids, placements={
                 key: {"position": [0, 0, 0.5], "rotation": [0, 0, 90], "scale": [2, 1, 3]},
@@ -380,7 +380,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(plan.points[2], (1, 2, 1))
             self.assertEqual(plan.points[0][1:], (-2, 0.5))
             self.assertEqual(plan.points[1][1:], (2, 3.5))
-            self.assertFalse(path.exists())
+            self.assertEqual(read_inventory(self.config.data_dir).spaces, [])
             result = await runtime.save_space(dict(draft, name="Yard"), revision=revision)
             sid = result["space_id"]
             with self.assertRaises(engine.LayoutConflictError):
@@ -463,7 +463,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaises(engine.LayoutConflictError):
                     await runtime.start_space({"display_ids": [key]}, revision=draft.revision)
                 await runtime.stop_playback(live["session_id"])
-            self.assertFalse((self.config.data_dir / "spaces.json").exists())
+            self.assertEqual(read_inventory(self.config.data_dir).spaces, [])
             await display.remove()
             with self.assertRaises(engine.LayoutConflictError):
                 await runtime.compile_display(saved["display_id"], revision=revision)
@@ -603,7 +603,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             stopped = await runtime.stop_space(started["session_id"])
             self.assertEqual(stopped["state"], "stopped")
             self.assertEqual(await desk.virtual_frame(), before)
-            self.assertFalse((self.config.data_dir / "spaces.json").exists())
+            self.assertEqual(read_inventory(self.config.data_dir).spaces, [])
 
     async def test_saved_space_rejects_stale_controls_and_yields_to_manual_changes(self):
         self.config.devices.append({"driver": "virtual", "device_id": "wall", "pixel_count": 1})
@@ -886,7 +886,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(ro_rev["labels"], ["Right", "Left"])
             self.assertEqual(ro_rev["points"], [[1.0, 0.0, 1.0], [-1.0, 0.0, 0.0]])
 
-    async def test_display_rejects_extreme_coordinates_bool_versions_and_stopped_runtime(self):
+    async def test_display_rejects_extreme_coordinates_and_ignores_retired_json(self):
         registry = engine.DriverRegistry()
         registry.register("lamp", lambda cfg: VirtualDriver(
             1, display_layout=engine.DisplayLayout("point", ((0.0, 0.0, 0.5),), ("bulb",)),
@@ -912,9 +912,8 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                     )
             displays_path = self.config.data_dir / "displays.json"
             displays_path.write_text(json.dumps({"version": True, "displays": []}))
-            with self.assertLogs(level="WARNING") as logs, self.assertRaises(OSError):
-                await runtime.display_catalog()
-            self.assertTrue(any("displays.json" in line for line in logs.output))
+            # An obsolete import file can no longer affect the live catalog.
+            self.assertEqual(await runtime.display_catalog(), catalog)
         with self.assertRaises(engine.EngineNotRunningError):
             await lamp.set_layout(None, revision="")
         with self.assertRaises(engine.EngineNotRunningError):
@@ -1137,7 +1136,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             with (self.subTest(row=row), patch("socket.socket", side_effect=AssertionError("Unexpected LAN access")),
                   self.assertRaisesRegex(ValueError, hint)):
                 await engine.EngineRuntime(seeded).start()
-            self.assertFalse((seeded.data_dir / "devices.json").exists())
+            self.assertFalse((seeded.data_dir / "inventory.sqlite3").exists())
 
         self.config.auto_discover = True
         with patch("socket.socket", side_effect=AssertionError("Unexpected LAN access")):
@@ -1156,6 +1155,8 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
 
         create, scan = Mock(), Mock()
         registry.register("panel", create, discover=scan)
+        # A JSON installation must be tested in a directory without a database.
+        self.config.data_dir = Path(self.enterContext(TemporaryDirectory()))
         inventory = self.config.data_dir / "devices.json"
         original = '[{"driver": "panel", "device_id": "wall"}, {"ip": "192.0.2.1"}]'
         inventory.write_text(original)
@@ -1405,7 +1406,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
         async with engine.EngineRuntime(config, drivers=registry) as runtime:
             display = await runtime.assemble_display(name="Pair", member_ids=["left", "right"])
             await display.command({"scene": "Classic Christmas"})
-        saved, = json.loads((config.data_dir / "displays.json").read_text())["assemblies"]
+        saved, = read_inventory(config.data_dir).displays
         self.assertEqual(saved["state"]["mode"], "scene")
         for panel in panels:
             panel.play_scene.assert_called_once()
@@ -1470,7 +1471,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                 await engine.EngineRuntime(config, drivers=registry).start()
         create.assert_not_called()
         scan.assert_not_called()
-        self.assertFalse((self.config.data_dir / "devices.json").exists())
+        self.assertFalse((self.config.data_dir / "inventory.sqlite3").exists())
 
     async def test_disabled_builtin_in_saved_inventory_fails_before_factories(self):
         registry = engine.DriverRegistry(builtins=("virtual",))

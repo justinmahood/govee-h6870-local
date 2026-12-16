@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
+from govee_h6870.engine.inventory import read_inventory
 from govee_h6870.engine import live_display
 from govee_h6870.engine import (
     DriverRegistry, EngineConfig, EngineNotRunningError, EngineRuntime, DisplayCommandError, SceneCatalogSnapshot,
@@ -246,7 +247,7 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                     await engine.assemble_display(name="Room", member_ids=invalid)
             self.assertEqual(set(engine.live_displays), {"device:" + key for key in engine.devices})
-            self.assertFalse((self.config.data_dir / "displays.json").exists())
+            self.assertEqual(read_inventory(self.config.data_dir).displays, [])
 
     async def test_display_error_reports_member_outcomes(self):
         async with EngineRuntime(self.config) as engine:

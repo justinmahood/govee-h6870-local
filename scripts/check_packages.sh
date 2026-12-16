@@ -19,7 +19,7 @@ cmp LICENSE "$tmp/hue/LICENSE"
 cmp LICENSE "$tmp/bridges/LICENSE"
 cp tests/test_bridge_consumer.py tests/test_bridge_identity.py "$tmp/tests/"
 cp tests/test_hue_control.py tests/test_control.py tests/test_rendering.py tests/test_outputs.py tests/test_headless.py tests/test_engine_consumer.py \
-  tests/test_events.py tests/test_inventory.py tests/test_driver_registry.py tests/test_runtime_drivers.py \
+  tests/test_inventory_store.py tests/test_events.py tests/test_inventory.py tests/test_driver_registry.py tests/test_runtime_drivers.py \
   tests/test_readback.py tests/test_readback_concurrency.py tests/test_recovery_policy.py \
   tests/test_driver_discovery.py tests/test_runtime_presets.py tests/test_runtime_calibration.py \
   tests/test_live_calibration.py tests/test_runtime_designer.py tests/test_runtime_speech.py \
@@ -94,6 +94,7 @@ for name in ("protocol", "_h6870_output", "engine.h6870_recovery"):
     assert f"govee_h6870_engine.{name}" not in sys.modules
 PY
 engine-env/bin/python -I -m unittest discover -s tests -p test_engine_consumer.py
+engine-env/bin/python -I -m govee_h6870_engine.engine.inventory_export --help >/dev/null
 engine-env/bin/python -I rgb_output.py
 engine-env/bin/python -I standalone_engine.py
 
@@ -185,6 +186,7 @@ for name in engine.__all__:
     getattr(engine, name)
 PY
 engine-env/bin/python -I -m unittest discover -s tests -p test_engine_consumer.py
+engine-env/bin/python -I -m govee_h6870_engine.engine.inventory_export --help >/dev/null
 engine-env/bin/python -I rgb_output.py
 engine-env/bin/python -I standalone_engine.py
 
@@ -325,6 +327,7 @@ assert find_spec("govee_h6870.engine.server") is not None
 scripts = distribution("govee-h6870").entry_points.select(group="console_scripts")
 assert scripts["govee-h6870-server"].value == "govee_h6870.server:main"
 PY
+bundle-env/bin/python -I -m govee_h6870.engine.inventory_export --help >/dev/null
 bundle-env/bin/python -I -m unittest discover -s tests
 # This application must work outside the checkout using only the installed base wheel.
 bundle-env/bin/python -I rgb_output.py

@@ -38,7 +38,10 @@ from .driver_registry import DriverDiscovery, DriverRegistry, close_after_failur
 from .events import EventBuffer, live_display
 from .display_definition import DisplayDefinition, OutputMap, physical_outputs
 from .display_runtime import DisplayEdit, ManagedDisplay, read_joint_map
-from .display_storage import DisplayFile, saved_display_id
+from .display_storage import DisplayRecords, allocate_display_id, saved_display_id
+from .inventory import Inventory, InventoryStore
+from .inventory_json import read_json_inventory
+from .spaces import space_records
 from .pacing import FramePacer
 from .placement import DisplayPlacement, LayoutConflictError
 from .presets import PresetStore
@@ -1555,7 +1558,10 @@ class DeviceManager:
         self.devices: dict[str, ManagedDevice] = {}
         self.displays: dict[str, ManagedDisplay] = {}
         self._state_lock = threading.RLock()  # Serialize device and display registration.
-        self.display_file = DisplayFile(self.data_dir)
+        self.inventory_store = InventoryStore(self.data_dir)
+        self.import_inventory: Callable[[Path], Inventory] = read_json_inventory
+        self.space_rows: list[dict] = []
+        self._display_save_lock = threading.Lock()
         self.request_readback: Callable[[ManagedDevice], None] | None = None
         self.route_audio: Callable[[AudioState, str, float], set[str]] | None = None
         self.pause_audio: Callable[[str], None] | None = None
@@ -1642,7 +1648,7 @@ class DeviceManager:
         try:
             self._save_displays()
         except OSError as exc:
-            _LOGGER.warning("Could not persist displays.json: %s", exc)
+            _LOGGER.warning("Could not persist display settings: %s", exc)
         self._publish_display(display)
 
     def _publish_display(self, display: ManagedDisplay) -> None:
@@ -1774,18 +1780,19 @@ class DeviceManager:
         """Backwards-compatible alias releasing Sendspin's lease."""
         self.release_source("sendspin")
 
-    def _devices_file(self) -> Path:
-        return self.data_dir / "devices.json"
+    def allocate_display_id(self, suggested: str | None = None) -> str:
+        return allocate_display_id({d.id for d in self._display_order}, suggested)
 
     def _save_inventory(self, devices: tuple[ManagedDevice, ...], *,
-                        updated: ManagedDevice | None = None, **changes: Any) -> None:
+                        updated: ManagedDevice | None = None, displays: list[dict] | None = None,
+                        **changes: Any) -> None:
         rows = []
         for dev in devices:
             row = inventory_entry(dev)
             if dev is updated:
                 row.update(changes)
             rows.append(row)
-        atomic_write_json(self._devices_file(), rows)
+        self.inventory_store.save(devices=rows, displays=displays)
 
     def add_device(self, row: dict[str, Any]) -> ManagedDevice:
         """Register one configuration using the same preflight as startup."""
@@ -1940,10 +1947,11 @@ class DeviceManager:
     def _save_displays(
         self, displays: tuple[ManagedDisplay, ...] | None = None, *, added: ManagedDisplay | None = None,
         edits: dict[ManagedDisplay, DisplayEdit] | None = None,
+        devices: tuple[ManagedDevice, ...] | None = None,
     ) -> None:
-        # Read and publish the order under the same lock as the file. A delayed
-        # preference save must never resurrect a removed display.
-        with self.display_file.lock:
+        # Serialize the snapshot, commit and publication. Never wait for a
+        # device or display lock here. Preference saves may already hold one.
+        with self._display_save_lock:
             if displays is None:
                 displays = self._display_order
             changes = edits or {}
@@ -1951,9 +1959,12 @@ class DeviceManager:
             for display, row in zip(displays, rows):
                 if display in changes:
                     row.update(changes[display].definition.storage_fields())
-            self.display_file.write(rows)
-            # No delayed preference save can write the previous layout back
-            # between the file replacement and the in-memory swap.
+            DisplayRecords(rows).validated_parts()
+            if devices is None:
+                self.inventory_store.save(displays=rows)
+            else:
+                self._save_inventory(devices, displays=rows)
+            # A delayed preference save must not resurrect a removed display.
             for display, edit in changes.items():
                 display.commit_edit(edit)
             # Lock-free inventory readers must be able to resolve any new handle
@@ -1963,16 +1974,9 @@ class DeviceManager:
             self._display_order = displays
 
     @serialized
-    def _load_displays(self) -> None:
-        try:
-            catalog = self.display_file.read()
-        except OSError as exc:
-            # Damaged catalogs must never be overwritten. Devices can still
-            # be operated separately while the user repairs the file.
-            _LOGGER.warning("Cannot load displays: %s", exc)
-            return
-        outputs = self.output_index() if any("outputs" in row for row in catalog.rows) else {}
-        for row in catalog.rows:
+    def _load_displays(self, rows: list[dict]) -> None:
+        outputs = self.output_index() if any("outputs" in row for row in rows) else {}
+        for row in rows:
             if "outputs" in row:
                 definition = DisplayDefinition.bind(row["name"], OutputMap.from_fields(row), outputs)
             else:
@@ -2026,7 +2030,7 @@ class DeviceManager:
         cleaned_members = list(dict.fromkeys(str(m) for m in (member_ids or []) if str(m) in self.devices))
         if len(cleaned_members) < 1:
             raise ValueError("Select at least one registered strand")
-        key = self.display_file.read().allocate_id(local_id)
+        key = self.allocate_display_id(local_id)
         definition = DisplayDefinition.build(cleaned_name[:80], cleaned_members, arrangement, offsets,
                                              read_joint_map(self, key, cleaned_members))
         return self.save_definition(key, definition)
@@ -2124,15 +2128,11 @@ class DeviceManager:
             # Lock the strand after its displays. Release it before dispatching
             # display cleanup to member workers.
             with dev._state_lock:
-                self._save_inventory(new_inv)
                 if edits or dropped:
-                    try:
-                        self._save_displays(tuple(g for g in self._display_order if g not in dropped), edits=edits)
-                    except OSError:
-                        # The inventory spans two files. Restore the first write
-                        # before surfacing the failure, with all targets still live.
-                        self._save_inventory(self._inventory)
-                        raise
+                    remaining_displays = tuple(g for g in self._display_order if g not in dropped)
+                    self._save_displays(remaining_displays, edits=edits, devices=new_inv)
+                else:
+                    self._save_inventory(new_inv)
                 del self.devices[device_id]
                 self._inventory = new_inv
                 for display in dropped:
@@ -2178,25 +2178,43 @@ class DeviceManager:
                         close_after_failure(device.close, exc)
                 raise
 
-    def _initialize_devices(self) -> list[dict[str, Any]]:
-        saved = []
-        if self._devices_file().is_file():
-            try:
-                saved = json.loads(self._devices_file().read_text(encoding="utf-8"))
-            except (OSError, ValueError) as exc:
-                raise ValueError(f"Cannot load {self._devices_file()}") from exc
-            if not isinstance(saved, list):
-                raise ValueError(f"Expected a list in {self._devices_file()}")
+    def _plan_devices(self, saved: list[dict]) -> list[DriverConfig]:
         plan = plan_inventory(self.options.get("devices") or [], saved, self.devices, drivers=self._drivers)
         for cfg in plan:
             self._drivers._validate(cfg)
+        return plan
+
+    def _initialize_devices(self) -> list[dict[str, Any]]:
+        imported = None
+        plan = []
+
+        def first_start() -> Inventory:
+            nonlocal imported, plan
+            imported = self.import_inventory(self.data_dir)
+            # Validate the complete merged inventory before publishing the
+            # migration. In particular, keep the existing seed and ID rules
+            # for older physical registrations without an explicit ID.
+            try:
+                plan = self._plan_devices(imported.devices)
+            except ValueError as exc:
+                raise ValueError(f"Cannot import devices.json or configured seeds: {exc}") from exc
+            for row, cfg in zip(imported.devices, plan):
+                row["device_id"] = cfg.device_id
+            return imported
+
+        saved = self.inventory_store.load(first_start)
+        if saved is not imported:
+            # Includes a concurrent first start that won publication.
+            DisplayRecords(saved.displays).validated_parts()
+            plan = self._plan_devices(saved.devices)
+        self.space_rows = space_records(saved.spaces)
         for cfg in plan:
             self._register_device(cfg, persist=False, prevalidated=True)
-        if self.devices:
+        if [inventory_entry(d) for d in self._inventory] != saved.devices:
             self._save_inventory(self._inventory)
         if self.options.get("auto_discover", True):
             self.run_discovery()
-        self._load_displays()
+        self._load_displays(saved.displays)
         return self.list_devices()
 
     def _accept_discovery(self, driver: str, reply: Mapping[str, Any]) -> None:

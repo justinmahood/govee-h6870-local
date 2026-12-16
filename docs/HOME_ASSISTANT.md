@@ -8,7 +8,9 @@ The **Wavefront Engine app** runs the lights and serves the Web UI. The **Wavefr
 
 ## Upgrading an existing installation
 
-Back up the engine data before upgrading. Update the engine and integration together and restart Home Assistant Core. Check which of these changes applies to your installation.
+[Back up the engine app and its data](INVENTORY.md) before upgrading. Wavefront imports devices, displays and spaces into SQLite on first start. The original JSON files are retained for recovery.
+
+Update the engine and integration together and restart Home Assistant Core. Check which of these changes applies to your installation.
 
 - **Repository rename.** Keep the installed app, HACS entry and integration, even if they still say Govee H6870 Local. The app slug and `govee_h6870` domain are unchanged. Keep the original app store repository URL. GitHub redirects it to Wavefront, and [Supervisor derives the repository ID from the URL](https://github.com/home-assistant/supervisor/blob/main/supervisor/store/repository.py). Adding both URLs can show two copies of the app.
 - **Older group or assembly IDs.** Configured displays now use `display:<id>`. If you're migrating from older IDs, reselect displays in spaces, review Sendspin pairings and pulse origins, and update dashboards and automations that referred to the retired entities. Joint maps bound to an old ID require a new capture. Individual hardware identifiers stay the same. [Reclaim a suffixed entity ID](#reclaim-an-entity-id-after-replacing-a-display) only after identifying the retired display.

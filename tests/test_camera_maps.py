@@ -8,6 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from govee_h6870.engine.inventory import read_inventory
 from govee_h6870.devices import CalibrationLayout, DeviceCapabilities
 from govee_h6870.engine.camera_map import decode_camera_map
 from govee_h6870.engine.device_manager import DeviceManager
@@ -138,7 +139,7 @@ class TestCameraMaps(unittest.TestCase):
         with patch.object(self.manager, "broadcast") as publish:
             self.manager.remove_device(self.left)
             self.assertTrue(any(c.args[0] == "live_displays_update" for c in publish.call_args_list))
-        self.assertEqual(json.loads((self.folder / "displays.json").read_text())["assemblies"][0]["arrangement"], "stacked")
+        self.assertEqual(read_inventory(self.folder).displays[0]["arrangement"], "stacked")
         self.assertFalse(self.display.has_joint_camera_map)
         self.assertEqual(self.display.get_map_info()["pending_captures"], [])
         self.assertEqual(self.display.arrangement, "stacked")

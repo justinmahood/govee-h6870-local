@@ -2,7 +2,7 @@
 
 [Documentation](README.md) / Roadmap
 
-**Next up** — Validate Phase 1 display controls on a physical tree and a saved Hue layout. Complete displays now share one runtime registration and report member state to both clients.
+**Next up** — Verify the [Phase 1B inventory upgrade](INVENTORY.md) on the Home Assistant installation. Compare the tree map, Hue layouts and music destinations before and after a restart. Then move to reproducible releases in Phase 1C.
 
 Wavefront started as a Home Assistant add-on for Govee H6870 strands. The standalone engine now runs across hardware families. Keep the [current package boundaries](ARCHITECTURE.md#component-boundaries) in the monorepo and let the next product milestones guide further changes.
 
@@ -20,23 +20,23 @@ Start with one light. Add two strands and see one tree. Scan it with a phone. Pl
 
 ## What works today
 
-Baseline after [PR #208](https://github.com/justinmahood/wavefront/pull/208), updated for the [shared display definition](https://github.com/justinmahood/wavefront/pull/210) and [runtime](https://github.com/justinmahood/wavefront/pull/211).
+The [unified display model](https://github.com/justinmahood/wavefront/pull/212) now uses a [transactional inventory](ARCHITECTURE.md#saved-files) shared by the standalone engine and the Home Assistant app.
 
 | Area | Available today | Remaining work |
 | --- | --- | --- |
 | Architecture | The server and Python applications can run the headless engine. Home Assistant is optional. Hardware control, rendering and streaming bridges have separate packages. | Plan the remaining internal renames around existing package and installation identifiers. |
 | Hardware | Govee H6870, virtual outputs and experimental [Philips Hue](HUE.md) support through a shared driver interface. | Exercise outages and recovery on physical devices. |
-| Playback | Displays replaced the legacy Group resource. Independent animations on a mapped tree and Hue lights have run together on hardware, with separate stops and state restoration. | Verify the unified model on mixed hardware, including independent stops and state restoration. |
+| Playback | Displays replaced the legacy Group resource. Independent animations on a mapped tree and Hue lights have run together on hardware, with separate stops and state restoration. | Recheck independent stops and state restoration after the inventory upgrade. |
 | Spatial lighting | The first five [spatial milestones](SPATIAL.md#delivery-order) work, from editing positions to shared effects. Phone scans and joint surveys are available. | Measure accuracy and repeatability. Finish calibration and model import. |
 | Creation and music | Mobile controls, palettes, [layered presets](PRESETS.md), browser-saved looks and [Music Assistant destinations](USER_GUIDE.md#sync-a-display-or-space-to-music) for displays and spaces. | Make looks portable across clients and build shows from them. |
 | Distribution | [Release checks](../CONTRIBUTING.md#release-checks) exercise packages, the app image and Home Assistant. | Publish versioned builds and verify upgrades and rollbacks. |
 
 ## Phase 1 — Make the platform dependable
 
-1. **Unify display controls.** The [display catalog](API.md#logical-displays) includes whole-device arrangements and saved output maps. Complete displays share the [live inventory](API.md#websocket-events) and [Home Assistant controls](HOME_ASSISTANT.md#entities). [Virtual integration tests](../tests/test_ha_health.py) cover combined commands and cross-client brightness updates. Verify the behavior on physical hardware before closing this milestone.
-2. **Make inventory changes atomic.** Move device, display and space persistence to [SQLite (#196)](https://github.com/justinmahood/wavefront/issues/196). Test an interrupted edit and migration of existing maps, identities and memberships.
-3. **Make installs reproducible.** Publish [versioned multi-architecture images (#198)](https://github.com/justinmahood/wavefront/issues/198). Exercise a clean install, upgrade and rollback.
-4. **Test recovery.** Interrupt Hue Bridge connectivity during playback. Reproduce [missed color changes](https://github.com/justinmahood/wavefront/issues/84), [stale brightness](https://github.com/justinmahood/wavefront/issues/104) and [probe timeouts](https://github.com/justinmahood/wavefront/issues/116) on H6870.
+1. **1A. Unify display controls.** The [display catalog](API.md#logical-displays) includes whole-device arrangements and saved output maps. Complete displays share the [live inventory](API.md#websocket-events) and [Home Assistant controls](HOME_ASSISTANT.md#entities). [Virtual integration tests](../tests/test_ha_health.py) cover combined commands and cross-client brightness updates. The two-strand tree and Hue layouts have also been exercised on hardware.
+2. **1B. Make inventory changes atomic.** The engine imports devices, displays and spaces into [SQLite (#196)](https://github.com/justinmahood/wavefront/issues/196). [Recovery tests](../tests/test_inventory_recovery.py) interrupt migration and device removal, reopen the inventory and check JSON round trips. Validate the upgrade against the live installation before release.
+3. **1C. Make installs reproducible.** Publish [versioned multi-architecture images (#198)](https://github.com/justinmahood/wavefront/issues/198). Exercise a clean install, upgrade and rollback.
+4. **1D. Test recovery.** Interrupt Hue Bridge connectivity during playback. Reproduce [missed color changes](https://github.com/justinmahood/wavefront/issues/84), [stale brightness](https://github.com/justinmahood/wavefront/issues/104) and [probe timeouts](https://github.com/justinmahood/wavefront/issues/116) on H6870.
 
 **First acceptance test** — Compare a two-strand tree and a fixed layout covering whole Hue lights. Verify that both clients offer the same supported power, brightness, color and playback controls for each display. Change brightness in one client and watch the other update. Run two animations, stop either independently and reject a competing session on the same controller. Check that a partial layout cannot silently change unselected lights.
 
