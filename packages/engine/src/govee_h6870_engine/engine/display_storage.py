@@ -156,7 +156,7 @@ class DisplayFile:
         for row in rows:
             if "outputs" in row:
                 geometry = dict(row)
-                state = geometry.pop("state")
+                state = geometry.pop("state", None)
                 if not isinstance(state, dict):
                     raise ValueError("Expected display settings")
                 settings[row["id"]] = state

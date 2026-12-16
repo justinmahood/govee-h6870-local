@@ -363,6 +363,32 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(d.has_lease(started["session_id"]) for d in self.runtime.manager.ordered_devices()))
         self.assertEqual(status["session_id"], started["session_id"])
 
+    async def test_command_display_stops_active_managed_display_stream(self):
+        display = await self.runtime.assemble_display(name="Pair", member_ids=["left", "right"])
+        managed = self.runtime.manager.displays[display.display_id]
+        catalog = await self.runtime.display_catalog()
+        await display.command({"effect": "3D: Rings"})
+        async with asyncio.timeout(2):
+            while any(d._owner != display.display_id for d in self.runtime.manager.ordered_devices()):
+                await asyncio.sleep(0.01)
+        await self.runtime.command_display(display.display_id, {"rgb": [12, 34, 56]}, revision=catalog["revision"])
+        self.assertIsNone(managed._stream_thread)
+        self.assertEqual(managed.mode, "color")
+        await asyncio.sleep(0.12)
+        for target in (self.left, self.right):
+            self.assertEqual(await target.virtual_frame(), ((12, 34, 56),))
+        self.assertTrue(all(d._owner is None for d in self.runtime.manager.ordered_devices()))
+
+        await display.command({"effect": "3D: Rings"})
+        async with asyncio.timeout(2):
+            while any(d._owner != display.display_id for d in self.runtime.manager.ordered_devices()):
+                await asyncio.sleep(0.01)
+        await self.runtime.command_display(display.display_id, {"on": False}, revision=catalog["revision"])
+        self.assertIsNone(managed._stream_thread)
+        self.assertEqual(managed.mode, "off")
+        await asyncio.sleep(0.12)
+        self.assertFalse(any(d.on for d in self.runtime.manager.ordered_devices()))
+
     async def test_mid_playback_reverse_and_removal_cancel_and_restore_active_session(self):
         left, right = self.outputs
         await self.left.command({"rgb": [10, 20, 30], "brightness": 100})

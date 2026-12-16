@@ -174,10 +174,26 @@ class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):
         store = DisplayFile(self.root)
         valid = {"id": "pine", "name": "Pine", "device_ids": ["upper"],
                  "arrangement": "stacked", "offsets": {}, "state": {}}
-        for bad in ({**valid, "name": "   "}, {**valid, "name": "x" * 81}, {**valid, "device_ids": ["upper", ""]}):
+        for bad in (
+            {**valid, "name": "   "},
+            {**valid, "name": "x" * 81},
+            {**valid, "device_ids": ["upper", ""]},
+            dict(self.fixed),
+        ):
             with self.assertRaises(ValueError):
                 store.write([bad])
             self.assertEqual(self.path.read_text(), self.original)
+
+    async def test_invalid_saved_sync_source_on_output_map_falls_back_to_off(self):
+        self.path.write_text(json.dumps({
+            "version": 2,
+            "assemblies": [],
+            "displays": [self.fixed],
+            "settings": {self.fixed["id"]: {"sync_source": "invalid_policy"}},
+        }))
+        async with EngineRuntime(self.config) as rt:
+            display = rt.manager.displays["display:" + self.fixed["id"]]
+            self.assertEqual(display.sync_source, "off")
 
     async def test_camera_map_requires_the_correct_display_id(self):
         class CalibratableVirtualDriver(VirtualDriver):

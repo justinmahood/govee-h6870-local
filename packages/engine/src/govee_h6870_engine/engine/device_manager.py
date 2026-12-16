@@ -1737,7 +1737,7 @@ class DeviceManager:
                 return label[:-len(preset_name)] + DEFAULT_VISUALIZER
             return label
 
-        targets: list[ManagedDevice | ManagedDisplay] = [*self.ordered_devices(), *self.ordered_displays()]
+        targets: list[ManagedDevice | ManagedDisplay] = [*self.ordered_devices(), *self.configured_displays()]
         for target in targets:
             # Wait for a command that already resolved the deleted preset.
             # Never hold the store lock while waiting for a controller.
@@ -1756,7 +1756,7 @@ class DeviceManager:
                             target._music_sessions[kind] = (request, music_label(old_label))
                 if reset_stream:
                     target.forget_stream_preset(preset_name)
-                local = isinstance(target, ManagedDisplay) or target._owner is None
+                local = target.live if isinstance(target, ManagedDisplay) else target._owner is None
                 if reset_stream and local and target.mode == "stream" and target.effect == preset_name:
                     try:
                         target.apply_command({"stop_effect": True})

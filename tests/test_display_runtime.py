@@ -397,3 +397,27 @@ class TestDisplayRuntime(unittest.TestCase):
                     with self.assertRaises(KeyError) as ctx:
                         op()
                     self.assertEqual(ctx.exception.args, (key,))
+
+    def test_light_state_preserves_white_when_members_turn_off_and_dim_wake_respects_capabilities(self):
+        self.display.apply_command({"kelvin": 3200, "brightness": 60})
+        self.left.apply_command({"on": False})
+        partial = self.display.light_state([self.left, self.right])
+        self.assertTrue(partial["on"])
+        self.assertTrue(partial["mixed_power"])
+        self.assertEqual(partial["kelvin"], 3200)
+        self.assertIsNone(partial["rgb"])
+        self.assertFalse(partial["mixed_color"])
+
+        self.right.apply_command({"on": False})
+        all_off = self.display.light_state([self.left, self.right])
+        self.assertFalse(all_off["on"])
+        self.assertFalse(all_off["mixed_power"])
+        self.assertEqual(all_off["kelvin"], 3200)
+        self.assertIsNone(all_off["rgb"])
+        self.assertFalse(all_off["mixed_color"])
+
+        # Dimming from off on an RGB-only display must reconcile white -> color.
+        self.display.apply_command({"on": False})
+        with patch.object(H6870Output, "capabilities", DeviceCapabilities(250)):
+            self.display.apply_command({"on": True, "brightness": 50})
+            self.assertEqual((self.display.on, self.display.mode), (True, "color"))

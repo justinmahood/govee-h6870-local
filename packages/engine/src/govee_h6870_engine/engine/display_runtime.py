@@ -192,7 +192,7 @@ class ManagedDisplay:
         # Existing coordinate maps have never opted into untargeted audio.
         default_sync = "off" if self.definition.output_map is not None else "sendspin"
         src = str(st.get("sync_source", default_sync)).strip().lower()
-        self.sync_source: str = src if src in SYNC_POLICIES else "sendspin"
+        self.sync_source: str = src if src in SYNC_POLICIES else default_sync
         vis = st.get("music_visualizer")
         self.music_visualizer = vis if isinstance(vis, str) and vis in self.music_visualizer_names() else DEFAULT_VISUALIZER
         self.music_sensitivity: int = _saved_int(st.get("music_sensitivity"), 100, 10, 300)
@@ -362,6 +362,38 @@ class ManagedDisplay:
             self._stream_pacer.stop()
             self._stream_thread.join(timeout=1.5)
         self._stream_thread = None
+
+    def yield_stream(self, *, release_members: set[str] | None = None) -> bool:
+        """Stop an active stream so another control path can take manual ownership."""
+        with self._state_lock:
+            if self._closed:
+                return False
+            if self._music_baseline is not None and self._music_baseline[1] == "stream":
+                self._music_baseline = (self._music_baseline[0], self._last_solid_mode, "")
+            active = self.mode == "stream" or bool(self._stream_thread and self._stream_thread.is_alive())
+            if not active:
+                return False
+            self._stop_stream()
+            devs = self.members()
+            if release_members is not None:
+                devs = [d for d in devs if d.id in release_members]
+            if devs:
+                self._dispatch_parallel(devs, lambda _i, d: d.release_realtime_source(self.display_id))
+            return True
+
+    def finish_stream_yield(self, *, release_members: set[str] = frozenset(), mode: str | None = None) -> None:
+        """Finalize runtime state after member devices receive a manual command."""
+        with self._state_lock:
+            if self._closed or (self._stream_thread and self._stream_thread.is_alive()):
+                return
+            if release_members:
+                devs = [d for d in self.members() if d.id in release_members]
+                if devs:
+                    self._dispatch_parallel(devs, lambda _i, d: d.release_realtime_source(self.display_id))
+            if self.mode == "stream":
+                any_on = any(d.on for d in self.members())
+                self._restore_mode((any_on, mode or self._last_solid_mode, ""))
+                self._on_runtime_change(self)
 
     def _release_display_leases(self, devs: list[ManagedDevice] | None = None) -> None:
         targets = devs if devs is not None else self.members()
@@ -607,13 +639,13 @@ class ManagedDisplay:
 
             self.brightness = brightness
             if next_state is not None:
-                self.on, self.mode, self.effect = next_state
                 if "kelvin" in payload:
                     self.kelvin = payload["kelvin"]
                     self._last_solid_mode = "white"
                 elif "rgb" in payload:
                     self.rgb = payload["rgb"]
                     self._last_solid_mode = "color"
+                self._restore_mode(next_state, capabilities)
                 if "effect" in cmd:
                     self._start_stream(self.effect, preset=cmd.get("stream_preset"))
                 elif self.mode == "stream" and not (self._stream_thread and self._stream_thread.is_alive()):
@@ -1253,7 +1285,13 @@ class ManagedDisplay:
             return {}
         powered = sum(d.on for d in devices)
         levels = [d.brightness for d in devices]
-        colors = {(None, d.kelvin) if d.mode == "white" else (tuple(d.rgb), None) for d in devices}
+        colors = {
+            (None, d.kelvin)
+            if d.mode == "white"
+            or (d.mode == "off" and d._last_solid_mode == "white" and d.capabilities.kelvin_range is not None)
+            else (tuple(d.rgb), None)
+            for d in devices
+        }
         rgb, kelvin = next(iter(colors)) if len(colors) == 1 else (None, None)
         return {
             "on": powered > 0,

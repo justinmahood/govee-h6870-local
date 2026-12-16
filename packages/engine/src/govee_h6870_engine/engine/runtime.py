@@ -723,6 +723,15 @@ class EngineRuntime:
                 outputs.append(devices[key])
             return outputs
 
+        def stop_streams(targets: list[ManagedDevice]) -> list[ManagedDisplay]:
+            target_ids = {d.id for d in targets}
+            stopped: list[ManagedDisplay] = []
+            for display in self.manager.ordered_displays():
+                member_ids = set(display.member_ids)
+                if target_ids & member_ids and display.yield_stream(release_members=member_ids - target_ids):
+                    stopped.append(display)
+            return stopped
+
         def apply(device: ManagedDevice) -> str:
             try:
                 return "succeeded" if device.apply_member_command(command) else "skipped"
@@ -730,10 +739,17 @@ class EngineRuntime:
                 return "failed"
 
         devices = await self._call(resolve)
+        stopped: list[ManagedDisplay] = []
+        if "rgb" in command or command.get("on") is False:
+            stopped = await self._call(lambda: stop_streams(devices))
         outcomes = await asyncio.gather(*(self._call(lambda d=d: apply(d)) for d in devices))
         members = {key: [] for key in ("succeeded", "failed", "skipped")}
         for device, result in zip(devices, outcomes):
             members[result].append(device.id)
+        if stopped:
+            unapplied = {*members["failed"], *members["skipped"]}
+            mode = "color" if "rgb" in command else None
+            await self._call(lambda: [d.finish_stream_yield(release_members=unapplied, mode=mode) for d in stopped])
         if members["failed"] or members["skipped"]:
             raise DisplayCommandError(members)
         return members
