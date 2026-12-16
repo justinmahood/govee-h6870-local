@@ -8,7 +8,7 @@ The server runs the engine, Web UI and network inputs in one process. Start here
 
 ## Install from a checkout
 
-Use Git and Python 3.11 or newer. **Music Assistant requires Python 3.12+** for the Sendspin dependency. The project is called Wavefront. The package, environment variables and server command still use the H6870 name.
+Use Git and Python 3.11 or newer. **Music Assistant requires Python 3.12+** for the Sendspin dependency. Run the server with `wavefront-server`. Existing scripts can still use `govee-h6870-server` and the `govee_h6870` Python imports.
 
 Clone once. If you already have the repository, open its root directory and use your existing checkout.
 
@@ -39,10 +39,10 @@ Run the remaining commands from the checkout with that environment active. In a 
 
 ![Wavefront previewing a wave across a single 500-pixel virtual tree](images/wavefront.png)
 
-[`examples/virtual-tree.json`](../examples/virtual-tree.json) creates a 500-pixel tree and keeps its state in `./demo-state`. It binds HTTP to this computer and disables discovery, Sendspin, WLED, DDP and Art-Net. Use a clean shell if you already have `H6870_*` or `GOVEE_H6870_IP` variables set. They can override the demo settings or load physical devices.
+[`examples/virtual-tree.json`](../examples/virtual-tree.json) creates a 500-pixel tree and keeps its state in `./demo-state`. It binds HTTP to this computer and disables discovery, Sendspin, WLED, DDP and Art-Net. Use a clean shell if you already have `WAVEFRONT_*`, `H6870_*` or `GOVEE_H6870_IP` variables set. They can override the demo settings or load physical devices.
 
 ```bash
-govee-h6870-server --config examples/virtual-tree.json
+wavefront-server --config examples/virtual-tree.json
 ```
 
 1. Open [Wavefront](http://127.0.0.1:8099). **Living room tree** should appear in **Control**. Select **Effects → Wave**. Drag to rotate the preview.
@@ -56,7 +56,7 @@ Next, [add a virtual lamp and send a wave from the tree to the lamp](USER_GUIDE.
 Enable **LAN Control** in Govee Home. Stop any other engine driving this strand. Use a separate data directory for your real lights. The command below connects to one H6870 by IP with external inputs and discovery disabled. Replace `192.168.1.50` with the strand address.
 
 ```bash
-govee-h6870-server --host 127.0.0.1 --data-dir ./lights-state --ip 192.168.1.50 --no-discover --no-sendspin --no-wled --ddp-port 0 --artnet-port 0
+wavefront-server --host 127.0.0.1 --data-dir ./lights-state --ip 192.168.1.50 --no-discover --no-sendspin --no-wled --ddp-port 0 --artnet-port 0
 ```
 
 Open [the Web UI](http://127.0.0.1:8099) and [test a solid color](USER_GUIDE.md#connect-an-h6870). For startup discovery, omit both `--ip 192.168.1.50` and `--no-discover`. You can also repeat `--ip` for additional strands or register devices in **Setup → Add lights**.
@@ -91,9 +91,10 @@ Use `--no-wled-mdns` to disable advertisement and `--wled-audiosync-port 0` to d
 
 ## Configuration and upgrades
 
-- **Inspect settings.** Run `govee-h6870-server --help`. Both `python -m govee_h6870.server` and `python -m govee_h6870.engine.server` launch the same server.
-- **Choose a configuration.** Command-line flags override environment variables, which override JSON and then defaults. `--config` selects a file. Otherwise the server checks `H6870_OPTIONS_FILE` or `/data/options.json`. Relative paths resolve from the working directory. Check the startup logs if the file is missing or unreadable.
-- **Check device sources.** `H6870_IP`, `GOVEE_H6870_IP` and repeated `--ip` flags add addresses. `--no-discover` still loads saved and configured devices. [Driver selection](ARCHITECTURE.md#select-built-in-drivers) limits which types can open.
+- **Inspect settings.** Run `wavefront-server --help`. Both `python -m govee_h6870.server` and `python -m govee_h6870.engine.server` launch the same server.
+- **Choose a configuration.** Command-line flags override environment variables, which override JSON and then defaults. `--config` selects a file. Otherwise the server checks `WAVEFRONT_OPTIONS_FILE` or `/data/options.json`. Relative paths resolve from the working directory. Check the startup logs if the file is missing or unreadable.
+- **Environment variables.** Use `WAVEFRONT_*` for server options such as `WAVEFRONT_DATA_DIR`, `WAVEFRONT_API_PORT` and `WAVEFRONT_BUILTIN_DRIVERS`. Each setting falls back to the corresponding `H6870_*` variable when the new name is absent. An explicitly empty new variable suppresses its legacy value.
+- **Check device sources.** `WAVEFRONT_IP` and repeated `--ip` flags add addresses. Without `WAVEFRONT_IP`, the server still reads both `H6870_IP` and `GOVEE_H6870_IP`. `--no-discover` still loads saved and configured devices. [Driver selection](ARCHITECTURE.md#select-built-in-drivers) limits which types can open.
 - **Upgrade.** Stop the engine and [back up the entire data directory](INVENTORY.md), your configuration and any separate [Hue pairing file](HUE.md#pair-once). Keep these private. For older WLED pairings, [save the existing identity](ARCHITECTURE.md#virtual-wled) first. Update the checkout, repeat the install command with your chosen extras and restart with the same data directory. Verify the inventory before resuming playback.
 
 [Use the Web UI](USER_GUIDE.md) · [Troubleshooting](TROUBLESHOOTING.md) · [Embed the engine in Python](PYTHON.md)

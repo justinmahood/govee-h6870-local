@@ -48,7 +48,7 @@ class TestDesignerSocket(AioHTTPTestCase):
     async def test_connection_error_in_audio_callback_logs_and_closes_as_internal_error(self):
         with (
             patch.object(BridgeServices, "live_audio", side_effect=ConnectionError("audio feed lost")),
-            self.assertLogs("h6870.server", "ERROR") as logged,
+            self.assertLogs("wavefront.server", "ERROR") as logged,
         ):
             async with self.client.ws_connect("/ws/designer") as ws:
                 await ws.send_json({"audio_mode": "live"})
@@ -58,7 +58,7 @@ class TestDesignerSocket(AioHTTPTestCase):
     async def test_connection_error_sending_a_frame_is_a_disconnect(self):
         with (
             patch.object(web.WebSocketResponse, "send_bytes", side_effect=ConnectionResetError()),
-            self.assertNoLogs("h6870.server", "ERROR"),
+            self.assertNoLogs("wavefront.server", "ERROR"),
         ):
             async with self.client.ws_connect("/ws/designer") as ws:
                 await self.assert_close(ws, WSCloseCode.GOING_AWAY)

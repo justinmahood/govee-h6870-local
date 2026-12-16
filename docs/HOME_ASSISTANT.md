@@ -2,17 +2,40 @@
 
 [Documentation](README.md) / Home Assistant
 
-The **Wavefront Engine app** runs the lights and serves the Web UI. The **Wavefront integration** connects Home Assistant Core to an engine over HTTP and WebSockets. You can use the Web UI on its own. If you already have an engine, [install the integration](#install-the-integration) and point it at that engine.
+The **Wavefront app** runs the lights and serves the Web UI. The **Wavefront integration** connects Home Assistant Core to an engine over HTTP and WebSockets. You can use the Web UI on its own. If you already have an engine, [install the integration](#install-the-integration) and point it at that engine.
 
 [Install](#install-the-engine) · [Engine URL](#choose-the-engine-url) · [Entities](#entities) · [Actions](#actions) · [Talking Tree](#talking-tree)
 
 ## Upgrading an existing installation
 
-[Back up the engine app and its data](INVENTORY.md) before upgrading. Wavefront imports devices, displays and spaces into SQLite on first start. The original JSON files are retained for recovery.
+**Check the IDs even if the old installation already says Wavefront.** Home Assistant tracks the [app by repository and slug](https://contributors.home-assistant.io/apps/how-apps-work/) and the [integration by domain](https://contributors.home-assistant.io/core/integrations/manifest/#domain). Each change below needs a one-time migration. If both IDs already use `wavefront`, use **Settings → Apps → Wavefront → Update** and update the integration through HACS and restart Core after the HACS update.
 
-For routine updates, open **Settings → Apps → Wavefront Engine → Update**. Home Assistant builds the new version on the host. The optional integration updates separately through HACS. Restart Home Assistant Core after updating the integration. Check which of these changes applies to your installation.
+| Component | Previous ID | Current ID |
+| --- | --- | --- |
+| App slug | `govee_h6870_engine` | `wavefront` |
+| Integration domain | `govee_h6870` | `wavefront` |
+| Actions | `govee_h6870.*` | [`wavefront.*`](#actions) |
 
-- **Repository rename.** Keep the installed app, HACS entry and integration, even if they still say Govee H6870 Local. The app slug and `govee_h6870` domain are unchanged. GitHub redirects the original repository URL. [Supervisor derives the repository ID from the URL](https://contributors.home-assistant.io/apps/guides/repository/#the-repository-id), including the branch. If your app uses the old default branch, follow [the transfer instructions](#beta-releases-and-changing-channels) before moving to a release channel.
+### Move the app data
+
+Skip this step for a standalone server. Keep its existing data directory. On Home Assistant OS, the new app starts with separate [private storage](https://contributors.home-assistant.io/apps/reference/configuration/#folders). Keep the original app installed for rollback. Never run both engines at once.
+
+1. Save the old app's Configuration options. Disable **Start on boot** and **Watchdog**, stop the old app and [back up Home Assistant](https://www.home-assistant.io/common-tasks/general/backups/) including Core, the app and its data. Keep the backup private.
+2. [Install Wavefront](#home-assistant-os) and **leave it stopped**. Reuse your existing repository URL if it already offers the new app. Match the old options, including drivers, ports and device order. The app page URL shows the full ID, such as `local_wavefront` or `<repository_id>_wavefront`.
+3. Download the backup through Home Assistant. Open the archive for the old app ending in `_govee_h6870_engine.tar` or `.tar.gz`. Copy the **contents** of its [`data/` directory](https://github.com/home-assistant/supervisor/blob/main/supervisor/apps/app.py) into `.wavefront-import/` in the **new** app's configuration folder. For example, use `app_configs/local_wavefront/.wavefront-import/` for a local install. Some file shares call the parent folder `addon_configs`.
+4. Check that `inventory.sqlite3` or the older `devices.json` is directly inside `.wavefront-import/`. Include [maps, settings, Hue keys and music pairings](ARCHITECTURE.md#saved-files). Keep this folder private. The app ignores the old Supervisor `options.json`.
+5. Start Wavefront. The app checks the inventory and any Hue pairing before copying the files into its fresh `/data`. Check displays, maps, lights and music destinations. Remove the temporary transfer folder, restart and verify again before enabling automatic startup.
+
+The importer leaves existing databases alone. If you already started the new app, preserve any new work before retrying with a fresh destination. If migration fails, stop the new app and disable automatic startup before restarting the original. Changes made in the new app stay there.
+
+### Reconnect the integration
+
+1. Back up Core. Record the engine URL, entity IDs, custom names, areas and labels. Pause affected automations. Remove the old integration entry in **Settings → Devices & services** while its code is installed. This releases the old entity IDs and leaves the engine inventory intact.
+2. Remove the old integration download in HACS, then [install and add Wavefront](#install-the-integration) with the same engine URL. For a manual install, replace `custom_components/wavefront/` with `custom_components/wavefront/` and restart Core before adding it. Keep only one copy.
+3. Change the action prefix in scripts, automations and dashboards. For example, `govee_h6870.stop_effect` becomes `wavefront.stop_effect`. Check entity IDs, restore customizations and reselect Home Assistant device targets. The new integration creates new registry entries. Test an action on one light before resuming automations.
+
+### Other upgrade considerations
+
 - **Older group or assembly IDs.** Configured displays now use `display:<id>`. If you're migrating from older IDs, reselect displays in spaces, review Sendspin pairings and pulse origins, and update dashboards and automations that referred to the retired entities. Joint maps bound to an old ID require a new capture. Individual hardware identifiers stay the same. [Reclaim a suffixed entity ID](#reclaim-an-entity-id-after-replacing-a-display) only after identifying the retired display.
 - **Hue areas.** The engine can reuse your Bridge pairing. [Choose individual lights again](HUE.md#upgrading-from-an-area) and repair affected layouts and music destinations.
 - **Older Virtual WLED installations.** [Preserve the existing MAC](ARCHITECTURE.md#virtual-wled) before upgrading if you need to keep the WLED integration paired.
@@ -24,7 +47,7 @@ For routine updates, open **Settings → Apps → Wavefront Engine → Update**.
 The stable channel becomes available with the first stable [release](https://github.com/justinmahood/wavefront/releases). Until then, use the [beta channel](#beta-releases-and-changing-channels).
 
 1. [Add the stable repository](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjustinmahood%2Fwavefront%23stable) to the app store. To add it manually, open **Settings → Apps**, open the app store and choose **⋮ → Repositories**. Older versions call [apps](https://www.home-assistant.io/docs/apps-and-integrations/) add-ons.
-2. Paste `https://github.com/justinmahood/wavefront#stable` if adding manually. Install **Wavefront Engine** from **Wavefront (stable)**. Review the [app options and ports](../addon_h6870_engine/DOCS.md) and leave the API on 8099 for Ingress.
+2. Paste `https://github.com/justinmahood/wavefront#stable` if adding manually. Install **Wavefront** from **Wavefront (stable)**. Review the [app options and ports](../addon_wavefront/DOCS.md) and leave the API on 8099 for Ingress. If migrating, [transfer your data before the first start](#move-the-app-data).
 3. Select **Start**, then **Open Web UI**. The app opens on **Control**. Choose **Setup → Add lights** to [connect a strand](USER_GUIDE.md#connect-an-h6870), [choose paired Hue lights](HUE.md#home-assistant-app) or [create a virtual device](USER_GUIDE.md#add-a-virtual-tree). Turn it on and try **Control → Color → Set color** before proceeding.
 
 ### Beta releases and changing channels
@@ -33,12 +56,7 @@ For a new beta installation, use [the beta repository](https://my.home-assistant
 
 **Already installed?** If you use `#beta` or `#stable`, keep that URL for ordinary upgrades. The default source branch no longer receives app releases. Home Assistant treats local installations and each repository URL as separate apps with private storage. Never start two engines on the same host. A portable inventory export omits credentials and map files.
 
-To move a current SQLite installation between these apps, an administrator can do a one-time offline transfer. Keep a full backup and keep the old app installed for rollback.
-
-1. Install the new app but leave it stopped. Match its Configuration options to the old app. Turn off automatic startup and the watchdog on the old app, stop it, then take a fresh backup of that app.
-2. On the host, extract only the old app backup’s **data directory contents** into the new app's private configuration folder under `.wavefront-import/`. It should contain `inventory.sqlite3` directly. Keep the directory private, including Hue keys, Sendspin identities and maps. The engine ignores the old Supervisor `options.json`. Never upload this folder to GitHub.
-3. Start the new app. On a fresh installation it validates and copies the files once into private storage. Check displays, map coverage, pairings and music connections. Remove the temporary import directory, restart and verify again before enabling automatic startup.
-4. If validation fails, stop the new app, disable its automatic startup and restart the untouched old app. An interrupted import requires a fresh destination. Changes made on the new app do not flow back to the old one.
+To change channels or move from the old app, [transfer your data before starting the new app](#move-the-app-data). For a channel change, use the backup archive for your current app ID.
 
 ### Home Assistant Container or a separate host
 
@@ -48,7 +66,7 @@ Run the [standalone server](STANDALONE.md) on a host that can reach your lights.
 
 1. With HACS installed, [open the repository in HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=justinmahood&repository=wavefront&category=integration). Alternatively, open HACS, select **⋮ → Custom repositories**, paste `https://github.com/justinmahood/wavefront` and choose **Integration** as the [repository type](https://www.hacs.xyz/docs/faq/custom_repositories/).
 2. [Download](https://www.hacs.xyz/docs/use/download/download/) **Wavefront** in HACS and restart Home Assistant Core.
-3. [Add the integration](https://my.home-assistant.io/redirect/config_flow_start/?domain=govee_h6870) or open **Settings → Devices & services → Add integration** and search for **Wavefront**.
+3. [Add the integration](https://my.home-assistant.io/redirect/config_flow_start/?domain=wavefront) or open **Settings → Devices & services → Add integration** and search for **Wavefront**.
 
 ### Choose the engine URL
 
@@ -97,18 +115,18 @@ Use **Developer tools → Actions** to test a single action before adding it to 
 
 | Action | Use |
 | --- | --- |
-| `govee_h6870.play_scene` | Run a scene by name or scene code. Accepts optional `brightness` (1–100). |
-| `govee_h6870.play_custom_scene` | Play a customizable scene with optional `speed` (0–100), colors, and `brightness` (1–100). Supply `color_1` through `color_3` or a `colors` list of hex strings or RGB triplets. The list takes precedence. |
-| `govee_h6870.stop_effect` | Return to the last solid RGB or white setting. |
-| `govee_h6870.speak` | Play a TTS announcement on a speaker and arm the selected lights for Sendspin speech animation. |
-| `govee_h6870.discover` | Start discovery on all configured engines. |
+| `wavefront.play_scene` | Run a scene by name or scene code. Accepts optional `brightness` (1–100). |
+| `wavefront.play_custom_scene` | Play a customizable scene with optional `speed` (0–100), colors, and `brightness` (1–100). Supply `color_1` through `color_3` or a `colors` list of hex strings or RGB triplets. The list takes precedence. |
+| `wavefront.stop_effect` | Return to the last solid RGB or white setting. |
+| `wavefront.speak` | Play a TTS announcement on a speaker and arm the selected lights for Sendspin speech animation. |
+| `wavefront.discover` | Start discovery on all configured engines. |
 
 ### Talking Tree
 
-[Pair the original whole-engine client with Music Assistant](../addon_h6870_engine/DOCS.md#sendspin), then choose a speaker or Music Assistant sync group whose audio reaches the engine through Sendspin. The Home Assistant action can play speech even when the engine runs outside the app. The app’s **Setup → Advanced controls → Make the Tree Talk** controls use the [Supervisor adapter](API.md#speech-controls) to list speakers and voices. Refresh keeps valid speaker and voice selections and preserves unsaved mood and chime changes.
+[Pair the original whole-engine client with Music Assistant](../addon_wavefront/DOCS.md#sendspin), then choose a speaker or Music Assistant sync group whose audio reaches the engine through Sendspin. The Home Assistant action can play speech even when the engine runs outside the app. The app’s **Setup → Advanced controls → Make the Tree Talk** controls use the [Supervisor adapter](API.md#speech-controls) to list speakers and voices. Refresh keeps valid speaker and voice selections and preserves unsaved mood and chime changes.
 
 ```yaml
-action: govee_h6870.speak
+action: wavefront.speak
 target:
   entity_id: light.christmas_tree
 data:
@@ -125,7 +143,7 @@ The scene and stop actions support `entity_id`, `device_id`, `area_id`, and `lab
 Omit the target to stop effects everywhere or play a scene on every compatible strand. Area and label targets skip unsupported displays while retaining eligible members in the selected area or label. Explicitly targeting an RGB-only strand or mixed display for a scene returns an error before sending commands.
 
 ```yaml
-action: govee_h6870.play_scene
+action: wavefront.play_scene
 target:
   entity_id: light.christmas_tree
 data:
@@ -134,7 +152,7 @@ data:
 ```
 
 ```yaml
-action: govee_h6870.play_custom_scene
+action: wavefront.play_custom_scene
 target:
   entity_id: light.christmas_tree
 data:
@@ -146,7 +164,7 @@ data:
 To end a scene or direct stream on that light, use the same target.
 
 ```yaml
-action: govee_h6870.stop_effect
+action: wavefront.stop_effect
 target:
   entity_id: light.christmas_tree
 ```

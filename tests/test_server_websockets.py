@@ -89,7 +89,7 @@ class TestSocketHost(unittest.IsolatedAsyncioTestCase):
         async with client, asyncio.timeout(5):
             async with client.ws_connect("/ws") as left, client.ws_connect("/ws") as right:
                 await asyncio.gather(left.receive_json(), right.receive_json())
-                with patch.object(web.WebSocketResponse, "close", fail_once), self.assertLogs("h6870.server", "WARNING"):
+                with patch.object(web.WebSocketResponse, "close", fail_once), self.assertLogs("wavefront.server", "WARNING"):
                     _, first, second = await asyncio.gather(client.server.app.shutdown(), left.receive(), right.receive())
                 self.assertTrue(failed and completed.is_set())
                 self.assertEqual((first.type, second.type), (WSMsgType.CLOSE, WSMsgType.CLOSE))

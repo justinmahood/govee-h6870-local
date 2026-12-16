@@ -3,10 +3,10 @@ play_scene:
   description: Trigger any of the 161 offline H6870 built-in scenes autonomously on the controller.
   target:
     entity:
-      integration: govee_h6870
+      integration: wavefront
       domain: light
     device:
-      integration: govee_h6870
+      integration: wavefront
   fields:
     scene:
       name: Scene Name or Code
@@ -30,10 +30,10 @@ play_custom_scene:
   description: Synthesize a custom-colored, custom-speed type=5 scene that runs autonomously on the H6870 MCU with zero ongoing traffic.
   target:
     entity:
-      integration: govee_h6870
+      integration: wavefront
       domain: light
     device:
-      integration: govee_h6870
+      integration: wavefront
   fields:
     scene:
       name: Base Scene (type=5)
@@ -95,10 +95,10 @@ stop_effect:
   description: Exit any active onboard scene or 3D stream and return the lights to solid color.
   target:
     entity:
-      integration: govee_h6870
+      integration: wavefront
       domain: light
     device:
-      integration: govee_h6870
+      integration: wavefront
 
 discover:
   name: Discover Devices
@@ -109,10 +109,10 @@ speak:
   description: Generate speech via Home Assistant TTS, play it through a Music Assistant Sync Group (or speaker), and lip-sync the 3D talking face on your tree before restoring its previous lights.
   target:
     entity:
-      integration: govee_h6870
+      integration: wavefront
       domain: light
     device:
-      integration: govee_h6870
+      integration: wavefront
   fields:
     message:
       name: Message

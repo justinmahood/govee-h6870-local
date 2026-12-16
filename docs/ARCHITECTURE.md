@@ -68,7 +68,7 @@ The [control library](../packages/govee-h6870-control/README.md) owns discovery,
 | [`packages/bridges/`](../packages/bridges/README.md) | `govee-h6870-bridges` | `govee_h6870_bridges` | DDP, Art-Net, WLED and Sendspin |
 | Repository root | `govee-h6870` | `govee_h6870` | Both control libraries, rendering, engine, bridges and [Web UI](../apps/server/README.md) |
 
-The browser and the [Home Assistant integration](../custom_components/govee_h6870/) are clients of the server. The [checkout tools](../apps/cli/README.md) can instead call the control library directly. The server ships with the root application. It is also the process launched by the Home Assistant app.
+The browser and the [Home Assistant integration](../custom_components/wavefront/) are clients of the server. The [checkout tools](../apps/cli/README.md) can instead call the control library directly. The server ships with the root application. It is also the process launched by the Home Assistant app.
 
 Each standalone library builds from its own directory and has an independent version. Control and rendering use only the standard library for their core features. The [standalone engine](../packages/engine/README.md) requires rendering. Install `govee-h6870-engine[h6870]` to include control. The standalone bridges depend on the engine and renderer. A host can run network inputs for virtual and custom devices with only those three packages.
 
@@ -78,7 +78,7 @@ All six wheels can coexist. Pair `govee_h6870_bridges` with `govee_h6870_engine`
 
 ## Server application
 
-The root distribution packages [apps/server/src/server](../apps/server/src/server/) as `govee_h6870.server`. It owns the REST API, WebSocket sessions, browser assets and application lifecycle. Install the `server` extra and run `govee-h6870-server` or `python -m govee_h6870.server`. The add-on uses the same module. Existing callers can continue to use `python -m govee_h6870.engine.server` and the original Python imports. Both paths share one application factory and the same aiohttp application keys.
+The root distribution packages [apps/server/src/server](../apps/server/src/server/) as `govee_h6870.server`. It owns the REST API, WebSocket sessions, browser assets and application lifecycle. Install the `server` extra and run `wavefront-server` or `python -m govee_h6870.server`. The add-on uses the same module. Existing callers can continue to use `python -m govee_h6870.engine.server` and the original Python imports. Both paths share one application factory and the same aiohttp application keys.
 
 To serve just the browser files, import `attach_ui` from `govee_h6870.server.ui` and call `attach_ui(app)` on an aiohttp application. This registers `/`, `/home`, `/advanced` and `/static/{filename}` without loading the engine or bridges. The root opens the main UI. Existing links with a `target` query parameter open the advanced console. The host must supply the REST and WebSocket endpoints for interactive controls.
 
@@ -362,6 +362,18 @@ The server uses aiohttp. Local animation loops and the DDP/Art-Net receiver run 
 
 The root distribution has no mandatory dependencies. Its extras include `[server]` for HTTP, WebSockets and Virtual WLED discovery, `[hue]` for Hue streaming, `[sendspin]` for Music Assistant and `[ble]` for direct Bluetooth control. The browser assets are served from `apps/server/src/server/static/`.
 
+### Names and compatibility
+
+The app slug, integration domain and action prefix are all `wavefront`. [Existing installations need a one-time transfer](HOME_ASSISTANT.md#upgrading-an-existing-installation). The engine hub and its API identify the server as **Wavefront Engine**.
+
+| Where the old name remains | What depends on it |
+| --- | --- |
+| [Python packages](#component-boundaries) | The application, engine, renderer and bridges expose public `govee_h6870*` imports and `govee-h6870*` distribution names. A rename needs coordinated changes to the source map, wheel dependencies, lockfile, consumers and compatibility imports. |
+| [Launch and configuration](STANDALONE.md#configuration-and-upgrades) | Existing scripts can keep the old server command and environment variables. New installations use `wavefront-server` and `WAVEFRONT_*`. |
+| Saved files | Standalone installations may still rely on `/tmp/h6870_data` and `~/.config/govee-h6870/hue-pairing.json`. Changing either default requires locating existing files first. |
+| [Virtual WLED](#virtual-wled) | Clients can have a saved `govee-h6870-<suffix>.local` hostname. Preserve the MAC and existing Sendspin identities when moving the installation. |
+| Hardware | `govee-h6870-control`, the `h6870` driver, device IDs, scene catalog and model labels identify physical controllers. Saved layouts reference these devices. |
+
 ### Saved files
 
 Back up the entire directory while the engine is stopped. It contains private pairing data. Browser-saved looks live in local storage and require the same browser and site. Standalone Hue pairing files live at the separately configured path.
@@ -377,7 +389,7 @@ Back up the entire directory while the engine is stopped. It contains private pa
 | `scan_space_<id>.json` | Space survey observations and local models |
 | `custom_effects.json` | User presets |
 | `speech_prefs.json` | Last speaker, voice, mood and pre-announcement choice |
-| `sendspin_pairing.json` | Original whole-engine pairing identity and credentials |
+| `sendspin_identity`, `sendspin_pairing.json` | Original whole-engine pairing identity and credentials |
 | `sendspin_targets/` | Preferences in `settings.json` and separate pairing data for Music Assistant destinations |
 | `hue/` | [Home Assistant app](HUE.md#home-assistant-app) pairing and optional light filter |
 | `wled_identity.json` | Virtual WLED controller MAC shared by JSON and mDNS |
@@ -390,7 +402,7 @@ Separate JSON write helpers flush a temporary file and replace the destination. 
 
 Displays save the last manual setting (off, color, white or onboard scene) and preferences such as speed and brightness. Local animations, speech, music and other live sessions only run in memory. Startup reads the saved settings without replaying commands. An explicit display power-on restores its saved solid color or white temperature across the members. Older files that recorded temporary activity start idle. A brightness change leaves a running animation's clock intact. Removing a strand rebuilds a running display for the remaining members and drops the display when its last member is removed.
 
-Configuration is applied in order from built-in defaults to options file, environment variables, and command-line flags. Select the JSON options file with `--config` or `H6870_OPTIONS_FILE`. The default path is `/data/options.json`. Supply `--ip`, `H6870_IP`, or `GOVEE_H6870_IP` to seed device addresses.
+Configuration is applied in order from built-in defaults to options file, environment variables, and command-line flags. Select the JSON options file with `--config` or `WAVEFRONT_OPTIONS_FILE`. The default path is `/data/options.json`. Supply `--ip` or `WAVEFRONT_IP` to seed device addresses. See [legacy environment variables](STANDALONE.md#configuration-and-upgrades).
 
 ### Select built-in drivers
 
@@ -402,7 +414,7 @@ names or `none`. For example, these three settings are equivalent.
 | Source | Virtual devices only |
 | --- | --- |
 | JSON | `{"builtin_drivers":["virtual"]}` |
-| Environment | `H6870_BUILTIN_DRIVERS=virtual` |
+| Environment | `WAVEFRONT_BUILTIN_DRIVERS=virtual` |
 | CLI | `--builtin-drivers virtual` |
 
 An empty list disables all built-ins. A host can still register application

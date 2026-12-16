@@ -16,6 +16,7 @@ import aiohttp
 
 from .._async import drain
 from ..engine import atomic_write_json
+from ..engine.config import env_key
 from ..rendering.audio import SPEECH_MOODS
 
 _LOGGER = logging.getLogger(__name__)
@@ -53,7 +54,7 @@ def _supervisor() -> _Supervisor | None:
                 break
     if not token:
         return None
-    base = os.environ.get("H6870_HA_API_URL", "").strip().rstrip("/") or "http://supervisor/core/api"
+    base = os.environ.get(env_key(os.environ, "HA_API_URL"), "").strip().rstrip("/") or "http://supervisor/core/api"
     return _Supervisor(base, token)
 
 
@@ -187,7 +188,7 @@ class HomeAssistantSpeech:
         api, prefs = await asyncio.to_thread(self._settings)
         if api is None:
             raise SpeechUnavailable(
-                "Home Assistant API is unavailable (enable homeassistant_api in the add-on or use govee_h6870.speak in HA)"
+                "Home Assistant API is unavailable (enable homeassistant_api in the app or use wavefront.speak in Home Assistant)"
             )
         mood = str(body.get("mood") or prefs.get("mood") or "cheerful").strip().lower()
         player = str(body.get("media_player_entity_id") or prefs.get("media_player_entity_id") or "").strip()

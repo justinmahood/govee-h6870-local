@@ -11,8 +11,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
-from .coordinator import GoveeH6870Client, supports_onboard_scenes
-from .entity import H6870BaseEntity, H6870EngineEntity, register_display_entities
+from .coordinator import WavefrontClient, supports_onboard_scenes
+from .entity import WavefrontDisplayEntity, WavefrontEngineEntity, register_display_entities
 
 _SYNC_OPTIONS = ["off", "sendspin", "sendspin_targets", "wled_ddp"]
 _LEGACY_SYNC_ALIASES = {
@@ -33,29 +33,29 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    client: GoveeH6870Client = hass.data[DOMAIN][entry.entry_id]
+    client: WavefrontClient = hass.data[DOMAIN][entry.entry_id]
 
     def selectors(row: dict[str, Any]) -> list[SelectEntity]:
         key = row["id"]
         entities: list[SelectEntity] = [
-            H6870PaletteSelect(client, key),
-            H6870SyncSourceSelect(client, key),
-            H6870MusicVisualizerSelect(client, key),
+            WavefrontPaletteSelect(client, key),
+            WavefrontSyncSourceSelect(client, key),
+            WavefrontMusicVisualizerSelect(client, key),
         ]
         if row["kind"] == "device" and supports_onboard_scenes(row):
-            entities.insert(1, H6870AllScenesSelect(client, key))
+            entities.insert(1, WavefrontAllScenesSelect(client, key))
         return entities
 
     register_display_entities(client, entry, async_add_entities, selectors)
 
 
-class H6870PaletteSelect(H6870BaseEntity, SelectEntity):
+class WavefrontPaletteSelect(WavefrontDisplayEntity, SelectEntity):
     """Selects a color palette for 3D streams and customizable type=5 onboard scenes."""
 
     _attr_translation_key = "palette"
     _attr_icon = "mdi:palette"
 
-    def __init__(self, client: GoveeH6870Client, display_id: str) -> None:
+    def __init__(self, client: WavefrontClient, display_id: str) -> None:
         super().__init__(client, display_id)
         self._attr_unique_id = f"{self._registry_id}_palette"
 
@@ -85,13 +85,13 @@ class H6870PaletteSelect(H6870BaseEntity, SelectEntity):
         await self._client.async_send_display_command(self._display_id, {"palette": option})
 
 
-class H6870AllScenesSelect(H6870BaseEntity, SelectEntity):
+class WavefrontAllScenesSelect(WavefrontDisplayEntity, SelectEntity):
     """Browse and trigger any of all 161 offline H6870 built-in scenes."""
 
     _attr_translation_key = "all_scenes"
     _attr_icon = "mdi:sparkles"
 
-    def __init__(self, client: GoveeH6870Client, display_id: str) -> None:
+    def __init__(self, client: WavefrontClient, display_id: str) -> None:
         super().__init__(client, display_id)
         self._attr_unique_id = f"{self._registry_id}_all_scenes"
 
@@ -114,14 +114,14 @@ class H6870AllScenesSelect(H6870BaseEntity, SelectEntity):
             await self._client.async_send_display_command(self._display_id, {"scene": option})
 
 
-class H6870SyncSourceSelect(H6870EngineEntity, SelectEntity):
+class WavefrontSyncSourceSelect(WavefrontEngineEntity, SelectEntity):
     """Live audio/pixel sync priority (Off, Sendspin 3D Tree, or exclusive WLED/DDP)."""
 
     _attr_entity_category = EntityCategory.CONFIG
     _attr_translation_key = "sync_source"
     _attr_options = _SYNC_OPTIONS
 
-    def __init__(self, client: GoveeH6870Client, display_id: str) -> None:
+    def __init__(self, client: WavefrontClient, display_id: str) -> None:
         super().__init__(client, display_id)
         self._attr_unique_id = f"{self._registry_id}_sync_source"
 
@@ -140,13 +140,13 @@ class H6870SyncSourceSelect(H6870EngineEntity, SelectEntity):
         await self._client.async_send_display_command(self._display_id, {"sync_source": src})
 
 
-class H6870MusicVisualizerSelect(H6870BaseEntity, SelectEntity):
+class WavefrontMusicVisualizerSelect(WavefrontDisplayEntity, SelectEntity):
     """Selects which audio-reactive visualizer renders during Sendspin or WLED AudioSync playback."""
 
     _attr_translation_key = "music_visualizer"
     _attr_icon = "mdi:music-note"
 
-    def __init__(self, client: GoveeH6870Client, display_id: str) -> None:
+    def __init__(self, client: WavefrontClient, display_id: str) -> None:
         super().__init__(client, display_id)
         self._attr_unique_id = f"{self._registry_id}_music_visualizer"
 

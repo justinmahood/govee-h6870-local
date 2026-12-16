@@ -11,8 +11,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
-from .coordinator import GoveeH6870Client
-from .entity import H6870BaseEntity, H6870HubEntity, register_display_entities
+from .coordinator import WavefrontClient
+from .entity import WavefrontDisplayEntity, WavefrontHubEntity, register_display_entities
 
 
 async def async_setup_entry(
@@ -20,24 +20,24 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    client: GoveeH6870Client = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities([H6870MusicLatencyNumber(client, entry.entry_id)])
+    client: WavefrontClient = hass.data[DOMAIN][entry.entry_id]
+    async_add_entities([WavefrontMusicLatencyNumber(client, entry.entry_id)])
 
     def numbers(row: dict[str, Any]) -> list[NumberEntity]:
         key = row["id"]
-        entities: list[NumberEntity] = [H6870SpeedNumber(client, key)]
+        entities: list[NumberEntity] = [WavefrontSpeedNumber(client, key)]
         if row["kind"] == "device":
             entities.extend([
-                H6870FpsNumber(client, key),
-                H6870MusicSensitivityNumber(client, key),
-                H6870MusicSmoothingNumber(client, key),
+                WavefrontFpsNumber(client, key),
+                WavefrontMusicSensitivityNumber(client, key),
+                WavefrontMusicSmoothingNumber(client, key),
             ])
         return entities
 
     register_display_entities(client, entry, async_add_entities, numbers)
 
 
-class H6870SpeedNumber(H6870BaseEntity, NumberEntity):
+class WavefrontSpeedNumber(WavefrontDisplayEntity, NumberEntity):
     """Controls animation speed (0-100) for both 3D streams and type=5 onboard scenes."""
 
     _attr_translation_key = "effect_speed"
@@ -47,7 +47,7 @@ class H6870SpeedNumber(H6870BaseEntity, NumberEntity):
     _attr_native_step = 1
     _attr_mode = NumberMode.SLIDER
 
-    def __init__(self, client: GoveeH6870Client, display_id: str) -> None:
+    def __init__(self, client: WavefrontClient, display_id: str) -> None:
         super().__init__(client, display_id)
         self._attr_unique_id = f"{self._registry_id}_speed"
 
@@ -59,7 +59,7 @@ class H6870SpeedNumber(H6870BaseEntity, NumberEntity):
         await self._client.async_send_display_command(self._display_id, {"speed": int(value)})
 
 
-class H6870FpsNumber(H6870BaseEntity, NumberEntity):
+class WavefrontFpsNumber(WavefrontDisplayEntity, NumberEntity):
     """Controls real-time razer streaming frame rate (10-50 FPS)."""
 
     _attr_entity_category = EntityCategory.CONFIG
@@ -71,7 +71,7 @@ class H6870FpsNumber(H6870BaseEntity, NumberEntity):
     _attr_native_unit_of_measurement = "FPS"
     _attr_mode = NumberMode.SLIDER
 
-    def __init__(self, client: GoveeH6870Client, display_id: str) -> None:
+    def __init__(self, client: WavefrontClient, display_id: str) -> None:
         super().__init__(client, display_id)
         self._attr_unique_id = f"{self._registry_id}_stream_fps"
 
@@ -83,7 +83,7 @@ class H6870FpsNumber(H6870BaseEntity, NumberEntity):
         await self._client.async_send_display_command(self._display_id, {"stream_fps": int(value)})
 
 
-class H6870MusicSensitivityNumber(H6870BaseEntity, NumberEntity):
+class WavefrontMusicSensitivityNumber(WavefrontDisplayEntity, NumberEntity):
     """Audio reactivity gain (10-300%) for Sendspin & WLED AudioSync visualizers."""
 
     _attr_entity_category = EntityCategory.CONFIG
@@ -95,7 +95,7 @@ class H6870MusicSensitivityNumber(H6870BaseEntity, NumberEntity):
     _attr_native_unit_of_measurement = PERCENTAGE
     _attr_mode = NumberMode.SLIDER
 
-    def __init__(self, client: GoveeH6870Client, display_id: str) -> None:
+    def __init__(self, client: WavefrontClient, display_id: str) -> None:
         super().__init__(client, display_id)
         self._attr_unique_id = f"{self._registry_id}_music_sensitivity"
 
@@ -107,7 +107,7 @@ class H6870MusicSensitivityNumber(H6870BaseEntity, NumberEntity):
         await self._client.async_send_display_command(self._display_id, {"music_sensitivity": int(value)})
 
 
-class H6870MusicSmoothingNumber(H6870BaseEntity, NumberEntity):
+class WavefrontMusicSmoothingNumber(WavefrontDisplayEntity, NumberEntity):
     """Temporal envelope smoothing (0-95%) for Sendspin & WLED AudioSync visualizers."""
 
     _attr_entity_category = EntityCategory.CONFIG
@@ -119,7 +119,7 @@ class H6870MusicSmoothingNumber(H6870BaseEntity, NumberEntity):
     _attr_native_unit_of_measurement = PERCENTAGE
     _attr_mode = NumberMode.SLIDER
 
-    def __init__(self, client: GoveeH6870Client, display_id: str) -> None:
+    def __init__(self, client: WavefrontClient, display_id: str) -> None:
         super().__init__(client, display_id)
         self._attr_unique_id = f"{self._registry_id}_music_smoothing"
 
@@ -131,7 +131,7 @@ class H6870MusicSmoothingNumber(H6870BaseEntity, NumberEntity):
         await self._client.async_send_display_command(self._display_id, {"music_smoothing": int(value)})
 
 
-class H6870MusicLatencyNumber(H6870HubEntity, NumberEntity):
+class WavefrontMusicLatencyNumber(WavefrontHubEntity, NumberEntity):
     """Clock offset (ms) to align Sendspin visual flashes with room speakers."""
 
     _attr_entity_category = EntityCategory.CONFIG
@@ -143,7 +143,7 @@ class H6870MusicLatencyNumber(H6870HubEntity, NumberEntity):
     _attr_native_unit_of_measurement = UnitOfTime.MILLISECONDS
     _attr_mode = NumberMode.SLIDER
 
-    def __init__(self, client: GoveeH6870Client, entry_id: str | None = None) -> None:
+    def __init__(self, client: WavefrontClient, entry_id: str | None = None) -> None:
         super().__init__(client)
         prefix = entry_id or client.entry_id or "engine"
         self._attr_unique_id = f"{prefix}_music_latency_ms"

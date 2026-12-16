@@ -17,7 +17,7 @@ from ..bridges import BridgeServices
 from ..engine import DesignerFrame, EngineNotRunningError, EngineRuntime, DisplayCommandError, LiveCalibrationSession
 from .catalog import catalog_fields
 
-_LOGGER = logging.getLogger("h6870.server")
+_LOGGER = logging.getLogger("wavefront.server")
 
 
 def _unknown_target_field(payload: dict[str, Any]) -> bool:

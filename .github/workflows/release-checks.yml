@@ -74,7 +74,7 @@ jobs:
         run: |
           context="$(mktemp -d)"
           ./scripts/stage_bundle.sh "$context" --addon
-          base="$(awk -F'"' '/^  amd64:/ { print $2 }' addon_h6870_engine/build.yaml)"
+          base="$(awk -F'"' '/^  amd64:/ { print $2 }' addon_wavefront/build.yaml)"
           docker build --build-arg BUILD_FROM="$base" -t wavefront-test "$context"
           ./scripts/check_addon.sh wavefront-test
       - name: Verify the source archive Supervisor will install
@@ -85,9 +85,9 @@ jobs:
             # Rehearse the real archive path on PRs without pushing a tag.
             python3 scripts/release.py stage v999.0.0b1 "$revision"
           fi
-          base="$(awk -F'"' '/^  amd64:/ { print $2 }' addon_h6870_engine/build.yaml)"
-          grep -Fx "ARG GOVEE_H6870_REF=$revision" addon_h6870_engine/Dockerfile
-          docker build --build-arg BUILD_FROM="$base" -t wavefront-release addon_h6870_engine
+          base="$(awk -F'"' '/^  amd64:/ { print $2 }' addon_wavefront/build.yaml)"
+          grep -Fx "ARG WAVEFRONT_REF=$revision" addon_wavefront/Dockerfile
+          docker build --build-arg BUILD_FROM="$base" -t wavefront-release addon_wavefront
           ./scripts/check_addon.sh wavefront-release "$revision"
 
   publish:

@@ -25,7 +25,7 @@ def _normalize_url(raw: str) -> str:
     return url
 
 
-class GoveeH6870ConfigFlow(ConfigFlow, domain=DOMAIN):
+class WavefrontConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle UI configuration and reconfiguration for Wavefront Engine."""
 
     VERSION = 1

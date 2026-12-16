@@ -97,7 +97,7 @@ def pair(host: str) -> Pairing:
     """Create an application key and a streaming key after the link button is pressed."""
     address = str(IPv4Address(host))
     data, fingerprint, _ = _request(address, "POST", "/api", {
-        "devicetype": "govee_h6870#engine", "generateclientkey": True,
+        "devicetype": "wavefront#engine", "generateclientkey": True,
     })
     try:
         result = data[0]

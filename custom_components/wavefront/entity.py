@@ -13,7 +13,7 @@ from homeassistant.helpers.entity import Entity
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
-from .coordinator import GoveeH6870Client
+from .coordinator import WavefrontClient
 from .displays import registry_id
 
 _LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1"}
@@ -31,7 +31,7 @@ def _public_configuration_url(base_url: str) -> str | None:
 
 
 def register_display_entities(
-    client: GoveeH6870Client,
+    client: WavefrontClient,
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
     factory: Callable[[dict[str, Any]], Iterable[Entity]],
@@ -53,7 +53,7 @@ def register_display_entities(
     entry.async_on_unload(client.add_new_display_listener(add))
 
 
-def hub_device_fields(client: GoveeH6870Client) -> dict[str, Any]:
+def hub_device_fields(client: WavefrontClient) -> dict[str, Any]:
     """Use the same hub at entry setup and on every hub entity."""
     return {
         "identifiers": {client.hub_identifier or (DOMAIN, "engine")},
@@ -71,7 +71,7 @@ class _WavefrontEntity(Entity):
     _attr_should_poll = False
     _attr_has_entity_name = True
 
-    def __init__(self, client: GoveeH6870Client) -> None:
+    def __init__(self, client: WavefrontClient) -> None:
         self._client = client
 
     async def async_added_to_hass(self) -> None:
@@ -83,10 +83,10 @@ class _WavefrontEntity(Entity):
         super().async_entity_id_changed(old_entity_id)
 
 
-class H6870BaseEntity(_WavefrontEntity):
+class WavefrontDisplayEntity(_WavefrontEntity):
     """One live display with stable HA registry identifiers."""
 
-    def __init__(self, client: GoveeH6870Client, display_id: str) -> None:
+    def __init__(self, client: WavefrontClient, display_id: str) -> None:
         super().__init__(client)
         self._display_id = display_id
         row = client.displays[display_id]
@@ -139,7 +139,7 @@ class H6870BaseEntity(_WavefrontEntity):
         return DeviceInfo(**kwargs)
 
 
-class H6870EngineEntity(H6870BaseEntity):
+class WavefrontEngineEntity(WavefrontDisplayEntity):
     """Engine-side configuration or diagnostics for a live display."""
 
     @property
@@ -147,7 +147,7 @@ class H6870EngineEntity(H6870BaseEntity):
         return self.engine_available
 
 
-class H6870HubEntity(_WavefrontEntity):
+class WavefrontHubEntity(_WavefrontEntity):
     """Engine-wide entity (LAN discovery, Sendspin clock/reconnect) on the Wavefront Engine hub."""
 
     @property

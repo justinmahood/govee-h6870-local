@@ -20,8 +20,8 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util.color import brightness_to_value, value_to_brightness
 
 from .const import DOMAIN
-from .coordinator import GoveeH6870Client
-from .entity import H6870BaseEntity, register_display_entities
+from .coordinator import WavefrontClient
+from .entity import WavefrontDisplayEntity, register_display_entities
 
 BRIGHTNESS_SCALE = (1, 100)
 _EXTERNAL_EFFECT_PREFIXES = ("Music:", "Music (", "WLED Sync:", "WLED Sync (", "Speaking:", "Speaking (", "Designer:", "DDP")
@@ -32,17 +32,17 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    client: GoveeH6870Client = hass.data[DOMAIN][entry.entry_id]
-    register_display_entities(client, entry, async_add_entities, lambda row: [H6870Light(client, row["id"])])
+    client: WavefrontClient = hass.data[DOMAIN][entry.entry_id]
+    register_display_entities(client, entry, async_add_entities, lambda row: [WavefrontLight(client, row["id"])])
 
 
-class H6870Light(H6870BaseEntity, LightEntity):
+class WavefrontLight(WavefrontDisplayEntity, LightEntity):
     """Live display with optional hardware readback and white temperature."""
 
     _attr_name = None  # Use device name directly
     _attr_supported_features = LightEntityFeature.EFFECT
 
-    def __init__(self, client: GoveeH6870Client, display_id: str) -> None:
+    def __init__(self, client: WavefrontClient, display_id: str) -> None:
         super().__init__(client, display_id)
         self._attr_unique_id = f"{self._registry_id}_light"
 

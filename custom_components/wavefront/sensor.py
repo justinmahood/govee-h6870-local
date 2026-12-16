@@ -15,8 +15,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
-from .coordinator import GoveeH6870Client
-from .entity import H6870EngineEntity, register_display_entities
+from .coordinator import WavefrontClient
+from .entity import WavefrontEngineEntity, register_display_entities
 
 _MODE_OPTIONS = ["off", "color", "white", "scene", "stream", "music", "ddp", "designer", "mapper"]
 _MODE_ICONS = {
@@ -58,30 +58,30 @@ async def async_setup_entry(
     entry: ConfigEntry,
     async_add_entities: AddEntitiesCallback,
 ) -> None:
-    client: GoveeH6870Client = hass.data[DOMAIN][entry.entry_id]
+    client: WavefrontClient = hass.data[DOMAIN][entry.entry_id]
 
     def sensors(row: dict[str, Any]) -> list[SensorEntity]:
         if row["kind"] != "device":
             return []
         key = row["id"]
         return [
-            H6870ModeSensor(client, key),
-            H6870DdpFpsSensor(client, key),
-            H6870MusicStatusSensor(client, key),
-            H6870GeometryMapSensor(client, key),
+            WavefrontModeSensor(client, key),
+            WavefrontDdpFpsSensor(client, key),
+            WavefrontMusicStatusSensor(client, key),
+            WavefrontGeometryMapSensor(client, key),
         ]
 
     register_display_entities(client, entry, async_add_entities, sensors)
 
 
-class H6870ModeSensor(H6870EngineEntity, SensorEntity):
+class WavefrontModeSensor(WavefrontEngineEntity, SensorEntity):
     """Reports active engine owner/mode: off, color, white, scene, stream, music, ddp, or designer."""
 
     _attr_device_class = SensorDeviceClass.ENUM
     _attr_options = _MODE_OPTIONS
     _attr_translation_key = "active_mode"
 
-    def __init__(self, client: GoveeH6870Client, display_id: str) -> None:
+    def __init__(self, client: WavefrontClient, display_id: str) -> None:
         super().__init__(client, display_id)
         self._attr_unique_id = f"{self._registry_id}_mode"
 
@@ -102,7 +102,7 @@ class H6870ModeSensor(H6870EngineEntity, SensorEntity):
         }
 
 
-class H6870DdpFpsSensor(H6870EngineEntity, SensorEntity):
+class WavefrontDdpFpsSensor(WavefrontEngineEntity, SensorEntity):
     """Reports incoming frame rate when driven externally via DDP/Art-Net."""
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -112,7 +112,7 @@ class H6870DdpFpsSensor(H6870EngineEntity, SensorEntity):
     _attr_state_class = SensorStateClass.MEASUREMENT
     _attr_suggested_display_precision = 1
 
-    def __init__(self, client: GoveeH6870Client, display_id: str) -> None:
+    def __init__(self, client: WavefrontClient, display_id: str) -> None:
         super().__init__(client, display_id)
         self._attr_unique_id = f"{self._registry_id}_ddp_fps"
 
@@ -121,14 +121,14 @@ class H6870DdpFpsSensor(H6870EngineEntity, SensorEntity):
         return float(self._display.get("ddp_fps", 0.0))
 
 
-class H6870MusicStatusSensor(H6870EngineEntity, SensorEntity):
+class WavefrontMusicStatusSensor(WavefrontEngineEntity, SensorEntity):
     """Reports finite live audio/external sync status with Now Playing and bridge metadata in attributes."""
 
     _attr_device_class = SensorDeviceClass.ENUM
     _attr_options = _SYNC_STATUS_OPTIONS
     _attr_translation_key = "live_sync_status"
 
-    def __init__(self, client: GoveeH6870Client, display_id: str) -> None:
+    def __init__(self, client: WavefrontClient, display_id: str) -> None:
         super().__init__(client, display_id)
         self._attr_unique_id = f"{self._registry_id}_music_status"
 
@@ -185,7 +185,7 @@ class H6870MusicStatusSensor(H6870EngineEntity, SensorEntity):
         }
 
 
-class H6870GeometryMapSensor(H6870EngineEntity, SensorEntity):
+class WavefrontGeometryMapSensor(WavefrontEngineEntity, SensorEntity):
     """Report the current source of the display's 3D coordinates."""
 
     _attr_entity_category = EntityCategory.DIAGNOSTIC
@@ -193,7 +193,7 @@ class H6870GeometryMapSensor(H6870EngineEntity, SensorEntity):
     _attr_options = ["cone", "camera", "driver"]
     _attr_translation_key = "geometry_map"
 
-    def __init__(self, client: GoveeH6870Client, display_id: str) -> None:
+    def __init__(self, client: WavefrontClient, display_id: str) -> None:
         super().__init__(client, display_id)
         self._attr_unique_id = f"{self._registry_id}_geometry_map"
 

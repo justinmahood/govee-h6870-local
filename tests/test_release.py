@@ -47,7 +47,7 @@ class TestRelease(unittest.TestCase):
             release.INTEGRATION / "manifest.json": '{"version": "0.3.6"}',
             release.INTEGRATION / "translations/en.json": '{}',
             release.CONFIG: 'version: "0.3.6"',
-            release.DOCKER: 'ARG GOVEE_H6870_REF=' + 'a' * 40 + '\nARG WAVEFRONT_TAG=',
+            release.DOCKER: 'ARG WAVEFRONT_REF=' + 'a' * 40 + '\nARG WAVEFRONT_TAG=',
         }
         for path, content in files.items():
             path.parent.mkdir(exist_ok=True, parents=True)
@@ -105,7 +105,7 @@ class TestRelease(unittest.TestCase):
         self.assertIn(f"Wavefront ({channel})", git("show", f"{ref}:repository.yaml"))
         self.assertEqual(git("show", f"{ref}:{release.CONFIG}"), f'version: "{tag[1:]}"')
         dockerfile = git("show", f"{ref}:{release.DOCKER}")
-        self.assertIn(f"ARG GOVEE_H6870_REF={self.sha}", dockerfile)
+        self.assertIn(f"ARG WAVEFRONT_REF={self.sha}", dockerfile)
         self.assertIn(f"ARG WAVEFRONT_TAG={tag}", dockerfile)
 
     def test_tagged_beta_then_stable_and_newer_beta(self):

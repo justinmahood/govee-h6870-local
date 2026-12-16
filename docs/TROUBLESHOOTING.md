@@ -22,7 +22,7 @@ Start with one strand, one engine and a solid color. Use the Web UI before addin
 
 ## Hue lights are missing or busy
 
-- **No Hue picker.** Check that the [app imported the pairing](HUE.md#home-assistant-app) or that the [standalone process](HUE.md#start-a-hue-only-test) has the Hue extra and `H6870_HUE_PAIRING_FILE`. A virtual demo has no Hue pairing.
+- **No Hue picker.** Check that the [app imported the pairing](HUE.md#home-assistant-app) or that the [standalone process](HUE.md#start-a-hue-only-test) has the Hue extra and `WAVEFRONT_HUE_PAIRING_FILE`. A virtual demo has no Hue pairing.
 - **A light is absent.** Only dimmable color lights with a verified single-channel streaming service appear. Check any configured light ID filter. If you previously controlled a whole area, [select lights again](HUE.md#upgrading-from-an-area).
 - **A solid color works but streaming fails.** Stop other Entertainment sessions and try one light first. The Bridge may reject a particular combination. Check **Setup → Playback** and the [streaming limits](HUE.md#behavior-and-limits) before restarting other displays.
 
@@ -72,7 +72,7 @@ If **Scan with phone** is missing on a bulb, use [manual placement](MAPPING.md#p
 
 ## Startup fails after a configuration change
 
-Check the logged data directory and the [configuration precedence](STANDALONE.md#configuration-and-upgrades). If the virtual example tries to load an H6870 or Hue driver, check for leftover `H6870_*` or `GOVEE_H6870_IP` variables.
+Check the logged data directory and the [configuration precedence](STANDALONE.md#configuration-and-upgrades). If the virtual example tries to load an H6870 or Hue driver, check for leftover `WAVEFRONT_*`, `H6870_*` or `GOVEE_H6870_IP` variables.
 
 Restore any driver required by saved or configured devices. The engine checks the whole inventory before opening outputs. `--no-discover` skips startup discovery and still loads saved devices. Use an empty data directory for isolated tests. Back up the [original directory](ARCHITECTURE.md#runtime-and-storage) before editing or moving anything.
 

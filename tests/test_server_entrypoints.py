@@ -94,7 +94,7 @@ class TestServerImports(unittest.TestCase):
             )
 
         current = help_text("govee_h6870.server")
-        self.assertIn("govee-h6870-server", current)
+        self.assertIn("wavefront-server", current)
         self.assertIn("--no-discover", current)
         self.assertEqual(current, help_text("govee_h6870.engine.server"))
 

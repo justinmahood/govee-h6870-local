@@ -24,7 +24,7 @@ The default pairing file is `~/.config/govee-h6870/hue-pairing.json`. Keep it an
 
 ## Home Assistant app
 
-1. Stop Wavefront before transferring credentials. Under `addon_configs`, locate the folder ending in `_govee_h6870_engine`. For a local install this is `local_govee_h6870_engine`.
+1. Stop Wavefront before transferring credentials. Under `app_configs` (called `addon_configs` on some shares), locate the folder ending in `_wavefront`. For a local install this is `local_wavefront`.
 2. Create a private directory called `.hue-provision` inside it. Copy just `hue-pairing.json` there. Keep keys out of the app options.
 3. Start Wavefront. The app imports the key once into `/data/hue`. Open **Setup → Add lights** to [select lights](#choose-individual-lights). Remove the transfer directory from the configuration share.
 
@@ -35,16 +35,16 @@ A later transfer cannot replace a saved pairing. If the saved pairing is damaged
 Use a fresh data directory on a trusted network. The direct server accepts unauthenticated commands. Stop any running demo server. In a POSIX shell, run the following commands from the checkout. They disable the built-in Govee and virtual drivers, leave the paired Hue driver available and bind the UI to this computer.
 
 ```sh
-unset H6870_IP GOVEE_H6870_IP H6870_HUE_AREA_ID H6870_HUE_LIGHT_IDS
-export H6870_HUE_PAIRING_FILE="$HOME/.config/govee-h6870/hue-pairing.json"
-govee-h6870-server --host 127.0.0.1 \
+unset WAVEFRONT_IP H6870_IP GOVEE_H6870_IP H6870_HUE_AREA_ID H6870_HUE_LIGHT_IDS WAVEFRONT_HUE_LIGHT_IDS
+export WAVEFRONT_HUE_PAIRING_FILE="$HOME/.config/govee-h6870/hue-pairing.json"
+wavefront-server --host 127.0.0.1 \
   --data-dir ./hue-test --builtin-drivers none --no-discover --no-sendspin --no-wled \
   --ddp-port 0 --artnet-port 0
 ```
 
-Open [the local UI](http://127.0.0.1:8099) and [select lights](#choose-individual-lights). For a mixed installation, set `H6870_HUE_PAIRING_FILE` in the environment of your [usual standalone server](STANDALONE.md#connect-a-physical-strand), keep its existing data directory and omit `--builtin-drivers none`. Select lights again if you used a different directory for testing. The server needs the pairing file on every launch.
+Open [the local UI](http://127.0.0.1:8099) and [select lights](#choose-individual-lights). For a mixed installation, set `WAVEFRONT_HUE_PAIRING_FILE` in the environment of your [usual standalone server](STANDALONE.md#connect-a-physical-strand), keep its existing data directory and omit `--builtin-drivers none`. Select lights again if you used a different directory for testing. The server needs the pairing file on every launch.
 
-For unattended installations, `python -m govee_h6870.hue_control fixtures` lists light IDs and capabilities. An optional comma-separated `H6870_HUE_LIGHT_IDS` or one ID per line in a provisioned `light-ids` file limits the available lights and enables automatic registration during discovery. Remove saved devices before excluding them from that list. For Python embedding, use [`register_hue_fixtures`](../govee_h6870/hue.py).
+For unattended installations, `python -m govee_h6870.hue_control fixtures` lists light IDs and capabilities. An optional comma-separated `WAVEFRONT_HUE_LIGHT_IDS` or one ID per line in a provisioned `light-ids` file limits the available lights and enables automatic registration during discovery. Remove saved devices before excluding them from that list. For Python embedding, use [`register_hue_fixtures`](../govee_h6870/hue.py).
 
 ## Choose individual lights
 

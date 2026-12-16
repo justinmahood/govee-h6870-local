@@ -266,7 +266,7 @@ class TestUnifiedSpatialAndAudio(unittest.TestCase):
 
         spec = importlib.util.spec_from_file_location(
             "ha_displays_standalone",
-            ROOT / "custom_components" / "govee_h6870" / "displays.py",
+            ROOT / "custom_components" / "wavefront" / "displays.py",
         )
         assert spec is not None and spec.loader is not None
         displays_mod = importlib.util.module_from_spec(spec)
@@ -835,13 +835,13 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
         # Build fake registries with a unified display device + entity
         display_ha_dev = types.SimpleNamespace(
             id="ha_dev_grp_1",
-            identifiers={("govee_h6870", "display:tree")},
+            identifiers={("wavefront", "display:tree")},
             area_id="living_room",
             labels={"holiday"},
         )
         strand_ha_dev = types.SimpleNamespace(
             id="ha_dev_s1",
-            identifiers={("govee_h6870", "s1")},
+            identifiers={("wavefront", "s1")},
             area_id="living_room",
             labels=set(),
         )
@@ -852,7 +852,7 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
         display_ent = types.SimpleNamespace(
             entity_id="light.megatree",
             device_id=display_ha_dev.id,
-            platform="govee_h6870",
+            platform="wavefront",
             area_id="living_room",
             labels=set(),
         )
@@ -910,8 +910,8 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
             with patch.dict(sys.modules, stubs):
                 for k in [k for k in sys.modules if k.startswith("custom_components")]:
                     sys.modules.pop(k, None)
-                ha_init = importlib.import_module("custom_components.govee_h6870")
-                ha_light = importlib.import_module("custom_components.govee_h6870.light")
+                ha_init = importlib.import_module("custom_components.wavefront")
+                ha_light = importlib.import_module("custom_components.wavefront.light")
 
                 # External effect prefixes cover Music, WLED Sync, and Speaking labels
                 self.assertTrue("Music (Giant Tree): Spectrum".startswith(ha_light._EXTERNAL_EFFECT_PREFIXES))
@@ -926,7 +926,7 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
                     arm_calls.append({"tid": tid, "mood": mood, "disarm": disarm, "token": token})
                     return {"token": "tok_1"}
 
-                fake_client = ha_init.GoveeH6870Client(None, "http://localhost")
+                fake_client = ha_init.WavefrontClient(None, "http://localhost")
                 fake_client._handle_ws_message({
                     "type": "snapshot",
                     "live_displays": [
@@ -949,7 +949,7 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
                     async_call=_fake_svc_call,
                 )
                 fake_hass = types.SimpleNamespace(
-                    data={"govee_h6870": {"e1": fake_client}},
+                    data={"wavefront": {"e1": fake_client}},
                     services=fake_services,
                     states=types.SimpleNamespace(async_all=lambda dom: [types.SimpleNamespace(entity_id="tts.google_ai_tts")]),
                     async_create_task=lambda coro: created_tasks.append(asyncio.create_task(coro)),
@@ -964,7 +964,7 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
                 res_area = ha_init._resolve_targets(fake_hass, types.SimpleNamespace(data={"area_id": "living_room"}))
                 self.assertEqual(res_area, [(fake_client, "display:tree")])
 
-                # Register and invoke govee_h6870.speak targeting the existing HA light entity
+                # Register and invoke wavefront.speak targeting the existing HA light entity
                 ha_init._async_register_services(fake_hass)
                 speak_handler = registered_svcs["speak"]
                 await speak_handler(
@@ -994,7 +994,7 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
                         pass
 
                 # presets_update shallow-copies display dicts so a late HTTP reply cannot overwrite updated lists
-                preset_client = ha_init.GoveeH6870Client(None, "http://localhost")
+                preset_client = ha_init.WavefrontClient(None, "http://localhost")
                 preset_client._handle_ws_message({
                     "type": "snapshot",
                     "live_displays": [

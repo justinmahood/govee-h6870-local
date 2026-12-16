@@ -1,4 +1,4 @@
-"""Automated unit & HTTP/WebSocket tests for the Govee H6870 Add-on engine & HA manifests."""
+"""Automated unit & HTTP/WebSocket tests for the Wavefront app & HA manifests."""
 
 from __future__ import annotations
 
@@ -37,7 +37,7 @@ class TestStaticAndCatalog(unittest.TestCase):
             *ROOT.glob("govee_h6870/**/*.py"),
             *ROOT.glob("apps/**/*.py"),
             *ROOT.glob("packages/*/src/**/*.py"),
-            *ROOT.glob("custom_components/govee_h6870/*.py"),
+            *ROOT.glob("custom_components/wavefront/*.py"),
             *ROOT.glob("cli/**/*.py"),
         ]
         py_files = [f for f in py_files if "__pycache__" not in f.parts]
@@ -48,9 +48,9 @@ class TestStaticAndCatalog(unittest.TestCase):
     def test_all_json_manifests_valid(self) -> None:
         json_files = [
             ROOT / "hacs.json",
-            ROOT / "custom_components/govee_h6870/manifest.json",
-            ROOT / "custom_components/govee_h6870/strings.json",
-            ROOT / "custom_components/govee_h6870/translations/en.json",
+            ROOT / "custom_components/wavefront/manifest.json",
+            ROOT / "custom_components/wavefront/strings.json",
+            ROOT / "custom_components/wavefront/translations/en.json",
         ]
         parsed: dict[str, dict] = {}
         for f in json_files:

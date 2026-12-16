@@ -189,7 +189,7 @@ The built-in catalog is assembled when the engine imports the renderer. Adding P
 
    ```bash
    python -m unittest discover -s tests -p 'test_rendering.py'
-   govee-h6870-server --config examples/virtual-tree.json
+   wavefront-server --config examples/virtual-tree.json
    ```
 
 4. In **Control → Effects → All effects**, try **Diagonal Sweep** and **Spherical Ripple** on **Living room tree**. Rotate the preview to compare the flat bands with the expanding shells. If a name is missing, check `preview_effects` in [the display catalog](API.md#logical-displays) and confirm the server restarted from the edited checkout.

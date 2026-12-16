@@ -1,10 +1,10 @@
 .hue-provision
 **/.hue-provision
+.wavefront-import
+**/.wavefront-import
 **/hue-pairing.json
 **/__pycache__
 **/.env
 **/.env.*
 **/*.pem
 **/*.key
-.wavefront-import
-**/.wavefront-import

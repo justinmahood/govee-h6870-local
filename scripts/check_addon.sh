@@ -7,10 +7,10 @@ image="${1:?Pass a locally built add-on image}"
 runtime="${CONTAINER_RUNTIME:-docker}"
 run=("$runtime" run --pull=never --rm --network=none)
 
-"${run[@]}" --entrypoint govee-h6870-server "$image" --help >/dev/null
+"${run[@]}" --entrypoint wavefront-server "$image" --help >/dev/null
 # Stream only the test files. A checkout mounted into the container could
 # accidentally satisfy an import or asset missing from the installed wheel.
-"${run[@]}" -i -e TEST_ADDON_RUN=/opt/h6870/run.py --entrypoint python3 "$image" -I - < tests/test_addon_hue.py
+"${run[@]}" -i -e TEST_ADDON_RUN=/opt/wavefront/run.py --entrypoint python3 "$image" -I - < tests/test_addon_hue.py
 # Exercise the real Hue SDK with only the physical bridge and transport mocked.
 "${run[@]}" -i --entrypoint python3 "$image" -I - TestHueHost < tests/test_hue_driver.py
 for suite in tests/test_server_entrypoints.py tests/test_server_ui.py tests/test_server_drivers.py; do

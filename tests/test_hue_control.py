@@ -59,6 +59,7 @@ class TestPairing(unittest.TestCase):
         self.assertEqual(key, KEY)
         method, path, body, headers = self.conn.request.call_args.args
         self.assertEqual((method, path), ("POST", "/api"))
+        self.assertEqual(json.loads(body)["devicetype"], "wavefront#engine")
         self.assertTrue(json.loads(body)["generateclientkey"])
         self.assertNotIn("hue-application-key", headers)
         for value in (key.username, key.clientkey):

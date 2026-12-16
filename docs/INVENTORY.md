@@ -6,7 +6,7 @@ Wavefront keeps device registrations, displays and spaces in `inventory.sqlite3`
 
 ## Before and after an upgrade
 
-1. Record the running version and stop Wavefront Engine. On Home Assistant OS, create a backup that includes the Wavefront Engine app and its data. For a standalone installation, copy the whole data directory and keep any external options and pairing files with the backup. Keep the previous build available.
+1. Record the running version and stop Wavefront Engine. On Home Assistant OS, create a backup that includes the Wavefront app and its data. If the installed app ID ends in `_govee_h6870_engine`, [transfer its data to the new app](HOME_ASSISTANT.md#move-the-app-data). For a standalone installation, copy the whole data directory and keep any external options and pairing files with the backup. Keep the previous build available.
 2. Upgrade the engine using the same data directory and driver configuration. Use one engine per directory on local storage that supports SQLite locking and hard links. The Home Assistant app uses its own private `/data`.
 3. Start the engine. When the database is absent, Wavefront reads any existing `devices.json`, version 2 `displays.json` and version 1 `spaces.json`. It validates the inventory, commits a staging database and publishes it in one step. An interrupted import can be retried by restarting. Empty installations start with an empty inventory.
 4. Compare device order, display membership, maps, space placements and Music Assistant destinations with the previous installation. Check the Web UI or read `/api/devices`, `/api/displays` and `/api/spaces`. A display with missing outputs retains the original bindings for repair. Check the same items again after a restart.

@@ -1,6 +1,6 @@
 # Lighting server
 
-The [server package](src/server/) owns HTTP routes, WebSocket sessions and [browser assets](src/server/static/). The repository root builds it as `govee_h6870.server`. The [Home Assistant app](../../addon_h6870_engine/DOCS.md) runs this same distribution.
+The [server package](src/server/) owns HTTP routes, WebSocket sessions and [browser assets](src/server/static/). The repository root builds it as `govee_h6870.server`. The [Home Assistant app](../../addon_wavefront/DOCS.md) runs this same distribution.
 
 ## Run from a checkout
 
@@ -8,7 +8,7 @@ Run these commands from the repository root in a Python 3.11+ environment.
 
 ```bash
 python -m pip install -e ".[server]"
-govee-h6870-server --help
+wavefront-server --help
 ```
 
 Follow the [virtual tree walkthrough](../../docs/STANDALONE.md#try-a-virtual-tree) for a complete configuration. Both `python -m govee_h6870.server` and the legacy `python -m govee_h6870.engine.server` use the same application factory.

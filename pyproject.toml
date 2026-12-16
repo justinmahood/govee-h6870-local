@@ -27,6 +27,7 @@ all = [
 ]
 
 [project.scripts]
+wavefront-server = "govee_h6870.server:main"
 govee-h6870-server = "govee_h6870.server:main"
 
 [dependency-groups]

@@ -26,7 +26,7 @@ def supports_onboard_scenes(target: dict[str, Any]) -> bool:
     return bool((target["capabilities"] or {}).get("onboard_scenes"))
 
 
-class GoveeH6870Client:
+class WavefrontClient:
     """Maintains a persistent WebSocket to Wavefront Engine and notifies HA entities on push."""
 
     def __init__(self, hass: HomeAssistant, base_url: str, entry_id: str | None = None) -> None:
@@ -171,7 +171,7 @@ class GoveeH6870Client:
         if self._ws_task is None or self._ws_task.done():
             self._stopping = False
             self._ws_task = self.hass.async_create_background_task(
-                self._ws_loop(), name=f"govee_h6870_ws_{self.base_url}"
+                self._ws_loop(), name=f"{DOMAIN}_ws_{self.base_url}"
             )
 
     async def async_stop(self) -> None:

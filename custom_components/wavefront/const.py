@@ -2,7 +2,7 @@
 
 from homeassistant.const import Platform
 
-DOMAIN = "govee_h6870"
+DOMAIN = "wavefront"
 CONF_URL = "url"
 DEFAULT_URL = "http://localhost:8099"
 

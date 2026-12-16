@@ -577,6 +577,27 @@ class TestPublicLibrarySurface(unittest.TestCase):
 
 
 class TestEngineConfigAndAtomicPersistence(unittest.TestCase):
+    def test_wavefront_environment_takes_precedence_over_legacy_settings(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            options = Path(tmp) / "options.json"
+            options.write_text('{"api_port": 8201, "ddp_port": 0}')
+            legacy = {
+                "H6870_OPTIONS_FILE": str(options),
+                "H6870_API_PORT": "8202",
+                "H6870_IP": "192.0.2.1",
+                "GOVEE_H6870_IP": "192.0.2.2",
+            }
+            cfg = parse_cli_args([], env=legacy)
+            self.assertEqual((cfg.api_port, cfg.ddp_port), (8202, 0))
+            self.assertEqual([d["ip"] for d in cfg.devices], ["192.0.2.1", "192.0.2.2"])
+            env = dict(legacy, H6870_OPTIONS_FILE="missing", WAVEFRONT_OPTIONS_FILE=str(options),
+                       WAVEFRONT_API_PORT="8203", WAVEFRONT_DATA_DIR=tmp, WAVEFRONT_IP="192.0.2.3")
+            cfg = parse_cli_args([], env=env)
+            self.assertEqual((cfg.api_port, cfg.ddp_port, cfg.data_dir), (8203, 0, Path(tmp)))
+            self.assertEqual([d["ip"] for d in cfg.devices], ["192.0.2.3"])
+            self.assertEqual(parse_cli_args(["--port", "8204"], env=env).api_port, 8204)
+            self.assertEqual(parse_cli_args([], env=dict(env, WAVEFRONT_IP="")).devices, [])
+
     def test_precedence_defaults_file_env_cli(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             opt_file = Path(tmp) / "options.json"

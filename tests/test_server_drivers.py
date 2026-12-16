@@ -262,7 +262,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(invalid=invalid):
                     self.assertEqual((await client.post(path, json={**request, **invalid})).status, 400)
             with (patch("govee_h6870.engine.inventory.InventoryStore.save", side_effect=OSError("private path")),
-                  self.assertLogs("h6870.server", level="WARNING") as logs):
+                  self.assertLogs("wavefront.server", level="WARNING") as logs):
                 failure = await client.post(path, json=request)
                 self.assertEqual(failure.status, 500)
                 self.assertNotIn("private path", await failure.text())
@@ -660,7 +660,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             info = await (await client.get("/api/devices/lamp/map")).json()
             rev = info["placement"]["revision"]
             with (patch("govee_h6870.engine.placement.atomic_write_json", side_effect=OSError("private layout")),
-                  self.assertLogs("h6870.server", level="WARNING") as logs):
+                  self.assertLogs("wavefront.server", level="WARNING") as logs):
                 failed = await client.put("/api/devices/lamp/layout", json={"revision": rev, "points": [[0, 0, 0.2]]})
             self.assertEqual(failed.status, 500)
             self.assertNotIn("private layout", await failed.text())
@@ -890,7 +890,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
         async with self.client() as client:
             for path, body, reason in (("discover", {}, "OSError"),
                                        ("devices", {"driver": "panel", "device_id": "desk"}, "EACCES")):
-                with self.assertLogs("h6870.server", level="WARNING") as logs:
+                with self.assertLogs("wavefront.server", level="WARNING") as logs:
                     response = await client.post("/api/" + path, json=body)
                 self.assertEqual(response.status, 502)
                 self.assertNotIn("private", await response.text())

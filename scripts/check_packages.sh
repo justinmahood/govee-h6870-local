@@ -325,7 +325,7 @@ for name in asset_names:
 assert not files(engine).joinpath("static").is_dir()
 assert find_spec("govee_h6870.engine.server") is not None
 scripts = distribution("govee-h6870").entry_points.select(group="console_scripts")
-assert scripts["govee-h6870-server"].value == "govee_h6870.server:main"
+assert scripts["wavefront-server"].value == scripts["govee-h6870-server"].value == "govee_h6870.server:main"
 PY
 bundle-env/bin/python -I -m govee_h6870.engine.inventory_export --help >/dev/null
 bundle-env/bin/python -I -m unittest discover -s tests

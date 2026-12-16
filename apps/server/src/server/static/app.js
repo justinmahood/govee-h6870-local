@@ -1325,7 +1325,7 @@
     const sel = $('selTalkSpeaker');
     const hint = $('talkHint');
     if (!speechOptions.available) {
-      hint.textContent = speechOptions.error || 'Home Assistant API not available in standalone mode. Use the govee_h6870.speak service in Home Assistant.';
+      hint.textContent = speechOptions.error || 'Home Assistant API not available in standalone mode. Use the wavefront.speak action in Home Assistant.';
       return;
     }
     const chosen = (speechOptions.media_players || []).find(p => p.entity_id === sel.value);

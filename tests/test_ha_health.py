@@ -1,6 +1,8 @@
 """Home Assistant compatibility and availability across engine snapshots."""
 
 from importlib.util import find_spec
+import json
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 
@@ -20,20 +22,20 @@ def device_info_field(entity, key):
 class TestHomeAssistantHealth(unittest.TestCase):
     def test_custom_driver_metadata_and_discovery_follow_reconnects(self):
         from homeassistant.core import HomeAssistant
-        from custom_components.govee_h6870 import coordinator
-        from custom_components.govee_h6870.button import H6870DiscoverButton
-        from custom_components.govee_h6870.light import H6870Light
-        from custom_components.govee_h6870.sensor import H6870GeometryMapSensor
+        from custom_components.wavefront import coordinator
+        from custom_components.wavefront.button import WavefrontDiscoverButton
+        from custom_components.wavefront.light import WavefrontLight
+        from custom_components.wavefront.sensor import WavefrontGeometryMapSensor
 
         with patch.object(coordinator, "async_get_clientsession"):
-            client = coordinator.GoveeH6870Client(unittest.mock.Mock(spec=HomeAssistant), "http://localhost")
-        button = H6870DiscoverButton(client)
+            client = coordinator.WavefrontClient(unittest.mock.Mock(spec=HomeAssistant), "http://localhost")
+        button = WavefrontDiscoverButton(client)
         panel = {"name": "panel", "label": "RGB panel", "discoverable": True}
         wall = {"id": "wall", "driver": "panel", "sku": "panel", "capabilities": {"status_readback": False}}
         snapshot = {"type": "snapshot", "live_displays": [display(wall)], "drivers": [panel]}
         client._handle_ws_message(snapshot)
-        light = H6870Light(client, "device:wall")
-        geometry = H6870GeometryMapSensor(client, "device:wall")
+        light = WavefrontLight(client, "device:wall")
+        geometry = WavefrontGeometryMapSensor(client, "device:wall")
         self.assertTrue(button.available)
         self.assertIsNone(device_info_field(light, "manufacturer"))
         self.assertEqual(device_info_field(light, "model"), "RGB panel")
@@ -58,16 +60,16 @@ class TestHomeAssistantHealth(unittest.TestCase):
 
     def test_light_tracks_snapshot_and_legacy_engine(self):
         from homeassistant.core import HomeAssistant
-        from custom_components.govee_h6870 import coordinator
-        from custom_components.govee_h6870.light import H6870Light
+        from custom_components.wavefront import coordinator
+        from custom_components.wavefront.light import WavefrontLight
 
-        from custom_components.govee_h6870.select import H6870SyncSourceSelect
+        from custom_components.wavefront.select import WavefrontSyncSourceSelect
 
         with patch.object(coordinator, "async_get_clientsession"):
-            client = coordinator.GoveeH6870Client(unittest.mock.Mock(spec=HomeAssistant), "http://localhost")
+            client = coordinator.WavefrontClient(unittest.mock.Mock(spec=HomeAssistant), "http://localhost")
         legacy = {"id": "tree", "on": True, "brightness": 100, "mode": "white", "kelvin": 3000}
         client._handle_ws_message({"type": "snapshot", "live_displays": [display(legacy)]})
-        light = H6870Light(client, "device:tree")
+        light = WavefrontLight(client, "device:tree")
         self.assertTrue(light.available)
         self.assertTrue(light.is_on)
         self.assertEqual(light.color_temp_kelvin, 3000)
@@ -75,7 +77,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
         current = {**legacy, "reachable": False, "reported_state": {"on": False}}
         client._handle_ws_message({"type": "live_display_update", "display": display(current)})
         self.assertFalse(light.available)
-        priority = H6870SyncSourceSelect(client, "device:tree")
+        priority = WavefrontSyncSourceSelect(client, "device:tree")
         self.assertTrue(priority.available)
         self.assertTrue(light.engine_available)
         self.assertFalse(light.is_on)
@@ -89,11 +91,11 @@ class TestHomeAssistantHealth(unittest.TestCase):
     def test_virtual_light_and_changing_display_capabilities(self):
         from homeassistant.components.light import ColorMode
         from homeassistant.core import HomeAssistant
-        from custom_components.govee_h6870 import coordinator
-        from custom_components.govee_h6870.light import H6870Light
+        from custom_components.wavefront import coordinator
+        from custom_components.wavefront.light import WavefrontLight
 
         with patch.object(coordinator, "async_get_clientsession"):
-            client = coordinator.GoveeH6870Client(unittest.mock.Mock(spec=HomeAssistant), "http://localhost")
+            client = coordinator.WavefrontClient(unittest.mock.Mock(spec=HomeAssistant), "http://localhost")
         caps = {"pixel_count": 37, "kelvin_range": None, "onboard_scenes": False, "status_readback": False}
         strand = {
             "id": "short", "driver": "virtual", "sku": "Virtual RGB", "on": True, "brightness": 100,
@@ -101,7 +103,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
         }
         assembled = {"id": "pair", "led_count": 287, "capabilities": {**caps, "pixel_count": 287}}
         client._handle_ws_message({"type": "snapshot", "live_displays": [display(strand), display(assembled, "assembly")]})
-        light = H6870Light(client, "device:short")
+        light = WavefrontLight(client, "device:short")
         self.assertTrue(light.is_on)
         self.assertEqual(light.brightness, 255)
         self.assertEqual(light.rgb_color, (5, 6, 7))
@@ -117,7 +119,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertFalse(light.available)
         self.assertEqual(light.supported_color_modes, {ColorMode.RGB})
         self.assertIsNone(light.max_color_temp_kelvin)
-        canvas = H6870Light(client, "display:pair")
+        canvas = WavefrontLight(client, "display:pair")
         self.assertEqual(canvas.supported_color_modes, {ColorMode.RGB})
         self.assertEqual(canvas.extra_state_attributes["led_count"], 287)
         updated = {**assembled, "capabilities": {"kelvin_range": [2700, 6500]}, "mode": "white"}
@@ -133,14 +135,14 @@ class TestHomeAssistantHealth(unittest.TestCase):
 
     def test_multi_strand_hub_and_per_strand_sync_sensor(self):
         from homeassistant.core import HomeAssistant
-        from custom_components.govee_h6870 import coordinator
-        from custom_components.govee_h6870.button import H6870DiscoverButton
-        from custom_components.govee_h6870.light import H6870Light
-        from custom_components.govee_h6870.number import H6870MusicLatencyNumber
-        from custom_components.govee_h6870.sensor import H6870MusicStatusSensor
+        from custom_components.wavefront import coordinator
+        from custom_components.wavefront.button import WavefrontDiscoverButton
+        from custom_components.wavefront.light import WavefrontLight
+        from custom_components.wavefront.number import WavefrontMusicLatencyNumber
+        from custom_components.wavefront.sensor import WavefrontMusicStatusSensor
 
         with patch.object(coordinator, "async_get_clientsession"):
-            client = coordinator.GoveeH6870Client(
+            client = coordinator.WavefrontClient(
                 unittest.mock.Mock(spec=HomeAssistant),
                 "http://localhost",
                 entry_id="entry_1",
@@ -159,9 +161,9 @@ class TestHomeAssistantHealth(unittest.TestCase):
 
         # A hub's registry ID is distinct from its Wavefront identifier.
         client.hub_device_id = "hub_registry_id"
-        discover = H6870DiscoverButton(client, "entry_1")
-        latency = H6870MusicLatencyNumber(client, "entry_1")
-        light1 = H6870Light(client, "device:s1")
+        discover = WavefrontDiscoverButton(client, "entry_1")
+        latency = WavefrontMusicLatencyNumber(client, "entry_1")
+        light1 = WavefrontLight(client, "device:s1")
         self.assertTrue(discover.available)
         self.assertEqual(device_info_field(discover, "name"), "Wavefront Engine")
         self.assertEqual(device_info_field(discover, "manufacturer"), "Wavefront")
@@ -172,8 +174,8 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertEqual(device_info_field(light1, "via_device_id"), client.hub_device_id)
 
         # Per-strand sync sensor respects sync_source
-        sens1 = H6870MusicStatusSensor(client, "device:s1")
-        sens2 = H6870MusicStatusSensor(client, "device:s2")
+        sens1 = WavefrontMusicStatusSensor(client, "device:s1")
+        sens2 = WavefrontMusicStatusSensor(client, "device:s2")
         self.assertEqual(sens1.native_value, "sendspin_streaming")
         self.assertEqual(sens2.native_value, "disabled")
 
@@ -199,7 +201,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
         }
         client._handle_ws_message({"type": "live_displays_update", "scope": "assembly",
                                    "live_displays": [display(pair, "assembly")]})
-        tree_light = H6870Light(client, "display:twin_trees")
+        tree_light = WavefrontLight(client, "display:twin_trees")
         self.assertTrue(tree_light.available)
         self.assertTrue(tree_light.is_on)
         self.assertEqual(tree_light.effect, "3D: Rings")
@@ -216,7 +218,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertEqual(device_info_field(tree_light, "name"), "Twin Trees")
 
         # Synthetic display music labels must be treated as external effects so turn_on won't HTTP 400
-        from custom_components.govee_h6870.light import _EXTERNAL_EFFECT_PREFIXES
+        from custom_components.wavefront.light import _EXTERNAL_EFFECT_PREFIXES
 
         self.assertTrue("Music (Twin Trees): Spectrum".startswith(_EXTERNAL_EFFECT_PREFIXES))
         self.assertTrue("WLED Sync (Twin Trees): Bars".startswith(_EXTERNAL_EFFECT_PREFIXES))
@@ -225,17 +227,17 @@ class TestHomeAssistantHealth(unittest.TestCase):
 @unittest.skipUnless(find_spec("homeassistant"), "requires Home Assistant Core")
 class TestCoordinator(unittest.IsolatedAsyncioTestCase):
     def make_client(self, devices=(), assemblies=(), live_displays=None):
-        from custom_components.govee_h6870 import coordinator
+        from custom_components.wavefront import coordinator
 
         with patch.object(coordinator, "async_get_clientsession"):
-            client = coordinator.GoveeH6870Client(unittest.mock.Mock(), "http://localhost")
+            client = coordinator.WavefrontClient(unittest.mock.Mock(), "http://localhost")
         if live_displays is None:
             live_displays = [display(d) for d in devices] + [display(d, "assembly") for d in assemblies]
         client._handle_ws_message({"type": "snapshot", "live_displays": live_displays})
         return client
 
     async def test_configured_light_tracks_mixed_state_for_either_geometry_source(self):
-        from custom_components.govee_h6870.light import H6870Light
+        from custom_components.wavefront.light import WavefrontLight
 
         for source in ("devices", "outputs"):
             row = {"id": "tree", "geometry_source": source, "on": False, "brightness": 10,
@@ -243,7 +245,7 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
                    "light_state": {"on": True, "mixed_power": True, "brightness": 50,
                                    "mixed_brightness": True, "mixed_color": True, "kelvin": None, "rgb": None}}
             client = self.make_client(assemblies=[row])
-            entity = H6870Light(client, "display:tree")
+            entity = WavefrontLight(client, "display:tree")
             self.assertTrue(entity.is_on)
             self.assertIn(entity.brightness, (127, 128))
             self.assertTrue(entity.extra_state_attributes["mixed_power"])
@@ -260,8 +262,8 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         from tempfile import TemporaryDirectory
 
         from aiohttp.test_utils import TestClient, TestServer
-        from custom_components.govee_h6870 import coordinator
-        from custom_components.govee_h6870.light import H6870Light
+        from custom_components.wavefront import coordinator
+        from custom_components.wavefront.light import WavefrontLight
         from govee_h6870.engine import EngineConfig
         from govee_h6870.server import KEY_RUNTIME, create_app
 
@@ -280,10 +282,10 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
                 points=[[0, 0, 0], [1, 0, 1]]), revision=catalog["revision"])
             key = saved["display_id"]
             with patch.object(coordinator, "async_get_clientsession", return_value=web.session):
-                client = coordinator.GoveeH6870Client(unittest.mock.Mock(), str(web.make_url("/")))
+                client = coordinator.WavefrontClient(unittest.mock.Mock(), str(web.make_url("/")))
             await client.async_fetch_initial()
             for display_id in (tree.display_id, key):
-                light = H6870Light(client, display_id)
+                light = WavefrontLight(client, display_id)
                 await light.async_turn_on(brightness=128, rgb_color=(15, 30, 45))
                 self.assertTrue(light.is_on)
                 self.assertEqual(light.rgb_color, (15, 30, 45))
@@ -302,17 +304,17 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
                 while client.displays[key]["light_state"]["brightness"] != 75:
                     client._handle_ws_message(await ws.receive_json())
                 self.assertEqual(client.displays[tree.display_id]["light_state"]["brightness"], 100)
-                await H6870Light(client, key).async_turn_off()
+                await WavefrontLight(client, key).async_turn_off()
                 self.assertFalse((await engine.devices["lamp"].snapshot())["on"])
                 self.assertTrue((await engine.devices["top"].snapshot())["on"])
 
     async def test_initial_driver_catalog_precedes_websocket_updates(self):
         from homeassistant.core import HomeAssistant
-        from custom_components.govee_h6870 import coordinator
+        from custom_components.wavefront import coordinator
 
         panel = {"name": "panel", "label": "RGB panel", "discoverable": False}
         with patch.object(coordinator, "async_get_clientsession") as session:
-            client = coordinator.GoveeH6870Client(unittest.mock.Mock(spec=HomeAssistant), "http://localhost")
+            client = coordinator.WavefrontClient(unittest.mock.Mock(spec=HomeAssistant), "http://localhost")
 
         def response(payload):
             request = unittest.mock.MagicMock()
@@ -330,32 +332,32 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
 
     async def test_scene_select_requires_support_and_defaults_to_enabled_on_legacy_engines(self):
         from homeassistant.core import HomeAssistant
-        from custom_components.govee_h6870 import coordinator, select
-        from custom_components.govee_h6870.const import DOMAIN
+        from custom_components.wavefront import coordinator, select
+        from custom_components.wavefront.const import DOMAIN
 
         hass = unittest.mock.Mock(spec=HomeAssistant)
         with patch.object(coordinator, "async_get_clientsession"):
-            client = coordinator.GoveeH6870Client(hass, "http://localhost")
+            client = coordinator.WavefrontClient(hass, "http://localhost")
         hass.data = {DOMAIN: {"entry": client}}
         client._handle_ws_message({"type": "snapshot", "live_displays": [
             display({"id": "old"}), display({"id": "short", "capabilities": {"onboard_scenes": False}}),
         ]})
         entities = []
         await select.async_setup_entry(hass, unittest.mock.Mock(entry_id="entry"), entities.extend)
-        scenes = [e._registry_id for e in entities if isinstance(e, select.H6870AllScenesSelect)]
+        scenes = [e._registry_id for e in entities if isinstance(e, select.WavefrontAllScenesSelect)]
         self.assertEqual(scenes, ["old"])
         for name, supported in (("preview", False), ("tree", True)):
             client._handle_ws_message({"type": "live_display_update", "display": display({
                 "id": name, "capabilities": {"onboard_scenes": supported},
             })})
-        self.assertEqual([e._registry_id for e in entities if isinstance(e, select.H6870AllScenesSelect)],
+        self.assertEqual([e._registry_id for e in entities if isinstance(e, select.WavefrontAllScenesSelect)],
                          ["old", "tree"])
         self.assertIn("preview", [e._registry_id for e in entities])
 
     async def test_scene_broadcast_includes_hardware_in_mixed_display_and_checks_explicit_targets(self):
         from homeassistant.exceptions import HomeAssistantError
-        from custom_components.govee_h6870 import _async_dispatch_targets, dr, er
-        from custom_components.govee_h6870.const import DOMAIN
+        from custom_components.wavefront import _async_dispatch_targets, dr, er
+        from custom_components.wavefront.const import DOMAIN
 
         rgb_only = {"capabilities": {"onboard_scenes": False}}
         client = self.make_client(devices=[{"id": "left"}, {"id": "right", **rgb_only}],
@@ -378,8 +380,8 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
     async def test_scene_collections_filter_before_display_dedup_but_explicit_targets_still_fail(self):
         from types import SimpleNamespace
         from homeassistant.exceptions import HomeAssistantError
-        from custom_components.govee_h6870 import _async_dispatch_targets, dr, er
-        from custom_components.govee_h6870.const import DOMAIN
+        from custom_components.wavefront import _async_dispatch_targets, dr, er
+        from custom_components.wavefront.const import DOMAIN
 
         rgb_only = {"capabilities": {"onboard_scenes": False}}
         client = self.make_client(devices=[{"id": "tree"}, {"id": "desk", **rgb_only}],
@@ -420,8 +422,8 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
                 await client.async_send_display_command(key, {"brightness": 41})
 
     async def test_display_platforms_keep_registry_ids_and_controls_across_upgrade(self):
-        from custom_components.govee_h6870 import button, light, number, select, sensor
-        from custom_components.govee_h6870.const import DOMAIN
+        from custom_components.wavefront import button, light, number, select, sensor
+        from custom_components.wavefront.const import DOMAIN
 
         client = self.make_client(devices=[{"id": "tree"}], assemblies=[{"id": "tree", "member_ids": ["a", "b"]}])
         entry = unittest.mock.Mock(entry_id="entry")
@@ -542,8 +544,8 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
 
     async def test_exact_display_ids_registry_aliases_and_covered_members(self):
         from types import SimpleNamespace
-        from custom_components.govee_h6870 import _resolve_targets, dr, er
-        from custom_components.govee_h6870.const import DOMAIN
+        from custom_components.wavefront import _resolve_targets, dr, er
+        from custom_components.wavefront.const import DOMAIN
 
         client = self.make_client(devices=[{"id": "tree"}, {"id": "left"}],
                                   assemblies=[{"id": "tree", "member_ids": ["left"]}])
@@ -561,8 +563,8 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(resolve("ha2", "device:tree", "tree", "group_tree"), [])
 
     async def test_speech_disarms_previous_display_if_next_arm_fails(self):
-        from custom_components.govee_h6870 import _async_register_services
-        from custom_components.govee_h6870.const import DOMAIN, SERVICE_SPEAK
+        from custom_components.wavefront import _async_register_services
+        from custom_components.wavefront.const import DOMAIN, SERVICE_SPEAK
         from homeassistant.exceptions import HomeAssistantError
 
         client = self.make_client(devices=[{"id": "a"}, {"id": "b"}])
@@ -579,10 +581,10 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         client.async_arm_speech.assert_awaited_with("device:a", disarm=True, token="opaque")
 
     async def test_config_flow_creates_wavefront_engine_entry_title(self):
-        from custom_components.govee_h6870.config_flow import GoveeH6870ConfigFlow
-        from custom_components.govee_h6870.const import CONF_URL
+        from custom_components.wavefront.config_flow import WavefrontConfigFlow
+        from custom_components.wavefront.const import CONF_URL
 
-        flow = GoveeH6870ConfigFlow()
+        flow = WavefrontConfigFlow()
         flow.hass = unittest.mock.Mock()
         flow._async_validate_url = unittest.mock.AsyncMock(return_value=None)
         flow.async_set_unique_id = unittest.mock.AsyncMock()
@@ -593,9 +595,9 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result["data"], {CONF_URL: "http://localhost:8099"})
 
     async def test_config_flow_validates_live_displays_info_payload(self):
-        from custom_components.govee_h6870 import config_flow
+        from custom_components.wavefront import config_flow
 
-        flow = config_flow.GoveeH6870ConfigFlow()
+        flow = config_flow.WavefrontConfigFlow()
         flow.hass = unittest.mock.Mock()
 
         def response(payload):
@@ -639,7 +641,7 @@ class TestDisplayRegistry(unittest.IsolatedAsyncioTestCase):
 
         from homeassistant import config_entries, core, loader
         from homeassistant.helpers import device_registry as dr, entity_registry as er, frame, translation
-        from custom_components.govee_h6870 import DOMAIN, async_setup_entry, coordinator
+        from custom_components.wavefront import DOMAIN, async_setup_entry, coordinator
 
         hass = self.hass = core.HomeAssistant(self.enterContext(TemporaryDirectory()))
         self.addAsyncCleanup(hass.async_stop, force=True)
@@ -659,8 +661,8 @@ class TestDisplayRegistry(unittest.IsolatedAsyncioTestCase):
         self.devices, self.entities = dr.async_get(hass), er.async_get(hass)
         with (
             patch.object(coordinator, "async_get_clientsession"),
-            patch.object(coordinator.GoveeH6870Client, "async_fetch_initial"),
-            patch.object(coordinator.GoveeH6870Client, "start_ws"),
+            patch.object(coordinator.WavefrontClient, "async_fetch_initial"),
+            patch.object(coordinator.WavefrontClient, "start_ws"),
         ):
             await async_setup_entry(hass, self.entry)
 
@@ -677,9 +679,36 @@ class TestDisplayRegistry(unittest.IsolatedAsyncioTestCase):
         )
 
     async def can_remove(self, device):
-        from custom_components.govee_h6870 import async_remove_config_entry_device
+        from custom_components.wavefront import async_remove_config_entry_device
 
         return await async_remove_config_entry_device(self.hass, self.entry, device)
+
+    async def test_wavefront_installation_and_action_identity(self):
+        import yaml
+        from custom_components.wavefront import async_unload_entry
+
+        root = Path(__file__).resolve().parents[1]
+        component = root / "custom_components" / "wavefront"
+        manifest = json.loads((component / "manifest.json").read_text())
+        app = yaml.safe_load((root / "addon_wavefront/config.yaml").read_text())
+        self.assertEqual(self.entry.domain, "wavefront")
+        self.assertEqual(manifest["domain"], self.entry.domain)
+        self.assertEqual(app["slug"], self.entry.domain)
+        self.assertEqual(manifest["name"], "Wavefront")
+        self.assertEqual(app["name"], manifest["name"])
+        self.assertEqual(app["panel_title"], manifest["name"])
+        self.assertEqual(self.client.hub_identifier, ("wavefront", f"engine_{self.entry.entry_id}"))
+        actions = yaml.safe_load((component / "services.yaml").read_text())
+        self.assertEqual(set(actions), {"play_scene", "play_custom_scene", "discover", "stop_effect", "speak"})
+        for name, action in actions.items():
+            self.assertTrue(self.hass.services.has_service("wavefront", name))
+            if name != "discover":
+                for target in ("entity", "device"):
+                    self.assertEqual(action["target"][target]["integration"], "wavefront")
+        self.hass.config_entries.async_unload_platforms.return_value = True
+        self.assertTrue(await async_unload_entry(self.hass, self.entry))
+        for name in actions:
+            self.assertFalse(self.hass.services.has_service("wavefront", name))
 
     async def test_reclaim_entity_id_without_readding_or_losing_state(self):
         from datetime import timedelta
@@ -687,7 +716,7 @@ class TestDisplayRegistry(unittest.IsolatedAsyncioTestCase):
 
         from homeassistant.helpers.entity_platform import EntityPlatform
         from homeassistant.helpers.typing import Undefined
-        from custom_components.govee_h6870 import DOMAIN, light
+        from custom_components.wavefront import DOMAIN, light
 
         stale = self.device("group_grp_megatree")
         old = self.entities.async_get_or_create(
@@ -700,7 +729,7 @@ class TestDisplayRegistry(unittest.IsolatedAsyncioTestCase):
         )
         platform.config_entry = self.entry
         self.addAsyncCleanup(platform.async_reset)
-        lamp = light.H6870Light(self.client, self.tree["id"])
+        lamp = light.WavefrontLight(self.client, self.tree["id"])
         await platform.async_add_entities([lamp])
         self.assertEqual(lamp.entity_id, "light.megatree_2")
         hub = self.devices.async_get(self.client.hub_device_id)

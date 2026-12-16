@@ -24,7 +24,7 @@ from .const import (
     SERVICE_SPEAK,
     SERVICE_STOP_EFFECT,
 )
-from .coordinator import GoveeH6870Client, supports_onboard_scenes
+from .coordinator import WavefrontClient, supports_onboard_scenes
 from .displays import device_display_id, registry_id, resolve_display_id, valid_display
 from .entity import hub_device_fields
 
@@ -45,7 +45,7 @@ _RGB_COLOR_VALIDATOR = vol.All(
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Wavefront from a config entry."""
-    client = GoveeH6870Client(hass, entry.data[CONF_URL], entry_id=entry.entry_id)
+    client = WavefrontClient(hass, entry.data[CONF_URL], entry_id=entry.entry_id)
     try:
         await client.async_fetch_initial()
     except Exception as exc:
@@ -153,7 +153,7 @@ async def async_remove_config_entry_device(
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Unload a config entry."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    client: GoveeH6870Client | None = hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
+    client: WavefrontClient | None = hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
     if client:
         await client.async_stop()
     if unload_ok and not hass.data.get(DOMAIN):
@@ -179,24 +179,24 @@ def _as_str_list(raw: Any) -> list[str]:
 
 def _resolve_targets(
     hass: HomeAssistant, call: ServiceCall, *, require_scenes: bool = False,
-) -> list[tuple[GoveeH6870Client, str]]:
+) -> list[tuple[WavefrontClient, str]]:
     """Resolve the complete call before dispatching a command to any display."""
-    clients: list[GoveeH6870Client] = list(hass.data.get(DOMAIN, {}).values())
+    clients: list[WavefrontClient] = list(hass.data.get(DOMAIN, {}).values())
     req_devices = _as_str_list(call.data.get("device_id"))
     req_entities = _as_str_list(call.data.get("entity_id"))
     req_areas = set(_as_str_list(call.data.get("area_id")))
     req_labels = set(_as_str_list(call.data.get("label_id")))
 
-    results: dict[tuple[GoveeH6870Client, str], None] = {}
+    results: dict[tuple[WavefrontClient, str], None] = {}
 
-    def add(client: GoveeH6870Client, key: str, *, explicit: bool) -> None:
+    def add(client: WavefrontClient, key: str, *, explicit: bool) -> None:
         if require_scenes and not supports_onboard_scenes(client.displays[key]):
             if explicit:
                 raise HomeAssistantError(f"{key} does not support onboard scenes")
             return
         results[client, key] = None
 
-    def selected() -> list[tuple[GoveeH6870Client, str]]:
+    def selected() -> list[tuple[WavefrontClient, str]]:
         # Filter capabilities first so a mixed display cannot hide eligible members.
         covered = {
             (client, device_display_id(member))
@@ -328,7 +328,7 @@ def _async_register_services(hass: HomeAssistant) -> None:
 
         targets = _resolve_targets(hass, call)
         ttl_s = max(18.0, min(90.0, len(message) * 0.14 + 14.0))
-        armed: list[tuple[GoveeH6870Client, str, str | None]] = []
+        armed: list[tuple[WavefrontClient, str, str | None]] = []
 
         async def disarm() -> None:
             for client, key, token in armed:

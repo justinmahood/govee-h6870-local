@@ -1,5 +1,5 @@
 {
-  "domain": "govee_h6870",
+  "domain": "wavefront",
   "name": "Wavefront",
   "codeowners": ["@justinmahood"],
   "config_flow": true,

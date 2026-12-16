@@ -284,7 +284,7 @@ class TestSpeechHTTP(AioHTTPTestCase):
     async def test_arm_io_error_logs_target_and_returns_generic_error(self):
         with (
             patch.object(RuntimeTarget, "arm_speech", side_effect=OSError("offline")),
-            self.assertLogs("h6870.server", "WARNING") as logged,
+            self.assertLogs("wavefront.server", "WARNING") as logged,
         ):
             result = await self.client.post("/api/devices/desk/speech/arm")
         self.assertEqual(result.status, 502)

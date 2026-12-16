@@ -17,6 +17,13 @@ from .runtime_config import RuntimeConfig, default_data_dir
 _LOGGER = logging.getLogger(__name__)
 
 
+def env_key(env: Mapping[str, str], setting: str) -> str:
+    """Prefer an explicitly set Wavefront variable, including an empty value."""
+    key = f"WAVEFRONT_{setting}"
+    legacy = f"H6870_{setting}"
+    return legacy if key not in env and legacy in env else key
+
+
 def atomic_write_bytes(
     path: Path, content: bytes, *, mode: int | None = None, overwrite: bool = True,
 ) -> None:
@@ -197,7 +204,7 @@ class EngineConfig:
 
         # 1. Optional JSON config file (e.g., HAOS /data/options.json or --config)
         opt_path = Path(options_file) if options_file is not None else Path(
-            environ.get("H6870_OPTIONS_FILE", "/data/options.json")
+            environ.get(env_key(environ, "OPTIONS_FILE"), "/data/options.json")
         )
         if opt_path.is_file():
             try:
@@ -207,37 +214,39 @@ class EngineConfig:
             except Exception as exc:
                 _LOGGER.warning("Failed reading %s: %s", opt_path, exc)
 
-        # 2. Environment variables (H6870_*) override file defaults
-        env_map: dict[str, tuple[str, Any]] = {
-            "H6870_API_HOST": ("api_host", str),
-            "H6870_API_PORT": ("api_port", int),
-            "H6870_DDP_PORT": ("ddp_port", int),
-            "H6870_ARTNET_PORT": ("artnet_port", int),
-            "H6870_DEFAULT_FPS": ("default_fps", int),
-            "H6870_MAX_FPS": ("max_fps", int),
-            "H6870_AUTO_DISCOVER": ("auto_discover", lambda v: _parse_bool(v, True)),
-            "H6870_BUILTIN_DRIVERS": ("builtin_drivers", _driver_names),
-            "H6870_SENDSPIN_ENABLED": ("sendspin_enabled", lambda v: _parse_bool(v, True)),
-            "H6870_SENDSPIN_URL": ("sendspin_url", str),
-            "H6870_SENDSPIN_NAME": ("sendspin_name", str),
-            "H6870_SENDSPIN_LATENCY_MS": ("sendspin_latency_ms", int),
-            "H6870_WLED_ENABLED": ("wled_enabled", lambda v: _parse_bool(v, True)),
-            "H6870_WLED_PORT": ("wled_port", int),
-            "H6870_WLED_MDNS": ("wled_mdns", lambda v: _parse_bool(v, True)),
-            "H6870_WLED_AUDIOSYNC_PORT": ("wled_audiosync_port", int),
-            "H6870_DATA_DIR": ("data_dir", str),
+        # 2. Environment variables (WAVEFRONT_*) override file defaults
+        env_map: dict[str, Any] = {
+            "api_host": str,
+            "api_port": int,
+            "ddp_port": int,
+            "artnet_port": int,
+            "default_fps": int,
+            "max_fps": int,
+            "auto_discover": lambda v: _parse_bool(v, True),
+            "builtin_drivers": _driver_names,
+            "sendspin_enabled": lambda v: _parse_bool(v, True),
+            "sendspin_url": str,
+            "sendspin_name": str,
+            "sendspin_latency_ms": int,
+            "wled_enabled": lambda v: _parse_bool(v, True),
+            "wled_port": int,
+            "wled_mdns": lambda v: _parse_bool(v, True),
+            "wled_audiosync_port": int,
+            "data_dir": str,
         }
-        for env_key, (field_name, caster) in env_map.items():
-            raw_val = environ.get(env_key)
+        for field_name, caster in env_map.items():
+            key = env_key(environ, field_name.upper())
+            raw_val = environ.get(key)
             if raw_val is not None and raw_val != "":
                 try:
                     data[field_name] = caster(raw_val)
                 except ValueError:
-                    _LOGGER.warning("Ignoring invalid %s=%r", env_key, raw_val)
+                    _LOGGER.warning("Ignoring invalid %s=%r", key, raw_val)
 
-        # Support H6870_IP or GOVEE_H6870_IP as convenience single-device seed
+        # Older configurations could seed two different strands. Preserve both until overridden.
         devices = _device_entries(data.get("devices"))
-        for ip_var in ("H6870_IP", "GOVEE_H6870_IP"):
+        ip_keys = ("WAVEFRONT_IP",) if "WAVEFRONT_IP" in environ else ("H6870_IP", "GOVEE_H6870_IP")
+        for ip_var in ip_keys:
             seed_ip = (environ.get(ip_var) or "").strip()
             if seed_ip and not any(d.get("ip") == seed_ip for d in devices):
                 devices.append({"ip": seed_ip})
@@ -262,12 +271,12 @@ class EngineConfig:
 
 
 def build_arg_parser() -> argparse.ArgumentParser:
-    """Create the CLI argument parser for ``govee-h6870-server``."""
+    """Create the CLI argument parser for ``wavefront-server``."""
     p = argparse.ArgumentParser(
-        prog="govee-h6870-server",
+        prog="wavefront-server",
         description="Wavefront Engine for local spatial lighting, effects and music sync.",
     )
-    p.add_argument("--config", metavar="PATH", help="JSON options file (default: H6870_OPTIONS_FILE or /data/options.json)")
+    p.add_argument("--config", metavar="PATH", help="JSON options file (default: WAVEFRONT_OPTIONS_FILE or /data/options.json)")
     p.add_argument("--data-dir", metavar="DIR", help="Directory for the inventory, 3D maps, and pairing state")
     p.add_argument("--host", dest="api_host", help="HTTP/WS bind host (default: 0.0.0.0)")
     p.add_argument("--port", dest="api_port", type=int, help="HTTP/WS API & Web UI port (default: 8099)")

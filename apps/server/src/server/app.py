@@ -22,13 +22,14 @@ from ..engine import (
     CalibrationConflictError, DeviceManager, DriverRegistry, EngineConfig, EngineNotRunningError, EngineRuntime,
     DisplayCommandError, LayoutConflictError, RuntimeTarget, parse_cli_args, validate_device_entry,
 )
+from ..engine.config import env_key
 from ..rendering.audio import SPEECH_MOODS
 from ..rendering.composer import STARTER_TEMPLATES, designer_schema_dict
 from .catalog import catalog_fields, driver_catalog
 from .ui import attach_ui
 from .websockets import attach_websockets
 
-_LOGGER = logging.getLogger("h6870.server")
+_LOGGER = logging.getLogger("wavefront.server")
 
 _ANNOUNCEMENT_TAIL = 1.2
 
@@ -827,13 +828,13 @@ def create_app(
 
 def _host_drivers(env: Mapping[str, str]) -> DriverRegistry | None:
     """Only the standalone host reads the private pairing file."""
-    path = env.get("H6870_HUE_PAIRING_FILE")
-    lights = env.get("H6870_HUE_LIGHT_IDS")
+    path = env.get(env_key(env, "HUE_PAIRING_FILE"))
+    lights = env.get(env_key(env, "HUE_LIGHT_IDS"))
     old_area = env.get("H6870_HUE_AREA_ID")
     if not path and not old_area and not lights:
         return None
     if not path:
-        raise ValueError("Set H6870_HUE_PAIRING_FILE to enable Hue")
+        raise ValueError("Set WAVEFRONT_HUE_PAIRING_FILE to enable Hue")
     if old_area and lights:
         raise ValueError("Remove the retired H6870_HUE_AREA_ID setting")
     if old_area:
