@@ -270,6 +270,8 @@ The response includes `operation_id`, `target_id`, `control_session_id`, `local`
 | Automatic WLED AudioSync or whole-engine Sendspin | `one_way: true`, `execution: "wavefront"`. Ignore that feed on the claimed display or device until the producer releases it or samples stop for 2.5 seconds. Other subscriptions and direct audio bindings continue. |
 | DDP or Art-Net | `one_way: true`, `execution: "external_frames"`. Ignore valid traffic on the addressed device until the range has been quiet for three seconds. Other devices continue independently. |
 
+For a named destination, device restoration can take longer than the 2.5-second Sendspin receive timeout. During a pending departure, incoming samples still count as traffic but cannot drive the lights. A real timeout, changed group or disconnected client prevents a delayed leave from targeting a different session. If departure is unconfirmed, check membership in Music Assistant before making another selection.
+
 Both one-way cases return `departure: "not_applicable"`. Suppressed traffic extends the quiet period without renewing hardware control. The next eligible interval receives a fresh session and guard. A direct effect with an audio binding uses the normal playback controls.
 
 Direct sessions keep their original playback IDs. Look for `suspended_device_ids` in playback status. A fully interrupted playing session reports `suspended`. A partial interruption leaves the other outputs playing. Direct Stop by playback ID cancels the return without stopping the external writer.
