@@ -143,6 +143,8 @@ class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):
             json.dumps({"version": 1, "displays": [], "assemblies": []}).encode(),
             json.dumps({"version": 2, "displays": [], "assemblies": [{}]}).encode(),
             json.dumps({"version": 2, "displays": [], "assemblies": [{**self.pine, "name": "x" * 81}]}).encode(),
+            json.dumps({"version": 2, "displays": [], "assemblies": [{**self.pine, "outputs": ["b" * 64]}]}).encode(),
+            json.dumps({"version": 2, "displays": [], "assemblies": [{**self.pine, "unexpected": True}]}).encode(),
             json.dumps({"version": 3, "displays": [], "assemblies": []}).encode(),
             b"{not json",
             b"\xff\xfe",
@@ -174,6 +176,7 @@ class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):
             {**valid, "name": "   "},
             {**valid, "name": "x" * 81},
             {**valid, "device_ids": ["upper", ""]},
+            {**valid, "extra": True},
             dict(self.fixed),
         ):
             with self.assertRaises(ValueError):

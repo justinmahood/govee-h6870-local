@@ -28,10 +28,13 @@ class Inventory:
 
 
 @contextmanager
-def _transaction(path: Path, *, write: bool) -> Iterator[sqlite3.Connection]:
+def _transaction(path: Path, *, write: bool, readonly: bool = False) -> Iterator[sqlite3.Connection]:
+    if write and readonly:
+        raise ValueError("Cannot open a read-only write transaction")
+    mode = "ro" if readonly else "rw"
     # Never silently create a replacement for a missing or moved database.
     try:
-        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True,
+        with closing(sqlite3.connect(f"{path.resolve().as_uri()}?mode={mode}", uri=True,
                                      isolation_level=None)) as db:
             with db:
                 db.execute("BEGIN IMMEDIATE" if write else "BEGIN")
@@ -50,8 +53,8 @@ def _revision(db: sqlite3.Connection) -> str:
     return row[0]
 
 
-def _read(path: Path) -> tuple[Inventory, str]:
-    with _transaction(path, write=False) as db:
+def _read(path: Path, *, readonly: bool = False) -> tuple[Inventory, str]:
+    with _transaction(path, write=False, readonly=readonly) as db:
         revision = _revision(db)
         result = Inventory()
         for kind, key, data in db.execute("SELECT kind, id, data FROM records ORDER BY kind, position"):
@@ -67,7 +70,7 @@ def _read(path: Path) -> tuple[Inventory, str]:
 
 def read_inventory(directory: Path) -> Inventory:
     """Read a consistent snapshot without acquiring a writer's revision."""
-    return _read(directory / DATABASE)[0]
+    return _read(directory / DATABASE, readonly=True)[0]
 
 
 def _replace(db: sqlite3.Connection, kind: str, rows: list[dict]) -> None:

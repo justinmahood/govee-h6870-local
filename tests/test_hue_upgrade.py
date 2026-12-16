@@ -127,3 +127,25 @@ class TestAreaUpgrade(unittest.TestCase):
             if name != "displays.json":
                 self.assertEqual(self.read(name), value)
         self.assertFalse((self.root / "inventory.sqlite3").exists())
+
+    def test_rejects_malformed_hue_area_seed_and_boolean_spaces_version(self):
+        for bad in (
+            {"driver": "hue_area"},
+            {"driver": "hue_area", "device_id": ""},
+            {"driver": "hue_area", "device_id": 123},
+            {"driver": "hue_area", "device_id": None},
+        ):
+            with self.subTest(bad=bad):
+                self.config.devices = [bad, self.tree]
+                with self.assertRaisesRegex(ValueError, "Missing retired Hue device ID"):
+                    hue_upgrade.paired_importer(self.config)
+                self.assertEqual(self.config.devices, [bad, self.tree])
+                self.assertFalse((self.root / "inventory.sqlite3").exists())
+
+        self.config.devices = []
+        bad_spaces = {"version": True, "spaces": []}
+        (self.root / "spaces.json").write_text(json.dumps(bad_spaces))
+        with self.assertRaisesRegex(ValueError, r"Cannot upgrade this version of spaces\.json"):
+            self.start()
+        self.assertEqual(self.read("spaces.json"), bad_spaces)
+        self.assertFalse((self.root / "inventory.sqlite3").exists())

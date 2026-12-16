@@ -64,7 +64,9 @@ def _validate_assemblies(assemblies: object) -> list[dict]:
         raise ValueError("Expected a list of assemblies")
     seen: set[str] = set()
     for row in assemblies:
-        key = row.get("id") if isinstance(row, dict) else None
+        if not isinstance(row, dict) or row.keys() - {"id", "name", "device_ids", "arrangement", "offsets", "state"}:
+            raise ValueError("Invalid assembly fields")
+        key = row.get("id")
         if not isinstance(key, str) or not key or slugify_id(key) != key or key in seen:
             raise ValueError("Invalid or duplicate assembly ID")
         seen.add(key)
@@ -123,7 +125,9 @@ class DisplayRecords:
             raise ValueError("Expected display settings by ID")
         rows = list(_validate_assemblies(data.get("assemblies")))
         rows.extend({**row, "state": settings.get(row["id"], {})} for row in fixed)
-        return cls(rows)
+        records = cls(rows)
+        records.validated_parts()
+        return records
 
     def validated_parts(self) -> tuple[list[dict], list[dict], dict]:
         """Check all registrations together, including incomplete output maps."""

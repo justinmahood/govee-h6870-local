@@ -3,6 +3,7 @@
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -169,3 +170,62 @@ class TestInventoryRecovery(unittest.IsolatedAsyncioTestCase):
             first, second = pool.map(open_store, ("first", "second"))
         self.assertEqual(first, second)
         self.assertEqual(read_inventory(self.root), first)
+
+    async def test_export_succeeds_from_readonly_directory(self):
+        async with EngineRuntime(self.config):
+            expected = read_inventory(self.root)
+        db_path = self.root / inventory.DATABASE
+        self.addCleanup(os.chmod, db_path, 0o600)
+        self.addCleanup(os.chmod, self.root, 0o700)
+        os.chmod(db_path, 0o400)
+        os.chmod(self.root, 0o500)
+
+        export_parent = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        destination = export_parent / "exported"
+        export_inventory(self.root, destination)
+
+        self.assertEqual(json.loads((destination / "devices.json").read_text()), expected.devices)
+        self.assertEqual(json.loads((destination / "spaces.json").read_text())["spaces"], expected.spaces)
+        self.assertEqual(json.loads((destination / "displays.json").read_text())["assemblies"], expected.displays)
+
+    async def test_export_with_hot_rollback_journal_does_not_mutate_source(self):
+        async with EngineRuntime(self.config):
+            expected = read_inventory(self.root)
+        db_path = self.root / inventory.DATABASE
+        journal = self.root / f"{inventory.DATABASE}-journal"
+        crash_script = """
+import os, sqlite3, sys
+db = sqlite3.connect(sys.argv[1], isolation_level=None)
+db.execute("PRAGMA cache_size = 1")
+db.execute("BEGIN IMMEDIATE")
+for i in range(10):
+    db.execute(
+        "INSERT INTO records(kind, id, position, data) VALUES (?, ?, ?, ?)",
+        ("devices", f"uncommitted_{i}", 10 + i, '{"pad":"' + "x" * 5000 + '"}'),
+    )
+os._exit(86)
+"""
+        child = subprocess.run([sys.executable, "-c", crash_script, str(db_path)],
+                               capture_output=True, text=True, timeout=15)
+        self.assertEqual(child.returncode, 86, child.stderr)
+        self.assertTrue(journal.exists())
+        journal_bytes = journal.read_bytes()
+        db_bytes = db_path.read_bytes()
+        self.assertEqual(journal_bytes[:8], bytes.fromhex("d9d505f920a163d7"))
+
+        export_parent = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        destination = export_parent / "exported"
+        with self.assertRaisesRegex(OSError, "inventory.sqlite3"):
+            export_inventory(self.root, destination)
+
+        self.assertFalse(destination.exists())
+        self.assertTrue(journal.exists())
+        self.assertEqual(journal.read_bytes(), journal_bytes)
+        self.assertEqual(db_path.read_bytes(), db_bytes)
+
+        async with EngineRuntime(self.config):
+            self.assertFalse(journal.exists())
+            self.assertEqual(read_inventory(self.root), expected)
+
+        export_inventory(self.root, destination)
+        self.assertEqual(json.loads((destination / "devices.json").read_text()), expected.devices)

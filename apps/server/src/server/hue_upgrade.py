@@ -14,8 +14,11 @@ from ..engine.inventory_json import read_json_inventory
 
 def paired_importer(config: EngineConfig) -> Callable[[Path], Inventory]:
     """Filter retired seeds on every startup. Leave archived files and the Bridge alone."""
-    retired = {d["device_id"] for d in config.devices if d.get("driver") == "hue_area"}
-    config.devices = [d for d in config.devices if d.get("driver") != "hue_area"]
+    areas = [d for d in config.devices if isinstance(d, dict) and d.get("driver") == "hue_area"]
+    if any(not isinstance(d.get("device_id"), str) or not d["device_id"] for d in areas):
+        raise ValueError("Missing retired Hue device ID in configuration")
+    retired = {d["device_id"] for d in areas}
+    config.devices = [d for d in config.devices if not (isinstance(d, dict) and d.get("driver") == "hue_area")]
 
     return partial(read_json_inventory, prepare=partial(_retire_area_devices, retired))
 
@@ -47,7 +50,8 @@ def _retire_area_devices(retired: set[str], saved: list[dict], catalog: dict, sp
         else:
             obsolete.add(saved_display_id(assembly["id"]))
 
-    if (not isinstance(spaces, dict) or spaces.get("version") != 1 or not isinstance(spaces.get("spaces"), list)
+    if (not isinstance(spaces, dict) or type(spaces.get("version")) is not int or spaces["version"] != 1
+            or not isinstance(spaces.get("spaces"), list)
             or not all(isinstance(row, dict) and isinstance(row.get("display_ids"), list) for row in spaces["spaces"])):
         raise ValueError("Cannot upgrade this version of spaces.json")
     kept = []
