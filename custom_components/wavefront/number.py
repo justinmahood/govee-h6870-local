@@ -12,7 +12,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
 from .coordinator import WavefrontClient
-from .entity import WavefrontDisplayEntity, WavefrontHubEntity, register_display_entities
+from .entity import WavefrontControlEntity, WavefrontDisplayEntity, WavefrontHubEntity, register_display_entities
 
 
 async def async_setup_entry(
@@ -37,7 +37,7 @@ async def async_setup_entry(
     register_display_entities(client, entry, async_add_entities, numbers)
 
 
-class WavefrontSpeedNumber(WavefrontDisplayEntity, NumberEntity):
+class WavefrontSpeedNumber(WavefrontControlEntity, NumberEntity):
     """Controls animation speed (0-100) for both 3D streams and type=5 onboard scenes."""
 
     _attr_translation_key = "effect_speed"

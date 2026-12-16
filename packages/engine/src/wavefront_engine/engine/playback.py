@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from collections import deque
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from time import monotonic_ns
 import threading
 import time
@@ -18,6 +18,7 @@ from .arbiter import FrameSource
 from .device_manager import ManagedDevice
 from .pacing import FramePacer
 from .placement import LayoutConflictError
+from .sources import PlaybackSettings, PlaybackSource
 from .spaces import WAVE, DisplaySelection, PlaybackPlan, SpaceStore
 from .streaming import StreamEvent, StreamRunner
 
@@ -101,15 +102,14 @@ class _Output:
 
 class _Session:
     def __init__(self, spaces: SpaceStore, source: FrameSource, plan: PlaybackPlan, outputs: list[_Output],
-                 effect: str, speed_mps: float | None, render: EffectRenderer | SpatialMusicRenderer,
+                 render: Animation | SpatialMusicRenderer,
                  origin_id: str | None, style: dict | None, target_id: str | None) -> None:
-        self._target_id = target_id
         self.device_ids = frozenset(o.device.id for o in outputs)
         self._manager = spaces.displays.manager
-        self.source = source
         self._outputs = outputs
         self._timeline = _Timeline(render, max(o.device.max_fps for o in outputs))
         self._lock = threading.RLock()
+        self._edits = threading.Lock()
         self.done = threading.Event()
         self.finished_at = 0
         self._paused = threading.Event()
@@ -119,23 +119,25 @@ class _Session:
         self._state = "starting"
         self._error: str | None = None
         self._plan = plan
-        self._effect = effect
-        self._speed = (speed_mps or 1.0) if effect == WAVE else None
-        self._style = EffectStyle.parse(style)
-        self._label = render.name if isinstance(render, Animation) else effect
         self._origin_id = origin_id
-        if isinstance(render, SpatialMusicRenderer):
-            self._describe_music(render, origin_id)
+        settings = (PlaybackSettings(render.effect, render.name, render.style, render.speed_mps)
+                    if isinstance(render, Animation) else self._music_settings(render, origin_id, style))
+        self.playback = PlaybackSource(target_id, self.device_ids,
+                                       all(len(pairs) == count for _, count, pairs in plan.routes), settings)
+        self.source = replace(source, playback=self.playback)
 
-    def _describe_music(self, render: SpatialMusicRenderer, origin_id: str | None) -> None:
-        self._effect = render.effect
-        self._speed = render.speed_mps
-        self._label = f"Sendspin · {render.effect}"
+    def _music_settings(self, render: SpatialMusicRenderer, origin_id: str | None,
+                        style: dict | None) -> PlaybackSettings:
         self._origin_id = origin_id
         if render.effect == SpatialMusicRenderer.PULSE and origin_id is None:
             self._origin_id = self._plan.spans[0][0]
+        return PlaybackSettings(render.effect, f"Sendspin · {render.effect}", EffectStyle.parse(style), render.speed_mps)
 
     def set_animation(self, effect: str, speed_mps: float | None, style: dict | None) -> dict:
+        with self._edits:
+            return self._set_animation(effect, speed_mps, style)
+
+    def _set_animation(self, effect: str, speed_mps: float | None, style: dict | None) -> dict:
         if self.source.coordinated:
             raise ValueError("Change music effects on their Sendspin destination")
         render = self._plan.renderer(effect, speed_mps=speed_mps, style=style)
@@ -143,10 +145,32 @@ class _Session:
             if self._state not in ("starting", "playing"):
                 raise LayoutConflictError("Playback changed. Refresh before editing.")
             self._timeline.set_animation(render)
-            self._effect, self._label = effect, render.name
-            self._speed, self._style = render.speed_mps, render.style
+            self.playback.settings = PlaybackSettings(effect, render.name, render.style, render.speed_mps)
             self._publish(self._state)
             return self.status()
+
+    def edit_controls(self, controls: dict) -> None:
+        """Merge a live light command with this session's current, pinned animation."""
+        # Serialize with full replacements without blocking frame delivery,
+        # status reads or stop requests during renderer construction.
+        with self._edits:
+            current = self.playback.settings
+            effect = controls.get("effect", current.effect)
+            if "stream_preset" in controls:
+                preset = controls["stream_preset"]
+                effect = next((key for key, saved in self._plan.presets if saved == preset), None)
+                if effect is None:
+                    raise LayoutConflictError("Designer preset changed. Stop playback before selecting it.")
+            style = current.style.as_dict()
+            if "speed" in controls:
+                if effect == WAVE:
+                    raise ValueError("Use the Wave speed in meters per second in Wavefront")
+                style["speed"] = controls["speed"]
+            if "palette" in controls:
+                style.update(palette=controls["palette"], custom_colors=[])
+            if "custom_colors" in controls:
+                style.update(palette="Default", custom_colors=controls["custom_colors"])
+            self._set_animation(effect, current.speed_mps if effect == current.effect else None, style)
 
     def set_music_effect(self, effect: str, speed_mps: float | None, origin_id: str | None,
                          style: dict | None = None) -> None:
@@ -154,8 +178,7 @@ class _Session:
         render = self._plan.music_renderer(effect, speed_mps=speed_mps, origin_id=origin_id, style=style)
         with self._lock:
             self._timeline.set_music_renderer(render)
-            self._style = EffectStyle.parse(style)
-            self._describe_music(render, origin_id)
+            self.playback.settings = self._music_settings(render, origin_id, style)
 
     def reset_track(self) -> bool:
         with self._lock:
@@ -166,12 +189,13 @@ class _Session:
 
     def status(self) -> dict:
         with self._lock:
+            settings = self.playback.settings
             return {"state": self._state, "session_id": self.source.session_id,
-                    "target_id": self._target_id, "device_ids": [o.device.id for o in self._outputs],
-                    "display_ids": [key for key, _ in self._plan.spans], "effect": self._effect,
+                    "target_id": self.playback.target_id, "device_ids": [o.device.id for o in self._outputs],
+                    "display_ids": [key for key, _ in self._plan.spans], "effect": settings.effect,
                     "audio_source": self.source.kind if self.source.coordinated else None,
                     "origin_id": self._origin_id,
-                    "speed_mps": self._speed, "style": self._style.as_dict(), "error": self._error,
+                    "speed_mps": settings.speed_mps, "style": settings.style.as_dict(), "error": self._error,
                     "frames": {o.device.id: o.frames for o in self._outputs},
                     "first_frame_ms": {o.device.id: o.first_frame_ms for o in self._outputs},
                     "delivery_errors": {o.device.id: o.delivery_errors for o in self._outputs}}
@@ -300,7 +324,8 @@ class _Session:
             # Never hold the timeline or session lock across device I/O.
             try:
                 delivered = device.push_playback_frame(
-                    sample, self.source, self._label, output.revision, first=not output.active, pacer=pacer,
+                    sample, self.source, self.playback.settings.label, output.revision,
+                    first=not output.active, pacer=pacer,
                 )
             except OSError as exc:
                 with self._lock:
@@ -437,7 +462,7 @@ class SpacePlayback:
         target = selection.id if isinstance(selection, DisplaySelection) else (
             "space:" + selection if isinstance(selection, str) else None
         )
-        session = _Session(self._spaces, source, plan, outputs, effect, speed_mps, render, origin_id, style, target)
+        session = _Session(self._spaces, source, plan, outputs, render, origin_id, style, target)
         # Admission is atomic even if two plans passed preflight together.
         # No device locks, driver calls or worker joins under the registry lock.
         with self._lock:
@@ -472,8 +497,22 @@ class SpacePlayback:
                 raise LayoutConflictError("Playback changed. Refresh before continuing.")
             return session
 
+    def source_for(self, target_id: str, devices: list[ManagedDevice]) -> FrameSource | None:
+        """Include startup, before the last strand has received its first frame."""
+        members = set(devices)
+        with self._lock:
+            for session in self._sessions.values():
+                if (not session.source.coordinated and not session.done.is_set()
+                        and session.playback.matches(target_id, devices)
+                        and all(o.device in members for o in session._outputs)):
+                    return session.source
+        return None
+
     def set_animation(self, key: str, effect: str, speed_mps: float | None, style: dict | None) -> dict:
         return self._lookup(key).set_animation(effect, speed_mps, style)
+
+    def edit_controls(self, key: str, controls: dict) -> None:
+        self._lookup(key).edit_controls(controls)
 
     def set_music_effect(self, source: str, effect: str, speed_mps: float | None, origin_id: str | None,
                          style: dict | None = None) -> None:

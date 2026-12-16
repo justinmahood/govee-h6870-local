@@ -83,17 +83,32 @@ Inside an isolated container, `localhost` refers to that container. If the same 
 
 ## Entities
 
-The integration creates a light for each device and each complete display in the engine's [live inventory](API.md#websocket-events). A display is complete when it includes every output of each device it uses. A tree assembled from two strands gives you **three light entities**. You can control the whole tree or each strand separately. The same applies to a saved layout containing two Hue bulbs.
+Each primary display starts with **Light**, **Effect Speed** and **Palette**. The light handles power, brightness, RGB, supported white temperatures and effects. Choose **Off** in the effect picker to stop an animation.
 
-| Where to look | Available controls |
+An independent bulb or strip is its own primary display. A complete layout includes every output of each device it uses. Group two bulbs into a complete display and you get one light for the pair. The same rule applies to panels, strands, fixed layouts and mixed device types. A partial layout leaves the individual lights available.
+
+When two layouts cover exactly the same devices, a whole-device assembly takes precedence over a fixed copy. For equivalent assemblies the first in inventory order is primary. Different sets of devices can each have a primary display.
+
+### Enable optional controls
+
+Open **Settings → Devices & services → Entities**, filter by **Wavefront** and include disabled entities. Open the entity you want, select its settings and enable it. You can enable controls individually. Existing registry choices survive a normal reconnect.
+
+| Where to look | Disabled by default |
 | --- | --- |
-| Each device and complete display | A light with power, brightness, RGB and supported effects. Effect Speed (0–100), Palette, Music Visualizer, Live Sync Priority and Stop Effect. |
-| Individual devices | Stream FPS (10–50, subject to the engine cap), Sensitivity (10–300%) and Smoothing (0–95%). Sensors for Active Mode, Live Sync Status, DDP Stream FPS and 3D Geometry Map. |
-| H6870 | White temperature (2000–9000 K) and favorite scenes on the light. The strand also has **Built-in Scene (All 161)**. Assemblies expose white only when every member shares a supported range. |
-| Engine hub | Discover Devices when a driver supports discovery, Reconnect Sendspin and Sendspin Sync Offset (−500 to 2000 ms) |
-| Partial layouts, layouts with missing lights and spaces | These have no additional light entity. Use [Wavefront playback](USER_GUIDE.md#play-on-lights) for spaces and partial layouts. [Repair missing outputs](USER_GUIDE.md#choose-individual-pixels-or-make-a-fixed-copy) before playing a layout. |
+| Member devices and alternate layouts | Independent light, speed and palette |
+| All devices and complete displays | Stop Effect button, Music Visualizer and Live Sync Priority |
+| Individual devices | Stream FPS, Sensitivity, Smoothing, Active Mode, Live Sync Status, DDP Stream FPS, 3D Geometry Map and the full scene picker on compatible hardware |
+| Wavefront Engine | One group light per complete saved space for power, average brightness and RGB. Choose animations and music for the space in Wavefront. |
 
-**Stop Effect** returns a strand to its last solid RGB or white setting. Under **Live Sync Priority**, choose **Displays & spaces only** to let a device follow targeted music or **Off (Manual)** to block automatic inputs on the device. An assembly's setting only controls music for that assembly. Explicit speech and calibration still work.
+The engine hub keeps Discover Devices, Reconnect Sendspin and Sendspin Sync Offset under configuration and diagnostics. Partial layouts, incomplete spaces and temporary selections stay in [Wavefront playback](USER_GUIDE.md#play-on-lights).
+
+### Control a running animation
+
+If you start an animation in Wavefront, open the **same display** in Home Assistant. The light shows the running effect. Change **Effect Speed**, **Palette** or the effect itself to edit that session. **Stop Effect** releases it and restores the previous output. For an effect started directly on a light, **Stop Effect** returns to the last solid RGB or white setting. Use Wavefront for Wave's speed in meters per second and for coordinated music settings.
+
+The light's `engine_source` and `engine_target_id` attributes identify what drives it. If two displays use the same strands, only the selected display controls the session. A second display can report `engine_mode: shared`. For a space or temporary selection, use **Setup → Playback** in Wavefront.
+
+Under **Live Sync Priority**, choose **Displays & spaces only** to let a device follow targeted music or **Off (Manual)** to block automatic inputs on the device. An assembly's setting only controls music for that assembly. Explicit speech and calibration still work.
 
 ### Check which state the light reports
 
@@ -119,7 +134,7 @@ Use **Developer tools → Actions** to test a single action before adding it to 
 | --- | --- |
 | `wavefront.play_scene` | Run a scene by name or scene code. Accepts optional `brightness` (1–100). |
 | `wavefront.play_custom_scene` | Play a customizable scene with optional `speed` (0–100), colors, and `brightness` (1–100). Supply `color_1` through `color_3` or a `colors` list of hex strings or RGB triplets. The list takes precedence. |
-| `wavefront.stop_effect` | Return to the last solid RGB or white setting. |
+| `wavefront.stop_effect` | Release a manual playback session and restore the previous output, or end a direct effect and restore the last solid color or white setting. |
 | `wavefront.speak` | Play a TTS announcement on a speaker and arm the selected lights for Sendspin speech animation. |
 | `wavefront.discover` | Start discovery on all configured engines. |
 
@@ -142,7 +157,7 @@ data:
 
 The scene and stop actions support `entity_id`, `device_id`, `area_id`, and `label_id` targets. Use a Home Assistant device or entity, or pass a full live display ID from [the engine inventory](API.md#websocket-events) as `device_id`. Use the full ID for an assembled display. A bare hardware ID only selects that device. When a display and its individual strands are selected together, the display receives one command.
 
-Omit the target to stop effects everywhere or play a scene on every compatible strand. Area and label targets skip unsupported displays while retaining eligible members in the selected area or label. Explicitly targeting an RGB-only strand or mixed display for a scene returns an error before sending commands.
+Omit the target to stop effects on their owning lights or play a scene on every compatible strand. A stop broadcast skips other names for the same active display. End space playback and coordinated music at their original source. Area and label targets skip unsupported displays while retaining eligible members in the selected area or label. Explicitly targeting an RGB-only strand or mixed display for a scene returns an error before sending commands.
 
 ```yaml
 action: wavefront.play_scene
@@ -163,7 +178,7 @@ data:
   colors: ["#0080FF", "#FF00C0", "#FFFFFF"]
 ```
 
-To end a scene or direct stream on that light, use the same target.
+To end a scene or animation on that light, use the same target.
 
 ```yaml
 action: wavefront.stop_effect

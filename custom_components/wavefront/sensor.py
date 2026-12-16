@@ -79,6 +79,7 @@ class WavefrontModeSensor(WavefrontEngineEntity, SensorEntity):
 
     _attr_device_class = SensorDeviceClass.ENUM
     _attr_options = _MODE_OPTIONS
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_translation_key = "active_mode"
 
     def __init__(self, client: WavefrontClient, display_id: str) -> None:
@@ -126,6 +127,7 @@ class WavefrontMusicStatusSensor(WavefrontEngineEntity, SensorEntity):
 
     _attr_device_class = SensorDeviceClass.ENUM
     _attr_options = _SYNC_STATUS_OPTIONS
+    _attr_entity_category = EntityCategory.DIAGNOSTIC
     _attr_translation_key = "live_sync_status"
 
     def __init__(self, client: WavefrontClient, display_id: str) -> None:

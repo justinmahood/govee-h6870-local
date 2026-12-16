@@ -15,7 +15,7 @@ The headless engine owns the devices, geometry and playback clock. The bundled s
 | System | How it connects |
 | --- | --- |
 | Wavefront UI | The UI uses the same [REST and WebSocket API](API.md) available to custom clients. REST requests [control devices](API.md#light-commands), edit layouts and start playback. [WebSocket events](API.md#websocket-events) report changes. A [spatial effect](SPATIAL.md#placement-in-a-space) runs on one clock across the selected outputs, with each controller receiving frames at its own pace. |
-| [Home Assistant](HOME_ASSISTANT.md#entities) | Light entities control individual devices and complete displays and can start supported effects. The integration sends commands over HTTP and receives state over WebSockets. The optional Home Assistant app hosts the engine itself. |
+| [Home Assistant](HOME_ASSISTANT.md#entities) | Primary displays have a light, speed and palette. Member controls, alternate layouts and saved space lights are opt-in. The integration sends commands over HTTP and receives state over WebSockets. The optional Home Assistant app hosts the engine itself. |
 | [Music Assistant](USER_GUIDE.md#choose-lights-from-music-assistant) | Wavefront publishes displays and spaces as Sendspin destinations. Link one to a speaker or group to drive a visualizer with the music, timing and album colors. |
 | [WLED clients](#virtual-wled) | Wavefront emulates a WLED controller. Clients use the JSON API to read state, control lights and select effects. AudioSync sends audio data to the engine’s music visualizer. |
 | [xLights, LedFx and other pixel senders](USER_GUIDE.md#connect-an-external-sender) | The DDP and Art-Net receiver splits incoming RGB data into consecutive ranges using registered device order and each device’s pixel count. Changing a display layout leaves those ranges unchanged. You can also [export a layout](MAPPING.md#export-or-reset-a-map) as an `.xmodel` file for xLights. |
@@ -268,6 +268,12 @@ For ordinary animations the [stream runner](../packages/engine/src/wavefront_eng
 A display reports the last manual mode after terminal failure when that mode was on and members remain lit. Starting an animation can power on the members of a previously idle display. If they stay on after the failure, the display reports their solid fallback instead of its previous idle state. A later manual shutdown always takes precedence over historical errors.
 
 Device and display snapshots report `stream_error_count` and `last_stream_error` for the latest local animation. Displays also report `failed_stream_members` and publish changes when members fail or recover. Starting a new animation resets its diagnostics. These describe software delivery attempts. Device status polling provides separate evidence of what reached a controller.
+
+### Effective light state
+
+[Effective light state](../packages/engine/src/wavefront_engine/engine/sources.py) comes from the sources driving the member devices. A playback session shares one set of settings across its leases. Replacing those settings changes the effect shown in inventory snapshots and triggers a live update on frame delivery, even when only the speed changed. A session waiting for audio owns no frames. The display's stored settings stay separate so release can restore them.
+
+An assembled light reports the session's effect only when its ID and complete output coverage match. A second layout using the same strands reports shared control. Members with different owners report mixed control. A live command can edit or stop the matching manual session through the [runtime](../packages/engine/src/wavefront_engine/engine/runtime.py). The engine releases the target lock before waiting for a stop, since the workers need device locks to restore the lights.
 
 ### Live input priority
 

@@ -19,7 +19,7 @@ from ..devices import DeviceCapabilities
 from ..rendering import RGB
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 from .animations import EffectStyle
-from .commands import display_command
+from .commands import display_command, normalize_command
 from .config import EngineConfig
 from .designer import DEFAULT_PREVIEW_PIXELS, DesignerSession, LiveAudio
 from .events import live_display
@@ -237,7 +237,67 @@ class RuntimeTarget:
             payload = deepcopy(dict(values))
         except RecursionError as exc:
             raise ValueError("Light command is nested too deeply") from exc
-        return await self._run(lambda target: deepcopy(target.apply_command(payload)))
+        return await self._engine._call(lambda: self._command(payload))
+
+    def _command(self, payload: dict[str, Any]) -> dict[str, Any]:
+        """Edit an exact manual playback in place, or release it before takeover."""
+        player = self._engine._playback
+        target = self._target
+        expected = payload.pop("if_source", None)
+        with target._state_lock:
+            self._check_registered(self._engine.manager)
+            devices = target.members() if isinstance(target, ManagedDisplay) else [target]
+            source = player.source_for(self.display_id, devices)
+            requests = [d.frame_source for d in devices]
+            if expected is not None:
+                active = source.session_id if source else "direct"
+                if expected != active or (expected == "direct" and any(
+                    r and (r.display_id != self.display_id or r.override != "stream") for r in requests
+                )):
+                    raise LayoutConflictError("Light source changed. Refresh before continuing.")
+            editing = {"effect", "palette", "custom_colors", "speed", "stop_effect"}
+            other_owner = any(r and (r.playback or r.kind == "stream" and r.display_id != self.display_id)
+                              for r in requests)
+            if not source and not other_owner:
+                return deepcopy(target.apply_command(payload))
+            # Validate the entire command before stopping a worker or touching a light.
+            cmd = normalize_command(payload, catalog=target.catalog, presets=target.preset_store,
+                                    sync_source=target.sync_source,
+                                    capabilities=DeviceCapabilities.combined([d.capabilities for d in devices]))
+            takeover = cmd.get("on") is False or bool(cmd.keys() & {"scene", "rgb", "kelvin"})
+            if not source:
+                if not takeover and cmd.keys() & editing:
+                    raise LayoutConflictError("Edit playback on its original display, space or music destination")
+                if not takeover:
+                    payload.pop("on", None)
+                    if not payload:
+                        return deepcopy(target.to_dict())
+                return deepcopy(target.apply_command(payload))
+            if not takeover and not cmd.get("stop_effect"):
+                if cmd.keys() & editing:
+                    player.edit_controls(source.session_id, cmd)
+                    for key in editing:
+                        payload.pop(key, None)
+                # HA includes on=true when dimming or changing the effect. Recalling
+                # a saved solid here would take the writers away from playback.
+                payload.pop("on", None)
+                return deepcopy(target.apply_command(payload) if payload else target.to_dict())
+
+        # Cleanup restores every pinned device and needs its state lock.
+        # Never join the session under any target or inventory lock.
+        result = player.stop(source.session_id)
+        if result["state"] == "failed":
+            raise OSError(result["error"])
+        with target._state_lock:
+            self._check_registered(self._engine.manager)
+            if ((isinstance(target, ManagedDisplay) and devices != target.members())
+                    or player.source_for(self.display_id, devices)
+                    or any((r := d.frame_source) and r.playback for d in devices)):
+                raise LayoutConflictError("Light source changed. Refresh before continuing.")
+            if not takeover:
+                for key in ("on", "stop_effect", "effect", "scene"):
+                    payload.pop(key, None)
+            return deepcopy(target.apply_command(payload) if payload else target.to_dict())
 
     async def arm_speech(self, mood: str = "cheerful", ttl_s: float = 25.0) -> SpeechActivation:
         """Override the Sendspin visualizer and return this announcement's state and token."""
@@ -545,6 +605,10 @@ class EngineRuntime:
         """Read detached device state without waiting on display commands."""
         return await self._call(lambda: self._states(assembled=False))
 
+    async def light_targets(self) -> dict[str, Any]:
+        """List primary light IDs and complete saved spaces for light clients."""
+        return await self._call(self._spaces.light_targets)
+
     async def light_inventory(self) -> dict[str, Any]:
         """Small polling snapshot for controls. Keep layouts and effect catalogs out."""
         def read() -> dict[str, Any]:
@@ -741,6 +805,10 @@ class EngineRuntime:
         devices = await self._call(resolve)
         stopped: list[ManagedDisplay] = []
         if "rgb" in command or command.get("on") is False:
+            key = selection.id if isinstance(selection, DisplaySelection) else "space:" + selection
+            source = self._playback.source_for(key, devices)
+            if source:
+                await self.stop_playback(source.session_id)
             stopped = await self._call(lambda: stop_streams(devices))
         outcomes = await asyncio.gather(*(self._call(lambda d=d: apply(d)) for d in devices))
         members = {key: [] for key in ("succeeded", "failed", "skipped")}

@@ -41,6 +41,152 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
         return await self.runtime.start_space(self.selection, revision=self.revision, effect="Bass Pulse",
                                               audio_source="sendspin", speed_mps=2, **kwargs)
 
+    async def test_light_targets_cover_standalone_assembled_fixed_and_partial_layouts(self):
+        self.assertCountEqual((await self.runtime.light_targets())["primary"], ["device:left", "device:right"])
+        pair = await self.runtime.assemble_display(name="Shelf", member_ids=["right", "left"])
+        alias = await self.runtime.assemble_display(name="Wall", member_ids=["left", "right"])
+        catalog = await self.runtime.display_catalog()
+        layout = catalog["displays"][0]
+        saved = await self.runtime.save_display(
+            dict(name="Reading corner", **{k: layout[k] for k in ("kind", "outputs", "points")}),
+            revision=catalog["revision"])
+        self.assertEqual((await self.runtime.light_targets())["primary"], [pair.display_id])
+        await pair.remove()
+        self.assertEqual((await self.runtime.light_targets())["primary"], [alias.display_id])
+        await alias.remove()
+        self.assertEqual((await self.runtime.light_targets())["primary"], [saved["display_id"]])
+
+        await self.runtime.add_device({"driver": "virtual", "device_id": "strip", "pixel_count": 5})
+        catalog = await self.runtime.display_catalog()
+        strip = next(d for d in catalog["devices"] if d["device_id"] == "strip")
+        partial = await self.runtime.save_display(
+            dict(name="First pixels", kind="strip", outputs=strip["outputs"][:2], points=strip["points"][:2]),
+            revision=catalog["revision"])
+        current = await self.runtime.space_catalog()
+        await self.runtime.save_space({"name": "Partial group", "display_ids": [partial["display_id"], "device:left"]},
+                                      revision=current["revision"])
+        targets = await self.runtime.light_targets()
+        self.assertCountEqual(targets["primary"], [saved["display_id"], "device:strip"])
+        self.assertEqual(targets["spaces"], [])
+
+    async def test_live_controls_follow_only_the_exact_playing_display_and_restore_settings(self):
+        tree = await self.runtime.assemble_display(name="MEGATREE", member_ids=["left", "right"])
+        catalog = await self.runtime.display_catalog()
+        layout, = catalog["displays"]
+        saved = await self.runtime.save_display(
+            dict(name="XmasTree", **{k: layout[k] for k in ("kind", "outputs", "points")}),
+            revision=catalog["revision"])
+        alias = self.runtime.display_target(saved["display_id"])
+        for primary, other in ((tree, alias), (alias, tree)):
+            baseline = await primary.command({"rgb": [20, 30, 40], "speed": 65, "palette": "Christmas Classic"})
+            before = self.runtime.manager.inventory_store.path.read_bytes()
+            session = await self.runtime.start_display(primary.display_id, revision=saved["revision"],
+                                                       effect="3D: Spin", style={"speed": 50})
+            key = session["session_id"]
+            await self.wait_for(lambda s: s["state"] == "playing")
+            live = await primary.snapshot()
+            self.assertEqual((live["mode"], live["effect"], live["speed"], live["palette"]),
+                             ("stream", "3D: Spin", 50, "Default"))
+            self.assertEqual(live["source"]["session_id"], key)
+            self.assertEqual(live["source"]["target_id"], primary.display_id)
+            self.assertEqual(live["light_state"], (await self.runtime.light_inventory())["display_states"][primary.display_id])
+            self.assertEqual((await other.snapshot())["mode"], "shared")
+            self.assertFalse((await other.snapshot())["effect"])
+            for wrong in (other, self.left):
+                with self.assertRaises(LayoutConflictError):
+                    await wrong.command({"stop_effect": True})
+                with self.assertRaises(LayoutConflictError):
+                    await wrong.command({"speed": 12})
+            with self.assertRaises(ValueError):
+                await primary.command({"palette": "missing", "on": False})
+            with self.assertRaises(LayoutConflictError):
+                await primary.command({"if_source": "direct", "effect": "3D: Rings"})
+            await primary.command({"speed": 0})
+            await primary.command({"custom_colors": ["#abcd12"]})
+            changed = await primary.command({"on": True, "effect": "3D: Rings", "if_source": key})
+            self.assertEqual(changed["custom_colors"], [[171, 205, 18]])
+            await primary.command({"palette": "Winter Ice"})
+            status = await self.runtime.playback_status()
+            self.assertEqual((status["session_id"], status["effect"]), (key, "3D: Rings"))
+            self.assertEqual(status["style"], {"speed": 0, "palette": "Winter Ice", "custom_colors": []})
+            self.assertEqual(before, self.runtime.manager.inventory_store.path.read_bytes())
+            await primary.command({"on": True, "brightness": 42})
+            stopped = await primary.command({"on": True, "stop_effect": True, "if_source": key})
+            self.assertEqual((await self.runtime.playback_status())["state"], "stopped")
+            self.assertEqual(stopped["light_state"]["brightness"], 42)
+            for field in ("source", "mode", "effect", "palette", "speed", "custom_colors"):
+                self.assertEqual(stopped[field], baseline[field])
+            with self.assertRaises(LayoutConflictError):
+                await primary.command({"if_source": key, "speed": 70})
+
+    async def test_direct_display_style_reaches_members_without_replacing_their_settings(self):
+        tree = await self.runtime.assemble_display(name="Tree", member_ids=["left", "right"])
+        await self.left.command({"speed": 25})
+        await tree.command({"effect": "3D: Spin", "speed": 65, "palette": "Christmas Classic"})
+        async with asyncio.timeout(3):
+            for speed in (65, 40):
+                if speed == 40:
+                    await tree.command({"speed": speed, "if_source": "direct"})
+                for light in (self.left, self.right):
+                    while (state := await light.snapshot())["speed"] != speed:
+                        await asyncio.sleep(.01)
+                    self.assertEqual(state["palette"], "Christmas Classic")
+                    self.assertEqual(state["source"], {"kind": "direct", "target_id": tree.display_id})
+        await tree.command({"stop_effect": True, "if_source": "direct"})
+        self.assertEqual((await self.left.snapshot())["speed"], 25)
+
+    async def test_transient_playback_does_not_become_a_local_effect_after_power_on(self):
+        tree = await self.runtime.assemble_display(name="Tree", member_ids=["left", "right"])
+        revision = (await self.runtime.display_catalog())["revision"]
+        await self.runtime.start_display(tree.display_id, revision=revision, effect="3D: Spin")
+        await self.wait_for(lambda s: s["state"] == "playing")
+        self.assertFalse((await tree.command({"stop_effect": True}))["on"])
+        await self.runtime.command_display(tree.display_id, {"on": True}, revision=revision)
+        for light in (tree, self.left, self.right):
+            state = await light.snapshot()
+            self.assertEqual((state["mode"], state["effect"]), ("color", ""))
+
+    async def test_device_playback_style_edits_and_color_takeover_are_local_to_one_session(self):
+        revision = (await self.runtime.display_catalog())["revision"]
+        await self.left.command({"rgb": [10, 20, 30], "speed": 19})
+        started = await self.runtime.start_display("device:left", revision=revision, effect="3D: Spin")
+        peer = await self.runtime.start_display("device:right", revision=revision, effect="3D: Rings")
+        await self.wait_for(lambda s: all(row["state"] == "playing" for row in s["sessions"]))
+        state = await self.left.command({"on": True, "speed": 88, "brightness": 61})
+        self.assertEqual((state["speed"], state["brightness"]), (88, 61))
+        self.assertEqual(state["source"]["session_id"], started["session_id"])
+        async with asyncio.timeout(3):
+            state = await self.left.command({"rgb": [1, 2, 3]})
+        self.assertEqual((state["mode"], state["speed"]), ("color", 19))
+        status = await self.runtime.playback_status()
+        self.assertEqual(status["recent"][0]["state"], "stopped")
+        self.assertEqual(status["session_id"], peer["session_id"])
+
+    async def test_waiting_music_has_no_effect_and_shared_session_cannot_be_edited_by_a_member(self):
+        tree = await self.runtime.assemble_display(name="Tree", member_ids=["left", "right"])
+        revision = (await self.runtime.display_catalog())["revision"]
+        await tree.command({"rgb": [20, 30, 40]})
+        session = await self.runtime.start_display(tree.display_id, revision=revision,
+                                                   effect="Bass Pulse", audio_source="sendspin")
+        self.assertEqual((await tree.snapshot())["source"]["kind"], "direct")
+        async with self.runtime.audio_input() as audio:
+            await audio.push(AudioState(playing=True, bass=1))
+            await self.wait_for(lambda s: s["state"] == "playing")
+            live = await tree.snapshot()
+            self.assertEqual((live["source"]["kind"], live["mode"]), ("sendspin", "music"))
+            with self.assertRaises(LayoutConflictError):
+                await tree.command({"speed": 10})
+            await audio.release()
+            self.assertEqual((await tree.snapshot())["source"]["kind"], "direct")
+        await self.runtime.stop_playback(session["session_id"])
+        self.revision = (await self.runtime.space_catalog())["revision"]
+        await self.start()
+        await self.wait_for(lambda s: s["state"] == "playing")
+        self.assertEqual((await tree.snapshot())["mode"], "shared")
+        with self.assertRaises(LayoutConflictError):
+            await tree.command({"stop_effect": True})
+        self.assertEqual((await self.runtime.playback_status())["state"], "playing")
+
     async def test_wait_play_pause_restart_stop_and_normal_display_fallback(self):
         display = await self.runtime.assemble_display(name="Tree", member_ids=["left", "right"])
         self.revision = (await self.runtime.space_catalog())["revision"]

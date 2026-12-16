@@ -86,6 +86,9 @@ class _WavefrontEntity(Entity):
 class WavefrontDisplayEntity(_WavefrontEntity):
     """One live display with stable HA registry identifiers."""
 
+    # Advanced settings, duplicate controls and diagnostics are opt-in.
+    _attr_entity_registry_enabled_default = False
+
     def __init__(self, client: WavefrontClient, display_id: str) -> None:
         super().__init__(client)
         self._display_id = display_id
@@ -137,6 +140,14 @@ class WavefrontDisplayEntity(_WavefrontEntity):
             # Earlier Core releases accept only the identifier tuple.
             kwargs["via_device"] = self._client.hub_identifier
         return DeviceInfo(**kwargs)
+
+
+class WavefrontControlEntity(WavefrontDisplayEntity):
+    """The three everyday controls follow the engine's primary display list."""
+
+    def __init__(self, client: WavefrontClient, display_id: str) -> None:
+        super().__init__(client, display_id)
+        self._attr_entity_registry_enabled_default = client.primary_ids is None or display_id in client.primary_ids
 
 
 class WavefrontEngineEntity(WavefrontDisplayEntity):

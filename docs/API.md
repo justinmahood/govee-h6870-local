@@ -203,7 +203,11 @@ Live displays [validate a command](../packages/engine/src/wavefront_engine/engin
 
 For a live display, `{"on":true,"brightness":70}` sets each member to 70% and turns on any lights that are off. Each light keeps its own color or white temperature. Send `{"brightness":70}` to adjust brightness alone. When the display is off or showing a solid color, `{"on":true}` by itself recalls the display’s saved solid setting.
 
-Use `{"stop_effect": true}` to restore the last solid color or white temperature. The aliases `{"effect": "Off"}` and `{"scene": null}` do the same. A stop command can include a new RGB or Kelvin value to use instead. A display remembers its last solid mode across restarts.
+For a direct effect, use `{"stop_effect": true}` to restore the last solid color or white temperature. The aliases `{"effect": "Off"}` and `{"scene": null}` do the same. A stop command can include a new RGB or Kelvin value to use instead. A display remembers its last solid mode across restarts.
+
+For a manual animation playing on this exact display, `effect`, `speed`, `palette` and `custom_colors` edit the running session. Omitted settings stay unchanged. Use the playback API for Wave's speed in meters per second. Brightness changes keep playback running. `stop_effect` releases the session and restores the previous output. Power off, RGB, white and onboard scenes take manual control. Edit a space, temporary selection or coordinated music stream at its own source.
+
+To guard an edit or stop against a session change, include `if_source` with the current `source.session_id` or `"direct"` for direct control. For example, send `{"if_source":"space:…","speed":72}` using the actual session ID. A changed source or an attempt to edit another target's playback returns HTTP 409. The session ID prefix is shared by display and space sessions.
 
 ## Display geometry
 
@@ -429,7 +433,11 @@ Use `GET /api/info` and `WS /ws` for direct control. Both snapshots provide a si
 
 Configured displays include `light_state` with cached member power, average brightness, RGB or white temperature when shared, and `mixed_power`, `mixed_brightness` and `mixed_color` flags. Power is on if any member is on. Top-level brightness and color retain the display preferences. Member changes produce a live update on the maintenance cycle. For polling, `GET /api/devices` includes the same summaries under `display_states`, keyed by display ID.
 
-Replace the full inventory on each snapshot. For a `live_display_update`, upsert the `display` by full ID. For a `live_displays_update`, replace just the rows of the specified `scope` (device or assembly) with `live_displays`, even when empty. A `displays_update` still indicates a layout revision change.
+Live rows and display summaries expose effective `mode`, `effect`, `speed`, `palette`, `custom_colors` and `source`. Read `source.kind` for the input (for example `direct`, `playback`, `sendspin`, `ddp` or `mixed`) and `source.target_id` for its target when known. Playback adds `session_id`. On the target and its device rows, `source.effect_id` is the catalog key and `source.speed_mps` gives the speed of metric effects. The top-level `effect` is a display label. Another layout using the same outputs can show `mode: shared`. When the member sources disagree the display shows `mode: mixed`. In either case the display has no single effect of its own.
+
+Use `light_targets.primary` for the default controls. It lists complete display IDs and uncovered device IDs, with one default per identical set of outputs. `light_targets.spaces` lists optional groups with complete output coverage. Each has an `id` prefixed with `space:`, a name and local `member_ids`. Remove the prefix for `POST /api/spaces/{id}/command` and include `light_targets.revision` in the body. A stale revision returns 409.
+
+Replace the full inventory on each snapshot. For a `live_display_update`, upsert the `display` by full ID. For a `live_displays_update`, replace just the rows of the specified `scope` (device or assembly) with `live_displays`, even when empty. A `displays_update` still indicates a layout revision change. Replace `light_targets` whenever it appears on an event, including `spaces_update`.
 
 Connect to `ws://127.0.0.1:8099/ws` for the virtual demo. After the initial snapshot, send a JSON text message to change brightness.
 

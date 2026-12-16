@@ -31,6 +31,7 @@ async def catalog_fields(runtime: EngineRuntime, *, all_scenes: bool) -> dict[st
         "version": VERSION,
         "source_revision": os.environ.get("WAVEFRONT_REVISION"),
         "drivers": driver_catalog(runtime),
+        "light_targets": await runtime.light_targets(),
         "palettes": list(PALETTES),
         "custom_presets": presets["presets"],
         "stream_effects": presets["stream_effects"],

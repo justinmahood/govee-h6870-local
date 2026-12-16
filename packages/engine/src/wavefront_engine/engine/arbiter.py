@@ -6,9 +6,13 @@ external sources) so no bridge needs to inspect or reference another bridge.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import time
-from typing import Literal, Mapping
+from typing import TYPE_CHECKING, Literal, Mapping
+
+if TYPE_CHECKING:
+    from .animations import EffectStyle
+    from .sources import PlaybackSource
 
 SYNC_POLICIES: dict[str, dict[str, int]] = {
     "off": {},
@@ -36,6 +40,9 @@ class FrameSource:
     override: Literal["speech", "designer", "mapper", "stream"] | None = None
     coordinated: bool = False
     target_id: str | None = None
+    playback: PlaybackSource | None = None
+    # A style change on the same direct stream does not change ownership.
+    direct_style: EffectStyle | None = field(default=None, compare=False)
 
     @classmethod
     def music(cls, source: str, display_id: str | None = None, *, speech: bool = False) -> FrameSource:
@@ -98,6 +105,11 @@ class FrameArbiter:
         """Return the currently winning non-expired source_id, or None."""
         winner = self._winner(now)
         return winner.source_id if winner else None
+
+    def request_for(self, owner: str | None) -> FrameSource | None:
+        """Read the delivered owner's request without pruning leases from a snapshot."""
+        lease = self._leases.get(owner) if owner is not None else None
+        return lease.request if lease else None
 
     def active_lease_id(self, source_id: str, now: float | None = None) -> int | None:
         """Identify a continuous winning lease even if a later stream reuses its name."""

@@ -8,9 +8,10 @@
     status?.devices.find(d => d.id === id)?.capabilities?.calibration_pixel_count > 0);
   const navigation = createHomeNavigation({ changePage, select, configure });
   const library = createEffectLibrary(name => {
+    dirty = true;
     effect = name;
     drawTiles();
-  }, () => preview());
+  }, () => { dirty = true; preview(); });
   const modes = [...document.querySelectorAll('[data-mode]')];
   const colors = [
     ['Candle', '#ff9848'], ['Warm white', '#ffdbb3'], ['Ice', '#bbebff'],
@@ -23,19 +24,10 @@
   let changing = false, online = false, stale = false, dragging = false, ready = false;
   let sequence = 0, clipRequest, statusRequest = 0, polling = false;
   let timer, signature;
-  const ownerKey = studioPath + ':playback';
+  let dirty = false, lastAnimation;
   const animationDrafts = new Map();
   let layoutRequest = 0, savedOnly = false;
   const looks = createSavedLooks(studioPath, applyLook);
-  const started = new Map();
-  try {
-    const stored = JSON.parse(sessionStorage.getItem(ownerKey));
-    if (stored?.key) started.set(stored.key, stored.id);
-    else if (Array.isArray(stored)) for (const [key, id] of stored) started.set(key, id);
-  } catch {}
-  function rememberSessions() {
-    try { sessionStorage.setItem(ownerKey, JSON.stringify([...started])); } catch {}
-  }
 
   async function request(path, body, method = 'POST', signal, binary = false) {
     const options = { signal, cache: 'no-store' };
@@ -77,18 +69,13 @@
       ]);
       if (token !== statusRequest) return;
       status = { devices: inventory.devices, displayStates: inventory.display_states, playback, music };
-      const live = playback.sessions ?? [playback];
-      const previous = started.size;
-      for (const [key, id] of started) {
-        if (!live.some(row => row.session_id === id)) started.delete(key);
-      }
-      if (previous !== started.size) rememberSessions();
       connected(true);
       if (catalog && music && (music.display_revision !== catalog.display_revision ||
           (signature && target()?.signature !== signature))) {
         stale = true;
         notice('The display layout has changed. Refresh before controlling the lights.');
       }
+      if (layout && !stale) followSource();
     } catch (error) {
       if (token !== statusRequest) return;
       connected(false);
@@ -100,7 +87,55 @@
   const target = () => status?.music?.targets.find(t => t.id === selected?.key);
   const playback = () => playbackSelection(status?.playback, layout, selected.ids, selected.key);
   const label = library.label;
-  const ownSession = row => !!row && !row.audio_source && started.get(selected.key) === row.session_id;
+  const controls = () => selected.space ? null : selected.source === 'device' ?
+    members()[0] : status.displayStates?.[selected.id];
+  const controlStyle = live => live?.palette && {
+    speed: live.speed, palette: live.custom_colors?.length ? 'Default' : live.palette,
+    custom_colors: live.custom_colors || [],
+  };
+
+  // Match the pinned target AND output set. A tab that did not start the
+  // session can still edit it, but a second name for the same lights cannot.
+  function animation() {
+    const { match, conflicts } = playback();
+    if (match || conflicts.length) {
+      return match?.target_id === selected.key && match.session_id && !match.audio_source ? match : null;
+    }
+    const live = controls();
+    if (live?.source?.kind !== 'direct' || live.source.target_id !== selected.key ||
+        live.mode !== 'stream' || !live.effect) return null;
+    const preset = catalog.stream_presets?.find(p => p.name === live.effect);
+    return { direct: true, state: 'playing', effect: preset?.id ?? live.effect, style: controlStyle(live) };
+  }
+
+  function sourceKey(active) {
+    const live = controls();
+    return mode === 'color' ? JSON.stringify([live?.rgb, live?.kelvin]) :
+      JSON.stringify([active?.session_id, active?.effect, active?.style || controlStyle(live), active?.speed_mps]);
+  }
+
+  function followColor() {
+    const live = controls();
+    if (live?.rgb && !live.kelvin) {
+      color = get('picker').value = '#' + live.rgb.map(v => v.toString(16).padStart(2, '0')).join('');
+    }
+  }
+
+  function followSource() {
+    const active = animation();
+    const key = sourceKey(active);
+    if (key === lastAnimation) return;
+    // A poll must never discard an unapplied preview or change the output.
+    if (dirty || savedOnly || mode === 'music' || get('paletteDialog').open) return;
+    lastAnimation = key;
+    if (mode === 'color') {
+      followColor();
+    } else {
+      library.configure(catalog, mode, active?.style || controlStyle(controls()));
+      if (active) effect = active.effect;
+    }
+    drawTiles();
+  }
   const sessionName = row => choices.get(row.target_id)?.name ||
     row.display_ids.map(id => choices.get(id)?.name || 'another display').join(', ');
   const metric = () => effect === catalog.wave_effect || effect === catalog.pulse_effect;
@@ -187,12 +222,8 @@
       modes.forEach(button => { button.disabled = false; });
       get('workspace').hidden = false;
       stage.layout(plan.points, plan.members);
-      const destination = target();
-      const source = destination?.streaming ? destination : playback().match;
       const music = navigation.page === 'music';
-      const activeEffect = source?.effect;
-      switchMode(music ? 'music' : 'effects',
-        activeEffect && catalog.music_effects.includes(activeEffect) === music ? activeEffect : null);
+      switchMode(music ? 'music' : 'effects');
     } catch (error) {
       if (sequence !== token) return;
       layout = null;
@@ -203,7 +234,7 @@
   }
 
   function saveDraft() {
-    if (mode === 'effects' && selected && layout) {
+    if (dirty && mode === 'effects' && selected && layout) {
       animationDrafts.set(selected.key, {
         effect, style: library.style, speed_mps: metric() ? get('speed').valueAsNumber : null,
       });
@@ -248,19 +279,23 @@
     switchMode('effects');
   }
 
-  function switchMode(next, preferred) {
+  function switchMode(next) {
     saveDraft();
     mode = next;
     showCollection(false);
     const music = mode === 'music';
     if (music) musicRevision = status?.music?.revision;
     get('musicStatus').hidden = !music;
-    const active = playback().match;
-    const source = music ? target() : animationDrafts.get(selected.key) || (!active?.audio_source && active);
-    library.configure(catalog, mode, source?.style);
+    const draft = mode === 'effects' && animationDrafts.get(selected.key);
+    dirty = !!draft;
+    const active = animation();
+    lastAnimation = sourceKey(active);
+    const source = music ? target() : draft || active;
+    library.configure(catalog, mode, source?.style || (music ? undefined : controlStyle(controls())));
     const names = music ? catalog.music_effects : catalog.preview_effects;
-    effect = source?.effect || preferred || names[0];
+    effect = source?.effect || names[0];
     color = get('picker').value;
+    if (mode === 'color') followColor();
     drawTiles();
   }
 
@@ -288,6 +323,7 @@
         tile.append(canvas);
       }
       tile.onclick = () => {
+        dirty = true;
         if (mode === 'color') get('picker').value = color = value;
         else effect = value;
         selectTile();
@@ -374,15 +410,23 @@
     const row = target();
     const music = mode === 'music';
     const { match: state, conflicts, failure } = playback();
-    const blocked = conflicts.length > 0 || !!state;
+    const active = animation();
+    const live = controls();
+    const shared = live?.mode === 'shared' || (live?.source?.target_id && live.source.target_id !== selected.key);
+    const mixedStreams = live?.mode === 'mixed' && devices.some(d => !['off', 'color', 'white', 'scene'].includes(d.mode));
+    const blocked = conflicts.length > 0 || !!state || !!active || shared || mixedStreams;
     const playing = status.music?.targets.find(t => t.streaming &&
       t.devices.some(d => devices.some(device => device.id === d.id)));
-    const source = state || conflicts[0] || playing;
+    const source = state || conflicts[0] || playing || active;
     const power = lights ? (lights.mixed_power ? 'Partly on' : lights.on ? 'On' : 'Off') :
       count === 0 ? 'Off' : count === devices.length ? 'On' : 'Partly on';
     const description = selected.ids.map(id => choices.get(id)?.name).join(' · ');
     get('detail').textContent = playing ? 'Music · ' + playing.name :
-      state ? state.state + ' · ' + label(state.effect) : selected.space ? description : power;
+      state ? state.state + ' · ' + label(state.effect) :
+      active ? 'Playing · ' + label(active.effect) :
+      shared ? 'Playing on ' + (choices.get(live.source?.target_id)?.name || 'another target') :
+      live?.mode === 'mixed' ? (mixedStreams ? 'Multiple sources' : 'Mixed settings') :
+      live?.effect || (selected.space ? description : power);
     get('power').setAttribute('aria-pressed', power === 'Partly on' ? 'mixed' : String(power === 'On'));
     get('power').setAttribute('aria-label', 'Turn ' + selected.name + (power === 'On' ? ' off' : ' on'));
     get('power').disabled = get('level').disabled = unavailable;
@@ -398,13 +442,11 @@
     get('caption').textContent = ready ? (music ? 'Sample beat' : 'Preview') + ' · Drag to rotate' : 'Rendering preview…';
     get('source').textContent = music ? (row?.streaming && row.title || 'Music Assistant') :
       mode === 'color' ? 'Solid color' : get('rate').hidden ? 'Effect preview' : 'Speed · ' + get('units').textContent;
-    // Two saved spaces can contain the same displays in different positions.
-    // Offer Stop only for the exact session launched here on this identity.
-    const own = ownSession(state);
+    const own = !!active;
     const stop = get('stop'), action = get('action');
     stop.hidden = !own;
     stop.disabled = !online || changing || stale || state?.state === 'stopping';
-    stop.dataset.session = own ? state.session_id : '';
+    stop.dataset.session = active?.session_id || '';
     action.hidden = mode === 'effects' && blocked && !own;
     action.textContent = music ? 'Save visualizer' : mode === 'color' ? 'Set color' : own ? 'Apply' : 'Play on lights';
     action.disabled = unavailable || !ready;
@@ -421,10 +463,15 @@
       action.disabled ||= Boolean(issue);
       note = row?.streaming ? '' : 'Choose ' + selected.name + ' on your speaker in Music Assistant. This preview uses a sample beat.';
     } else if (mode === 'effects' && blocked) {
-      action.disabled ||= !own || !['starting', 'playing'].includes(state.state);
-      const names = conflicts.map(sessionName).join(' and ');
-      note = own ? 'Apply to update this session without stopping the lights.' :
+      action.disabled ||= !own || !['starting', 'playing'].includes(active.state);
+      const names = conflicts.map(sessionName).join(' and ') ||
+        choices.get(live?.source?.target_id)?.name || 'another target';
+      note = own ? 'Apply to update the running effect.' :
         state ? 'Already playing on ' + selected.name + '.' : 'These lights are in use by ' + names + '.';
+      if (active?.direct && metric()) {
+        action.disabled = true;
+        note = 'Stop the direct effect before starting Wave.';
+      }
     } else if (mode === 'effects' && playing) {
       action.disabled = true;
       note = 'Music is using these lights. Pause it in Music Assistant to play an effect.';
@@ -447,12 +494,13 @@
     try {
       const result = await request(path, body, method);
       if (method === 'PUT') musicRevision = result.revision;
-      if (result.session_id && method === 'POST') {
-        started.set(selected.key, result.session_id);
-        rememberSessions();
+      if (body.rgb) dirty = false;
+      if (method !== 'DELETE' && (result.session_id || path.endsWith('/live/command') && !body.stop_effect)) {
+        dirty = false;
+        animationDrafts.delete(selected.key);
       }
     } catch (error) {
-      fail(error, path.endsWith('/playback') || path === 'playback');
+      fail(error, path.endsWith('/playback') || path === 'playback' || path.endsWith('/live/command'));
     } finally {
       await refresh();
       changing = false;
@@ -468,19 +516,31 @@
     command({ brightness: event.target.valueAsNumber });
   };
   get('level').onpointercancel = () => { dragging = false; render(); };
-  get('picker').oninput = event => { color = event.target.value; selectTile(); };
+  get('picker').oninput = event => { dirty = true; color = event.target.value; selectTile(); };
   get('speed').oninput = event => {
+    dirty = true;
     if (metric()) event.target.value = Math.max(.1, Math.round(event.target.valueAsNumber * 10) / 10);
     else library.speed = event.target.valueAsNumber;
     preview(180);
   };
-  get('stop').onclick = event => change('playback', { session_id: event.currentTarget.dataset.session }, 'DELETE');
+  const direct = values => change(path() + '/live/command', { if_source: 'direct', ...values });
+  get('stop').onclick = () => {
+    const active = animation();
+    if (active?.direct) direct({ stop_effect: true });
+    else if (active?.session_id) change('playback', { session_id: active.session_id }, 'DELETE');
+  };
   get('action').onclick = () => {
+    const active = animation();
     if (mode === 'color') command({ rgb: rgb() });
     else if (mode === 'music') {
       change('sendspin/targets', { id: selected.key, revision: musicRevision, enabled: true, ...effectSettings() }, 'PUT');
-    } else if (ownSession(playback().match)) {
-      change('playback', { session_id: started.get(selected.key), ...effectSettings() }, 'PATCH');
+    } else if (active?.direct) {
+      const { speed, palette, custom_colors } = library.style;
+      const settings = custom_colors.length ? { speed, custom_colors } : { speed, palette };
+      if (effect !== active.effect) settings.effect = catalog.stream_presets?.find(p => p.id === effect)?.name ?? effect;
+      direct(settings);
+    } else if (active) {
+      change('playback', { session_id: active.session_id, ...effectSettings() }, 'PATCH');
     } else change(route('playback'), { ...selection(), ...effectSettings() });
   };
   modes.forEach(button => {

@@ -114,7 +114,9 @@
   function controlTarget(row) {
     if (row.kind === 'device') return { ...row, id: row.local_id };
     const state = row.light_state;
-    return state && typeof state.on === 'boolean' ? { ...row, on: state.on, brightness: state.brightness } : row;
+    if (!state || typeof state.on !== 'boolean') return row;
+    return { ...row, on: state.on, brightness: state.brightness,
+      rgb: state.rgb ?? row.rgb, kelvin: state.kelvin ?? row.kelvin };
   }
 
   function liveId(target) {
@@ -180,7 +182,16 @@
       if (!yawDragging) renderUI();
     },
   });
-  const sendCmd = lightCommands.send;
+  function sendCmd(data, base) {
+    const target = currentDev();
+    const source = target?.source;
+    if (!base && source && source.target_id === liveId(target) &&
+        ['effect', 'speed', 'palette', 'custom_colors', 'stop_effect'].some(key => key in data)) {
+      const expected = source.kind === 'playback' ? source.session_id : source.kind === 'direct' && 'direct';
+      if (expected) data = { ...data, if_source: expected };
+    }
+    return lightCommands.send(data, base);
+  }
 
   // ---------- Viewport-Aware Singleton Tooltip Engine ----------
   const STATIC_TIPS = {
@@ -894,7 +905,9 @@
       white: { text: `Static · White ${d.kelvin || 2700}K`, cls: 'active', dot: 'accent' },
       scene: { text: `Onboard Scene · ${d.effect || ''}`, cls: 'active', dot: 'accent' },
       stream: { text: `3D Stream · ${d.effect || ''}`, cls: 'active', dot: 'accent' },
-      music: { text: `Audio Live · ${d.music_visualizer || d.effect || ''}`, cls: 'live-audio', dot: 'ok' },
+      music: { text: `Audio Live · ${d.effect || d.music_visualizer || ''}`, cls: 'live-audio', dot: 'ok' },
+      shared: { text: 'Playing on another target', cls: 'active', dot: 'accent' },
+      mixed: { text: 'Multiple sources', cls: 'active', dot: 'accent' },
       ddp: { text: `WLED / DDP Live · ${d.ddp_fps} FPS`, cls: 'live-ddp', dot: 'warn' },
       mapper: { text: 'Camera calibration', cls: 'live-audio', dot: 'ok' },
       designer: { text: `Designer Preview · ${d.effect || 'Live'}`, cls: 'live-audio', dot: 'ok' },
@@ -904,7 +917,8 @@
     $('ownerPill').className = 'owner-pill' + (mInfo.cls ? ' ' + mInfo.cls : '');
     $('ownerDot').className = 'dot' + (mInfo.dot ? ' ' + mInfo.dot : '');
 
-    const hasStoppable = d.on && (d.mode === 'scene' || d.mode === 'stream' || d.mode === 'designer');
+    const shared = d.source?.target_id && d.source.target_id !== liveId(d);
+    const hasStoppable = d.on && !shared && (d.mode === 'scene' || d.mode === 'stream' || d.mode === 'designer');
     $('btnStopEffect').disabled = !hasStoppable;
     $('btnExitScene').disabled = !(d.on && d.mode === 'scene');
 

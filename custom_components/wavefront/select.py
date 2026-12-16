@@ -12,7 +12,7 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .const import DOMAIN
 from .coordinator import WavefrontClient, supports_onboard_scenes
-from .entity import WavefrontDisplayEntity, WavefrontEngineEntity, register_display_entities
+from .entity import WavefrontControlEntity, WavefrontDisplayEntity, WavefrontEngineEntity, register_display_entities
 
 _SYNC_OPTIONS = ["off", "sendspin", "sendspin_targets", "wled_ddp"]
 _LEGACY_SYNC_ALIASES = {
@@ -49,7 +49,7 @@ async def async_setup_entry(
     register_display_entities(client, entry, async_add_entities, selectors)
 
 
-class WavefrontPaletteSelect(WavefrontDisplayEntity, SelectEntity):
+class WavefrontPaletteSelect(WavefrontControlEntity, SelectEntity):
     """Selects a color palette for 3D streams and customizable type=5 onboard scenes."""
 
     _attr_translation_key = "palette"
@@ -143,6 +143,7 @@ class WavefrontSyncSourceSelect(WavefrontEngineEntity, SelectEntity):
 class WavefrontMusicVisualizerSelect(WavefrontDisplayEntity, SelectEntity):
     """Selects which audio-reactive visualizer renders during Sendspin or WLED AudioSync playback."""
 
+    _attr_entity_category = EntityCategory.CONFIG
     _attr_translation_key = "music_visualizer"
     _attr_icon = "mdi:music-note"
 

@@ -45,7 +45,9 @@ Choose **Setup → Add lights → Virtual RGB**. If the Hue picker opens, choose
 
 1. Select a display in **Control**. Choose **Effects → Wave** or search **All effects**. Drag the preview to rotate it. The pause icon freezes only the preview.
 2. Turn the lights on and choose **Play on lights**. While the effect runs, preview a different effect or change its settings. Tap **Apply** to update the running session.
-3. Choose **Stop** to end that session. Closing the page leaves playback running. If you started it elsewhere, use **Setup → Playback → Stop live**.
+3. Choose **Stop** to end that session. Closing the page leaves playback running. Open the same display again to adjust or stop it, even from a different browser. For temporary selections use **Setup → Playback → Stop live**.
+
+**Control** also follows effects started from Home Assistant. The status by the display name shows what is running while you preview another effect. Other clients can change the running effect without discarding your unapplied preview. To switch from a direct effect to Wave, stop the direct effect first.
 
 Power and brightness act immediately. When only some lights are on, tapping power turns them all on. **Avg. brightness** shows the mean across devices. Release the slider to set a common level. **Color → Set color** takes manual control of the selected lights.
 
@@ -76,7 +78,7 @@ Choose **Setup → Combine lights into one display**. Name it, tap at least two 
 - **Strands** form an assembly. The tree follows the current strand layouts or a joint camera scan. Use **Setup → Edit** to rename it while keeping the scan, music pairing and space memberships.
 - **Single bulbs** form a fixed layout. They start in a row from left to right in tap order. Use **Setup → Edit** to change their points. A fixed layout keeps its own positions even when the original maps change.
 
-Home Assistant creates a light entity for each device and each display that includes all the outputs of its devices. Use Wavefront to play partial layouts and spaces. See [which controls each target supports](HOME_ASSISTANT.md#entities).
+Home Assistant enables a light, speed and palette for each primary display and standalone device. You can [enable individual members, alternate layouts and saved space lights](HOME_ASSISTANT.md#enable-optional-controls). Use Wavefront for partial layouts and space playback.
 
 ### Combine Govee and Hue
 
