@@ -6,7 +6,7 @@ import asyncio
 from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, closing, contextmanager
 from copy import deepcopy
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from functools import wraps
 import json
 import logging
@@ -35,7 +35,7 @@ from .camera_map import (
     CalibrationConflictError, camera_metadata, decode_camera_map, encode_layouts, replay_path,
 )
 from .commands import OnboardScenes, normalize_command, resolve_stop
-from .control import ControlCoordinator
+from .control import ControlCoordinator, PixelSession, Run
 from .config import atomic_write_json
 from .driver_registry import DriverDiscovery, DriverRegistry, close_after_failure, discovery_replies
 from .events import EventBuffer, live_display
@@ -78,6 +78,19 @@ def serialized(
         with self._state_lock:
             return method(self, *args, **kwargs)
     return locked
+
+
+_PIXEL_IDLE = 3.
+_packet_time = time.monotonic
+
+
+@dataclass(frozen=True, slots=True)
+class _Suspended:
+    borrower: str
+    run: Run
+    request: FrameSource | None
+    mode: str
+    effect: str
 
 
 class ManagedDevice:
@@ -183,6 +196,11 @@ class ManagedDevice:
         self._speech_override: SpeechOverride | None = None
         self._manual_off = False
         self._owner: str | None = None
+        self._suspended: _Suspended | None = None
+        self._resume: FrameSource | None = None
+        self._pixels: PixelSession | None = None
+        self._last_packet: float | None = None
+        self._suppress_pixels = False
         self._last_frame_settings: PlaybackSettings | EffectStyle | None = None
         self._control_revision = 0
         self._baseline: dict[str, Any] | None = None
@@ -608,10 +626,12 @@ class ManagedDevice:
 
         def send(output: Output, sample: Callable[[], Frame]) -> float | None:
             nonlocal refused
+            if self._control.external(self):
+                return pacer.now() + .05
             sample()
             try:
                 if self._write_stream(sample, lambda: pacer.stopped, local=True) is None:
-                    return None
+                    return None if pacer.stopped else pacer.now() + .05
             except StreamUnavailableError:
                 refused = not output.active
                 raise
@@ -708,6 +728,8 @@ class ManagedDevice:
 
         # Power OFF takes immediate priority
         if cmd.get("on") is False:
+            if self._pixels:
+                self._suppress_pixels = True
             if self._baseline and self._baseline["on"]:
                 self._pre_off_mode = self._baseline["mode"]
                 self._pre_off_effect = self._baseline["effect"]
@@ -964,6 +986,8 @@ class ManagedDevice:
         self._stop_music_writer()
         self._control_revision += 1
         self._arbiter.clear()
+        self._end_pixels()
+        self._suspended = self._resume = None
         self._owner = None
         self._last_frame_settings = None
         self._baseline = None
@@ -976,6 +1000,42 @@ class ManagedDevice:
             "effect": self.effect if self.mode == "scene" else "",
             "rgb": list(self.rgb), "kelvin": self.kelvin, "manual_off": self._manual_off,
         }
+
+    def _suspend_direct(self, borrower: str) -> None:
+        run = self._control.direct(self)
+        if run is None or run.kind == "scene":
+            return
+        request = self.frame_source
+        if run.worker is self:
+            if self._owner is not None:
+                return
+        elif not request or request.session_id != (run.key if run.kind == "playback" else run.target_id):
+            return
+        self._suspended = _Suspended(borrower, run, request, self.mode, self.effect)
+        if request is not None:
+            self._arbiter.release(request.session_id)
+
+    def _resume_direct(self, source: str) -> bool:
+        parked, self._suspended = self._suspended, None
+        if not parked or parked.borrower != source or self._manual_off:
+            return False
+        run, request = parked.run, parked.request
+        if self._control.direct(self) is not run or self._control.pending(self):
+            return False
+        if run.kind == "playback":
+            if run.worker._state not in ("starting", "playing"):
+                return False
+        elif run.pacer.stopped:
+            return False
+        if request and (not self._eligible(request) or not self._arbiter.try_acquire(request, ttl_s=2.5)):
+            return False
+        self._control_revision += 1
+        self._owner = request.session_id if request else None
+        self._resume = request if run.kind == "playback" else None
+        self.mode, self.effect = parked.mode, parked.effect
+        self._last_live_frame = 0.
+        self._notify()
+        return True
 
     def _take_owner(self, source: str) -> None:
         if self._baseline is None:
@@ -1004,6 +1064,8 @@ class ManagedDevice:
         if self._closed:
             return
         source = self._normalize_source_id(source)
+        if source == "ddp":
+            self._end_pixels()
         self._arbiter.release(source)
         had_speech = self._speech_override is not None
         if source == "sendspin":
@@ -1013,6 +1075,12 @@ class ManagedDevice:
             self._command_check = None
             self._pending_edit = None
             successor = self._arbiter.active_source()
+            if self._pixels and successor == "ddp":
+                self._control.uncover_pixels(self._pixels)
+                if self._suspended:
+                    self._suspended = replace(self._suspended, borrower=successor)
+            elif self._resume_direct(source):
+                return
             if successor is not None:
                 self._restore_dimmed_brightness()
                 self._owner = successor
@@ -1036,6 +1104,14 @@ class ManagedDevice:
                 self._notify()
                 raise
             self._clear_owner()
+            # An armed audio effect can be waiting before the first sample,
+            # or have paused while the borrower held this output. Re-arm only
+            # the pinned admission, never a new registration with the same ID.
+            direct = self._control.direct(self)
+            if direct and direct.kind == "playback" and direct.worker._state in ("waiting", "pausing"):
+                for output in direct.worker._outputs:
+                    if output.device is self:
+                        output.revision = self._control_revision
         elif had_speech and source == "sendspin":
             self._notify()
 
@@ -1079,7 +1155,7 @@ class ManagedDevice:
     ) -> float | None:
         """The driver boundary for direct, coordinated and externally supplied frames."""
         with self._io_lock:
-            if cancelled and cancelled():
+            if (cancelled and cancelled()) or (local and self._control.external(self)):
                 return None
             self._output.ensure_stream(self.brightness)
             if callable(frame) and not (cancelled and cancelled()):
@@ -1121,9 +1197,17 @@ class ManagedDevice:
         # not refresh the previous lease or strand a new owner without a lease.
         idle = self._owner is None and self.mode != "stream"
         previous = self.frame_source
+        if self._pixels and self._owner == "ddp" and source != "ddp":
+            self._control.retire(self._pixels)
+        if (request.controller == "destination" or source == "ddp") and source != self._owner:
+            if self._suspended and self._suspended.borrower == self._owner:
+                self._suspended = replace(self._suspended, borrower=source)
+            else:
+                self._suspend_direct(source)
         self._take_owner(source)
         try:
-            self._stop_stream()
+            if not self._suspended or self._suspended.borrower != source:
+                self._stop_stream()
             written = self._write_stream(leds, request.cancelled)
             if written is None:
                 return False
@@ -1165,6 +1249,8 @@ class ManagedDevice:
     @serialized
     def push_display_frame(self, leds_250: Frame | Callable[[], Frame | None], *, source: FrameSource, mode: str, label: str,
                            wake_revision: int | None = None) -> bool:
+        if source.override == "stream" and self._control.external(self):
+            return False
         wake = wake_revision == self._control_revision and self._manual_off
         accepted = self._push_live_frame(leds_250, source, mode, label, 2.5, allow_when_off=wake)
         if accepted and wake:
@@ -1173,10 +1259,21 @@ class ManagedDevice:
 
     @serialized
     def push_playback_frame(self, sample: Callable[[], Frame | None], source: FrameSource, label: str,
-                            revision: int, *, first: bool, pacer: FramePacer) -> tuple[int, float] | None:
-        """Deliver only to the original binding, without reclaiming a lost lease."""
+                            revision: int, *, first: bool, pacer: FramePacer) -> tuple[int, float | None] | None:
+        """A missing deadline means parked. A missing result means permission was lost."""
         key = source.session_id
-        if pacer.stopped or self._closed or revision != self._control_revision:
+        if pacer.stopped or self._closed:
+            return None
+        visitor = self._control.external(self)
+        if source.controller == "destination":
+            if not visitor or isinstance(visitor, PixelSession) or visitor.source is not source:
+                return None
+        elif visitor:
+            return revision, None
+        if self._resume is source and self._owner == key:
+            self._resume = None
+            revision = self._control_revision
+        if revision != self._control_revision:
             return None
         if not first and (self._owner != key or not self.has_lease(key)):
             return None
@@ -1190,8 +1287,48 @@ class ManagedDevice:
         request = FrameSource("designer", source, display_id, override="designer")
         self._push_live_frame(leds_250, request, "designer", label, 2.0)
 
+    def _end_pixels(self) -> None:
+        if self._pixels:
+            self._control.retire(self._pixels)
+            self._pixels = None
+
+    @serialized
+    def reclaim_pixels(self, session: str, guard: str) -> None:
+        if (self._closed or not self._pixels or self._pixels.key != session
+                or self._pixels.guard != guard or self._owner != "ddp"):
+            raise LayoutConflictError("Pixel input changed. Refresh before taking control.")
+        self._suppress_pixels = True
+        self.release_realtime_source("ddp")
+
+    @serialized
     def push_external_ddp_frame(self, leds_250: Frame) -> None:
-        self._push_live_frame(leds_250, FrameSource("ddp", "ddp"), "ddp", "External DDP", 3.0)
+        check_frame_size(self._output, leds_250)
+        now = _packet_time()
+        gap = self._last_packet is None or now - self._last_packet >= _PIXEL_IDLE
+        self._last_packet = now
+        if gap:
+            self._suppress_pixels = False
+            if self._pixels:
+                self.release_realtime_source("ddp")
+        if self._suppress_pixels:
+            return
+        request = FrameSource("ddp", "ddp")
+        if not self.can_accept_source(request):
+            return
+        if self._pixels and self._control.external(self) is not self._pixels:
+            self._end_pixels()
+        if not self._pixels:
+            session = PixelSession(self)
+            try:
+                self._control.admit_external(session, [self])
+            except LayoutConflictError:
+                return
+            self._pixels = session
+        try:
+            self._push_live_frame(leds_250, request, "ddp", "External DDP", _PIXEL_IDLE)
+        finally:
+            if self._owner != "ddp":
+                self._end_pixels()
 
     def push_music_frame(self, leds_250: Frame, source: str | FrameSource = "sendspin",
                          *, priority: int | None = None, allow_when_off: bool = False,

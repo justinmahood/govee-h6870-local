@@ -58,8 +58,8 @@ class FrameSource:
             return {"mapper": 40, "designer": 30, "stream": 5}[self.override]
         if self.controller in ("live_sync", "destination") and self.kind == "sendspin":
             base = policy.get("sendspin_targets", policy.get("sendspin"))
-            # Explicit playback takes precedence over automatic subscriptions.
-            return None if base is None else base + (2 if self.target_id else 3)
+            # A selected destination outranks an armed effect on the same feed.
+            return None if base is None else base + (3 if self.controller == "destination" else 2)
         if self.kind not in policy or self.kind == "sendspin_targets":
             return None
         # Prefer unified rendering of the same input without crossing the next

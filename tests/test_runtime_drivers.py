@@ -251,7 +251,8 @@ class TestRuntimeDrivers(unittest.IsolatedAsyncioTestCase):
             try:
                 self.assertTrue(await asyncio.to_thread(entered.wait, 2))
                 # Driver construction must not hold the lock used by inventory readers.
-                self.assertEqual(await asyncio.wait_for(engine.snapshot(), 2), {"live_displays": [], "active_runs": []})
+                self.assertEqual(await asyncio.wait_for(engine.snapshot(), 2),
+                                 {"live_displays": [], "active_runs": [], "external_controls": []})
                 adding.cancel()
                 stopping = asyncio.create_task(engine.stop())
                 await asyncio.sleep(0)

@@ -7,6 +7,7 @@ from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from time import monotonic_ns
+from uuid import uuid4
 import math
 import threading
 import time
@@ -59,6 +60,8 @@ class _Session(FrameSession):
         self.playback = PlaybackSource(target_id, self.device_ids,
                                        all(len(pairs) == count for _, count, pairs in plan.routes), bound.settings)
         self.source = replace(source, playback=self.playback)
+        self.control_guard = uuid4().hex
+        self.on_off: Callable[[], None] | None = None
 
     @property
     def editable(self) -> bool:
@@ -66,7 +69,7 @@ class _Session(FrameSession):
 
     @property
     def required(self) -> bool:
-        return self._bound.program.audio == "required"
+        return self.source.controller == "destination" or self._bound.program.audio == "required"
 
     def update_inputs(self, provider: str | None, guard: str) -> dict:
         devices = [o.device for o in self._outputs]
@@ -96,6 +99,8 @@ class _Session(FrameSession):
             raise ValueError("Change music effects on their Sendspin destination")
         if not self.editable:
             raise ValueError("This playback does not accept animation edits")
+        if any(self._manager.control.external(o.device) for o in self._outputs):
+            raise LayoutConflictError("Take control before editing suspended playback")
         bound = self._plan.bind(effect, speed_mps=speed_mps, style=style)
         bound.validate_audio(self.subscription.provider if self.subscription else None)
         render = bound.program.animation
@@ -136,7 +141,7 @@ class _Session(FrameSession):
                          style: dict | None = None) -> None:
         # Compile outside the writer locks against the original, pinned geometry.
         bound = self._plan.bind(effect, speed_mps=speed_mps, origin_id=origin_id, style=style)
-        if bound.program.audio != "required":
+        if self.source.controller != "destination" and bound.program.audio != "required":
             raise ValueError("Choose a supported spatial music effect")
         with self._lock:
             self._timeline.set_program(bound.program)
@@ -150,10 +155,31 @@ class _Session(FrameSession):
             self._timeline.reset(keep_stream=True)
             return True
 
+    def control_view(self, exact: bool) -> dict:
+        # Called from device snapshots. Do not acquire a worker lock here.
+        allowed = exact and self._state in ("starting", "playing")
+        return {"mode": "external", "controller": self.source.kind, "execution": "wavefront",
+                "owner_target_id": self.source.target_id, "control_session_id": self.source.session_id,
+                "device_ids": [o.device.id for o in self._outputs],
+                "effect": self.playback.settings.effect, "phase": self._state,
+                "guard": self.control_guard if allowed else None,
+                "actions": ["take_control"] if allowed else []}
+
     def status(self) -> dict:
         with self._lock:
             settings = self.playback.settings
-            return {"state": self._state, "session_id": self.source.session_id,
+            state = self._state
+            extra = {}
+            if self.source.controller == "destination":
+                if state in ("starting", "playing"):
+                    extra["control"] = self.control_view(True)
+            elif state in ("starting", "playing"):
+                held = [o.device.id for o in self._outputs if self._manager.control.external(o.device)]
+                if held:
+                    extra["suspended_device_ids"] = held
+                    if len(held) == len(self._outputs):
+                        state = "suspended"
+            return {**extra, "state": state, "session_id": self.source.session_id,
                     "target_id": self.playback.target_id, "device_ids": [o.device.id for o in self._outputs],
                     "display_ids": [key for key, _ in self._plan.spans], "effect": settings.effect,
                     "audio_source": self.source.kind if self.source.controller != "direct" else None,
@@ -209,6 +235,9 @@ class _Session(FrameSession):
                 self._pause()
             elif self._state != "pausing":
                 if self._state == "waiting":
+                    if self.source.controller != "destination" and any(
+                            self._manager.control.external(o.device) for o in self._outputs):
+                        return reserved
                     # Fail the whole selection before waking its peers. The
                     # writer checks again under each device's lock on delivery.
                     for output in self._outputs:
@@ -247,6 +276,9 @@ class _Session(FrameSession):
             return self.status()
 
     def _pause(self) -> None:
+        if self.source.controller == "destination":
+            self._cancel()
+            return
         if not self.required:
             self._timeline.reset(next_tick=True)
             self._last_audio = None
@@ -275,6 +307,15 @@ class _Session(FrameSession):
                 for output in self._outputs:
                     output.pacer.stop()
                 self._publish("stopping")
+
+    def request_off(self, selected: frozenset[ManagedDevice]) -> threading.Event:
+        with self._lock:
+            if not self.done.is_set() and self._state != "stopping":
+                self._error = "A member was turned off"
+                self.request_stop(selected)
+                if self.on_off:
+                    self.on_off()
+            return self.done
 
     def request_stop(self, replacing: frozenset[ManagedDevice] = frozenset()) -> threading.Event:
         with self._lock:
@@ -345,6 +386,10 @@ class _Session(FrameSession):
                     self._cancel(f"Control changed on {device.name}")
                 return None
             output.revision, deadline = delivered
+            if deadline is None:
+                # Keep the original clock and expiry, without rendering or
+                # counting a delivery while another controller has this output.
+                return pacer.now() + .05
             pacer.fps = device.stream_fps
             with self._lock:
                 if output.failed:
@@ -362,7 +407,9 @@ class _Session(FrameSession):
         finally:
             try:
                 with device._state_lock:
-                    changed = device._closed or (output.revision != device._control_revision and device._owner != key)
+                    borrowed = self.source.controller != "destination" and self._manager.control.external(device)
+                    changed = device._closed or (not borrowed and output.revision != device._control_revision
+                                                 and device._owner != key)
                     # The replacement command will clear this lease on success
                     # or release it in its own cleanup if the write fails.
                     if not output.replacing:
@@ -422,7 +469,8 @@ class SpacePlayback:
 
     def start(self, source: FrameSource, selection: DisplaySelection | str | dict, revision: str,
               effect: str | TimedProgram, speed_mps: float | None, blackout_unselected: bool,
-              origin_id: str | None, style: dict | None = None, *, provider: str | None = None) -> dict:
+              origin_id: str | None, style: dict | None = None, *, provider: str | None = None,
+              on_off: Callable[[], None] | None = None) -> dict:
         key = source.session_id
         if not isinstance(revision, str) or not revision:
             raise ValueError("Provide the catalog revision")
@@ -435,10 +483,11 @@ class SpacePlayback:
         plan = self._spaces.compile(selection, revision)
         bound = plan.bind(effect, speed_mps=speed_mps, origin_id=origin_id, style=style)
         if source.controller != "direct":
-            if bound.program.audio != "required":
+            if source.controller == "live_sync" and bound.program.audio != "required":
                 raise ValueError("Choose a spatial music effect for Live Sync")
             bound = replace(bound, settings=replace(bound.settings, label=f"Sendspin · {effect}"))
-        bound.validate_audio(provider)
+        if source.controller != "destination" or bound.program.audio != "none":
+            bound.validate_audio(provider)
         # Even a partial selection writes a full device frame (black elsewhere).
         # Distinct Hue fixtures have independent writers on one shared Bridge.
         required = {device_id for device_id, _, _ in plan.routes}
@@ -461,6 +510,7 @@ class SpacePlayback:
             "space:" + selection if isinstance(selection, str) else None
         )
         session = _Session(self._spaces, source, plan, outputs, bound, provider, target)
+        session.on_off = on_off
         # Admission is atomic even if two plans passed preflight together.
         # No device locks, driver calls or worker joins under the registry lock.
         with self._lock:
@@ -470,6 +520,8 @@ class SpacePlayback:
             control = self._spaces.displays.manager.control
             if self._target_id is None:
                 control.register(session, [o.device for o in outputs], target, "playback")
+            else:
+                control.admit_external(session, devices_in_order)
             self._sessions[key] = session
             try:
                 return session.start()
