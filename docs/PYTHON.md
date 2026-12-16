@@ -4,7 +4,9 @@
 
 Use the runtime when your program needs to own the lights, displays and timing. To control an engine that's already running, use its [HTTP API](API.md). For a single frame without a runtime, see the [rendering example](ARCHITECTURE.md#rendering-and-outputs).
 
-[Devices and displays](#devices-and-displays) · [Audio](#supply-live-audio) · [Pixels](#supply-rgb-frames) · [Speech](#arm-the-speech-visualizer) · [Layouts](#inspect-a-layout-and-export-it-to-xlights) · [Presets](#manage-custom-presets) · [Events](#subscribe-to-state-updates)
+To extend the engine, [register your own driver](EXTENDING.md#add-a-driver) or [write a renderer](EXTENDING.md#write-a-2d-or-3d-effect) and [supply its frames](#supply-rgb-frames).
+
+[Virtual engine](#run-a-virtual-engine) · [Devices](#devices-and-displays) · [Displays](#play-one-display) · [Spaces](#save-a-space) · [Playback](#play-a-display-or-space) · [Audio](#supply-live-audio) · [Pixels](#supply-rgb-frames) · [Speech](#arm-the-speech-visualizer) · [Layouts](#inspect-a-layout-and-export-it-to-xlights) · [Presets](#manage-custom-presets) · [Events](#subscribe-to-state-updates)
 
 ## Run a virtual engine
 
@@ -45,7 +47,16 @@ async def main():
 asyncio.run(main())
 ```
 
-This example removes the temporary directory on exit. Use a stable [data directory](ARCHITECTURE.md#runtime-and-storage) for settings that should survive a restart.
+The example creates two virtual devices, `desk` and `shelf`. To try a snippet, paste it in place of the comment with the same indentation and run the script again. Start each example with a fresh run unless it refers to a previous snippet. The camera and speech examples also need the inputs described in those sections.
+
+| To work with | Use |
+| --- | --- |
+| One device by local ID | `engine.devices["desk"]` |
+| A device or complete display by full ID | `engine.display_target("device:desk")` or the returned `display_id` |
+| Any display, including a fixed layout | `engine.display_catalog()`, `compile_display()` and `start_display()` |
+| A space or temporary selection | `engine.space_catalog()`, `compile_space()` and `start_space()` |
+
+The temporary directory is removed on exit. Use a stable [data directory](ARCHITECTURE.md#runtime-and-storage) for settings that should survive a restart.
 
 ## Devices and displays
 
@@ -121,9 +132,9 @@ Use a pixel input to supply your own animation. It shares DDP and Art-Net's prio
 
 ```python
 async with engine.pixel_input() as pixels:
-    desk = next(t for t in pixels.targets() if t.id == "desk")
+    output = next(t for t in pixels.targets() if t.id == "desk")
     for level in range(0, 150, 5):
-        await pixels.push(desk, [(level, 20, 10)] * desk.pixel_count)
+        await pixels.push(output, [(level, 20, 10)] * output.pixel_count)
         await asyncio.sleep(0.05)
 ```
 
@@ -153,7 +164,7 @@ The lifetime defaults to 25 seconds and is clamped to 5–120 seconds. Unknown m
 
 ## Inspect a layout and export it to xLights
 
-Both device and display handles expose the current geometry without starting a calibration session or sending commands. The map includes the geometry source, LED coordinates rounded to four decimal places, and available camera metadata. For displays, the LEDs appear in member order, with a zero-based `strand_index` on each LED even for interleaved layouts. Changes to the returned dictionary stay local to the caller.
+Use the `tree` handle from [Devices and displays](#devices-and-displays), or set `tree = engine.devices["desk"]` for a single strand. Both device and display handles expose the current geometry without starting a calibration session or sending commands. The map includes the geometry source, LED coordinates rounded to four decimal places, and available camera metadata. For displays, the LEDs appear in member order, with a zero-based `strand_index` on each LED even for interleaved layouts. Changes to the returned dictionary stay local to the caller.
 
 ```python
 layout = await tree.map_info()
@@ -163,7 +174,7 @@ xml = await tree.export_xmodel()
 
 Save `xml` as a UTF-8 `.xmodel` file to import the layout into xLights. The exporter snapshots the original coordinates and name before building the XML, replacing characters that XML 1.0 disallows with the Unicode replacement character. Each call reads the target independently, so an edit between calls can change the exported layout.
 
-For a device with editable positions, use its current revision and the full point list in map order. The following example moves the first output on a compatible device.
+For an editable device, set `target` to its device handle and use its current revision and the full point list in map order. The following example moves the first output on a compatible device.
 
 ```python
 layout = await target.map_info()
@@ -200,15 +211,15 @@ plan.scatter([(255, 0, 0), (0, 0, 255)], frames)
 
 Use `save_display(values, revision=..., display_id=...)` to replace a saved definition or `delete_display(display_id, revision=...)` to remove it. Read the [display catalog](API.md#logical-displays) again after a conflict. A plan is an immutable snapshot and keeps no device handles.
 
-For a live multi-strand display, pass whole devices in physical order. Existing trees already appear in `catalog["items"]` with an `assembly` field. Reuse their IDs to preserve references and calibration.
+For a live multi-strand display, start a fresh run and pass whole devices in physical order. Existing trees already appear in `catalog["items"]` with an `assembly` field. Reuse their IDs to preserve references and calibration.
 
 ```python
 catalog = await engine.display_catalog()
-tree = await engine.save_display({
+assembly = await engine.save_display({
     "name": "Tree",
-    "assembly": {"device_ids": ["lower", "upper"], "arrangement": "stacked"},
+    "assembly": {"device_ids": ["desk", "shelf"], "arrangement": "stacked"},
 }, revision=catalog["revision"])
-plan = await engine.compile_display(tree["display_id"], revision=tree["revision"])
+plan = await engine.compile_display(assembly["display_id"], revision=assembly["revision"])
 ```
 
 ## Play one display
@@ -239,26 +250,26 @@ Use `effect="Bass Pulse", audio_source="sendspin"` to arm music playback instead
 
 ## Save a space
 
-With two registered virtual displays, save a named selection without measuring anything.
+Use the two automatic displays from the [virtual engine](#run-a-virtual-engine). Keep this block in place for the playback and music examples below.
 
 ```python
 catalog = await engine.space_catalog()
 saved = await engine.save_space({
-    "name": "Front yard",
-    "display_ids": ["device:tree", "device:strip"],
+    "name": "Office",
+    "display_ids": ["device:desk", "device:shelf"],
 }, revision=catalog["revision"])
 space_id = saved["space_id"]
 ```
 
-Pass `space_id=space_id` to `save_space` to replace the selection or use `await engine.delete_space(space_id, revision=saved["revision"])` to remove it. Read the [space catalog](API.md#spaces) again after a conflict. For a temporary selection use `compile_displays` without saving a space.
+Pass `space_id=space_id` to `save_space` to replace the selection or use `await engine.delete_space(space_id, revision=saved["revision"])` to remove it. Read the [space catalog](API.md#spaces) again after a conflict. For a temporary placement in meters, pass a selection to `compile_space`. Use `compile_displays` for the original local coordinates.
 
 Compile a saved space by ID or try an unsaved selection with optional placement. Both produce an immutable `SpacePlan` with the same routing interface as `DisplayPlan`.
 
 ```python
 plan = await engine.compile_space(space_id)
 draft = await engine.compile_space({
-    "display_ids": ["device:tree", "device:strip"],
-    "placements": {"device:tree": {"position": [-1, 0, 0], "scale": [0.7, 0.7, 2.1]}},
+    "display_ids": ["device:desk", "device:shelf"],
+    "placements": {"device:desk": {"position": [-1, 0, 0], "scale": [0.7, 0.7, 2.1]}},
 }, revision=plan.revision)
 geometry = draft.layout()
 clip = draft.preview("Wave · 1 m/s")
@@ -268,7 +279,7 @@ clip = draft.preview("Wave · 1 m/s")
 
 ## Play a display or space
 
-The following example sends live frames to the saved space for ten seconds. You can also pass a temporary selection such as `{"display_ids": ["device:tree"]}`. A single display needs no saved space. Use the same `effect` and `speed_mps` with `plan.preview` to test it in memory first.
+Insert this after [saving the space](#save-a-space) to send live frames to `desk` and `shelf` for ten seconds. You can also pass a temporary selection such as `{"display_ids": ["device:desk"]}`. A single display needs no saved space. Use the same `effect` and `speed_mps` with `plan.preview` to test it in memory first.
 
 ```python
 import asyncio
@@ -279,12 +290,12 @@ session = await engine.start_space(
 )
 try:
     await asyncio.sleep(10)
-    print(await engine.space_playback())
+    print(await engine.playback_status())
 finally:
-    await engine.stop_space(session["session_id"])
+    await engine.stop_playback(session["session_id"])
 ```
 
-Start returns while outputs connect. Check `state` for `playing` or `failed` and `frames` for per-device delivery counts. Start additional displays or spaces independently when they use different devices. The engine raises `LayoutConflictError` for an overlapping selection. Read `(await engine.playback_status()).get("sessions", [])` and match each `session_id`. The top-level fields show the most recently started active session or the last result when all have finished. The `recent` list holds up to eight terminal results. Stop waits for each worker to release its lease. A stale session ID cannot stop a newer run. Runtime shutdown stops playback too.
+`start_space` returns while outputs connect. The older `space_playback` and `stop_space` names are aliases for `playback_status` and `stop_playback`. Check `state` for `playing` or `failed` and `frames` for per-device delivery counts. Start additional displays or spaces independently when they use different devices. The engine raises `LayoutConflictError` for an overlapping selection. Read `(await engine.playback_status()).get("sessions", [])` and match each `session_id`. The top-level fields show the most recently started active session or the last result when all have finished. The `recent` list holds up to eight terminal results. Stop waits for each worker to release its lease. A stale session ID cannot stop a newer run. Runtime shutdown stops playback too.
 
 Inspect `plan.layout()["outputs"]` before starting a subset. If `selected` is less than `total` for any device, the engine rejects playback unless you explicitly pass `blackout_unselected=True`. That sends black to all unselected slots on the affected controllers. An unrelated controller receives no commands.
 
@@ -292,22 +303,24 @@ Inspect `plan.layout()["outputs"]` before starting a subset. If `selected` is le
 
 For independent producers, get target IDs from `await engine.music_catalog()`. Use `async with engine.target_audio_input(target_id, effect="Bass Pulse") as channel` and `await channel.push(audio)` for each live sample. Call `await channel.release()` when playback stops. The application server reserves inputs for published Music Assistant displays. Avoid opening a second producer on the same target.
 
-For the whole-engine producer, arm one display or a saved space with `audio_source="sendspin"`. A single producer supplies this shared input. If a Sendspin bridge is already running, use its channel and omit the `audio_input` block below. This example provides a test beat through the same public interface.
+For the whole-engine producer, arm one display or a saved space with `audio_source="sendspin"`. A single producer supplies this shared input. If a Sendspin bridge is already running, use its channel and omit the `audio_input` block below. Insert this after [saving the space](#save-a-space) to supply a test beat through the same public interface.
 
 ```python
+from govee_h6870_engine import AudioState
+
 catalog = await engine.space_catalog()
 music = await engine.start_space(
     space_id, revision=catalog["revision"], audio_source="sendspin",
-    effect="Bass Pulse", origin_id="device:tree", speed_mps=2,
+    effect="Bass Pulse", origin_id="device:desk", speed_mps=2,
 )
 try:
     async with engine.audio_input("sendspin") as channel:
         await channel.push(AudioState(playing=True, bass=1, album_colors=[(255, 110, 20)]))
         await asyncio.sleep(2)
         await channel.release()
-    print(await engine.space_playback())  # waiting for the next stream
+    print(await engine.playback_status())  # waiting for the next stream
 finally:
-    await engine.stop_space(music["session_id"])
+    await engine.stop_playback(music["session_id"])
 ```
 
 Use the selected display ID for `origin_id`, or omit it for the first display. Each device must allow Sendspin in Live Sync. The session waits without opening streams until audio arrives. Release restores the prior engine settings and clears beats in flight. Stop disarms the selection. Ordinary music routing continues for other devices throughout.

@@ -1,10 +1,13 @@
 # Wavefront Engine
 
-This Home Assistant app (formerly an add-on) runs the engine and Web UI. Use one engine per strand. To use a Govee strand, enable **LAN Control** in Govee Home and make sure the engine can reach the strand over the LAN.
+The app runs the engine and Web UI on your Home Assistant host. Use one engine for all the lights you want to coordinate. The [HACS integration](https://github.com/justinmahood/wavefront/blob/main/docs/HOME_ASSISTANT.md#install-the-integration) adds entities and actions and is optional.
 
-Start the add-on and select **Open Web UI**. Enable **Show in sidebar** to open it from **Wavefront**. For camera capture on a phone, use an HTTPS Home Assistant URL. In **Control → Music & External Sync**, switch each strand to **Off (Manual)** while capturing so automatic live inputs stay out of the way.
+1. Review the [network ports](#network-ports). Keep the app on a trusted LAN. The direct API accepts commands without a login.
+2. Select **Start → Open Web UI**. Enable **Show in sidebar** for quick access.
+3. For an H6870, enable **LAN Control** in Govee Home. Open **Setup → Add lights**, then **Discover LAN** or enter the [strand IP](#static-devices-example). If the Hue picker opens, choose **Other devices**. You can also [add a virtual tree](#virtual-device).
+4. Return to **Wavefront → Control**. Select the display, turn it on, choose **Effects → Wave** and tap **Play on lights**. For [camera mapping](https://github.com/justinmahood/wavefront/blob/main/docs/MAPPING.md), use an HTTPS Home Assistant URL on your phone and set each strand to **Off (Manual)** under **Setup → Advanced controls → Music & External Sync** while scanning.
 
-Install the [separate HACS integration](https://github.com/justinmahood/wavefront/blob/main/docs/HOME_ASSISTANT.md#install-the-integration) if you want Home Assistant entities and actions. Restart Home Assistant Core, add **Wavefront** under **Settings → Devices & services**, and enter `http://localhost:8099` for an engine on the same host. Use the engine's LAN address and port for a remote install.
+For automations, install the integration through HACS, restart Home Assistant Core and add **Wavefront** under **Settings → Devices & services**. Use `http://localhost:8099` for this app on the same host or the engine's LAN address and port for a remote install. [Review upgrade notes](https://github.com/justinmahood/wavefront/blob/main/docs/HOME_ASSISTANT.md#upgrading-an-existing-installation) before replacing an existing installation.
 
 ## Philips Hue
 
@@ -12,7 +15,7 @@ Install the [separate HACS integration](https://github.com/justinmahood/wavefron
 
 ## Configuration Options
 
-Set these options on the add-on's **Configuration** tab.
+Set these options on the app's **Configuration** tab.
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -35,15 +38,15 @@ Set these options on the add-on's **Configuration** tab.
 
 ### Virtual device
 
-To preview a strand without hardware, choose **Virtual RGB** under **Setup → Add lights**, then inspect the output under **Control**. To configure it here instead, supply a stable lowercase ID and 1–4096 pixels. Omit the IP address. Set `auto_discover: false` to skip startup discovery. Set `builtin_drivers: [virtual]` to disable the Govee driver entirely. If a saved or configured device needs a disabled driver, startup stops and preserves the inventory. Re-enable that driver to resume.
+Choose **Setup → Add lights → Virtual RGB**, enter a pixel count and choose **Add Device**. Under **Setup → Advanced controls**, select the virtual device to see the output strip. To configure it here instead, supply a stable lowercase ID and 1–4096 pixels. Omit the IP address. Set `auto_discover: false` to skip startup discovery. Set `builtin_drivers: [virtual]` to disable the Govee driver entirely. If a saved or configured device needs a disabled driver, startup stops and preserves the inventory. Re-enable that driver to resume.
 
-~~~yaml
+```yaml
 devices:
   - driver: virtual
     device_id: demo
     pixel_count: 37
     name: Desk
-~~~
+```
 
 ### Static devices example
 
@@ -60,7 +63,7 @@ devices:
 
 ## Network Ports
 
-The add-on uses host networking. Keep these ports on a trusted LAN. The engine's direct HTTP and WebSocket listeners have no built-in authentication.
+The app uses host networking. Keep these ports on a trusted LAN. The engine's direct HTTP and WebSocket listeners have no built-in authentication.
 
 | Port | Protocol | Purpose |
 | --- | --- | --- |
@@ -76,21 +79,24 @@ If another service on your host already occupies TCP port `80`, set `wled_port: 
 
 ## Music Assistant and external sync
 
-Choose a mode under **Control → Music & External Sync** for each strand. Home Assistant calls this setting **Live Sync Priority**. Explicit commands through the API still work in every mode.
+Choose a mode under **Setup → Advanced controls → Music & External Sync** for each strand. Home Assistant calls this setting **Live Sync Priority**. Explicit commands through the API still work in every mode.
 
 | Mode | Behavior |
 | --- | --- |
 | **Off (Manual)** | Blocks automatic takeover by Sendspin, DDP, Art-Net, and WLED AudioSync. |
+| **Displays & spaces only** | Allows targeted Sendspin and manually armed selections. Blocks automatic whole-engine music and external pixel and AudioSync streams. |
 | **Sendspin (Clock + Art)** | Gives Sendspin priority. DDP, Art-Net, and WLED AudioSync can drive the strand when higher-priority sources are idle. |
 | **WLED Sync / DDP** | Blocks Sendspin from driving the strand. DDP and Art-Net take priority over WLED AudioSync. |
 
 ### Sendspin
 
-**Playback → Music Assistant** lists individual display and space clients. Link the destination to a speaker in Music Assistant. Each has its own pairing token, identity and effect. Use **Displays & spaces only** on a device to allow targeted Sendspin without enabling whole-engine music or external pixel streams. The original client remains available with the configured `sendspin_name`. For that client, use these steps.
+For a display or space, open **Setup → Music Assistant**, expand its name, check **Show in Music Assistant** and save. Use **Show pairing token** if prompted. Link the destination to a speaker in Music Assistant. Each has its own pairing, identity and effect. See [music setup](https://github.com/justinmahood/wavefront/blob/main/docs/USER_GUIDE.md#sync-a-display-or-space-to-music).
 
-1. Select **Sendspin (Clock + Art)**.
-2. Copy the `SP:...` token from **Control** and paste it into Music Assistant. Keep the token private.
-3. If needed, click **Reconnect** and group **Christmas Tree Lights** with your speakers. Use **Sendspin Sync Offset** to adjust the timing.
+For the original whole-engine client, including Talking Tree, use the configured `sendspin_name`.
+
+1. Open **Setup → Advanced controls**. Select **Sendspin (Clock + Art)** under **Music & External Sync** on each participating device.
+2. Copy the `SP:...` token from that panel and paste it into Music Assistant. Keep the token private.
+3. If needed, click **Reconnect** and group **Christmas Tree Lights** with your speakers. Use **Sync Offset** to adjust the timing.
 
 If Music Assistant is on another host, set `sendspin_url` to `ws://<MA_HOST>:8927/sendspin`. The default URL uses the engine host's loopback address.
 

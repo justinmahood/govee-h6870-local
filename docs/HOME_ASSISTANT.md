@@ -2,15 +2,20 @@
 
 [Documentation](README.md) / Home Assistant
 
-The engine controls the lights and serves the Web UI. The integration adds entities and actions to Home Assistant. It uses HTTP for commands and WebSockets for updates. If the engine is already running, skip to [installing the integration](#install-the-integration).
+The **Wavefront Engine app** runs the lights and serves the Web UI. The **Wavefront integration** connects Home Assistant Core to an engine over HTTP and WebSockets. You can use the Web UI on its own. If you already have an engine, [install the integration](#install-the-integration) and point it at that engine.
+
+[Install](#install-the-engine) · [Engine URL](#choose-the-engine-url) · [Entities](#entities) · [Actions](#actions) · [Talking Tree](#talking-tree)
 
 ## Upgrading an existing installation
 
 [Back up the engine app and its data](INVENTORY.md) before upgrading. Wavefront imports devices, displays and spaces into SQLite on first start. The original JSON files are retained for recovery.
 
-If you installed Govee H6870 Local or Wavefront before the repository moved, keep your installed app, HACS entry and integration. Wavefront retains the app slug, the `govee_h6870` integration domain and your entity identifiers. Existing entries may still show their previous names.
+Update the engine and integration together and restart Home Assistant Core. Check which of these changes applies to your installation.
 
-Keep the original repository URL in the Home Assistant app store. GitHub redirects it to Wavefront. [Supervisor derives the repository ID from that URL](https://github.com/home-assistant/supervisor/blob/main/supervisor/store/repository.py), so adding the new URL alongside the old one can show a second copy of the app. Use the links below for new installations.
+- **Repository rename.** Keep the installed app, HACS entry and integration, even if they still say Govee H6870 Local. The app slug and `govee_h6870` domain are unchanged. Keep the original app store repository URL. GitHub redirects it to Wavefront, and [Supervisor derives the repository ID from the URL](https://github.com/home-assistant/supervisor/blob/main/supervisor/store/repository.py). Adding both URLs can show two copies of the app.
+- **Older group or assembly IDs.** Configured displays now use `display:<id>`. If you're migrating from older IDs, reselect displays in spaces, review Sendspin pairings and pulse origins, and update dashboards and automations that referred to the retired entities. Joint maps bound to an old ID require a new capture. Individual hardware identifiers stay the same. [Reclaim a suffixed entity ID](#reclaim-an-entity-id-after-replacing-a-display) only after identifying the retired display.
+- **Hue areas.** The engine can reuse your Bridge pairing. [Choose individual lights again](HUE.md#upgrading-from-an-area) and repair affected layouts and music destinations.
+- **Older Virtual WLED installations.** [Preserve the existing MAC](ARCHITECTURE.md#virtual-wled) before upgrading if you need to keep the WLED integration paired.
 
 ## Install the engine
 
@@ -18,7 +23,7 @@ Keep the original repository URL in the Home Assistant app store. GitHub redirec
 
 1. [Add the repository](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjustinmahood%2Fwavefront) to the app store. To add it manually, open **Settings → Apps**, open the app store and choose **⋮ → Repositories**. Older versions call [apps](https://www.home-assistant.io/docs/apps-and-integrations/) add-ons.
 2. Paste `https://github.com/justinmahood/wavefront` if adding manually. Install **Wavefront Engine**. Review the [app options and ports](../addon_h6870_engine/DOCS.md) and leave the API on 8099 for Ingress.
-3. Select **Start**, then **Open Web UI**. The app opens on **Control**. Choose **Setup → Add lights** to [connect a strand](USER_GUIDE.md#connect-an-h6870) or [create a virtual device](../addon_h6870_engine/DOCS.md#virtual-device). Confirm you can set a solid color in the Web UI before proceeding.
+3. Select **Start**, then **Open Web UI**. The app opens on **Control**. Choose **Setup → Add lights** to [connect a strand](USER_GUIDE.md#connect-an-h6870), [choose paired Hue lights](HUE.md#home-assistant-app) or [create a virtual device](USER_GUIDE.md#add-a-virtual-tree). Turn it on and try **Control → Color → Set color** before proceeding.
 
 ### Home Assistant Container or a separate host
 
@@ -43,21 +48,21 @@ Inside an isolated container, `localhost` refers to that container. If the same 
 
 ## Entities
 
-A live display can be a device, a tree built from several strands, or a saved layout covering all outputs of its devices. Each gets one light, speed, palette, music visualizer, live sync priority and stop controls. Individual devices keep their own tuning and diagnostic entities. Partial layouts, maps with missing lights and spaces have no direct light entity.
+The integration creates a light for each device and each complete display in the engine's [live inventory](API.md#websocket-events). A display is complete when it includes every output of each device it uses. A tree assembled from two strands gives you **three light entities**. You can control the whole tree or each strand separately. The same applies to a saved layout containing two Hue bulbs.
 
-Upgrade the integration and engine together, then restart Home Assistant Core. Configured displays use `display:<id>` across Wavefront. Earlier destination IDs are not translated. Re-select displays in spaces, review Sendspin pairings and pulse origins, and update any automation or dashboard referencing a previous assembled light. Joint maps bound to an old ID need a new capture. Individual hardware identifiers stay the same.
-
-| Domain | Entities and controls |
+| Where to look | Available controls |
 | --- | --- |
-| `light` | Power, brightness, RGB, white temperature (2000–9000 K), and an effect picker with built-in streams, saved stream presets, and favorite scenes. |
-| `select` | Palette, full onboard scene catalog, music visualizer, and live sync priority. |
-| `number` | Effect Speed (0–100), Stream FPS (10–50 in Home Assistant), Sensitivity (10–300%), Smoothing (0–95%), and Sendspin Sync Offset (−500 to 2000 ms). The engine caps FPS at its configured maximum. |
-| `button` | Stop Effect, Discover Devices (available when a driver supports discovery), and Reconnect Sendspin. |
-| `sensor` | Active Mode, Live Sync Status, DDP Stream FPS, and 3D Geometry Map. |
+| Each device and complete display | A light with power, brightness, RGB and supported effects. Effect Speed (0–100), Palette, Music Visualizer, Live Sync Priority and Stop Effect. |
+| Individual devices | Stream FPS (10–50, subject to the engine cap), Sensitivity (10–300%) and Smoothing (0–95%). Sensors for Active Mode, Live Sync Status, DDP Stream FPS and 3D Geometry Map. |
+| H6870 | White temperature (2000–9000 K) and favorite scenes on the light. The strand also has **Built-in Scene (All 161)**. Assemblies expose white only when every member shares a supported range. |
+| Engine hub | Discover Devices when a driver supports discovery, Reconnect Sendspin and Sendspin Sync Offset (−500 to 2000 ms) |
+| Partial layouts, layouts with missing lights and spaces | These have no additional light entity. Use [Wavefront playback](USER_GUIDE.md#play-on-lights) for spaces and partial layouts. [Repair missing outputs](USER_GUIDE.md#choose-individual-pixels-or-make-a-fixed-copy) before playing a layout. |
 
-Drivers without status readback report the engine’s requested state. A virtual light reports the engine's power, brightness and RGB values immediately. It has no white temperature or onboard scene selector. A display exposes white temperature only when every member supports a shared range. Streaming effects work on both virtual and physical lights.
+**Stop Effect** returns a strand to its last solid RGB or white setting. Under **Live Sync Priority**, choose **Displays & spaces only** to let a device follow targeted music or **Off (Manual)** to block automatic inputs on the device. An assembly's setting only controls music for that assembly. Explicit speech and calibration still work.
 
-On an H6870, the light's effect picker includes favorite onboard scenes. Use **Built-in Scene (All 161)** to browse the full catalog. **Stop Effect** returns the strand to its last solid RGB or white setting. Select **Off (Manual)** under **Live Sync Priority** on a strand to block automatic music, including music from an assembled display, and external pixel senders. The setting on an assembled display only controls music for that display. Explicit speech and calibration still work.
+### Check which state the light reports
+
+A virtual light immediately reports the engine's requested power, brightness and RGB. For [Hue](HUE.md#behavior-and-limits), the Bridge supplies idle readings. For an H6870, compare the controller reply with the engine's requested state.
 
 The H6870 light shows power, brightness, RGB, and white temperature from the strand's last LAN status reply. A change made in the Govee app appears after the next successful poll. After a light command, the engine requests a fresh reading. The light's `last_seen` attribute shows the latest reply timestamp delivered to Home Assistant. Idle polls refresh the timestamp in the engine's REST API without sending entity updates. Its `engine_mode`, `engine_power`, and `engine_brightness_pct` attributes show what the engine requested. The Active Mode sensor also reports the engine's mode.
 
@@ -73,7 +78,7 @@ If Home Assistant adds a suffix such as `light.megatree_2`, open **Settings → 
 
 ## Actions
 
-Use **Developer tools → Actions** to test a single action before adding it to an automation. Replace the sample entity IDs with your own.
+Use **Developer tools → Actions** to test a single action before adding it to an automation. Replace the sample entity IDs with your own. Start with an explicit target. Omitting it can affect all compatible lights.
 
 | Action | Use |
 | --- | --- |
@@ -85,7 +90,7 @@ Use **Developer tools → Actions** to test a single action before adding it to 
 
 ### Talking Tree
 
-[Pair the engine with Music Assistant](../addon_h6870_engine/DOCS.md#sendspin), then choose a speaker or Music Assistant sync group whose audio reaches the engine through Sendspin. The Home Assistant action can play speech even when the engine runs outside the add-on. The add-on’s **Talk** controls use the [Supervisor adapter](API.md#speech-controls) to list speakers and voices. Refresh keeps valid speaker and voice selections and preserves unsaved mood and chime changes.
+[Pair the original whole-engine client with Music Assistant](../addon_h6870_engine/DOCS.md#sendspin), then choose a speaker or Music Assistant sync group whose audio reaches the engine through Sendspin. The Home Assistant action can play speech even when the engine runs outside the app. The app’s **Setup → Advanced controls → Make the Tree Talk** controls use the [Supervisor adapter](API.md#speech-controls) to list speakers and voices. Refresh keeps valid speaker and voice selections and preserves unsaved mood and chime changes.
 
 ```yaml
 action: govee_h6870.speak
@@ -121,6 +126,14 @@ data:
   scene: "Christmas Stripe B"
   speed: 55
   colors: ["#0080FF", "#FF00C0", "#FFFFFF"]
+```
+
+To end a scene or direct stream on that light, use the same target.
+
+```yaml
+action: govee_h6870.stop_effect
+target:
+  entity_id: light.christmas_tree
 ```
 
 ## Troubleshooting

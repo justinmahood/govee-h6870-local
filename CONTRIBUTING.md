@@ -2,6 +2,14 @@
 
 Develop each feature on a branch and merge it into `main` through a pull request.
 
+Start with the [architecture overview](docs/ARCHITECTURE.md) for package boundaries or the [documentation index](docs/README.md) for user guides.
+
+To [add a driver](docs/EXTENDING.md#add-a-driver) or [write a 2D or 3D effect](docs/EXTENDING.md#write-a-2d-or-3d-effect), start with the [hardware-free examples](docs/EXTENDING.md#try-the-python-examples). The guide covers output mapping, registration and previewing a new effect in Control.
+
+## Check a documentation change
+
+Use the [standalone demo](docs/STANDALONE.md#try-a-virtual-tree) to follow a guide without hardware. The [API walkthrough](docs/API.md#try-the-api-without-hardware) checks the RGB values the engine sends to that same tree. For a change to playback across displays, [add a virtual lamp](docs/USER_GUIDE.md#try-it-on-the-virtual-tree) and check the time it takes the wave to reach it.
+
 ## Release checks
 
 For an application release, use the same version in `pyproject.toml`, `govee_h6870/__init__.py`, `addon_h6870_engine/config.yaml` and `custom_components/govee_h6870/manifest.json`. Refresh `uv.lock` with `uv lock`. The five libraries in `packages/` have independent versions.
@@ -12,16 +20,17 @@ For the app image, a staged checkout supplies the source. Supervisor's app-only 
 
 ## Development workspace
 
-From a checkout with uv and Python 3.12 or newer, run
+From a checkout with uv, Python 3.12 or newer and Node.js, run the application checks below. The [workflow](.github/workflows/release-checks.yml) uses Python 3.14 and Node.js 22 and runs the Home Assistant Core tests in a separate job.
 
 ```bash
-uv sync --locked --all-packages
-uv run --locked --all-packages pytest
-uv run --locked --all-packages ./scripts/check_packages.sh
+uv sync --locked --all-packages --extra hue
+.venv/bin/python -m pytest -q --ignore=tests/test_ha_health.py
+node --test tests/test_*.js
+uv run --no-sync ./scripts/check_packages.sh
 ```
 
 If your default interpreter is Python 3.11, select a newer one with
-`uv sync --locked --all-packages --python 3.12`.
+`uv sync --locked --all-packages --extra hue --python 3.12`.
 
 The workspace installs all six distributions in editable mode.
 The development group includes the server extra and test and build tools. The lock covers

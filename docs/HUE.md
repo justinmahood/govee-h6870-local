@@ -2,26 +2,17 @@
 
 [Documentation](README.md) / Philips Hue
 
-Pair the Bridge once. Then choose **Setup → Add lights** in Wavefront to select color bulbs and single-channel strips by name. You can start with one lamp and build up to a display or a space that also includes your tree. Pairing and listing lights leave light states unchanged.
+**Experimental.** Wavefront controls individual color bulbs and single-channel strips through a Hue Bridge. Each light is one RGB point. You can [combine Hue lamps and Govee pixels](USER_GUIDE.md#combine-govee-and-hue) in one virtual display or keep them separate in a shared space.
 
-## Choose individual lights
+1. [Pair the Bridge](#pair-once) from a trusted computer.
+2. [Transfer the pairing to the Home Assistant app](#home-assistant-app) or [start the standalone server](#start-a-hue-only-test).
+3. [Choose lights by name](#choose-individual-lights). Pairing and listing lights leave their current state unchanged.
 
-1. Open **Setup → Add lights**. A paired Bridge shows eligible Philips Hue lights. Search by name. Lights already added are marked **Added**.
-2. Tap the lights you want. Leave them separate for individual point displays. To create one display, tap them in spatial order, check **Combine into one display** and enter a name. Wavefront starts with a simple row in the order you tapped.
-3. Choose **Add lights** or **Create display**. Use **Setup → Your displays** to edit the layout. You can [combine lights later](USER_GUIDE.md#build-a-display) or use **New space** to coordinate several displays.
-4. Test a solid color at low brightness, then try a slow animation. Only the participating lights should change. New Hue lights accept directed Sendspin playback for their displays and spaces. To change automatic input, open **Setup → Advanced controls**.
-
-Each selected light is a point with one RGB value. The picker requires dimming, color and a verified single-channel streaming service. Lights with conflicting device references and multi-segment strips are excluded. The [standalone client](../packages/hue-control/README.md) can also list and control static lights.
-
-## Upgrading from an area
-
-The paired server reuses your key. The old `area-id` file and `H6870_HUE_AREA_ID` setting no longer select lights. On first import Wavefront leaves the original JSON files untouched and saves the upgraded inventory in `inventory.sqlite3`. It retires whole-area devices, removes their direct references from displays and spaces, and drops displays with no members and spaces with fewer than two displays.
-
-Choose lights again in Setup. Wavefront leaves saved displays alone. A saved display that used old area outputs will show missing lights until you replace them. Recreate any affected Music Assistant destinations. Existing Hue app areas stay on the Bridge.
+Already paired using a whole Entertainment area? [Read the migration notes](#upgrading-from-an-area) before restarting the engine.
 
 ## Pair once
 
-If the app already has a pairing in `/data/hue`, skip pairing and import. For a new installation, follow the [standalone installation](STANDALONE.md#install-from-a-checkout) on a trusted computer on the same network. With the virtual environment active, run `python -m pip install ".[server,hue]"` in the checkout.
+If the Home Assistant app already has a pairing in `/data/hue`, go to [Choose individual lights](#choose-individual-lights). For a new installation, follow the [standalone installation](STANDALONE.md#install-from-a-checkout) on a trusted computer on the same network. With the virtual environment active, run `python -m pip install ".[server,hue]"` in the checkout.
 
 Find the Bridge IPv4 address in the Hue app or router. Verify it before the first connection, which pins the Bridge certificate. Press the Bridge link button, then run this command with the actual address.
 
@@ -35,33 +26,52 @@ The default pairing file is `~/.config/govee-h6870/hue-pairing.json`. Keep it an
 
 1. Stop Wavefront before transferring credentials. Under `addon_configs`, locate the folder ending in `_govee_h6870_engine`. For a local install this is `local_govee_h6870_engine`.
 2. Create a private directory called `.hue-provision` inside it. Copy just `hue-pairing.json` there. Keep keys out of the app options.
-3. Start Wavefront. The app imports the key once into `/data/hue`. Open **Setup → Add lights** to verify that you can see the lights. Remove the transfer directory from the configuration share.
+3. Start Wavefront. The app imports the key once into `/data/hue`. Open **Setup → Add lights** to [select lights](#choose-individual-lights). Remove the transfer directory from the configuration share.
 
 A later transfer cannot replace a saved pairing. If the saved pairing is damaged, restore the app backup.
 
 ## Start a Hue-only test
 
-Use a fresh data directory on a trusted network. The direct server accepts unauthenticated commands. This example disables automatic inputs and listens locally.
+Use a fresh data directory on a trusted network. The direct server accepts unauthenticated commands. Stop any running demo server. In a POSIX shell, run the following commands from the checkout. They disable the built-in Govee and virtual drivers, leave the paired Hue driver available and bind the UI to this computer.
 
 ```sh
 unset H6870_IP GOVEE_H6870_IP H6870_HUE_AREA_ID H6870_HUE_LIGHT_IDS
 export H6870_HUE_PAIRING_FILE="$HOME/.config/govee-h6870/hue-pairing.json"
-govee-h6870-server --host 127.0.0.1 --config ./hue-test/options.json \
-  --data-dir ./hue-test --builtin-drivers none --no-sendspin --no-wled \
+govee-h6870-server --host 127.0.0.1 \
+  --data-dir ./hue-test --builtin-drivers none --no-discover --no-sendspin --no-wled \
   --ddp-port 0 --artnet-port 0
 ```
 
-Open [the local UI](http://127.0.0.1:8099) and [select lights](#choose-individual-lights). To mix devices, omit `--builtin-drivers none`. Enable external inputs when you're ready to let them drive the lights.
+Open [the local UI](http://127.0.0.1:8099) and [select lights](#choose-individual-lights). For a mixed installation, set `H6870_HUE_PAIRING_FILE` in the environment of your [usual standalone server](STANDALONE.md#connect-a-physical-strand), keep its existing data directory and omit `--builtin-drivers none`. Select lights again if you used a different directory for testing. The server needs the pairing file on every launch.
 
 For unattended installations, `python -m govee_h6870.hue_control fixtures` lists light IDs and capabilities. An optional comma-separated `H6870_HUE_LIGHT_IDS` or one ID per line in a provisioned `light-ids` file limits the available lights and enables automatic registration during discovery. Remove saved devices before excluding them from that list. For Python embedding, use [`register_hue_fixtures`](../govee_h6870/hue.py).
 
+## Choose individual lights
+
+1. Open **Setup → Add lights**. A paired Bridge shows eligible Philips Hue lights. Use the search field when it appears. Lights already added are marked **Added**.
+2. Tap the lights you want. Leave them separate for individual point displays. To create one display, tap them in spatial order, check **Combine into one display** and enter a name. Wavefront starts with a simple row in the order you tapped.
+3. Check the light count on the **Add** button and tap it, or choose **Create display**. For a combined row, choose **Setup → Your displays → Edit** to change its [fixed layout](USER_GUIDE.md#choose-individual-pixels-or-make-a-fixed-copy). You can [combine lights later](USER_GUIDE.md#build-a-display) or use **New space** to coordinate several displays.
+4. Test a solid color at low brightness, then try a slow animation. Only the participating lights should change. New Hue lights default to **Displays & spaces only** for [Sendspin](USER_GUIDE.md#sync-a-display-or-space-to-music). To change automatic input, open **Setup → Advanced controls**.
+
+Each selected light is a point with one RGB value. The picker requires dimming, color and a verified single-channel streaming service. Lights with conflicting device references and multi-segment strips are excluded. The [standalone client](../packages/hue-control/README.md) can also list and control static lights.
+
+## Upgrading from an area
+
+The paired server reuses your key. The old `area-id` file and `H6870_HUE_AREA_ID` setting no longer select lights. On [first import](INVENTORY.md), Wavefront leaves the original JSON files untouched and saves the upgraded inventory in `inventory.sqlite3`. It retires whole-area devices, removes their direct references from assemblies and spaces, and drops empty assemblies and spaces with fewer than two displays.
+
+Choose lights again in Setup. Fixed layouts keep their saved points. If they used old area outputs, [replace the missing lights](USER_GUIDE.md#choose-individual-pixels-or-make-a-fixed-copy) in the display editor. Recreate any affected Music Assistant destinations. Existing Hue app areas stay on the Bridge.
+
 ## Behavior and limits
+
+### Starting a stream
 
 Power, brightness and solid color use local HTTPS. Starting an animation or live input can take a few seconds. Wavefront checks whether another controller is streaming, then borrows an idle Entertainment area only if the exact lights and channels match. Otherwise it creates a temporary area named `Wavefront …`. The Bridge decides which combinations it can stream. All participating Hue lights share one connection. Changes to the active set can briefly reconnect the other Hue lights. If the Bridge refuses to include a new display, Wavefront tries to reopen the previous set. If recovery also fails, check **Setup → Playback** before restarting the affected displays.
 
 With the tested Hue streaming library (0.7.0), Wavefront ends playback by sending the saved colors to the departing lights for about a quarter second. This keeps a bulb from holding the last animation frame when the Bridge already shows the requested color in its cache. Wavefront then paces direct restoration commands separately from the animation stream. It retries a rate-limited light command up to twice, checking each time that the light is still available for direct control.
 
 The driver removes its own temporary area on normal shutdown. It leaves externally edited areas alone. A crash or lost create response can leave an idle area. Inspect it in the Hue app before removing it.
+
+### State and restoration
 
 Wavefront reads the Bridge when it starts and checks idle lights about every two seconds. Switch a light or change its brightness in the Hue app and Wavefront follows. Color swatches approximate the Bridge’s color in RGB. Reachability reflects the Bridge’s ability to report an idle light, so a physically disconnected bulb can still show its last state. If the Bridge is offline, other displays can start and Hue reads resume automatically when it returns.
 

@@ -1,12 +1,14 @@
-# Spatial lighting roadmap
+# Spatial lighting and playback
 
 [Documentation](README.md) / Spatial lighting
 
-The engine owns the positions that effects sample. A driver tells it which outputs it can address, how to reach them and, when available, their initial coordinates. Changing a space layout must never rearrange a vendor's configuration.
+For hands-on setup, [map your lights](MAPPING.md) or [arrange a space](USER_GUIDE.md#arrange-a-space). This reference explains how the engine turns the layout into frames. See the [roadmap](ROADMAP.md) for planned work.
+
+A [driver](EXTENDING.md#give-the-lights-positions) tells the engine which outputs it can address, how to reach them and, when available, their initial coordinates. Wavefront stores the positions used by [2D and 3D effects](EXTENDING.md#write-a-2d-or-3d-effect) separately from the vendor configuration.
 
 ## Start with a single display
 
-Place individual Hue lights in the [visual editor](USER_GUIDE.md#place-individual-lights) or through the [layout API](API.md#display-geometry). Then [build a display](USER_GUIDE.md#build-a-display) from the lights you want to [play together](USER_GUIDE.md#play-on-lights). Other drivers can opt in by supplying stable output IDs. A position belongs to the physical output, even when two bulbs have identical default coordinates. Editing a position leaves color, power and transport settings alone.
+Place individual Hue lights in the [visual editor](MAPPING.md#place-individual-lights) or through the [layout API](API.md#display-geometry). Then [build a display](USER_GUIDE.md#build-a-display) from the lights you want to [play together](USER_GUIDE.md#play-on-lights). Other drivers can opt in by supplying stable output IDs. A position belongs to the physical output, even when two bulbs have identical default coordinates. Editing a position leaves color, power and transport settings alone.
 
 The engine keeps local coordinates in the existing rendering convention. X runs left to right and Y runs back to front, both from −1 to 1. Height Z spans 0 to 1. These are relative coordinates. A camera scan and a Hue light have independent origins and scales until someone places them in a common space.
 
@@ -23,7 +25,7 @@ The [display catalog](API.md#logical-displays) separates geometry from connectio
 
 ## Delivery order
 
-Each increment should be usable on its own. Keep the default behavior for installations that have never edited a layout.
+The first five increments are available. [Phone scans](MAPPING.md) are available too. Work on calibration accuracy and model import continues. These checks describe what each increment should preserve.
 
 | Increment | What someone can do | Acceptance check |
 | --- | --- | --- |
@@ -36,7 +38,7 @@ Each increment should be usable on its own. Keep the default behavior for instal
 
 ## How layouts survive changes
 
-Each device has an automatic display. A display built from whole devices follows their arrangement, including new joint scans. You can include a driver without stable output IDs as a whole device. Its individual channels cannot be copied to a fixed layout. A display cannot share a selection with its own members or a copy using the same lights. Named displays copy their own positions when created. Later edits to a device or assembly leave those copies intact. A Hue output follows its light UUID through renaming and channel reordering. A virtual or H6870 strand uses its registered identity, logical length and slot before reversal. H6870 includes a hardware ID when available. A strand registered without one cannot distinguish identical replacements at the same registration. The controller still averages its seven paired LED addresses.
+Each device has an automatic display. A display built from whole devices follows their arrangement, including new joint scans. You can include a driver without stable output IDs as a whole device. Its individual channels cannot be copied to a fixed layout. A display cannot share a selection with its own members or a copy using the same lights. Fixed layouts copy positions when created. Later edits to a device or assembly leave those copies intact. A Hue output follows its light UUID through renaming and channel reordering. A virtual or H6870 strand uses its registered identity, logical length and slot before reversal. H6870 includes a hardware ID when available. A strand registered without one cannot distinguish identical replacements at the same registration. The controller still averages its seven paired LED addresses.
 
 The [routing plan](PYTHON.md#bind-a-logical-display) resolves opaque output IDs to logical frame slots. A missing output stays visible for repair. An overlap blocks compilation. Effect previews render in memory. You can [try a selection](USER_GUIDE.md#arrange-a-space) or save [a space](API.md#spaces) before placing any of its displays. A space groups independent displays. Combining strands into one tree instead gives them a single local map and identity.
 
@@ -50,9 +52,11 @@ The initial fit assumes upright, stationary displays. It estimates bottom-center
 
 Each space has its own meter coordinates and no required walls or bounds. A display can have different placements in different spaces. Unplaced displays start in a centered row, 2.5 m apart in selection order. An individual point starts at 1 m elevation and a larger display starts at ground level. These are preview defaults. Explicit placements follow their display IDs as the selection changes.
 
-The [transform](API.md#place-and-preview-displays) anchors the center of the local X/Y bounding box at its lowest Z. The renderer scales along local axes, applies right-handed rotations around X, Y and Z in that order, then moves the anchor to the requested position. A point lands exactly at its position. Scaling a scan or moving a tree leaves its source map and output order intact.
+The [transform](API.md#place-and-preview-displays) anchors the center of the local X/Y bounding box at its lowest Z. The renderer scales along local axes, optionally mirrors Y for a surveyed layout, applies right-handed rotations around X, Y and Z in that order, then moves the anchor to the requested position. A point lands exactly at its position. Scaling a scan or moving a tree leaves its source map and output order intact.
 
 One compiled set of points feeds the effect across all selected displays. The wave travels along positive X, repeating every four meters. It defaults to one meter per second. [Playback](PYTHON.md#play-a-display-or-space) accepts a saved space or a temporary selection of one or more displays.
+
+### Playback sessions
 
 The engine checks for conflicts using the devices in each compiled route. Separate displays and spaces can play at once if their routes use different devices. Each animation has its own clock and failure handling. A partial strand still receives a full frame, so it needs exclusive use of the strand.
 
@@ -61,6 +65,8 @@ Playback freezes the plan at start. Each output requests the current animation t
 Changing the layout takes effect on the next start. Reversing a route, losing an output or manually taking control ends the session. The engine attempts to restore its previous power, color or effect on the devices it still owns. It cannot reconstruct individual bulb colors last set by another app. Drivers that fail to acquire an idle output without changing it can raise `StreamUnavailableError` to suppress restoration commands.
 
 ## Music in shared coordinates
+
+**Wave and Bass Pulse use different distances.** With a tree anchored at (0, 0, 0) and a lamp at (3, 4, 0), Wave travels three meters along X to reach the lamp from the tree's center. Bass Pulse starts at the tree's base and travels five meters to the same lamp. At 1 m/s the delays are three seconds and five seconds respectively.
 
 With [Sendspin sync](USER_GUIDE.md#sync-a-display-or-space-to-music), one beat can reach lights at different times. Bass Pulse uses the selected display's placement anchor as its origin. Each sample's delay is the three-dimensional distance to that anchor divided by the selected speed. Lights the same distance away share the same phase across controllers. The renderer timestamps incoming beats before the outputs request frames, so a delayed device joins a pulse already in flight. It stores at most 512 recent beats. Very long travel times can outlast this history.
 

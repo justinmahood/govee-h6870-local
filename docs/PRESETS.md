@@ -2,19 +2,31 @@
 
 [Documentation](README.md) / Designer
 
-Open **Create → Open Effect Designer** to build an effect from layers, preview it with synthetic or live audio, and import or export it as JSON. Use `stream` to add the preset to the effect picker, `music` to add it to the music visualizer picker, or `both` to put it in both. Saved presets are stored in `<data_dir>/custom_effects.json`.
+Use **Create → Open Effect Designer** to build an effect from layers and preview it with synthetic or live audio. The engine stores presets in `<data_dir>/custom_effects.json`. For a shortcut to an existing effect with your favorite palette and speed, [save a look in the browser](USER_GUIDE.md#save-a-look).
+
+Try [a small preset you can import](EXTENDING.md#build-an-effect-in-designer). For a pattern that needs its own calculation at each point, [write a 2D or 3D effect in Python](EXTENDING.md#write-a-2d-or-3d-effect).
+
+[Walkthrough](#try-a-starter-template) · [JSON format](#preset-schema) · [Generators](#generators-reference) · [Blending](#blend-modes) · [Modulation](#modulators) · [Templates](#built-in-starter-templates) · [API](#designer-api)
 
 ![The Designer showing the Northern Lights Sweep preset on a virtual tree with three layers and a live 3D preview](images/designer.png)
 
 ## Try a starter template
 
-1. Choose a live display and open **Designer**. Keep **Send Live to Tree** off to preview changes without driving the lights.
+1. Select a device or whole-device assembly in **Control**, then open **Create → Open Effect Designer**. Check the target in the top bar. Keep **Send Live to Tree** off to preview changes without driving the lights.
 2. Choose **Northern Lights Sweep**. Toggle its sparkle layer off and on, then adjust its opacity to see how it changes the layers below. Try the front, side and top views on the **Live 3D Stage**.
 3. To try music without a speaker, choose **Cozy Holiday Beats** and switch the **Audio Test Bench** between **Beat Loop** and **Heavy Bass Drop**. Use **Manual Sliders** to isolate one audio input.
 4. Give the preset a unique name and choose its category. **Save Preset** stores it. **Save & Apply** also starts a stream for a stream or dual-purpose preset. For a music-only preset it selects the visualizer, which needs [live audio](USER_GUIDE.md#choose-a-live-input).
 5. To share a preset, use **Export** to copy the JSON. On the other engine, choose **Import**, paste it, review the preview and save it.
 
-To audition edits on the lights before saving, power on the target and enable **Send Live to Tree**. Turn that option off again to release the output.
+To audition edits on the lights before saving, power on the target and enable **Send Live to Tree**. Turn that option off again to release the output. To make a copy of a saved effect, export it and import it as a new draft before renaming it. Changing the name of an existing preset and saving it updates that preset in place.
+
+| Designer category | JSON value | Where to use it |
+| --- | --- | --- |
+| 3D Stream | `stream` | **Control → Saved**, direct streams and the Home Assistant effect picker |
+| Music Visualizer | `music` | The device or assembly visualizer in Advanced controls and Home Assistant |
+| Both (Stream + Music) | `both` | Both of the above |
+
+[Music Assistant destinations](USER_GUIDE.md#sync-a-display-or-space-to-music) have a separate choice of spatial visualizers. Saving a music preset leaves those destinations unchanged.
 
 ## Preset Schema
 
@@ -74,14 +86,14 @@ To audition edits on the lights before saving, power on the target and enable **
 The renderer uses the first available palette in this order.
 1. Preset `custom_colors` (if non-empty)
 2. Preset `palette` (if not `"Default"`)
-3. Active device palette from Control / Home Assistant
+3. Fallback palette from the active playback style or device settings
 4. Live Sendspin `album_colors` (if music is playing)
 5. Fallback to `Christmas Classic`
 
 A layer can choose its own color source.
-- `palette`: samples the resolved preset palette
-- `solid`: uses the layer's `solid_color` hex value
-- `album_art`: prefers live Sendspin album-art colors when available (falls back to the resolved palette)
+- `palette` samples the resolved preset palette
+- `solid` uses the layer's `solid_color` hex value
+- `album_art` prefers live Sendspin album-art colors when available (falls back to the resolved palette)
 
 `color_offset` (`0.0` to `1.0`) shifts where the layer samples along the palette loop.
 
@@ -108,7 +120,7 @@ A layer can choose its own color source.
 | `angle` | Horizontal azimuth around the tree (`0.0` to `1.0`) |
 | `radius` | Horizontal distance from the tree centerline (`0.0` to `1.0`) |
 | `spiral` | Diagonal helix combining azimuth (`twists`) and height `z` |
-| `index` | Physical LED wire order (`0` to `249`) |
+| `index` | Position in render order, normalized from 0 to 1 using the actual sample count |
 | `sphere` | 3D Euclidean distance from a random burst origin (`ripples` only) |
 | `base` / `center` | Injection point along the wire (`scroll` only) |
 
@@ -299,12 +311,12 @@ The Designer connects to `/ws/designer` and receives packed RGB frames at a targ
 }
 ```
 
-The value of `live_source` is `synth`, `sendspin`, `wled`, or `idle`. Send a `config` message to update the preview. Omitted fields keep their current values.
+The value of `live_source` is `synth`, `sendspin`, `wled`, or `idle`. Send a `config` message to update the preview. Omitted fields keep their current values. This example targets the [virtual tree](STANDALONE.md#try-a-virtual-tree).
 
 ```json
 {
   "type": "config",
-  "display_id": "device:h6870_tree",
+  "display_id": "device:tree",
   "audio_mode": "beat_120",
   "bpm": 120,
   "send_to_tree": false,
