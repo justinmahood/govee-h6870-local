@@ -145,7 +145,7 @@ def triangulate_captures(
             [i for i in range(start, end) if i in raw_pts] for start, end in geometry.spans
         ]
         if not all(known_by_strand):
-            raise ValueError("Need observations on every strand to calibrate this group")
+            raise ValueError("Need observations on every strand to calibrate this display")
     pts: list[Point3D] = [(0.0, 0.0, 0.0)] * count
     for i in range(count):
         if i in raw_pts:

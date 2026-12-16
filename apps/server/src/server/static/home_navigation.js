@@ -37,7 +37,7 @@ function createHomeNavigation({ changePage, select, configure }) {
   window.addEventListener('hashchange', navigate);
   get('closeChoose').onclick = get('chooseSetup').onclick = () => picker.close();
 
-  function groupLabel(item) {
+  function itemDescription(item) {
     if (item.space) return item.ids.map(id => choices.get(id)?.name || 'Missing display').join(' · ');
     const n = item.count;
     return n ? n + (n === 1 ? ' light' : ' lights') : 'Display';
@@ -66,7 +66,7 @@ function createHomeNavigation({ changePage, select, configure }) {
     const text = document.createElement('span');
     text.textContent = item.name;
     const description = document.createElement('small');
-    description.textContent = groupLabel(item);
+    description.textContent = itemDescription(item);
     text.append(description);
     button.append(glyph, text);
     if (!setup) {
