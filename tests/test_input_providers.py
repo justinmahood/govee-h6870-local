@@ -130,6 +130,38 @@ class TestInputProviders(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await self.a.virtual_frame(), ((40, 80, 120),) * 12)
             await self.runtime.stop_playback(peer)
 
+    async def test_direct_switch_and_stop_leave_automatic_peer_advancing(self):
+        # The installation uses target-only Hue lights alongside a Govee
+        # tree that accepts automatic WLED AudioSync on the same feed.
+        await self.a.command({"sync_source": "sendspin_targets"})
+        await self.b.command({"sync_source": "sendspin"})
+        async with self.runtime.audio_input("wled_audiosync") as wled:
+            session = await self.play("3D Spectrum", "wled_audiosync")
+            key = session["session_id"]
+            await wled.push(BEAT)
+            direct = await self.wait(key)
+            peer = self.runtime.manager.devices["b"]._live_output
+            self.assertIsNotNone(peer)
+            for t, feed in ((.5, "sendspin"), (1., "wled_audiosync")):
+                self.tick(t)
+                result = await self.runtime.update_inputs(key, inputs={"audio": feed},
+                                                          if_control=session["input_guard"])
+                self.assertEqual(result["state"], "playing")
+                self.assertEqual(result["session_id"], key)
+                await wled.push(QUIET)
+                direct = await self.wait(key, after=direct["frames"]["a"])
+                self.assertEqual(direct["inputs"], {"audio": feed})
+                self.assertIsNone((await self.a.snapshot())["live_sync_delivery"])
+                self.assertIs(self.runtime.manager.devices["b"]._live_output, peer)
+            await self.runtime.stop_playback(key)
+            count = peer.stats.frames
+            async with asyncio.timeout(1):
+                while peer.stats.frames == count:
+                    await asyncio.sleep(.01)
+            self.assertEqual(await self.a.virtual_frame(), ((40, 80, 120),) * 12)
+            self.assertEqual((await self.b.snapshot())["mode"], "music")
+        self.assertEqual(await self.b.virtual_frame(), ((40, 80, 120),) * 12)
+
     async def test_invalid_bindings_drain_and_producer_reopen(self):
         with self.assertRaisesRegex(ValueError, "does not accept"):
             await self.play("3D: Rings")

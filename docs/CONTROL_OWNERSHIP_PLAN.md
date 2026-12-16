@@ -123,7 +123,7 @@ For a repeatable check, return the levels to 100% immediately after the first ma
 
 ### M3 implementation checkpoint
 
-**Local branch `codex/m3-programs-inputs`.** The [program](../packages/engine/src/wavefront_engine/engine/programs.py) computes one ordered frame from elapsed time, geometry and any bound audio. The [timeline](../packages/engine/src/wavefront_engine/engine/delivery.py) shares that sample across writers. The existing coordinator still determines who may write. Selecting an input on a direct run gives the provider no right to take over another display.
+**Deployed app revision `2054141` on `codex/m3-programs-inputs`.** The [program](../packages/engine/src/wavefront_engine/engine/programs.py) computes one ordered frame from elapsed time, geometry and any bound audio. The [timeline](../packages/engine/src/wavefront_engine/engine/delivery.py) shares that sample across writers. The existing coordinator still determines who may write. Selecting an input on a direct run gives the provider no right to take over another display.
 
 | Direct playback trial | Observed result |
 |---|---|
@@ -131,11 +131,28 @@ For a repeatable check, return the levels to 100% immediately after the first ma
 | [T28 · Audio changes](../tests/test_input_providers.py) | With Live Sync off, Candy Cane Vortex switched from the normalized Sendspin feed to a host-registered feed, back and then to no audio. It kept phase and ownership. Bass Pulse waited on loss, accepted silence as a valid sample and resumed on fresh data. Old beats and invalid edits were rejected. A second display continued listening to its chosen feed. The tests supplied both feeds locally. |
 | [T29 · Independent driver](../tests/test_driver_contract.py) | The same show ran with the [example RGB driver](../examples/rgb_output.py) over an in-memory transport. The test compared all 517 samples including strip order and dimming. When the strip connected at 16 seconds, its first frame was six seconds into Wave. The Tree continued while the strip waited. |
 
-**Verification.** The application suite passed 1,208 tests and 2,982 subtests. The separate HA Core suite passed 32 tests, Node passed 29, and the package checks passed. The live orientation test now waits for both mocked strands to deliver before editing and requires both to advance afterward. A fixed 120 ms delay had occasionally sampled the display while only one writer was active.
+**Designer and Live Sync.** [Designer draft preview](../packages/engine/src/wavefront_engine/engine/designer.py) and saved playback share the [preset sampler](../packages/engine/src/wavefront_engine/engine/animations.py). A [parity test](../tests/test_runtime_designer.py) compares frames on out-of-range geometry, edits a draft with layers already moving, and reverses the geometry without restarting the animation.
 
-**Scope.** The show is an internal test fixture. A format, editor and scheduler are deferred. The [input picker](../apps/server/src/server/static/spaces.js) uses the [direct inputs API](API.md#direct-audio-inputs). Existing opt-in Live Sync requests still use `audio_source`. Two paths still need work before closing M3. [Designer draft preview](../packages/engine/src/wavefront_engine/engine/designer.py) samples the composer directly with editable geometry. [Automatic Live Sync](../packages/engine/src/wavefront_engine/engine/device_manager.py) uses the shared program renderer but still delivers on incoming audio callbacks. Verify draft edits, speech priority, opt-ins and restoration when moving these paths. The active installation remains on the hardware-validated M2 build. M4 covers external interruption, reclaim and confirmed group departure.
+Before this migration a single automatic audio update produced exactly one frame. A sparse producer could freeze the animation. [LiveSession](../packages/engine/src/wavefront_engine/engine/delivery.py) now shares the clock and per-output scheduling used by other programs. First delivery still resolves per-member eligibility synchronously, including individual speech and fallback. A slow initial connection can delay that first routing call. After admission, a [blocked writer](../tests/test_runtime_audio.py) cannot hold back its peer in either an assembly or separate displays. Further checks cover loss after 2.5 seconds, consuming flash edges once, failed writes, restoration, late completion after reuse of an input name, and cancellation during shutdown.
 
-### First implementation check
+**Verification.** The application suite passed 1,214 tests and 2,991 subtests including the mixed-display regression. The separate Home Assistant Core 2026.12.1 suite passed 32 tests. All 29 Node tests and the isolated package builds and installation checks passed. The orientation test waits for each mocked strand to deliver before editing and requires both to advance afterward. The old fixed 120 ms delay could sample a display while only one writer was active.
+
+**Scope.** The [input picker](../apps/server/src/server/static/spaces.js) uses the [direct inputs API](API.md#direct-audio-inputs). Existing opt-in Live Sync requests still use `audio_source`. The show is an internal test fixture. A public format, editor and scheduler are deferred. M4 covers external interruption, reclaim and confirmed group departure.
+
+#### M3 hardware check
+
+On 16 December 2026, took a Wavefront-only backup, preserved the M2 source bundle and rebuilt the local Wavefront app on Home Assistant. Verified `2054141396d7889c824b829e65b578a588093981` through `/api/info`. The HA integration was unchanged. Recorded saved layouts, placements, presets, Live Sync permissions, destinations, active playback and 13 device readbacks before the change.
+
+| Trial | Observation |
+|---|---|
+| Live Designer draft | Sent Candy Cane Vortex to both MEGATREE strands via `/ws/designer`. Received 28 distinct 500-pixel frames before editing and 28 after editing. Both strands reflected the edited label and released on disconnect. The draft was never saved. |
+| Automatic audio | Sent low-level synthetic WLED AudioSync packets by unicast to the installed app. Only the tree strands opted in. Both ran Center Burst and reached 57 deliveries each at the second sample. First writes took 113 and 114 ms. Largest gaps were 35 and 34 ms. The tree released after the packets ceased. |
+| Direct audio | Started Bass Pulse on the tree with idle Sendspin. A stale input edit returned 409. Binding WLED started playback without a second automatic writer. Signal loss returned to waiting. Switching back to Sendspin kept the same session. Stop from waiting took 6 ms after 169 deliveries per strand. |
+| Two independent displays | MEGATREE ran automatic Center Burst while Mantle ran direct 3D Spectrum on two Hue accents. Changed only Mantle from WLED to idle Sendspin and back in 7 and 8 ms. Both edits kept the playback ID and original first-write timestamps. Each Hue light advanced from 48 to 74 to 101 frames. The tree advanced from 103 to 130 to 156 per strand, then to 227 while Mantle took 2,358 ms to stop. The [automated regression](../tests/test_input_providers.py) repeats that ownership and progress check. |
+
+All measured runs reported zero delivery errors. The numbers measure driver delivery and API response times. Visual alignment was not measured. The test used a real WLED receiver with generated input and a connected but idle Sendspin client. No speakers, playback groups or Music Assistant memberships were changed. The [M4 checks](#7-external-sessions-and-take-control) still need active music, interruption and confirmed departure.
+
+### First implementation check### First implementation check
 
 **Baseline at `e069409` with discovery disabled.** These observations cover the engine on virtual outputs. HA and hardware require separate validation.
 

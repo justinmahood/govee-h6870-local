@@ -132,7 +132,7 @@ async with engine.audio_input() as music:
         await asyncio.sleep(0.05)
 ```
 
-Supply levels in the range 0–1, 16 spectrum bins and optional RGB album colors. Each push copies mutable data and waits for routing on a worker thread. The producer supplies the cadence. The engine applies per-strand rate limits and arbitration, so completion does not guarantee a physical write. A driver I/O error on one output can skip that frame while other outputs continue.
+Supply levels in the range 0–1, 16 spectrum bins and optional RGB album colors. Each push copies mutable data and waits for routing on a worker thread. The first automatic sample waits for the initial delivery decision on each participating light. Subsequent samples update the program on the engine clock. A slow writer can skip ticks while its peers continue. Use the device's `live_sync_delivery` counters to see automatic frame progress. A successful push alone does not confirm a physical write.
 
 Use `await music.release()` when playback ends. This releases the channel's device and display leases and clears Sendspin speech when that stream ends. You can push again within the same context. An idle release does nothing. Use all audio methods on the engine's event loop.
 

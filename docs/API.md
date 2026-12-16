@@ -214,6 +214,8 @@ If an assembled display reports a non-null `unsaved_preferences` token, the sett
 
 For a direct stream on a device or display, `speed`, `palette` and `custom_colors` supplied at start or during playback apply to that run. Edit those settings while idle to change the saved defaults. While the run is active, the target's `direct_delivery` object maps each device ID to `frames`, `first_frame_ms`, `max_gap_ms` and `delivery_errors`. It returns to `{}` after Stop.
 
+For automatic Sendspin or WLED AudioSync, read `devices[].live_sync_delivery` from `GET /api/devices`. It holds the same four counters for that device and returns to `null` on release. A direct effect with a bound input reports its counters under `GET /api/playback`. These measure driver deliveries. Visual synchronization still needs a separate observation.
+
 For a manual animation playing on this exact display, `effect`, `speed`, `palette` and `custom_colors` edit the running session. Omitted settings stay unchanged. Use the playback API for Wave's speed in meters per second. Brightness changes keep playback running. `stop_effect` releases the session and restores the previous output. Power off, RGB, white and onboard scenes take manual control. Edit a space, temporary selection or coordinated music stream at its own source.
 
 ### Guarding edits and Stop
