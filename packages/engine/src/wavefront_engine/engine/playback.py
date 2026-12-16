@@ -16,6 +16,7 @@ from ..rendering.spatial import EffectRenderer
 from .animations import Animation, EffectStyle
 from .arbiter import FrameSource
 from .device_manager import ManagedDevice
+from .displays import bind_outputs
 from .pacing import FramePacer
 from .placement import LayoutConflictError
 from .sources import PlaybackSettings, PlaybackSource
@@ -98,6 +99,8 @@ class _Output:
     active: bool = False
     first_frame_ms: int | None = None
     delivery_errors: int = 0
+    failed: bool = False
+    replacing: bool = False
 
 
 class _Session:
@@ -204,6 +207,10 @@ class _Session:
         self._state = state
         if self.source.target_id is None:
             self._manager.broadcast("space_playback_update", self.status())
+            # Waiting and retired sessions have no frame to trigger a light
+            # event. Defer publication so no device lock nests inside ours.
+            for output in self._outputs:
+                output.device._control_changed.set()
 
     def start(self) -> dict:
         with self._lock:
@@ -283,8 +290,12 @@ class _Session:
                     output.pacer.stop()
                 self._publish("stopping")
 
-    def request_stop(self) -> threading.Event:
-        self._cancel()
+    def request_stop(self, replacing: frozenset[ManagedDevice] = frozenset()) -> threading.Event:
+        with self._lock:
+            if self._state != "stopping":
+                for output in self._outputs:
+                    output.replacing = output.device in replacing
+            self._cancel()
         return self.done
 
     def _finish(self) -> None:
@@ -293,6 +304,7 @@ class _Session:
             self._timeline.reset()
             self._publish("waiting")
             return
+        self._manager.control.retire(self)
         self._publish("failed" if self._error else "stopped")
         self.finished_at = monotonic_ns()
         self.done.set()
@@ -330,6 +342,9 @@ class _Session:
             except OSError as exc:
                 with self._lock:
                     output.delivery_errors += 1
+                    if not output.failed:
+                        output.failed = True
+                        device._control_changed.set()
                 # A first failure may be a busy bridge. An explicit refusal
                 # to reopen a lost stream also ends the session immediately.
                 if output.active and not isinstance(exc, StreamUnavailableError):
@@ -345,6 +360,9 @@ class _Session:
             output.revision, deadline = delivered
             pacer.fps = device.stream_fps
             with self._lock:
+                if output.failed:
+                    output.failed = False
+                    device._control_changed.set()
                 output.frames += 1
                 if not output.active:
                     output.first_frame_ms = round((time.monotonic() - self._launched_at) * 1000)
@@ -363,7 +381,10 @@ class _Session:
             try:
                 with device._state_lock:
                     changed = device._closed or (output.revision != device._control_revision and device._owner != key)
-                    device.release_realtime_source(key)
+                    # The replacement command will clear this lease on success
+                    # or release it in its own cleanup if the write fails.
+                    if not output.replacing:
+                        device.release_realtime_source(key)
                     output.revision = device._control_revision
                 if changed and self._state == "pausing":
                     self._cancel(f"Control changed on {device.name}")
@@ -426,7 +447,8 @@ class SpacePlayback:
             raise ValueError("Expected a boolean for blackout_unselected")
         # Pin the original handles before compilation. Removal closes the old
         # handle, even if a different controller is given the same ID.
-        devices = {d.id: (d, d._control_revision) for d in self._spaces.displays.manager.ordered_devices()}
+        devices = {d.id: d for d in self._spaces.displays.manager.ordered_devices()}
+        stamps = {d: d._control_revision for d in devices.values()}
         plan = self._spaces.compile(selection, revision)
         if audio_source is None:
             if origin_id is not None:
@@ -443,13 +465,10 @@ class SpacePlayback:
         required = {device_id for device_id, _, _ in plan.routes}
         with self._lock:
             self._check_available(required)
+        bound = bind_outputs(plan.routes, devices, blackout_unselected=blackout_unselected)
         outputs = []
-        for device_id, count, pairs in plan.routes:
-            if len(pairs) != count and not blackout_unselected:
-                raise ValueError("Include every output or explicitly allow unselected lights to go dark")
-            if device_id not in devices:
-                raise LayoutConflictError("Outputs changed. Reload before playing.")
-            device, stamp = devices[device_id]
+        for device, (_, count, pairs) in zip(bound, plan.routes, strict=True):
+            stamp = stamps[device]
             with device._state_lock:
                 if source.coordinated and source.priority_for(device._arbiter.policy) is None:
                     raise LayoutConflictError(f"Enable Sendspin in Live Sync for {device.name} first")
@@ -468,8 +487,17 @@ class SpacePlayback:
         with self._lock:
             self._retire_finished()
             self._check_available(required)
+            # Named external destinations have their own admission path.
+            control = self._spaces.displays.manager.control
+            if self._target_id is None:
+                control.register(session, [o.device for o in outputs], target, "playback")
             self._sessions[key] = session
-            return session.start()
+            try:
+                return session.start()
+            except BaseException:
+                control.retire(session)
+                del self._sessions[key]
+                raise
 
     def _listeners(self, source: str) -> list[_Session]:
         with self._lock:
@@ -496,17 +524,6 @@ class SpacePlayback:
             if not session or session.done.is_set():
                 raise LayoutConflictError("Playback changed. Refresh before continuing.")
             return session
-
-    def source_for(self, target_id: str, devices: list[ManagedDevice]) -> FrameSource | None:
-        """Include startup, before the last strand has received its first frame."""
-        members = set(devices)
-        with self._lock:
-            for session in self._sessions.values():
-                if (not session.source.coordinated and not session.done.is_set()
-                        and session.playback.matches(target_id, devices)
-                        and all(o.device in members for o in session._outputs)):
-                    return session.source
-        return None
 
     def set_animation(self, key: str, effect: str, speed_mps: float | None, style: dict | None) -> dict:
         return self._lookup(key).set_animation(effect, speed_mps, style)

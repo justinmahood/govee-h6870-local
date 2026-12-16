@@ -158,6 +158,18 @@ def normalize_command(
     return cmd
 
 
+def resolve_stop(cmd: dict[str, Any], *, active: bool) -> None:
+    """Resolve normalized Stop aliases before mutating preferences or hardware."""
+    if not cmd.get("stop_effect"):
+        return
+    # HA sends on=true with effect Off. Only an explicit color or power-off
+    # has replacement semantics. Preserve independent edits, e.g. brightness.
+    if cmd.get("on") is True:
+        del cmd["on"]
+    if not active or cmd.keys() & {"rgb", "kelvin"} or cmd.get("on") is False:
+        del cmd["stop_effect"]
+
+
 def _resolve_effect(cmd: dict[str, Any], catalog: OnboardScenes, presets: PresetStore) -> None:
     if not cmd.get("stop_effect"):
         cmd.pop("stop_effect", None)

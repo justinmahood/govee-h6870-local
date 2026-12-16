@@ -33,7 +33,8 @@ from .builtin_drivers import (
 from .camera_map import (
     CalibrationConflictError, camera_metadata, decode_camera_map, encode_layouts, replay_path,
 )
-from .commands import OnboardScenes, normalize_command
+from .commands import OnboardScenes, normalize_command, resolve_stop
+from .control import ControlCoordinator
 from .config import atomic_write_json
 from .driver_registry import DriverDiscovery, DriverRegistry, close_after_failure, discovery_replies
 from .events import EventBuffer, live_display
@@ -100,7 +101,10 @@ class ManagedDevice:
         driver_config: DriverConfig | None = None,
         recovery: RecoveryPolicy | None = None,
         default_sync_source: str = "sendspin",
+        control: ControlCoordinator | None = None,
     ) -> None:
+        self._control = control or ControlCoordinator()
+        self._control_changed = threading.Event()
         self.hardware_id: str | None = None
         self.id = device_id
         self.ip = ip
@@ -454,6 +458,17 @@ class ManagedDevice:
     def _notify(self) -> None:
         self._on_change(self)
 
+    def publish_control_changes(self) -> None:
+        """Publish a playback transition even if no new frame was delivered."""
+        if not self._state_lock.acquire(blocking=False):
+            return
+        try:
+            self._control_changed.clear()
+            if not self._closed:
+                self._notify()
+        finally:
+            self._state_lock.release()
+
     def active_palette_rgb(self) -> list[RGB]:
         if self.custom_colors:
             return [(c[0], c[1], c[2]) for c in self.custom_colors]
@@ -538,6 +553,8 @@ class ManagedDevice:
             self._stream_thread.join(timeout=1.5)
             if self._stream_thread.is_alive() and self._io_lock.locked():
                 raise TimeoutError("Stream worker is still writing to the controller")
+        if self._stream_thread is not None or self.mode == "scene":
+            self._control.retire(self)
         self._stream_thread = None
 
     def _start_stream(self, effect_name: str, *, preset: EffectPreset | None = None) -> None:
@@ -571,6 +588,8 @@ class ManagedDevice:
         def publish(event: StreamEvent) -> None:
             if self._closed or self._stream_pacer is not pacer:
                 return
+            if event != "running":
+                self._control.retire(self)
             if event != "running" and self._owner is None and self.mode == "stream":
                 self.effect = ""
                 self.mode = self._last_solid_mode
@@ -606,7 +625,12 @@ class ManagedDevice:
         runner = StreamRunner(pacer, self._state_lock, publish)
         self._stream_status = runner.status
         self._stream_thread = threading.Thread(target=runner.run, args=(step,), name=f"stream-{self.id}", daemon=True)
-        self._stream_thread.start()
+        self._control.register(self, [self], "device:" + self.id, "stream")
+        try:
+            self._stream_thread.start()
+        except RuntimeError:
+            self._control.retire(self)
+            raise
 
     # ---------- High-Level Commands ----------
 
@@ -643,6 +667,9 @@ class ManagedDevice:
             cmd, catalog=self.catalog, presets=self.preset_store, sync_source=self.sync_source,
             capabilities=self.capabilities,
         )
+        resolve_stop(cmd, active=self._owner is None and self._control.owns(self, [self]))
+        if not cmd:
+            return self.to_dict()
         try:
             return self._apply_validated_command(cmd)
         except OSError:
@@ -702,6 +729,7 @@ class ManagedDevice:
                     self._hw_brightness_dimmed = False
                 self._output.set_power(False)
             self._clear_owner()
+            self._control.forget_scene(self)
             self._manual_off = True
             self.on = False
             self.mode = "off"
@@ -790,6 +818,8 @@ class ManagedDevice:
                     replayed_scene = True
 
         if manual:
+            if self.mode not in ("scene", "stream"):
+                self._control.forget_scene(self)
             self._restore_dimmed_brightness()
             self._clear_owner()
             self._manual_off = False
@@ -832,6 +862,7 @@ class ManagedDevice:
         self.on = True
         self.mode = "scene"
         self.effect = scene["label"]
+        self._control.register(self, [self], "device:" + self.id, "scene")
 
     # ---------- Real-Time Input Arbitration & External Takeover ----------
 
@@ -956,6 +987,16 @@ class ManagedDevice:
         self._owner = source
 
     @serialized
+    def discard_stream(self, source: str) -> None:
+        """A failed restore must not leave a retired writer or retry its write."""
+        if self._owner == source:
+            self._arbiter.release(source)
+            self._clear_owner()
+            self.mode = self._last_solid_mode if self.on else "off"
+            self.effect = ""
+            self._notify()
+
+    @serialized
     def release_realtime_source(self, source: str) -> None:
         if self._closed:
             return
@@ -1031,6 +1072,9 @@ class ManagedDevice:
     @serialized
     def _push_live_frame(self, leds: Frame | Callable[[], Frame | None], request: FrameSource, mode: str, effect: str,
                          ttl: float, *, priority: int | None = None, allow_when_off: bool = False) -> bool:
+        # A display frame can be waiting on the device when its worker retires.
+        if request.cancelled is not None and request.cancelled():
+            return False
         if not self._eligible(request, allow_when_off=allow_when_off):
             return False
         # Reject malformed input before it can acquire a lease or stop a running stream.
@@ -1056,6 +1100,8 @@ class ManagedDevice:
             self._stop_stream()
             with self._io_lock:
                 self._output.ensure_stream(self.brightness)
+                if request.cancelled is not None and request.cancelled():
+                    return False
                 if callable(leds):
                     # Sample engine-owned animations after a potentially slow
                     # connection. A stopped worker will release in its finally.
@@ -1562,6 +1608,7 @@ class DeviceManager:
         self.data_dir = data_dir
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.preset_store = PresetStore(self.data_dir)
+        self.control = ControlCoordinator()
         self.devices: dict[str, ManagedDevice] = {}
         self.displays: dict[str, ManagedDisplay] = {}
         self._state_lock = threading.RLock()  # Serialize device and display registration.
@@ -1866,6 +1913,7 @@ class DeviceManager:
         driver = self._drivers._create(cfg, validated=True)
         try:
             dev = ManagedDevice(
+                control=self.control,
                 driver=driver,
                 driver_config=cfg,
                 recovery=self._drivers._recovery_policy(cfg.driver),
@@ -2244,6 +2292,14 @@ class DeviceManager:
                     except ValueError as exc:
                         _LOGGER.warning("Skipping invalid %s discovery reply: %s", name, exc)
         return self.list_devices()
+
+    def command_device(self, device: ManagedDevice, payload: dict[str, Any]) -> dict[str, Any]:
+        """Apply a command from a synchronous host to one pinned registration."""
+        def check_registered() -> None:
+            if device._closed or self.devices.get(device.id) is not device:
+                raise KeyError(device.id)
+
+        return self.control.command(device, "device:" + device.id, payload, check_registered)
 
     def ordered_devices(self) -> list[ManagedDevice]:
         return list(self._inventory)

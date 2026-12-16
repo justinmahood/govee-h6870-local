@@ -1,0 +1,165 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     viewBox="0 0 1320 898" width="1320" height="898" role="img" aria-labelledby="title desc">
+  <title id="title">Control and playback inside the Wavefront engine, today and as proposed</title>
+  <desc id="desc">Direct commands and external sessions enter the Wavefront engine. Today direct device and display workers and the coordinated API have distinct paths. In the proposal the coordinator authorizes control and tracks playbacks and interruptions. SpacePlayback samples one program on a shared clock. An effect such as Rings or Bass Pulse and a show with overlapping cues use the same player. Registered input providers supply audio features and events without requesting control. Externally rendered frames pass straight to device delivery. Native scenes and static commands use driver methods. Drivers enter through the existing registry.</desc>
+  <defs>
+    <style>
+      svg {font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Arial,sans-serif;fill:#f6f6ff}
+      text {text-anchor:middle}
+      .title {font-size:28px;font-weight:700;letter-spacing:-.5px}
+      .name {font-size:20px;font-weight:650}
+      .note {font-size:17px;fill:#c1c4d9}
+      .tag {font-size:15px;letter-spacing:1.6px;font-weight:700;fill:#b5b9d1}
+      .start {text-anchor:start}
+      .end {text-anchor:end}
+      .frame {fill:#151724;stroke:#393e56;stroke-width:1.5}
+      .base {fill:#1c2031;stroke:#444b66;stroke-width:1.4}
+      .solid {fill:#162d32;stroke:#38736e;stroke-width:1.4}
+      .play {fill:#26223e;stroke:#65548d;stroke-width:1.4}
+      .new {fill:#342b21;stroke:#edb76e;stroke-width:1.7}
+      .mint {fill:#63e3d1}
+      .violet {fill:#c7b4ff}
+      .gold {fill:#ffd08d}
+      .line {fill:none;stroke-width:2.1;stroke-linecap:round;stroke-linejoin:round}
+      .neutral {stroke:#929bb4}
+      .command {stroke:#63d6c7}
+      .animation {stroke:#b7a2ef}
+      .decision {stroke:#edb76e}
+    </style>
+    <path id="down" d="M-5 -6L0 0 5 -6" class="line"/>
+    <g id="shell">
+      <rect width="624" height="632" rx="20" class="frame"/>
+      <text x="24" y="36" class="tag start">WAVEFRONT ENGINE</text>
+      <path d="M24 55H600" stroke="#393e56"/>
+      <text x="312" y="87" class="name">EngineRuntime · DeviceManager</text>
+    </g>
+    <g id="delivery">
+      <rect x="418" y="385" width="188" height="64" rx="10" class="base"/>
+      <text x="512" y="411" class="name">Other frames</text>
+      <text x="512" y="435" class="note">Music · raw pixels</text>
+      <path d="M512 449V473" class="line neutral"/>
+      <use xlink:href="#down" x="512" y="473" class="neutral"/>
+      <rect x="299" y="480" width="307" height="65" rx="10" class="base"/>
+      <text x="452" y="506" class="name">FrameArbiter</text>
+      <text x="452" y="530" class="note">Source priority per device</text>
+      <path d="M452 545V567" class="line neutral"/>
+      <use xlink:href="#down" x="452" y="567" class="neutral"/>
+      <rect x="18" y="574" width="588" height="40" rx="9" class="base"/>
+      <text x="312" y="601" class="name">Device drivers</text>
+    </g>
+    <g id="hardware" class="line neutral">
+      <path d="M0 0V24"/><use xlink:href="#down" y="24"/>
+    </g>
+  </defs>
+
+  <rect width="1320" height="898" rx="22" fill="#0d0e16"/>
+  <text x="28" y="38" class="tag start">CLIENTS AND ENTRY POINTS</text>
+  <path d="M309 32H1292" stroke="#343746" stroke-width="1.5"/>
+  <text x="247" y="76" class="name">Control · Advanced · Home Assistant</text>
+  <text x="247" y="103" class="note">Server REST and WebSocket API</text>
+  <text x="660" y="76" class="name">WLED JSON · Python</text>
+  <text x="660" y="103" class="note">Bridge and embedded commands</text>
+  <text x="1073" y="76" class="name">Music Assistant · xLights</text>
+  <text x="1073" y="103" class="note">Sendspin · DDP · Art-Net</text>
+  <g class="line neutral">
+    <path d="M247 117V135H1073V117M660 117V135M336 135V155M984 135V155"/>
+    <use xlink:href="#down" x="336" y="155"/><use xlink:href="#down" x="984" y="155"/>
+  </g>
+
+  <g transform="translate(24 163)">
+    <use xlink:href="#shell"/>
+    <text x="600" y="39" class="title end">Today</text>
+    <g class="line neutral">
+      <path d="M312 100V122M86 146V122H534V146M236 122V146M385 122V146"/>
+      <use xlink:href="#down" x="86" y="146"/><use xlink:href="#down" x="236" y="146"/>
+      <use xlink:href="#down" x="385" y="146"/><use xlink:href="#down" x="534" y="146"/>
+    </g>
+    <rect x="18" y="154" width="136" height="197" rx="11" class="solid"/>
+    <text x="86" y="186" class="note">Light edits</text>
+    <path d="M35 203H137" stroke="#38736e"/>
+    <text x="86" y="240" class="name mint">Device</text>
+    <text x="86" y="265" class="name mint">commands</text>
+    <text x="86" y="305" class="note">Power, color,</text>
+    <text x="86" y="328" class="note">dim, scene</text>
+    <rect x="166" y="154" width="140" height="197" rx="11" class="play"/>
+    <text x="236" y="186" class="note">Live device</text>
+    <path d="M183 203H289" stroke="#65548d"/>
+    <text x="236" y="240" class="name violet">Device</text>
+    <text x="236" y="265" class="name violet">worker</text>
+    <text x="236" y="305" class="note">Local</text>
+    <text x="236" y="328" class="note">clock</text>
+    <rect x="318" y="154" width="134" height="197" rx="11" class="play"/>
+    <text x="385" y="186" class="note">Live display</text>
+    <path d="M335 203H435" stroke="#65548d"/>
+    <text x="385" y="240" class="name violet">Display</text>
+    <text x="385" y="265" class="name violet">worker</text>
+    <text x="385" y="305" class="note">Waits for</text>
+    <text x="385" y="328" class="note">the group</text>
+    <rect x="464" y="154" width="142" height="197" rx="11" class="play"/>
+    <text x="535" y="186" class="note">Playback API</text>
+    <path d="M481 203H589" stroke="#65548d"/>
+    <text x="535" y="240" class="name violet">Space</text>
+    <text x="535" y="265" class="name violet">Playback</text>
+    <text x="535" y="305" class="note">Paced per</text>
+    <text x="535" y="328" class="note">device</text>
+    <path d="M86 351V567" class="line command"/>
+    <use xlink:href="#down" x="86" y="567" class="command"/>
+    <path d="M236 351V567M385 351V473M535 351V367H385" class="line animation"/>
+    <circle cx="385" cy="367" r="3.5" fill="#b7a2ef"/>
+    <use xlink:href="#down" x="236" y="567" class="animation"/>
+    <use xlink:href="#down" x="385" y="473" class="animation"/>
+    <use xlink:href="#delivery"/>
+  </g>
+
+  <g transform="translate(672 163)">
+    <use xlink:href="#shell"/>
+    <text x="600" y="39" class="title end gold">Proposed</text>
+    <path d="M312 100V118" class="line decision"/>
+    <use xlink:href="#down" x="312" y="118" class="decision"/>
+    <rect x="18" y="125" width="588" height="94" rx="11" class="new"/>
+    <text x="157" y="163" class="name gold">ControlCoordinator</text>
+    <text x="157" y="191" class="note">Direct or external control</text>
+    <path d="M285 157H339M291 152L285 157 291 162M333 152L339 157 333 162" class="line decision"/>
+    <text x="466" y="163" class="name gold">RunRegistry</text>
+    <text x="466" y="191" class="note">Ownership and return state</text>
+
+    <path d="M310 219V254M101 254V237H520V254" class="line decision"/>
+    <use xlink:href="#down" x="101" y="254" class="decision"/>
+    <use xlink:href="#down" x="310" y="254" class="decision"/>
+    <use xlink:href="#down" x="520" y="254" class="decision"/>
+    <rect x="18" y="261" width="166" height="102" rx="11" class="solid"/>
+    <text x="101" y="291" class="name mint">Device</text>
+    <text x="101" y="320" class="note">Native scenes</text>
+    <text x="101" y="343" class="note">and light edits</text>
+    <rect x="198" y="261" width="224" height="102" rx="11" class="play"/>
+    <text x="310" y="291" class="name violet">SpacePlayback</text>
+    <text x="310" y="320" class="note">One program, one clock</text>
+    <text x="310" y="343" class="note">Single effect or show</text>
+    <rect x="436" y="261" width="170" height="102" rx="11" class="base"/>
+    <text x="521" y="291" class="name">External RGB</text>
+    <text x="521" y="320" class="note">Finished frames</text>
+    <text x="521" y="343" class="note">DDP · Art-Net</text>
+
+    <path d="M101 363V567" class="line command"/>
+    <use xlink:href="#down" x="101" y="567" class="command"/>
+    <path d="M400 363V473" class="line animation"/>
+    <use xlink:href="#down" x="400" y="473" class="animation"/>
+    <path d="M521 363V473" class="line neutral"/>
+    <use xlink:href="#down" x="521" y="473" class="neutral"/>
+    <rect x="198" y="395" width="174" height="63" rx="10" class="play"/>
+    <text x="285" y="421" class="name violet">Input providers</text>
+    <text x="285" y="444" class="note">Audio · beat events</text>
+    <path d="M285 395V370" class="line animation" stroke-dasharray="4 5"/>
+    <path d="M280 376L285 370 290 376" class="line animation"/>
+    <rect x="198" y="480" width="408" height="65" rx="10" class="base"/>
+    <text x="402" y="506" class="name">FrameArbiter</text>
+    <text x="402" y="530" class="note">Frame permission and expiry per device</text>
+    <path d="M402 545V567" class="line neutral"/>
+    <use xlink:href="#down" x="402" y="567" class="neutral"/>
+    <rect x="18" y="574" width="588" height="40" rx="9" class="base"/>
+    <text x="312" y="601" class="name">Device drivers · DriverRegistry</text>
+  </g>
+  <use xlink:href="#hardware" x="336" y="795"/><use xlink:href="#hardware" x="984" y="795"/>
+  <path d="M34 833H1286" stroke="#343746" stroke-width="1.5"/>
+  <text x="660" y="871" class="name">Govee H6870   ·   Philips Hue   ·   Virtual and custom outputs</text>
+</svg>

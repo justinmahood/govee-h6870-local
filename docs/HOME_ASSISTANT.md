@@ -106,7 +106,7 @@ The engine hub keeps Discover Devices, Reconnect Sendspin and Sendspin Sync Offs
 
 If you start an animation in Wavefront, open the **same display** in Home Assistant. The light shows the running effect. Change **Effect Speed**, **Palette** or the effect itself to edit that session. **Stop Effect** releases it and restores the previous output. For an effect started directly on a light, **Stop Effect** returns to the last solid RGB or white setting. Use Wavefront for Wave's speed in meters per second and for coordinated music settings.
 
-The light's `engine_source` and `engine_target_id` attributes identify what drives it. If two displays use the same strands, only the selected display controls the session. A second display can report `engine_mode: shared`. For a space or temporary selection, use **Setup → Playback** in Wavefront.
+The light’s `engine_source` and `engine_target_id` describe the last delivered frames. Check `engine_owner` and `engine_actions` for control rights. When one strand fails, `engine_health` and `engine_failed_members` identify the problem and the owning display can still offer Stop. If two displays use the same strands, only the selected display controls the session. A second display can report `engine_mode: shared`. For a space or temporary selection, use **Setup → Playback** in Wavefront.
 
 Under **Live Sync Priority**, choose **Displays & spaces only** to let a device follow targeted music or **Off (Manual)** to block automatic inputs on the device. An assembly's setting only controls music for that assembly. Explicit speech and calibration still work.
 
@@ -134,7 +134,7 @@ Use **Developer tools → Actions** to test a single action before adding it to 
 | --- | --- |
 | `wavefront.play_scene` | Run a scene by name or scene code. Accepts optional `brightness` (1–100). |
 | `wavefront.play_custom_scene` | Play a customizable scene with optional `speed` (0–100), colors, and `brightness` (1–100). Supply `color_1` through `color_3` or a `colors` list of hex strings or RGB triplets. The list takes precedence. |
-| `wavefront.stop_effect` | Release a manual playback session and restore the previous output, or end a direct effect and restore the last solid color or white setting. |
+| `wavefront.stop_effect` | End eligible direct effects on the selected displays. With no target, stop all eligible owners once, including nonprimary displays. Idle lights stay unchanged. A replacement animation keeps playing if the request arrives late. |
 | `wavefront.speak` | Play a TTS announcement on a speaker and arm the selected lights for Sendspin speech animation. |
 | `wavefront.discover` | Start discovery on all configured engines. |
 

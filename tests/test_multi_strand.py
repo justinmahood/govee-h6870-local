@@ -75,6 +75,11 @@ class _FakeManager(DeviceManager):
     def __init__(self, strands: list[_FakeStrand], data_dir: Path):
         super().__init__({"auto_discover": False}, data_dir)
         self.devices = {s.id: s for s in strands}
+        for strand in strands:
+            strand.catalog = self.catalog
+            strand.preset_store = self.preset_store
+            strand.sync_source = "sendspin"
+            strand.frame_source = None
         self.sent_commands: list[tuple[str, dict]] = []
 
     def ordered_devices(self) -> list[_FakeStrand]:
@@ -394,6 +399,7 @@ class TestMultiStrandServer(AioHTTPTestCase):
         response = await self.client.get("/api/devices")
         self.assertEqual(await response.json(), {
             "devices": await engine.list_devices(),
+            "active_runs": expected["active_runs"],
             "display_states": {room.display_id: (await room.snapshot())["light_state"]},
         })
         info = await (await self.client.get("/api/info")).json()
@@ -401,6 +407,7 @@ class TestMultiStrandServer(AioHTTPTestCase):
             snapshot = await ws.receive_json(timeout=2)
         for response in (info, snapshot):
             self.assertEqual(response["live_displays"], expected["live_displays"])
+            self.assertEqual(response["active_runs"], expected["active_runs"])
             self.assertTrue(response["sendspin"]["pairing_available"])
             self.assertNotIn("pairing_token", response["sendspin"])
             self.assertIn("wled", response)

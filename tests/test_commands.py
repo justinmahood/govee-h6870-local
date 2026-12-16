@@ -107,6 +107,11 @@ class TestCommands(unittest.TestCase):
                         for client in self.clients:
                             client.reset_mock()
                         self.display.apply_command(cmd)
+                        if "on" not in cmd:
+                            # A changed binding never transfers scene Stop to new members.
+                            self.clients[1].set_color.assert_not_called()
+                            self.assertEqual(self.left.mode, "scene")
+                            continue
                         mode = "white" if expected else "color"
                         for target in (self.display, self.left, self.right):
                             self.assertEqual((target.mode, target.effect), (mode, ""))
@@ -176,7 +181,8 @@ class TestCommands(unittest.TestCase):
         self.assertEqual(self.display.to_storage_dict()["state"]["last_solid_mode"], "white")
         with self.assertRaisesRegex(ValueError, "integer for kelvin"):
             self.display.apply_command({"kelvin": "invalid"})
-        for cmd in ({"kelvin": 3100}, {"scene": "Classic Christmas"}, {"on": True}, {"stop_effect": True}):
+        self.assertEqual(self.display.apply_command({"stop_effect": True}), before)
+        for cmd in ({"kelvin": 3100}, {"scene": "Classic Christmas"}, {"on": True}):
             with self.subTest(cmd=cmd):
                 with self.assertRaises(DisplayCommandError) as error:
                     self.display.apply_command(cmd)
@@ -362,6 +368,23 @@ class TestCommands(unittest.TestCase):
             self.assertTrue(target._stream_thread.is_alive())
             self.clients[0].set_brightness.side_effect = None
             target.apply_command({"stop_effect": True})
+
+    def test_stop_after_partial_native_scene_does_not_recall_failed_member(self):
+        self.left.apply_command({"on": False})
+        self.clients[0].set_brightness.side_effect = OSError("offline")
+        with self.assertRaises(DisplayCommandError):
+            self.display.apply_command({"scene": "Classic Christmas"})
+        control = self.display.to_dict()["control"]
+        self.assertEqual(control["failed_members"], [self.left.id])
+        self.assertEqual(control["actions"], ["stop"])
+        self.clients[0].set_brightness.side_effect = None
+        for client in self.clients:
+            client.reset_mock()
+        self.display.apply_command({"stop_effect": True})
+        self.assertFalse(self.left.on)
+        self.assertEqual(self.clients[0].mock_calls, [])
+        self.clients[1].set_color.assert_called_once()
+        self.assertEqual(self.display.to_dict()["control"]["mode"], "idle")
 
     def test_display_reports_partial_write_and_retries_only_on_next_request(self):
         self.clients[0].set_brightness.side_effect = OSError("no route")

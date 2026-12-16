@@ -117,6 +117,9 @@ async def maintain_devices(
     async def maintain_displays() -> None:
         # Displays can be armed even if Sendspin never delivers a frame.
         while await delay(lease_interval):
+            for device in manager.ordered_devices():
+                if device._control_changed.is_set():
+                    await visit(device, lambda dev: dev.publish_control_changes())
             for display in manager.ordered_displays():
                 if stopped.is_set():
                     return

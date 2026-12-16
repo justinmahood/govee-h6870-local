@@ -29,7 +29,7 @@ from typing import TYPE_CHECKING, Any
 
 from ._bindings import (
     PALETTES, STREAM_EFFECTS, AudioInput, AudioState, ControlSnapshot, DeviceCapabilities,
-    DeviceControl, EngineNotRunningError, EngineRuntime, atomic_write_json, drain, pixel_spans,
+    DeviceControl, EngineNotRunningError, EngineRuntime, LayoutConflictError, atomic_write_json, drain, pixel_spans,
 )
 from ._host import EMPTY_INVENTORY_PIXELS, resolve_runtime, status_publisher
 from .identity import DEFAULT_MODEL, BridgeIdentity, check_identity
@@ -590,7 +590,7 @@ class WledBridge:
         devices = self.manager.ordered_devices()
         view = _View(devices, self.build_effects(devices))
         for index, command in self._commands(body, view):
-            devices[index].apply_command(command)
+            self.manager.command_device(devices[index], command)
         if body.get("v"):
             return self.build_state()
         return {"success": True}
@@ -600,7 +600,20 @@ class WledBridge:
             return await drain(asyncio.to_thread(self.apply_wled_state, body))
 
         snapshot = await self._runtime.control_snapshot()
-        pending = self._commands(body, _View.from_snapshot(snapshot))
+        pending = []
+        for index, command in self._commands(body, _View.from_snapshot(snapshot)):
+            # Resolve WLED's unguarded Solid against the captured inventory,
+            # even when a previous segment takes a long time to finish.
+            device = snapshot.devices[index]
+            if command.get("stop_effect") and not command.keys() & {"rgb", "kelvin"}:
+                if device.control_guard:
+                    command["if_control"] = device.control_guard
+                elif device.control_mode == "idle":
+                    command.pop("stop_effect")
+                    if command.get("on") is True:
+                        command.pop("on")
+            if command:
+                pending.append((index, command))
         try:
             for index, command in pending:
                 # Never resolve the index or device ID against a newer inventory.
@@ -642,6 +655,8 @@ class WledBridge:
                 res = await self._apply(body)
             except EngineNotRunningError as exc:
                 return web.json_response({"error": str(exc)}, status=503)
+            except LayoutConflictError as exc:
+                return web.json_response({"error": str(exc)}, status=409)
             except KeyError:
                 return web.json_response({"error": "WLED segment is no longer registered"}, status=404)
             except OSError as exc:

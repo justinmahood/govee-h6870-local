@@ -26,7 +26,7 @@ from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 from .animations import EffectStyle
 from .arbiter import SYNC_POLICIES, FrameSource
 from .camera_map import CalibrationConflictError, camera_metadata, decode_camera_map, encode_layouts, replay_path
-from .commands import MAX_CUSTOM_COLORS, normalize_command
+from .commands import MAX_CUSTOM_COLORS, normalize_command, resolve_stop
 from .config import atomic_write_json
 from .display_definition import DisplayLayoutSnapshot, DisplayDefinition, VALID_ARRANGEMENTS
 from .display_storage import saved_display_id
@@ -139,6 +139,7 @@ class ManagedDisplay:
     ) -> None:
         self.id = local_id
         self._manager = manager
+        self._control = manager.control
         self.catalog = manager.catalog
         self.preset_store = manager.preset_store
         self.data_dir = manager.data_dir
@@ -364,6 +365,7 @@ class ManagedDisplay:
             self._stream_pacer.stop()
             self._stream_thread.join(timeout=1.5)
         self._stream_thread = None
+        self._control.retire(self)
 
     def yield_stream(self, *, release_members: set[str] | None = None) -> bool:
         """Stop an active stream so another control path can take manual ownership."""
@@ -397,7 +399,8 @@ class ManagedDisplay:
                 self._restore_mode((any_on, mode or self._last_solid_mode, ""))
                 self._on_runtime_change(self)
 
-    def _release_display_leases(self, devs: list[ManagedDevice] | None = None) -> None:
+    def _release_display_leases(self, devs: list[ManagedDevice] | None = None, *,
+                                release_stream: bool = True) -> None:
         targets = devs if devs is not None else self.members()
         src = self.display_id
         sessions = list(self._music_sessions.values())
@@ -405,11 +408,13 @@ class ManagedDisplay:
         self._restore_music_baseline()
 
         def _rel(_i: int, d: ManagedDevice) -> None:
-            d.release_realtime_source(src)
+            if release_stream:
+                d.release_realtime_source(src)
             for request, _label in sessions:
                 d.release_realtime_source(request.session_id)
 
-        self._dispatch_parallel(targets, _rel)
+        if release_stream or sessions:
+            self._dispatch_parallel(targets, _rel)
 
     def _start_stream(self, effect_name: str, *, preset: EffectPreset | None = None) -> None:
         self._stop_stream()
@@ -437,13 +442,15 @@ class ManagedDisplay:
                 return composed.render(pts, t, palette=self.active_palette_rgb(), speed_pct=float(self.speed))
 
         pacer = self._stream_pacer = FramePacer(self.stream_fps)
-        request = FrameSource("stream", self.display_id, self.display_id, override="stream")
+        request = FrameSource("stream", self.display_id, self.display_id, override="stream",
+                              cancelled=lambda: pacer.stopped)
         label = f"{self.name}: {effect_name}"
 
         def publish(event: StreamEvent) -> None:
             if self._closed or self._stream_pacer is not pacer:
                 return
             if event != "running":
+                self._control.retire(self)
                 # Only retire this stream. A live source may still be driving
                 # the same display and must keep its independent lease.
                 self.release_realtime_source(request.session_id)
@@ -523,7 +530,12 @@ class ManagedDisplay:
         runner = StreamRunner(pacer, self._state_lock, publish)
         self._stream_status = runner.status
         self._stream_thread = threading.Thread(target=runner.run, args=(step,), name=f"display-stream-{self.id}", daemon=True)
-        self._stream_thread.start()
+        self._control.register(self, devs, self.display_id, "stream")
+        try:
+            self._stream_thread.start()
+        except RuntimeError:
+            self._control.retire(self)
+            raise
 
     def _dispatch_command(
         self, devs: list[ManagedDevice], payload: dict[str, Any],
@@ -560,6 +572,14 @@ class ManagedDisplay:
                 cmd, catalog=self.catalog, presets=self.preset_store, sync_source=self.sync_source,
                 capabilities=capabilities,
             )
+            resolve_stop(cmd, active=self._control.owns(self, devs))
+            scene_stop = cmd.get("stop_effect") and self.mode == "scene"
+            if scene_stop:
+                # A partial native upload must never make Stop power a failed
+                # member on or overwrite one that subsequently changed hands.
+                devs = [d for d in devs if self._control.owns(self, [d])]
+            if not cmd:
+                return self.to_dict()
             if "speed" in cmd:
                 self.speed = cmd["speed"]
             if "front_yaw_deg" in cmd:
@@ -583,12 +603,23 @@ class ManagedDisplay:
 
             # Resolve one member command. Do not publish a new scene or start
             # an animation unless at least one member completed the command.
+            # Control can dim the members directly, including during coordinated
+            # playback. Keep their shared level across Stop and the next start.
+            # Only fall back to the saved display level for mixed or missing levels.
             brightness = cmd.get("brightness", self.brightness)
+            if "brightness" not in cmd and devs:
+                level = devs[0].brightness
+                if all(d.brightness == level for d in devs):
+                    brightness = level
             payload: dict[str, Any] | None = None
             next_state: tuple[bool, str, str] | None = None
             if cmd.get("on") is False or cmd.keys() & {"effect", "scene", "kelvin", "rgb", "stop_effect"}:
+                # A replacement (including the display's solid on Stop)
+                # clears its lease itself. Releasing first replays the old
+                # color, producing a second restore or a flash before Off.
+                replacing = self.mode == "stream" and "effect" not in cmd
                 self._stop_stream()
-                self._release_display_leases(devs)
+                self._release_display_leases(devs, release_stream=not replacing)
                 if self.mode == "stream":
                     self._restore_mode(self._manual_state, capabilities)
 
@@ -638,11 +669,21 @@ class ManagedDisplay:
                 return self.to_dict()
 
             results = self._dispatch_command(devs, payload)
+            if scene_stop:
+                addressed = {d.id for d in devs}
+                results["skipped"] = [mid for mid in results["skipped"] if mid in addressed]
+            if cmd.get("stop_effect") and results["failed"]:
+                for device in devs:
+                    if device.id in results["failed"]:
+                        device.discard_stream(self.display_id)
             if not results["succeeded"]:
                 self._on_change(self)
                 raise DisplayCommandError(results)
 
             self.brightness = brightness
+            if "scene" in payload:
+                applied = [d for d in devs if d.id in results["succeeded"]]
+                self._control.register(self, applied, self.display_id, "scene", binding=devs)
             if next_state is not None:
                 if "kelvin" in payload:
                     self.kelvin = payload["kelvin"]

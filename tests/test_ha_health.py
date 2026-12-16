@@ -430,41 +430,141 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
                 levels = (await (await web.get("/api/devices")).json())["display_states"][key]
                 self.assertEqual((levels["effect"], levels["speed"], levels["palette"]),
                                  ("3D: Rings", 73, "Winter Ice"))
+                dim = await web.post(path + "/command", json={"revision": body["revision"], "brightness": 89})
+                self.assertEqual(dim.status, 200)
                 await WavefrontStopEffectButton(client, key).async_press()
                 self.assertEqual((light.effect, speed.native_value, palette.current_option),
                                  ("off", 65, "Christmas Classic"))
+                self.assertEqual(client.displays[key]["light_state"]["brightness"], 89)
                 self.assertEqual((await engine.playback_status())["state"], "stopped")
                 await light.async_turn_on(effect="3D: Spin")
+                self.assertEqual(client.displays[key]["light_state"]["brightness"], 89)
                 stale = await web.post(path + "/live/command", json={
-                    "if_source": session["session_id"], "stop_effect": True})
+                    "if_control": session["session_id"], "stop_effect": True})
                 self.assertEqual(stale.status, 409)
                 self.assertEqual((await tree.snapshot())["effect"], "3D: Spin")
+
+    async def test_degraded_tree_survives_reconnect_and_stops_from_either_client(self):
+        import asyncio
+        from tempfile import TemporaryDirectory
+        from aiohttp.test_utils import TestClient, TestServer
+        from custom_components.wavefront import coordinator
+        from custom_components.wavefront.button import WavefrontStopEffectButton
+        from custom_components.wavefront.light import WavefrontLight
+        from wavefront.engine import EngineConfig
+        from wavefront.server import KEY_RUNTIME, create_app
+
+        config = EngineConfig(
+            data_dir=Path(self.enterContext(TemporaryDirectory())), auto_discover=False,
+            ddp_port=0, artnet_port=0, sendspin_enabled=False, wled_enabled=False,
+            devices=[dict(driver="virtual", device_id=k, pixel_count=250) for k in ("upper", "lower")],
+        )
+        async with TestClient(TestServer(create_app(config))) as web, asyncio.timeout(8):
+            engine = web.app[KEY_RUNTIME]
+            tree = await engine.assemble_display(name="Tree", member_ids=["upper", "lower"])
+            key = tree.display_id
+            path = f"/api/displays/{key}"
+            revision = (await engine.display_catalog())["revision"]
+            await tree.command({"rgb": [12, 34, 56]})
+            with patch.object(coordinator, "async_get_clientsession", return_value=web.session):
+                client = coordinator.WavefrontClient(unittest.mock.Mock(), str(web.make_url("/")))
+            upper, lower = (d._output for d in engine.manager.ordered_devices())
+            for start_in_ha in (True, False):
+                await client.async_fetch_initial()
+                light = WavefrontLight(client, key)
+                with patch.object(upper, "write_frame", side_effect=OSError("offline")):
+                    if start_in_ha:
+                        await light.async_turn_on(effect="3D: Spin")
+                    else:
+                        response = await web.post(path + "/live/command", json={"effect": "3D: Spin"})
+                        self.assertEqual(response.status, 200)
+                    while not (await tree.snapshot())["control"]["failed_members"]:
+                        await asyncio.sleep(.01)
+                    async with web.ws_connect("/ws") as ws:
+                        client._handle_ws_message(await ws.receive_json())
+                    controls = (await (await web.get("/api/devices")).json())["display_states"][key]["control"]
+                    self.assertEqual(controls["failed_members"], ["upper"])
+                    self.assertEqual(light.effect, "3D: Spin")
+                    self.assertEqual(light.extra_state_attributes["engine_failed_members"], ["upper"])
+                    self.assertEqual(client.displays[key]["control"]["guard"], controls["guard"])
+                    if start_in_ha:
+                        result = await web.post(path + "/command", json={"brightness": 42, "revision": revision})
+                        self.assertEqual(result.status, 200)
+                    else:
+                        await light.async_turn_on(brightness=107)
+                    self.assertEqual((await tree.snapshot())["light_state"]["brightness"], 42)
+                    with patch.object(lower, "set_rgb", wraps=lower.set_rgb) as restore:
+                        if start_in_ha:
+                            response = await web.post(path + "/live/command", json={
+                                "stop_effect": True, "if_control": controls["guard"]})
+                            self.assertEqual(response.status, 200)
+                        else:
+                            await WavefrontStopEffectButton(client, key).async_press()
+                        restore.assert_called_once()
+                    stopped = await tree.snapshot()
+                    self.assertEqual(stopped["control"]["mode"], "idle")
+                    self.assertEqual(stopped["light_state"]["brightness"], 42)
 
     async def test_stop_broadcast_skips_other_names_for_the_same_outputs(self):
         from custom_components.wavefront import _async_dispatch_targets
         from custom_components.wavefront.const import DOMAIN
 
-        for kind in ("playback", "direct"):
-            source = {"kind": kind, "target_id": "display:tree"}
-            if kind == "playback":
-                source["session_id"] = "space:spin"
-            client = self.make_client(
-                devices=[{"id": "left", "source": source}, {"id": "right", "source": source},
-                         {"id": "music", "source": {"kind": "sendspin", "target_id": "device:music",
-                                                    "session_id": "space:music"}},
-                         {"id": "other", "source": {"kind": "playback", "target_id": None,
-                                                    "session_id": "space:temporary"}}],
-                assemblies=[{"id": key, "source": source, "member_ids": ["left", "right"], "mode": mode}
-                            for key, mode in (("alias", "shared"), ("tree", "stream"))],
-            )
-            client._async_control = unittest.mock.AsyncMock()
-            # The alternate layout is primary, but the other one owns the effect.
-            client.primary_ids = {"display:alias", "device:music", "device:other"}
+        control = {"mode": "direct", "owner_target_id": "display:tree",
+                   "actions": ["stop"], "guard": "tree-run"}
+        client = self.make_client(
+            devices=[{"id": "left"}, {"id": "right"}, {"id": "music", "mode": "music"}],
+            assemblies=[{"id": "alias", "member_ids": ["left", "right"], "mode": "shared"},
+                        {"id": "tree", "member_ids": ["left", "right"], "mode": "mixed", "control": control}],
+        )
+        client.async_stop_effects = unittest.mock.AsyncMock()
+        # The alternate layout is primary. The degraded display owns playback.
+        client.primary_ids = {"display:alias", "device:music"}
+        hass = unittest.mock.Mock(data={DOMAIN: {"entry": client}})
+        await _async_dispatch_targets(hass, unittest.mock.Mock(data={}), {"stop_effect": True})
+        client.async_stop_effects.assert_awaited_once_with([
+            {"target_id": "display:tree", "if_control": "tree-run"}])
+        await _async_dispatch_targets(hass, unittest.mock.Mock(data={"entity_id": []}), {"stop_effect": True})
+        self.assertEqual(client.async_stop_effects.await_count, 1)
+
+    async def test_real_stop_broadcast_preserves_idle_light_and_replacement(self):
+        import asyncio
+        from contextlib import ExitStack
+        from tempfile import TemporaryDirectory
+        from aiohttp.test_utils import TestClient, TestServer
+        from custom_components.wavefront import _async_dispatch_targets, coordinator
+        from custom_components.wavefront.const import DOMAIN
+        from wavefront.engine import EngineConfig
+        from wavefront.server import KEY_RUNTIME, create_app
+
+        config = EngineConfig(
+            data_dir=Path(self.enterContext(TemporaryDirectory())), auto_discover=False,
+            ddp_port=0, artnet_port=0, sendspin_enabled=False, wled_enabled=False,
+            devices=[{"driver": "virtual", "device_id": key, "pixel_count": 12} for key in ("a", "b", "lamp")],
+        )
+        async with TestClient(TestServer(create_app(config))) as web, asyncio.timeout(8):
+            engine = web.app[KEY_RUNTIME]
+            tree = await engine.assemble_display(name="Tree", member_ids=["a", "b"])
+            await engine.assemble_display(name="Alias", member_ids=["a", "b"])
+            lamp = engine.devices["lamp"]
+            await lamp.command({"on": False})
+            await tree.command({"effect": "3D: Spin"})
+            with patch.object(coordinator, "async_get_clientsession", return_value=web.session):
+                client = coordinator.WavefrontClient(unittest.mock.Mock(), str(web.make_url("/")))
+            await client.async_fetch_initial()
             hass = unittest.mock.Mock(data={DOMAIN: {"entry": client}})
-            await _async_dispatch_targets(hass, unittest.mock.Mock(data={}), {"stop_effect": True})
-            client._async_control.assert_awaited_once_with("display:tree", "command", {
-                "if_source": source.get("session_id", "direct"), "stop_effect": True,
-            })
+            with ExitStack() as stack:
+                output = engine.manager.devices["lamp"]._output
+                calls = [stack.enter_context(patch.object(output, name, wraps=getattr(output, name)))
+                         for name in ("set_power", "set_brightness", "set_rgb", "ensure_stream", "write_frame")]
+                await _async_dispatch_targets(hass, unittest.mock.Mock(data={}), {"stop_effect": True})
+                self.assertEqual((await tree.snapshot())["mode"], "color")
+                # HA still holds the first run's guard.
+                await tree.command({"effect": "3D: Rings"})
+                await _async_dispatch_targets(hass, unittest.mock.Mock(data={}), {"stop_effect": True})
+                self.assertEqual((await tree.snapshot())["effect"], "3D: Rings")
+                self.assertFalse((await lamp.snapshot())["on"])
+                for call in calls:
+                    call.assert_not_called()
 
     async def test_default_actions_use_primary_displays_and_keep_compatible_hardware(self):
         from custom_components.wavefront import _resolve_targets
@@ -477,7 +577,8 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         hass = unittest.mock.Mock(data={DOMAIN: {"entry": client}})
         client.primary_ids = {"display:main", "device:c"}
         call = unittest.mock.Mock(data={})
-        for kwargs in ({}, {"require_scenes": True}, {"stopping": True}):
+        self.assertEqual(_resolve_targets(hass, call, stopping=True), [])
+        for kwargs in ({}, {"require_scenes": True}):
             self.assertCountEqual(_resolve_targets(hass, call, **kwargs),
                                   [(client, "display:main"), (client, "device:c")])
         client.displays["display:main"]["capabilities"] = {"onboard_scenes": False}
@@ -552,7 +653,7 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         client.async_send_display_command.assert_awaited_once()
         client.async_send_display_command.reset_mock()
         await _async_dispatch_targets(hass, unittest.mock.Mock(data={}), {"stop_effect": True})
-        client.async_send_display_command.assert_awaited_once_with("display:pair", {"stop_effect": True})
+        client.async_send_display_command.assert_not_awaited()
 
     async def test_scene_collections_filter_before_display_dedup_but_explicit_targets_still_fail(self):
         from types import SimpleNamespace

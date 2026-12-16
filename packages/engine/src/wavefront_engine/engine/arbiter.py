@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 import time
-from typing import TYPE_CHECKING, Literal, Mapping
+from typing import TYPE_CHECKING, Callable, Literal, Mapping
 
 if TYPE_CHECKING:
     from .animations import EffectStyle
@@ -43,6 +43,7 @@ class FrameSource:
     playback: PlaybackSource | None = None
     # A style change on the same direct stream does not change ownership.
     direct_style: EffectStyle | None = field(default=None, compare=False)
+    cancelled: Callable[[], bool] | None = field(default=None, compare=False, repr=False)
 
     @classmethod
     def music(cls, source: str, display_id: str | None = None, *, speech: bool = False) -> FrameSource:

@@ -321,14 +321,31 @@ class WavefrontClient:
             self._notify_all()
         return data
 
+    async def async_stop_effects(self, targets: list[dict[str, str]]) -> None:
+        data = await self._async_post_json("/api/control/stop", {"targets": targets})
+        results = data.get("results")
+        if not isinstance(results, list) or len(results) != len(targets):
+            raise HomeAssistantError("Incomplete Stop response from Wavefront")
+        failed = [r["target_id"] for r in results if r["status"] == "failed"]
+        if failed:
+            raise HomeAssistantError("Could not restore " + ", ".join(failed))
+
     async def async_send_display_command(self, display_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        source = self.displays.get(display_id, {}).get("source") or {}
-        if (source.get("target_id") == display_id
-                and payload.keys() & {"effect", "stop_effect", "speed", "palette", "custom_colors"}):
-            if source.get("kind") == "playback" and source.get("session_id"):
-                payload = {**payload, "if_source": source["session_id"]}
-            elif source.get("kind") == "direct":
-                payload = {**payload, "if_source": "direct"}
+        control = self.displays.get(display_id, {}).get("control") or {}
+        if (payload.get("stop_effect") and "if_control" not in payload
+                and control.get("mode") == "idle" and not payload.keys() & {"rgb", "kelvin"}):
+            # This button was pressed on an idle row. Do not let it stop a
+            # playback started elsewhere since that snapshot.
+            payload = dict(payload)
+            del payload["stop_effect"]
+            if payload.get("on") is True:
+                del payload["on"]
+            if not payload:
+                return {}
+        if (control.get("guard") and control.get("owner_target_id") == display_id
+                and payload.keys() & {"effect", "stop_effect", "speed", "palette", "custom_colors"}
+                and "if_control" not in payload):
+            payload = {**payload, "if_control": control["guard"]}
         return await self._async_control(display_id, "command", payload)
 
     async def async_send_space_command(self, key: str, payload: dict[str, Any]) -> None:

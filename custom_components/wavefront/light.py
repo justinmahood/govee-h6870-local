@@ -95,7 +95,12 @@ class WavefrontLight(WavefrontControlEntity, LightEntity):
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         source = self._display.get("source") or {}
+        control = self._display.get("control") or {}
         engine = {
+            "engine_owner": control.get("owner_target_id"),
+            "engine_health": control.get("health"),
+            "engine_failed_members": list(control.get("failed_members", [])),
+            "engine_actions": list(control.get("actions", [])),
             "engine_mode": self._display.get("mode"),
             "engine_source": source.get("kind"),
             "engine_target_id": source.get("target_id"),
@@ -153,7 +158,10 @@ class WavefrontLight(WavefrontControlEntity, LightEntity):
     def effect(self) -> str | None:
         if not self.is_on:
             return None
+        control = self._display.get("control") or {}
         eff = self._display.get("effect")
+        if "stop" in control.get("actions", []) and control.get("phase") == "playing":
+            eff = control.get("effect") or eff
         return str(eff) if eff else EFFECT_OFF
 
     @property

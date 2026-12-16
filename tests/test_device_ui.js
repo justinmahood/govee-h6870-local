@@ -1104,23 +1104,26 @@ async function exerciseSharedControls() {
   try {
     await wait(() => !el('action').disabled);
     const key = 'display:tree';
-    Object.assign(treeControls, {source: {kind: 'direct', target_id: key}, mode: 'stream',
+    Object.assign(treeControls, {source: {kind: 'mixed', target_id: null}, mode: 'mixed',
+      control: {owner_target_id: key, guard: 'run-1', actions: ['edit','stop'], effect: '3D: Rings',
+        phase: 'playing', failed_members: ['lamp']},
       effect: '3D: Rings', speed: 74, palette: 'Aurora', custom_colors: []});
     refresh();
     await wait(() => !el('action').disabled && el('current').textContent === 'Rings');
     check(el('action').textContent === 'Apply' && !el('stop').hidden &&
       el('paletteName').textContent === 'Aurora' && el('speed').value === '74', 'Missing direct controls');
+    check(el('feedback').textContent.includes('Failed on lamp'), 'Missing failed member');
     document.querySelector('.tile[value="3D: Spin"]').click();
     await wait(() => !el('action').disabled);
     el('action').click();
     await wait(() => !el('action').disabled);
     check(writes.at(-1).url === './api/displays/display%3Atree/live/command' &&
-      writes.at(-1).body.if_source === 'direct' && writes.at(-1).body.effect === '3D: Spin',
+      writes.at(-1).body.if_control === 'run-1' && writes.at(-1).body.effect === '3D: Spin',
       'Apply must address the direct source');
     el('stop').click();
     await wait(() => !el('stop').disabled);
-    check(writes.at(-1).body.stop_effect && writes.at(-1).body.if_source === 'direct', 'Direct Stop');
-    Object.assign(treeControls, {mode: 'color', effect: ''});
+    check(writes.at(-1).body.stop_effect && writes.at(-1).body.if_control === 'run-1', 'Direct Stop');
+    Object.assign(treeControls, {mode: 'color', effect: '', control: null});
     const session = {state: 'playing', session_id: 'from-another-tab', target_id: key, display_ids: [key],
       device_ids: ['b'], effect: '3D: Spin', style: {speed: 41, palette: 'Default', custom_colors: []}};
     liveSessions.push(session);
@@ -1142,6 +1145,11 @@ async function exerciseSharedControls() {
     el('stop').click();
     await wait(() => el('stop').hidden);
     check(writes.at(-1).method === 'DELETE' && writes.at(-1).body.session_id === session.session_id, 'Wrong stop');
+    Object.assign(treeControls, {mode: 'color', rgb: [255, 0, 0], kelvin: 2700});
+    document.querySelector('[data-mode=color]').click();
+    refresh();
+    await wait(() => el('picker').value === '#ff0000');
+    check(!document.querySelector('.tile[value="#ff9848"].selected'), 'Stale candle selection');
     document.body.dataset.result = 'pass';
   } catch (err) {
     document.body.dataset.result = String(err);

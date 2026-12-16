@@ -185,6 +185,37 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await client.post(base + "/speech/arm", json={})).status, 404)
             self.assertTrue((await engine.devices["tree"].snapshot())["on"])
 
+    async def test_socket_rejects_stale_stop_and_manual_color_retires_the_parent(self):
+        self.registry = DriverRegistry(builtins=("virtual",))
+        self.config.devices = [dict(driver="virtual", device_id=k, pixel_count=3) for k in ("a", "b")]
+        async with self.client() as client:
+            engine = client.app[KEY_RUNTIME]
+            tree = await engine.assemble_display(name="Tree", member_ids=["a", "b"])
+            old = await tree.command({"effect": "3D: Spin"})
+            current = await tree.command({"effect": "3D: Rings"})
+            async with client.ws_connect("/ws") as ws:
+                run, = (await ws.receive_json(timeout=2))["active_runs"]
+                self.assertEqual(run["guard"], current["control"]["guard"])
+                await ws.send_json({"type": "display_command", "display_id": tree.display_id,
+                                    "data": {"if_control": old["control"]["guard"], "stop_effect": True}})
+                for _ in range(20):
+                    message = await ws.receive_json(timeout=2)
+                    if message["type"] == "error":
+                        self.assertIn("control changed", message["message"])
+                        break
+                else:
+                    self.fail("Missing conflict response")
+                self.assertEqual((await tree.snapshot())["control"]["guard"], run["guard"])
+                await ws.send_json({"type": "command", "device_id": "a", "data": {"rgb": [255, 0, 0]}})
+                await ws.send_json({"type": "ping"})
+                for _ in range(20):
+                    if (await ws.receive_json(timeout=2))["type"] == "pong":
+                        break
+                else:
+                    self.fail("The socket failed to process the replacement")
+                self.assertEqual(await engine.devices["a"].virtual_frame(), ((255, 0, 0),) * 3)
+                self.assertEqual((await engine.snapshot())["active_runs"], [])
+
     async def test_display_inventory_updates_across_two_clients(self):
         async def receive(ws, kind):
             for _ in range(20):
@@ -904,7 +935,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("private", await response.text())
                 self.assertIn(reason, logs.output[0])
                 self.assertNotIn("private", logs.output[0])
-            self.assertEqual(await (await client.get("/api/devices")).json(), {"devices": [], "display_states": {}})
+            self.assertEqual(await (await client.get("/api/devices")).json(), {"devices": [], "display_states": {}, "active_runs": []})
 
 
 if __name__ == "__main__":

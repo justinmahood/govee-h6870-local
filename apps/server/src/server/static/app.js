@@ -184,11 +184,10 @@
   });
   function sendCmd(data, base) {
     const target = currentDev();
-    const source = target?.source;
-    if (!base && source && source.target_id === liveId(target) &&
+    const control = target?.control;
+    if (!base && control?.guard && control.owner_target_id === liveId(target) &&
         ['effect', 'speed', 'palette', 'custom_colors', 'stop_effect'].some(key => key in data)) {
-      const expected = source.kind === 'playback' ? source.session_id : source.kind === 'direct' && 'direct';
-      if (expected) data = { ...data, if_source: expected };
+      data = { ...data, if_control: control.guard };
     }
     return lightCommands.send(data, base);
   }
@@ -917,10 +916,12 @@
     $('ownerPill').className = 'owner-pill' + (mInfo.cls ? ' ' + mInfo.cls : '');
     $('ownerDot').className = 'dot' + (mInfo.dot ? ' ' + mInfo.dot : '');
 
-    const shared = d.source?.target_id && d.source.target_id !== liveId(d);
-    const hasStoppable = d.on && !shared && (d.mode === 'scene' || d.mode === 'stream' || d.mode === 'designer');
-    $('btnStopEffect').disabled = !hasStoppable;
-    $('btnExitScene').disabled = !(d.on && d.mode === 'scene');
+    const canStop = d.control?.actions.includes('stop');
+    $('btnStopEffect').disabled = !canStop && d.mode !== 'designer';
+    $('btnExitScene').disabled = !canStop || d.mode !== 'scene';
+    if (d.control?.failed_members?.length) {
+      $('ownerLabel').textContent = d.control.effect + ' · Failed on ' + d.control.failed_members.join(', ');
+    }
 
     // Compact Health Pills
     const isCamMap = d.kind === 'assembly'
