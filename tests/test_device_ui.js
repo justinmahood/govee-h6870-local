@@ -513,19 +513,19 @@ async function exerciseDisplays() {
       ],
       displays: [{ id: 'display:all', assembly: {device_ids: ['area','tree']}, name: 'Joint scan', outputs: ['lamp', 'shelf', 'led'],
                  points: [[0, 0, 0], [0, 0, 0.5], [0, -1.08, 1]] }] };
-    let written, preview, playbackRequest, reject = true, rejectStatus = 400, delay = null, failGet = false, gets = 0;
+    let written, writeUrl, writeMethod, preview, playbackRequest, reject = true, rejectStatus = 400, delay = null, failGet = false, gets = 0;
     window.fetch = async (url, options = {}) => {
       if (url.includes('/api/spaces') || url.includes('/api/playback') ||
-          url.endsWith('/api/displays/saved/preview')) {
+          url.endsWith('/api/displays/display%3Asaved/preview')) {
         const reply = data => ({ ok: true, json: async () => data });
         if (url.endsWith('/playback')) {
           if (options.method === 'POST') playbackRequest = options.body;
           return reply({ state: 'idle' });
         }
         if (url.endsWith('/preview')) return reply({ points: [[1, 0, 0], [0, 0, 0]], members: [
-          { id: 'saved', start: 0, count: 2, position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
+          { id: 'display:saved', start: 0, count: 2, position: [0, 0, 0], rotation: [0, 0, 0], scale: [1, 1, 1] },
         ] });
-        return reply({ spaces: [], displays: [{ id: 'saved', name: 'Desk and tree', count: 2, conflicts: [] }],
+        return reply({ spaces: [], displays: [{ id: 'display:saved', name: 'Desk and tree', count: 2, conflicts: [] }],
           revision: 'fresh', display_revision: 'onex', preview_effects: ['Wave', '3D: Spin'] });
       }
       if (url.includes('/preview?')) {
@@ -534,6 +534,8 @@ async function exerciseDisplays() {
       }
       if (!url.includes('/api/displays')) return fetch(url, options);
       if (options.body) {
+        writeUrl = url;
+        writeMethod = options.method;
         written = JSON.parse(options.body);
         if (delay) {
           const wait = delay;
@@ -542,15 +544,15 @@ async function exerciseDisplays() {
         }
         if (reject) return { ok: false, status: rejectStatus, json: async () => ({ error: 'Cannot save' }) };
         catalog.revision += 'x';
-        catalog.display_id = 'saved';
+        catalog.display_id = 'display:saved';
         catalog.displays = catalog.displays.filter(d => d.assembly);
-        if (options.method !== 'DELETE') catalog.displays.push({ ...written, id: 'saved', missing: [] });
+        if (options.method !== 'DELETE') catalog.displays.push({ ...written, id: 'display:saved', missing: [] });
       } else {
         gets++;
         if (failGet) return { ok: false, status: 500, json: async () => ({ error: 'Read failed' }) };
       }
       catalog.items = [...catalog.devices, ...catalog.displays].map(d => ({
-        id: d.id, name: d.name, source: d.device_id ? 'device' : d.id === 'saved' ? 'saved' : 'assembly',
+        id: d.id, name: d.name, source: d.device_id ? 'device' : d.id === 'display:saved' ? 'saved' : 'assembly',
         primary: !d.device_id, count: d.points.length, missing: 0,
       }));
       return { ok: true, json: async () => structuredClone(catalog) };
@@ -583,15 +585,15 @@ async function exerciseDisplays() {
     finishSave();
     await tick();
     check(gets === getsBeforeSave + 1, 'Update during busy save was dropped');
-    check(el('Library').value === 'saved' && !el('Play').disabled, 'Missing saved preview');
+    check(el('Library').value === 'display:saved' && !el('Play').disabled, 'Missing saved preview');
     el('Play').click();
     await tick();
-    check(preview.includes('/saved/preview?') && preview.includes('revision=onex') &&
+    check(preview.includes('/api/displays/display%3Asaved/preview?') && preview.includes('revision=onex') &&
           el('Play').textContent.includes('Stop'), 'Wrong preview target');
     check(!el('Playback').hidden, 'Saved display has no playback shortcut');
     el('Playback').click();
     await tick();
-    check(document.querySelector('#tab-spaces.active') && document.getElementById('spaceTarget').value === 'saved' &&
+    check(document.querySelector('#tab-spaces.active') && document.getElementById('spaceTarget').value === 'display:saved' &&
           document.getElementById('spaceEffect').value === '3D: Spin' && !playbackRequest,
           'Opening playback lost the display or effect, or turned on lights');
     document.querySelector('[data-tab="displays"]').click();
@@ -605,17 +607,19 @@ async function exerciseDisplays() {
     rejectStatus = 409;
     el('Save').click();
     await tick();
+    check(writeMethod === 'PUT' && writeUrl.endsWith('/api/displays/display%3Asaved'),
+          'PUT did not URL-encode display ID');
     check(el('Save').disabled && !el('Discard').disabled && el('Status').textContent.includes('Cannot save'),
           '409 response did not mark displays stale');
     failGet = true;
     change('Library', '');
     await tick();
-    check(el('Library').value === 'saved' && el('Status').textContent.includes('Read failed'),
+    check(el('Library').value === 'display:saved' && el('Status').textContent.includes('Read failed'),
           'Failed GET while stale corrupted current selection');
     failGet = false;
     el('Discard').click();
     await tick();
-    check(el('Library').value === 'saved' && el('Name').value === 'Desk and tree', 'Discard after 409 did not reload');
+    check(el('Library').value === 'display:saved' && el('Name').value === 'Desk and tree', 'Discard after 409 did not reload');
     reject = false;
     el('New').click();
     change('Source', 'display:all');
@@ -626,9 +630,11 @@ async function exerciseDisplays() {
     check(el('Status').textContent.includes('elsewhere') && el('Save').disabled, 'Concurrent edit ignored');
     el('Discard').click();
     await tick();
-    change('Library', 'saved');
+    change('Library', 'display:saved');
     el('Delete').click();
     await tick();
+    check(writeMethod === 'DELETE' && writeUrl.endsWith('/api/displays/display%3Asaved'),
+          'DELETE did not URL-encode display ID');
     check(written.revision === 'onex' && catalog.displays.length === 1 && !!catalog.displays[0].assembly && el('Delete').hidden, 'Delete failed');
     document.body.dataset.result = 'pass';
   } catch (err) {
@@ -936,6 +942,32 @@ async function exerciseSpaces() {
     await tick();
     check(el('Library').value === '' && !el('Status').classList.contains('problem'),
           'Deleted direct display stranded Playback across tab switch');
+    // Switching from a stale saved space to a deleted display falls back to the initial display.
+    catalog.displays.push(
+      { id: 'display:lamp', name: 'Yard lamp', primary: true, complete: true, count: 1, conflicts: [] },
+      { id: 'display:porch', name: 'Porch', primary: true, complete: true, count: 1, conflicts: [] },
+    );
+    catalog.spaces = [{ id: 'saved', name: 'Front yard', display_ids: ['display:tree', 'display:lamp'], placements: {}, issue: null }];
+    catalog.display_revision = 'stale-saved-setup';
+    catalog.revision = 'stale-saved-setup';
+    el('Reload').click();
+    await tick();
+    el('Library').value = 'saved';
+    el('Library').dispatchEvent(new Event('change'));
+    await tick();
+    check(el('Library').value === 'saved' && !el('Placement').hidden, 'Could not open saved space');
+    input('Name', 'Front yard edited');
+    catalog.displays = catalog.displays.filter(d => d.id !== 'display:lamp');
+    catalog.display_revision = 'after-stale-lamp-delete';
+    catalog.revision = 'after-stale-lamp-delete';
+    socket.emit({ type: 'displays_update', revision: 'after-stale-lamp-delete' });
+    check(el('Status').textContent.includes('elsewhere') && el('Save').disabled, 'Saved space did not become stale');
+    el('Library').value = 'display:lamp';
+    el('Library').dispatchEvent(new Event('change'));
+    await tick();
+    check(el('Library').value === 'display:porch' && el('Placement').hidden &&
+          !el('Status').classList.contains('problem') && !el('Play').disabled,
+          'Switching from a stale saved space to a deleted display landed on an empty draft');
     document.body.dataset.result = 'pass';
   } catch (err) {
     document.body.dataset.result = String(err);

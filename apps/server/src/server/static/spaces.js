@@ -433,8 +433,9 @@ function createSpaces({ relUrl }) {
       const first = primaryDisplays(catalog.displays).find(d => d.complete);
       const initial = first?.id || catalog.spaces[0]?.id || '';
       const raw = display?.id || id;
-      const missingDisplay = (display || (single && raw === single)) &&
-        !catalog.displays.some(d => d.id === raw);
+      const missingDisplay = (
+        display || (typeof raw === 'string' && (raw.startsWith('display:') || raw.startsWith('device:')))
+      ) && !catalog.displays.some(d => d.id === raw);
       let requested = raw == null || missingDisplay ? initial : raw;
       if (read && id == null && !display) {
         const destination = new URLSearchParams(location.search).get('destination');

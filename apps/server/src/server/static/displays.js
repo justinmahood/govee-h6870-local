@@ -231,7 +231,7 @@ function createDisplays({ relUrl, openPlayback }) {
     incoming = null;
     controls();
     const read = method === 'GET', deleting = method === 'DELETE';
-    const path = root + (!read && current ? '/' + current : '');
+    const path = root + (!read && current ? '/' + encodeURIComponent(current) : '');
     const body = read ? null : { revision: catalog.revision };
     if (!read && !deleting) Object.assign(body, {
       name: name.value.trim(), kind: kind.value,
