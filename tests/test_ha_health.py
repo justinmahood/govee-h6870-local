@@ -23,12 +23,12 @@ class TestHomeAssistantHealth(unittest.TestCase):
         with patch.object(coordinator, "async_get_clientsession"):
             client = coordinator.GoveeH6870Client(unittest.mock.Mock(spec=HomeAssistant), "http://localhost")
         button = H6870DiscoverButton(client)
-        light = H6870Light(client, "wall")
-        geometry = H6870GeometryMapSensor(client, "wall")
         panel = {"name": "panel", "label": "RGB panel", "discoverable": True}
         wall = {"id": "wall", "driver": "panel", "sku": "panel", "capabilities": {"status_readback": False}}
         snapshot = {"type": "snapshot", "devices": [wall], "drivers": [panel]}
         client._handle_ws_message(snapshot)
+        light = H6870Light(client, "device:wall")
+        geometry = H6870GeometryMapSensor(client, "device:wall")
         self.assertTrue(button.available)
         self.assertIsNone(device_info_field(light, "manufacturer"))
         self.assertEqual(device_info_field(light, "model"), "RGB panel")
@@ -60,9 +60,9 @@ class TestHomeAssistantHealth(unittest.TestCase):
 
         with patch.object(coordinator, "async_get_clientsession"):
             client = coordinator.GoveeH6870Client(unittest.mock.Mock(spec=HomeAssistant), "http://localhost")
-        light = H6870Light(client, "tree")
         legacy = {"id": "tree", "on": True, "brightness": 100, "mode": "white", "kelvin": 3000}
         client._handle_ws_message({"type": "snapshot", "devices": [legacy]})
+        light = H6870Light(client, "device:tree")
         self.assertTrue(light.available)
         self.assertTrue(light.is_on)
         self.assertEqual(light.color_temp_kelvin, 3000)
@@ -70,7 +70,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
         current = {**legacy, "reachable": False, "reported_state": {"on": False}}
         client._handle_ws_message({"type": "device_update", "device": current})
         self.assertFalse(light.available)
-        priority = H6870SyncSourceSelect(client, "tree")
+        priority = H6870SyncSourceSelect(client, "device:tree")
         self.assertTrue(priority.available)
         self.assertTrue(light.engine_available)
         self.assertFalse(light.is_on)
@@ -85,7 +85,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
         from homeassistant.components.light import ColorMode
         from homeassistant.core import HomeAssistant
         from custom_components.govee_h6870 import coordinator
-        from custom_components.govee_h6870.light import H6870GroupLight, H6870Light
+        from custom_components.govee_h6870.light import H6870Light
 
         with patch.object(coordinator, "async_get_clientsession"):
             client = coordinator.GoveeH6870Client(unittest.mock.Mock(spec=HomeAssistant), "http://localhost")
@@ -96,7 +96,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
         }
         group = {"id": "pair", "led_count": 287, "capabilities": {**caps, "pixel_count": 287}}
         client._handle_ws_message({"type": "snapshot", "devices": [strand], "groups": [group]})
-        light = H6870Light(client, "short")
+        light = H6870Light(client, "device:short")
         self.assertTrue(light.is_on)
         self.assertEqual(light.brightness, 255)
         self.assertEqual(light.rgb_color, (5, 6, 7))
@@ -112,7 +112,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertFalse(light.available)
         self.assertEqual(light.supported_color_modes, {ColorMode.RGB})
         self.assertIsNone(light.max_color_temp_kelvin)
-        canvas = H6870GroupLight(client, "pair")
+        canvas = H6870Light(client, "group:pair")
         self.assertEqual(canvas.supported_color_modes, {ColorMode.RGB})
         self.assertEqual(canvas.extra_state_attributes["led_count"], 287)
         updated = {**group, "capabilities": {"kelvin_range": [2700, 6500]}, "mode": "white"}
@@ -153,7 +153,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
         # Hub entities stay available even if devices list is empty; strand links via_device to hub
         discover = H6870DiscoverButton(client, "entry_1")
         latency = H6870MusicLatencyNumber(client, "entry_1")
-        light1 = H6870Light(client, "s1")
+        light1 = H6870Light(client, "device:s1")
         self.assertTrue(discover.available)
         self.assertEqual(device_info_field(discover, "name"), "Wavefront Engine")
         self.assertEqual(device_info_field(discover, "manufacturer"), "Wavefront")
@@ -164,18 +164,17 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertEqual(device_info_field(light1, "via_device"), client.hub_identifier)
 
         # Per-strand sync sensor respects sync_source
-        sens1 = H6870MusicStatusSensor(client, "s1")
-        sens2 = H6870MusicStatusSensor(client, "s2")
+        sens1 = H6870MusicStatusSensor(client, "device:s1")
+        sens2 = H6870MusicStatusSensor(client, "device:s2")
         self.assertEqual(sens1.native_value, "sendspin_streaming")
         self.assertEqual(sens2.native_value, "disabled")
 
         # devices_update reorders and prunes cleanly
         client._handle_ws_message({"type": "devices_update", "devices": [s2]})
-        self.assertEqual(list(client.devices.keys()), ["s2"])
+        self.assertEqual(list(client.displays), ["device:s2"])
         self.assertTrue(discover.available)
 
         # Unified group entity tracks groups_update and exposes 500-LED metadata
-        from custom_components.govee_h6870.light import H6870GroupLight
 
         grp = {
             "id": "grp_tree",
@@ -192,7 +191,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
             "effects": ["3D: Rings"],
         }
         client._handle_ws_message({"type": "groups_update", "groups": [grp]})
-        glight = H6870GroupLight(client, "grp_tree")
+        glight = H6870Light(client, "group:grp_tree")
         self.assertTrue(glight.available)
         self.assertTrue(glight.is_on)
         self.assertEqual(glight.effect, "3D: Rings")
@@ -202,7 +201,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
         for name in ("", None):
             with self.subTest(name=name):
                 client._handle_ws_message({"type": "groups_update", "groups": [{**grp, "name": name}]})
-                self.assertEqual(device_info_field(glight, "name"), "Group (grp_tree)")
+                self.assertEqual(device_info_field(glight, "name"), "Display (grp_tree)")
         client._handle_ws_message({"type": "groups_update", "groups": [grp]})
         self.assertEqual(device_info_field(glight, "name"), "Twin Trees")
 
@@ -259,15 +258,15 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         ]})
         entities = []
         await select.async_setup_entry(hass, unittest.mock.Mock(entry_id="entry"), entities.extend)
-        scenes = [e._device_id for e in entities if isinstance(e, select.H6870AllScenesSelect)]
+        scenes = [e._registry_id for e in entities if isinstance(e, select.H6870AllScenesSelect)]
         self.assertEqual(scenes, ["old"])
         for name, supported in (("preview", False), ("tree", True)):
             client._handle_ws_message({"type": "device_update", "device": {
                 "id": name, "capabilities": {"onboard_scenes": supported},
             }})
-        self.assertEqual([e._device_id for e in entities if isinstance(e, select.H6870AllScenesSelect)],
+        self.assertEqual([e._registry_id for e in entities if isinstance(e, select.H6870AllScenesSelect)],
                          ["old", "tree"])
-        self.assertIn("preview", [e._device_id for e in entities])
+        self.assertIn("preview", [e._registry_id for e in entities])
 
     async def test_scene_broadcast_includes_hardware_in_mixed_group_and_checks_explicit_targets(self):
         from homeassistant.exceptions import HomeAssistantError
@@ -335,6 +334,73 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
             response.json = unittest.mock.AsyncMock(return_value={"error": message, "members": {"failed": ["left"]}})
             with self.assertRaisesRegex(HomeAssistantError, message):
                 await client.async_send_display_command(key, {"brightness": 41})
+
+    async def test_display_platforms_keep_registry_ids_and_controls_across_upgrade(self):
+        from custom_components.govee_h6870 import button, light, number, select, sensor
+        from custom_components.govee_h6870.const import DOMAIN
+
+        client = self.make_client(devices=[{"id": "tree"}], groups=[{"id": "tree", "member_ids": ["a", "b"]}])
+        entry = unittest.mock.Mock(entry_id="entry")
+        hass = unittest.mock.Mock(data={DOMAIN: {"entry": client}})
+        entities = []
+        for platform in (button, light, number, select, sensor):
+            await platform.async_setup_entry(hass, entry, entities.extend)
+
+        shared = {"light", "speed", "stop_effect", "palette", "music_visualizer", "sync_source"}
+        hardware = {"stream_fps", "music_sensitivity", "music_smoothing", "all_scenes",
+                    "mode", "ddp_fps", "music_status", "geometry_map"}
+        expected = (
+            {"entry_discover", "entry_reconnect_sendspin", "entry_music_latency_ms"}
+            | {"tree_" + suffix for suffix in shared | hardware}
+            | {"group_tree_" + suffix for suffix in shared}
+        )
+        self.assertCountEqual([entity.unique_id for entity in entities], expected)
+        by_id = {entity.unique_id: entity for entity in entities}
+        tree = by_id["group_tree_light"]
+        self.assertEqual(device_info_field(tree, "identifiers"), {(DOMAIN, "group_tree")})
+        self.assertEqual(device_info_field(by_id["tree_light"], "identifiers"), {(DOMAIN, "tree")})
+        self.assertEqual(tree.extra_state_attributes["member_ids"], ["a", "b"])
+
+        rows = list(client.displays.values())
+        client._handle_ws_message({"type": "snapshot", "live_displays": rows[:1]})
+        self.assertFalse(tree.available)
+        self.assertTrue(by_id["tree_light"].available)
+        client._handle_ws_message({"type": "snapshot", "live_displays": rows})
+        self.assertTrue(tree.available)
+        self.assertCountEqual([entity.unique_id for entity in entities], expected)
+        self.assertIs(type(tree), type(by_id["tree_light"]))
+        client._handle_ws_message({"type": "live_display_update", "display": {**rows[1], "reachable": False}})
+        self.assertFalse(tree.available)
+        self.assertTrue(by_id["group_tree_sync_source"].available)
+        client._handle_ws_message({"type": "live_display_update", "display": rows[1]})
+        self.assertTrue(tree.available)
+
+        send = client.async_send_display_command = unittest.mock.AsyncMock()
+        await tree.async_turn_on(effect="Music (Tree): Bars")
+        await by_id["group_tree_speed"].async_set_native_value(23)
+        await by_id["group_tree_palette"].async_select_option("Default")
+        await by_id["group_tree_music_visualizer"].async_select_option("Beat Scroll")
+        await by_id["group_tree_sync_source"].async_select_option("off")
+        await by_id["group_tree_stop_effect"].async_press()
+        await by_id["tree_light"].async_turn_off()
+        self.assertEqual(send.await_args_list, [
+            unittest.mock.call("group:tree", {"on": True}),
+            unittest.mock.call("group:tree", {"speed": 23}),
+            unittest.mock.call("group:tree", {"palette": "Default"}),
+            unittest.mock.call("group:tree", {"music_visualizer": "Beat Scroll"}),
+            unittest.mock.call("group:tree", {"sync_source": "off"}),
+            unittest.mock.call("group:tree", {"stop_effect": True}),
+            unittest.mock.call("device:tree", {"on": False}),
+        ])
+        client._handle_ws_message({"type": "live_display_update", "display": {
+            "id": "group:other", "local_id": "other", "kind": "assembly",
+        }})
+        self.assertCountEqual([entity.unique_id for entity in entities], expected | {"group_other_" + s for s in shared})
+        for call in entry.async_on_unload.call_args_list:
+            call.args[0]()
+        count = len(entities)
+        client._handle_ws_message({"type": "device_update", "device": {"id": "late"}})
+        self.assertEqual(len(entities), count)
 
     async def test_display_inventory_upgrade_reconnect_and_scoped_removal(self):
         from homeassistant.exceptions import HomeAssistantError

@@ -41,6 +41,10 @@ Inside an isolated container, `localhost` refers to that container. If the same 
 
 ## Entities
 
+A live display can be a single device or a whole assembly such as a tree. Both get one light, speed, palette, music visualizer, live sync priority and stop controls. Individual devices keep their own tuning and diagnostic entities. Saved point layouts and spaces use Wavefront playback. They do not create extra light entities.
+
+Existing device identifiers and entity unique IDs stay the same, including the `group_` prefix on previously assembled displays. You can update the engine and the integration separately.
+
 | Domain | Entities and controls |
 | --- | --- |
 | `light` | Power, brightness, RGB, white temperature (2000–9000 K), and an effect picker with built-in streams, saved stream presets, and favorite scenes. |
@@ -49,9 +53,9 @@ Inside an isolated container, `localhost` refers to that container. If the same 
 | `button` | Stop Effect, Discover Devices (available when a driver supports discovery), and Reconnect Sendspin. |
 | `sensor` | Active Mode, Live Sync Status, DDP Stream FPS, and 3D Geometry Map. |
 
-Drivers without status readback report the engine’s requested state. A virtual light reports the engine's power, brightness and RGB values immediately. It has no white temperature or onboard scene selector. Group lights expose white temperature only when every strand supports a shared range. Streaming effects work on both virtual and physical lights.
+Drivers without status readback report the engine’s requested state. A virtual light reports the engine's power, brightness and RGB values immediately. It has no white temperature or onboard scene selector. A display exposes white temperature only when every member supports a shared range. Streaming effects work on both virtual and physical lights.
 
-On an H6870, the light's effect picker includes favorite onboard scenes. Use **Built-in Scene (All 161)** to browse the full catalog. **Stop Effect** returns the strand to its last solid RGB or white setting. Select **Off (Manual)** under **Live Sync Priority** on a strand to block automatic music, including group music, and external pixel senders. The group setting only controls unified music for that group. Explicit speech and calibration still work.
+On an H6870, the light's effect picker includes favorite onboard scenes. Use **Built-in Scene (All 161)** to browse the full catalog. **Stop Effect** returns the strand to its last solid RGB or white setting. Select **Off (Manual)** under **Live Sync Priority** on a strand to block automatic music, including music from an assembled display, and external pixel senders. The setting on an assembled display only controls music for that display. Explicit speech and calibration still work.
 
 The H6870 light shows power, brightness, RGB, and white temperature from the strand's last LAN status reply. A change made in the Govee app appears after the next successful poll. After a light command, the engine requests a fresh reading. The light's `last_seen` attribute shows the latest reply timestamp delivered to Home Assistant. Idle polls refresh the timestamp in the engine's REST API without sending entity updates. Its `engine_mode`, `engine_power`, and `engine_brightness_pct` attributes show what the engine requested. The Active Mode sensor also reports the engine's mode.
 
