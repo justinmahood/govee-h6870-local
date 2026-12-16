@@ -15,13 +15,14 @@ from homeassistant.components.light import (
     LightEntityFeature,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util.color import brightness_to_value, value_to_brightness
 
 from .const import DOMAIN
 from .coordinator import WavefrontClient
-from .entity import WavefrontDisplayEntity, register_display_entities
+from .displays import device_display_id
+from .entity import WavefrontControlEntity, WavefrontHubEntity, register_display_entities
 
 BRIGHTNESS_SCALE = (1, 100)
 _EXTERNAL_EFFECT_PREFIXES = ("Music:", "Music (", "WLED Sync:", "WLED Sync (", "Speaking:", "Speaking (", "Designer:", "DDP")
@@ -34,9 +35,20 @@ async def async_setup_entry(
 ) -> None:
     client: WavefrontClient = hass.data[DOMAIN][entry.entry_id]
     register_display_entities(client, entry, async_add_entities, lambda row: [WavefrontLight(client, row["id"])])
+    known: set[str] = set()
+
+    @callback
+    def add_spaces() -> None:
+        added = [WavefrontSpaceLight(client, key) for key in client.spaces if key not in known]
+        if added:
+            known.update(client.spaces)
+            async_add_entities(added)
+
+    add_spaces()
+    entry.async_on_unload(client.add_target_listener(add_spaces))
 
 
-class WavefrontLight(WavefrontDisplayEntity, LightEntity):
+class WavefrontLight(WavefrontControlEntity, LightEntity):
     """Live display with optional hardware readback and white temperature."""
 
     _attr_name = None  # Use device name directly
@@ -177,3 +189,60 @@ class WavefrontLight(WavefrontDisplayEntity, LightEntity):
 
     async def async_turn_off(self, **kwargs: Any) -> None:
         await self._client.async_send_display_command(self._display_id, {"on": False})
+
+
+class WavefrontSpaceLight(WavefrontHubEntity, LightEntity):
+    """Optional group light using the same whole-output controls as Wavefront."""
+
+    _attr_entity_registry_enabled_default = False
+    _attr_supported_color_modes = {ColorMode.RGB}
+    _attr_color_mode = ColorMode.RGB
+
+    def __init__(self, client: WavefrontClient, key: str) -> None:
+        super().__init__(client)
+        self._key = key
+        self._attr_unique_id = f"{key}_light"
+        self._attr_name = client.spaces[key]["name"]
+
+    @property
+    def name(self) -> str:
+        return self._client.spaces.get(self._key, {}).get("name", self._attr_name)
+
+    @property
+    def _members(self) -> list[dict[str, Any]]:
+        ids = self._client.spaces.get(self._key, {}).get("member_ids", [])
+        return [self._client.displays.get(device_display_id(key), {}) for key in ids]
+
+    @property
+    def available(self) -> bool:
+        members = self._members
+        return (super().available and bool(members) and all(members)
+                and any(d.get("reachable", True) for d in members))
+
+    @property
+    def is_on(self) -> bool:
+        return any(d.get("on") for d in self._members)
+
+    @property
+    def brightness(self) -> int | None:
+        levels = [d.get("brightness") for d in self._members]
+        if not levels or None in levels:
+            return None
+        return value_to_brightness(BRIGHTNESS_SCALE, int(sum(levels) / len(levels) + 0.5))
+
+    @property
+    def rgb_color(self) -> tuple[int, int, int] | None:
+        colors = {tuple(d.get("rgb") or ()) if d.get("mode") != "white" else () for d in self._members}
+        rgb = colors.pop() if len(colors) == 1 else ()
+        return (rgb[0], rgb[1], rgb[2]) if len(rgb) == 3 else None
+
+    async def async_turn_on(self, **kwargs: Any) -> None:
+        payload: dict[str, Any] = {"on": True}
+        if ATTR_BRIGHTNESS in kwargs:
+            payload["brightness"] = round(brightness_to_value(BRIGHTNESS_SCALE, int(kwargs[ATTR_BRIGHTNESS])))
+        if ATTR_RGB_COLOR in kwargs:
+            payload["rgb"] = list(kwargs[ATTR_RGB_COLOR])
+        await self._client.async_send_space_command(self._key, payload)
+
+    async def async_turn_off(self, **kwargs: Any) -> None:
+        await self._client.async_send_space_command(self._key, {"on": False})

@@ -41,6 +41,34 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
         return await self.runtime.start_space(self.selection, revision=self.revision, effect="Bass Pulse",
                                               audio_source="sendspin", speed_mps=2, **kwargs)
 
+    async def test_light_targets_cover_standalone_assembled_fixed_and_partial_layouts(self):
+        self.assertCountEqual((await self.runtime.light_targets())["primary"], ["device:left", "device:right"])
+        pair = await self.runtime.assemble_display(name="Shelf", member_ids=["right", "left"])
+        alias = await self.runtime.assemble_display(name="Wall", member_ids=["left", "right"])
+        catalog = await self.runtime.display_catalog()
+        layout = catalog["displays"][0]
+        saved = await self.runtime.save_display(
+            dict(name="Reading corner", **{k: layout[k] for k in ("kind", "outputs", "points")}),
+            revision=catalog["revision"])
+        self.assertEqual((await self.runtime.light_targets())["primary"], [pair.display_id])
+        await pair.remove()
+        self.assertEqual((await self.runtime.light_targets())["primary"], [alias.display_id])
+        await alias.remove()
+        self.assertEqual((await self.runtime.light_targets())["primary"], [saved["display_id"]])
+
+        await self.runtime.add_device({"driver": "virtual", "device_id": "strip", "pixel_count": 5})
+        catalog = await self.runtime.display_catalog()
+        strip = next(d for d in catalog["devices"] if d["device_id"] == "strip")
+        partial = await self.runtime.save_display(
+            dict(name="First pixels", kind="strip", outputs=strip["outputs"][:2], points=strip["points"][:2]),
+            revision=catalog["revision"])
+        current = await self.runtime.space_catalog()
+        await self.runtime.save_space({"name": "Partial group", "display_ids": [partial["display_id"], "device:left"]},
+                                      revision=current["revision"])
+        targets = await self.runtime.light_targets()
+        self.assertCountEqual(targets["primary"], [saved["display_id"], "device:strip"])
+        self.assertEqual(targets["spaces"], [])
+
     async def test_live_controls_follow_only_the_exact_playing_display_and_restore_settings(self):
         tree = await self.runtime.assemble_display(name="MEGATREE", member_ids=["left", "right"])
         catalog = await self.runtime.display_catalog()

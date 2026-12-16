@@ -83,15 +83,26 @@ Inside an isolated container, `localhost` refers to that container. If the same 
 
 ## Entities
 
-The integration creates a light for each device and each complete display in the engine's [live inventory](API.md#websocket-events). A display is complete when it includes every output of each device it uses. A tree assembled from two strands gives you **three light entities**. You can control the whole tree or each strand separately. The same applies to a saved layout containing two Hue bulbs.
+Each primary display starts with **Light**, **Effect Speed** and **Palette**. The light handles power, brightness, RGB, supported white temperatures and effects. Choose **Off** in the effect picker to stop an animation.
 
-| Where to look | Available controls |
+An independent bulb or strip is its own primary display. A complete layout includes every output of each device it uses. Group two bulbs into a complete display and you get one light for the pair. The same rule applies to panels, strands, fixed layouts and mixed device types. A partial layout leaves the individual lights available.
+
+When two layouts cover exactly the same devices, a whole-device assembly takes precedence over a fixed copy. For equivalent assemblies the first in inventory order is primary. Different sets of devices can each have a primary display.
+
+### Enable optional controls
+
+Open **Settings → Devices & services → Entities**, filter by **Wavefront** and include disabled entities. Open the entity you want, select its settings and enable it. You can enable controls individually. Existing registry choices survive a normal reconnect.
+
+| Where to look | Disabled by default |
 | --- | --- |
-| Each device and complete display | A light with power, brightness, RGB and supported effects. Effect Speed (0–100), Palette, Music Visualizer, Live Sync Priority and Stop Effect. |
-| Individual devices | Stream FPS (10–50, subject to the engine cap), Sensitivity (10–300%) and Smoothing (0–95%). Sensors for Active Mode, Live Sync Status, DDP Stream FPS and 3D Geometry Map. |
-| H6870 | White temperature (2000–9000 K) and favorite scenes on the light. The strand also has **Built-in Scene (All 161)**. Assemblies expose white only when every member shares a supported range. |
-| Engine hub | Discover Devices when a driver supports discovery, Reconnect Sendspin and Sendspin Sync Offset (−500 to 2000 ms) |
-| Partial layouts, layouts with missing lights and spaces | These have no additional light entity. Use [Wavefront playback](USER_GUIDE.md#play-on-lights) for spaces and partial layouts. [Repair missing outputs](USER_GUIDE.md#choose-individual-pixels-or-make-a-fixed-copy) before playing a layout. |
+| Member devices and alternate layouts | Independent light, speed and palette |
+| All devices and complete displays | Stop Effect button, Music Visualizer and Live Sync Priority |
+| Individual devices | Stream FPS, Sensitivity, Smoothing, Active Mode, Live Sync Status, DDP Stream FPS, 3D Geometry Map and the full scene picker on compatible hardware |
+| Wavefront Engine | One group light per complete saved space for power, average brightness and RGB. Choose animations and music for the space in Wavefront. |
+
+The engine hub keeps Discover Devices, Reconnect Sendspin and Sendspin Sync Offset under configuration and diagnostics. Partial layouts, incomplete spaces and temporary selections stay in [Wavefront playback](USER_GUIDE.md#play-on-lights).
+
+### Control a running animation
 
 If you start an animation in Wavefront, open the **same display** in Home Assistant. The light shows the running effect. Change **Effect Speed**, **Palette** or the effect itself to edit that session. **Stop Effect** releases it and restores the previous output. For an effect started directly on a light, **Stop Effect** returns to the last solid RGB or white setting. Use Wavefront for Wave's speed in meters per second and for coordinated music settings.
 

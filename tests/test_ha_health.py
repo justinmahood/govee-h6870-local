@@ -308,6 +308,72 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse((await engine.devices["lamp"].snapshot())["on"])
                 self.assertTrue((await engine.devices["top"].snapshot())["on"])
 
+    async def test_group_light_opt_in_and_live_catalog_changes(self):
+        import asyncio
+        from tempfile import TemporaryDirectory
+        from aiohttp.test_utils import TestClient, TestServer
+        from homeassistant.exceptions import HomeAssistantError
+        from custom_components.wavefront import coordinator, light
+        from custom_components.wavefront.const import DOMAIN
+        from wavefront.engine import EngineConfig
+        from wavefront.server import KEY_RUNTIME, create_app
+
+        config = EngineConfig(
+            data_dir=Path(self.enterContext(TemporaryDirectory())), auto_discover=False,
+            ddp_port=0, artnet_port=0, sendspin_enabled=False, wled_enabled=False,
+            devices=[{"driver": "virtual", "device_id": key, "pixel_count": size}
+                     for key, size in (("lamp", 1), ("strip", 18), ("panel", 32))],
+        )
+        async with TestClient(TestServer(create_app(config))) as web, asyncio.timeout(8):
+            engine = web.app[KEY_RUNTIME]
+            shelf = await engine.assemble_display(name="Shelf", member_ids=["lamp", "strip"])
+            await engine.assemble_display(name="Other layout", member_ids=["strip", "lamp"])
+            hass = unittest.mock.Mock()
+            with patch.object(coordinator, "async_get_clientsession", return_value=web.session):
+                client = coordinator.WavefrontClient(hass, str(web.make_url("/")))
+            await client.async_fetch_initial()
+            hass.data = {DOMAIN: {"entry": client}}
+            entities = []
+            await light.async_setup_entry(hass, unittest.mock.Mock(entry_id="entry"), entities.extend)
+            def enabled():
+                return {e.unique_id for e in entities if e.entity_registry_enabled_default}
+
+            self.assertEqual(enabled(), {f"{shelf.display_id}_light", "panel_light"})
+            async with web.ws_connect("/ws") as ws:
+                client._handle_ws_message(await ws.receive_json())
+                await engine.add_device({"driver": "virtual", "device_id": "desk", "pixel_count": 1})
+                while "desk_light" not in {e.unique_id for e in entities}:
+                    client._handle_ws_message(await ws.receive_json())
+                self.assertIn("desk_light", enabled())
+                space = await engine.save_space({"name": "Study", "display_ids": [shelf.display_id, "device:panel"]},
+                                                revision=(await engine.space_catalog())["revision"])
+                while not client.spaces:
+                    client._handle_ws_message(await ws.receive_json())
+                group, = [e for e in entities if isinstance(e, light.WavefrontSpaceLight)]
+                self.assertFalse(group.entity_registry_enabled_default)
+                self.assertTrue(group.available)
+                await group.async_turn_on(brightness=128, rgb_color=(10, 20, 30))
+                while group.rgb_color != (10, 20, 30):
+                    client._handle_ws_message(await ws.receive_json())
+                self.assertTrue(group.is_on)
+                self.assertIn(group.brightness, (127, 128))
+                self.assertFalse((await engine.devices["desk"].snapshot())["on"])
+                changed = await engine.save_space({"name": "Desk", "display_ids": ["device:lamp", "device:desk"]},
+                                                  revision=space["revision"], space_id=space["space_id"])
+                with self.assertRaises(HomeAssistantError):
+                    await group.async_turn_off()
+                while client.spaces["space:" + space["space_id"]]["member_ids"] != ["lamp", "desk"]:
+                    client._handle_ws_message(await ws.receive_json())
+                self.assertEqual(group.name, "Desk")
+                await group.async_turn_off()
+                self.assertTrue((await engine.devices["strip"].snapshot())["on"])
+                self.assertFalse((await engine.devices["lamp"].snapshot())["on"])
+                await engine.delete_space(space["space_id"], revision=changed["revision"])
+                while client.spaces:
+                    client._handle_ws_message(await ws.receive_json())
+                self.assertFalse(group.available)
+                self.assertEqual(len([e for e in entities if isinstance(e, light.WavefrontSpaceLight)]), 1)
+
     async def test_control_session_and_home_assistant_share_live_state_across_reconnect(self):
         import asyncio
         from tempfile import TemporaryDirectory
@@ -392,11 +458,32 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
                             for key, mode in (("alias", "shared"), ("tree", "stream"))],
             )
             client._async_control = unittest.mock.AsyncMock()
+            # The alternate layout is primary, but the other one owns the effect.
+            client.primary_ids = {"display:alias", "device:music", "device:other"}
             hass = unittest.mock.Mock(data={DOMAIN: {"entry": client}})
             await _async_dispatch_targets(hass, unittest.mock.Mock(data={}), {"stop_effect": True})
             client._async_control.assert_awaited_once_with("display:tree", "command", {
                 "if_source": source.get("session_id", "direct"), "stop_effect": True,
             })
+
+    async def test_default_actions_use_primary_displays_and_keep_compatible_hardware(self):
+        from custom_components.wavefront import _resolve_targets
+        from custom_components.wavefront.const import DOMAIN
+
+        client = self.make_client(
+            devices=[{"id": key} for key in ("a", "b", "c")],
+            assemblies=[{"id": key, "member_ids": ["a", "b"]} for key in ("main", "copy")],
+        )
+        hass = unittest.mock.Mock(data={DOMAIN: {"entry": client}})
+        client.primary_ids = {"display:main", "device:c"}
+        call = unittest.mock.Mock(data={})
+        for kwargs in ({}, {"require_scenes": True}, {"stopping": True}):
+            self.assertCountEqual(_resolve_targets(hass, call, **kwargs),
+                                  [(client, "display:main"), (client, "device:c")])
+        client.displays["display:main"]["capabilities"] = {"onboard_scenes": False}
+        client.displays["device:b"]["capabilities"] = {"onboard_scenes": False}
+        self.assertCountEqual(_resolve_targets(hass, call, require_scenes=True),
+                              [(client, "device:a"), (client, "device:c")])
 
     async def test_initial_driver_catalog_precedes_websocket_updates(self):
         from homeassistant.core import HomeAssistant
@@ -772,6 +859,50 @@ class TestDisplayRegistry(unittest.IsolatedAsyncioTestCase):
         from custom_components.wavefront import async_remove_config_entry_device
 
         return await async_remove_config_entry_device(self.hass, self.entry, device)
+
+    async def test_primary_light_speed_palette_and_native_entity_opt_in(self):
+        from datetime import timedelta
+        import logging
+        from homeassistant.helpers.entity_platform import EntityPlatform
+        from homeassistant.helpers.entity_registry import RegistryEntryDisabler
+        from custom_components.wavefront import DOMAIN, button, light, number, select, sensor
+
+        group = display({"id": "sign", "name": "Sign", "member_ids": ["base", "top"]}, "assembly")
+        rows = [display({"id": key, "name": key}) for key in ("base", "top", "lamp")] + [self.tree, group]
+        targets = {"primary": ["display:tree", "device:lamp"], "spaces": [], "revision": "v1"}
+        self.client._handle_ws_message({"type": "snapshot", "live_displays": rows, "light_targets": targets})
+        for module in (light, number, select, sensor, button):
+            platform = EntityPlatform(
+                hass=self.hass, logger=logging.getLogger(__name__), domain=module.__name__.split(".")[-1],
+                platform_name=DOMAIN, platform=module, scan_interval=timedelta(seconds=30), entity_namespace=None,
+            )
+            platform.config_entry = self.entry
+            self.addAsyncCleanup(platform.async_reset)
+            entities = []
+            await module.async_setup_entry(self.hass, self.entry, entities.extend)
+            await platform.async_add_entities(entities)
+
+        def enabled():
+            return {e.unique_id for e in self.entities.entities.values()
+                    if not e.disabled and not e.unique_id.startswith(self.entry.entry_id)}
+
+        defaults = {prefix + "_" + control for prefix in ("display:tree", "lamp")
+                    for control in ("light", "speed", "palette")}
+        self.assertEqual(enabled(), defaults)
+        self.assertIsNone(self.hass.states.get("light.base"))
+        self.assertIsNotNone(self.hass.states.get("light.megatree"))
+        self.entities.async_update_entity("light.base", disabled_by=None)
+        self.entities.async_update_entity("light.lamp", disabled_by=RegistryEntryDisabler.USER)
+        self.client._handle_ws_message({"type": "spaces_update", "light_targets": targets})
+        self.assertEqual(enabled(), (defaults - {"lamp_light"}) | {"base_light"})
+        # Reclassifying an existing light updates the integration's own
+        # defaults. Do not re-enable an entity disabled by the user.
+        self.client._handle_ws_message({"type": "displays_update", "light_targets": {
+            **targets, "primary": ["display:tree", "device:top"]}})
+        self.assertIn("top_light", enabled())
+        self.assertNotIn("lamp_speed", enabled())
+        self.client._handle_ws_message({"type": "displays_update", "light_targets": targets})
+        self.assertEqual(enabled(), (defaults - {"lamp_light"}) | {"base_light"})
 
     async def test_wavefront_installation_and_action_identity(self):
         import yaml

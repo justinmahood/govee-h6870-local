@@ -435,7 +435,9 @@ Configured displays include `light_state` with cached member power, average brig
 
 Live rows and display summaries expose effective `mode`, `effect`, `speed`, `palette`, `custom_colors` and `source`. Read `source.kind` for the input (for example `direct`, `playback`, `sendspin`, `ddp` or `mixed`) and `source.target_id` for its target when known. Playback adds `session_id`. On the target and its device rows, `source.effect_id` is the catalog key and `source.speed_mps` gives the speed of metric effects. The top-level `effect` is a display label. Another layout using the same outputs can show `mode: shared`. When the member sources disagree the display shows `mode: mixed`. In either case the display has no single effect of its own.
 
-Replace the full inventory on each snapshot. For a `live_display_update`, upsert the `display` by full ID. For a `live_displays_update`, replace just the rows of the specified `scope` (device or assembly) with `live_displays`, even when empty. A `displays_update` still indicates a layout revision change.
+Use `light_targets.primary` for the default controls. It lists complete display IDs and uncovered device IDs, with one default per identical set of outputs. `light_targets.spaces` lists optional groups with complete output coverage. Each has an `id` prefixed with `space:`, a name and local `member_ids`. Remove the prefix for `POST /api/spaces/{id}/command` and include `light_targets.revision` in the body. A stale revision returns 409.
+
+Replace the full inventory on each snapshot. For a `live_display_update`, upsert the `display` by full ID. For a `live_displays_update`, replace just the rows of the specified `scope` (device or assembly) with `live_displays`, even when empty. A `displays_update` still indicates a layout revision change. Replace `light_targets` whenever it appears on an event, including `spaces_update`.
 
 Connect to `ws://127.0.0.1:8099/ws` for the virtual demo. After the initial snapshot, send a JSON text message to change brightness.
 

@@ -605,6 +605,10 @@ class EngineRuntime:
         """Read detached device state without waiting on display commands."""
         return await self._call(lambda: self._states(assembled=False))
 
+    async def light_targets(self) -> dict[str, Any]:
+        """List primary light IDs and complete saved spaces for light clients."""
+        return await self._call(self._spaces.light_targets)
+
     async def light_inventory(self) -> dict[str, Any]:
         """Small polling snapshot for controls. Keep layouts and effect catalogs out."""
         def read() -> dict[str, Any]:

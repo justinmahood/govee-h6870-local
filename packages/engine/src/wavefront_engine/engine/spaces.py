@@ -195,6 +195,28 @@ class SpaceStore:
         with self.displays.snapshot() as catalog:
             return self._catalog(catalog, self._read())
 
+    def light_targets(self) -> dict:
+        """Default lights and optional groups, without exposing geometry or presets."""
+        with self.displays.snapshot() as catalog:
+            spaces = self._read()
+            revision = self._revision(catalog, spaces)
+        # Use Control's primary layouts. If several whole-device assemblies
+        # cover exactly the same hardware, prefer the first in inventory order.
+        primary = {}
+        for item in catalog["items"]:
+            if item["primary"] and item["complete"]:
+                primary.setdefault(frozenset(item["device_ids"]), item["id"])
+        groups = []
+        for row in spaces:
+            try:
+                routes = compile_plan(catalog, row["display_ids"]).routes
+            except (KeyError, ValueError):
+                continue  # A saved space may be waiting for a missing output.
+            if routes and all(len(pairs) == count for _, count, pairs in routes):
+                groups.append({"id": "space:" + row["id"], "name": row["name"],
+                               "member_ids": [key for key, _, _ in routes]})
+        return {"primary": list(primary.values()), "spaces": groups, "revision": revision}
+
     def music_catalog(self) -> dict:
         """Logical music destinations, including hidden copies and unavailable saved rows."""
         with self.displays.snapshot() as catalog:

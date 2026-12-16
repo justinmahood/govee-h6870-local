@@ -92,7 +92,7 @@ play_custom_scene:
 
 stop_effect:
   name: Stop Effect
-  description: Exit any active onboard scene or 3D stream and return the lights to solid color.
+  description: Stop a running animation or scene and restore the previous light setting.
   target:
     entity:
       integration: wavefront

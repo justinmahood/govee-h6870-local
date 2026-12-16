@@ -272,7 +272,10 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                 await ws.receive_json()
                 created = await (await client.post(path, json=request)).json()
                 change = await ws.receive_json(timeout=2)
-                self.assertEqual(change, {"type": "displays_update", "revision": created["revision"]})
+                info = await (await client.get("/api/info")).json()
+                self.assertEqual(change, {"type": "displays_update", "revision": created["revision"],
+                                          "light_targets": info["light_targets"]})
+                self.assertEqual(change["light_targets"]["primary"], ["device:desk"])
             url = path + "/" + created["display_id"]
             params = {"effect": "3D: Spin", "revision": created["revision"]}
             preview = await client.get(url + "/preview", params=params)
@@ -320,7 +323,12 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status, 201)
                 saved = await response.json()
                 event = await ws.receive_json(timeout=3)
-                self.assertEqual(event, {"type": "spaces_update", "revision": saved["revision"]})
+                self.assertEqual(event, {"type": "spaces_update", "revision": saved["revision"],
+                                         "light_targets": {
+                                             "primary": ids, "revision": saved["revision"],
+                                             "spaces": [{"id": "space:" + saved["space_id"], "name": "Patio",
+                                                         "member_ids": ["tree", "strip"]}],
+                                         }})
             url = path + "/" + saved["space_id"]
             self.assertEqual((await client.put(url, json=values)).status, 409)
             values.update(revision=saved["revision"], name=" Front yard ")

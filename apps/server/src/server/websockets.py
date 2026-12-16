@@ -297,12 +297,33 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
             async with send_lock:
                 await ws.send_json(message)
 
+        # Discovery and in-place layout edits can arrive as single light
+        # updates. Ordinary frame and level changes need no catalog reads.
+        layouts: dict[str, tuple] = {}
+
+        def layout_changed(row: dict[str, Any]) -> bool:
+            layout = (row.get("name"), row.get("member_ids"), row.get("arrangement"),
+                      row.get("layout_revision"), row.get("reverse"), row.get("turns"), row.get("top_down"))
+            changed = layouts.get(row["id"]) != layout
+            layouts[row["id"]] = layout
+            return changed
+
         async def send_update(event: dict[str, Any]) -> None:
+            if event["type"] in ("snapshot", "live_displays_update"):
+                scope = event.get("scope")
+                for key in list(layouts):
+                    if not scope or key.startswith("device:" if scope == "device" else "display:"):
+                        del layouts[key]
+                for row in event["live_displays"]:
+                    layout_changed(row)
             if event["type"] == "snapshot":
                 # Both initial and recovery snapshots need the full host metadata.
                 event = {**event, **await catalog_fields(runtime, all_scenes=True), **bridges.status()}
                 if not runtime.running:
                     raise EngineNotRunningError("The engine is not running")
+            elif (event["type"] in ("live_displays_update", "displays_update", "spaces_update")
+                  or (event["type"] == "live_display_update" and layout_changed(event["display"]))):
+                event = {**event, "light_targets": await runtime.light_targets()}
             await send_json(event)
 
         async with runtime.events() as events:

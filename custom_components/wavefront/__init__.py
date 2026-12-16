@@ -10,7 +10,7 @@ from typing import Any
 import aiohttp
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import ConfigEntryNotReady, HomeAssistantError
 from homeassistant.helpers import config_validation as cv, device_registry as dr, entity_registry as er
 
@@ -82,6 +82,29 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         ):
             ent_reg.async_remove(ent.entity_id)
 
+    # Core applies enabled_default only on first registration. When a complete
+    # layout is created or removed, follow the change for existing controls too.
+    # Ordinary snapshots and user-disabled entries must keep their settings.
+    previous = client.primary_ids
+
+    @callback
+    def update_primary_controls() -> None:
+        nonlocal previous
+        old, previous = previous, client.primary_ids
+        if old is None or previous is None:
+            return
+        for key in (old ^ previous) & client.displays.keys():
+            prefix = registry_id(client.displays[key])
+            for domain, suffix in (("light", "light"), ("number", "speed"), ("select", "palette")):
+                eid = ent_reg.async_get_entity_id(domain, DOMAIN, f"{prefix}_{suffix}")
+                if not eid or not (row := ent_reg.async_get(eid)) or row.config_entry_id != entry.entry_id:
+                    continue
+                if key in previous and row.disabled_by == er.RegistryEntryDisabler.INTEGRATION:
+                    ent_reg.async_update_entity(eid, disabled_by=None)
+                elif key in old and row.disabled_by is None:
+                    ent_reg.async_update_entity(eid, disabled_by=er.RegistryEntryDisabler.INTEGRATION)
+
+    entry.async_on_unload(client.add_target_listener(update_primary_controls))
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _async_register_services(hass)
     return True
@@ -190,16 +213,24 @@ def _resolve_targets(
     results: dict[tuple[WavefrontClient, str], None] = {}
 
     def add(client: WavefrontClient, key: str, *, explicit: bool) -> None:
+        row = client.displays[key]
+        source = row.get("source") or {}
+        if not explicit and client.primary_ids is not None and key not in client.primary_ids:
+            # Allow hardware fallback for scenes on mixed-capability displays
+            # and Stop on an alternate layout that owns the active session.
+            member = row["kind"] == "device"
+            fallback = require_scenes and member
+            active = row.get("mode") == "stream" or (member and row.get("mode") == "scene")
+            if not fallback and not (stopping and active):
+                return
         if stopping and not explicit:
             # Stop broadcasts must reach the owner once, even if another
             # layout with the same members appears first in the inventory.
-            row = client.displays[key]
-            source = row.get("source") or {}
             if (row.get("mode") in ("mixed", "shared")
                     or source.get("target_id", key) != key
                     or (source.get("session_id") and source.get("kind") != "playback")):
                 return
-        if require_scenes and not supports_onboard_scenes(client.displays[key]):
+        if require_scenes and not supports_onboard_scenes(row):
             if explicit:
                 raise HomeAssistantError(f"{key} does not support onboard scenes")
             return

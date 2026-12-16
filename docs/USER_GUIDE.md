@@ -78,7 +78,7 @@ Choose **Setup → Combine lights into one display**. Name it, tap at least two 
 - **Strands** form an assembly. The tree follows the current strand layouts or a joint camera scan. Use **Setup → Edit** to rename it while keeping the scan, music pairing and space memberships.
 - **Single bulbs** form a fixed layout. They start in a row from left to right in tap order. Use **Setup → Edit** to change their points. A fixed layout keeps its own positions even when the original maps change.
 
-Home Assistant creates a light entity for each device and each display that includes all the outputs of its devices. Use Wavefront to play partial layouts and spaces. See [which controls each target supports](HOME_ASSISTANT.md#entities).
+Home Assistant enables a light, speed and palette for each primary display and standalone device. You can [enable individual members, alternate layouts and saved space lights](HOME_ASSISTANT.md#enable-optional-controls). Use Wavefront for partial layouts and space playback.
 
 ### Combine Govee and Hue
 

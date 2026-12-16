@@ -40,6 +40,9 @@ class WavefrontClient:
         self.version: str = ""
         self.drivers: dict[str, dict[str, Any]] | None = None
         self.displays: dict[str, dict[str, Any]] = {}
+        self.primary_ids: set[str] | None = None
+        self.spaces: dict[str, dict[str, Any]] = {}
+        self._space_revision: str | None = None
         self.palettes: list[str] = []
         self.all_scenes: list[str] = []
         self.stream_effects: list[str] = []
@@ -50,6 +53,7 @@ class WavefrontClient:
 
         self._listeners: set[Callable[[], None]] = set()
         self._new_display_listeners: set[Callable[[dict[str, Any]], None]] = set()
+        self._target_listeners: set[Callable[[], None]] = set()
         self._ws_task: asyncio.Task[None] | None = None
         self._stopping = False
 
@@ -76,11 +80,35 @@ class WavefrontClient:
         self._new_display_listeners.add(cb)
         return lambda: self._new_display_listeners.discard(cb)
 
+    def add_target_listener(self, cb: Callable[[], None]) -> Callable[[], None]:
+        self._target_listeners.add(cb)
+        return lambda: self._target_listeners.discard(cb)
+
+    def _update_targets(self, targets: Any) -> None:
+        if not isinstance(targets, dict):
+            return
+        primary, spaces, revision = targets.get("primary"), targets.get("spaces"), targets.get("revision")
+        if (not isinstance(primary, list) or not all(isinstance(key, str) for key in primary)
+                or not isinstance(spaces, list) or not isinstance(revision, str) or not revision):
+            return
+        self.primary_ids = set(primary)
+        self._space_revision = revision
+        self.spaces = {
+            row["id"]: row for row in spaces
+            if isinstance(row, dict) and isinstance(row.get("id"), str) and row["id"].startswith("space:")
+            and isinstance(row.get("name"), str) and isinstance(row.get("member_ids"), list)
+            and row["member_ids"] and all(isinstance(key, str) for key in row["member_ids"])
+        }
+        for cb in list(self._target_listeners):
+            cb()
+
     def _notify_all(self) -> None:
         for cb in list(self._listeners):
             cb()
 
-    def _update_displays(self, rows: list[dict[str, Any]], *, replace: str | None = None) -> None:
+    def _update_displays(
+        self, rows: list[dict[str, Any]], *, replace: str | None = None, targets: dict[str, Any] | None = None,
+    ) -> None:
         """Publish the complete change before notifying platforms of new displays."""
         incoming = {row["id"]: row for row in rows}
         added = [row for key, row in incoming.items() if key not in self.displays]
@@ -90,6 +118,7 @@ class WavefrontClient:
             if replace is not None:
                 self.displays = {k: d for k, d in self.displays.items() if d["kind"] != replace}
             self.displays.update(incoming)
+        self._update_targets(targets)
         for display in added:
             for cb in list(self._new_display_listeners):
                 cb(display)
@@ -98,7 +127,7 @@ class WavefrontClient:
         rows = snapshot.get("live_displays")
         if not isinstance(rows, list):
             raise HomeAssistantError("Update Wavefront Engine to a version with live display support")
-        self._update_displays(inventory(snapshot), replace="all")
+        self._update_displays(inventory(snapshot), replace="all", targets=snapshot.get("light_targets"))
 
     async def _async_post_json(
         self,
@@ -236,12 +265,16 @@ class WavefrontClient:
             self._notify_all()
         elif mtype == "live_displays_update":
             if isinstance(msg.get("live_displays"), list) and msg.get("scope") in ("device", "assembly"):
-                self._update_displays(inventory(msg, scope=msg["scope"]), replace=msg["scope"])
+                self._update_displays(inventory(msg, scope=msg["scope"]), replace=msg["scope"],
+                                      targets=msg.get("light_targets"))
                 self._notify_all()
+        elif mtype in ("displays_update", "spaces_update"):
+            self._update_targets(msg.get("light_targets"))
+            self._notify_all()
         elif mtype == "live_display_update":
             display = msg.get("display")
             if valid_display(display):
-                self._update_displays([display])
+                self._update_displays([display], targets=msg.get("light_targets"))
                 self._notify_all()
         elif mtype == "sendspin_status" and "sendspin" in msg:
             self.sendspin = dict(msg["sendspin"])
@@ -297,6 +330,12 @@ class WavefrontClient:
             elif source.get("kind") == "direct":
                 payload = {**payload, "if_source": "direct"}
         return await self._async_control(display_id, "command", payload)
+
+    async def async_send_space_command(self, key: str, payload: dict[str, Any]) -> None:
+        if key not in self.spaces or not self._space_revision:
+            raise HomeAssistantError("The Wavefront space is no longer available")
+        path = f"/api/spaces/{quote(key.removeprefix('space:'), safe='')}/command"
+        await self._async_post_json(path, {**payload, "revision": self._space_revision})
 
     async def async_discover(self) -> list[dict[str, Any]]:
         data = await self._async_post_json("/api/discover", {}, timeout_s=15.0)
