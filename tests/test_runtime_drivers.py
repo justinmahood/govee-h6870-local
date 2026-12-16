@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 from govee_h6870.devices import DeviceCapabilities, DeviceDriver
 from govee_h6870.engine.registration import validate_device_entry
+from govee_h6870.engine import live_display
 from govee_h6870.engine import DriverConfig, DriverRegistry, EngineConfig, EngineRuntime
 from govee_h6870.outputs import VirtualDriver
 
@@ -70,7 +71,7 @@ class TestRuntimeDrivers(unittest.IsolatedAsyncioTestCase):
                 await anext(events)
                 wall = await engine.add_device(self.entry)
                 self.entry["options"]["sizes"].clear()
-                self.assertEqual(await anext(events), {"type": "device_update", "device": await wall.snapshot()})
+                self.assertEqual(await anext(events), {"type": "live_display_update", "display": live_display(await wall.snapshot())})
             with self.assertRaisesRegex(ValueError, "Duplicate device ID"):
                 await engine.add_device({**self.entry, "device_id": desk.id})
             with self.assertRaisesRegex(RuntimeError, "loop"):
@@ -87,7 +88,7 @@ class TestRuntimeDrivers(unittest.IsolatedAsyncioTestCase):
 
     async def test_validation_fails_before_any_factory_or_storage_write(self):
         invalid = [
-            {"driver": "pkg.Class"}, {"name": ""}, {"device_id": "../wall"}, {"device_id": "group_wall"},
+            {"driver": "pkg.Class"}, {"name": ""}, {"device_id": "../wall"}, {"device_id": "wall_"},
             {"ip": "192.0.2.1"}, {"pixel_count": 2}, {"options": []}, {"options": {"sizes": []}},
             {"options": {"sizes": [float("nan")]}}, {"options": {"sizes": (3, 2)}},
             {"options": {"sizes": [1], 2: "value"}},
@@ -249,7 +250,7 @@ class TestRuntimeDrivers(unittest.IsolatedAsyncioTestCase):
             try:
                 self.assertTrue(await asyncio.to_thread(entered.wait, 2))
                 # Driver construction must not hold the lock used by inventory readers.
-                self.assertEqual(await asyncio.wait_for(engine.snapshot(), 2), {"devices": [], "groups": []})
+                self.assertEqual(await asyncio.wait_for(engine.snapshot(), 2), {"live_displays": []})
                 adding.cancel()
                 stopping = asyncio.create_task(engine.stop())
                 await asyncio.sleep(0)

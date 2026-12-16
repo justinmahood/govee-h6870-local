@@ -140,7 +140,7 @@ class TestExternalRGBOutput(unittest.IsolatedAsyncioTestCase):
                 strip = await engine.add_device(entry)
                 async with engine.events() as events:
                     initial = await anext(events)
-                    self.assertEqual(initial["devices"][0]["driver"], "external")
+                    self.assertEqual(initial["live_displays"][0]["driver"], "external")
                     await strip.command({"rgb": [20, 40, 60], "brightness": 50})
                     self.assertEqual(output.getvalue()[-frame_size:], bytes([10, 20, 30]) * pixels)
                     with self.assertRaises(ValueError):

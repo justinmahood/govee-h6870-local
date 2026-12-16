@@ -27,9 +27,9 @@ def validate_address(row: dict[str, Any]) -> str:
             raise ValueError(f"Expected a nonempty {key}")
     if device_id is not None and (
         not device_id.isascii() or not device_id.isprintable()
-        or not slugify_id(device_id) or slugify_id(device_id).startswith("group_")
+        or not slugify_id(device_id)
     ):
-        raise ValueError("Invalid or reserved device_id")
+        raise ValueError("Invalid device_id")
     ip = row.get("ip")
     if not isinstance(ip, str) or not ip.strip():
         raise ValueError("ip is required for an H6870 device")

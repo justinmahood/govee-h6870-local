@@ -1,4 +1,4 @@
-"""Group preferences, runtime activity and worker lifecycle across inventory edits."""
+"""Display preferences, runtime activity and worker lifecycle across inventory edits."""
 
 from concurrent.futures import ThreadPoolExecutor
 import json
@@ -16,7 +16,7 @@ from govee_h6870.engine.display_assembly import DisplayAssembly, _sanitize_offse
 from govee_h6870.outputs import H6870Output
 
 
-class TestGroupRuntime(unittest.TestCase):
+class TestDisplayRuntime(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.file = self.folder / "displays.json"
@@ -171,7 +171,7 @@ class TestGroupRuntime(unittest.TestCase):
         fallback = DisplayAssembly.build("pair", self.ids[::-1], "stacked", None, (None, {}))
         self.assertEqual(reordered.points_3d(), fallback.layout([self.right, self.left]).points_3d())
 
-    def test_solve_releases_group_lock_and_cannot_overwrite_a_new_scan(self):
+    def test_solve_releases_display_lock_and_cannot_overwrite_a_new_scan(self):
         entered, release = threading.Event(), threading.Event()
 
         def triangulate(captures, **kwargs):
@@ -256,7 +256,7 @@ class TestGroupRuntime(unittest.TestCase):
             with patch.object(self.manager, "broadcast") as publish:
                 self.group.arm_speech("santa")
                 self.manager.push_display_audio(AudioState(playing=True), "sendspin", time.monotonic())
-                self.assertTrue(any(args[0] == "group_update" for args, _ in publish.call_args_list))
+                self.assertTrue(any(args[0] == "live_display_update" for args, _ in publish.call_args_list))
             self.assertEqual(self.group.mode, "music")
             save.assert_not_called()
             self.group.apply_command({"speed": 80})
@@ -266,7 +266,7 @@ class TestGroupRuntime(unittest.TestCase):
             self.manager.release_source("sendspin")
             save.assert_called_once()
 
-    def test_legacy_activity_and_bad_settings_do_not_block_later_groups(self):
+    def test_legacy_activity_and_bad_settings_do_not_block_later_displays(self):
         row = json.loads(self.file.read_text())["assemblies"][0]
         row["member_ids"] = row.pop("device_ids")
         rows = [{**row, "id": mode, "state": {"on": True, "mode": mode, "effect": "stale", "speed": 65}}
@@ -321,7 +321,7 @@ class TestGroupRuntime(unittest.TestCase):
         self.assertEqual(self.manager.assembly_states(), [])
         self.assertEqual(json.loads(self.file.read_text())["assemblies"], [])
 
-    def test_renamed_preset_cannot_abort_removal_or_resurrect_empty_group(self):
+    def test_renamed_preset_cannot_abort_removal_or_resurrect_empty_display(self):
         store = self.manager.preset_store
         preset = store.save({"name": "My Glow", "category": "stream", "layers": [{"generator": "helix"}]})
         self.group.apply_command({"kelvin": 3100})
@@ -341,7 +341,7 @@ class TestGroupRuntime(unittest.TestCase):
         self.assertEqual((self.group.mode, self.group.effect), ("white", ""))
         self.assertEqual(json.loads(self.file.read_text())["assemblies"][0]["device_ids"], [self.right.id])
 
-    def test_live_brightness_survives_release_and_group_rebuild_resyncs(self):
+    def test_live_brightness_survives_release_and_display_rebuild_resyncs(self):
         self.left.push_external_ddp_frame([(1, 2, 3)] * 250)
         self.left.apply_command({"brightness": 32})
         self.left.release_realtime_source("ddp")
@@ -357,7 +357,8 @@ class TestGroupRuntime(unittest.TestCase):
         with patch.object(self.manager, "_save_displays") as save, patch.object(self.manager, "broadcast") as publish:
             self.group.disarm_speech()
             save.assert_not_called()
-            self.assertEqual(sum(c.args[0] == "group_update" for c in publish.call_args_list), 1)
+            self.assertEqual(sum(c.args[0] == "live_display_update" and c.args[1]["display"]["id"] == self.group.display_id
+                                 for c in publish.call_args_list), 1)
         self.manager.release_source("sendspin")
         self.group.apply_command({"effect": "3D: Rings"})
         with patch.object(self.manager, "_save_displays") as save, patch.object(self.manager, "broadcast") as publish:
@@ -365,7 +366,7 @@ class TestGroupRuntime(unittest.TestCase):
             self.right.apply_command({"on": False})
             self.group._stream_thread.join(2)
             self.assertEqual(self.group.mode, "off")
-            self.assertTrue(any(c.args[0] == "group_update" for c in publish.call_args_list))
+            self.assertTrue(any(c.args[0] == "live_display_update" for c in publish.call_args_list))
             save.assert_not_called()
 
     def test_only_full_display_ids_can_edit_an_assembly(self):

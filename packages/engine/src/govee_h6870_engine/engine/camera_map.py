@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Container
 from copy import deepcopy
 import json
 import logging
@@ -25,10 +26,13 @@ class CalibrationConflictError(ValueError):
 
 
 def import_display_map(
-    directory: Path, local_id: str, *, keep_source: bool = False,
+    directory: Path, local_id: str, device_ids: Container[str], *, keep_source: bool = False,
 ) -> list[tuple[Path, Path]]:
     """Copy a previous installation's camera map and replay into the display directory."""
+    # The former map prefix is now also valid in a physical device ID.
     old_id = f"group_{local_id}"
+    if old_id in device_ids:
+        return []
     source = directory / f"map_{old_id}.json"
     target = directory / "display_maps" / f"map_{local_id}.json"
     migrated: list[tuple[Path, Path]] = []

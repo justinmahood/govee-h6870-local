@@ -643,7 +643,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
         engine = self.app[KEY_RUNTIME]
         room = await engine.assemble_display(name="Pair", member_ids=list(engine.devices))
         async with self.client.ws_connect("/ws/mapper") as ws, asyncio.timeout(5):
-            await ws.send_json({"type": "start", "device_id": "assembly:" + room.id, "slot_ms": "bad"})
+            await ws.send_json({"type": "start", "display_id": room.display_id, "slot_ms": "bad"})
             started = await ws.receive_json()
             self.assertEqual(started["type"], "started")
             self.assertEqual(started["slot_ms"], 185)
@@ -797,7 +797,7 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
 
         with patch("govee_h6870.engine.live_calibration.solve_sfm_keyframes", side_effect=solve):
             async with self.client.ws_connect("/ws/mapper") as ws:
-                await ws.send_json({"type": "start", "group_id": group.id})
+                await ws.send_json({"type": "start", "display_id": group.display_id})
                 self.assertEqual((await self._next_result(ws))["type"], "started")
                 await ws.send_json({"type": "finish"})
                 try:
@@ -888,24 +888,17 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
             self.assertFalse(dev._hw_brightness_dimmed)
 
     async def test_ws_mapper_group_scan_preview_save_and_release(self) -> None:
-        resp_g = await self.client.post(
-            "/api/groups",
-            json={
-                "name": "Mega Tree",
-                "member_ids": ["h6870_0210", "h6870_0211"],
-                "arrangement": "interleaved",
-            },
+        tree = await self.app[KEY_RUNTIME].assemble_display(
+            name="Mega Tree", member_ids=["h6870_0210", "h6870_0211"], arrangement="interleaved",
         )
-        self.assertEqual(resp_g.status, 200)
-        created = await resp_g.json()
-        gid = created["group"]["id"]
+        gid = tree.display_id
 
         cone = generate_cone_spiral(LED_COUNT)
         gt = compose_unified_points([cone, cone], arrangement="interleaved")
         keyframes = _simulate_corner_walk_keyframes(gt, num_views=5, arc_deg=90.0, seed=19)
 
         async with self.client.ws_connect("/ws/mapper") as ws:
-            await ws.send_json({"type": "start", "display_id": "assembly:" + gid, "slot_ms": 120})
+            await ws.send_json({"type": "start", "display_id": gid, "slot_ms": 120})
             started = await ws.receive_json(timeout=5.0)
             self.assertEqual(started["type"], "started", started)
             self.assertEqual(started["led_count"], 500)
@@ -955,16 +948,14 @@ class TestLiveMapperWebSocket(AioHTTPTestCase):
             self.assertEqual(len(smap["cameras"]), 5)
 
         # Verify persisted group map & clean lease release on both strands
-        resp = await self.client.get(f"/api/groups/{gid}/map")
+        resp = await self.client.get(f"/api/displays/{gid}/live/map")
         self.assertEqual(resp.status, 200)
         gmap = await resp.json()
         self.assertTrue(gmap["has_joint_camera_map"])
         self.assertEqual(gmap["method"], "live_video_sfm")
         self.assertEqual(gmap["stats"]["final_reproj_p95_pct"], smap["stats"]["final_reproj_p95_pct"])
         self.assertNotIn("keyframes", gmap)
-        replay_response = await self.client.get(f"/api/displays/assembly:{gid}/live/map/replay")
-        legacy = await self.client.get(f"/api/groups/{gid}/map/replay")
-        self.assertEqual(await legacy.read(), await replay_response.read())
+        replay_response = await self.client.get(f"/api/displays/{gid}/live/map/replay")
         self.assertEqual(replay_response.status, 200)
         self.assertEqual(replay_response.headers["Cache-Control"], "no-store")
         exported = await replay_response.json()

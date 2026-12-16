@@ -26,7 +26,7 @@ The engine owns the lights. The Web UI, Home Assistant and external senders can 
 | Guide | What's inside |
 | --- | --- |
 | [Python API](PYTHON.md) | Embed the engine, send audio or pixels, build a mapper and subscribe to changes. |
-| [REST and WebSockets](API.md) | Register devices, create groups, send commands and interpret responses. |
+| [REST and WebSockets](API.md) | Register devices, create displays, send commands and interpret responses. |
 | [Architecture](ARCHITECTURE.md) | Choose packages, implement a driver, understand frame timing and command recovery. |
 | [Spatial lighting roadmap](SPATIAL.md) | Follow the steps from editable output positions to effects across a room. |
 | [Preset format](PRESETS.md#preset-schema) | Layer generators, blending, modulation and preview messages. |

@@ -301,7 +301,7 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(saved["options"], {})
         async with TestClient(TestServer(create_app(self.config, drivers=registry))) as client:
             info = await (await client.get("/api/info")).json()
-            self.assertEqual([row["id"] for row in info["devices"]], [DEVICE_ID])
+            self.assertEqual([row["local_id"] for row in info["live_displays"]], [DEVICE_ID])
         for call in self.bridge.area.call_args_list:
             self.assertEqual(call.args, (AREA.id,))
         self.bridge.stop.assert_not_called()

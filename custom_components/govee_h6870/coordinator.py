@@ -6,6 +6,7 @@ import asyncio
 from collections.abc import Callable
 import logging
 from typing import Any
+from urllib.parse import quote
 
 import aiohttp
 from homeassistant.core import HomeAssistant
@@ -13,7 +14,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import DOMAIN
-from .displays import control_endpoint, display_event, inventory, legacy_display
+from .displays import device_display_id, inventory, valid_display
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -38,7 +39,6 @@ class GoveeH6870Client:
         self.version: str = ""
         self.drivers: dict[str, dict[str, Any]] | None = None
         self.displays: dict[str, dict[str, Any]] = {}
-        self._live_api = False
         self.palettes: list[str] = []
         self.all_scenes: list[str] = []
         self.stream_effects: list[str] = []
@@ -94,7 +94,9 @@ class GoveeH6870Client:
                 cb(display)
 
     def _sync_inventory(self, snapshot: dict[str, Any]) -> None:
-        self._live_api = "live_displays" in snapshot
+        rows = snapshot.get("live_displays")
+        if not isinstance(rows, list):
+            raise HomeAssistantError("Update Wavefront Engine to a version with live display support")
         self._update_displays(inventory(snapshot), replace="all")
 
     async def _async_post_json(
@@ -134,7 +136,7 @@ class GoveeH6870Client:
     async def async_fetch_initial(self) -> dict[str, Any]:
         """Fetch /api/info and /api/scenes on setup to populate initial displays before WS connects."""
         async with self.session.get(
-            f"{self.base_url}/api/info?inventory=displays",
+            f"{self.base_url}/api/info",
             timeout=aiohttp.ClientTimeout(total=10),
         ) as resp:
             resp.raise_for_status()
@@ -179,7 +181,7 @@ class GoveeH6870Client:
             self._ws_task = None
 
     async def _ws_loop(self) -> None:
-        ws_url = self.base_url.replace("http://", "ws://").replace("https://", "wss://") + "/ws?inventory=displays"
+        ws_url = self.base_url.replace("http://", "ws://").replace("https://", "wss://") + "/ws"
         backoff = 2.0
         while not self._stopping:
             try:
@@ -203,9 +205,12 @@ class GoveeH6870Client:
             backoff = min(30.0, backoff * 1.5)
 
     def _handle_ws_message(self, msg: dict[str, Any]) -> None:
-        msg = display_event(msg)
+        if not isinstance(msg, dict):
+            return
         mtype = msg.get("type")
         if mtype == "snapshot":
+            if not isinstance(msg.get("live_displays"), list):
+                return
             self.connected = True
             self.version = str(msg.get("version", self.version))
             self._update_drivers(msg)
@@ -227,11 +232,11 @@ class GoveeH6870Client:
             self._notify_all()
         elif mtype == "live_displays_update":
             if isinstance(msg.get("live_displays"), list) and msg.get("scope") in ("device", "assembly"):
-                self._update_displays(inventory(msg), replace=msg["scope"])
+                self._update_displays(inventory(msg, scope=msg["scope"]), replace=msg["scope"])
                 self._notify_all()
         elif mtype == "live_display_update":
             display = msg.get("display")
-            if isinstance(display, dict) and "id" in display:
+            if valid_display(display):
                 self._update_displays([display])
                 self._notify_all()
         elif mtype == "sendspin_status" and "sendspin" in msg:
@@ -268,14 +273,12 @@ class GoveeH6870Client:
         original = self.displays.get(display_id)
         if original is None:
             raise HomeAssistantError(f"Unknown Wavefront display {display_id}")
-        path, field = control_endpoint(original, operation, live_api=self._live_api)
+        path = f"/api/displays/{quote(display_id, safe='')}/live/{operation}"
         data = await self._async_post_json(path, payload)
         # A newer push, removal or re-registration wins over a late HTTP response.
-        row = data.get(field)
-        if row and self.displays.get(display_id) is original:
-            if field != "display":
-                row = legacy_display(row, original["kind"])
-            if row["id"] != display_id:
+        row = data.get("display")
+        if row is not None and self.displays.get(display_id) is original:
+            if not valid_display(row) or row["id"] != display_id:
                 raise HomeAssistantError(f"Unexpected Wavefront display response for {display_id}")
             self._update_displays([row])
             self._notify_all()
@@ -287,7 +290,10 @@ class GoveeH6870Client:
     async def async_discover(self) -> list[dict[str, Any]]:
         data = await self._async_post_json("/api/discover", {}, timeout_s=15.0)
         found = list(data.get("devices", []))
-        self._update_displays(inventory({"devices": found}))
+        self._update_displays([
+            {**row, "local_id": row["id"], "id": device_display_id(row["id"]), "kind": "device"}
+            for row in found
+        ])
         self._notify_all()
         return found
 

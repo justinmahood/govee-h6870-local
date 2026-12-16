@@ -189,5 +189,5 @@ class PresetService:
         with manager._state_lock:
             manager.broadcast_all_devices()
             if manager.displays:
-                manager.broadcast("groups_update", {"groups": manager.assembly_states()})
+                manager.publish_inventory("assembly", manager.assembly_states())
         return {"preset": changed.to_dict(), "presets": catalog["presets"]}

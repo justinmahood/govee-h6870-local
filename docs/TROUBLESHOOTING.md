@@ -22,14 +22,14 @@ Start with one strand, one engine and a solid color. Use the Web UI before addin
 
 Stop any other controller, including direct CLI scripts. Choose **Off (Manual)** on the strand under **Music & External Sync**, turn it on and send one solid color. Wait for readback before changing another setting.
 
-Compare the requested fields in [the device inventory](http://127.0.0.1:8099/api/devices) with `reported_state` and its timestamp. A successful UDP send only confirms that the host sent a packet. A stale reply can show the previous color even when brightness has already changed. A group can also have [partial success](API.md#command-delivery).
+Compare the requested fields in [the device inventory](http://127.0.0.1:8099/api/devices) with `reported_state` and its timestamp. A successful UDP send only confirms that the host sent a packet. A stale reply can show the previous color even when brightness has already changed. A display can also have [partial success](API.md#command-delivery).
 
 The first check runs roughly 200 ms after a command, with up to two follow-ups after 350 and 750 ms. The engine can send a single correction in [specific cases](ARCHITECTURE.md#state-updates) when fresh replies confirm the old value. Missing replies alone don't trigger it. If the mismatch persists, check connectivity and try once with just that strand selected.
 
 ## A stream stutters, takes over or lights the wrong pixels
 
 - Lower **Stream FPS** and try one strand with **3D: Double Helix**. Check the host load and Wi-Fi quality. Compare it with an onboard scene, which plays on the controller.
-- Check the active source and [input priority](USER_GUIDE.md#choose-a-live-input) on each member. Stop competing senders. A group preference alone won't block direct pixels.
+- Check the active source and [input priority](USER_GUIDE.md#choose-a-live-input) on each member. Stop competing senders. A display preference alone won't block direct pixels.
 - For DDP and Art-Net, check the destination is the engine host, the UDP listener is enabled and the sender matches [segment order](USER_GUIDE.md#connect-an-external-sender). Use 250 logical pixels per H6870.
 - If a WLED client lost its pairing after an upgrade, check [Virtual WLED identity](ARCHITECTURE.md#virtual-wled) and the engine's data directory.
 

@@ -1515,7 +1515,7 @@
   }
 
   function connectWS() {
-    const ws = new WebSocket(relWsUrl('./ws?inventory=displays'));
+    const ws = new WebSocket(relWsUrl('./ws'));
     ws.onopen = () => { wsConnected = true; renderWsPill(); };
     ws.onmessage = ev => {
       let msg;
@@ -3151,7 +3151,7 @@
     renderScenes();
   }).catch(() => {});
 
-  api('./api/info?inventory=displays').then(info => {
+  api('./api/info').then(info => {
     if (info.error) return;
     driverSetup.update(info.drivers);
     engineInfo = {

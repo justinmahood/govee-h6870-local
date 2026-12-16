@@ -8,6 +8,7 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
+from govee_h6870.engine import live_display
 from govee_h6870.engine import DriverRegistry, EngineConfig, EngineRuntime
 from govee_h6870.engine.builtin_drivers import _reply_lock
 from govee_h6870.outputs import VirtualDriver
@@ -38,7 +39,7 @@ class TestDriverDiscovery(unittest.IsolatedAsyncioTestCase):
                 await anext(events)
                 row, = await engine.discover(driver="panel", timeout=0.25)
                 scan.assert_called_once_with(0.25)
-                self.assertEqual((await asyncio.wait_for(anext(events), 2))["device"], row)
+                self.assertEqual((await asyncio.wait_for(anext(events), 2))["display"], live_display(row))
             self.assertNotIn("options", row)
             row["capabilities"]["pixel_count"] = 1
             await engine.devices["wall"].update_config({"name": "Custom"})

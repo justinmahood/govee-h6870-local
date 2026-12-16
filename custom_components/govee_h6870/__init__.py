@@ -143,7 +143,7 @@ def _resolve_targets(
     ent_reg = er.async_get(hass)
     matched_ha_dev_ids: set[str] = set()
 
-    # 1. Direct engine display IDs, legacy aliases or HA Device Registry IDs
+    # 1. Direct engine display IDs or HA Device Registry IDs
     for item in req_devices:
         direct_hit = False
         for client in clients:

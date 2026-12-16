@@ -55,7 +55,7 @@ class TestStreamFailures(unittest.TestCase):
         with patch.object(self.manager, "broadcast") as publish, patch.object(self.manager, "request_readback") as read:
             self.left.apply_command({"effect": EFFECT})
             self.left._stream_thread.join(2)
-            state = publish.call_args.args[1]["device"]
+            state = publish.call_args.args[1]["display"]
         self.assertEqual(read.call_count, 2)  # Stream start and solid restore.
         self.assertFalse(self.left._stream_thread.is_alive())
         self.assertEqual((state["mode"], state["effect"]), ("white", ""))

@@ -22,12 +22,14 @@ from .runtime import (
     ControlSnapshot, DeviceControl, EngineNotRunningError, EngineRuntime, EngineSnapshot,
     RuntimeTarget, SceneCatalogSnapshot,
 )
+from .events import live_display
 from .runtime_config import RuntimeConfig
 from .spaces import PlaybackPlan, SpacePlan
 from .speech import SpeechActivation
 
 
 __all__ = [
+    "live_display",
     "AudioInput",
     "AudioSource",
     "AudioState",

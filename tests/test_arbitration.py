@@ -267,7 +267,7 @@ class TestMusicRouting(unittest.TestCase):
                 self.left.mapper_show_pattern("all", arm=True)
             with patch.object(self.manager, "broadcast") as notify:
                 self.left.disarm_speech()
-                self.assertFalse(notify.call_args.args[1]["device"]["speech_active"])
+                self.assertFalse(notify.call_args.args[1]["display"]["speech_active"])
             self.assertEqual(self.left._owner, "mapper" if mapper else "designer")
             self.left.release_realtime_source(self.left._owner)
 
@@ -293,8 +293,8 @@ class TestMusicRouting(unittest.TestCase):
         self.assertIsNot(engines["sendspin"], engines["wled_audiosync"])
         with patch.object(self.manager, "broadcast") as publish:
             self.pair.apply_command({"sync_source": "off"})
-            self.assertEqual([c.args[1]["group"]["mode"] for c in publish.call_args_list
-                              if c.args[0] == "group_update"], ["off"])
+            self.assertEqual([c.args[1]["display"]["mode"] for c in publish.call_args_list
+                              if c.args[0] == "live_display_update" and c.args[1]["display"]["id"] == self.pair.display_id], ["off"])
         self.pair.arm_speech()
         self.groups()
         self.pair.release_music_source("speech")

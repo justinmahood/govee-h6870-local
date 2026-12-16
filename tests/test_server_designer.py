@@ -140,7 +140,8 @@ class TestDesignerSocket(AioHTTPTestCase):
             self.assertFalse(refusal["enabled"])
             self.assertIn("Turn on", refusal["message"])
             await desk.command({"rgb": [1, 2, 3]})
-            for selection in ({"device_id": "unknown"}, {"group_id": "missing"},
+            for selection in ({"group_id": "gone", "device_id": "desk"},
+                              {"device_id": "unknown"}, {"display_id": "assembly:missing"},
                               {"display_id": "desk", "device_id": "desk"}, {"display_id": ""},
                               {"display_id": "assembly:gone"}, {"display_id": None},
                               {"device_id": "assembly:gone"}, {"device_id": "assembly:"}):
@@ -150,7 +151,7 @@ class TestDesignerSocket(AioHTTPTestCase):
                 self.assertIn("available", refusal["message"])
                 await self.frame(ws, 250)
                 self.assertEqual((await desk.snapshot())["mode"], "color")
-            await ws.send_json({"device_id": "", "group_id": "", "send_to_tree": True})
+            await ws.send_json({"device_id": "", "send_to_tree": True})
             await self.frame(ws, 2)
             self.assertEqual((await desk.snapshot())["mode"], "designer")
 
@@ -198,7 +199,7 @@ class TestDesignerSocket(AioHTTPTestCase):
         await group.command({"rgb": [4, 5, 6]})
         desk, wall = engine.devices.values()
         async with self.client.ws_connect("/ws/designer") as ws:
-            await ws.send_json({"device_id": "assembly:" + group.id, "send_to_tree": True})
+            await ws.send_json({"display_id": group.display_id, "send_to_tree": True})
             await self.frame(ws, 5)
             for device in (desk, wall):
                 self.assertEqual((await device.snapshot())["mode"], "designer")

@@ -200,7 +200,7 @@ class TestDesignerServerE2E(AioHTTPTestCase):
 
     async def test_presets_crud_and_live_designer_ws_e2e(self) -> None:
         info = await (await self.client.get("/api/info")).json()
-        dev_id = info["devices"][0]["id"]
+        dev_id = info["live_displays"][0]["local_id"]
 
         # 1. GET /api/presets returns schema + starter templates
         pres_resp = await (await self.client.get("/api/presets")).json()
@@ -287,20 +287,20 @@ class TestDesignerServerE2E(AioHTTPTestCase):
 
             # Tree should be actively in designer mode
             mid_info = await (await self.client.get("/api/info")).json()
-            self.assertEqual(mid_info["devices"][0]["mode"], "designer")
+            self.assertEqual(mid_info["live_displays"][0]["mode"], "designer")
 
         # After closing /ws/designer, device cleanly restores prior color mode
         await asyncio.sleep(0.15)
         after_info = await (await self.client.get("/api/info")).json()
-        self.assertEqual(after_info["devices"][0]["mode"], "color")
-        self.assertEqual(after_info["devices"][0]["rgb"], [10, 20, 200])
+        self.assertEqual(after_info["live_displays"][0]["mode"], "color")
+        self.assertEqual(after_info["live_displays"][0]["rgb"], [10, 20, 200])
 
         # 5. Delete preset cleans up store and resets active music_visualizer
         del_r = await self.client.delete(f"/api/presets/{saved['id']}")
         self.assertEqual(del_r.status, 200)
         final_info = await (await self.client.get("/api/info")).json()
         self.assertNotIn("E2E Aurora Beats", final_info["stream_effects"])
-        self.assertEqual(final_info["devices"][0]["music_visualizer"], "Beat Scroll")
+        self.assertEqual(final_info["live_displays"][0]["music_visualizer"], "Beat Scroll")
 
 
 if __name__ == "__main__":

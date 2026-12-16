@@ -110,7 +110,7 @@ class TestSocketHost(unittest.IsolatedAsyncioTestCase):
             ):
                 initial = await left.receive_json()
                 self.assertEqual(initial["type"], "snapshot")
-                self.assertEqual(initial["devices"][0]["id"], "desk")
+                self.assertEqual(initial["live_displays"][0]["local_id"], "desk")
                 self.assertEqual((await right.receive_json())["all_scenes"], initial["all_scenes"])
                 self.assertEqual(len(await preview.receive_bytes()), 6)
                 _, closed, _ = await asyncio.gather(first.server.close(), left.receive(), close_preview(preview))

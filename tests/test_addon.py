@@ -284,18 +284,18 @@ class TestAddonServerAPI(AioHTTPTestCase):
     async def test_command_burst_triggers_one_verified_websocket_update(self):
         async with self.client.ws_connect("/ws") as ws:
             snapshot = await ws.receive_json()
-            dev = snapshot["devices"][0]
+            dev = snapshot["live_displays"][0]
             self._mock_client.get_status.return_value = {"onOff": 1, "brightness": 75}
             self._mock_client.get_status.reset_mock()
             for brightness in (69, 75):
                 response = await self.client.post(
-                    f"/api/devices/{dev['id']}/command", json={"brightness": brightness}
+                    f"/api/devices/{dev['local_id']}/command", json={"brightness": brightness}
                 )
                 self.assertEqual(response.status, 200)
             async with asyncio.timeout(3):
                 while True:
                     event = await ws.receive_json()
-                    if event["device"]["reported_state"]["brightness"] == 75:
+                    if event["display"]["reported_state"]["brightness"] == 75:
                         break
             self._mock_client.get_status.assert_called_once()
 
@@ -367,8 +367,8 @@ class TestAddonServerAPI(AioHTTPTestCase):
         info = await (await self.client.get("/api/info")).json()
         self.assertEqual(info["name"], "Wavefront Engine")
         self.assertEqual(info["scene_count"], 161)
-        self.assertEqual(len(info["devices"]), 1)
-        dev_id = info["devices"][0]["id"]
+        self.assertEqual(len(info["live_displays"]), 1)
+        dev_id = info["live_displays"][0]["local_id"]
 
         scenes = await (await self.client.get("/api/scenes")).json()
         self.assertEqual(len(scenes["scenes"]), 161)
@@ -377,75 +377,75 @@ class TestAddonServerAPI(AioHTTPTestCase):
         async with self.client.ws_connect("/ws") as ws:
             snap = await ws.receive_json()
             self.assertEqual(snap["type"], "snapshot")
-            self.assertEqual(len(snap["devices"]), 1)
+            self.assertEqual(len(snap["live_displays"]), 1)
 
-            # Trigger a custom onboard scene via REST -> should push WS device_update
+            # Trigger a custom onboard scene via REST -> should push WS live_display_update
             cmd_resp = await self.client.post(
                 f"/api/devices/{dev_id}/command",
                 json={"scene": "Christmas Stripe B", "speed": 45, "custom_colors": ["#0080FF", "#FFFFFF"]},
             )
             self.assertEqual(cmd_resp.status, 200)
             ev = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
-            self.assertEqual(ev["type"], "device_update")
-            self.assertEqual(ev["device"]["mode"], "scene")
-            self.assertEqual(ev["device"]["speed"], 45)
+            self.assertEqual(ev["type"], "live_display_update")
+            self.assertEqual(ev["display"]["mode"], "scene")
+            self.assertEqual(ev["display"]["speed"], 45)
             self.assertTrue(self._mock_client.send_pt_real.called)
 
             # Exit onboard scene back to solid color via stop_effect
             await self.client.post(f"/api/devices/{dev_id}/command", json={"stop_effect": True})
             ev_stop = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
-            self.assertEqual(ev_stop["device"]["mode"], "color")
-            self.assertEqual(ev_stop["device"]["effect"], "")
+            self.assertEqual(ev_stop["display"]["mode"], "color")
+            self.assertEqual(ev_stop["display"]["effect"], "")
 
             # Trigger 3D streaming -> turn off (clears effect) -> turn on (resumes stream) -> exit via effect="off"
             await self.client.post(f"/api/devices/{dev_id}/command", json={"effect": "3D: Barber"})
             ev2 = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
-            self.assertEqual(ev2["device"]["mode"], "stream")
+            self.assertEqual(ev2["display"]["mode"], "stream")
             await asyncio.sleep(0.08)
 
             await self.client.post(f"/api/devices/{dev_id}/command", json={"on": False})
             ev3 = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
-            self.assertEqual(ev3["device"]["mode"], "off")
-            self.assertEqual(ev3["device"]["effect"], "")
-            self.assertFalse(ev3["device"]["on"])
+            self.assertEqual(ev3["display"]["mode"], "off")
+            self.assertEqual(ev3["display"]["effect"], "")
+            self.assertFalse(ev3["display"]["on"])
 
             await self.client.post(f"/api/devices/{dev_id}/command", json={"on": True})
             ev4 = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
-            self.assertEqual(ev4["device"]["mode"], "stream")
-            self.assertEqual(ev4["device"]["effect"], "3D: Barber")
+            self.assertEqual(ev4["display"]["mode"], "stream")
+            self.assertEqual(ev4["display"]["effect"], "3D: Barber")
 
             await self.client.post(
                 f"/api/devices/{dev_id}/command",
                 json={"music_visualizer": "3D Bass Ripples", "music_sensitivity": 165, "music_smoothing": 50},
             )
             ev_ma = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
-            self.assertEqual(ev_ma["device"]["music_visualizer"], "3D Bass Ripples")
-            self.assertEqual(ev_ma["device"]["music_sensitivity"], 165)
-            self.assertEqual(ev_ma["device"]["music_smoothing"], 50)
+            self.assertEqual(ev_ma["display"]["music_visualizer"], "3D Bass Ripples")
+            self.assertEqual(ev_ma["display"]["music_sensitivity"], 165)
+            self.assertEqual(ev_ma["display"]["music_smoothing"], 50)
 
             # Priority-based sync_source switching (sendspin <-> wled_ddp <-> off)
             await self.client.post(f"/api/devices/{dev_id}/command", json={"sync_source": "wled_ddp"})
             ev_wled = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
-            self.assertEqual(ev_wled["device"]["sync_source"], "wled_ddp")
-            self.assertTrue(ev_wled["device"]["ddp_enabled"])
-            self.assertFalse(ev_wled["device"]["music_sync_enabled"])
+            self.assertEqual(ev_wled["display"]["sync_source"], "wled_ddp")
+            self.assertTrue(ev_wled["display"]["ddp_enabled"])
+            self.assertFalse(ev_wled["display"]["music_sync_enabled"])
 
             await self.client.post(f"/api/devices/{dev_id}/command", json={"sync_source": "off"})
             ev_off = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
-            self.assertEqual(ev_off["device"]["sync_source"], "off")
-            self.assertFalse(ev_off["device"]["ddp_enabled"])
-            self.assertFalse(ev_off["device"]["music_sync_enabled"])
+            self.assertEqual(ev_off["display"]["sync_source"], "off")
+            self.assertFalse(ev_off["display"]["ddp_enabled"])
+            self.assertFalse(ev_off["display"]["music_sync_enabled"])
 
             await self.client.post(f"/api/devices/{dev_id}/command", json={"sync_source": "sendspin"})
             ev_sp = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
-            self.assertEqual(ev_sp["device"]["sync_source"], "sendspin")
-            self.assertTrue(ev_sp["device"]["ddp_enabled"])
-            self.assertTrue(ev_sp["device"]["music_sync_enabled"])
+            self.assertEqual(ev_sp["display"]["sync_source"], "sendspin")
+            self.assertTrue(ev_sp["display"]["ddp_enabled"])
+            self.assertTrue(ev_sp["display"]["music_sync_enabled"])
 
             await self.client.post(f"/api/devices/{dev_id}/command", json={"effect": "off"})
             ev5 = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
-            self.assertEqual(ev5["device"]["mode"], "color")
-            self.assertEqual(ev5["device"]["effect"], "")
+            self.assertEqual(ev5["display"]["mode"], "color")
+            self.assertEqual(ev5["display"]["effect"], "")
 
         # 4. Active 3D map inspection & xLights export endpoints
         mresp = await self.client.get(f"/api/devices/{dev_id}/map")

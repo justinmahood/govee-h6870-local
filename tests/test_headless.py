@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 from xml.etree import ElementTree
 
+from govee_h6870.engine import live_display
 from govee_h6870.engine import (
     DriverRegistry, EngineConfig, EngineNotRunningError, EngineRuntime, DisplayCommandError, SceneCatalogSnapshot,
 )
@@ -77,15 +78,15 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
             )
             await room.command({"rgb": [20, 40, 60]})
             state = await engine.snapshot()
-            self.assertEqual([device["id"] for device in state["devices"]], ["desk", "shelf"])
-            self.assertEqual(state["groups"], [await room.snapshot()])
-            self.assertEqual(state["devices"][0], await engine.devices["desk"].snapshot())
-            state["devices"][0]["rgb"][0] = 200
-            state["groups"][0]["offsets"]["desk"][0] = 10.0
-            state["groups"].clear()
+            self.assertEqual([d["local_id"] for d in state["live_displays"] if d["kind"] == "device"], ["desk", "shelf"])
+            self.assertEqual(state["live_displays"][-1], live_display(await room.snapshot()))
+            self.assertEqual(state["live_displays"][0], live_display(await engine.devices["desk"].snapshot()))
+            state["live_displays"][0]["rgb"][0] = 200
+            state["live_displays"][-1]["offsets"]["desk"][0] = 10.0
+            state["live_displays"].clear()
             fresh = await engine.snapshot()
-            self.assertEqual(fresh["devices"][0]["rgb"], [20, 40, 60])
-            self.assertEqual(fresh["groups"][0]["offsets"]["desk"][0], 1.0)
+            self.assertEqual(fresh["live_displays"][0]["rgb"], [20, 40, 60])
+            self.assertEqual(fresh["live_displays"][-1]["offsets"]["desk"][0], 1.0)
             with self.assertRaisesRegex(RuntimeError, "loop"):
                 await asyncio.to_thread(asyncio.run, engine.snapshot())
         with self.assertRaises(RuntimeError):

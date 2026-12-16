@@ -38,7 +38,7 @@ function installTransport(failInfo) {
         devices: [{...row, id: 'device:lamps', device_id: 'lamps', labels: ['Left', 'Right']}],
         displays: [row], items: [{...row, source: 'saved', primary: true}]});
     }
-    if (failInfo && url.endsWith('/api/info?inventory=displays')) {
+    if (failInfo && url.endsWith('/api/info')) {
       return { ok: false, status: 503, json: async () => ({ error: 'The engine is not running' }) };
     }
     if (url.endsWith('/api/discover')) {
@@ -267,7 +267,7 @@ async function exerciseDrivers() {
     check(picker.options.length === 1 && picker.value === 'panel', 'Built-in exposed or stale HTTP catalog');
     check(picker.textContent === panel.label && !picker.querySelector('b'), 'Unsafe label');
     check(!byId('txtAddIp') && !byId('txtAddPixels'), 'Unexpected built-in fields');
-    field('device_id').value = 'group_reserved';
+    field('device_id').value = '_invalid';
     field('options.width').value = 9;
     check(!field('device_id').checkValidity() && !field('options.width').checkValidity(), 'Invalid inputs allowed');
     byId('btnAddDevice').click();

@@ -106,7 +106,10 @@ class TestLanIdentity(unittest.TestCase):
         for ip in (None, "", "bad", "::1", "0.0.0.0", "224.0.0.1", "240.0.0.1"):
             with self.subTest(ip=ip), self.assertRaises(ValueError):
                 h6870_identity.validate_address({"ip": ip})
-        for fields in ({"device_id": "Group-Tree"}, {"device_id": "___"}, {"sku": None}, {"hardware_id": " "}):
+        # An old assembly prefix no longer reserves part of the device namespace.
+        self.assertEqual(h6870_identity.validate_address({**row, "device_id": "Group-Tree"}), "192.0.2.1")
+        self.assertEqual(h6870_identity.resolve_identity("192.0.2.1", "Group-Tree", set())[0], "group_tree")
+        for fields in ({"device_id": "Tree\n"}, {"device_id": "___"}, {"sku": None}, {"hardware_id": " "}):
             with self.subTest(fields=fields), self.assertRaises(ValueError):
                 h6870_identity.validate_address({**row, **fields})
         with self.assertRaisesRegex(ValueError, "Duplicate physical IP"):

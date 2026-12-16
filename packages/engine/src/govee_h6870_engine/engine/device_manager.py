@@ -35,7 +35,7 @@ from .camera_map import (
 from .commands import OnboardScenes, normalize_command
 from .config import atomic_write_json
 from .driver_registry import DriverDiscovery, DriverRegistry, close_after_failure, discovery_replies
-from .events import EventBuffer
+from .events import EventBuffer, live_display
 from .display_runtime import DisplayEdit, ManagedDisplay
 from .display_storage import DisplayFile
 from .pacing import FramePacer
@@ -1630,7 +1630,7 @@ class DeviceManager:
     def _broadcast_device(self, dev: ManagedDevice) -> None:
         if self.devices.get(dev.id) is not dev:
             return
-        self.broadcast("device_update", {"device": dev.to_dict()})
+        self.broadcast("live_display_update", {"display": live_display(dev.to_dict())})
 
     def _broadcast_display(self, display: ManagedDisplay) -> None:
         if self.displays.get(display.display_id) is not display:
@@ -1643,7 +1643,13 @@ class DeviceManager:
 
     def _publish_display(self, display: ManagedDisplay) -> None:
         if self.displays.get(display.display_id) is display:
-            self.broadcast("group_update", {"group": display.to_dict()})
+            self.broadcast("live_display_update", {"display": live_display(display.to_dict())})
+
+    def publish_inventory(self, scope: str, rows: list[dict[str, Any]]) -> None:
+        """Only replace displays belonging to the changed source."""
+        self.broadcast("live_displays_update", {
+            "scope": scope, "live_displays": [live_display(row) for row in rows],
+        })
 
     def broadcast_sendspin_status(self, status: dict[str, Any]) -> None:
         self.broadcast("sendspin_status", {"sendspin": status})
@@ -1920,7 +1926,7 @@ class DeviceManager:
         self._save_inventory(new_inv)
         self._inventory = new_inv
         payload = self.list_devices()
-        self.broadcast("devices_update", {"devices": payload})
+        self.publish_inventory("device", payload)
         return payload
 
     def _save_displays(
@@ -1975,7 +1981,9 @@ class DeviceManager:
                 members = list(dict.fromkeys(m for m in row[membership] if isinstance(m, str) and m))
                 if not members:
                     continue
-                staged_maps.extend(import_display_map(self.data_dir, gid, keep_source=catalog.legacy))
+                staged_maps.extend(
+                    import_display_map(self.data_dir, gid, self.devices, keep_source=catalog.legacy)
+                )
                 display = ManagedDisplay(
                     gid,
                     name,
@@ -2059,7 +2067,7 @@ class DeviceManager:
         except BaseException:
             display.close()
             raise
-        self.broadcast("groups_update", {"groups": self.assembly_states()})
+        self.publish_inventory("assembly", self.assembly_states())
         _LOGGER.info("Created display %s (%s) with members=%s", display.name, display.id, display.member_ids)
         return display
 
@@ -2088,7 +2096,7 @@ class DeviceManager:
             del self.displays[display_id]
             display.close()
         payload = self.assembly_states()
-        self.broadcast("groups_update", {"groups": payload})
+        self.publish_inventory("assembly", payload)
         _LOGGER.info("Removed display %s (%s)", display.name, display.id)
         return payload
 
@@ -2153,9 +2161,9 @@ class DeviceManager:
             for display, edit in edits.items():
                 display.finish_edit(edit)
             if edits or dropped:
-                self.broadcast("groups_update", {"groups": self.assembly_states()})
+                self.publish_inventory("assembly", self.assembly_states())
         payload = self.list_devices()
-        self.broadcast("devices_update", {"devices": payload})
+        self.publish_inventory("device", payload)
         _LOGGER.info("Removed strand %s (%s)", dev.name, dev.id)
         return payload
 

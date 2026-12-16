@@ -39,7 +39,7 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
                 events = manager.subscribe()
                 await asyncio.to_thread(device.apply_command, {"on": True})
                 update = await asyncio.wait_for(events.get(), 2)
-                self.assertEqual(update["device"]["id"], "desk")
+                self.assertEqual(update["display"]["local_id"], "desk")
                 raise ValueError("caller")
         self.assertFalse(self.engine.running)
         self.assertIsNone(manager.request_readback)
@@ -239,7 +239,7 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(device._closed)
         state = await read
         await stop
-        self.assertEqual(state["groups"][0]["member_ids"], [state["devices"][0]["id"]])
+        self.assertEqual(state["live_displays"][-1]["member_ids"], [state["live_displays"][0]["local_id"]])
         self.assertTrue(device._closed)
 
     async def test_cancelled_snapshot_still_drains_before_close(self):
@@ -297,8 +297,8 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
                 async with asyncio.timeout(4):
                     _, before, _ = await asyncio.gather(command, read, removal)
             for state, ids in ((before, ["desk", "shelf"]), (await engine.snapshot(), ["desk"])):
-                self.assertEqual([d["id"] for d in state["devices"]], ids)
-                self.assertEqual(state["groups"][0]["member_ids"], ids)
+                self.assertEqual([d["local_id"] for d in state["live_displays"] if d["kind"] == "device"], ids)
+                self.assertEqual(state["live_displays"][-1]["member_ids"], ids)
 
     async def test_member_removed_while_waiting_for_registration_cannot_create_partial_group(self):
         async with self.engine as engine:

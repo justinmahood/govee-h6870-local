@@ -49,9 +49,9 @@ function createDriverSetup({ post, registered }) {
       input.id = 'txtAddIp';
       input.placeholder = '192.168.1.50';
     } else if (!nested && field.name === 'device_id') {
-      input.pattern = '(?!group_)[a-z0-9](?:[a-z0-9_]{0,78}[a-z0-9])?';
+      input.pattern = '[a-z0-9](?:[a-z0-9_]{0,78}[a-z0-9])?';
       input.placeholder = 'living_room';
-      input.title = 'Use 1–80 lowercase letters, digits or internal underscores. The group_ prefix is reserved.';
+      input.title = 'Use 1–80 lowercase letters, digits or internal underscores.';
     }
     label.append(input);
     inputs.append(label);

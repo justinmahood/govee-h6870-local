@@ -39,7 +39,6 @@ class TestServerShutdown(AioHTTPTestCase):
             ("/api/devices/desk", desk, "desk_3d.xmodel"),
             ("/api/displays/device%3Adesk/live", desk, "desk_3d.xmodel"),
             (f"/api/displays/{room.display_id}/live", room, f"{room.id}_unified_3d.xmodel"),
-            (f"/api/groups/{room.id}", room, f"{room.id}_unified_3d.xmodel"),
         ]
         for path, target, filename in paths:
             layout = await self.client.get(path + "/map")
@@ -54,7 +53,7 @@ class TestServerShutdown(AioHTTPTestCase):
         for path, _, _ in paths:
             for suffix in ("/map", "/xmodel"):
                 await self.assert_unavailable(await self.client.get(path + suffix))
-        for path in ("/api/devices/missing/map", "/api/groups/missing/xmodel"):
+        for path in ("/api/devices/missing/map", "/api/displays/assembly:missing/live/xmodel"):
             await self.assert_unavailable(await self.client.get(path))
 
     async def test_missing_and_expired_layouts_keep_json_and_download_errors(self):
@@ -68,16 +67,16 @@ class TestServerShutdown(AioHTTPTestCase):
                 self.assertEqual(response.content_type, "text/plain")
                 self.assertEqual(await response.text(), f"{kind} not found")
 
-        for kind, key in (("Device", "desk"), ("Group", "room")):
+        for kind, key in (("Device", "desk"), ("Display", "room")):
             base = f"/api/{kind.lower()}s"
-            group = kind == "Group"
+            group = kind == "Display"
             if group:
                 await engine.assemble_display(name="Room", local_id=key, member_ids=["desk"])
             for resource in ("map", "xmodel"):
-                await missing(await self.client.get(f"{base}/missing/{resource}"), kind, resource)
+                await missing(await self.client.get(f"{base}/assembly:missing/live/{resource}" if group else f"{base}/missing/{resource}"), kind, resource)
                 target = (engine.manager.displays["assembly:" + key] if group else engine.manager.devices[key])
                 handle = engine.display_target(("assembly:" if group else "device:") + key)
-                path = f"{base}/{key}/{resource}"
+                path = f"{base}/assembly:{key}/live/{resource}" if group else f"{base}/{key}/{resource}"
                 with pause_before_first_lock(target) as waiting:
                     request = asyncio.create_task(self.client.get(path))
                     self.assertTrue(await asyncio.to_thread(waiting.wait, 2))
@@ -94,7 +93,7 @@ class TestServerShutdown(AioHTTPTestCase):
     async def test_mapper_routes_share_runtime_errors_and_lifetime(self):
         engine = self.app[KEY_RUNTIME]
         await engine.assemble_display(name="Room", member_ids=["desk"], local_id="room")
-        paths = ["/api/devices/desk/mapper/", "/api/groups/room/mapper/",
+        paths = ["/api/devices/desk/mapper/",
                  "/api/displays/device:desk/live/mapper/", "/api/displays/assembly:room/live/mapper/"]
         for path in paths:
             for operation, body, status in (
@@ -121,7 +120,7 @@ class TestServerShutdown(AioHTTPTestCase):
                 self.assertEqual(failed.status, 502)
                 self.assertEqual(await failed.json(), {"error": "Calibration solve failed"})
         await engine.stop()
-        for path in (*paths, "/api/devices/missing/mapper/", "/api/groups/missing/mapper/"):
+        for path in (*paths, "/api/devices/missing/mapper/", "/api/displays/assembly:missing/live/mapper/"):
             for operation in ("pattern", "capture", "reset", "solve"):
                 await self.assert_unavailable(await self.client.post(path + operation))
 
@@ -131,8 +130,8 @@ class TestServerShutdown(AioHTTPTestCase):
         client.return_value.get_status.return_value = {"onOff": 0}
         strand = await engine.add_lan_address("192.0.2.1")
         group = await engine.assemble_display(name="Room", member_ids=[strand.id])
-        for kind, target in (("devices", strand), ("groups", group)):
-            path = f"/api/{kind}/{target.id}/mapper/"
+        for target in (strand, group):
+            path = f"/api/displays/{target.display_id}/live/mapper/"
             for session, status in (("a", 200), ("b", 409)):
                 response = await self.client.post(path + "pattern", json={"arm": True, "session": session})
                 self.assertEqual(response.status, status)
@@ -188,17 +187,17 @@ class TestServerShutdown(AioHTTPTestCase):
     async def test_queued_mapper_capture_cannot_reach_a_replacement(self):
         engine = self.app[KEY_RUNTIME]
         await engine.assemble_display(name="Room", member_ids=["desk"], local_id="room")
-        for kind, key in (("Group", "room"), ("Device", "desk")):
-            group = kind == "Group"
+        for kind, key in (("Display", "room"), ("Device", "desk")):
+            group = kind == "Display"
             base = f"/api/{kind.lower()}s"
             for operation in ("pattern", "capture", "reset", "solve"):
-                response = await self.client.post(f"{base}/missing/mapper/{operation}")
+                response = await self.client.post(f"{base}/assembly:missing/live/mapper/{operation}" if group else f"{base}/missing/mapper/{operation}")
                 self.assertEqual(response.status, 404)
                 self.assertEqual(await response.json(), {"error": f"{kind} not found"})
             owner = (engine.manager.displays["assembly:" + key] if group else engine.manager.devices[key])
             with pause_before_first_lock(owner) as waiting:
                 pending = asyncio.create_task(self.client.post(
-                    f"{base}/{key}/mapper/capture", json={"angle_deg": 45},
+                    f"{base}/assembly:{key}/live/mapper/capture" if group else f"{base}/{key}/mapper/capture", json={"angle_deg": 45},
                 ))
                 self.assertTrue(await asyncio.to_thread(waiting.wait, 2))
                 if group:
@@ -236,7 +235,7 @@ class TestServerShutdown(AioHTTPTestCase):
         device = engine.manager.devices["desk"]
         if group:
             room = await engine.assemble_display(name="Room", member_ids=["desk"])
-            path, filename = f"/api/groups/{room.id}", f"{room.id}_unified_3d.xmodel"
+            path, filename = f"/api/displays/{room.display_id}/live", f"{room.id}_unified_3d.xmodel"
         else:
             path, filename = "/api/devices/desk", "desk_3d.xmodel"
         entered, release = threading.Event(), threading.Event()
@@ -273,7 +272,7 @@ class TestServerShutdown(AioHTTPTestCase):
     async def test_commands_in_body_read_and_requests_after_stop(self):
         engine = self.app[KEY_RUNTIME]
         room = await engine.assemble_display(name="Room", member_ids=["desk"])
-        paths = ["/api/devices/desk/command", f"/api/groups/{room.id}/command"]
+        paths = ["/api/devices/desk/command", f"/api/displays/{room.display_id}/live/command"]
         reading, resume = asyncio.Queue(), asyncio.Event()
         read = web.Request.json
 
@@ -294,7 +293,7 @@ class TestServerShutdown(AioHTTPTestCase):
                 await self.assert_unavailable(response)
         for path in paths:
             await self.assert_unavailable(await self.client.post(path, json={"on": True}))
-        for path in ("/api/info", "/api/devices", "/api/groups", "/api/devices/desk/frame", "/ws"):
+        for path in ("/api/info", "/api/devices", "/api/displays", "/api/devices/desk/frame", "/ws"):
             await self.assert_unavailable(await self.client.get(path))
 
     async def test_discover_uses_runtime_and_keeps_the_full_inventory(self):
@@ -312,15 +311,15 @@ class TestServerShutdown(AioHTTPTestCase):
         for path, row in (
             ("/api/devices", {"ip": "bad"}),
             ("/api/devices/reorder", {}),
-            ("/api/groups", {}),
+            ("/api/displays", {}),
             ("/api/devices", {"driver": "virtual", "pixel_count": 2}),
             ("/api/devices", {"ip": "192.0.2.1"}),
             ("/api/devices/reorder", {"device_ids": ["desk"]}),
-            ("/api/groups", {"name": "Room", "member_ids": ["desk"]}),
+            ("/api/displays", {"name": "Room", "member_ids": ["desk"]}),
         ):
             await self.assert_unavailable(await self.client.post(path, json=row))
-        for path in ("/api/devices/desk", "/api/groups/room"):
-            await self.assert_unavailable(await self.client.patch(path, json={"name": "New"}))
+        for path, update in (("/api/devices/desk", self.client.patch), ("/api/displays/assembly:room", self.client.put)):
+            await self.assert_unavailable(await update(path, json={"name": "New"}))
             await self.assert_unavailable(await self.client.delete(path))
 
     async def test_preset_validation_and_runtime_shutdown(self):
@@ -430,7 +429,7 @@ class TestServerShutdown(AioHTTPTestCase):
         self.assertFalse(engine.manager._streams)
 
     async def test_inventory_and_command_body_errors(self):
-        for path in ("/api/devices", "/api/devices/reorder", "/api/devices/desk/command", "/api/groups"):
+        for path in ("/api/devices", "/api/devices/reorder", "/api/devices/desk/command", "/api/displays"):
             response = await self.client.post(path, data=b"{}", headers={"Content-Type": "application/json; charset=invalid"})
             self.assertEqual(response.status, 400)
             self.assertIn("error", await response.json())
@@ -563,7 +562,7 @@ class TestServerShutdown(AioHTTPTestCase):
                     self.assertTrue(await asyncio.to_thread(entered.wait, 2))
                     await self.assert_unavailable(await self.client.get("/api/devices/desk/frame"))
                     await first.send_json({"type": "command", "device_id": "desk", "data": {"on": True}})
-                    await second.send_json({"type": "group_command", "group_id": room.id, "data": {"on": True}})
+                    await second.send_json({"type": "display_command", "display_id": room.display_id, "data": {"on": True}})
                     for ws in (first, second):
                         self.assertEqual(await ws.receive_json(timeout=2),
                                          {"type": "error", "message": "The engine is not running"})
@@ -580,7 +579,7 @@ class TestServerShutdown(AioHTTPTestCase):
         room = await engine.assemble_display(name="Room", member_ids=["desk"])
         for depth in (600, 1500):
             body = '{"rgb":' + "[" * depth + "0" + "]" * depth + "}"
-            for path in ("/api/devices/desk/command", f"/api/groups/{room.id}/command"):
+            for path in ("/api/devices/desk/command", f"/api/displays/{room.display_id}/live/command"):
                 response = await self.client.post(path, data=body, headers={"Content-Type": "application/json"})
                 self.assertEqual(response.status, 400)
                 self.assertIn("error", await response.json())

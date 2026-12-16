@@ -40,7 +40,7 @@ class GoveeH6870ConfigFlow(ConfigFlow, domain=DOMAIN):
             ) as resp:
                 resp.raise_for_status()
                 info = await resp.json()
-                if not isinstance(info, dict) or "devices" not in info:
+                if not isinstance(info, dict) or not isinstance(info.get("live_displays"), list):
                     return "invalid_response"
         except Exception as exc:
             _LOGGER.warning("Cannot connect to Wavefront Engine at %s: %s", url, exc)

@@ -8,6 +8,7 @@ from types import MappingProxyType
 import unittest
 from unittest.mock import patch
 
+from govee_h6870.engine import live_display
 from govee_h6870.engine import DeviceManager, EngineConfig, EngineRuntime
 
 
@@ -26,15 +27,15 @@ class TestRuntimeEvents(unittest.IsolatedAsyncioTestCase):
             await self.device.command({"rgb": [10, 20, 30]})
             initial = await anext(events)
             self.assertEqual(initial["type"], "snapshot")
-            self.assertFalse(initial["devices"][0]["on"])
-            self.assertEqual(initial["groups"], [])
-            self.assertEqual(await anext(events), {"type": "device_update", "device": await self.device.snapshot()})
+            self.assertFalse(initial["live_displays"][0]["on"])
+            self.assertEqual(len(initial["live_displays"]), 1)
+            self.assertEqual(await anext(events), {"type": "live_display_update", "display": live_display(await self.device.snapshot())})
 
             room = await self.engine.assemble_display(name="Room", member_ids=["desk"])
-            self.assertEqual(await anext(events), {"type": "groups_update", "groups": [await room.snapshot()]})
+            self.assertEqual(await anext(events), {"type": "live_displays_update", "scope": "assembly", "live_displays": [live_display(await room.snapshot())]})
             await room.command({"brightness": 42})
-            self.assertEqual((await anext(events))["device"]["brightness"], 42)
-            self.assertEqual(await anext(events), {"type": "group_update", "group": await room.snapshot()})
+            self.assertEqual((await anext(events))["display"]["brightness"], 42)
+            self.assertEqual(await anext(events), {"type": "live_display_update", "display": live_display(await room.snapshot())})
         self.assertFalse(self.engine.manager._streams)
 
     async def test_bridge_status_from_worker_is_detached_for_each_reader(self):
@@ -148,8 +149,8 @@ class TestRuntimeEvents(unittest.IsolatedAsyncioTestCase):
 
         with patch.object(self.engine, "snapshot", race):
             async with self.engine.events() as events, asyncio.timeout(3):
-                self.assertNotEqual((await anext(events))["devices"][0]["brightness"], 34)
-                self.assertEqual((await anext(events))["device"]["brightness"], 34)
+                self.assertNotEqual((await anext(events))["live_displays"][0]["brightness"], 34)
+                self.assertEqual((await anext(events))["display"]["brightness"], 34)
 
     async def test_listeners_receive_private_copies_and_no_earlier_broadcasts(self):
         manager = self.engine.manager
@@ -168,8 +169,8 @@ class TestRuntimeEvents(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await anext(second))["nested"][0][0], 1)
 
                 await self.device.command({"rgb": [12, 34, 56]})
-                (await anext(first))["device"]["rgb"][0] = 90
-                self.assertEqual((await anext(second))["device"]["rgb"][0], 12)
+                (await anext(first))["display"]["rgb"][0] = 90
+                self.assertEqual((await anext(second))["display"]["rgb"][0], 12)
                 self.assertEqual((await self.device.snapshot())["rgb"][0], 12)
 
     async def test_slow_reader_resynchronizes_without_losing_fast_reader_updates(self):
@@ -180,10 +181,10 @@ class TestRuntimeEvents(unittest.IsolatedAsyncioTestCase):
                 self.engine.manager.broadcast("counter", {"value": i})
                 self.assertEqual((await anext(fast))["value"], i)
             await self.device.command({"brightness": 27})
-            self.assertEqual((await anext(fast))["device"]["brightness"], 27)
+            self.assertEqual((await anext(fast))["display"]["brightness"], 27)
             self.assertEqual(await anext(slow), {"type": "snapshot", **await self.engine.snapshot()})
             await self.device.command({"brightness": 60})
-            self.assertEqual((await anext(slow))["device"]["brightness"], 60)
+            self.assertEqual((await anext(slow))["display"]["brightness"], 60)
 
     def overrun(self):
         for i in range(65):
@@ -208,13 +209,13 @@ class TestRuntimeEvents(unittest.IsolatedAsyncioTestCase):
             self.overrun()
             with patch.object(self.engine, "snapshot", race):
                 self.assertEqual((await anext(events))["type"], "snapshot")
-            self.assertEqual((await anext(events))["device"]["brightness"], 31)
+            self.assertEqual((await anext(events))["display"]["brightness"], 31)
             self.overrun()
             with patch.object(self.engine, "snapshot", burst):
-                self.assertEqual((await anext(events))["devices"][0]["brightness"], 31)
+                self.assertEqual((await anext(events))["live_displays"][0]["brightness"], 31)
             recovered = await anext(events)
             self.assertEqual(recovered, {"type": "snapshot", **await snapshot()})
-            self.assertEqual(recovered["devices"][0]["brightness"], 72)
+            self.assertEqual(recovered["live_displays"][0]["brightness"], 72)
 
     async def test_burst_from_worker_has_one_wakeup_and_bounded_backlog(self):
         def burst():

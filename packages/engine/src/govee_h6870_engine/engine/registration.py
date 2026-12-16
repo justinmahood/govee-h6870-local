@@ -104,8 +104,6 @@ def validate_device_entry(
     if driver != "h6870":
         if not isinstance(device_id, str) or not re.fullmatch(r"[a-z0-9](?:[a-z0-9_]{0,78}[a-z0-9])?", device_id):
             raise ValueError("Expected device_id with 1–80 lowercase ASCII letters, numbers or internal underscores")
-        if device_id.startswith("group_"):
-            raise ValueError("The group_ prefix is reserved for groups")
         if driver != "virtual":
             common = {"driver", "device_id", "name", "reverse", "turns", "top_down", "options"}
             if row.keys() - common:

@@ -451,7 +451,7 @@ def _solve_views(
     for s_idx, (s_start, s_end) in enumerate(geometry.spans):
         known_s = sorted(k for k in multi_set if s_start <= k < s_end)
         if not known_s and not geometry.legacy:
-            raise ValueError("Need multi-view observations on every strand to calibrate this group")
+            raise ValueError("Need multi-view observations on every strand to calibrate this display")
         anchors.append(known_s or sorted(multi_set))
         rates: list[float] = []
         for a_i, b_i in zip(known_s, known_s[1:]):

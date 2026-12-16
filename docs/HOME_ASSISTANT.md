@@ -43,7 +43,7 @@ Inside an isolated container, `localhost` refers to that container. If the same 
 
 A live display can be a single device or a whole assembly such as a tree. Both get one light, speed, palette, music visualizer, live sync priority and stop controls. Individual devices keep their own tuning and diagnostic entities. Saved point layouts and spaces use Wavefront playback. They do not create extra light entities.
 
-Existing device identifiers and entity unique IDs stay the same, including the `group_` prefix on previously assembled displays. You can update the engine and the integration separately.
+Upgrade the integration and engine together, then restart Home Assistant Core. An assembled light now uses its full display ID for registration. Check dashboards and automations that referenced a former group light and select the new display entity if needed. Individual hardware identifiers stay the same.
 
 | Domain | Entities and controls |
 | --- | --- |
@@ -90,7 +90,7 @@ data:
 
 ### Scenes and targets
 
-The scene and stop actions support `entity_id`, `device_id`, `area_id`, and `label_id` targets. Use a Home Assistant device or entity, or pass a full live display ID from [the engine inventory](API.md#websocket-events) as `device_id`. Existing device and assembly aliases continue to work. When a display and its individual strands are selected together, the display receives one command.
+The scene and stop actions support `entity_id`, `device_id`, `area_id`, and `label_id` targets. Use a Home Assistant device or entity, or pass a full live display ID from [the engine inventory](API.md#websocket-events) as `device_id`. Use the full ID for an assembled display. A bare hardware ID only selects that device. When a display and its individual strands are selected together, the display receives one command.
 
 Omit the target to stop effects everywhere or play a scene on every compatible strand. Area and label targets skip unsupported displays while retaining eligible members in the selected area or label. Explicitly targeting an RGB-only strand or mixed display for a scene returns an error before sending commands.
 
