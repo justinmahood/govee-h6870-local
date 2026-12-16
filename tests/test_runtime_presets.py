@@ -40,8 +40,8 @@ class TestRuntimePresets(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await anext(events), {"type": "presets_update", **catalog})
             self.assertIn(saved["name"], catalog["music_visualizers"])
             self.assertIn(saved["name"], catalog["stream_effects"])
-            self.assertIn(saved["name"], (await anext(events))["device"]["effects"])
-            self.assertIn(saved["name"], (await anext(events))["groups"][0]["music_visualizers"])
+            self.assertIn(saved["name"], (await anext(events))["display"]["effects"])
+            self.assertIn(saved["name"], (await anext(events))["live_displays"][0]["music_visualizers"])
             catalog["presets"][0]["layers"].clear()
         await self.engine.stop()
         async with EngineRuntime(self.config) as restored:

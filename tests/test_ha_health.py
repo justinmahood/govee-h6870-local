@@ -5,6 +5,10 @@ import unittest
 from unittest.mock import patch
 
 
+def display(row, kind="device"):
+    return {**row, "local_id": row["id"], "id": kind + ":" + row["id"], "kind": kind}
+
+
 def device_info_field(entity, key):
     # Core represents device info as a dataclass in newer versions and a dict on older ones.
     info = entity.device_info
@@ -25,7 +29,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
         button = H6870DiscoverButton(client)
         panel = {"name": "panel", "label": "RGB panel", "discoverable": True}
         wall = {"id": "wall", "driver": "panel", "sku": "panel", "capabilities": {"status_readback": False}}
-        snapshot = {"type": "snapshot", "devices": [wall], "drivers": [panel]}
+        snapshot = {"type": "snapshot", "live_displays": [display(wall)], "drivers": [panel]}
         client._handle_ws_message(snapshot)
         light = H6870Light(client, "device:wall")
         geometry = H6870GeometryMapSensor(client, "device:wall")
@@ -34,19 +38,19 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertEqual(device_info_field(light, "model"), "RGB panel")
         self.assertEqual(device_info_field(light, "name"), "RGB panel (wall)")
         self.assertEqual(geometry.native_value, "cone")
-        client._handle_ws_message({"type": "device_update", "device": {**wall, "display_type": "area"}})
+        client._handle_ws_message({"type": "live_display_update", "display": display({**wall, "display_type": "area"})})
         self.assertEqual(geometry.native_value, "driver")
-        client._handle_ws_message({"type": "device_update", "device": {**wall, "has_camera_map": True}})
+        client._handle_ws_message({"type": "live_display_update", "display": display({**wall, "has_camera_map": True})})
         self.assertEqual(geometry.native_value, "camera")
         client._handle_ws_message({**snapshot, "drivers": [{**panel, "discoverable": False}]})
         self.assertFalse(button.available)
         for empty in ([], None):
             client._handle_ws_message({**snapshot, "all_scenes": ["Classic Christmas"]})
             self.assertEqual(client.all_scenes, ["Classic Christmas"])
-            client._handle_ws_message({"type": "snapshot", "drivers": [], "all_scenes": empty})
+            client._handle_ws_message({"type": "snapshot", "live_displays": [], "drivers": [], "all_scenes": empty})
             self.assertEqual(client.all_scenes, [])
         self.assertFalse(button.available)
-        client._handle_ws_message({"type": "snapshot", "devices": [{"id": "wall"}]})
+        client._handle_ws_message({"type": "snapshot", "live_displays": [display({"id": "wall"})]})
         self.assertTrue(button.available)
         self.assertEqual(device_info_field(light, "manufacturer"), "Govee")
         self.assertEqual(device_info_field(light, "model"), "H6870")
@@ -61,14 +65,14 @@ class TestHomeAssistantHealth(unittest.TestCase):
         with patch.object(coordinator, "async_get_clientsession"):
             client = coordinator.GoveeH6870Client(unittest.mock.Mock(spec=HomeAssistant), "http://localhost")
         legacy = {"id": "tree", "on": True, "brightness": 100, "mode": "white", "kelvin": 3000}
-        client._handle_ws_message({"type": "snapshot", "devices": [legacy]})
+        client._handle_ws_message({"type": "snapshot", "live_displays": [display(legacy)]})
         light = H6870Light(client, "device:tree")
         self.assertTrue(light.available)
         self.assertTrue(light.is_on)
         self.assertEqual(light.color_temp_kelvin, 3000)
 
         current = {**legacy, "reachable": False, "reported_state": {"on": False}}
-        client._handle_ws_message({"type": "device_update", "device": current})
+        client._handle_ws_message({"type": "live_display_update", "display": display(current)})
         self.assertFalse(light.available)
         priority = H6870SyncSourceSelect(client, "device:tree")
         self.assertTrue(priority.available)
@@ -77,7 +81,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertIsNone(light.brightness)
         self.assertTrue(light.extra_state_attributes["engine_power"])
 
-        client._handle_ws_message({"type": "snapshot", "devices": []})
+        client._handle_ws_message({"type": "snapshot", "live_displays": []})
         self.assertFalse(light.engine_available)
         self.assertFalse(priority.available)
 
@@ -95,7 +99,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
             "rgb": [5, 6, 7], "reported_state": {}, "capabilities": caps,
         }
         group = {"id": "pair", "led_count": 287, "capabilities": {**caps, "pixel_count": 287}}
-        client._handle_ws_message({"type": "snapshot", "devices": [strand], "groups": [group]})
+        client._handle_ws_message({"type": "snapshot", "live_displays": [display(strand), display(group, "assembly")]})
         light = H6870Light(client, "device:short")
         self.assertTrue(light.is_on)
         self.assertEqual(light.brightness, 255)
@@ -108,7 +112,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
         client.connected = False
         self.assertFalse(light.available)
         client.connected = True
-        client._handle_ws_message({"type": "devices_update", "devices": []})
+        client._handle_ws_message({"type": "live_displays_update", "scope": "device", "live_displays": []})
         self.assertFalse(light.available)
         self.assertEqual(light.supported_color_modes, {ColorMode.RGB})
         self.assertIsNone(light.max_color_temp_kelvin)
@@ -116,11 +120,13 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertEqual(canvas.supported_color_modes, {ColorMode.RGB})
         self.assertEqual(canvas.extra_state_attributes["led_count"], 287)
         updated = {**group, "capabilities": {"kelvin_range": [2700, 6500]}, "mode": "white"}
-        client._handle_ws_message({"type": "groups_update", "groups": [updated]})
+        client._handle_ws_message({"type": "live_displays_update", "scope": "assembly",
+                                   "live_displays": [display(updated, "assembly")]})
         self.assertEqual(canvas.supported_color_modes, {ColorMode.RGB, ColorMode.COLOR_TEMP})
         self.assertEqual(canvas.color_mode, ColorMode.COLOR_TEMP)
         self.assertEqual((canvas.min_color_temp_kelvin, canvas.max_color_temp_kelvin), (2700, 6500))
-        client._handle_ws_message({"type": "groups_update", "groups": [{"id": "pair", "capabilities": None}]})
+        client._handle_ws_message({"type": "live_displays_update", "scope": "assembly",
+                                   "live_displays": [display({"id": "pair", "capabilities": None}, "assembly")]})
         self.assertEqual(device_info_field(canvas, "model"), "Unified Canvas")
         self.assertEqual(canvas.supported_color_modes, {ColorMode.RGB})
 
@@ -144,7 +150,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
         client._handle_ws_message(
             {
                 "type": "snapshot",
-                "devices": [s1, s2],
+                "live_displays": [display(s1), display(s2)],
                 "sendspin": {"enabled": True, "connected": True, "paired": True, "streaming": True, "latency_ms": 150},
                 "wled": {"enabled": True},
             }
@@ -170,7 +176,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertEqual(sens2.native_value, "disabled")
 
         # devices_update reorders and prunes cleanly
-        client._handle_ws_message({"type": "devices_update", "devices": [s2]})
+        client._handle_ws_message({"type": "live_displays_update", "scope": "device", "live_displays": [display(s2)]})
         self.assertEqual(list(client.displays), ["device:s2"])
         self.assertTrue(discover.available)
 
@@ -190,7 +196,8 @@ class TestHomeAssistantHealth(unittest.TestCase):
             "effect": "3D: Rings",
             "effects": ["3D: Rings"],
         }
-        client._handle_ws_message({"type": "groups_update", "groups": [grp]})
+        client._handle_ws_message({"type": "live_displays_update", "scope": "assembly",
+                                   "live_displays": [display(grp, "assembly")]})
         glight = H6870Light(client, "assembly:grp_tree")
         self.assertTrue(glight.available)
         self.assertTrue(glight.is_on)
@@ -200,9 +207,11 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertEqual(device_info_field(glight, "via_device"), client.hub_identifier)
         for name in ("", None):
             with self.subTest(name=name):
-                client._handle_ws_message({"type": "groups_update", "groups": [{**grp, "name": name}]})
+                client._handle_ws_message({"type": "live_displays_update", "scope": "assembly",
+                                   "live_displays": [display({**grp, "name": name}, "assembly")]})
                 self.assertEqual(device_info_field(glight, "name"), "Display (grp_tree)")
-        client._handle_ws_message({"type": "groups_update", "groups": [grp]})
+        client._handle_ws_message({"type": "live_displays_update", "scope": "assembly",
+                                   "live_displays": [display(grp, "assembly")]})
         self.assertEqual(device_info_field(glight, "name"), "Twin Trees")
 
         # Synthetic group music labels must be treated as external effects so turn_on won't HTTP 400
@@ -214,12 +223,14 @@ class TestHomeAssistantHealth(unittest.TestCase):
 
 @unittest.skipUnless(find_spec("homeassistant"), "requires Home Assistant Core")
 class TestCoordinator(unittest.IsolatedAsyncioTestCase):
-    def make_client(self, **snapshot):
+    def make_client(self, devices=(), assemblies=(), live_displays=None):
         from custom_components.govee_h6870 import coordinator
 
         with patch.object(coordinator, "async_get_clientsession"):
             client = coordinator.GoveeH6870Client(unittest.mock.Mock(), "http://localhost")
-        client._handle_ws_message({"type": "snapshot", **snapshot})
+        if live_displays is None:
+            live_displays = [display(d) for d in devices] + [display(d, "assembly") for d in assemblies]
+        client._handle_ws_message({"type": "snapshot", "live_displays": live_displays})
         return client
 
     async def test_initial_driver_catalog_precedes_websocket_updates(self):
@@ -237,11 +248,11 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
             )
             return request
 
-        session.return_value.get.side_effect = [response({"drivers": [panel]}), response({"scenes": []})]
+        session.return_value.get.side_effect = [response({"drivers": [panel], "live_displays": []}), response({"scenes": []})]
         await client.async_fetch_initial()
         self.assertEqual(client.drivers, {"panel": panel})
         self.assertFalse(client.supports_discovery)
-        client._handle_ws_message({"type": "snapshot", "drivers": [{**panel, "discoverable": True}]})
+        client._handle_ws_message({"type": "snapshot", "live_displays": [], "drivers": [{**panel, "discoverable": True}]})
         self.assertTrue(client.supports_discovery)
 
     async def test_scene_select_requires_support_and_defaults_to_enabled_on_legacy_engines(self):
@@ -253,17 +264,17 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         with patch.object(coordinator, "async_get_clientsession"):
             client = coordinator.GoveeH6870Client(hass, "http://localhost")
         hass.data = {DOMAIN: {"entry": client}}
-        client._handle_ws_message({"type": "snapshot", "devices": [
-            {"id": "old"}, {"id": "short", "capabilities": {"onboard_scenes": False}},
+        client._handle_ws_message({"type": "snapshot", "live_displays": [
+            display({"id": "old"}), display({"id": "short", "capabilities": {"onboard_scenes": False}}),
         ]})
         entities = []
         await select.async_setup_entry(hass, unittest.mock.Mock(entry_id="entry"), entities.extend)
         scenes = [e._registry_id for e in entities if isinstance(e, select.H6870AllScenesSelect)]
         self.assertEqual(scenes, ["old"])
         for name, supported in (("preview", False), ("tree", True)):
-            client._handle_ws_message({"type": "device_update", "device": {
+            client._handle_ws_message({"type": "live_display_update", "display": display({
                 "id": name, "capabilities": {"onboard_scenes": supported},
-            }})
+            })})
         self.assertEqual([e._registry_id for e in entities if isinstance(e, select.H6870AllScenesSelect)],
                          ["old", "tree"])
         self.assertIn("preview", [e._registry_id for e in entities])
@@ -275,7 +286,7 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
 
         rgb_only = {"capabilities": {"onboard_scenes": False}}
         client = self.make_client(devices=[{"id": "left"}, {"id": "right", **rgb_only}],
-                                  groups=[{"id": "pair", "member_ids": ["left", "right"], **rgb_only}])
+                                  assemblies=[{"id": "pair", "member_ids": ["left", "right"], **rgb_only}])
         client.async_send_display_command = unittest.mock.AsyncMock()
         hass = unittest.mock.Mock(data={DOMAIN: {"entry": client}})
         scene = {"scene": "Classic Christmas"}
@@ -299,12 +310,12 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
 
         rgb_only = {"capabilities": {"onboard_scenes": False}}
         client = self.make_client(devices=[{"id": "tree"}, {"id": "desk", **rgb_only}],
-                                  groups=[{"id": "pair", "member_ids": ["tree", "desk"], **rgb_only}])
+                                  assemblies=[{"id": "pair", "member_ids": ["tree", "desk"], **rgb_only}])
         client.async_send_display_command = unittest.mock.AsyncMock()
         hass = unittest.mock.Mock(data={DOMAIN: {"entry": client}})
         devices = {
             key: SimpleNamespace(id=key, identifiers={(DOMAIN, name)}, area_id="room", labels=set())
-            for key, name in (("a", "tree"), ("b", "desk"), ("c", "group_pair"))
+            for key, name in (("a", "tree"), ("b", "desk"), ("c", "assembly:pair"))
         }
         entities = {
             f"light.{key}": SimpleNamespace(device_id=key, platform=DOMAIN, area_id=None, labels={"holiday"})
@@ -318,7 +329,7 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
                     await _async_dispatch_targets(hass, SimpleNamespace(data=data), payload)
                     client.async_send_display_command.assert_awaited_once_with("device:tree", payload)
                     client.async_send_display_command.reset_mock()
-            for data in ({"device_id": "pair"}, {"device_id": "c", "label_id": "holiday"},
+            for data in ({"device_id": "assembly:pair"}, {"device_id": "c", "label_id": "holiday"},
                          {"entity_id": "light.b", "area_id": "room"}, {"entity_id": "light.c"}):
                 with self.assertRaisesRegex(HomeAssistantError, "does not support"):
                     await _async_dispatch_targets(hass, SimpleNamespace(data=data), {"scene": "Custom"})
@@ -327,7 +338,7 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
     async def test_command_delivery_errors_reach_home_assistant(self):
         from homeassistant.exceptions import HomeAssistantError
 
-        client = self.make_client(devices=[{"id": "tree"}], groups=[{"id": "tree"}])
+        client = self.make_client(devices=[{"id": "tree"}], assemblies=[{"id": "tree"}])
         response = client.session.post.return_value.__aenter__.return_value
         response.status = 502
         for key, message in (("device:tree", "Command failed for tree"), ("assembly:tree", "Failed on left")):
@@ -339,7 +350,7 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         from custom_components.govee_h6870 import button, light, number, select, sensor
         from custom_components.govee_h6870.const import DOMAIN
 
-        client = self.make_client(devices=[{"id": "tree"}], groups=[{"id": "tree", "member_ids": ["a", "b"]}])
+        client = self.make_client(devices=[{"id": "tree"}], assemblies=[{"id": "tree", "member_ids": ["a", "b"]}])
         entry = unittest.mock.Mock(entry_id="entry")
         hass = unittest.mock.Mock(data={DOMAIN: {"entry": client}})
         entities = []
@@ -352,12 +363,12 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         expected = (
             {"entry_discover", "entry_reconnect_sendspin", "entry_music_latency_ms"}
             | {"tree_" + suffix for suffix in shared | hardware}
-            | {"group_tree_" + suffix for suffix in shared}
+            | {"assembly:tree_" + suffix for suffix in shared}
         )
         self.assertCountEqual([entity.unique_id for entity in entities], expected)
         by_id = {entity.unique_id: entity for entity in entities}
-        tree = by_id["group_tree_light"]
-        self.assertEqual(device_info_field(tree, "identifiers"), {(DOMAIN, "group_tree")})
+        tree = by_id["assembly:tree_light"]
+        self.assertEqual(device_info_field(tree, "identifiers"), {(DOMAIN, "assembly:tree")})
         self.assertEqual(device_info_field(by_id["tree_light"], "identifiers"), {(DOMAIN, "tree")})
         self.assertEqual(tree.extra_state_attributes["member_ids"], ["a", "b"])
 
@@ -372,11 +383,11 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
 
         send = client.async_send_display_command = unittest.mock.AsyncMock()
         await tree.async_turn_on(effect="Music (Tree): Bars")
-        await by_id["group_tree_speed"].async_set_native_value(23)
-        await by_id["group_tree_palette"].async_select_option("Default")
-        await by_id["group_tree_music_visualizer"].async_select_option("Beat Scroll")
-        await by_id["group_tree_sync_source"].async_select_option("off")
-        await by_id["group_tree_stop_effect"].async_press()
+        await by_id["assembly:tree_speed"].async_set_native_value(23)
+        await by_id["assembly:tree_palette"].async_select_option("Default")
+        await by_id["assembly:tree_music_visualizer"].async_select_option("Beat Scroll")
+        await by_id["assembly:tree_sync_source"].async_select_option("off")
+        await by_id["assembly:tree_stop_effect"].async_press()
         await by_id["tree_light"].async_turn_off()
         self.assertEqual(send.await_args_list, [
             unittest.mock.call("assembly:tree", {"on": True}),
@@ -390,20 +401,20 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         client._handle_ws_message({"type": "live_display_update", "display": {
             "id": "assembly:other", "local_id": "other", "kind": "assembly",
         }})
-        self.assertCountEqual([entity.unique_id for entity in entities], expected | {"group_other_" + s for s in shared})
+        self.assertCountEqual([entity.unique_id for entity in entities], expected | {"assembly:other_" + s for s in shared})
         for call in entry.async_on_unload.call_args_list:
             call.args[0]()
         count = len(entities)
-        client._handle_ws_message({"type": "device_update", "device": {"id": "late"}})
+        client._handle_ws_message({"type": "live_display_update", "display": display({"id": "late"})})
         self.assertEqual(len(entities), count)
 
     async def test_display_inventory_upgrade_reconnect_and_scoped_removal(self):
         from homeassistant.exceptions import HomeAssistantError
 
-        client = self.make_client(devices=[{"id": "tree"}], groups=[{"id": "tree"}])
-        post = client._async_post_json = unittest.mock.AsyncMock(return_value={"group": {"id": "tree", "on": True}})
+        client = self.make_client(devices=[{"id": "tree"}], assemblies=[{"id": "tree"}])
+        post = client._async_post_json = unittest.mock.AsyncMock(return_value={"display": display({"id": "tree", "on": True}, "assembly")})
         await client.async_send_display_command("assembly:tree", {"on": True})
-        post.assert_awaited_once_with("/api/groups/tree/command", {"on": True})
+        post.assert_awaited_once_with("/api/displays/assembly%3Atree/live/command", {"on": True})
         self.assertTrue(client.displays["assembly:tree"]["on"])
         self.assertNotIn("on", client.displays["device:tree"])
         added = []
@@ -424,12 +435,12 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         client._handle_ws_message({"type": "live_display_update", "display": rows[1]})
         self.assertEqual(added, ["assembly:tree"])
         remove()
-        client._handle_ws_message({"type": "snapshot", "devices": [{"id": "new"}]})
+        client._handle_ws_message({"type": "snapshot", "live_displays": [display({"id": "new"})]})
         self.assertEqual(added, ["assembly:tree"])
         self.assertEqual(list(client.displays), ["device:new"])
-        post.return_value = {"device": {"id": "new"}}
+        post.return_value = {"display": display({"id": "new"})}
         await client.async_arm_speech("device:new", disarm=True, token="opaque")
-        post.assert_awaited_once_with("/api/devices/new/speech/arm", {"disarm": True, "token": "opaque"})
+        post.assert_awaited_once_with("/api/displays/device%3Anew/live/speech/arm", {"disarm": True, "token": "opaque"})
 
     async def test_late_display_reply_cannot_replace_a_recreated_target_or_retry_on_an_alias(self):
         from homeassistant.exceptions import HomeAssistantError
@@ -457,19 +468,19 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         from custom_components.govee_h6870.const import DOMAIN
 
         client = self.make_client(devices=[{"id": "tree"}, {"id": "left"}],
-                                  groups=[{"id": "tree", "member_ids": ["left"]}])
+                                  assemblies=[{"id": "tree", "member_ids": ["left"]}])
         hass = unittest.mock.Mock(data={DOMAIN: {"entry": client}})
         devices = {
-            key: SimpleNamespace(identifiers={(DOMAIN, name)}) for key, name in (("ha1", "group_tree"), ("ha2", "tree"))
+            key: SimpleNamespace(identifiers={(DOMAIN, name)}) for key, name in (("ha1", "assembly:tree"), ("ha2", "tree"))
         }
         with patch.object(dr, "async_get", return_value=SimpleNamespace(async_get=devices.get)), patch.object(er, "async_get"):
             def resolve(*keys):
                 return [key for _, key in _resolve_targets(hass, SimpleNamespace(data={"device_id": keys}))]
             self.assertEqual(resolve("tree", "device:tree", "ha2"), ["device:tree"])
-            self.assertEqual(resolve("assembly:tree", "group_tree", "ha1", "left"), ["assembly:tree"])
+            self.assertEqual(resolve("assembly:tree", "ha1", "left"), ["assembly:tree"])
             self.assertEqual(resolve("assembly:tree", "device:tree"), ["assembly:tree", "device:tree"])
-            client._handle_ws_message({"type": "devices_update", "devices": []})
-            self.assertEqual(resolve("ha2", "device:tree"), [])
+            client._handle_ws_message({"type": "live_displays_update", "scope": "device", "live_displays": []})
+            self.assertEqual(resolve("ha2", "device:tree", "tree", "group_tree"), [])
 
     async def test_speech_disarms_previous_display_if_next_arm_fails(self):
         from custom_components.govee_h6870 import _async_register_services

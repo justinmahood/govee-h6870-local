@@ -6,6 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from govee_h6870.engine import live_display
 from govee_h6870.engine import EngineConfig, EngineRuntime
 
 
@@ -25,18 +26,18 @@ class TestInventory(unittest.IsolatedAsyncioTestCase):
         async with engine.events() as events:
             await anext(events)
             device = await self.desk.update_config({"name": "Desk", "reverse": True, "top_down": True, "turns": 7})
-            self.assertEqual((await asyncio.wait_for(anext(events), 2))["device"], device)
-            self.assertEqual((await asyncio.wait_for(anext(events), 2))["group"]["member_names"], ["Desk"])
+            self.assertEqual((await asyncio.wait_for(anext(events), 2))["display"], live_display(device))
+            self.assertEqual((await asyncio.wait_for(anext(events), 2))["display"]["member_names"], ["Desk"])
             group = await self.room.update_config({
                 "member_ids": ["door", "desk"], "arrangement": "side_by_side",
                 "offsets": {"door": [2, 0, 1], "shelf": [2, 4, 0]}, "name": "Pair",
             })
-            self.assertEqual((await asyncio.wait_for(anext(events), 2))["group"], group)
+            self.assertEqual((await asyncio.wait_for(anext(events), 2))["display"], live_display(group))
             self.assertNotIn("shelf", group["offsets"])
             group["offsets"]["door"][0] = 99
             rows = await engine.reorder_devices(["door", "door", "missing"])
             self.assertEqual([r["id"] for r in rows], ["door", "desk", "shelf"])
-            self.assertEqual((await asyncio.wait_for(anext(events), 2))["devices"], rows)
+            self.assertEqual((await asyncio.wait_for(anext(events), 2))["live_displays"], [live_display(row) for row in rows])
         await engine.stop()
         async with EngineRuntime(self.config) as second:
             self.assertEqual(list(second.devices), ["door", "desk", "shelf"])
@@ -111,8 +112,8 @@ class TestInventory(unittest.IsolatedAsyncioTestCase):
                 remaining = await self.desk.remove()
             self.assertTrue(original._closed)
             self.assertEqual(original.member_ids, ["desk"])
-            self.assertEqual(await anext(events), {"type": "groups_update", "groups": []})
-            self.assertEqual(await anext(events), {"type": "devices_update", "devices": remaining})
+            self.assertEqual(await anext(events), {"type": "live_displays_update", "scope": "assembly", "live_displays": []})
+            self.assertEqual(await anext(events), {"type": "live_displays_update", "scope": "device", "live_displays": [live_display(row) for row in remaining]})
 
     async def test_group_id_allocation_and_restart(self):
         async def create(key):

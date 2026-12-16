@@ -40,7 +40,7 @@ async def handle_advanced(_req: web.Request) -> web.Response:
 
 
 async def handle_index(req: web.Request) -> web.Response:
-    # Keep existing device and group links. A normal launch goes straight
+    # Keep existing device and display links. A normal launch goes straight
     # to the compact UI, including inside the Home Assistant ingress iframe.
     if "target" in req.query:
         return await handle_advanced(req)

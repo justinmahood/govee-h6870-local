@@ -390,15 +390,13 @@ class TestMultiStrandServer(AioHTTPTestCase):
         await room.command({"rgb": [10, 20, 30]})
         self.app[KEY_SENDSPIN].pairing_token = "private-token"
         expected = await engine.snapshot()
-        for name in ("devices", "groups"):
-            response = await self.client.get(f"/api/{name}")
-            self.assertEqual(await response.json(), {name: expected[name]})
+        response = await self.client.get("/api/devices")
+        self.assertEqual(await response.json(), {"devices": await engine.list_devices()})
         info = await (await self.client.get("/api/info")).json()
         async with self.client.ws_connect("/ws") as ws:
             snapshot = await ws.receive_json(timeout=2)
         for response in (info, snapshot):
-            self.assertEqual(response["devices"], expected["devices"])
-            self.assertEqual(response["groups"], expected["groups"])
+            self.assertEqual(response["live_displays"], expected["live_displays"])
             self.assertTrue(response["sendspin"]["pairing_available"])
             self.assertNotIn("pairing_token", response["sendspin"])
             self.assertIn("wled", response)
@@ -467,7 +465,7 @@ class TestMultiStrandServer(AioHTTPTestCase):
         send = web.WebSocketResponse.send_json
 
         async def delay_first_update(socket, message):
-            if message["type"] == "device_update" and not entered.is_set():
+            if message["type"] == "live_display_update" and not entered.is_set():
                 entered.set()
                 await resume.wait()
             await send(socket, message)
@@ -491,7 +489,7 @@ class TestMultiStrandServer(AioHTTPTestCase):
                 finally:
                     resume.set()
 
-                self.assertEqual((await ws.receive_json())["device"]["brightness"], 55)
+                self.assertEqual((await ws.receive_json())["display"]["brightness"], 55)
                 recovered = await ws.receive_json()
                 self.assertEqual(recovered["type"], "snapshot")
                 self.assertEqual(set(recovered), set(initial))
@@ -500,13 +498,13 @@ class TestMultiStrandServer(AioHTTPTestCase):
                     for key in ("stream_effects", "music_visualizers"):
                         self.assertIn(present, frame[key])
                         self.assertNotIn(absent, frame[key])
-                self.assertEqual(recovered["devices"][0]["brightness"], 26)
-                self.assertEqual(recovered["groups"][0]["id"], room.id)
+                self.assertEqual(recovered["live_displays"][0]["brightness"], 26)
+                self.assertEqual(recovered["live_displays"][-1]["id"], room.display_id)
                 self.assertTrue(recovered["sendspin"]["pairing_available"])
                 self.assertEqual(recovered["sendspin"]["latency_ms"], 135)
                 self.assertNotIn("pairing_token", recovered["sendspin"])
                 await desk.command({"brightness": 32})
-                self.assertEqual((await ws.receive_json())["device"]["brightness"], 32)
+                self.assertEqual((await ws.receive_json())["display"]["brightness"], 32)
 
     async def test_ping_waits_for_compressed_recovery_snapshot(self):
         manager = self.app[KEY_RUNTIME].manager
@@ -584,7 +582,7 @@ class TestMultiStrandServer(AioHTTPTestCase):
         group = await engine.assemble_display(name="Room", member_ids=["desk"])
         async with self.client.ws_connect("/ws") as ws, asyncio.timeout(3):
             await ws.receive_json()
-            for kind, key, target in (("command", "device_id", "desk"), ("group_command", "group_id", group.id)):
+            for kind, key, target in (("command", "device_id", "desk"), ("display_command", "display_id", group.display_id)):
                 await ws.send_json({"type": kind, key: target, "data": "bad"})
                 self.assertEqual(
                     await ws.receive_json(), {"type": "error", "message": "A light command must be a JSON object"},
@@ -649,7 +647,7 @@ class TestMultiStrandServer(AioHTTPTestCase):
         config = {"driver": "virtual", "device_id": "desk", "pixel_count": 2}
         await asyncio.to_thread(manager.add_virtual_device, config)
         read_body = web.Request.json
-        for kind in ("device", "group"):
+        for kind in (("device",) if patch_config else ("device", "display")):
             with self.subTest(kind=kind):
                 started, resume = asyncio.Event(), asyncio.Event()
 
@@ -662,7 +660,8 @@ class TestMultiStrandServer(AioHTTPTestCase):
                     target_id = "desk"
                 else:
                     target_id = (await engine.assemble_display(name="Room", member_ids=["desk"])).id
-                path = f"/api/{kind}s/{target_id}"
+                resource = "assembly:" + target_id if kind == "display" else target_id
+                path = f"/api/displays/{resource}/live" if kind == "display" else f"/api/devices/{resource}"
                 with patch.object(web.Request, "json", slow_read):
                     request = (self.client.patch(path, json={"name": "Wrong"}) if patch_config
                                else self.client.post(path + "/command", json={"on": True}))
@@ -680,11 +679,11 @@ class TestMultiStrandServer(AioHTTPTestCase):
                         resume.set()
                     response = await command
                 self.assertEqual(response.status, 404)
-                self.assertEqual(await response.json(), {"error": f"Unknown {kind} {target_id}"})
+                self.assertEqual(await response.json(), {"error": f"Unknown {kind} {resource}"})
                 replacement = engine.display_target(("device:" if kind == "device" else "assembly:") + target_id)
                 self.assertNotEqual((await replacement.snapshot())["name"], "Wrong")
                 self.assertFalse((await engine.devices["desk"].snapshot())["on"])
-                if kind == "group":
+                if kind == "display":
                     self.assertFalse((await engine.live_displays["assembly:" + target_id].snapshot())["on"])
 
     async def test_websocket_reports_expired_handle_and_keeps_listening(self):
@@ -694,17 +693,17 @@ class TestMultiStrandServer(AioHTTPTestCase):
         async with self.client.ws_connect("/ws") as ws:
             await ws.receive_json()
             with patch.object(RuntimeTarget, "command", side_effect=KeyError("removed")) as command:
-                for kind, key, target in (("command", "device_id", "desk"), ("group_command", "group_id", group.id)):
+                for kind, key, target in (("command", "device_id", "desk"), ("display_command", "display_id", group.display_id)):
                     await ws.send_json({"type": kind, key: target, "data": {"brightness": 35}})
                     self.assertEqual(await ws.receive_json(timeout=2),
                                      {"type": "error", "message": "Unknown command target"})
                 self.assertEqual(command.await_count, 2)
             await ws.send_json({"type": "command", "device_id": "desk", "data": {"brightness": 42}})
             update = await ws.receive_json(timeout=2)
-            self.assertEqual(update["device"]["brightness"], 42)
-            await ws.send_json({"type": "group_command", "group_id": group.id, "data": {"brightness": 64}})
-            self.assertEqual((await ws.receive_json(timeout=2))["device"]["brightness"], 64)
-            self.assertEqual((await ws.receive_json(timeout=2))["group"]["brightness"], 64)
+            self.assertEqual(update["display"]["brightness"], 42)
+            await ws.send_json({"type": "display_command", "display_id": group.display_id, "data": {"brightness": 64}})
+            self.assertEqual((await ws.receive_json(timeout=2))["display"]["brightness"], 64)
+            self.assertEqual((await ws.receive_json(timeout=2))["display"]["brightness"], 64)
 
     async def test_virtual_frame_of_expired_handle_returns_not_found(self):
         engine = self.app[KEY_RUNTIME]
@@ -758,7 +757,7 @@ class TestMultiStrandServer(AioHTTPTestCase):
 
         base = "/api/devices"
         for row in ({"driver": "h6870", "ip": "192.0.2.1", "pixel_count": 37},
-                    {"driver": "virtual", "pixel_count": 2, "device_id": "group_tree"},
+                    {"driver": "virtual", "pixel_count": 2, "device_id": "_tree"},
                     {"driver": "virtual", "pixel_count": 2, "device_id": "тест"},
                     {"driver": "virtual", "pixel_count": 2, "name": ""}):
             self.assertEqual((await self.client.post(base, json=row)).status, 400)
@@ -795,23 +794,27 @@ class TestMultiStrandServer(AioHTTPTestCase):
     async def test_inventory_payloads_require_complete_valid_membership(self):
         engine = self.app[KEY_RUNTIME]
         desk = await engine.add_device({"driver": "virtual", "device_id": "desk", "pixel_count": 2})
-        values = {"name": "Pair", "member_ids": ["desk"], "id": "My Room"}
-        for change in ({"member_ids": ["desk", "gone"]}, {"member_ids": "desk"}, {"arrangement": "bad"},
+        values = {"device_ids": ["desk"]}
+        revision = (await engine.display_catalog())["revision"]
+        for change in ({"device_ids": ["desk", "gone"]}, {"device_ids": "desk"}, {"arrangement": "bad"},
                        {"offsets": {"desk": [1, 2]}}, {"id": 42}):
-            response = await self.client.post("/api/groups", json={**values, **change})
+            response = await self.client.post("/api/displays", json={
+                "name": "Pair", "revision": revision, "assembly": {**values, **change},
+            })
             self.assertEqual(response.status, 400)
-        self.assertEqual(set(engine.live_displays), {"device:" + key for key in engine.devices})
-        created = await self.client.post("/api/groups", json=values)
+        self.assertEqual(set(engine.live_displays), {"device:desk"})
+        created = await self.client.post("/api/displays", json={"name": "Pair", "revision": revision, "assembly": values})
         obj = await created.json()
-        self.assertEqual(obj["group"]["id"], "my_room")
-        self.assertEqual(obj["groups"], [obj["group"]])
-        for gid, status in (("my_room", 400), ("unknown", 404)):
-            patch_response = await self.client.patch("/api/groups/" + gid, json={"member_ids": ["gone"]})
-            self.assertEqual(patch_response.status, status)
-        for url in ("/api/devices/desk", "/api/groups/my_room"):
-            for raw in ("[", "[]", '{"name":42}'):
-                self.assertEqual((await self.client.patch(url, data=raw)).status, 400)
-        for path in ("/api/devices", "/api/groups", "/api/devices/reorder"):
+        self.assertEqual(obj["displays"][0]["id"], obj["display_id"])
+        for key, status in ((obj["display_id"], 400), ("unknown", 404)):
+            response = await self.client.put("/api/displays/" + key, json={
+                "name": "Pair", "revision": obj["revision"], "assembly": {"device_ids": ["gone"]},
+            })
+            self.assertEqual(response.status, status)
+        for raw in ("[", "[]", '{"name":42}'):
+            self.assertEqual((await self.client.patch("/api/devices/desk", data=raw)).status, 400)
+            self.assertEqual((await self.client.put("/api/displays/" + obj["display_id"], data=raw)).status, 400)
+        for path in ("/api/devices", "/api/displays", "/api/devices/reorder"):
             self.assertEqual((await self.client.post(path, data="[")).status, 400)
         self.assertEqual((await self.client.post("/api/devices/reorder", json={"device_ids": [1]})).status, 400)
         await desk.remove()
@@ -841,7 +844,6 @@ class TestMultiStrandServer(AioHTTPTestCase):
             return await inventory(target)
 
         for kind, body in (
-            ("group", {"name": "Room", "member_ids": ["desk"]}),
             ("device", {"driver": "virtual", "device_id": "other", "pixel_count": 2}),
         ):
             path = f"/api/{kind}s"
@@ -895,11 +897,11 @@ class TestMultiStrandServer(AioHTTPTestCase):
         self.assertAlmostEqual(patched["turns"], 12.5)
         self.assertTrue(patched["top_down"])
 
-        # Verify WS receives devices_update on reorder & delete
+        # Verify WS receives live_displays_update on reorder & delete
         ws = await self.client.ws_connect("/ws")
         snap = await ws.receive_json()
         self.assertEqual(snap["type"], "snapshot")
-        self.assertEqual([d["id"] for d in snap["devices"]], [dev1["id"], dev2["id"]])
+        self.assertEqual([d["local_id"] for d in snap["live_displays"]], [dev1["id"], dev2["id"]])
 
         # Reject invalid reorder payload
         bad_ro = await self.client.post("/api/devices/reorder", json={"device_ids": "not-a-list"})
@@ -912,8 +914,8 @@ class TestMultiStrandServer(AioHTTPTestCase):
         self.assertEqual([d["id"] for d in ro_body["devices"]], [dev2["id"], dev1["id"]])
 
         ws_msg = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
-        self.assertEqual(ws_msg["type"], "devices_update")
-        self.assertEqual([d["id"] for d in ws_msg["devices"]], [dev2["id"], dev1["id"]])
+        self.assertEqual(ws_msg["type"], "live_displays_update")
+        self.assertEqual([d["local_id"] for d in ws_msg["live_displays"]], [dev2["id"], dev1["id"]])
 
         # Check persisted devices.json matches new order & patched fields
         persisted = json.loads((self._data_dir / "devices.json").read_text(encoding="utf-8"))
@@ -936,8 +938,8 @@ class TestMultiStrandServer(AioHTTPTestCase):
         self.assertEqual([d["id"] for d in rd_body["devices"]], [dev1["id"]])
 
         ws_del = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
-        self.assertEqual(ws_del["type"], "devices_update")
-        self.assertEqual([d["id"] for d in ws_del["devices"]], [dev1["id"]])
+        self.assertEqual(ws_del["type"], "live_displays_update")
+        self.assertEqual([d["local_id"] for d in ws_del["live_displays"]], [dev1["id"]])
 
         # Post-close operations on stale reference must be safe no-ops and never broadcast a zombie
         self.assertFalse(stale_dev2.can_accept_source("sendspin"))

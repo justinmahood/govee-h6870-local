@@ -256,7 +256,7 @@ class TestGroupRuntime(unittest.TestCase):
             with patch.object(self.manager, "broadcast") as publish:
                 self.group.arm_speech("santa")
                 self.manager.push_display_audio(AudioState(playing=True), "sendspin", time.monotonic())
-                self.assertTrue(any(args[0] == "group_update" for args, _ in publish.call_args_list))
+                self.assertTrue(any(args[0] == "live_display_update" for args, _ in publish.call_args_list))
             self.assertEqual(self.group.mode, "music")
             save.assert_not_called()
             self.group.apply_command({"speed": 80})
@@ -357,7 +357,8 @@ class TestGroupRuntime(unittest.TestCase):
         with patch.object(self.manager, "_save_displays") as save, patch.object(self.manager, "broadcast") as publish:
             self.group.disarm_speech()
             save.assert_not_called()
-            self.assertEqual(sum(c.args[0] == "group_update" for c in publish.call_args_list), 1)
+            self.assertEqual(sum(c.args[0] == "live_display_update" and c.args[1]["display"]["id"] == self.group.display_id
+                                 for c in publish.call_args_list), 1)
         self.manager.release_source("sendspin")
         self.group.apply_command({"effect": "3D: Rings"})
         with patch.object(self.manager, "_save_displays") as save, patch.object(self.manager, "broadcast") as publish:
@@ -365,5 +366,5 @@ class TestGroupRuntime(unittest.TestCase):
             self.right.apply_command({"on": False})
             self.group._stream_thread.join(2)
             self.assertEqual(self.group.mode, "off")
-            self.assertTrue(any(c.args[0] == "group_update" for c in publish.call_args_list))
+            self.assertTrue(any(c.args[0] == "live_display_update" for c in publish.call_args_list))
             save.assert_not_called()

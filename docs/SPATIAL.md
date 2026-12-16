@@ -19,7 +19,7 @@ The engine keeps local coordinates in the existing rendering convention. X runs 
 | Space | Shared axes, physical dimensions and each display's position, orientation and size | A yard containing a tree and path lights |
 | Effect | Color as a function of time and local or shared coordinates | A wave moving across the yard |
 
-The [display catalog](API.md#logical-displays) separates geometry from connections. A saved display can use a subset of a device or span several devices. Existing groups still control power, brightness and live playback. They can also supply a starting layout, including a joint tree scan.
+The [display catalog](API.md#logical-displays) separates geometry from connections. A saved display can use a subset of a device or span several devices. Whole-device assemblies support power, brightness and live playback. They can also supply a starting layout, including a joint tree scan.
 
 ## Delivery order
 
@@ -36,7 +36,7 @@ Each increment should be usable on its own. Keep the default behavior for instal
 
 ## How layouts survive changes
 
-Each device has an automatic display. A display built from whole devices follows their arrangement, including new joint scans. You can include a driver without stable output IDs as a whole device. Its individual channels cannot be copied to a fixed layout. A display cannot share a selection with its own members or a copy using the same lights. Named displays copy their own positions when created. Later edits to a device or group leave those copies intact. A Hue output follows its light UUID through renaming and channel reordering. A virtual or H6870 strand uses its registered identity, logical length and slot before reversal. H6870 includes a hardware ID when available. A strand registered without one cannot distinguish identical replacements at the same registration. The controller still averages its seven paired LED addresses.
+Each device has an automatic display. A display built from whole devices follows their arrangement, including new joint scans. You can include a driver without stable output IDs as a whole device. Its individual channels cannot be copied to a fixed layout. A display cannot share a selection with its own members or a copy using the same lights. Named displays copy their own positions when created. Later edits to a device or assembly leave those copies intact. A Hue output follows its light UUID through renaming and channel reordering. A virtual or H6870 strand uses its registered identity, logical length and slot before reversal. H6870 includes a hardware ID when available. A strand registered without one cannot distinguish identical replacements at the same registration. The controller still averages its seven paired LED addresses.
 
 The [routing plan](PYTHON.md#bind-a-logical-display) resolves opaque output IDs to logical frame slots. A missing output stays visible for repair. An overlap blocks compilation. Effect previews render in memory. You can [try a selection](USER_GUIDE.md#arrange-a-space) or save [a space](API.md#spaces) before placing any of its displays. A space groups independent displays. Combining strands into one tree instead gives them a single local map and identity.
 

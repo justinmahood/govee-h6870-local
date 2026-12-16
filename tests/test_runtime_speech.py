@@ -132,28 +132,28 @@ class TestRuntimeSpeech(unittest.IsolatedAsyncioTestCase):
                 await anext(events)
                 clock.monotonic.return_value += 26
                 async for event in events:
-                    state = event.get("device", {})
-                    if state.get("id") == target.id and not state["speech_active"]:
+                    state = event.get("display", {})
+                    if state.get("id") == target.display_id and not state["speech_active"]:
                         self.assertEqual(state["effect"], "Music: Wave")
                         break
 
     async def test_silent_expiry_publishes_even_after_a_snapshot(self):
-        for kind, target in (("device", self.device), ("group", self.group)):
+        for target in (self.device, self.group):
             async with self.engine.events() as events, asyncio.timeout(3):
                 await anext(events)
                 with patch("govee_h6870.engine.speech.time") as clock:
                     clock.monotonic.return_value = 10.0
                     await target.arm_speech("santa", ttl_s=1)
-                    self.assertTrue((await anext(events))[kind]["speech_active"])
+                    self.assertTrue((await anext(events))["display"]["speech_active"])
                     # The lifetime is clamped to at least five seconds.
                     clock.monotonic.return_value = 14.9
                     self.assertTrue((await target.snapshot())["speech_active"])
                     clock.monotonic.return_value = 15.1
                     self.assertFalse((await target.snapshot())["speech_active"])
                     expired = await anext(events)
-                    self.assertEqual(expired["type"], kind + "_update")
-                    self.assertFalse(expired[kind]["speech_active"])
-                    self.assertNotIn("token", expired[kind])
+                    self.assertEqual(expired["type"], "live_display_update")
+                    self.assertFalse(expired["display"]["speech_active"])
+                    self.assertNotIn("token", expired["display"])
 
     async def test_removal_and_replacement_invalidate_both_handles_and_tokens(self):
         for target in (self.group, self.device):

@@ -304,23 +304,40 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         self._patcher.stop()
         self._tmp.cleanup()
 
+    async def create_display(self, name, members, arrangement="stacked"):
+        revision = (await (await self.client.get("/api/displays")).json())["revision"]
+        response = await self.client.post("/api/displays", json={
+            "revision": revision, "name": name, "assembly": {"device_ids": members, "arrangement": arrangement},
+        })
+        self.assertEqual(response.status, 201)
+        key = (await response.json())["display_id"]
+        info = await (await self.client.get("/api/info")).json()
+        return next(d for d in info["live_displays"] if d["id"] == key)
+
+    async def edit_display(self, key, changes=None):
+        catalog = await (await self.client.get("/api/displays")).json()
+        url = f"/api/displays/{key}"
+        body = {"revision": catalog["revision"]}
+        if changes is None:
+            return await self.client.delete(url, json=body)
+        row = next(d for d in catalog["items"] if d["id"] == key)
+        return await self.client.put(url, json={
+            **body, "name": row["name"], "assembly": {**row["assembly"], **changes},
+        })
+
     async def test_invalid_light_commands_return_errors_without_writing(self) -> None:
         devices = (await (await self.client.get("/api/devices")).json())["devices"]
         ids = [d["id"] for d in devices]
-        created = await self.client.post("/api/groups", json={"name": "Pair", "member_ids": ids})
-        gid = (await created.json())["group"]["id"]
+        gid = (await self.create_display("Pair", ids))["id"]
         invalid = {"brightness": 14, "effect": "no such effect"}
         async with self.client.ws_connect("/ws") as ws:
             await ws.receive_json()
-            for endpoint, kind, key, target in (
-                ("devices", "command", "device_id", ids[0]),
-                ("groups", "group_command", "group_id", gid),
-            ):
+            for target in ("device:" + ids[0], gid):
                 for body in ({"json": invalid}, {"json": []}, {"data": "{"}):
-                    response = await self.client.post(f"/api/{endpoint}/{target}/command", **body)
+                    response = await self.client.post(f"/api/displays/{target}/live/command", **body)
                     self.assertEqual(response.status, 400)
                     self.assertIn("error", await response.json())
-                await ws.send_json({"type": kind, key: target, "data": invalid})
+                await ws.send_json({"type": "display_command", "display_id": target, "data": invalid})
                 reply = await ws.receive_json(timeout=2)
                 self.assertEqual(reply["type"], "error")
                 self.assertIn("Unknown effect", reply["message"])
@@ -328,7 +345,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
                 await ws.send_str(text)
                 self.assertEqual((await ws.receive_json(timeout=2))["type"], "error")
             for message in ({"type": "command", "device_id": []}, {"type": "command", "device_id": ids[0]},
-                            {"type": "group_command", "group_id": "missing"}):
+                            {"type": "display_command", "display_id": "missing"}):
                 await ws.send_json(message)
                 self.assertEqual((await ws.receive_json(timeout=2))["type"], "error")
             await ws.send_json({"type": "ping"})
@@ -339,15 +356,14 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
     async def test_group_command_reports_partial_failure_on_http_and_ws(self) -> None:
         devices = (await (await self.client.get("/api/devices")).json())["devices"]
         left, right = [d["id"] for d in devices]
-        created = await self.client.post("/api/groups", json={"name": "Pair", "member_ids": [left, right]})
-        gid = (await created.json())["group"]["id"]
+        gid = (await self.create_display("Pair", [left, right]))["id"]
         self._mock_clients[0].set_brightness.side_effect = OSError("no route")
         payload = {"brightness": 22}
         single = await self.client.post(f"/api/devices/{left}/command", json=payload)
         self.assertEqual(single.status, 502)
         self.assertIn(left, (await single.json())["error"])
         expected = {"succeeded": [right], "failed": [left], "skipped": []}
-        response = await self.client.post(f"/api/groups/{gid}/command", json=payload)
+        response = await self.client.post(f"/api/displays/{gid}/live/command", json=payload)
         self.assertEqual(response.status, 502)
         result = await response.json()
         self.assertIn(left, result["error"])
@@ -356,34 +372,31 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
 
         async with self.client.ws_connect("/ws") as ws:
             await ws.receive_json()
-            await ws.send_json({"type": "group_command", "group_id": gid, "data": {"brightness": 42}})
+            await ws.send_json({"type": "display_command", "display_id": gid, "data": {"brightness": 42}})
             async with asyncio.timeout(2):
                 while (reply := await ws.receive_json())["type"] != "error":
-                    self.assertIn(reply["type"], ("device_update", "group_update"))
+                    self.assertIn(reply["type"], ("live_display_update",))
             self.assertEqual(reply["members"], expected)
-            self.assertEqual(reply["group_id"], gid)
+            self.assertEqual(reply["display_id"], gid)
             self._mock_clients[1].set_brightness.assert_called_with(42)
 
         self._mock_clients[0].set_brightness.side_effect = None
-        retry = await self.client.post(f"/api/groups/{gid}/command", json=payload)
+        retry = await self.client.post(f"/api/displays/{gid}/live/command", json=payload)
         self.assertEqual(retry.status, 200)
-        self.assertEqual((await retry.json())["group"]["brightness"], 22)
+        self.assertEqual((await retry.json())["display"]["brightness"], 22)
 
     async def test_mixed_designer_frame_uses_physical_order(self):
         physical = (await (await self.client.get("/api/devices")).json())["devices"][0]
         added = await self.client.post("/api/devices", json={"driver": "virtual", "pixel_count": 37})
         virtual = (await added.json())["device"]
-        res = await self.client.post("/api/groups", json={
-            "name": "Mixed", "arrangement": "interleaved", "member_ids": [virtual["id"], physical["id"]],
-        })
-        group_id = (await res.json())["group"]["id"]
+        display_id = (await self.create_display("Mixed", [virtual["id"], physical["id"]], "interleaved"))["id"]
 
         def render(points, *args, **kwargs):
             return [(i % 256, i // 256, 0) for i in range(len(points))]
 
         with patch("govee_h6870.rendering.composer.ComposedEffectRenderer.render", side_effect=render):
             async with self.client.ws_connect("/ws/designer") as ws:
-                await ws.send_json({"type": "config", "group_id": group_id, "paused": False})
+                await ws.send_json({"type": "config", "display_id": display_id, "paused": False})
                 for _ in range(10):
                     msg = await ws.receive(timeout=2)
                     if isinstance(msg.data, bytes) and len(msg.data) == 861:
@@ -400,67 +413,59 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         ws = await self.client.ws_connect("/ws")
         snap = await ws.receive_json()
         self.assertEqual(snap["type"], "snapshot")
-        self.assertEqual(snap["groups"], [])
-
-        # Create 500-LED stacked unified group
-        rc = await self.client.post(
-            "/api/groups",
-            json={"name": "Giant 500 Tree", "member_ids": [d0, d1], "arrangement": "stacked"},
-        )
-        self.assertEqual(rc.status, 200)
-        grp = (await rc.json())["group"]
+        self.assertEqual([d["local_id"] for d in snap["live_displays"]], [d0, d1])
+        grp = await self.create_display("Giant 500 Tree", [d0, d1])
         gid = grp["id"]
         self.assertEqual(grp["led_count"], 500)
         self.assertEqual(grp["razer_count"], 486)
         self.assertEqual(grp["arrangement"], "stacked")
 
         ws_ev = await asyncio.wait_for(ws.receive_json(), timeout=2.0)
-        self.assertEqual(ws_ev["type"], "groups_update")
-        self.assertEqual(len(ws_ev["groups"]), 1)
+        self.assertEqual(ws_ev["type"], "live_displays_update")
+        self.assertEqual(len(ws_ev["live_displays"]), 1)
 
-        # Verify the compatibility route persisted a live assembly
+        # The layout editor persisted a live assembly
         persisted = json.loads((self._data_dir / "displays.json").read_text(encoding="utf-8"))["assemblies"]
         self.assertEqual(len(persisted), 1)
         self.assertEqual(persisted[0]["device_ids"], [d0, d1])
 
         # Verify /map and /xmodel return 500 LEDs
-        rmap = await self.client.get(f"/api/groups/{gid}/map")
+        rmap = await self.client.get(f"/api/displays/{gid}/live/map")
         self.assertEqual(rmap.status, 200)
         map_data = await rmap.json()
         self.assertEqual(map_data["led_count"], 500)
         self.assertEqual(map_data["leds"][0]["strand_index"], 0)
         self.assertEqual(map_data["leds"][250]["strand_index"], 1)
 
-        rxm = await self.client.get(f"/api/groups/{gid}/xmodel")
+        rxm = await self.client.get(f"/api/displays/{gid}/live/xmodel")
         self.assertEqual(rxm.status, 200)
         xml_txt = await rxm.text()
         self.assertIn("500", xml_txt)
 
         # PATCH to interleaved (both strands span z=0..1, 180 deg offset)
-        ri = await self.client.patch(f"/api/groups/{gid}", json={"arrangement": "interleaved"})
+        ri = await self.edit_display(gid, {"arrangement": "interleaved"})
         self.assertEqual(ri.status, 200)
-        int_map = await (await self.client.get(f"/api/groups/{gid}/map")).json()
+        int_map = await (await self.client.get(f"/api/displays/{gid}/live/map")).json()
         self.assertEqual(int_map["arrangement"], "interleaved")
         self.assertAlmostEqual(int_map["leds"][0]["x"], -int_map["leds"][250]["x"], places=3)
 
         # PATCH to side_by_side with offsets
-        rp = await self.client.patch(
-            f"/api/groups/{gid}",
-            json={"arrangement": "side_by_side", "offsets": {d0: [-1.5, 0, 0], d1: [1.5, 0, 0]}},
+        rp = await self.edit_display(
+            gid, {"arrangement": "side_by_side", "offsets": {d0: [-1.5, 0, 0], d1: [1.5, 0, 0]}},
         )
         self.assertEqual(rp.status, 200)
-        sbs_map = await (await self.client.get(f"/api/groups/{gid}/map")).json()
+        sbs_map = await (await self.client.get(f"/api/displays/{gid}/live/map")).json()
         self.assertLess(sbs_map["leds"][0]["x"], 0.0)
         self.assertGreater(sbs_map["leds"][250]["x"], 0.0)
 
         # Start single-pass 500-LED stream and confirm both physical controllers receive Razer frames
-        rcmd = await self.client.post(f"/api/groups/{gid}/command", json={"effect": "3D: Tree Face"})
+        rcmd = await self.client.post(f"/api/displays/{gid}/live/command", json={"effect": "3D: Tree Face"})
         self.assertEqual(rcmd.status, 200)
         await asyncio.sleep(0.12)
         # Rotate Facing Angle live on the fly without interrupting the active stream
-        ryaw = await self.client.post(f"/api/groups/{gid}/command", json={"front_yaw_deg": 45})
+        ryaw = await self.client.post(f"/api/displays/{gid}/live/command", json={"front_yaw_deg": 45})
         self.assertEqual(ryaw.status, 200)
-        ryaw_grp = (await ryaw.json())["group"]
+        ryaw_grp = (await ryaw.json())["display"]
         self.assertEqual(ryaw_grp["front_yaw_deg"], 45)
         self.assertEqual(ryaw_grp["mode"], "stream")
         persisted_yaw = json.loads((self._data_dir / "displays.json").read_text(encoding="utf-8"))["assemblies"]
@@ -474,16 +479,16 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
 
         # Non-finite / boundary yaw values must never raise OverflowError (HTTP 500)
         for bad_val in ("inf", "-inf", "nan", True):
-            rg_bad = await self.client.post(f"/api/groups/{gid}/command", json={"front_yaw_deg": bad_val})
+            rg_bad = await self.client.post(f"/api/displays/{gid}/live/command", json={"front_yaw_deg": bad_val})
             self.assertEqual(rg_bad.status, 200)
-            self.assertEqual((await rg_bad.json())["group"]["front_yaw_deg"], 0)
+            self.assertEqual((await rg_bad.json())["display"]["front_yaw_deg"], 0)
             rd_bad = await self.client.post(f"/api/devices/{d0}/command", json={"front_yaw_deg": bad_val})
             self.assertEqual(rd_bad.status, 200)
             self.assertEqual((await rd_bad.json())["device"]["front_yaw_deg"], 0)
 
-        rg_180 = await self.client.post(f"/api/groups/{gid}/command", json={"front_yaw_deg": 180})
+        rg_180 = await self.client.post(f"/api/displays/{gid}/live/command", json={"front_yaw_deg": 180})
         self.assertEqual(rg_180.status, 200)
-        self.assertEqual((await rg_180.json())["group"]["front_yaw_deg"], 180)
+        self.assertEqual((await rg_180.json())["display"]["front_yaw_deg"], 180)
         rd_180 = await self.client.post(f"/api/devices/{d0}/command", json={"front_yaw_deg": 180})
         self.assertEqual(rd_180.status, 200)
         self.assertEqual((await rd_180.json())["device"]["front_yaw_deg"], 180)
@@ -494,7 +499,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         reloaded = DeviceManager(self.app[KEY_MANAGER].options, self._data_dir)
         reloaded.initialize_devices()
         self.assertEqual(reloaded.devices[d0].front_yaw_deg, 180)
-        self.assertEqual(reloaded.displays["assembly:" + gid].front_yaw_deg, 180)
+        self.assertEqual(reloaded.displays[gid].front_yaw_deg, 180)
         for d in list(reloaded.devices.values()):
             d.close()
         for g in list(reloaded.ordered_displays()):
@@ -512,18 +517,18 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         await asyncio.to_thread(mgr.release_source, "sendspin")
 
         # Speech override: start 3D: Gyroid, arm santa speech, send Sendspin audio, verify baseline restores!
-        rgyr = await self.client.post(f"/api/groups/{gid}/command", json={"effect": "3D: Gyroid", "music_visualizer": "Beat Scroll"})
+        rgyr = await self.client.post(f"/api/displays/{gid}/live/command", json={"effect": "3D: Gyroid", "music_visualizer": "Beat Scroll"})
         self.assertEqual(rgyr.status, 200)
-        rarm = await self.client.post(f"/api/groups/{gid}/speech/arm", json={"mood": "santa", "ttl_s": 20})
+        rarm = await self.client.post(f"/api/displays/{gid}/live/speech/arm", json={"mood": "santa", "ttl_s": 20})
         self.assertEqual(rarm.status, 200)
-        self.assertTrue((await rarm.json())["group"]["speech_active"])
+        self.assertTrue((await rarm.json())["display"]["speech_active"])
         claimed_sp = await asyncio.to_thread(mgr.push_display_audio, audio, "sendspin", time.monotonic())
         self.assertEqual(claimed_sp, {d0, d1})
-        grp_live = mgr.displays["assembly:" + gid].to_dict()
+        grp_live = mgr.displays[gid].to_dict()
         self.assertEqual(grp_live["mode"], "music")
         self.assertIn("Speaking (", grp_live["effect"])
         await asyncio.to_thread(mgr.release_source, "sendspin")
-        grp_restored = mgr.displays["assembly:" + gid].to_dict()
+        grp_restored = mgr.displays[gid].to_dict()
         self.assertFalse(grp_restored["speech_active"])
         self.assertEqual(grp_restored["mode"], "stream")
         self.assertEqual(grp_restored["effect"], "3D: Gyroid")
@@ -540,13 +545,13 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         self.assertIn("moods", await ropts.json())
 
         # Turn off group
-        roff = await self.client.post(f"/api/groups/{gid}/command", json={"on": False})
+        roff = await self.client.post(f"/api/displays/{gid}/live/command", json={"on": False})
         self.assertEqual(roff.status, 200)
-        self.assertFalse((await roff.json())["group"]["on"])
+        self.assertFalse((await roff.json())["display"]["on"])
 
         # Designer WS streams 1500-byte (500-LED) frames for the unified group
         dws = await self.client.ws_connect("/ws/designer")
-        await dws.send_json({"type": "config", "display_id": "assembly:" + gid, "audio_mode": "beat_120", "paused": False})
+        await dws.send_json({"type": "config", "display_id": gid, "audio_mode": "beat_120", "paused": False})
         got_1500 = False
         for _ in range(10):
             msg = await asyncio.wait_for(dws.receive(), timeout=2.0)
@@ -558,82 +563,77 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
 
         # Joint 500-LED calibration pattern (matching UI flow: off+arm -> single -> release), capture, and solve
         p0 = await self.client.post(
-            f"/api/groups/{gid}/mapper/pattern",
+            f"/api/displays/{gid}/live/mapper/pattern",
             json={"mode": "off", "arm": True, "session": "s1"},
         )
         self.assertEqual(p0.status, 200)
         # Concurrent competing session must be rejected with 409 (not silently swallowed!)
         p_conflict = await self.client.post(
-            f"/api/groups/{gid}/mapper/pattern",
+            f"/api/displays/{gid}/live/mapper/pattern",
             json={"mode": "off", "arm": True, "session": "s2"},
         )
         self.assertEqual(p_conflict.status, 409)
         p1 = await self.client.post(
-            f"/api/groups/{gid}/mapper/pattern",
+            f"/api/displays/{gid}/live/mapper/pattern",
             json={"mode": "single", "k": 10, "arm": False, "session": "s1"},
         )
         self.assertEqual(p1.status, 200)
         p2 = await self.client.post(
-            f"/api/groups/{gid}/mapper/pattern",
+            f"/api/displays/{gid}/live/mapper/pattern",
             json={"mode": "single", "k": 260, "arm": False, "session": "s1"},
         )
         self.assertEqual(p2.status, 200)
         await self.client.post(
-            f"/api/groups/{gid}/mapper/pattern",
+            f"/api/displays/{gid}/live/mapper/pattern",
             json={"mode": "release", "session": "s1"},
         )
         for ang in (0.0, 90.0):
             pts = [{"index": k, "u": (k / 486.0 - 0.5) * 0.8, "v": k / 486.0} for k in range(0, 486, 6)]
             cap_r = await self.client.post(
-                f"/api/groups/{gid}/mapper/capture",
+                f"/api/displays/{gid}/live/mapper/capture",
                 json={"angle_deg": ang, "points": pts},
             )
             self.assertEqual(cap_r.status, 200)
-        solve_r = await self.client.post(f"/api/groups/{gid}/mapper/solve", json={})
+        solve_r = await self.client.post(f"/api/displays/{gid}/live/mapper/solve", json={})
         self.assertEqual(solve_r.status, 200)
         solved = await solve_r.json()
         self.assertEqual(solved["led_count"], 500)
-        self.assertTrue((self._data_dir / "display_maps" / f"map_{gid}.json").is_file())
+        self.assertTrue((self._data_dir / "display_maps" / f"map_{gid.removeprefix('assembly:')}.json").is_file())
 
         # DELETE group
-        rdel = await self.client.delete(f"/api/groups/{gid}")
+        rdel = await self.edit_display(gid)
         self.assertEqual(rdel.status, 200)
-        self.assertEqual((await rdel.json())["groups"], [])
+        self.assertEqual((await rdel.json())["displays"], [])
 
         await ws.close()
 
     async def test_group_onboard_scenes_hex_colors_priorities_and_clean_delete(self) -> None:
         devs = (await (await self.client.get("/api/devices")).json())["devices"]
         d0, d1 = devs[0]["id"], devs[1]["id"]
-        rc = await self.client.post(
-            "/api/groups",
-            json={"name": "Left & Right", "member_ids": [d0, d1], "arrangement": "interleaved"},
-        )
-        self.assertEqual(rc.status, 200)
-        gid = (await rc.json())["group"]["id"]
+        gid = (await self.create_display("Left & Right", [d0, d1], "interleaved"))["id"]
         mgr = self.app[KEY_MANAGER]
-        grp = mgr.displays["assembly:" + gid]
+        grp = mgr.displays[gid]
 
         # 1. Onboard scenes work via both `scene` and `effect` (no AttributeError on dict catalog entry)
         custom_scene = next(s for s in mgr.catalog.scenes if s.get("customizable"))
-        r_scene = await self.client.post(f"/api/groups/{gid}/command", json={"scene": custom_scene["label"]})
+        r_scene = await self.client.post(f"/api/displays/{gid}/live/command", json={"scene": custom_scene["label"]})
         self.assertEqual(r_scene.status, 200)
-        body = (await r_scene.json())["group"]
+        body = (await r_scene.json())["display"]
         self.assertEqual(body["mode"], "scene")
         self.assertEqual(body["effect"], custom_scene["label"])
 
-        r_eff_scene = await self.client.post(f"/api/groups/{gid}/command", json={"effect": custom_scene["label"]})
+        r_eff_scene = await self.client.post(f"/api/displays/{gid}/live/command", json={"effect": custom_scene["label"]})
         self.assertEqual(r_eff_scene.status, 200)
-        self.assertEqual((await r_eff_scene.json())["group"]["mode"], "scene")
+        self.assertEqual((await r_eff_scene.json())["display"]["mode"], "scene")
 
         # 2. Hex string custom_colors parse and re-dispatch customizable type=5 scene
         before_pt = self._mock_clients[0].send_pt_real.call_count
         r_hex = await self.client.post(
-            f"/api/groups/{gid}/command",
+            f"/api/displays/{gid}/live/command",
             json={"custom_colors": ["#ff100a", "#0adc23", "#ffaf19"], "speed": 72},
         )
         self.assertEqual(r_hex.status, 200)
-        g_hex = (await r_hex.json())["group"]
+        g_hex = (await r_hex.json())["display"]
         self.assertEqual(g_hex["custom_colors"], [[255, 16, 10], [10, 220, 35], [255, 175, 25]])
         self.assertGreater(self._mock_clients[0].send_pt_real.call_count, before_pt)
 
@@ -644,7 +644,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         self.assertEqual(grp.mode, "music")
 
         self._mock_clients[0].razer_colors.reset_mock()
-        r_stream = await self.client.post(f"/api/groups/{gid}/command", json={"effect": "3D: Rings"})
+        r_stream = await self.client.post(f"/api/displays/{gid}/live/command", json={"effect": "3D: Rings"})
         self.assertEqual(r_stream.status, 200)
         await asyncio.sleep(0.15)
         self.assertEqual(grp.mode, "stream")
@@ -682,11 +682,11 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         await ws.receive_json()  # snapshot
         dws = await self.client.ws_connect("/ws/designer")
         await dws.send_json(
-            {"type": "config", "group_id": gid, "audio_mode": "beat_120", "paused": False, "send_to_tree": True}
+            {"type": "config", "display_id": gid, "audio_mode": "beat_120", "paused": False, "send_to_tree": True}
         )
         await asyncio.sleep(0.12)
 
-        rdel = await self.client.delete(f"/api/groups/{gid}")
+        rdel = await self.edit_display(gid)
         self.assertEqual(rdel.status, 200)
         self.assertTrue(grp._closed)
         # Releasing realtime source after executor shutdown must not raise RuntimeError
@@ -695,9 +695,9 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         await asyncio.sleep(0.08)
         # No lingering assembly:<gid> lease on any member strand
         for dev in mgr.ordered_devices():
-            self.assertNotEqual(dev._owner, f"assembly:{gid}")
+            self.assertNotEqual(dev._owner, gid)
 
-        # Stale _broadcast_display after delete must not emit zombie group_update
+        # Stale _broadcast_display after delete must not emit zombie live_display_update
         mgr._broadcast_display(grp)
         seen_zombie = False
         for _ in range(5):
@@ -705,9 +705,9 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
                 ev = await asyncio.wait_for(ws.receive_json(), timeout=0.15)
             except asyncio.TimeoutError:
                 break
-            if ev.get("type") == "group_update" and (ev.get("group") or {}).get("id") == gid:
+            if ev.get("type") == "live_display_update" and (ev.get("display") or {}).get("id") == gid:
                 seen_zombie = True
-        self.assertFalse(seen_zombie, "Deleted group resurrected via group_update")
+        self.assertFalse(seen_zombie, "Deleted group resurrected via live_display_update")
         await ws.close()
 
     async def test_ha_external_prefix_and_service_display_targeting(self) -> None:
@@ -775,7 +775,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         # Build fake registries with a unified group device + entity
         group_ha_dev = types.SimpleNamespace(
             id="ha_dev_grp_1",
-            identifiers={("govee_h6870", "group_grp_tree")},
+            identifiers={("govee_h6870", "assembly:tree")},
             area_id="living_room",
             labels={"holiday"},
         )
@@ -869,8 +869,11 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
                 fake_client = ha_init.GoveeH6870Client(None, "http://localhost")
                 fake_client._handle_ws_message({
                     "type": "snapshot",
-                    "devices": [{"id": "s1"}, {"id": "s2"}],
-                    "groups": [{"id": "grp_tree", "member_ids": ["s1", "s2"]}],
+                    "live_displays": [
+                        {"id": "device:s1", "kind": "device", "local_id": "s1"},
+                        {"id": "device:s2", "kind": "device", "local_id": "s2"},
+                        {"id": "assembly:tree", "kind": "assembly", "local_id": "tree", "member_ids": ["s1", "s2"]},
+                    ],
                 })
                 fake_client.async_arm_speech = _fake_arm
                 registered_svcs: dict[str, object] = {}
@@ -893,13 +896,13 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
                 )
 
                 res_ent = ha_init._resolve_targets(fake_hass, types.SimpleNamespace(data={"entity_id": "light.megatree"}))
-                self.assertEqual(res_ent, [(fake_client, "assembly:grp_tree")])
+                self.assertEqual(res_ent, [(fake_client, "assembly:tree")])
 
                 res_dev = ha_init._resolve_targets(fake_hass, types.SimpleNamespace(data={"device_id": "ha_dev_grp_1"}))
-                self.assertEqual(res_dev, [(fake_client, "assembly:grp_tree")])
+                self.assertEqual(res_dev, [(fake_client, "assembly:tree")])
 
                 res_area = ha_init._resolve_targets(fake_hass, types.SimpleNamespace(data={"area_id": "living_room"}))
-                self.assertEqual(res_area, [(fake_client, "assembly:grp_tree")])
+                self.assertEqual(res_area, [(fake_client, "assembly:tree")])
 
                 # Register and invoke govee_h6870.speak targeting the existing HA light entity
                 ha_init._async_register_services(fake_hass)
@@ -916,7 +919,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
                         }
                     )
                 )
-                self.assertEqual([arm["tid"] for arm in arm_calls], ["assembly:grp_tree"])
+                self.assertEqual([arm["tid"] for arm in arm_calls], ["assembly:tree"])
                 self.assertEqual(arm_calls[0]["mood"], "santa")
                 fake_tts_ms.generate_media_source_id.assert_called_once()
                 self.assertEqual(ma_calls[0][0], "music_assistant")
@@ -937,15 +940,10 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
     async def test_speech_arbitration_hard_ttl_concurrency_and_api_validation(self) -> None:
         devs = (await (await self.client.get("/api/devices")).json())["devices"]
         d0, d1 = devs[0]["id"], devs[1]["id"]
-        rc = await self.client.post(
-            "/api/groups",
-            json={"name": "Talk Tree", "member_ids": [d0, d1], "arrangement": "interleaved"},
-        )
-        self.assertEqual(rc.status, 200)
-        gid = (await rc.json())["group"]["id"]
+        gid = (await self.create_display("Talk Tree", [d0, d1], "stacked"))["id"]
         mgr = self.app[KEY_MANAGER]
         dev0 = mgr.devices[d0]
-        grp = mgr.displays["assembly:" + gid]
+        grp = mgr.displays[gid]
 
         # 1. Single-device speech priority 32 preempts Designer (30) and yields to Mapper (40)
         dev0.apply_command({"on": True, "rgb": [255, 180, 100]})
@@ -1016,7 +1014,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         # 5. Speech API input validation returns HTTP 400 (never 500)
         for bad_body in ("[]", "null", "{bad json"):
             r_arm = await self.client.post(
-                f"/api/groups/{gid}/speech/arm",
+                f"/api/displays/{gid}/live/speech/arm",
                 data=bad_body,
                 headers={"Content-Type": "application/json"},
             )
@@ -1035,7 +1033,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
             self.assertEqual(r_say.status, 400)
 
         for bad_ttl in ("abc", True, "inf", "nan"):
-            r_bad_ttl = await self.client.post(f"/api/groups/{gid}/speech/arm", json={"ttl_s": bad_ttl})
+            r_bad_ttl = await self.client.post(f"/api/displays/{gid}/live/speech/arm", json={"ttl_s": bad_ttl})
             self.assertEqual(r_bad_ttl.status, 400)
 
         # With SUPERVISOR_TOKEN present, invalid volume / entity prefixes fail 400 BEFORE arming speech

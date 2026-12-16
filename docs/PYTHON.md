@@ -53,7 +53,7 @@ The bundled application exports the same API from `govee_h6870.engine`. Use `asy
 
 `engine.devices` lists hardware by local ID. `engine.live_displays` lists all directly controllable displays by full ID. Both mappings are read-only snapshots. Each `RuntimeTarget` supports `await target.command({...})` with the [same command fields as HTTP](API.md#light-commands) and `await target.snapshot()` for cached state. Both return independent dictionaries. Use `await device.virtual_frame()` on an individual virtual device for a tuple of RGB pixels in display order.
 
-Use `snap = await engine.snapshot()` to read both inventories as an `EngineSnapshot` dictionary. The lists at `snap["devices"]` and `snap["groups"]` contain independent state dictionaries in inventory order. Membership stays fixed while the engine copies each target in turn. Lights can continue changing during the read. The server uses this same snapshot for `/api/info` and `/ws` and adds its own bridge and application metadata.
+Use `snap = await engine.snapshot()` to read the ordered `snap["live_displays"]` list. Each row includes the full `id`, a `local_id` and its `kind`. Membership stays fixed while the engine copies each target in turn. Lights can continue changing during the read. The server uses this same snapshot for `/api/info` and `/ws` and adds its own bridge and application metadata.
 
 Use the display ID from the catalog to control or calibrate an existing device or assembly. This example creates a display once from the two registered devices `desk` and `shelf`.
 
@@ -75,7 +75,7 @@ Save `tree.display_id` to look it up with `engine.display_target` after restart.
 
 Use `await device.update_config({"name": "Shelf", "reverse": True})` to edit a strand. The other editable fields are `turns` (1–40) and `top_down`. Assembled display handles accept `name`, `member_ids`, `arrangement` and `offsets` (three coordinates per ID, each from −20 to 20). In a standalone runtime, `await engine.assemble_display(name="Tree", member_ids=["desk", "shelf"], local_id="pine")` lets you suggest a stable ID. Use up to 80 printable ASCII characters with at least one letter or digit. The engine normalizes the ID and adds a suffix on collision with another display. Device and display IDs have separate namespaces. Use the returned handle's ID.
 
-`await engine.reorder_devices(["shelf", "desk"])` moves those devices first, ignoring repeated and unknown IDs. `await target.remove()` deletes a device or display and returns the remaining entries of that kind. The engine writes configuration edits before applying them to live devices or displays. A failed file write raises `OSError`. Removing a device also removes it from groups and drops any groups left empty. Entries supplied in startup configuration are seeded again on restart.
+`await engine.reorder_devices(["shelf", "desk"])` moves those devices first, ignoring repeated and unknown IDs. `await target.remove()` deletes a device or display and returns the remaining entries of that kind. The engine writes configuration edits before applying them to live devices or displays. A failed file write raises `OSError`. Removing a device also removes it from assemblies and drops any displays left empty. Entries supplied in startup configuration are seeded again on restart.
 
 Stopping rejects new calls and waits for accepted work. Cancelling a command waits for its worker to finish, so the command can still take effect. Removed targets raise `KeyError` even if a new device reuses the same ID. Using a target after shutdown raises `RuntimeError`. Calling the underlying `engine.manager` directly bypasses these lifetime checks.
 
@@ -137,7 +137,7 @@ The DDP and Art-Net receiver shares one input and keeps packet assembly, univers
 
 ## Arm the speech visualizer
 
-Both device and display handles can temporarily select the Singing Tree visualizer for incoming Sendspin audio. Here, `room` is the display [created above](#devices-and-groups) and your application supplies `play_announcement()`. Arming alone sends no audio and needs no Home Assistant connection.
+Both device and display handles can temporarily select the Singing Tree visualizer for incoming Sendspin audio. Here, `room` is the display [created above](#devices-and-displays) and your application supplies `play_announcement()`. Arming alone sends no audio and needs no Home Assistant connection.
 
 ```python
 announcement = await room.arm_speech("santa", ttl_s=25)
@@ -314,7 +314,7 @@ Use the selected display ID for `origin_id`, or omit it for the first display. E
 
 ## Calibrate from fixed camera angles
 
-Use a device or display that supports calibration and provide a `detect()` callback for the camera. Virtual devices cannot display calibration patterns. For each angle, use a unique session ID when addressing the raw controller pixels. Use the same ID through release. On groups the indices continue across strands in member order. Group snapshots and live scan descriptions expose the raw counts as `calibration_counts`. A 12-pixel one-to-one strip followed by an H6870 gives `[12, 243]`. The H6870 starts at raw address 12, which lights logical LEDs 12 and 13. The combined map has 262 LEDs and the legacy `razer_count` field reports 255 scan addresses. For displays with custom layouts, capture each strand to give the solver local points for interpolation. Live reconstruction needs multi-view points on each such strand. The camera application supplies normalized image coordinates for visible pixels.
+Use a device or display that supports calibration and provide a `detect()` callback for the camera. Virtual devices cannot display calibration patterns. For each angle, use a unique session ID when addressing the raw controller pixels. Use the same ID through release. On assemblies the indices continue across strands in member order. Group snapshots and live scan descriptions expose the raw counts as `calibration_counts`. A 12-pixel one-to-one strip followed by an H6870 gives `[12, 243]`. The H6870 starts at raw address 12, which lights logical LEDs 12 and 13. The combined map has 262 LEDs and the legacy `razer_count` field reports 255 scan addresses. For displays with custom layouts, capture each strand to give the solver local points for interpolation. Live reconstruction needs multi-view points on each such strand. The camera application supplies normalized image coordinates for visible pixels.
 
 ```python
 from uuid import uuid4
@@ -373,7 +373,7 @@ If the camera adds views while a preview is computing, the next preview uses the
 
 Use `await engine.scene_catalog()` to get a `SceneCatalogSnapshot` containing `scenes` in catalog order and `favorite_scenes` as a list of labels. Each scene includes its display label, name, category, numeric code, type and whether it can be customized. The runtime returns independent copies and keeps the encoded controller payloads private.
 
-The catalog describes the bundled H6870 scenes. Before offering a scene, check both `(await target.snapshot())["capabilities"]["onboard_scenes"]` and the available entries in `(await engine.scene_catalog())["scenes"]`. A custom driver can support scene playback even when the host has disabled the only catalog provider. In that case the catalog is empty and the engine rejects scene requests. A group needs support on every member, and an empty group has no capabilities. If a saved group scene is unavailable at restart, the group starts off without replaying the scene.
+The catalog describes the bundled H6870 scenes. Before offering a scene, check both `(await target.snapshot())["capabilities"]["onboard_scenes"]` and the available entries in `(await engine.scene_catalog())["scenes"]`. A custom driver can support scene playback even when the host has disabled the only catalog provider. In that case the catalog is empty and the engine rejects scene requests. An assembly needs support on every member, and an empty assembly has no capabilities. If a saved assembly scene is unavailable at restart, the display starts off without replaying the scene.
 
 ## Manage custom presets
 
@@ -424,13 +424,13 @@ With the virtual `desk` strand from the [offline example](#run-a-virtual-engine)
 ```python
 async with engine.events() as events:
     initial = await anext(events)
-    print(initial["devices"][0]["id"])  # desk
+    print(initial["live_displays"][0]["id"])  # device:desk
     await engine.devices["desk"].command({"brightness": 47})
     change = await anext(events)
-    print(change["device"]["brightness"])  # 47
+    print(change["display"]["brightness"])  # 47
 ```
 
-For a long-running consumer, use `async for event in events`. Replace both lists on every `snapshot`. Apply `device_update` and `group_update` by ID, and replace the corresponding list on `devices_update` or `groups_update`. Apply `presets_update` as a replacement catalog. On initial and recovery snapshots, consumers displaying presets should also read `await engine.preset_catalog()`. The HTTP host adds this information to WebSocket snapshots and publishes bridge events such as `sendspin_status`.
+For a long-running consumer, use `async for event in events`. Replace the inventory on each `snapshot`. Upsert `live_display_update` by full ID. On `live_displays_update` replace only rows of the given `scope`, even for an empty list. Apply `presets_update` as a replacement catalog. On initial and recovery snapshots, consumers displaying presets should also read `await engine.preset_catalog()`. The HTTP host adds this information to WebSocket snapshots and publishes bridge events such as `sendspin_status`.
 
 Each reader can have up to 64 queued changes. If a reader falls behind, the engine discards its backlog and supplies a fresh inventory snapshot on its next read. Other readers continue independently. Intermediate changes and host notifications can be lost. Use command results to check dispatch and [readback](ARCHITECTURE.md#state-updates) for the latest controller observation.
 

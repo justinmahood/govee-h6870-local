@@ -11,6 +11,17 @@ from typing import Any
 from .._async import post_to_loop
 
 
+def live_display(state: dict[str, Any]) -> dict[str, Any]:
+    """Project one captured state without resolving a possibly replaced target."""
+    local_id = state["id"]
+    assembly = "display_id" in state
+    row = dict(state)
+    row["id"] = row.pop("display_id") if assembly else "device:" + local_id
+    row["local_id"] = local_id
+    row["kind"] = "assembly" if assembly else "device"
+    return row
+
+
 class EventBuffer:
     """Keep at most one wakeup and 64 pending changes for a subscriber."""
 

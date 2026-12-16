@@ -137,15 +137,15 @@ class TestLegacyApplication(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(runtime.running)
             self.assertEqual((await client.get("/")).status, 200)
             info = await (await client.get("/api/info")).json()
-            self.assertEqual(info["devices"][0]["id"], "desk")
+            self.assertEqual(info["live_displays"][0]["local_id"], "desk")
             async with client.ws_connect("/ws") as ws:
-                self.assertEqual((await ws.receive_json())["devices"], info["devices"])
+                self.assertEqual((await ws.receive_json())["live_displays"], info["live_displays"])
                 response = await client.post("/api/devices/desk/command", json={"on": True, "rgb": [4, 8, 12]})
                 self.assertEqual(response.status, 200)
                 event = await ws.receive_json(timeout=3)
-                self.assertEqual(event["type"], "device_update")
-                self.assertEqual(event["device"]["id"], "desk")
-                self.assertEqual(event["device"]["rgb"], [4, 8, 12])
+                self.assertEqual(event["type"], "live_display_update")
+                self.assertEqual(event["display"]["local_id"], "desk")
+                self.assertEqual(event["display"]["rgb"], [4, 8, 12])
         self.assertFalse(runtime.running)
 
 

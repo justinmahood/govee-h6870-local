@@ -15,7 +15,7 @@ from aiohttp import WSMsgType, web
 from .._async import drain
 from ..bridges import BridgeServices
 from ..engine import DesignerFrame, EngineNotRunningError, EngineRuntime, DisplayCommandError, LiveCalibrationSession
-from .catalog import catalog_fields, live_event
+from .catalog import catalog_fields
 
 _LOGGER = logging.getLogger("h6870.server")
 
@@ -31,17 +31,11 @@ def _designer_changes(runtime: EngineRuntime, payload: dict[str, Any]) -> dict[s
         except KeyError:
             # Detach the previous target even when a stale client also sends a device.
             changes["target"] = None
-    elif "device_id" in payload or "group_id" in payload:
-        device_id, group_id = payload.get("device_id", ""), payload.get("group_id", "")
-        if not isinstance(device_id, str) or not isinstance(group_id, str):
-            raise ValueError("Expected string device and group IDs")
-        # An explicit missing ID must never route live frames to another device.
-        if group_id or device_id.startswith("assembly:"):
-            changes["target"] = runtime.live_displays.get("assembly:" + group_id if group_id else device_id)
-        elif device_id:
-            changes["target"] = runtime.devices.get(device_id)
-        else:
-            changes["target"] = next(iter(runtime.devices.values()), None)
+    elif "device_id" in payload:
+        device_id = payload["device_id"]
+        if not isinstance(device_id, str):
+            raise ValueError("Expected a device ID")
+        changes["target"] = runtime.devices.get(device_id) if device_id else next(iter(runtime.devices.values()), None)
     return changes
 
 
@@ -68,7 +62,7 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
     app.on_shutdown.append(close_sockets)
 
     def websocket(
-        session: Callable[[web.WebSocketResponse, web.Request], Awaitable[None]],
+        session: Callable[[web.WebSocketResponse], Awaitable[None]],
     ) -> Callable[[web.Request], Awaitable[web.StreamResponse]]:
         async def handle(req: web.Request) -> web.StreamResponse:
             # Standalone hosts may not install the full application's middleware.
@@ -83,7 +77,7 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
                 if shutting_down or not runtime.running:
                     await ws.close(code=aiohttp.WSCloseCode.GOING_AWAY)
                 else:
-                    await session(ws, req)
+                    await session(ws)
             except EngineNotRunningError:
                 # Shutdown raced the initial snapshot after the HTTP upgrade.
                 await ws.close(code=aiohttp.WSCloseCode.GOING_AWAY)
@@ -94,7 +88,7 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
         return handle
 
     @websocket
-    async def handle_ws_designer(ws: web.WebSocketResponse, _req: web.Request) -> None:
+    async def handle_ws_designer(ws: web.WebSocketResponse) -> None:
         """Translate browser controls and relay packed RGB frames and audio meters."""
         send_lock = asyncio.Lock()
 
@@ -169,7 +163,7 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
                 await drain(asyncio.gather(sender, return_exceptions=True))
 
     @websocket
-    async def handle_ws_mapper(ws: web.WebSocketResponse, _req: web.Request) -> None:
+    async def handle_ws_mapper(ws: web.WebSocketResponse) -> None:
         """Translate browser messages and relay one runtime scan at a time."""
         send_lock = asyncio.Lock()
 
@@ -240,11 +234,7 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
                                 if "display_id" in payload:
                                     target = runtime.display_target(payload["display_id"])
                                 else:
-                                    gid = str(payload.get("group_id") or "")
-                                    did = str(payload.get("device_id") or "")
-                                    if not gid and did.startswith("assembly:"):
-                                        gid = did.removeprefix("assembly:")
-                                    target = runtime.display_target("assembly:" + gid) if gid else runtime.devices[did]
+                                    target = runtime.devices[str(payload.get("device_id") or "")]
                                 context = (target.fixture_scan(revision=payload.get("revision"), slot_ms=slot_ms)
                                            if operation == "start_fixtures" else target.live_calibration(slot_ms=slot_ms))
                             scan = await current.enter_async_context(context)
@@ -285,11 +275,9 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
             return
 
     @websocket
-    async def handle_ws(ws: web.WebSocketResponse, req: web.Request) -> None:
-        displays = req.query.get("inventory") == "displays"
+    async def handle_ws(ws: web.WebSocketResponse) -> None:
         command_fields = {
             "command": ("device_id", "device:"),
-            "group_command": ("group_id", "assembly:"),
             "display_command": ("display_id", ""),
         }
         # Compression and transport draining may yield mid-frame. Serialize
@@ -306,7 +294,7 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
                 event = {**event, **await catalog_fields(runtime, all_scenes=True), **bridges.status()}
                 if not runtime.running:
                     raise EngineNotRunningError("The engine is not running")
-            await send_json(live_event(event) if displays else event)
+            await send_json(event)
 
         async with runtime.events() as events:
             # Never let a command reply overtake the first snapshot.
@@ -367,6 +355,8 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
                                     await send_json({"type": "error", "message": str(exc)})
                             elif payload.get("type") == "ping":
                                 await send_json({"type": "pong"})
+                            else:
+                                await send_json({"type": "error", "message": "Unknown command"})
                         elif msg.type == WSMsgType.ERROR:
                             break
                 except ConnectionError:

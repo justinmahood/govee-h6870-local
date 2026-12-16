@@ -18,12 +18,13 @@ from .._async import drain
 from ..bridges import BridgeConfig, BridgeServices, DdpArtnetReceiver, SendspinVisualizerBridge, WledBridge
 from ..bridges.ha_speech import HomeAssistantSpeech, PlaybackError, SpeechUnavailable
 from ..engine import (
+    live_display,
     CalibrationConflictError, DeviceManager, DriverRegistry, EngineConfig, EngineNotRunningError, EngineRuntime,
     DisplayCommandError, LayoutConflictError, RuntimeTarget, parse_cli_args, validate_device_entry,
 )
 from ..rendering.audio import SPEECH_MOODS
 from ..rendering.composer import STARTER_TEMPLATES, designer_schema_dict
-from .catalog import catalog_fields, driver_catalog, live_display, live_inventory
+from .catalog import catalog_fields, driver_catalog
 from .ui import attach_ui
 from .websockets import attach_websockets
 
@@ -109,14 +110,10 @@ async def _command_body(request: web.Request) -> Any:
 
 
 def _speech_target(runtime: EngineRuntime, target_id: str) -> RuntimeTarget | None:
-    if target_id.startswith(("device:", "assembly:")):
-        return runtime.display_target(target_id)
-    groups = {t.id: t for k, t in runtime.live_displays.items() if k.startswith("assembly:")}
     if target_id:
-        # Preserve bare group IDs. A stale selection must never fall through
-        # to the first unrelated strand or group.
-        return groups[target_id] if target_id in groups else runtime.devices[target_id]
-    return next(iter(groups.values()), None) or next(iter(runtime.devices.values()), None)
+        return runtime.display_target(target_id)
+    displays = runtime.live_displays
+    return next((d for key, d in displays.items() if key.startswith("assembly:")), next(iter(displays.values()), None))
 
 
 async def _release_announcement(target: RuntimeTarget, token: str) -> None:
@@ -201,7 +198,7 @@ def create_app(
     attach_ui(app)
     attach_websockets(app, runtime, bridges)
 
-    async def handle_info(req: web.Request) -> web.Response:
+    async def handle_info(_req: web.Request) -> web.Response:
         metadata = {
             "name": "Wavefront Engine",
             "ddp_port": bridges.ddp.ddp_port,
@@ -212,8 +209,6 @@ def create_app(
             **bridges.status(),
         }
         snapshot = await runtime.snapshot()
-        if req.query.get("inventory") == "displays":
-            snapshot = live_inventory(snapshot)
         return web.json_response({**metadata, **snapshot})
 
     async def handle_scenes(_req: web.Request) -> web.Response:
@@ -282,14 +277,12 @@ def create_app(
         return web.json_response({"id": dev.id, "pixels": pixels}, headers={"Cache-Control": "no-store"})
 
     def live_kind(req: web.Request) -> str:
-        # Legacy control URLs still return their original envelope and errors.
-        return req.match_info.get("kind", "displays").removesuffix("s")
+        return "device" if "kind" in req.match_info else "display"
 
     def live_target(req: web.Request) -> RuntimeTarget:
         key = req.match_info["id"]
-        kind = live_kind(req)
-        if kind != "display":
-            key = ("device:" if kind == "device" else "assembly:") + key
+        if live_kind(req) == "device":
+            key = "device:" + key
         return runtime.display_target(key)
 
     async def handle_map(req: web.Request) -> web.Response:
@@ -326,21 +319,18 @@ def create_app(
             headers={"Content-Disposition": f'attachment; filename="{target.id}_{suffix}.xmodel"'},
         )
 
-    async def _edit_target(req: web.Request, kind: str) -> web.Response:
+    async def handle_edit_device(req: web.Request) -> web.Response:
         target_id = req.match_info["id"]
         try:
-            target = runtime.devices[target_id] if kind == "device" else runtime.display_target("assembly:" + target_id)
+            target = runtime.devices[target_id]
             if req.method == "DELETE":
-                return web.json_response({"deleted": target_id, kind + "s": await target.remove()})
+                return web.json_response({"deleted": target_id, "devices": await target.remove()})
             await target.update_config(await _json_object(req))
         except KeyError:
-            return web.json_response({"error": f"Unknown {kind} {target_id}"}, status=404)
+            return web.json_response({"error": f"Unknown device {target_id}"}, status=404)
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
-        return await _inventory_response(target, kind)
-
-    async def handle_edit_device(req: web.Request) -> web.Response:
-        return await _edit_target(req, "device")
+        return await _inventory_response(target, "device")
 
     async def handle_reorder_devices(req: web.Request) -> web.Response:
         try:
@@ -351,8 +341,6 @@ def create_app(
             return web.json_response({"devices": await runtime.reorder_devices(ids)})
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
-
-    # ---------- Unified Multi-Strand Groups ----------
 
     # Only one clip uses a worker at a time, independently of live output.
     preview_slot = asyncio.Semaphore(1)
@@ -533,26 +521,6 @@ def create_app(
 
     async def handle_playback(req: web.Request) -> web.Response:
         return await _handle_playback(req, playback=True)
-
-    async def handle_groups(_req: web.Request) -> web.Response:
-        return web.json_response({"groups": await runtime.list_groups()})
-
-    async def handle_create_group(req: web.Request) -> web.Response:
-        try:
-            body = await _json_object(req)
-            target = await runtime.assemble_display(
-                name=body.get("name", ""), member_ids=body.get("member_ids", []),
-                arrangement=body.get("arrangement", "stacked"), offsets=body.get("offsets"),
-                local_id=body.get("id"),
-            )
-        except KeyError as exc:
-            return web.json_response({"error": f"Unknown device {exc.args[0]}"}, status=400)
-        except ValueError as exc:
-            return web.json_response({"error": str(exc)}, status=400)
-        return await _inventory_response(target, "group", created=True)
-
-    async def handle_edit_group(req: web.Request) -> web.Response:
-        return await _edit_target(req, "group")
 
     async def handle_command(req: web.Request) -> web.Response:
         kind, key = live_kind(req), req.match_info["id"]
@@ -838,12 +806,8 @@ def create_app(
             web.get("/api/spaces/{id}/scan", handle_space_replay),
             web.put("/api/spaces/{id}", handle_spaces),
             web.delete("/api/spaces/{id}", handle_spaces),
-            web.get("/api/groups", handle_groups),
-            web.post("/api/groups", handle_create_group),
-            web.patch("/api/groups/{id}", handle_edit_group),
-            web.delete("/api/groups/{id}", handle_edit_group),
             *live_routes("/api/displays/{id}/live"),
-            *live_routes("/api/{kind:devices|groups}/{id}"),
+            *live_routes("/api/{kind:devices}/{id}"),
             web.post("/api/discover", handle_discover),
             web.get("/api/sendspin/targets", handle_music_targets),
             web.put("/api/sendspin/targets", handle_music_targets),

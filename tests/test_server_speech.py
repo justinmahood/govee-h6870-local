@@ -207,7 +207,7 @@ class TestSpeechHTTP(AioHTTPTestCase):
             return await prepare(body)
 
         with patch.object(bridge, "prepare", replace):
-            result = await self.client.post("/api/speech/say", json=dict(self.payload, target_id="desk"))
+            result = await self.client.post("/api/speech/say", json=dict(self.payload, target_id="device:desk"))
         self.assertEqual(result.status, 404)
         self.assertFalse(self.calls)
         self.assertFalse((await runtime.devices["desk"].snapshot())["speech_active"])
@@ -231,8 +231,9 @@ class TestSpeechHTTP(AioHTTPTestCase):
     async def test_device_and_group_share_token_and_response_contract(self):
         runtime = self.app[KEY_RUNTIME]
         group = await runtime.assemble_display(name="Room", member_ids=["desk"])
-        for kind, target in (("device", runtime.devices["desk"]), ("group", group)):
-            url = f"/api/{kind}s/{target.id}/speech/arm"
+        for target in (runtime.devices["desk"], group):
+            kind = "display"
+            url = f"/api/displays/{target.display_id}/live/speech/arm"
             first = await (await self.client.post(url)).json()
             self.assertEqual(set(first), {kind, "moods", "token"})
             self.assertIn("santa", first["moods"])
@@ -240,7 +241,8 @@ class TestSpeechHTTP(AioHTTPTestCase):
             second = await (await self.client.post(url, json={"mood": "santa", "ttl_s": "20"})).json()
             self.assertTrue(second["token"])
             self.assertNotEqual(first["token"], second["token"])
-            self.assertEqual(second[kind], await target.snapshot())
+            self.assertEqual(second[kind]["id"], target.display_id)
+            self.assertEqual(second[kind]["speech_mood"], (await target.snapshot())["speech_mood"])
             stale = await self.client.post(url, json={"disarm": True, "token": first["token"]})
             self.assertEqual((await stale.json())[kind]["speech_mood"], "santa")
             cleared = await self.client.post(url, json={"disarm": True, "token": second["token"]})
@@ -258,7 +260,7 @@ class TestSpeechHTTP(AioHTTPTestCase):
         for invalid in (False, 0, []):
             response = await self.client.post("/api/speech/say", json=dict(self.payload, target_id=invalid))
             self.assertEqual(response.status, 400)
-        self.assertEqual((await self.client.post("/api/groups/missing/speech/arm")).status, 404)
+        self.assertEqual((await self.client.post("/api/displays/assembly:missing/live/speech/arm")).status, 404)
         for missing in ("missing", "assembly:missing", "device:missing"):
             response = await self.client.post("/api/speech/say", json=dict(self.payload, target_id=missing))
             self.assertEqual(response.status, 404)
@@ -340,17 +342,18 @@ class TestSpeechHTTP(AioHTTPTestCase):
         runtime = self.app[KEY_RUNTIME]
         group = await runtime.assemble_display(name="Room", member_ids=["desk"])
         self.ma_status = 404
-        for target_id in (group.id, "assembly:" + group.id):
-            response = await self.client.post("/api/speech/say", json=dict(self.payload, target_id=target_id))
-            self.assertEqual((await response.json())["method"], "tts.speak")
-            self.assertTrue((await group.snapshot())["speech_active"])
-            await group.disarm_speech()
+        stale = await self.client.post("/api/speech/say", json=dict(self.payload, target_id=group.id))
+        self.assertEqual(stale.status, 404)
+        response = await self.client.post("/api/speech/say", json=dict(self.payload, target_id=group.display_id))
+        self.assertEqual((await response.json())["method"], "tts.speak")
+        self.assertTrue((await group.snapshot())["speech_active"])
+        await group.disarm_speech()
         response = await self.client.post("/api/speech/say", json=dict(self.payload, target_id="device:desk"))
         self.assertEqual((await response.json())["method"], "tts.speak")
         self.assertTrue((await runtime.devices["desk"].snapshot())["speech_active"])
         self.assertFalse((await group.snapshot())["speech_active"])
         self.tts_status = 500
-        response = await self.client.post("/api/speech/say", json=dict(self.payload, target_id="desk"))
+        response = await self.client.post("/api/speech/say", json=dict(self.payload, target_id="device:desk"))
         self.assertEqual(response.status, 502)
         self.assertNotIn("private upstream details", await response.text())
         self.assertFalse((await runtime.devices["desk"].snapshot())["speech_active"])

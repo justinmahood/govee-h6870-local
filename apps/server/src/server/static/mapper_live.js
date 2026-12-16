@@ -39,7 +39,7 @@
   // The raw scan addresses can have different boundaries from the logical LEDs.
   function calibrationSpans(target, total) {
     const strands = target.strand_count || 1;
-    // Older servers only offered equal-length H6870 groups.
+    // Older servers only offered equal-length H6870 assemblies.
     const counts = target.calibration_counts?.length
       ? target.calibration_counts : Array(strands).fill(total / strands);
     let start = 0;

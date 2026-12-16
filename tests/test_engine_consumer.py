@@ -1254,13 +1254,13 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await anext(events))["type"], "snapshot")
                 desk = runtime.devices["desk"]
                 await desk.command({"rgb": [10, 20, 30], "brightness": 100})
-                self.assertEqual(await anext(events), {"type": "device_update", "device": await desk.snapshot()})
+                self.assertEqual(await anext(events), {"type": "live_display_update", "display": engine.live_display(await desk.snapshot())})
                 shelf = await runtime.add_device({"driver": "virtual", "device_id": "shelf", "pixel_count": 5})
-                self.assertEqual(await anext(events), {"type": "device_update", "device": await shelf.snapshot()})
+                self.assertEqual(await anext(events), {"type": "live_display_update", "display": engine.live_display(await shelf.snapshot())})
                 group = await runtime.assemble_display(
                     name="Room", member_ids=["desk", "shelf"], arrangement="interleaved",
                 )
-                self.assertEqual((await anext(events))["type"], "groups_update")
+                self.assertEqual((await anext(events))["type"], "live_displays_update")
             await group.command({"rgb": [20, 40, 60], "brightness": 50})
             for name, size in (("desk", 12), ("shelf", 5)):
                 self.assertEqual(await runtime.devices[name].virtual_frame(), ((10, 20, 30),) * size)

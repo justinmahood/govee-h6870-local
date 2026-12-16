@@ -63,7 +63,7 @@ Use `Content-Type: application/json` for JSON bodies. Replace `{id}` with the id
 
 For live controls, use the full, URL-encoded display ID from `items`. A live display is a single device or an assembly of whole devices. A direct command returns the target state under `display`. A missing registration or a fixed layout returns HTTP 404. Use the revisioned command or playback API for fixed layouts and spaces.
 
-Older clients can still use `/api/devices/{local_id}` and `/api/groups/{local_id}` with the same live operation suffixes, response keys and local IDs as before. The legacy `GET` and `POST /api/groups` and `PATCH` and `DELETE /api/groups/{local_id}` routes share the live display registry. The compatibility snapshot and update events include `display_id` on each assembly.
+Use the display endpoints for all whole-device assemblies. The engine no longer provides a separate group resource. To control hardware directly, the same live operation suffixes are available under `/api/devices/{local_id}`.
 
 For WLED compatibility routes see [Virtual WLED](ARCHITECTURE.md#virtual-wled). For preview messages and preset fields see the [Designer API](PRESETS.md#designer-api).
 
@@ -75,7 +75,7 @@ The draft includes the original `revision`, `captures_used` and `channels` in lo
 
 For a saved space send `{"type":"start_space_scan","space_id":"…","revision":"…","reference":"assembly:tree","height_m":2.1}`. Use the space catalog revision and one member display ID. Measure its vertical span from the lowest to the highest light. The scan requires idle, complete outputs with distinct local positions. All members flash together. Finish returns a draft with `placements`, `quality` per display, `space_id` and the original revision. Preview and save with the ordinary space endpoints. Only placements change. Download the last observation set with `GET /api/spaces/{id}/scan`. Its `space_scan_v1` models use anonymous indices in membership order.
 
-The browser sends `{"type":"start","display_id":"assembly:tree"}` on `/ws/mapper`. Use the full display ID. Older clients can still pass `device_id` or `group_id`. The server replies with `started` and the codebook before forwarding timing and preview events. Send `keyframe` for each decoded view, `set_speed` to change the slot interval and `finish` to solve and save. A new `start` or `cancel` releases the previous scan before acknowledging the request. The [runtime session](../packages/engine/src/govee_h6870_engine/engine/live_calibration.py) owns the beacon timing, lease and map checks for both the WebSocket and embedded Python clients.
+The browser sends `{"type":"start","display_id":"assembly:tree"}` on `/ws/mapper`. Use the full display ID. The server replies with `started` and the codebook before forwarding timing and preview events. Send `keyframe` for each decoded view, `set_speed` to change the slot interval and `finish` to solve and save. A new `start` or `cancel` releases the previous scan before acknowledging the request. The [runtime session](../packages/engine/src/govee_h6870_engine/engine/live_calibration.py) owns the beacon timing, lease and map checks for both the WebSocket and embedded Python clients.
 
 A `preview_status` with `reason: "camera_path"` warns about a sudden change in camera position. A later `preview_3d` clears the warning. A rejected final solve leaves the active map unchanged.
 
@@ -102,7 +102,7 @@ For compatibility, `ddp_enabled` and `music_sync_enabled` also accept booleans. 
 
 Live displays [validate a command](../packages/engine/src/govee_h6870_engine/engine/commands.py) before changing settings, stopping streams or writing to controllers. Send a JSON object with at most one of `effect`, `scene`, `rgb` and `kelvin`. The engine rejects unknown fields, unknown effects, conflicting actions and malformed colors with HTTP 400 or a WebSocket `error`. Brightness, speed and other slider values retain their range limits. RGB channels must be integers from 0 to 255. A custom palette accepts up to 15 RGB triples or six-digit hex strings. An explicit `scene` selects an onboard scene. Use `effect` for a stream, custom preset or onboard scene. Non-numeric yaw values are rejected, except that booleans and non-finite values retain the legacy reset to zero.
 
-Use `{"stop_effect": true}` to restore the last solid color or white temperature. The aliases `{"effect": "Off"}` and `{"scene": null}` do the same. A stop command can include a new RGB or Kelvin value to use instead. A group remembers its last solid mode across restarts.
+Use `{"stop_effect": true}` to restore the last solid color or white temperature. The aliases `{"effect": "Off"}` and `{"scene": null}` do the same. A stop command can include a new RGB or Kelvin value to use instead. A display remembers its last solid mode across restarts.
 
 ## Display geometry
 
@@ -292,7 +292,7 @@ With the virtual demo running, send these requests once in order. Devices and di
 
 Substitute the returned `display_id` for `{id}` in `POST /api/displays/{id}/live/command`. Send `{"effect":"3D: Double Helix"}` to animate 49 pixels. Send `{"stop_effect":true}` to the same endpoint to stop.
 
-Deleting an assembled display keeps the strands. Deleting a device removes it from assemblies and drops any that become empty. Devices listed in startup configuration return on the next launch. See [editable settings](PYTHON.md#devices-and-groups).
+Deleting an assembled display keeps the strands. Deleting a device removes it from assemblies and drops any that become empty. Devices listed in startup configuration return on the next launch. See [editable settings](PYTHON.md#devices-and-displays).
 
 ## Sendspin
 
@@ -322,13 +322,13 @@ The HTTP host starts the [Home Assistant speech adapter](../govee_h6870/bridges/
 
 `POST /api/speech/say` accepts a message of up to 800 characters. Supply `media_player_entity_id` and `tts_entity_id` on first use. The optional `announcement_volume` (0–100) applies only to a Music Assistant announcement. The adapter saves the speaker, voice, mood and `use_pre_announce` setting. Use a boolean for the chime setting. A missing or null value keeps the saved choice. Messages, volume and credentials stay out of the preferences file.
 
-For `/api/speech/say`, pass the full live display ID as `target_id`. A bare group ID takes precedence over a device ID for compatibility. An unknown explicit target returns HTTP 404 before playback. An empty selection uses the first group, then the first device, or plays audio alone if the inventory is empty. After Music Assistant finishes, the server allows 1.2 seconds of trailing audio before releasing the matching override. The `tts.speak` fallback leaves it active until expiry.
+For `/api/speech/say`, pass the full live display ID as `target_id`. An unknown explicit target returns HTTP 404 before playback. An empty selection uses the first assembled display, then the first device, or plays audio alone if the inventory is empty. After Music Assistant finishes, the server allows 1.2 seconds of trailing audio before releasing the matching override. The `tts.speak` fallback leaves it active until expiry.
 
 The speech adapter uses `tts.speak` when the TTS service supplies no audio URL or the URL or Music Assistant request returns HTTP 400 or 404. A timeout, lost connection, redirect, permission failure or server error returns HTTP 502 to the caller. Check whether the speaker already played the announcement before trying again.
 
 ## Command delivery
 
-After validation, a controller write can still fail. A strand I/O failure or incomplete group command returns HTTP 502. A group error includes an `error` message and a `members` object. WebSocket clients receive the same member lists with `type` set to `error`, a `message` and the `group_id`.
+After validation, a controller write can still fail. A strand I/O failure or incomplete display command returns HTTP 502. A display error includes an `error` message and a `members` object. WebSocket clients receive the same member lists with `type` set to `error`, a `message` and the `display_id`.
 
 ```json
 {
@@ -337,19 +337,19 @@ After validation, a controller write can still fail. A strand I/O failure or inc
 }
 ```
 
-The lists follow group order. A completed member command counts as `succeeded`, an exception or timeout as `failed`, and a missing or closed member as `skipped`. A timeout can leave a write in progress. UDP sends have no delivery acknowledgement. Consult `reported_state` for the latest readback.
+The lists follow display member order. A completed member command counts as `succeeded`, an exception or timeout as `failed`, and a missing or closed member as `skipped`. A timeout can leave a write in progress. UDP sends have no delivery acknowledgement. Consult `reported_state` for the latest readback.
 
-Successful members keep their changes. After a partial strand write the engine publishes the completed changes and schedules a readback. The browser restores controls from the latest snapshot on rejection and keeps errors scoped to the selected target. If all members fail or are skipped, the engine does not start a replacement stream or adopt the requested lighting mode. Group preferences such as speed and palette can still change. Stream frame failures after startup use the [stream diagnostics](ARCHITECTURE.md#stream-failures).
+Successful members keep their changes. After a partial strand write the engine publishes the completed changes and schedules a readback. The browser restores controls from the latest snapshot on rejection and keeps errors scoped to the selected target. If all members fail or are skipped, the engine does not start a replacement stream or adopt the requested lighting mode. Display preferences such as speed and palette can still change. Stream frame failures after startup use the [stream diagnostics](ARCHITECTURE.md#stream-failures).
 
 A missing target returns HTTP 404. During shutdown the server can return HTTP 503 even if a write already completed. Refresh the inventory before retrying. For a physical strand, compare `last_seen` and `reported_state` with the requested settings. See [readback and recovery](ARCHITECTURE.md#state-updates).
 
 ## WebSocket events
 
-Use `GET /api/info?inventory=displays` and `WS /ws?inventory=displays` for direct control. Both snapshots provide a single `live_displays` array. Each row carries the full `id` for commands, a `local_id` for hardware or legacy references, and a `kind` of `device` or `assembly`. The live command and speech endpoints return the same row shape under `display`. Fixed layouts and spaces use the playback API.
+Use `GET /api/info` and `WS /ws` for direct control. Both snapshots provide a single `live_displays` array. Each row carries the full `id` for commands, a `local_id` for hardware or legacy references, and a `kind` of `device` or `assembly`. The live command and speech endpoints return the same row shape under `display`. Fixed layouts and spaces use the playback API.
 
 Replace the full inventory on each snapshot. For a `live_display_update`, upsert the `display` by full ID. For a `live_displays_update`, replace just the rows of the specified `scope` (device or assembly) with `live_displays`, even when empty. A `displays_update` still indicates a layout revision change.
 
-Connect to `ws://127.0.0.1:8099/ws?inventory=displays` for the virtual demo. After the initial snapshot, send a JSON text message to change brightness.
+Connect to `ws://127.0.0.1:8099/ws` for the virtual demo. After the initial snapshot, send a JSON text message to change brightness.
 
 ```json
 {"type":"display_command","display_id":"device:desk","data":{"brightness":47}}
@@ -357,6 +357,6 @@ Connect to `ws://127.0.0.1:8099/ws?inventory=displays` for the virtual demo. Aft
 
 Watch for state updates or an `error` message. There is no separate success acknowledgement. Send `{"type":"ping"}` for a `pong` reply.
 
-`/ws` consumes the [same state subscription](PYTHON.md#subscribe-to-state-updates) as Python clients. The server sends a full `snapshot` on connect and again if the client falls behind. Each snapshot includes the current scene and preset lists and bridge status. Clients should replace their previous view when they receive a snapshot. The server serializes pushes and command replies on each connection. During shutdown it closes all three WebSocket endpoints before waiting for handlers to exit. Without the inventory query, older clients still receive separate device and group lists. Legacy incremental events include `device_update`, `presets_update`, `sendspin_status`, and `wled_status`. Clients can send a `command` message with `device_id` and `data`, or a `group_command` with `group_id` and `data`. See [websockets.py](../apps/server/src/server/websockets.py) for payloads.
+`/ws` consumes the [same state subscription](PYTHON.md#subscribe-to-state-updates) as Python clients. The server sends a full `snapshot` on connect and again if the client falls behind. Each snapshot includes the current scene and preset lists and bridge status. Clients should replace their previous view when they receive a snapshot. The server serializes pushes and command replies on each connection. During shutdown it closes all three WebSocket endpoints before waiting for handlers to exit. Use `display_command` for all live displays. The `command` message with `device_id` addresses a single hardware device.
 
 Standalone hosts can call `attach_websockets()` without installing the server middleware. All three routes return HTTP 503 with a JSON error if the engine has stopped or that host is shutting down. If shutdown overlaps the upgrade, the host closes the connection with code 1001 (Going Away). Each host closes only its own connections, so other hosts can continue using the shared engine.

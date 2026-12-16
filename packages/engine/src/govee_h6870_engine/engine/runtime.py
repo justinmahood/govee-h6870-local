@@ -22,6 +22,7 @@ from .animations import EffectStyle
 from .commands import display_command
 from .config import EngineConfig
 from .designer import DEFAULT_PREVIEW_PIXELS, DesignerSession, LiveAudio
+from .events import live_display
 from .device_manager import DeviceManager, ManagedDevice
 from .display_assembly import validate_assembly_fields
 from .displays import DisplayPlan, DisplayStore
@@ -79,8 +80,7 @@ def _finite_number(value: Any, field: str) -> float:
 class EngineSnapshot(TypedDict):
     """Detached target state in the current inventory order."""
 
-    devices: list[dict[str, Any]]
-    groups: list[dict[str, Any]]
+    live_displays: list[dict[str, Any]]
 
 
 class SceneCatalogSnapshot(TypedDict):
@@ -211,9 +211,7 @@ class RuntimeTarget:
     async def inventory(self) -> list[dict[str, Any]]:
         """List targets of the same kind while this registration is still current."""
         def read(_manager: DeviceManager) -> list[dict[str, Any]]:
-            if isinstance(self._target, ManagedDisplay):
-                return self._engine._snapshot(devices=False)["groups"]
-            return self._engine._snapshot(groups=False)["devices"]
+            return self._engine._states(assembled=isinstance(self._target, ManagedDisplay))
 
         return await self._with_inventory(read)
 
@@ -493,21 +491,24 @@ class EngineRuntime:
         ))
         return MappingProxyType({target.display_id: target for target in targets})
 
-    def _snapshot(self, *, devices: bool = True, groups: bool = True) -> EngineSnapshot:
-        def state(target: ManagedDevice | ManagedDisplay) -> dict[str, Any]:
-            with target._state_lock:
-                return deepcopy(target.to_dict())
-
-        # Keep membership stable across both lists. Take just one target
-        # lock at a time so a display can dispatch commands to its members.
+    def _states(self, *, assembled: bool) -> list[dict[str, Any]]:
+        """Take one target lock at a time while membership stays fixed."""
         with self.manager._state_lock:
-            return {
-                "devices": [state(d) for d in self.manager.ordered_devices()] if devices else [],
-                "groups": [state(g) for g in self.manager.ordered_displays()] if groups else [],
-            }
+            targets = self.manager.ordered_displays() if assembled else self.manager.ordered_devices()
+            states = []
+            for target in targets:
+                with target._state_lock:
+                    states.append(deepcopy(target.to_dict()))
+            return states
+
+    def _snapshot(self) -> EngineSnapshot:
+        with self.manager._state_lock:
+            return {"live_displays": [
+                live_display(row) for assembled in (False, True) for row in self._states(assembled=assembled)
+            ]}
 
     async def snapshot(self) -> EngineSnapshot:
-        """Read both inventories without polling hardware or blocking the loop."""
+        """Read the live display inventory without polling hardware or blocking the loop."""
         return await self._call(self._snapshot)
 
     async def control_snapshot(self) -> ControlSnapshot:
@@ -536,11 +537,7 @@ class EngineRuntime:
 
     async def list_devices(self) -> list[dict[str, Any]]:
         """Read detached device state without waiting on display commands."""
-        return (await self._call(lambda: self._snapshot(groups=False)))["devices"]
-
-    async def list_groups(self) -> list[dict[str, Any]]:
-        """Read detached group state without copying individual devices."""
-        return (await self._call(lambda: self._snapshot(devices=False)))["groups"]
+        return await self._call(lambda: self._states(assembled=False))
 
     def publish_bridge_status(self, name: str, status: dict[str, Any]) -> None:
         """Post a public status change from the engine loop or a bridge worker.

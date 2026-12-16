@@ -262,7 +262,7 @@ class TestVirtualInventory(unittest.TestCase):
                     self.start([physical, {**seed, **invalid}])
         for bad in ({"ip": ["192.0.2.2"]}, {"ip": "invalid"}, {"ip": "192.0.2.2", "device_id": []},
                     {"driver": "h6870", "ip": "192.0.2.2", "pixel_count": 37},
-                    {**self.demo, "device_id": "group_tree"}, {**self.demo, "device_id": "灯"}):
+                    {**self.demo, "device_id": "_tree"}, {**self.demo, "device_id": "灯"}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 self.start([physical, bad])
         for pair in ([{**physical, "device_id": "demo"}, self.demo],

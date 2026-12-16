@@ -431,7 +431,7 @@ class TestCommands(unittest.TestCase):
                 ):
                     self.left.apply_command({"brightness": 57, **cmd})
                 self.assertFalse(worker.is_alive())
-                state = publish.call_args.args[1]["device"]
+                state = publish.call_args.args[1]["display"]
                 self.assertEqual((state["mode"], state["effect"]), ("color", ""))
                 self.assertEqual(state["brightness"], 57)
 
@@ -461,7 +461,7 @@ class TestCommands(unittest.TestCase):
         self.assertEqual(caught.exception.members, {
             "succeeded": [self.right.id], "failed": [self.left.id], "skipped": [],
         })
-        self.assertTrue(any(c.args[0] == "group_update" and c.args[1]["group"]["mode"] == "stream"
+        self.assertTrue(any(c.args[0] == "live_display_update" and c.args[1]["display"]["mode"] == "stream"
                             for c in publish.call_args_list))
         self.assertTrue(wrote.wait(2))
         self.assertTrue(self.group._stream_thread.is_alive())

@@ -40,17 +40,17 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                 factory.assert_called_once()
                 self.assertEqual(factory.call_args.args[0].options, {"pins": [4]})
                 info = await (await client.get("/api/info")).json()
-                device, = info["devices"]
+                device, = info["live_displays"]
                 self.assertEqual((device["driver"], device["capabilities"]["pixel_count"]), ("panel", 7))
                 self.assertNotIn("options", device)
                 self.assertEqual(info["scene_count"], 0)
                 async with client.ws_connect("/ws") as ws:
-                    self.assertEqual((await ws.receive_json())["devices"], [device])
+                    self.assertEqual((await ws.receive_json())["live_displays"], [device])
                     response = await client.post("/api/devices/wall/command", json={
                         "on": True, "rgb": [10, 20, 30], "brightness": 100,
                     })
                     self.assertEqual(response.status, 200)
-                    self.assertEqual((await ws.receive_json(timeout=3))["device"]["rgb"], [10, 20, 30])
+                    self.assertEqual((await ws.receive_json(timeout=3))["display"]["rgb"], [10, 20, 30])
                     self.assertEqual(output.last_frame, ((10, 20, 30),) * 7)
                 close.assert_not_called()
             close.assert_called_once()
@@ -124,12 +124,12 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             for target_id in ("device:a", "missing"):
                 self.assertEqual((await client.put(f"{path}/{target_id}", json=fresh_assembly)).status, 404)
             self.assertEqual((await client.put(f"{path}/{fixed_id}", json=fresh_assembly)).status, 400)
-            legacy, = (await (await client.get("/api/groups")).json())["groups"]
-            self.assertEqual(legacy["name"], "Pine")
-            self.assertEqual("assembly:" + legacy["id"], catalog["display_id"])
+            self.assertEqual((await client.get("/api/groups")).status, 404)
+            self.assertEqual(fixed["displays"][0]["name"], "Pine")
+            self.assertEqual(fixed["displays"][0]["id"], catalog["display_id"])
             removed = await client.delete(url, json={"revision": fixed["revision"]})
             self.assertEqual([d["id"] for d in (await removed.json())["displays"]], [fixed_id])
-            self.assertEqual((await (await client.get("/api/groups")).json())["groups"], [])
+            self.assertEqual((await client.post("/api/groups", json={})).status, 404)
 
     async def test_live_control_uses_exact_display_ids_including_when_local_names_collide(self):
         self.registry = DriverRegistry(builtins=("virtual",))
@@ -164,7 +164,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual((await client.post(base + "/speech/arm", json={})).status, 404)
             self.assertTrue((await engine.devices["tree"].snapshot())["on"])
 
-    async def test_live_inventory_and_legacy_clients_share_the_same_updates(self):
+    async def test_display_inventory_updates_across_two_clients(self):
         async def receive(ws, kind):
             for _ in range(20):
                 event = await ws.receive_json(timeout=2)
@@ -174,11 +174,11 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
 
         self.registry = DriverRegistry(builtins=("virtual",))
         self.config.devices = [{"driver": "virtual", "device_id": k, "pixel_count": 3} for k in ("a", "b")]
-        async with self.client() as client, client.ws_connect("/ws") as old, client.ws_connect(
-            "/ws?inventory=displays"
+        async with self.client() as client, client.ws_connect("/ws") as peer, client.ws_connect(
+            "/ws"
         ) as live:
             engine = client.app[KEY_RUNTIME]
-            self.assertIn("groups", await old.receive_json())
+            self.assertNotIn("groups", await peer.receive_json())
             snapshot = await live.receive_json()
             self.assertNotIn("devices", snapshot)
             self.assertNotIn("groups", snapshot)
@@ -187,13 +187,13 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             change = await receive(live, "live_displays_update")
             self.assertEqual(change["scope"], "assembly")
             self.assertEqual([d["id"] for d in change["live_displays"]], [tree.display_id])
-            self.assertEqual((await receive(old, "groups_update"))["groups"][0]["id"], "tree")
-            info = await (await client.get("/api/info?inventory=displays")).json()
+            self.assertEqual(await receive(peer, "live_displays_update"), change)
+            info = await (await client.get("/api/info")).json()
             self.assertNotIn("groups", info)
             self.assertEqual([d["id"] for d in info["live_displays"] if d["kind"] == "assembly"], [tree.display_id])
             command = {"type": "display_command", "display_id": tree.display_id, "data": {"on": True}}
             await live.send_json(command)
-            self.assertTrue((await receive(old, "group_update"))["group"]["on"])
+            self.assertTrue((await receive(peer, "live_display_update"))["display"]["on"])
             row = (await receive(live, "live_display_update"))["display"]
             self.assertIn(row["id"], {tree.display_id, "device:a", "device:b"})
             self.assertTrue(row["on"])
@@ -240,7 +240,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(len(clip), 4 * created["preview_fps"] * 3)
             self.assertNotEqual(clip[:3], clip[-3:])
             self.assertEqual((await client.get(url + "/preview", params={**params, "effect": "bad"})).status, 400)
-            self.assertFalse((await (await client.get("/api/info")).json())["devices"][0]["on"])
+            self.assertFalse((await (await client.get("/api/info")).json())["live_displays"][0]["on"])
             self.assertEqual((await client.put(url, json=request)).status, 409)
             request.update(revision=created["revision"], name="Lamp")
             self.assertEqual((await client.post(path, json=request)).status, 400)
@@ -475,7 +475,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(len(rendered), len(clip))
                 if effect == request["effect"]:
                     self.assertEqual(rendered, clip)
-            self.assertFalse(any(d["on"] for d in (await (await client.get("/api/info")).json())["devices"]))
+            self.assertFalse(any(d["on"] for d in (await (await client.get("/api/info")).json())["live_displays"]))
 
     async def test_display_preview_play_and_stop_use_only_the_display_revision(self):
         self.registry = DriverRegistry(builtins=("virtual",))

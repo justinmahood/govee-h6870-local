@@ -134,7 +134,7 @@ Other drivers supply the layout in `DeviceCapabilities(display_layout=...,
 pixel_count=...)`. The driver provides it again at startup. A saved camera
 map on a calibration-capable driver takes priority. Clearing that map
 restores the driver's positions. Snapshots expose `display_type` and the
-map endpoint returns coordinates. Groups compose these same points and
+map endpoint returns coordinates. Displays compose these same points and
 preserve the frame ranges of the members.
 
 ## Camera support
@@ -145,7 +145,7 @@ Import both types from `govee_h6870_engine`. Implement `prepare_calibration`
 and `write_calibration` to display raw scan frames before reversal. For paired
 LEDs, supply one tuple of logical indices per address. For example,
 `CalibrationLayout(3, ((0, 1), (2,)))` describes two addresses lighting three LEDs.
-Groups can combine different layouts and lengths.
+Displays can combine different layouts and lengths.
 
 ## Network inputs and HTTP
 
