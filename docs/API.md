@@ -132,7 +132,7 @@ To identify a light on an idle device with editable positions, post `{"revision"
 
 Use `items` to build a picker. Each entry includes `id`, `name`, geometry `kind`, sample `count`, `source` (device, assembly or saved), `automatic`, ordered `device_ids`, a `missing` count and conflicting display IDs in `conflicts`. The `complete` flag means the display covers every output on the devices it uses. Automatic music requires complete coverage across its selection and permission from each device.
 
-Show `primary` entries first. An assembled display takes precedence over an exact copy and its individual devices. A complete saved layout can also stand in for its devices. Keep the other entries available, especially when editing a space. Always resolve saved references by ID, even when the display is secondary. The three detailed arrays remain available for editing geometry.
+Show `primary` entries first. An assembled display takes precedence over an exact copy and its individual devices. A complete saved layout can also stand in for its devices. Keep the other entries available, especially when editing a space. Always resolve saved references by ID, even when the display is secondary. The two detailed arrays remain available for editing geometry.
 
 Create with `POST /api/displays`. The request below uses placeholders for the catalog revision and one opaque output ID. Take both from the same catalog.
 

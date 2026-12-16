@@ -1964,42 +1964,60 @@ class DeviceManager:
             _LOGGER.warning("Cannot load displays: %s", exc)
             return
         membership = "member_ids" if catalog.legacy else "device_ids"
-        for row in catalog.assemblies:
-            if not isinstance(row, dict):
-                continue
-            gid = slugify_id(str(row.get("id") or row.get("name") or ""))
-            while gid != (normalized := slugify_id(gid)):
-                gid = normalized
-            if not gid or "assembly:" + gid in self.displays:
-                continue
-            name = str(row.get("name") or "").strip()[:80] or gid
-            if not isinstance(row.get(membership), list):
-                _LOGGER.warning("Skipping display %s with malformed member IDs", gid)
-                continue
-            members = list(dict.fromkeys(m for m in row[membership] if isinstance(m, str) and m))
-            if not members:
-                continue
-            import_display_map(self.data_dir, gid, self.devices)
-            display = ManagedDisplay(
-                gid,
-                name,
-                members,
-                manager=self,
-                catalog=self.catalog,
-                preset_store=self.preset_store,
-                data_dir=self.data_dir,
-                on_change=self._broadcast_display,
-                on_runtime_change=self._publish_display,
-                arrangement=str(row.get("arrangement") or "stacked"),
-                offsets=row.get("offsets") if isinstance(row.get("offsets"), dict) else None,
-                state=row.get("state") if isinstance(row.get("state"), dict) else None,
-            )
-            self.displays[display.display_id] = display
-            # Failed startup must still close every display constructed so far.
-            self._display_order = (*self._display_order, display)
+        staged_maps: list[tuple[Path, Path]] = []
+        try:
+            for row in catalog.assemblies:
+                if not isinstance(row, dict):
+                    continue
+                gid = slugify_id(str(row.get("id") or row.get("name") or ""))
+                while gid != (normalized := slugify_id(gid)):
+                    gid = normalized
+                if not gid or "assembly:" + gid in self.displays:
+                    continue
+                name = str(row.get("name") or "").strip()[:80] or gid
+                if not isinstance(row.get(membership), list):
+                    _LOGGER.warning("Skipping display %s with malformed member IDs", gid)
+                    continue
+                members = list(dict.fromkeys(m for m in row[membership] if isinstance(m, str) and m))
+                if not members:
+                    continue
+                staged_maps.extend(
+                    import_display_map(self.data_dir, gid, self.devices, keep_source=catalog.legacy)
+                )
+                display = ManagedDisplay(
+                    gid,
+                    name,
+                    members,
+                    manager=self,
+                    catalog=self.catalog,
+                    preset_store=self.preset_store,
+                    data_dir=self.data_dir,
+                    on_change=self._broadcast_display,
+                    on_runtime_change=self._publish_display,
+                    arrangement=str(row.get("arrangement") or "stacked"),
+                    offsets=row.get("offsets") if isinstance(row.get("offsets"), dict) else None,
+                    state=row.get("state") if isinstance(row.get("state"), dict) else None,
+                )
+                self.displays[display.display_id] = display
+                # Failed startup must still close every display constructed so far.
+                self._display_order = (*self._display_order, display)
 
+            if catalog.legacy:
+                self._save_displays()
+        except BaseException:
+            if catalog.legacy:
+                for _, new in staged_maps:
+                    try:
+                        new.unlink(missing_ok=True)
+                    except OSError:
+                        pass
+            raise
         if catalog.legacy:
-            self._save_displays()
+            for old, _ in staged_maps:
+                try:
+                    old.unlink(missing_ok=True)
+                except OSError as exc:
+                    _LOGGER.warning("Cannot remove migrated camera map %s: %s", old, exc)
 
     @serialized
     def register_display(

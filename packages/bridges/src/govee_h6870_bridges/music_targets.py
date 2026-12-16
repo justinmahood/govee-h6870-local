@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterable
 from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass
 from hashlib import sha256
@@ -71,17 +72,9 @@ class SendspinTargets:
             raise OSError("Invalid Sendspin settings")
         return values
 
-    def _import_destinations(self, rows: dict) -> dict:
+    def _import_destinations(self, rows: dict, assembly_ids: Iterable[str] = ()) -> dict:
         """Move each old pairing directory once, before opening any listeners."""
         prefs = self._read()
-        for key in rows:
-            if not key.startswith("assembly:"):
-                continue
-            old = "group:" + key.removeprefix("assembly:")
-            source = self._root / sha256(old.encode()).hexdigest()
-            target = self._root / sha256(key.encode()).hexdigest()
-            if source.is_dir() and not target.exists():
-                source.rename(target)
 
         def canonical(key: str) -> str:
             return "assembly:" + key.removeprefix("group:") if key.startswith("group:") else key
@@ -93,6 +86,18 @@ class SendspinTargets:
             if canonical(key) in imported:
                 raise OSError("Conflicting Sendspin display settings")
             imported[canonical(key)] = values
+
+        candidates = {
+            key for key in (*rows, *imported, *assembly_ids)
+            if isinstance(key, str) and key.startswith("assembly:")
+        }
+        for key in sorted(candidates):
+            old = "group:" + key.removeprefix("assembly:")
+            source = self._root / sha256(old.encode()).hexdigest()
+            target = self._root / sha256(key.encode()).hexdigest()
+            if source.is_dir() and not target.exists():
+                source.rename(target)
+
         if imported != prefs:
             atomic_write_json(self._file, imported)
         return imported
@@ -157,7 +162,8 @@ class SendspinTargets:
         if self._imported:
             prefs = await asyncio.to_thread(self._read)
         else:
-            prefs = await asyncio.to_thread(self._import_destinations, rows)
+            loaded_assemblies = [key for key in self._runtime.live_displays if key.startswith("assembly:")]
+            prefs = await asyncio.to_thread(self._import_destinations, rows, loaded_assemblies)
             self._imported = True
         fingerprint = sha256(json.dumps([data["revision"], prefs], sort_keys=True).encode()).hexdigest()
         if change is not None:

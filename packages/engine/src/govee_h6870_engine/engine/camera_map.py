@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from collections.abc import Container
 from copy import deepcopy
+import json
+import logging
 import math
+import os
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -12,8 +15,9 @@ from .._legacy_calibration import LEGACY_LAYOUT
 from ..devices import CalibrationLayout
 from ..rendering import Point3D
 from ..rendering.geometry import pixel_spans
+from .config import atomic_write_bytes
 
-
+_LOGGER = logging.getLogger(__name__)
 _METADATA_KEYS = ("saved_at", "captures_used", "stats", "cameras", "method")
 
 
@@ -21,18 +25,45 @@ class CalibrationConflictError(ValueError):
     """The target layout or current control lease prevents calibration."""
 
 
-def import_display_map(directory: Path, local_id: str, device_ids: Container[str]) -> None:
-    """Move a previous installation's camera map and replay into the display directory."""
+def import_display_map(
+    directory: Path, local_id: str, device_ids: Container[str], *, keep_source: bool = False,
+) -> list[tuple[Path, Path]]:
+    """Copy a previous installation's camera map and replay into the display directory."""
     # The former map prefix is now also valid in a physical device ID.
-    old_id = "group_" + local_id
+    old_id = f"group_{local_id}"
     if old_id in device_ids:
-        return
+        return []
     source = directory / f"map_{old_id}.json"
     target = directory / "display_maps" / f"map_{local_id}.json"
+    migrated: list[tuple[Path, Path]] = []
     for old, new in ((source, target), (replay_path(source), replay_path(target))):
-        if old.is_file() and not new.exists():
-            new.parent.mkdir(parents=True, exist_ok=True)
-            old.rename(new)
+        try:
+            if old.is_symlink() or not old.is_file() or os.path.lexists(new):
+                continue
+            raw = old.read_bytes()
+        except OSError as exc:
+            _LOGGER.warning("Cannot import camera map %s: %s", old, exc)
+            continue
+        try:
+            data = json.loads(raw)
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            data = None
+        if isinstance(data, dict) and (
+            data.get("device_id") == old_id or data.get("member_ids") == [old_id]
+        ):
+            continue
+        try:
+            atomic_write_bytes(new, raw)
+        except OSError as exc:
+            _LOGGER.warning("Cannot import camera map %s: %s", old, exc)
+            continue
+        if not keep_source:
+            try:
+                old.unlink(missing_ok=True)
+            except OSError as exc:
+                _LOGGER.warning("Cannot remove migrated camera map %s: %s", old, exc)
+        migrated.append((old, new))
+    return migrated
 
 
 def replay_path(map_file: Path) -> Path:
