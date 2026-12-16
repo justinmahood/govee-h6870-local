@@ -748,17 +748,25 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
         for dev in mgr.ordered_devices():
             self.assertNotEqual(dev._owner, display_id)
 
-        # Stale _broadcast_display after delete must not emit zombie live_display_update
-        mgr._broadcast_display(display)
-        seen_zombie = False
-        for _ in range(5):
-            try:
-                ev = await asyncio.wait_for(ws.receive_json(), timeout=0.15)
-            except asyncio.TimeoutError:
-                break
-            if ev.get("type") == "live_display_update" and (ev.get("display") or {}).get("id") == display_id:
-                seen_zombie = True
-        self.assertFalse(seen_zombie, "Deleted display resurrected via live_display_update")
+        # A Designer member update queued before deletion is legitimate. Confirm
+        # the removal actually reached the client before testing stale delivery.
+        async with asyncio.timeout(2):
+            while True:
+                ev = await ws.receive_json()
+                if ev["type"] == "live_displays_update" and ev["scope"] == "assembly":
+                    self.assertNotIn(display_id, [row["id"] for row in ev["live_displays"]])
+                    break
+            mgr._broadcast_display(display)
+            display.member_changed(d0)
+            display.publish_member_changes()
+            # A marker on the same event queue drains all preceding callbacks.
+            mgr.broadcast("wled_status", {"wled": {"marker": "after-removal"}})
+            while True:
+                ev = await ws.receive_json()
+                if ev.get("wled", {}).get("marker") == "after-removal":
+                    break
+                if ev["type"] == "live_display_update":
+                    self.assertNotEqual(ev["display"]["id"], display_id, "Deleted display resurrected")
         await ws.close()
 
     async def test_ha_external_prefix_and_service_display_targeting(self) -> None:

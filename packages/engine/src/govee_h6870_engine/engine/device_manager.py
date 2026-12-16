@@ -1632,6 +1632,9 @@ class DeviceManager:
         if self.devices.get(dev.id) is not dev:
             return
         self.broadcast("live_display_update", {"display": live_display(dev.to_dict())})
+        if self._streams or self._subscribers:
+            for display in self._display_order:
+                display.member_changed(dev.id)
 
     def _broadcast_display(self, display: ManagedDisplay) -> None:
         if self.displays.get(display.display_id) is not display:
@@ -1644,6 +1647,7 @@ class DeviceManager:
 
     def _publish_display(self, display: ManagedDisplay) -> None:
         if display.live and self.displays.get(display.display_id) is display:
+            display._members_changed.clear()
             self.broadcast("live_display_update", {"display": live_display(display.to_dict())})
 
     def publish_inventory(self, scope: str, rows: list[dict[str, Any]]) -> None:
@@ -1831,6 +1835,8 @@ class DeviceManager:
                             if persist:
                                 self._save_inventory(self._inventory, updated=existing, hardware_id=cfg.hardware_id)
                             existing.hardware_id = cfg.hardware_id
+                            # Discovery can change stable output IDs without replacing a device.
+                            self._rebind_output_maps(changed_id=existing.id)
                         return existing
                     if persist:
                         self._save_inventory(self._inventory, updated=existing, ip=cfg.ip)
@@ -1880,7 +1886,7 @@ class DeviceManager:
             close_after_failure(dev.close, exc)
             raise
         self._broadcast_device(dev)
-        self._rebind_missing_outputs()
+        self._rebind_output_maps()
         _LOGGER.info("Registered %s (%s, id=%s)", dev.name, dev.ip or dev.driver_type, dev.id)
         return dev
 
@@ -1983,8 +1989,9 @@ class DeviceManager:
         return {d.id: physical_outputs(d) for d in self._inventory if d.id != excluding}
 
     @serialized
-    def _rebind_missing_outputs(self) -> None:
-        pending = [d for d in self._display_order if d.definition.missing]
+    def _rebind_output_maps(self, *, changed_id: str | None = None) -> None:
+        pending = [d for d in self._display_order if d.definition.output_map is not None
+                   and (d.definition.missing or changed_id in d.definition.device_ids)]
         if not pending:
             return
         outputs = self.output_index()
@@ -1996,7 +2003,9 @@ class DeviceManager:
                     continue
                 new = DisplayDefinition.bind(display.name, geometry, outputs)
                 if new != display.definition:
-                    display.commit_edit(display.plan_definition(new))
+                    edit = display.plan_definition(new)
+                    display.commit_edit(edit)
+                    display.finish_edit(edit)
                     changed = True
         if changed:
             self.publish_inventory("assembly", self.assembly_states())

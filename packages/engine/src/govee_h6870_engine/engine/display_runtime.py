@@ -145,6 +145,9 @@ class ManagedDisplay:
         self.map_file = _map_file(manager, local_id)
         self.definition = definition
         self.binding_epoch = 0
+        # Member writers can run in parallel while the display lock is held.
+        # Signal a refresh without entering that lock or doing controller I/O.
+        self._members_changed = threading.Event()
         self._state_lock = threading.RLock()
         self._closed: bool = False
         self._stream_thread: threading.Thread | None = None
@@ -1225,6 +1228,43 @@ class ManagedDisplay:
             },
         }
 
+    def member_changed(self, device_id: str) -> None:
+        if self.live and device_id in self.definition.device_ids:
+            self._members_changed.set()
+
+    def needs_member_refresh(self) -> bool:
+        return self._members_changed.is_set()
+
+    def publish_member_changes(self) -> None:
+        # Coalesce a burst of device events. Never wait behind a display
+        # command, which already publishes its own final snapshot.
+        if not self._state_lock.acquire(blocking=False):
+            return
+        try:
+            if self.live and not self._closed and self._members_changed.is_set():
+                self._on_runtime_change(self)
+        finally:
+            self._state_lock.release()
+
+    @staticmethod
+    def light_state(devices: list[ManagedDevice]) -> dict[str, Any]:
+        """Summarize the same cached levels as the phone controls, once per device."""
+        if not devices:
+            return {}
+        powered = sum(d.on for d in devices)
+        levels = [d.brightness for d in devices]
+        colors = {(None, d.kelvin) if d.mode == "white" else (tuple(d.rgb), None) for d in devices}
+        rgb, kelvin = next(iter(colors)) if len(colors) == 1 else (None, None)
+        return {
+            "on": powered > 0,
+            "mixed_power": 0 < powered < len(devices),
+            "brightness": int(sum(levels) / len(levels) + 0.5),
+            "mixed_brightness": len(set(levels)) > 1,
+            "rgb": list(rgb) if rgb is not None else None,
+            "kelvin": kelvin,
+            "mixed_color": len(colors) > 1,
+        }
+
     def to_dict(self) -> dict[str, Any]:
         with self._geometry_lock:
             assembly = self.definition
@@ -1244,6 +1284,7 @@ class ManagedDisplay:
             "display_id": self.display_id,
             "kind": "assembly",
             "geometry_source": "outputs" if assembly.output_map else "devices",
+            "light_state": self.light_state(devs),
             "capabilities": capabilities.to_dict() if capabilities else None,
             "member_ids": member_ids,
             "member_names": [d.name for d in devs],

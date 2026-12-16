@@ -391,7 +391,10 @@ class TestMultiStrandServer(AioHTTPTestCase):
         self.app[KEY_SENDSPIN].pairing_token = "private-token"
         expected = await engine.snapshot()
         response = await self.client.get("/api/devices")
-        self.assertEqual(await response.json(), {"devices": await engine.list_devices()})
+        self.assertEqual(await response.json(), {
+            "devices": await engine.list_devices(),
+            "display_states": {room.display_id: (await room.snapshot())["light_state"]},
+        })
         info = await (await self.client.get("/api/info")).json()
         async with self.client.ws_connect("/ws") as ws:
             snapshot = await ws.receive_json(timeout=2)

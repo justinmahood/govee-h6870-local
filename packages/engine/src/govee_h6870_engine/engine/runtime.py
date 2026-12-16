@@ -545,6 +545,19 @@ class EngineRuntime:
         """Read detached device state without waiting on display commands."""
         return await self._call(lambda: self._states(assembled=False))
 
+    async def light_inventory(self) -> dict[str, Any]:
+        """Small polling snapshot for controls. Keep layouts and effect catalogs out."""
+        def read() -> dict[str, Any]:
+            with self.manager._state_lock:
+                return {
+                    "devices": self._states(assembled=False),
+                    "display_states": {
+                        d.display_id: d.light_state(d.members()) for d in self.manager.ordered_displays()
+                    },
+                }
+
+        return await self._call(read)
+
     def publish_bridge_status(self, name: str, status: dict[str, Any]) -> None:
         """Post a public status change from the engine loop or a bridge worker.
 
@@ -676,7 +689,7 @@ class EngineRuntime:
     async def command_display(
         self, display_id: str, values: Mapping[str, Any], *, revision: str,
     ) -> dict[str, list[str]]:
-        """Apply one power, brightness or color change to a complete display."""
+        """Apply a single combined light command to a complete display."""
         return await self._command_selection(DisplaySelection(display_id), values, revision)
 
     async def command_space(

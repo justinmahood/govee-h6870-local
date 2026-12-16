@@ -112,7 +112,9 @@
 
   // Strand management and existing deep links still use local device IDs.
   function controlTarget(row) {
-    return row.kind === 'device' ? { ...row, id: row.local_id } : row;
+    if (row.kind === 'device') return { ...row, id: row.local_id };
+    const state = row.light_state;
+    return state ? { ...row, on: state.on, brightness: state.brightness } : row;
   }
 
   function liveId(target) {
@@ -1526,7 +1528,7 @@
         if (msg.version) engineInfo.version = msg.version;
         const liveRows = Array.isArray(msg.live_displays) ? msg.live_displays : [];
         devices = liveRows.filter(d => d && typeof d === 'object' && d.kind === 'device').map(controlTarget);
-        liveDisplays = liveRows.filter(d => d && typeof d === 'object' && d.kind === 'assembly');
+        liveDisplays = liveRows.filter(d => d && typeof d === 'object' && d.kind === 'assembly').map(controlTarget);
         inventoryReady = true;
         streamEffects = msg.stream_effects || [];
         musicVisualizers = msg.music_visualizers || [];
@@ -1569,7 +1571,7 @@
           devices = rows.map(controlTarget);
           renderStrandManagement(true);
         } else if (msg.scope === 'assembly') {
-          liveDisplays = rows;
+          liveDisplays = rows.map(controlTarget);
         } else {
           return;
         }

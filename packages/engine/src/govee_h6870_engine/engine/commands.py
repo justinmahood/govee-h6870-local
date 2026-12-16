@@ -67,16 +67,21 @@ def custom_color(value: Any) -> list[int]:
 
 def display_command(values: Any) -> dict[str, Any]:
     """The portable, whole-output subset shared by all display drivers."""
-    if isinstance(values, dict) and len(values) == 1:
-        if type(values.get("on")) is bool:
-            return {"on": values["on"]}
-        brightness = values.get("brightness")
-        if type(brightness) is int and 1 <= brightness <= 100:
-            return {"brightness": brightness}
-        rgb = values.get("rgb")
-        if isinstance(rgb, (list, tuple)) and all(type(c) is int for c in rgb):
-            return {"rgb": _rgb(rgb)}
-    raise ValueError("Choose one of on (boolean), brightness (1–100) or rgb (three bytes)")
+    if not isinstance(values, dict) or not values or values.keys() - {"on", "brightness", "rgb"}:
+        raise ValueError("Choose power, brightness or RGB")
+    if "on" in values and type(values["on"]) is not bool:
+        raise ValueError("Expected a boolean for on")
+    if values.get("on") is False and len(values) != 1:
+        raise ValueError("Send power off separately")
+    if "brightness" in values and (type(values["brightness"]) is not int or not 1 <= values["brightness"] <= 100):
+        raise ValueError("Expected brightness from 1 to 100")
+    command = values.copy()
+    if "rgb" in values:
+        rgb = values["rgb"]
+        if not isinstance(rgb, (list, tuple)) or not all(type(c) is int for c in rgb):
+            raise ValueError("Expected three integer RGB channels")
+        command["rgb"] = _rgb(rgb)
+    return command
 
 
 def normalize_command(

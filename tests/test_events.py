@@ -38,6 +38,34 @@ class TestRuntimeEvents(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await anext(events), {"type": "live_display_update", "display": live_display(await room.snapshot())})
         self.assertFalse(self.engine.manager._streams)
 
+    async def test_member_edits_update_both_display_geometries_without_overwriting_settings(self):
+        other = await self.engine.add_device({"driver": "virtual", "device_id": "side", "pixel_count": 1})
+        assembly = await self.engine.assemble_display(name="Tree", member_ids=["desk", "side"])
+        catalog = await self.engine.display_catalog()
+        row, = catalog["displays"]
+        saved = await self.engine.save_display(
+            {k: row[k] for k in ("name", "kind", "outputs", "points")}, revision=catalog["revision"],
+        )
+        key = saved["display_id"]
+        await self.engine.command_display(key, {"on": True, "brightness": 60, "rgb": [1, 2, 3]},
+                                          revision=saved["revision"])
+        before = (self.engine.manager.data_dir / "displays.json").read_bytes()
+        async with self.engine.events() as events, asyncio.timeout(3):
+            await anext(events)
+            await other.command({"brightness": 21})
+            await other.command({"on": False})
+            pending = {assembly.display_id, key}
+            while pending:
+                row = (await anext(events)).get("display", {})
+                if row.get("id") in pending and row["light_state"]["mixed_power"]:
+                    state = row["light_state"]
+                    self.assertTrue(state["on"])
+                    self.assertTrue(state["mixed_brightness"])
+                    self.assertEqual(state["brightness"], 41)
+                    pending.remove(row["id"])
+        self.assertEqual((self.engine.manager.data_dir / "displays.json").read_bytes(), before)
+        self.assertEqual((await self.engine.display_catalog())["revision"], saved["revision"])
+
     async def test_bridge_status_from_worker_is_detached_for_each_reader(self):
         legacy = self.engine.manager.subscribe()
         self.addCleanup(self.engine.manager.unsubscribe, legacy)

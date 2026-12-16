@@ -114,7 +114,7 @@ async def maintain_devices(
                 for devices in groups.values():
                     workers.create_task(poll_in_order(devices))
 
-    async def expire_display_speech() -> None:
+    async def maintain_displays() -> None:
         # Displays can be armed even if Sendspin never delivers a frame.
         while await delay(lease_interval):
             for display in manager.ordered_displays():
@@ -123,10 +123,12 @@ async def maintain_devices(
                 if manager.displays.get(display.display_id) is not display:
                     continue
                 try:
+                    if display.needs_member_refresh():
+                        await asyncio.to_thread(display.publish_member_changes)
                     if display.needs_speech_maintenance():
                         await asyncio.to_thread(display.prepare_speech)
                 except Exception:
-                    _LOGGER.exception("Speech expiry failed for display %s", display.id)
+                    _LOGGER.exception("Maintenance failed for display %s", display.id)
 
     def check_command(device: ManagedDevice, generation: int, last: bool) -> bool | None:
         settled = device.poll_status_once(after_command=True, final_attempt=last, expected_generation=generation)
@@ -179,7 +181,7 @@ async def maintain_devices(
         asyncio.create_task(expire_leases(), name="strand-leases"),
         asyncio.create_task(poll_status(follow=False), name="strand-status"),
         asyncio.create_task(poll_status(follow=True), name="external-status"),
-        asyncio.create_task(expire_display_speech(), name="display-speech"),
+        asyncio.create_task(maintain_displays(), name="display-maintenance"),
         asyncio.create_task(read_after_commands(), name="strand-command-readback"),
     )
     try:

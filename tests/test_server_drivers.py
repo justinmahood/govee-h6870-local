@@ -171,6 +171,9 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((live["id"], live["member_ids"]), (fixed["display_id"], ["tree"]))
             for field, value in payload.items():
                 self.assertEqual(live[field], value)
+            summary = await (await client.get("/api/devices")).json()
+            self.assertEqual(summary["display_states"][fixed["display_id"]], live["light_state"])
+            self.assertEqual(summary["display_states"][fixed["display_id"]]["brightness"], 42)
             partial = await engine.save_display(dict(name="Part", kind="point",
                 points=row["points"][:1], outputs=row["outputs"][:1]),
                 display_id=fixed["display_id"], revision=fixed["revision"])
@@ -337,13 +340,15 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             display = "/api/displays/device:left/command"
             rev = catalog["display_revision"]
             for bad in ({}, {"on": 1}, {"rgb": [1, False, 2]}, {"rgb": [12, 34, 256]}, {"brightness": 0},
-                        {"brightness": 1.2}, {"brightness": 101}, {"on": True, "brightness": 45},
+                        {"brightness": 1.2}, {"brightness": 101}, {"on": False, "brightness": 45},
+                        {"on": True, "brightness": 45, "rgb": [1, False, 3]},
                         {"effect": "3D: Spin"}, {"on": True, "revision": None}):
                 response = await client.post(display, json={"revision": rev, **bad})
                 self.assertEqual(response.status, 400, bad)
             stale = await client.post(display, json={"revision": "old", "on": True})
             self.assertEqual(stale.status, 409)
-            result = await client.post(display, json={"revision": rev, "on": True})
+            result = await client.post(display, json={"revision": rev, "on": True,
+                                                       "brightness": 45, "rgb": [6, 12, 18]})
             self.assertEqual((await result.json())["members"]["succeeded"], ["left"])
             saved = await (await client.post("/api/spaces", json=dict(revision=catalog["revision"], name="Test",
                 display_ids=["device:left", "device:right"]))).json()
@@ -866,7 +871,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                 self.assertNotIn("private", await response.text())
                 self.assertIn(reason, logs.output[0])
                 self.assertNotIn("private", logs.output[0])
-            self.assertEqual(await (await client.get("/api/devices")).json(), {"devices": []})
+            self.assertEqual(await (await client.get("/api/devices")).json(), {"devices": [], "display_states": {}})
 
 
 if __name__ == "__main__":

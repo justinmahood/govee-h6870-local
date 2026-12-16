@@ -992,7 +992,9 @@ function homeTransport(editDisplays = false) {
   window.fetch = async (url, options) => {
     const body = options.body && JSON.parse(options.body);
     const json = data => ({ ok: true, json: async () => data });
-    if (url.endsWith('/devices')) return json({ devices });
+    if (url.endsWith('/devices')) return json({ devices, display_states: {
+      'display:tree': { on: true, mixed_power: true, brightness: 63, mixed_brightness: true },
+    }});
     if (editDisplays && url.endsWith('/displays') && !body) return json({
       revision: 'v4', items: window.missingTree ? [lamp] : [tree, lamp], devices: [
         'a', 'b', 'c', 'd', 'e', ...Array.from({length: 20}, (_, i) => 'strip' + i),
@@ -1134,6 +1136,10 @@ async function exerciseHome() {
   try {
     await ready();
     expect(el('name').textContent === 'Tree', 'primary selection');
+    expect(el('power').getAttribute('aria-pressed') === 'mixed' && el('percent').textContent === '63%',
+      'The display should use engine member state instead of inferring it from the layout');
+    expect(new URL(el('designerLink').href).searchParams.get('target') === 'display:tree',
+      'Advanced controls lost the display ID');
     const page = async name => {
       document.querySelector('nav a[href="#' + name + '"]').click();
       await wait(() => document.body.dataset.page === name);
