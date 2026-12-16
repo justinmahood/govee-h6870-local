@@ -8,7 +8,7 @@
 
 [![Add the engine app repository to Home Assistant](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)][wavefront-app] [![Add the Wavefront integration](https://my.home-assistant.io/badges/config_flow_start.svg)][wavefront-integration]
 
-**Using Music Assistant?** [Link a display or 3D space to a speaker or playback group](docs/USER_GUIDE.md#choose-lights-from-music-assistant) through Sendspin. Choose **Bass Pulse** to send each beat across the room or **Album Pulse** to light it in colors from the album cover.
+**Using Music Assistant?** [Link a display or 3D space to a speaker or playback group](docs/USER_GUIDE.md#choose-lights-from-music-assistant) through Sendspin. 
 
 ## The Wavefront stack
 
