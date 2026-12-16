@@ -60,11 +60,11 @@ In [Control](docs/USER_GUIDE.md#control-a-display), you can rotate the 3D previe
 
 **Already using Govee H6870 Local or Wavefront?** [Check the upgrade notes](docs/HOME_ASSISTANT.md#upgrading-an-existing-installation) before adding a repository or replacing a display.
 
-1. On Home Assistant OS, [add the app repository][wavefront-app], install **Wavefront Engine** and choose **Start → Open Web UI**. With Home Assistant Container, [run the engine separately](docs/STANDALONE.md#connect-from-another-host).
+1. On Home Assistant OS, [add the stable app repository][wavefront-app] or [use beta](docs/HOME_ASSISTANT.md#beta-releases-and-changing-channels), install **Wavefront Engine** and choose **Start → Open Web UI**. With Home Assistant Container, [run the engine separately](docs/STANDALONE.md#connect-from-another-host).
 2. In **Setup → Add lights**, [connect an H6870](docs/USER_GUIDE.md#connect-an-h6870), [select paired Hue lights](docs/HUE.md#choose-individual-lights) or [add a virtual tree](docs/USER_GUIDE.md#add-a-virtual-tree). Try **Control → Color → Set color**.
 3. For automations, [download Wavefront through HACS][wavefront-hacs] and restart Home Assistant Core. [Add the integration][wavefront-integration] using `http://localhost:8099` for the same-host app or [the engine URL reachable from Core](docs/HOME_ASSISTANT.md#choose-the-engine-url).
 
-[wavefront-app]: https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjustinmahood%2Fwavefront
+[wavefront-app]: https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fjustinmahood%2Fwavefront%23stable
 [wavefront-hacs]: https://my.home-assistant.io/redirect/hacs_repository/?owner=justinmahood&repository=wavefront&category=integration
 [wavefront-integration]: https://my.home-assistant.io/redirect/config_flow_start/?domain=govee_h6870
 

@@ -1,29 +1,35 @@
-"""Exercise the release process with a disposable local remote and no credentials."""
+"""Run the real tag and feed operations against a disposable bare Git remote."""
 
 from contextlib import chdir
+import json
 from pathlib import Path
-import shutil
+import subprocess
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
+from zipfile import ZipFile
 
 from scripts import release
+from scripts.release import git
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
-class TestRelease(unittest.TestCase):
+class TestVersions(unittest.TestCase):
     def test_order(self):
         versions = ["0.3.9", "0.4.0b1", "0.4.0b2", "0.4.0b11", "0.4.0", "0.5.0b1"]
         self.assertEqual(sorted(reversed(versions), key=release.version_key), versions)
-        for bad in ["0.01.0", "1.0", "v1.0.0", "1.0.0b0", "1.0.0b01", "1.0.0rc1", "1.2.3/other"]:
-            with self.subTest(version=bad), self.assertRaises(ValueError):
-                release.version_key(bad)
+        for bad in ["v0.01.0", "v1.0", "1.0.0", "v1.0.0b0", "v1.0.0b01", "v1.0.0rc1",
+                    "v1.2.3/other", "v1.2.3\n", "v1.2.3;exit"]:
+            with self.subTest(tag=bad), self.assertRaises(ValueError):
+                release.tag_version(bad)
 
+
+class TestRelease(unittest.TestCase):
     def setUp(self):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.enterContext(chdir(tmp))
-        git = release.git
         git("init", "--bare", "remote")
         Path("repo").mkdir()
         self.enterContext(chdir("repo"))
@@ -31,72 +37,130 @@ class TestRelease(unittest.TestCase):
         git("config", "user.name", "Release Test")
         git("config", "user.email", "test@example.invalid")
         git("config", "commit.gpgsign", "false")
+        git("config", "tag.gpgsign", "false")
         git("remote", "add", "origin", str(tmp / "remote"))
-        for path in ["pyproject.toml", "uv.lock", "govee_h6870/__init__.py", "repository.yaml",
-                     "custom_components/govee_h6870/manifest.json", release.CONFIG, release.DOCKER]:
-            Path(path).parent.mkdir(exist_ok=True, parents=True)
-            shutil.copyfile(ROOT / path, path)
+        files = {
+            Path("pyproject.toml"): '[project]\nversion = "0.3.6"',
+            Path("uv.lock"): '[[package]]\nname = "govee-h6870"\nversion = "0.3.6"',
+            Path("govee_h6870/__init__.py"): '__version__ = "0.3.6"',
+            Path("repository.yaml"): 'name: Wavefront\nmaintainer: test',
+            release.INTEGRATION / "manifest.json": '{"version": "0.3.6"}',
+            release.INTEGRATION / "translations/en.json": '{}',
+            release.CONFIG: 'version: "0.3.6"',
+            release.DOCKER: 'ARG GOVEE_H6870_REF=' + 'a' * 40 + '\nARG WAVEFRONT_TAG=',
+        }
+        for path, content in files.items():
+            path.parent.mkdir(exist_ok=True, parents=True)
+            path.write_text(content + "\n")
         git("add", ".")
         git("commit", "-m", "initial")
         git("push", "origin", "main")
+        self.sha = git("rev-parse", "HEAD")
+        self.releases = {}
+        self.real_command = release.command
+        self.enterContext(patch.object(release, "command", side_effect=self.command))
 
-    def test_release_pins_only_the_versioned_source(self):
-        git = release.git
-        old = release.manifest_version("main")
-        version = "999.0.0b1"
-        branch = f"codex/release-{version}"
-        release.prepare(version, "A preview.", branch)
-        self.assertEqual(release.manifest_version("origin/main"), old)
-        self.assertEqual(release.manifest_version("HEAD^"), version)
-        self.assertIn(f"ARG GOVEE_H6870_REF={git('rev-parse', 'HEAD^')}", release.DOCKER.read_text())
-        self.assertEqual(git("diff", "--name-only", "HEAD^", "HEAD"), str(release.DOCKER))
-        self.assertEqual(git("rev-parse", f"origin/{branch}"), git("rev-parse", "HEAD"))
-        self.assertFalse(git("status", "--porcelain"))
-        real = release.command
-        with patch.object(release, "command", side_effect=lambda *a: "[]" if a[0] == "gh" else real(*a)):
-            with self.assertRaisesRegex(ValueError, "successful"):
-                release.publish(version, branch)
-        self.assertFalse(git("ls-remote", "--tags", "origin"))
+    def command(self, *args, **kwargs):
+        if args[0] == "git":
+            return self.real_command(*args, **kwargs)
+        self.assertEqual(args[:4], ("gh", "release", "-R", release.REPO))
+        action, tag = args[4:6]
+        if action == "view":
+            if tag not in self.releases:
+                raise subprocess.CalledProcessError(1, args)
+            return json.dumps(self.releases[tag])
+        self.assertEqual(action, "create")
+        self.assertNotIn(tag, self.releases)
+        self.assertIn("--verify-tag", args)
+        self.assertIn("--generate-notes", args)
+        self.assertIn("--latest=false" if "b" in tag else "--latest", args)
+        asset = args[6]
+        self.assertEqual(asset.name, json.loads((ROOT / "hacs.json").read_text())["filename"])
+        with ZipFile(asset) as archive:
+            self.assertEqual(json.loads(archive.read("manifest.json"))["version"], tag[1:])
+            self.assertIn("translations/en.json", archive.namelist())
+        self.releases[tag] = {"isDraft": False, "tagName": tag, "isPrerelease": "--prerelease" in args,
+                              "assets": [{"name": asset.name, "state": "uploaded"}]}
+        return "Published test release"
 
-    def test_existing_draft_cannot_advance_the_store(self):
-        version = "999.0.0b1"
-        branch = f"codex/release-{version}"
-        release.prepare(version, "Preview", branch)
-        release.git("push", "origin", f"HEAD:refs/tags/v{version}")
-        real = release.command
+    def tag(self, tag, *flags):
+        git("tag", *flags, tag)
+        git("push", "origin", f"refs/tags/{tag}")
 
-        def command(*args):
-            if args[0] == "git":
-                return real(*args)
-            if args[1] == "run":
-                return '[{"conclusion":"success"}]'
-            return '{"isDraft":true,"isPrerelease":true,"tagName":"v999.0.0b1"}'
+    def publish(self, tag):
+        # Each Actions attempt starts from a fresh clone of the same source.
+        with tempfile.TemporaryDirectory() as clone:
+            git("clone", "--branch", tag, "--quiet", "../remote", clone)
+            with chdir(clone):
+                git("config", "user.name", "Release Test")
+                git("config", "user.email", "test@example.invalid")
+                release.publish(tag, self.sha)
+        git("fetch", "origin")
+        self.assertEqual(git("rev-parse", f"{tag}^{{commit}}"), self.sha)
+        self.assertEqual(git("rev-parse", "origin/main"), self.sha)
 
-        with patch.object(release, "command", side_effect=command):
-            with self.assertRaisesRegex(ValueError, "published GitHub release"):
-                release.publish(version, branch)
+    def check_channel(self, channel, tag):
+        ref = f"origin/{channel}"
+        self.assertEqual(git("ls-tree", "--name-only", ref).splitlines(), [str(release.APP), "repository.yaml"])
+        self.assertIn(f"Wavefront ({channel})", git("show", f"{ref}:repository.yaml"))
+        self.assertEqual(git("show", f"{ref}:{release.CONFIG}"), f'version: "{tag[1:]}"')
+        dockerfile = git("show", f"{ref}:{release.DOCKER}")
+        self.assertIn(f"ARG GOVEE_H6870_REF={self.sha}", dockerfile)
+        self.assertIn(f"ARG WAVEFRONT_TAG={tag}", dockerfile)
 
-    def test_beta_advances_to_final_and_never_rolls_back(self):
-        git = release.git
-        old = release.manifest_version("origin/main")
-        for version in ("999.0.0b1", "999.0.0", "999.1.0b1", "999.0.1"):
-            git("switch", "main")
-            release.prepare(version, "Test version", f"codex/release-{version}")
-            sha = git("rev-parse", "HEAD")
-            release.advance_beta(version, sha)
-            beta = git("rev-parse", "origin/beta")
-            release.advance_beta(version, sha)
-            self.assertEqual(git("rev-parse", "origin/beta"), beta)
-            self.assertIn("Wavefront (beta)", git("show", "origin/beta:repository.yaml"))
-            self.assertEqual(release.manifest_version("origin/main"), old)
-            if version == "999.0.1":
-                self.assertEqual(release.manifest_version("origin/beta"), "999.1.0b1")
-            else:
-                self.assertEqual(release.manifest_version("origin/beta"), version)
-                self.assertFalse(git("diff", "origin/beta", sha, "--", release.APP))
+    def test_tagged_beta_then_stable_and_newer_beta(self):
+        self.tag("v0.4.0b3")
+        self.publish("v0.4.0b3")
+        self.check_channel("beta", "v0.4.0b3")
+        self.assertFalse(git("ls-remote", "origin", "refs/heads/stable"))
+        self.tag("v0.4.0", "-a", "-m", "Stable release")
+        self.publish("v0.4.0")
+        self.check_channel("stable", "v0.4.0")
+        self.check_channel("beta", "v0.4.0")
+        previous = git("ls-remote", "--heads", "origin")
+        self.publish("v0.4.0")
+        self.assertEqual(git("ls-remote", "--heads", "origin"), previous)
+        self.tag("v0.5.0b1")
+        self.publish("v0.5.0b1")
+        self.check_channel("stable", "v0.4.0")
+        self.tag("v0.4.1")
+        self.publish("v0.4.1")
+        self.check_channel("stable", "v0.4.1")
+        self.check_channel("beta", "v0.5.0b1")
+        for tag in ("v0.3.9", "v0.4.1b1"):
+            self.tag(tag)
+            with self.assertRaisesRegex(ValueError, "downgrade"):
+                self.publish(tag)
+            self.assertNotIn(tag, self.releases)
+
+    def test_missing_or_mismatched_tag_cannot_publish(self):
+        with self.assertRaisesRegex(ValueError, "deleted or moved"):
+            release.publish("v0.4.0", self.sha)
+        git("commit", "--allow-empty", "-m", "another version")
+        self.tag("v0.4.0")
+        git("switch", "--detach", self.sha)
+        with self.assertRaisesRegex(ValueError, "deleted or moved"):
+            release.publish("v0.4.0", self.sha)
+        self.assertFalse(self.releases)
+
+    def test_draft_or_incomplete_release_cannot_advance_feeds(self):
+        tag = "v0.4.0"
+        self.tag(tag)
+        for draft in (True, False):
+            self.releases[tag] = {"isDraft": draft, "isPrerelease": False, "tagName": tag, "assets": []}
+            with self.assertRaisesRegex(ValueError, "published release"):
+                self.publish(tag)
+        self.assertFalse(git("ls-remote", "origin", "refs/heads/stable", "refs/heads/beta"))
+
+    def test_git_free_staging_and_consistent_package_metadata(self):
+        release.stage("v0.4.0b3", self.sha)
+        project = tomllib.loads(Path("pyproject.toml").read_text())
+        self.assertEqual(project["project"]["version"], "0.4.0b3")
+        lock = tomllib.loads(Path("uv.lock").read_text())
+        self.assertEqual(lock["package"][0]["version"], "0.4.0b3")
 
     def test_inconsistent_version_does_not_partially_stamp(self):
         release.CONFIG.write_text('version: "bad"\n')
         with self.assertRaisesRegex(ValueError, "config.yaml"):
-            release.stamp("999.0.0", "A release.")
-        self.assertEqual(release.git("diff", "--name-only"), str(release.CONFIG))
+            release.stage("v0.4.0", self.sha)
+        self.assertEqual(git("diff", "--name-only"), str(release.CONFIG))

@@ -3,7 +3,11 @@ name: Release checks
 on:
   pull_request:
   push:
-    branches: [main, "codex/release-*"]
+    branches: [main]
+    tags: ['v[0-9]*']
+
+env:
+  RELEASE_TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
 
 permissions:
   contents: read
@@ -13,11 +17,16 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
-      - uses: actions/setup-node@v4
+      - name: Apply the release version
+        if: env.RELEASE_TAG != ''
+        run: python3 scripts/release.py stage "$RELEASE_TAG" "$(git rev-parse HEAD)"
+      - uses: actions/setup-node@v7
         with:
           node-version: "22"
       - run: python -m pip install uv && uv sync --locked --all-packages --extra hue
@@ -29,10 +38,15 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.14"
+      - name: Apply the release version
+        if: env.RELEASE_TAG != ''
+        run: python3 scripts/release.py stage "$RELEASE_TAG" "$(git rev-parse HEAD)"
       - run: python -m pip install homeassistant==2026.12.1
       - name: Require Core integration tests to run
         run: |
@@ -48,9 +62,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
-          fetch-depth: 2
+          persist-credentials: false
+          # A PR's temporary merge commit may not have a public source archive.
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Apply the release version
+        if: env.RELEASE_TAG != ''
+        run: python3 scripts/release.py stage "$RELEASE_TAG" "$(git rev-parse HEAD)"
       - name: Build and test the staged Home Assistant app
         run: |
           context="$(mktemp -d)"
@@ -58,11 +77,41 @@ jobs:
           base="$(awk -F'"' '/^  amd64:/ { print $2 }' addon_h6870_engine/build.yaml)"
           docker build --build-arg BUILD_FROM="$base" -t wavefront-test "$context"
           ./scripts/check_addon.sh wavefront-test
-      - name: Verify the exact source archive Supervisor will install
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/release-')
+      - name: Verify the source archive Supervisor will install
+        if: env.RELEASE_TAG != '' || github.event.pull_request.head.repo.full_name == github.repository
         run: |
+          revision="$(git rev-parse HEAD)"
+          if [ -z "$RELEASE_TAG" ]; then
+            # Rehearse the real archive path on PRs without pushing a tag.
+            python3 scripts/release.py stage v999.0.0b1 "$revision"
+          fi
           base="$(awk -F'"' '/^  amd64:/ { print $2 }' addon_h6870_engine/build.yaml)"
-          revision="$(git rev-parse HEAD^)"
           grep -Fx "ARG GOVEE_H6870_REF=$revision" addon_h6870_engine/Dockerfile
           docker build --build-arg BUILD_FROM="$base" -t wavefront-release addon_h6870_engine
           ./scripts/check_addon.sh wavefront-release "$revision"
+
+  publish:
+    needs: [application, home-assistant, app-image]
+    if: >-
+      github.repository == 'justinmahood/wavefront' &&
+      github.event_name == 'push' && github.ref_type == 'tag' &&
+      github.event.created && !github.event.deleted && !github.event.forced
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    concurrency:
+      group: wavefront-publish
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - name: Publish the release and advance the Home Assistant channels
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          python3 scripts/release.py publish "$RELEASE_TAG" "$(git rev-parse HEAD)"
