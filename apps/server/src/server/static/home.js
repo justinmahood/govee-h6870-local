@@ -102,21 +102,22 @@
       return match?.target_id === selected.key && match.session_id && !match.audio_source ? match : null;
     }
     const live = controls();
-    if (live?.source?.kind !== 'direct' || live.source.target_id !== selected.key ||
-        live.mode !== 'stream' || !live.effect) return null;
-    const preset = catalog.stream_presets?.find(p => p.name === live.effect);
-    return { direct: true, state: 'playing', effect: preset?.id ?? live.effect, style: controlStyle(live) };
+    const control = live?.control;
+    if (control?.owner_target_id !== selected.key || !control.guard ||
+        !control.actions.includes('edit') || !control.effect) return null;
+    const preset = catalog.stream_presets?.find(p => p.name === control.effect);
+    return { direct: true, state: control.phase, effect: preset?.id ?? control.effect, style: controlStyle(live) };
   }
 
   function sourceKey(active) {
     const live = controls();
-    return mode === 'color' ? JSON.stringify([live?.rgb, live?.kelvin]) :
+    return mode === 'color' ? JSON.stringify([live?.mode, live?.rgb, live?.kelvin]) :
       JSON.stringify([active?.session_id, active?.effect, active?.style || controlStyle(live), active?.speed_mps]);
   }
 
   function followColor() {
     const live = controls();
-    if (live?.rgb && !live.kelvin) {
+    if (live?.rgb && (live.mode === 'color' || !live.kelvin)) {
       color = get('picker').value = '#' + live.rgb.map(v => v.toString(16).padStart(2, '0')).join('');
     }
   }
@@ -412,7 +413,8 @@
     const { match: state, conflicts, failure } = playback();
     const active = animation();
     const live = controls();
-    const shared = live?.mode === 'shared' || (live?.source?.target_id && live.source.target_id !== selected.key);
+    const owner = live?.control?.owner_target_id || live?.source?.target_id;
+    const shared = live?.mode === 'shared' || (owner && owner !== selected.key);
     const mixedStreams = live?.mode === 'mixed' && devices.some(d => !['off', 'color', 'white', 'scene'].includes(d.mode));
     const blocked = conflicts.length > 0 || !!state || !!active || shared || mixedStreams;
     const playing = status.music?.targets.find(t => t.streaming &&
@@ -424,7 +426,7 @@
     get('detail').textContent = playing ? 'Music · ' + playing.name :
       state ? state.state + ' · ' + label(state.effect) :
       active ? 'Playing · ' + label(active.effect) :
-      shared ? 'Playing on ' + (choices.get(live.source?.target_id)?.name || 'another target') :
+      shared ? 'Playing on ' + (choices.get(owner)?.name || 'another target') :
       live?.mode === 'mixed' ? (mixedStreams ? 'Multiple sources' : 'Mixed settings') :
       live?.effect || (selected.space ? description : power);
     get('power').setAttribute('aria-pressed', power === 'Partly on' ? 'mixed' : String(power === 'On'));
@@ -444,7 +446,7 @@
       mode === 'color' ? 'Solid color' : get('rate').hidden ? 'Effect preview' : 'Speed · ' + get('units').textContent;
     const own = !!active;
     const stop = get('stop'), action = get('action');
-    stop.hidden = !own;
+    stop.hidden = !own && !live?.control?.actions.includes('stop');
     stop.disabled = !online || changing || stale || state?.state === 'stopping';
     stop.dataset.session = active?.session_id || '';
     action.hidden = mode === 'effects' && blocked && !own;
@@ -465,7 +467,7 @@
     } else if (mode === 'effects' && blocked) {
       action.disabled ||= !own || !['starting', 'playing'].includes(active.state);
       const names = conflicts.map(sessionName).join(' and ') ||
-        choices.get(live?.source?.target_id)?.name || 'another target';
+        choices.get(owner)?.name || 'another target';
       note = own ? 'Apply to update the running effect.' :
         state ? 'Already playing on ' + selected.name + '.' : 'These lights are in use by ' + names + '.';
       if (active?.direct && metric()) {
@@ -479,6 +481,9 @@
       note = 'Setting a color takes manual control of these lights.';
     } else if (failure) {
       note = failure.error || 'Playback stopped.';
+    }
+    if (live?.control?.failed_members?.length) {
+      note = 'Failed on ' + live.control.failed_members.join(', ') + '. ' + note;
     }
     get('managePlayback').hidden = partial || mode !== 'effects' || !blocked || own;
     get('feedback').textContent = partial ? 'Preview only. This selection covers part of a device.' : note;
@@ -523,10 +528,13 @@
     else library.speed = event.target.valueAsNumber;
     preview(180);
   };
-  const direct = values => change(path() + '/live/command', { if_source: 'direct', ...values });
+  const direct = values => {
+    const guard = controls()?.control?.guard;
+    if (guard) change(path() + '/live/command', { if_control: guard, ...values });
+  };
   get('stop').onclick = () => {
     const active = animation();
-    if (active?.direct) direct({ stop_effect: true });
+    if (active?.direct || (!active && controls()?.control?.actions.includes('stop'))) direct({ stop_effect: true });
     else if (active?.session_id) change('playback', { session_id: active.session_id }, 'DELETE');
   };
   get('action').onclick = () => {

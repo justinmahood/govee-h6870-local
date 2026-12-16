@@ -64,7 +64,7 @@ The bundled application exports the same API from `wavefront.engine`. Use `async
 
 `engine.devices` lists hardware by local ID. `engine.live_displays` lists all directly controllable displays by full ID. Both mappings are read-only snapshots. Each `RuntimeTarget` supports `await target.command({...})` with the [same command fields as HTTP](API.md#light-commands) and `await target.snapshot()` for cached state. Both return independent dictionaries. Use `await device.virtual_frame()` on an individual virtual device for a tuple of RGB pixels in display order.
 
-Use `snap = await engine.snapshot()` to read the ordered `snap["live_displays"]` list. Each row includes the full `id`, a `local_id` and its `kind`. Membership stays fixed while the engine copies each target in turn. Lights can continue changing during the read. The server uses this same snapshot for `/api/info` and `/ws` and adds its own bridge and application metadata.
+Use `snap = await engine.snapshot()` to read the ordered `snap["live_displays"]` list and `snap["active_runs"]` for the direct run inventory. Each row includes the full `id`, a `local_id` and its `kind`. Membership stays fixed while the engine copies each target in turn. Lights can continue changing during the read. The server uses this same snapshot for `/api/info` and `/ws` and adds its own bridge and application metadata.
 
 Use the display ID from the catalog to control or calibrate an existing device or assembly. This example creates a display once from the two registered devices `desk` and `shelf`.
 
@@ -82,6 +82,18 @@ await tree.command({"on": False})
 
 Save `tree.display_id` to look it up with `engine.display_target` after restart. Its local `id` can match a hardware ID. A stale handle raises `KeyError` even if the ID is reused. A saved output map also gets a live handle when it covers every output on its devices. Update its geometry with `save_display`. Partial maps and spaces use revisioned playback. For partial command failures, catch `DisplayCommandError` and inspect its `members` dictionary for succeeded, failed and skipped IDs.
 
+### Stop only the animation you saw
+
+Capture `control.guard` from the snapshot that populated the UI. The display ID survives a replacement run. The guard expires when the run ends. A delayed request raises `LayoutConflictError` if the user has changed playback.
+
+```python
+control = (await tree.snapshot())["control"]
+if "stop" in control["actions"]:
+    await tree.command({"stop_effect": True, "if_control": control["guard"]})
+```
+
+For several targets, build a list of `{"target_id": tree.display_id, "if_control": control["guard"]}` entries before the first write. Pass the nonempty list to `await engine.stop_effects(targets)` and inspect [each result](API.md#guarding-edits-and-stop). Idle Stop leaves power, color and brightness unchanged.
+
 ### Edit devices and displays
 
 Use `await device.update_config({"name": "Shelf", "reverse": True})` to edit a strand. The other editable fields are `turns` (1–40) and `top_down`. Assembled display handles accept `name`, `member_ids`, `arrangement` and `offsets` (three coordinates per ID, each from −20 to 20). In a standalone runtime, `await engine.assemble_display(name="Tree", member_ids=["desk", "shelf"], local_id="pine")` lets you suggest a stable ID. Use up to 80 printable ASCII characters with at least one letter or digit. The engine normalizes the ID and adds a suffix on collision with another display. The engine generates a random ID if you omit `local_id`. Use the returned handle's `display_id` for catalog references. For example, a registered `device:pine` and a configured `display:pine` can coexist.
@@ -92,7 +104,7 @@ Stopping rejects new calls and waits for accepted work. Cancelling a command wai
 
 ## Build a control panel
 
-`await engine.control_snapshot()` returns a `ControlSnapshot` with the ordered devices, stream effect names and favorite scene labels. Each `DeviceControl` captures the strand's current controls and capabilities. It also includes a `target` handle for that registration. Reordering preserves the handle. Removing the device invalidates it, even if a replacement takes the same ID.
+`await engine.control_snapshot()` returns a `ControlSnapshot` with the ordered devices, stream effect names and favorite scene labels. Each `DeviceControl` captures the strand's effective controls and capabilities, including `control_mode` and `control_guard`. It also includes a `target` handle for that registration. Reordering preserves the handle. Removing the device invalidates it, even if a replacement takes the same ID.
 
 ```python
 controls = await engine.control_snapshot()

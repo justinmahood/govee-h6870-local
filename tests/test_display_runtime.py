@@ -266,16 +266,19 @@ class TestDisplayRuntime(unittest.TestCase):
         for client in self.clients[-2:]:
             client.set_color.assert_called_with(0, 0, 0, kelvin=3300)
 
-    def test_stop_after_restarting_in_scene_restores_previous_white(self):
+    def test_stop_after_restart_cannot_infer_an_active_scene_from_storage(self):
         self.display.apply_command({"kelvin": 4100})
         self.display.apply_command({"scene": "Classic Christmas"})
         self.manager.close_all()
         restored = self.start().displays[self.display_id]
         self.assertEqual(restored.mode, "scene")
-        restored.apply_command({"stop_effect": True})
-        self.assertEqual((restored.mode, restored.kelvin), ("white", 4100))
         for client in self.clients[-2:]:
-            client.set_color.assert_called_with(0, 0, 0, kelvin=4100)
+            client.reset_mock()
+        restored.apply_command({"stop_effect": True})
+        self.assertEqual((restored.mode, restored.kelvin), ("scene", 4100))
+        for client in self.clients[-2:]:
+            client.set_color.assert_not_called()
+            client.set_power.assert_not_called()
 
     def test_music_and_speech_publish_without_saving_transient_state(self):
         with patch.object(self.manager, "_save_displays", wraps=self.manager._save_displays) as save:

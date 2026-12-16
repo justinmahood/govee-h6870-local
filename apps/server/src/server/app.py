@@ -385,6 +385,15 @@ def create_app(
             _LOGGER.warning("Display catalog %s failed (%s)", req.method, _os_error_reason(exc))
             return web.json_response({"error": "Could not read or save the display catalog"}, status=500)
 
+    async def handle_stop_effects(req: web.Request) -> web.Response:
+        try:
+            body = await _json_object(req)
+            if body.keys() != {"targets"}:
+                raise ValueError("Expected a list of guarded targets")
+            return web.json_response({"results": await runtime.stop_effects(body["targets"])})
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
     async def handle_selection_command(req: web.Request) -> web.Response:
         display = req.match_info.route.name == "display-command"
         try:
@@ -796,6 +805,7 @@ def create_app(
             web.patch("/api/playback", handle_playback),
             web.delete("/api/playback", handle_playback),
             web.post("/api/displays", handle_displays),
+            web.post("/api/control/stop", handle_stop_effects),
             web.post("/api/displays/{id}/command", handle_selection_command, name="display-command"),
             web.put("/api/displays/{id}", handle_displays),
             web.delete("/api/displays/{id}", handle_displays),

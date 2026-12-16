@@ -15,7 +15,7 @@ from ..rendering.geometry import SpaceTransform
 from .animations import Animation, EffectStyle
 from .displays import (
     WAVE, DisplayPlan, DisplayStore, catalog_digest, compile_plan, preview_clip,
-    display_definitions, resolve_displays,
+    OutputRoutes, display_definitions, resolve_displays, resolve_outputs,
 )
 from .placement import LayoutConflictError
 
@@ -263,16 +263,30 @@ class SpaceStore:
             raise LayoutConflictError("Spaces or displays changed. Reload before continuing.")
 
     def compile(self, selection: DisplaySelection | str | dict, revision: str | None) -> PlaybackPlan:
-        return replace(self._compile(selection, revision), presets=self._presets())
+        catalog, row, current = self._resolve(selection, revision)
+        if isinstance(selection, DisplaySelection):
+            plan = _place(compile_plan(catalog, row["display_ids"]), {}, current)
+        else:
+            plan = _compile(catalog, row, current)
+        return replace(plan, presets=self._presets())
 
-    def _compile(self, selection: DisplaySelection | str | dict, revision: str | None) -> PlaybackPlan:
+    def routes(self, selection: DisplaySelection | str, revision: str) -> OutputRoutes:
+        catalog, row, _ = self._resolve(selection, revision)
+        try:
+            return resolve_outputs(catalog, row["display_ids"])[1]
+        except KeyError as exc:
+            if isinstance(selection, DisplaySelection):
+                raise
+            raise ValueError("A display is unavailable. Replace or remove it.") from exc
+
+    def _resolve(self, selection: DisplaySelection | str | dict, revision: str | None) -> tuple[dict, dict, str]:
         if isinstance(selection, DisplaySelection):
             # A display depends only on its own catalog, even if a saved
             # space was changed or deleted.
             catalog = self.displays.catalog()
             if revision is not None and revision != catalog["revision"]:
                 raise LayoutConflictError("Displays or outputs changed. Reload before continuing.")
-            return _place(compile_plan(catalog, [selection.id]), {}, catalog["revision"])
+            return catalog, {"display_ids": [selection.id]}, catalog["revision"]
         with self.displays.snapshot() as catalog:
             rows = self._read()
             if revision is not None:
@@ -286,7 +300,7 @@ class SpaceStore:
                 if not isinstance(selection, dict) or selection.keys() - {"display_ids", "placements"}:
                     raise ValueError("Expected display_ids and optional placements")
                 row = _selection(selection, temporary=True)
-        return _compile(catalog, row, current)
+        return catalog, row, current
 
     def edit(self, revision: str, space_id: str | None, values: dict[str, Any] | None) -> dict:
         with self.displays.snapshot(editing=True) as catalog:

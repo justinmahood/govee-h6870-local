@@ -189,6 +189,7 @@ Send the same direct command body to a device or a complete display. Check the t
 | Field | Value |
 | --- | --- |
 | `on`, `stop_effect` | Boolean |
+| `if_control` | Opaque guard from the current display’s `control` object |
 | `brightness`, `speed` | Integer percentages, 1–100 and 0–100 respectively |
 | `rgb`, `kelvin` | Three RGB channels or a supported white temperature in kelvin |
 | `effect`, `scene` | Use the names from `/api/info` or the scene catalog |
@@ -203,11 +204,29 @@ Live displays [validate a command](../packages/engine/src/wavefront_engine/engin
 
 For a live display, `{"on":true,"brightness":70}` sets each member to 70% and turns on any lights that are off. Each light keeps its own color or white temperature. Send `{"brightness":70}` to adjust brightness alone. When the display is off or showing a solid color, `{"on":true}` by itself recalls the display’s saved solid setting.
 
-For a direct effect, use `{"stop_effect": true}` to restore the last solid color or white temperature. The aliases `{"effect": "Off"}` and `{"scene": null}` do the same. A stop command can include a new RGB or Kelvin value to use instead. A display remembers its last solid mode across restarts.
+When a command needs a brightness, an explicit value wins. Otherwise, a display uses its members’ current brightness if they agree and falls back to its saved level if they differ. For example, dimming a coordinated effect to 89%, stopping it and starting another effect from Home Assistant keeps both strands at 89%.
+
+Use `{"stop_effect":true}` to end an active direct effect. The aliases `{"effect":"Off"}` and `{"scene":null}` do the same. Stop on an idle display does nothing, even with `"on":true`. A separate brightness change still applies. An explicit RGB or Kelvin value or power-off takes manual control. Use `{"on":true}` on its own to recall the display’s saved solid color after a restart.
 
 For a manual animation playing on this exact display, `effect`, `speed`, `palette` and `custom_colors` edit the running session. Omitted settings stay unchanged. Use the playback API for Wave's speed in meters per second. Brightness changes keep playback running. `stop_effect` releases the session and restores the previous output. Power off, RGB, white and onboard scenes take manual control. Edit a space, temporary selection or coordinated music stream at its own source.
 
-To guard an edit or stop against a session change, include `if_source` with the current `source.session_id` or `"direct"` for direct control. For example, send `{"if_source":"space:…","speed":72}` using the actual session ID. A changed source or an attempt to edit another target's playback returns HTTP 409. The session ID prefix is shared by display and space sessions.
+### Guarding edits and Stop
+
+Read `control` from the live row, a WebSocket snapshot or the corresponding row of `GET /api/devices`. The separate `source` field describes frame delivery. A healthy strand can keep playing while another strand reports an error, so a mixed delivery state can still have a single owner.
+
+- Use `control.owner_target_id` to find the controlling display. Only that target offers the actions in `control.actions`. An alias can show the owner without offering Stop.
+- When `edit` or `stop` is available, capture `control.guard` with the user's action. Send it back unchanged, for example `{"if_control":"<guard>","speed":72}` or `{"if_control":"<guard>","stop_effect":true}`. A stale guard or a conflicting target returns HTTP 409. Refresh and let the user decide how to proceed. Retrying with the new guard can end a different animation.
+- Immediate commands without a guard operate on the current state. The old `if_source` field is rejected. Use `control.health` and `control.failed_members` to show delivery problems. A native scene is stoppable only after a successful upload in this engine lifetime.
+
+The `active_runs` list in `GET /api/info`, `GET /api/devices` and WebSocket snapshots includes each registered direct run once. For a display session whose layout has been deleted, use its `owner_target_id` and `guard` from this list. Space and temporary selections remain addressable through the playback API.
+
+For a multi-display Stop, send a nonempty list to `POST /api/control/stop`. A malformed list returns HTTP 400 before any Stop is dispatched. The engine deduplicates exact target and guard pairs, reserves matching runs together and signals all of them before waiting for restoration.
+
+```json
+{"targets":[{"target_id":"display:tree","if_control":"<guard>"}]}
+```
+
+The response has one `results` entry per distinct pair in request order. Each entry echoes both fields and sets `status` to `stopped`, `stale` or `failed`. A missing or replaced run or a conflict produces `stale`. Check for failed restorations even on HTTP 200. Incomplete display writes include the member outcomes. Use the session-specific playback endpoint for a space or temporary selection.
 
 ## Display geometry
 

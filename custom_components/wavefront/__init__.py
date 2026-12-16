@@ -214,21 +214,14 @@ def _resolve_targets(
 
     def add(client: WavefrontClient, key: str, *, explicit: bool) -> None:
         row = client.displays[key]
-        source = row.get("source") or {}
-        if not explicit and client.primary_ids is not None and key not in client.primary_ids:
-            # Allow hardware fallback for scenes on mixed-capability displays
-            # and Stop on an alternate layout that owns the active session.
-            member = row["kind"] == "device"
-            fallback = require_scenes and member
-            active = row.get("mode") == "stream" or (member and row.get("mode") == "scene")
-            if not fallback and not (stopping and active):
+        if stopping:
+            control = row.get("control") or {}
+            if "stop" not in control.get("actions", ()) or control.get("owner_target_id") != key:
+                if explicit and control.get("owner_target_id") not in (None, key):
+                    raise HomeAssistantError(f"Stop playback on {control['owner_target_id']}")
                 return
-        if stopping and not explicit:
-            # Stop broadcasts must reach the owner once, even if another
-            # layout with the same members appears first in the inventory.
-            if (row.get("mode") in ("mixed", "shared")
-                    or source.get("target_id", key) != key
-                    or (source.get("session_id") and source.get("kind") != "playback")):
+        elif not explicit and client.primary_ids is not None and key not in client.primary_ids:
+            if not (require_scenes and row["kind"] == "device"):
                 return
         if require_scenes and not supports_onboard_scenes(row):
             if explicit:
@@ -246,6 +239,8 @@ def _resolve_targets(
         return [target for target in results if target not in covered]
 
     if not (req_devices or req_entities or req_areas or req_labels):
+        if stopping and call.data.keys() & {"device_id", "entity_id", "area_id", "label_id"}:
+            return []
         for client in clients:
             for key in client.displays:
                 add(client, key, explicit=False)
@@ -311,6 +306,20 @@ async def _async_dispatch_targets(
     payload: dict[str, Any],
 ) -> None:
     targets = _resolve_targets(hass, call, require_scenes="scene" in payload, stopping=bool(payload.get("stop_effect")))
+    if payload.get("stop_effect"):
+        # Freeze every observed handle before the first await. A socket update
+        # during a slow request must never retarget Stop to a replacement.
+        batches: dict[WavefrontClient, list[dict[str, str]]] = {}
+        for client, key in targets:
+            guard = client.displays[key]["control"].get("guard")
+            if guard:
+                batches.setdefault(client, []).append({"target_id": key, "if_control": guard})
+        outcomes = await asyncio.gather(*(c.async_stop_effects(rows) for c, rows in batches.items()),
+                                        return_exceptions=True)
+        errors = [str(outcome) for outcome in outcomes if isinstance(outcome, Exception)]
+        if errors:
+            raise HomeAssistantError("; ".join(errors))
+        return
     for client, display_id in targets:
         await client.async_send_display_command(display_id, payload)
 

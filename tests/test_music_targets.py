@@ -54,6 +54,11 @@ class MusicTargetsTest(unittest.IsolatedAsyncioTestCase):
         tree, lamp, space = [await self.listen(k) for k in (*self.ids, self.space)]
         red = AudioState(playing=True, loudness=1, bass=1, album_colors=[(255, 0, 0)])
         await self.play(tree)
+        external = (await self.engine.display_target(self.key).snapshot())["control"]
+        self.assertEqual((external["mode"], external["controller"], external["execution"]),
+                         ("external", "sendspin", "wavefront"))
+        self.assertEqual(external["owner_target_id"], self.key)
+        self.assertNotIn("stop", external["actions"])
         self.assertIsNone(self.devices[-1]._owner)
         await self.play(lamp, red)
         self.assertEqual((await self.engine.space_playback())["state"], "idle")

@@ -15,6 +15,30 @@ from wavefront.engine import EngineConfig
 from wavefront.server import KEY_RUNTIME, create_app
 
 
+class SendspinLeaveTest(unittest.IsolatedAsyncioTestCase):
+    async def test_leave_is_scoped_to_the_admitted_connection_and_rejects_disconnect(self):
+        try:
+            from aiosendspin.client import SendspinClient
+            from aiosendspin.client.connection import SendspinConnection
+        except ModuleNotFoundError as exc:
+            if exc.name != "aiosendspin":
+                raise
+            self.skipTest("Requires the sendspin extra")
+
+        # Probe the real client and wire format without advertising a destination.
+        wire = AsyncMock()
+        connection = SimpleNamespace(connected=True, _send_message=wire)
+        connection.send_leave = lambda: SendspinConnection.send_leave(connection)
+        client = SimpleNamespace(_admitted_connection=connection)
+        await SendspinClient.send_leave(client)
+        wire.assert_awaited_once()
+        self.assertEqual(json.loads(wire.await_args.args[0]), {"type": "client/leave", "payload": {}})
+        connection.connected = False
+        with self.assertRaises(RuntimeError):
+            await SendspinClient.send_leave(client)
+        wire.assert_awaited_once()
+
+
 class SendspinTargetsTest(unittest.IsolatedAsyncioTestCase):
     path = "/api/sendspin/targets"
 

@@ -100,10 +100,10 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
             with self.assertRaises(ValueError):
                 await primary.command({"palette": "missing", "on": False})
             with self.assertRaises(LayoutConflictError):
-                await primary.command({"if_source": "direct", "effect": "3D: Rings"})
+                await primary.command({"if_control": "direct", "effect": "3D: Rings"})
             await primary.command({"speed": 0})
             await primary.command({"custom_colors": ["#abcd12"]})
-            changed = await primary.command({"on": True, "effect": "3D: Rings", "if_source": key})
+            changed = await primary.command({"on": True, "effect": "3D: Rings", "if_control": key})
             self.assertEqual(changed["custom_colors"], [[171, 205, 18]])
             await primary.command({"palette": "Winter Ice"})
             status = await self.runtime.playback_status()
@@ -111,28 +111,29 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(status["style"], {"speed": 0, "palette": "Winter Ice", "custom_colors": []})
             self.assertEqual(before, self.runtime.manager.inventory_store.path.read_bytes())
             await primary.command({"on": True, "brightness": 42})
-            stopped = await primary.command({"on": True, "stop_effect": True, "if_source": key})
+            stopped = await primary.command({"on": True, "stop_effect": True, "if_control": key})
             self.assertEqual((await self.runtime.playback_status())["state"], "stopped")
             self.assertEqual(stopped["light_state"]["brightness"], 42)
             for field in ("source", "mode", "effect", "palette", "speed", "custom_colors"):
                 self.assertEqual(stopped[field], baseline[field])
             with self.assertRaises(LayoutConflictError):
-                await primary.command({"if_source": key, "speed": 70})
+                await primary.command({"if_control": key, "speed": 70})
 
     async def test_direct_display_style_reaches_members_without_replacing_their_settings(self):
         tree = await self.runtime.assemble_display(name="Tree", member_ids=["left", "right"])
         await self.left.command({"speed": 25})
-        await tree.command({"effect": "3D: Spin", "speed": 65, "palette": "Christmas Classic"})
+        started = await tree.command({"effect": "3D: Spin", "speed": 65, "palette": "Christmas Classic"})
+        guard = started["control"]["guard"]
         async with asyncio.timeout(3):
             for speed in (65, 40):
                 if speed == 40:
-                    await tree.command({"speed": speed, "if_source": "direct"})
+                    await tree.command({"speed": speed, "if_control": guard})
                 for light in (self.left, self.right):
                     while (state := await light.snapshot())["speed"] != speed:
                         await asyncio.sleep(.01)
                     self.assertEqual(state["palette"], "Christmas Classic")
                     self.assertEqual(state["source"], {"kind": "direct", "target_id": tree.display_id})
-        await tree.command({"stop_effect": True, "if_source": "direct"})
+        await tree.command({"stop_effect": True, "if_control": guard})
         self.assertEqual((await self.left.snapshot())["speed"], 25)
 
     async def test_transient_playback_does_not_become_a_local_effect_after_power_on(self):
@@ -299,7 +300,7 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
             await audio.release()
             await self.right.command({"on": False})
             await audio.push(AudioState(playing=True))
-            await self.wait_for(lambda s: s["state"] == "failed")
+            self.assertEqual((await self.runtime.playback_status())["state"], "stopped")
             self.assertFalse((await self.right.snapshot())["on"])
 
     async def test_stalled_output_joins_current_tick_and_wave_travels_one_meter_in_half_a_second(self):
@@ -408,7 +409,7 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
                 await self.wait_for(lambda s: s["delivery_errors"]["right"] >= 3)
                 await self.right.command({"on": False})
                 calls = write.call_count
-                await self.wait_for(lambda s: s["state"] == "failed")
+                self.assertEqual((await self.runtime.playback_status())["state"], "stopped")
                 left, right = self.runtime.manager.ordered_devices()
                 self.assertIsNone(left._owner)
                 self.assertIsNone(right._owner)
@@ -653,7 +654,7 @@ class TestSpacePlayback(unittest.IsolatedAsyncioTestCase):
         room = await self.runtime.start_space(paired, revision=self.revision)
         await self.wait_for(lambda s: all(row["state"] == "playing" for row in s["sessions"]))
         await self.right.command({"on": False})
-        result = await self.wait_for(lambda s: s["recent"] and s["recent"][0]["state"] == "failed")
+        result = await self.wait_for(lambda s: s["recent"] and s["recent"][0]["state"] == "stopped")
         self.assertEqual(result["recent"][0]["session_id"], tree["session_id"])
         self.assertFalse((await self.right.snapshot())["on"])
         self.assertIsNone(self.runtime.manager.devices["left"]._owner)

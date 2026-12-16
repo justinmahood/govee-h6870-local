@@ -632,7 +632,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(active["session_id"], session["session_id"])
             self.assertEqual(active["speed_mps"], 2)
             await wall.command({"rgb": [14, 80, 11], "brightness": 100})
-            await self.wait_playback(runtime, "failed")
+            await self.wait_playback(runtime, "stopped")
             self.assertEqual(await wall.virtual_frame(), ((14, 80, 11),))
             self.assertEqual(await desk.virtual_frame(), ((0, 0, 0),) * 12)
 

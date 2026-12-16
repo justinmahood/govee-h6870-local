@@ -46,10 +46,21 @@ def effective_controls(target: ManagedDevice | ManagedDisplay, target_id: str,
         "mode": target.mode, "effect": target.effect, "speed": target.speed,
         "palette": target.palette, "custom_colors": [list(c) for c in target.custom_colors],
         "source": {"kind": "direct", "target_id": target_id},
+        "control": target._control.view(target_id, devices),
     }
     requests = [d.frame_source for d in devices]
     request = requests[0] if requests else None
     device = target_id.startswith("device:")
+    control = controls["control"]
+    if control["mode"] == "idle" and any(requests):
+        if not request or any(r != request for r in requests):
+            control["mode"] = "mixed"
+        else:
+            control.update(mode="external", controller=request.kind,
+                           owner_target_id=request.target_id or request.display_id,
+                           effect=request.playback.settings.effect if request.playback else None,
+                           execution="external_frames" if request.kind in ("ddp", "mapper", "designer")
+                           else "wavefront")
     if any(r != request for r in requests):
         controls.update(source={"kind": "mixed", "target_id": None}, mode="mixed", effect="")
     elif request is not None:

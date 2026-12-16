@@ -19,13 +19,14 @@ from ..devices import DeviceCapabilities
 from ..rendering import RGB
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 from .animations import EffectStyle
-from .commands import display_command, normalize_command
+from .commands import display_command
 from .config import EngineConfig
+from .control import Run
 from .designer import DEFAULT_PREVIEW_PIXELS, DesignerSession, LiveAudio
 from .events import live_display
 from .device_manager import DeviceManager, ManagedDevice
 from .display_definition import validate_assembly_fields
-from .displays import DisplayPlan, DisplayStore
+from .displays import DisplayPlan, DisplayStore, bind_outputs
 from .driver_registry import DriverInfo, DriverRegistry
 from .display_runtime import DisplayCommandError, ManagedDisplay
 from .inputs import AudioInput, AudioSource, PixelInput
@@ -36,6 +37,7 @@ from .playback import SpacePlayback
 from .presets import PresetCatalog, PresetChange, PresetService
 from .registration import copy_config, validate_device_metadata
 from .runtime_config import RuntimeConfig
+from .sources import effective_controls
 from .spaces import WAVE, DisplaySelection, PlaybackPlan, SpacePlan, SpaceStore
 from .speech import SpeechActivation
 from .survey import SpaceSurvey, read_survey
@@ -81,6 +83,7 @@ class EngineSnapshot(TypedDict):
     """Detached target state in the current inventory order."""
 
     live_displays: list[dict[str, Any]]
+    active_runs: list[dict[str, Any]]
 
 
 class SceneCatalogSnapshot(TypedDict):
@@ -109,6 +112,8 @@ class DeviceControl:
     stream_fps: int
     ddp_enabled: bool
     ddp_fps: float
+    control_mode: str
+    control_guard: str | None
 
     @property
     def id(self) -> str:
@@ -240,64 +245,9 @@ class RuntimeTarget:
         return await self._engine._call(lambda: self._command(payload))
 
     def _command(self, payload: dict[str, Any]) -> dict[str, Any]:
-        """Edit an exact manual playback in place, or release it before takeover."""
-        player = self._engine._playback
-        target = self._target
-        expected = payload.pop("if_source", None)
-        with target._state_lock:
-            self._check_registered(self._engine.manager)
-            devices = target.members() if isinstance(target, ManagedDisplay) else [target]
-            source = player.source_for(self.display_id, devices)
-            requests = [d.frame_source for d in devices]
-            if expected is not None:
-                active = source.session_id if source else "direct"
-                if expected != active or (expected == "direct" and any(
-                    r and (r.display_id != self.display_id or r.override != "stream") for r in requests
-                )):
-                    raise LayoutConflictError("Light source changed. Refresh before continuing.")
-            editing = {"effect", "palette", "custom_colors", "speed", "stop_effect"}
-            other_owner = any(r and (r.playback or r.kind == "stream" and r.display_id != self.display_id)
-                              for r in requests)
-            if not source and not other_owner:
-                return deepcopy(target.apply_command(payload))
-            # Validate the entire command before stopping a worker or touching a light.
-            cmd = normalize_command(payload, catalog=target.catalog, presets=target.preset_store,
-                                    sync_source=target.sync_source,
-                                    capabilities=DeviceCapabilities.combined([d.capabilities for d in devices]))
-            takeover = cmd.get("on") is False or bool(cmd.keys() & {"scene", "rgb", "kelvin"})
-            if not source:
-                if not takeover and cmd.keys() & editing:
-                    raise LayoutConflictError("Edit playback on its original display, space or music destination")
-                if not takeover:
-                    payload.pop("on", None)
-                    if not payload:
-                        return deepcopy(target.to_dict())
-                return deepcopy(target.apply_command(payload))
-            if not takeover and not cmd.get("stop_effect"):
-                if cmd.keys() & editing:
-                    player.edit_controls(source.session_id, cmd)
-                    for key in editing:
-                        payload.pop(key, None)
-                # HA includes on=true when dimming or changing the effect. Recalling
-                # a saved solid here would take the writers away from playback.
-                payload.pop("on", None)
-                return deepcopy(target.apply_command(payload) if payload else target.to_dict())
-
-        # Cleanup restores every pinned device and needs its state lock.
-        # Never join the session under any target or inventory lock.
-        result = player.stop(source.session_id)
-        if result["state"] == "failed":
-            raise OSError(result["error"])
-        with target._state_lock:
-            self._check_registered(self._engine.manager)
-            if ((isinstance(target, ManagedDisplay) and devices != target.members())
-                    or player.source_for(self.display_id, devices)
-                    or any((r := d.frame_source) and r.playback for d in devices)):
-                raise LayoutConflictError("Light source changed. Refresh before continuing.")
-            if not takeover:
-                for key in ("on", "stop_effect", "effect", "scene"):
-                    payload.pop(key, None)
-            return deepcopy(target.apply_command(payload) if payload else target.to_dict())
+        manager = self._engine.manager
+        return manager.control.command(self._target, self.display_id, payload,
+                                       lambda: self._check_registered(manager))
 
     async def arm_speech(self, mood: str = "cheerful", ttl_s: float = 25.0) -> SpeechActivation:
         """Override the Sendspin visualizer and return this announcement's state and token."""
@@ -571,7 +521,7 @@ class EngineRuntime:
         with self.manager._state_lock:
             return {"live_displays": [
                 live_display(row) for assembled in (False, True) for row in self._states(assembled=assembled)
-            ]}
+            ], "active_runs": self.manager.control.active_runs()}
 
     async def snapshot(self) -> EngineSnapshot:
         """Read the live display inventory without polling hardware or blocking the loop."""
@@ -582,12 +532,14 @@ class EngineRuntime:
         def capture(device: ManagedDevice) -> DeviceControl:
             with device._state_lock:
                 r, g, b = device.rgb
+                live = effective_controls(device, "device:" + device.id, [device])
                 return DeviceControl(
                     target=RuntimeTarget(self, device), name=device.name, capabilities=device.capabilities,
-                    on=device.on, brightness=device.brightness, mode=device.mode, rgb=(r, g, b),
-                    kelvin=device.kelvin, effect=device.effect, speed=device.speed, palette=device.palette,
+                    on=device.on, brightness=device.brightness, mode=live["mode"], rgb=(r, g, b),
+                    kelvin=device.kelvin, effect=live["effect"], speed=live["speed"], palette=live["palette"],
                     reverse=device.reverse, stream_fps=device.stream_fps,
                     ddp_enabled=device.ddp_enabled, ddp_fps=device.ddp_fps,
+                    control_mode=live["control"]["mode"], control_guard=live["control"].get("guard"),
                 )
 
         def read() -> ControlSnapshot:
@@ -615,6 +567,7 @@ class EngineRuntime:
             with self.manager._state_lock:
                 return {
                     "devices": self._states(assembled=False),
+                    "active_runs": self.manager.control.active_runs(),
                     "display_states": {
                         d.display_id: d.light_state(d.members()) for d in self.manager.ordered_displays()
                     },
@@ -777,24 +730,7 @@ class EngineRuntime:
             # Pin the same handles as playback. Never look up a replacement
             # by ID after validating the selection or starting any writes.
             devices = {d.id: d for d in self.manager.ordered_devices()}
-            plan = self._spaces.compile(selection, revision)
-            outputs = []
-            for key, count, pairs in plan.routes:
-                if len(pairs) != count:
-                    raise ValueError("Include every output of each device before controlling the lights")
-                if key not in devices or devices[key].capabilities.pixel_count != count:
-                    raise LayoutConflictError("Outputs changed. Reload before continuing.")
-                outputs.append(devices[key])
-            return outputs
-
-        def stop_streams(targets: list[ManagedDevice]) -> list[ManagedDisplay]:
-            target_ids = {d.id for d in targets}
-            stopped: list[ManagedDisplay] = []
-            for display in self.manager.ordered_displays():
-                member_ids = set(display.member_ids)
-                if target_ids & member_ids and display.yield_stream(release_members=member_ids - target_ids):
-                    stopped.append(display)
-            return stopped
+            return bind_outputs(self._spaces.routes(selection, revision), devices)
 
         def apply(device: ManagedDevice) -> str:
             try:
@@ -803,21 +739,20 @@ class EngineRuntime:
                 return "failed"
 
         devices = await self._call(resolve)
-        stopped: list[ManagedDisplay] = []
-        if "rgb" in command or command.get("on") is False:
-            key = selection.id if isinstance(selection, DisplaySelection) else "space:" + selection
-            source = self._playback.source_for(key, devices)
-            if source:
-                await self.stop_playback(source.session_id)
-            stopped = await self._call(lambda: stop_streams(devices))
-        outcomes = await asyncio.gather(*(self._call(lambda d=d: apply(d)) for d in devices))
+        control = self.manager.control
+        replacing = "rgb" in command or command.get("on") is False
+        with control.transition(devices) as runs:
+            try:
+                if replacing:
+                    await self._call(lambda: control.replace(runs, devices))
+                outcomes = await asyncio.gather(*(self._call(lambda d=d: apply(d)) for d in devices))
+            finally:
+                if replacing:
+                    await self._call(lambda: control.finish_replacement(
+                        runs, devices, power_off=command.get("on") is False))
         members = {key: [] for key in ("succeeded", "failed", "skipped")}
         for device, result in zip(devices, outcomes):
             members[result].append(device.id)
-        if stopped:
-            unapplied = {*members["failed"], *members["skipped"]}
-            mode = "color" if "rgb" in command else None
-            await self._call(lambda: [d.finish_stream_yield(release_members=unapplied, mode=mode) for d in stopped])
         if members["failed"] or members["skipped"]:
             raise DisplayCommandError(members)
         return members
@@ -959,6 +894,43 @@ class EngineRuntime:
         self.require_running()
         return self._playback.status()
 
+    async def stop_effects(self, targets: list[dict[str, str]]) -> list[dict[str, Any]]:
+        """Stop only the observed direct runs. A missing or stale handle never widens scope."""
+        self.require_running()
+        if not isinstance(targets, list) or not targets:
+            raise ValueError("Supply at least one target and control guard")
+        keys: dict[tuple[str, str], None] = {}
+        for row in targets:
+            if (not isinstance(row, dict) or row.keys() != {"target_id", "if_control"}
+                    or not all(isinstance(v, str) and v for v in row.values())):
+                raise ValueError("Expected target_id and if_control")
+            keys[row["target_id"], row["if_control"]] = None
+
+        control = self.manager.control
+
+        async def finish(key: str, guard: str, run: Run | None) -> dict[str, Any]:
+            result = {"target_id": key, "if_control": guard}
+            if run is None:
+                return {**result, "status": "stale"}
+            try:
+                await asyncio.to_thread(control.finish_stop, run)
+            except (LayoutConflictError, KeyError):
+                return {**result, "status": "stale"}
+            except DisplayCommandError as exc:
+                return {**result, "status": "failed", "members": exc.members}
+            except OSError:
+                return {**result, "status": "failed", "error": "Could not restore the previous output"}
+            return {**result, "status": "stopped"}
+
+        async def stop_batch() -> list[dict[str, Any]]:
+            with control.reserve_stops(set(keys)) as admitted:
+                for run in admitted.values():
+                    control.signal_stop(run)
+                return await asyncio.gather(*(finish(*key, admitted.get(key)) for key in keys))
+
+        # Cancellation or shutdown must drain restoration after signalling.
+        return await self._track(asyncio.create_task(stop_batch()))
+
     async def stop_playback(self, session_id: str) -> dict[str, Any]:
         """Stop only this session and wait for all owned outputs to be released."""
         return await self._call(lambda: self._playback.stop(session_id))
@@ -1063,7 +1035,9 @@ class EngineRuntime:
     async def _call(self, operation: Callable[[], _T]) -> _T:
         self.require_running()
         # Track actual I/O, not the caller, which may be cancelled or outlive us.
-        task = asyncio.create_task(asyncio.to_thread(operation))
+        return await self._track(asyncio.create_task(asyncio.to_thread(operation)))
+
+    async def _track(self, task: asyncio.Task[_T]) -> _T:
         self._pending.add(task)
         try:
             return await drain(task)

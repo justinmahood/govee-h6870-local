@@ -25,6 +25,9 @@ if TYPE_CHECKING:
 PREVIEW_FPS = 15
 PREVIEW_EFFECTS = STREAM_NAMES
 
+# Device, logical frame length, then (sample, destination) pairs.
+OutputRoutes = tuple[tuple[str, int, tuple[tuple[int, int], ...]], ...]
+
 
 @dataclass(frozen=True, slots=True)
 class DisplayPlan:
@@ -33,8 +36,7 @@ class DisplayPlan:
     revision: str
     points: tuple[Point3D, ...]
     spans: tuple[tuple[str, slice], ...]
-    # Device, logical frame length, then (sample, destination) pairs.
-    routes: tuple[tuple[str, int, tuple[tuple[int, int], ...]], ...]
+    routes: OutputRoutes
 
     def renderer(self, effect: str, *, style: dict | None = None) -> Animation:
         return Animation(self.points, effect, EffectStyle.parse(style))
@@ -314,21 +316,43 @@ def _resolve_routes(catalog: dict, ids: list[str]) -> tuple[list[dict], list[dic
     return devices, selected
 
 
-def compile_plan(catalog: dict, ids: list[str]) -> DisplayPlan:
+def resolve_outputs(catalog: dict, ids: list[str]) -> tuple[list[dict], OutputRoutes]:
+    """Use one slot order for commands and rendering, without placing any points."""
     devices, selected = _resolve_routes(catalog, ids)
     slots = {key: (d["device_id"], i) for d in devices for i, key in enumerate(d["outputs"])}
-    sizes = {d["device_id"]: len(d["points"]) for d in catalog["devices"]}
-    points, spans = [], []
+    sizes = {d["device_id"]: len(d["points"]) for d in devices}
     routes: dict[str, list[tuple[int, int]]] = {}
+    sample = 0
     for d in selected:
-        start = len(points)
-        for i, point in enumerate(d["points"]):
-            address = slots.get(d["outputs"][i])
+        for i, key in enumerate(d["outputs"]):
+            address = slots.get(key)
             if address is None:
                 raise ValueError(f"Missing output at sample {i + 1} of {d['name']}")
             device_id, index = address
-            routes.setdefault(device_id, []).append((len(points), index))
-            points.append(tuple(point))
+            routes.setdefault(device_id, []).append((sample, index))
+            sample += 1
+    return selected, tuple((key, sizes[key], tuple(pairs)) for key, pairs in routes.items())
+
+
+def bind_outputs(routes: OutputRoutes, registrations: dict[str, ManagedDevice], *,
+                 blackout_unselected: bool = False) -> list[ManagedDevice]:
+    """Bind only to the registrations captured before resolving the catalog."""
+    outputs = []
+    for key, count, pairs in routes:
+        if len(pairs) != count and not blackout_unselected:
+            raise ValueError("Include every output of each device or explicitly allow unselected lights to go dark")
+        device = registrations.get(key)
+        if device is None or device._closed or device.capabilities.pixel_count != count:
+            raise LayoutConflictError("Outputs changed. Reload before continuing.")
+        outputs.append(device)
+    return outputs
+
+
+def compile_plan(catalog: dict, ids: list[str]) -> DisplayPlan:
+    selected, routes = resolve_outputs(catalog, ids)
+    points, spans = [], []
+    for d in selected:
+        start = len(points)
+        points.extend(tuple(point) for point in d["points"])
         spans.append((d["id"], slice(start, len(points))))
-    return DisplayPlan(catalog["revision"], tuple(points), tuple(spans),
-                       tuple((key, sizes[key], tuple(pairs)) for key, pairs in routes.items()))
+    return DisplayPlan(catalog["revision"], tuple(points), tuple(spans), routes)

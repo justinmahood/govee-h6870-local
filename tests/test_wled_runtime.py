@@ -277,6 +277,41 @@ class TestWledRuntime(unittest.IsolatedAsyncioTestCase):
             await self.post({"lor": 2})
             self.assertEqual((await self.get("/json/state"))["lor"], 2)
 
+    async def test_wled_reads_the_live_style_and_cannot_stop_a_replacement(self):
+        await self.desk.command({"speed": 7, "palette": "Winter Ice"})
+        revision = (await self.engine.display_catalog())["revision"]
+        await self.engine.start_display("device:desk", revision=revision, effect="3D: Rings",
+                                        style={"speed": 81, "palette": "Christmas Classic"})
+        async with asyncio.timeout(3):
+            while (await self.desk.snapshot())["mode"] != "stream":
+                await asyncio.sleep(.01)
+        palettes = await self.get("/json/pal")
+        for state in (await self.get("/json/state"), await self.post({"v": True})):
+            seg = state["seg"][0]
+            self.assertEqual((seg["sx"], palettes[seg["pal"]]), (207, "Christmas Classic"))
+        snapshot = await self.engine.control_snapshot()
+        await self.desk.command({"stop_effect": True})
+        await self.desk.command({"effect": "3D: Spin"})
+        with patch.object(self.engine, "control_snapshot", return_value=snapshot):
+            await self.post({"seg": {"id": 0, "fx": 0}}, status=409)
+        self.assertEqual((await self.desk.snapshot())["effect"], "3D: Spin")
+        await self.desk.command({"on": False})
+        await self.post({"seg": {"id": 0, "fx": 0, "on": True}})
+        self.assertFalse((await self.desk.snapshot())["on"])
+
+    async def test_wled_color_replaces_the_parent_display_once(self):
+        assembly = await self.engine.assemble_display(name="Tree", member_ids=["desk", "bar"])
+        await assembly.command({"rgb": [0, 40, 90]})
+        await assembly.command({"effect": "3D: Spin"})
+        async with asyncio.timeout(3):
+            while (await self.bar.snapshot())["mode"] != "stream":
+                await asyncio.sleep(.01)
+        with patch.object(self.panel, "set_rgb", wraps=self.panel.set_rgb) as restore:
+            await self.post({"seg": {"id": 0, "fx": 0, "col": [[255, 0, 0]]}})
+            restore.assert_called_once()
+        self.assertEqual((await assembly.snapshot())["control"]["mode"], "idle")
+        self.assertEqual(await self.desk.virtual_frame(), ((255, 0, 0),) * 7)
+
     async def test_reorder_after_snapshot_does_not_redirect_command(self):
         snapshot = self.engine.control_snapshot
 
