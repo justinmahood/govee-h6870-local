@@ -37,7 +37,8 @@ function createEffectLibrary(select, preview) {
     button.hidden = !catalog.palettes;
     if (button.hidden) return;
     const name = fixed() ? 'Fixed colors' : settings.custom_colors.length ? 'Custom' :
-      music && settings.palette === 'Default' ? 'Album art' : settings.palette;
+      music && !catalog.preview_effects.includes(effect) && !preset(effect) &&
+        settings.palette === 'Default' ? 'Album art' : settings.palette;
     button.setAttribute('aria-label', 'Palette · ' + name);
     get('paletteName').textContent = name;
     swatches(button.firstElementChild, selectedColors());

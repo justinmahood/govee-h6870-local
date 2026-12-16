@@ -919,7 +919,14 @@
     $('ownerPill').className = 'owner-pill' + (mInfo.cls ? ' ' + mInfo.cls : '');
     $('ownerDot').className = 'dot' + (mInfo.dot ? ' ' + mInfo.dot : '');
 
-    const canStop = d.control?.actions.includes('stop');
+    const take = takeControlRequest(d.control, liveId(d));
+    const canStop = take || d.control?.actions.includes('stop');
+    $('btnStopEffect').textContent = take ? 'Take control' : 'Stop';
+    $('btnStopEffect').title = take ? 'Reclaim this destination from ' + externalLabel(d.control) : 'Stop the active effect';
+    if (d.control?.mode === 'external' && d.control.control_session_id) {
+      $('ownerLabel').textContent = externalLabel(d.control) +
+        (take ? '' : ' · Manage ' + d.control.owner_target_id);
+    }
     $('btnRecallSolid').hidden = !d.has_saved_solid;
     $('btnRetrySave').hidden = !d.unsaved_preferences;
     $('btnStopEffect').disabled = !canStop && d.mode !== 'designer';
@@ -1230,8 +1237,22 @@
   $('btnOn').onclick = () => sendCmd({ on: true });
   $('btnOff').onclick = () => sendCmd({ on: false });
 
-  $('btnStopEffect').onclick = () => {
+  $('btnStopEffect').onclick = async () => {
     const d = currentDev();
+    const take = takeControlRequest(d?.control, liveId(d));
+    if (take) {
+      const alert = $('commandError');
+      $('btnStopEffect').disabled = true;
+      try {
+        alert.textContent = takeControlMessage(await api('./api/control/take', take));
+      } catch {
+        alert.textContent = 'Could not reach Wavefront. Refresh to check who has control.';
+      } finally {
+        alert.hidden = false;
+        renderUI();
+      }
+      return;
+    }
     if (d && d.mode === 'designer' && desSendToTree) {
       desSendToTree = false;
       updateDesTreeBtn();

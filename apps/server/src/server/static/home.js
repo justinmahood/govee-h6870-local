@@ -85,6 +85,7 @@
   }
 
   const target = () => status?.music?.targets.find(t => t.id === selected?.key);
+  const external = () => target()?.playback?.control || controls()?.control;
   const playback = () => playbackSelection(status?.playback, layout, selected.ids, selected.key);
   const label = library.label;
   const controls = () => selected.space ? null : selected.source === 'device' ?
@@ -293,8 +294,9 @@
     const active = animation();
     lastAnimation = sourceKey(active);
     const source = music ? target() : draft || active;
-    library.configure(catalog, mode, source?.style || (music ? undefined : controlStyle(controls())));
-    const names = music ? catalog.music_effects : catalog.preview_effects;
+    const names = music ? status.music?.effects || catalog.music_effects : catalog.preview_effects;
+    library.configure(music ? { ...catalog, music_effects: names } : catalog, mode,
+      source?.style || (music ? undefined : controlStyle(controls())));
     effect = source?.effect || names[0];
     color = get('picker').value;
     if (mode === 'color') followColor();
@@ -344,6 +346,7 @@
     const speed = pulse ? target()?.speed_mps ?? 3 : animationDrafts.get(selected.key)?.speed_mps ??
       (active?.effect === effect ? active.speed_mps ?? 1 : 1);
     get('rate').hidden = mode === 'color' || (!metric() && mode === 'music' &&
+      !catalog.preview_effects.includes(effect) && !effect.startsWith('preset:') &&
       !['3D Singing Tree', 'Beat Scroll', 'Center Burst', '3D Bass Ripples', '3D Candy Spin',
         '3D Rotating Radar', 'Beat Strobe & Glow'].includes(effect));
     // Preserve custom values entered in Playback until the user edits the slider.
@@ -414,17 +417,20 @@
     const { match: state, conflicts, failure } = playback();
     const active = animation();
     const live = controls();
-    const owner = live?.control?.owner_target_id || live?.source?.target_id;
+    const visitor = external()?.mode === 'external' && external().control_session_id ? external() : null;
+    const take = takeControlRequest(visitor, selected.key);
+    const owner = visitor?.owner_target_id || live?.control?.owner_target_id || live?.source?.target_id;
     const shared = live?.mode === 'shared' || (owner && owner !== selected.key);
     const mixedStreams = live?.mode === 'mixed' && devices.some(d => !['off', 'color', 'white', 'scene'].includes(d.mode));
     const blocked = conflicts.length > 0 || !!state || !!active || shared || mixedStreams;
-    const playing = status.music?.targets.find(t => t.streaming &&
+    const playing = status.music?.targets.find(t => t.streaming && t.playback?.state !== 'reclaimed' &&
       t.devices.some(d => devices.some(device => device.id === d.id)));
     const source = state || conflicts[0] || playing || active;
     const power = lights ? (lights.mixed_power ? 'Partly on' : lights.on ? 'On' : 'Off') :
       count === 0 ? 'Off' : count === devices.length ? 'On' : 'Partly on';
     const description = selected.ids.map(id => choices.get(id)?.name).join(' · ');
-    get('detail').textContent = playing ? 'Music · ' + playing.name :
+    get('detail').textContent = visitor ? externalLabel(visitor) :
+      playing ? 'Music · ' + playing.name :
       state ? state.state + ' · ' + label(state.effect) :
       active ? 'Playing · ' + label(active.effect) :
       shared ? 'Playing on ' + (choices.get(owner)?.name || 'another target') :
@@ -447,7 +453,8 @@
       mode === 'color' ? 'Solid color' : get('rate').hidden ? 'Effect preview' : 'Speed · ' + get('units').textContent;
     const own = !!active;
     const stop = get('stop'), action = get('action');
-    stop.hidden = !own && !live?.control?.actions.includes('stop');
+    stop.hidden = visitor ? !take : !own && !live?.control?.actions.includes('stop');
+    stop.textContent = take ? 'Take control' : 'Stop';
     stop.disabled = !online || changing || stale || state?.state === 'stopping';
     stop.dataset.session = active?.session_id || '';
     action.hidden = mode === 'effects' && blocked && !own;
@@ -487,6 +494,20 @@
       note = 'Failed on ' + live.control.failed_members.join(', ') + '. ' + note;
     }
     get('managePlayback').hidden = partial || mode !== 'effects' || !blocked || own;
+    const manage = get('managePlayback');
+    manage.onclick = null;
+    if (visitor) {
+      if (!music) action.disabled = true;
+      manage.hidden = !!take;
+      const scope = choices.get(owner);
+      if (scope && !take) manage.onclick = e => { e.preventDefault(); select(scope); };
+      const count = visitor.device_ids?.length || 1;
+      note = take && visitor.execution === 'external_frames' ?
+        'Take control to ignore incoming frames until the sender goes quiet for three seconds.' :
+        take ? 'Take control to leave Music Assistant on ' + selected.name +
+        (count > 1 ? ' (all ' + count + ' lights)' : '') + '. Any active effect will resume if still running.' :
+        'Manage ' + (scope?.name || 'the full destination') + ' to take control.';
+    }
     get('feedback').textContent = partial ? 'Preview only. This selection covers part of a device.' : note;
   }
 
@@ -499,6 +520,7 @@
     render();
     try {
       const result = await request(path, body, method);
+      if (path === 'control/take') notice(takeControlMessage(result));
       if (method === 'PUT') musicRevision = result.revision;
       if (body.rgb) dirty = false;
       if (method !== 'DELETE' && (result.session_id || path.endsWith('/live/command') && !body.stop_effect)) {
@@ -506,7 +528,7 @@
         animationDrafts.delete(selected.key);
       }
     } catch (error) {
-      fail(error, path.endsWith('/playback') || path === 'playback' || path.endsWith('/live/command'));
+      fail(error, path === 'control/take' || path.endsWith('/playback') || path === 'playback' || path.endsWith('/live/command'));
     } finally {
       await refresh();
       changing = false;
@@ -534,6 +556,8 @@
     if (guard) change(path() + '/live/command', { if_control: guard, ...values });
   };
   get('stop').onclick = () => {
+    const take = takeControlRequest(external(), selected.key);
+    if (take) return change('control/take', take);
     const active = animation();
     if (active?.direct || (!active && controls()?.control?.actions.includes('stop'))) direct({ stop_effect: true });
     else if (active?.session_id) change('playback', { session_id: active.session_id }, 'DELETE');

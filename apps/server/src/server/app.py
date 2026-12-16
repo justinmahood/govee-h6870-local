@@ -388,6 +388,17 @@ def create_app(
             _LOGGER.warning("Display catalog %s failed (%s)", req.method, _os_error_reason(exc))
             return web.json_response({"error": "Could not read or save the display catalog"}, status=500)
 
+    async def handle_take_control(req: web.Request) -> web.Response:
+        try:
+            body = await _json_object(req)
+            if body.keys() != {"target_id", "control_session_id", "if_control"}:
+                raise ValueError("Expected a target, control session and guard")
+            return web.json_response(await runtime.take_control(**body), headers={"Cache-Control": "no-store"})
+        except LayoutConflictError as exc:
+            return web.json_response({"error": str(exc)}, status=409)
+        except ValueError as exc:
+            return web.json_response({"error": str(exc)}, status=400)
+
     async def handle_stop_effects(req: web.Request) -> web.Response:
         try:
             body = await _json_object(req)
@@ -822,6 +833,7 @@ def create_app(
             web.delete("/api/playback", handle_playback),
             web.post("/api/displays", handle_displays),
             web.post("/api/control/stop", handle_stop_effects),
+            web.post("/api/control/take", handle_take_control),
             web.post("/api/displays/{id}/command", handle_selection_command, name="display-command"),
             web.put("/api/displays/{id}", handle_displays),
             web.delete("/api/displays/{id}", handle_displays),

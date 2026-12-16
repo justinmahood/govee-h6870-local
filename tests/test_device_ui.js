@@ -1147,6 +1147,19 @@ async function exerciseSharedControls() {
     el('stop').click();
     await wait(() => !el('stop').disabled);
     check(writes.at(-1).body.stop_effect && writes.at(-1).body.if_control === 'run-1', 'Direct Stop');
+    Object.assign(treeControls, {mode: 'music', control: {mode: 'external', owner_target_id: key,
+      actions: ['take_control'], guard: 'guard', control_session_id: 'owner', effect: '3D: Rings'}});
+    refresh();
+    await wait(() => el('stop').textContent === 'Take control');
+    check(el('action').disabled, 'No replacement while Music Assistant owns the display');
+    el('stop').click();
+    await wait(() => !el('stop').disabled);
+    check(writes.at(-1).url === './api/control/take' && writes.at(-1).body.if_control === 'guard' &&
+      writes.at(-1).body.control_session_id === 'owner' && writes.at(-1).body.target_id === key, 'Guarded reclaim');
+    treeControls.control.owner_target_id = 'space:test';
+    refresh();
+    await wait(() => el('stop').hidden);
+    check(!el('managePlayback').hidden, 'A member must point to the whole owner');
     Object.assign(treeControls, {mode: 'color', effect: '', control: null});
     const session = {state: 'playing', session_id: 'from-another-tab', target_id: key, display_ids: [key],
       device_ids: ['b'], effect: '3D: Spin', style: {speed: 41, palette: 'Default', custom_colors: []}};
@@ -1157,11 +1170,12 @@ async function exerciseSharedControls() {
     session.style.speed = 33;
     refresh();
     await wait(() => el('speed').value === '33' && !el('action').disabled);
+    const priorWrites = writes.length;
     document.querySelector('.tile[value="3D: Rings"]').click();
     session.effect = 'Stream: Rainbow';
     refresh();
     await wait(() => el('detail').textContent.includes('Rainbow') && !el('action').disabled);
-    check(el('current').textContent === 'Rings' && writes.length === 2, 'A poll overwrote a preview');
+    check(el('current').textContent === 'Rings' && writes.length === priorWrites, 'A poll overwrote a preview');
     el('action').click();
     await wait(() => !el('stop').disabled);
     check(writes.at(-1).method === 'PATCH' && writes.at(-1).body.session_id === session.session_id,

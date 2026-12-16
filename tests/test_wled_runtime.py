@@ -13,7 +13,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from wavefront.bridges import BridgeServices, WledBridge
 from wavefront.devices import DeviceCapabilities
-from wavefront.engine import DriverRegistry, EngineConfig, EngineRuntime, RuntimeTarget
+from wavefront.engine import AudioState, DriverRegistry, EngineConfig, EngineRuntime, LayoutConflictError, RuntimeTarget
 from wavefront.outputs import VirtualDriver
 
 
@@ -328,6 +328,27 @@ class TestWledRuntime(unittest.IsolatedAsyncioTestCase):
         self.assertFalse((await self.bar.snapshot())["on"])
         await self.engine.stop()
         self.assertIn("error", await self.post({"on": True}, 503))
+
+    async def test_solid_and_effect_cannot_reclaim_a_named_destination(self):
+        leave = AsyncMock(return_value=False)
+        async with self.engine.target_audio_input("device:desk") as channel:
+            key = await channel.begin(leave=leave)
+            await channel.push(AudioState(playing=True))
+            async with asyncio.timeout(2):
+                while channel.status()["state"] != "playing":
+                    await asyncio.sleep(.01)
+            legacy = WledBridge(self.engine.manager, ddp_port=0, audiosync_port=0)
+            for segment in ({"fx": 0}, {"fx": 1}, {"fx": 0, "col": [[50, 0, 10]]}):
+                body = {"seg": {"id": 0, **segment}}
+                await self.post(body, status=409)
+                with self.assertRaises(LayoutConflictError):
+                    await asyncio.to_thread(legacy.apply_wled_state, body)
+            before = await self.bar.snapshot()
+            await self.post({"seg": [{"id": 1, "bri": 1}, {"id": 0, "fx": 0}]}, status=409)
+            self.assertEqual((await self.bar.snapshot())["brightness"], before["brightness"])
+            await self.post({"seg": {"id": 0, "on": True, "bri": 85}})
+            self.assertEqual(channel.status()["session_id"], key)
+        leave.assert_not_called()
 
     async def test_bad_later_segment_never_applies_an_earlier_write(self):
         for body in ([], {"bri": None}, {"seg": [{"on": True}, {"id": 1, "cct": 80}]},
