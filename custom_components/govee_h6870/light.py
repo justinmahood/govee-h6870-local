@@ -75,13 +75,17 @@ class H6870Light(H6870BaseEntity, LightEntity):
 
     @property
     def _reported(self) -> dict[str, Any]:
+        if self._assembled and self._display.get("light_state"):
+            return self._display["light_state"]
         # Write-only devices and older engines expose state at the top level.
         return self._display["reported_state"] if self._uses_readback else self._display
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         if self._assembled:
+            state = self._display.get("light_state") or {}
             return {
+                **{key: state[key] for key in ("mixed_power", "mixed_brightness", "mixed_color") if key in state},
                 "member_ids": list(self._display.get("member_ids") or []),
                 "member_names": list(self._display.get("member_names") or []),
                 "led_count": self._display.get("led_count"),
@@ -108,8 +112,8 @@ class H6870Light(H6870BaseEntity, LightEntity):
     def color_mode(self) -> ColorMode:
         if not self._kelvin_range:
             return ColorMode.RGB
-        if self._uses_readback:
-            white = self._reported.get("kelvin", 0) > 0
+        if self._uses_readback or self._display.get("light_state"):
+            white = (self._reported.get("kelvin") or 0) > 0
         else:
             white = self._display.get("mode") == "white"
         return ColorMode.COLOR_TEMP if white else ColorMode.RGB

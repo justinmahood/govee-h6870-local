@@ -234,6 +234,78 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         client._handle_ws_message({"type": "snapshot", "live_displays": live_displays})
         return client
 
+    async def test_configured_light_tracks_mixed_state_for_either_geometry_source(self):
+        from custom_components.govee_h6870.light import H6870Light
+
+        for source in ("devices", "outputs"):
+            row = {"id": "tree", "geometry_source": source, "on": False, "brightness": 10,
+                   "member_ids": ["a", "b"], "capabilities": {"kelvin_range": [2000, 6000]},
+                   "light_state": {"on": True, "mixed_power": True, "brightness": 50,
+                                   "mixed_brightness": True, "mixed_color": True, "kelvin": None, "rgb": None}}
+            client = self.make_client(assemblies=[row])
+            entity = H6870Light(client, "display:tree")
+            self.assertTrue(entity.is_on)
+            self.assertIn(entity.brightness, (127, 128))
+            self.assertTrue(entity.extra_state_attributes["mixed_power"])
+            self.assertIsNone(entity.rgb_color)
+            row["light_state"] = {"on": True, "brightness": 100, "kelvin": 3400}
+            client._handle_ws_message({"type": "live_display_update", "display": display(row, "assembly")})
+            self.assertEqual(entity.color_temp_kelvin, 3400)
+            self.assertEqual(entity.brightness, 255)
+            self.assertEqual(entity.unique_id, "display:tree_light")
+
+    async def test_virtual_tree_and_saved_lights_share_controls_over_http_and_websocket(self):
+        import asyncio
+        from pathlib import Path
+        from tempfile import TemporaryDirectory
+
+        from aiohttp.test_utils import TestClient, TestServer
+        from custom_components.govee_h6870 import coordinator
+        from custom_components.govee_h6870.light import H6870Light
+        from govee_h6870.engine import EngineConfig
+        from govee_h6870.server import KEY_RUNTIME, create_app
+
+        config = EngineConfig(
+            data_dir=Path(self.enterContext(TemporaryDirectory())), auto_discover=False,
+            ddp_port=0, artnet_port=0, sendspin_enabled=False, wled_enabled=False,
+            devices=[{"driver": "virtual", "device_id": key, "pixel_count": count}
+                     for key, count in (("top", 250), ("bottom", 250), ("lamp", 1), ("strip", 1))],
+        )
+        async with TestClient(TestServer(create_app(config))) as web:
+            engine = web.app[KEY_RUNTIME]
+            tree = await engine.assemble_display(name="Tree", member_ids=["bottom", "top"])
+            catalog = await engine.display_catalog()
+            outputs = [d["outputs"][0] for d in catalog["devices"] if d["device_id"] in ("lamp", "strip")]
+            saved = await engine.save_display(dict(name="Shelf", kind="cloud", outputs=outputs,
+                points=[[0, 0, 0], [1, 0, 1]]), revision=catalog["revision"])
+            key = saved["display_id"]
+            with patch.object(coordinator, "async_get_clientsession", return_value=web.session):
+                client = coordinator.GoveeH6870Client(unittest.mock.Mock(), str(web.make_url("/")))
+            await client.async_fetch_initial()
+            for display_id in (tree.display_id, key):
+                light = H6870Light(client, display_id)
+                await light.async_turn_on(brightness=128, rgb_color=(15, 30, 45))
+                self.assertTrue(light.is_on)
+                self.assertEqual(light.rgb_color, (15, 30, 45))
+                # A member changed outside the display after the last solid was saved.
+                member = "top" if display_id == tree.display_id else "lamp"
+                await engine.devices[member].command({"rgb": [60, 30, 10]})
+                await light.async_turn_on(brightness=255)
+                self.assertEqual(light.brightness, 255)
+                self.assertTrue(light.extra_state_attributes["mixed_color"])
+                self.assertEqual((await engine.devices[member].snapshot())["rgb"], [60, 30, 10])
+            async with web.ws_connect("/ws") as ws, asyncio.timeout(4):
+                client._handle_ws_message(await ws.receive_json())
+                response = await web.post(f"/api/displays/{key}/command",
+                                          json={"revision": saved["revision"], "brightness": 75})
+                self.assertEqual(response.status, 200)
+                while client.displays[key]["light_state"]["brightness"] != 75:
+                    client._handle_ws_message(await ws.receive_json())
+                self.assertEqual(client.displays[tree.display_id]["light_state"]["brightness"], 100)
+                await H6870Light(client, key).async_turn_off()
+                self.assertFalse((await engine.devices["lamp"].snapshot())["on"])
+                self.assertTrue((await engine.devices["top"].snapshot())["on"])
+
     async def test_initial_driver_catalog_precedes_websocket_updates(self):
         from homeassistant.core import HomeAssistant
         from custom_components.govee_h6870 import coordinator

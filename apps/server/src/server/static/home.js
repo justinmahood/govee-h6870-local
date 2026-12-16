@@ -76,7 +76,7 @@
         request('devices'), request('playback'), request('sendspin/targets').catch(() => null),
       ]);
       if (token !== statusRequest) return;
-      status = { devices: inventory.devices, playback, music };
+      status = { devices: inventory.devices, displayStates: inventory.display_states, playback, music };
       const live = playback.sessions ?? [playback];
       const previous = started.size;
       for (const [key, id] of started) {
@@ -158,7 +158,8 @@
     navigation.update(choices, status.devices, selected);
     get('choose').setAttribute('aria-label', 'Choose lights · ' + item.name);
     signature = target()?.signature;
-    const raw = selected.source === 'device' ? selected.device_ids[0] : selected.source === 'assembly' ? selected.id : '';
+    const raw = selected.source === 'device' ? selected.device_ids[0] :
+      !selected.space && selected.complete ? selected.id : '';
     const base = raw ? './advanced?target=' + encodeURIComponent(raw) : './advanced';
     for (const section of ['designer', 'scenes', 'mapper', 'controls']) {
       get(section + 'Link').href = base + '#' + (section === 'controls' ? 'control' : section);
@@ -359,6 +360,7 @@
   function render() {
     if (!layout || !status) return;
     const devices = members();
+    const lights = !selected.space && status.displayStates?.[selected.id];
     const count = devices.filter(d => d.on).length;
     const partial = layout.outputs.some(o => o.selected !== o.total);
     const unavailable = !online || stale || changing || partial || devices.length !== layout.outputs.length;
@@ -367,7 +369,7 @@
     get('positionOpen').textContent = selected.space ? 'Scan space' : 'Layout';
     get('positionOpen').disabled = unavailable;
     get('scenesLink').hidden = navigation.page !== 'control' || savedOnly || mode !== 'color' ||
-      !(single || selected.source === 'assembly') || !devices.every(d => d.capabilities?.onboard_scenes);
+      !(single || (!selected.space && selected.complete)) || !devices.every(d => d.capabilities?.onboard_scenes);
     placement.sync(status.devices);
     const row = target();
     const music = mode === 'music';
@@ -376,20 +378,21 @@
     const playing = status.music?.targets.find(t => t.streaming &&
       t.devices.some(d => devices.some(device => device.id === d.id)));
     const source = state || conflicts[0] || playing;
-    const power = count === 0 ? 'Off' : count === devices.length ? 'On' : 'Partly on';
+    const power = lights ? (lights.mixed_power ? 'Partly on' : lights.on ? 'On' : 'Off') :
+      count === 0 ? 'Off' : count === devices.length ? 'On' : 'Partly on';
     const description = selected.ids.map(id => choices.get(id)?.name).join(' · ');
     get('detail').textContent = playing ? 'Music · ' + playing.name :
       state ? state.state + ' · ' + label(state.effect) : selected.space ? description : power;
-    get('power').setAttribute('aria-pressed', power === 'Partly on' ? 'mixed' : String(count > 0));
+    get('power').setAttribute('aria-pressed', power === 'Partly on' ? 'mixed' : String(power === 'On'));
     get('power').setAttribute('aria-label', 'Turn ' + selected.name + (power === 'On' ? ' off' : ' on'));
     get('power').disabled = get('level').disabled = unavailable;
     get('saveLook').querySelector('button').disabled = !ready || stale || !online;
     if (!dragging && devices.length) {
-      get('level').value = Math.round(devices.reduce((total, d) => total + d.brightness, 0) / devices.length);
+      get('level').value = lights?.brightness ?? Math.round(devices.reduce((total, d) => total + d.brightness, 0) / devices.length);
       showLevel(get('level').value);
     }
     get('brightness').querySelector('label').textContent =
-      new Set(devices.map(d => d.brightness)).size > 1 ? 'Avg. brightness' : 'Brightness';
+      (lights?.mixed_brightness ?? new Set(devices.map(d => d.brightness)).size > 1) ? 'Avg. brightness' : 'Brightness';
     const modeLabel = mode === 'color' ? colors.find(c => c[1] === color)?.[0] || color.toUpperCase() : label(effect);
     get('current').textContent = modeLabel;
     get('caption').textContent = ready ? (music ? 'Sample beat' : 'Preview') + ' · Drag to rotate' : 'Rendering preview…';
@@ -458,7 +461,7 @@
     }
   }
   const command = values => change(path() + '/command', { revision: revision(), ...values });
-  get('power').onclick = () => command({ on: !members().every(device => device.on) });
+  get('power').onclick = () => command({ on: get('power').getAttribute('aria-pressed') !== 'true' });
   get('level').oninput = event => { dragging = true; showLevel(event.target.value); };
   get('level').onchange = event => {
     dragging = false;

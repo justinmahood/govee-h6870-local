@@ -143,6 +143,25 @@ async function exerciseControls() {
     byId('devSelect').dispatchEvent(new Event('change'));
     check(strip.hidden && !tab('scenes').hidden && !byId('scannerCard').hidden &&
           !byId('whiteControls').hidden && byId('rngKelvin').max === '9000', 'Legacy H6870 controls');
+    const mapped = {
+      id: 'display:shelf', local_id: 'shelf', kind: 'assembly', name: 'Shelf',
+      arrangement: 'mapped', led_count: 6, on: true, brightness: 64, mode: 'color',
+      light_state: {}, member_ids: ['tree'], member_names: ['Tree'],
+      capabilities: { pixel_count: 6, calibration_pixel_count: 0, onboard_scenes: false, kelvin_range: null },
+    };
+    socket.emit({ type: 'snapshot', live_displays: [asDisplay(device), mapped] });
+    byId('devSelect').value = mapped.id;
+    byId('devSelect').dispatchEvent(new Event('change'));
+    check(byId('powerLabel').textContent === 'ON' && byId('lblBri').textContent === '64%',
+          'Empty light_state overwrote assembly power or brightness');
+    check(byId('diagHw').textContent.includes('Saved Output Map') && byId('pillMapText').textContent.includes('Output Map'),
+          'Missing friendly label for mapped display arrangement');
+    socket.emit({ type: 'live_display_update', display: { ...mapped, light_state: { on: false, brightness: 25 } } });
+    check(byId('powerLabel').textContent === 'OFF' && byId('lblBri').textContent === '25%',
+          'Populated light_state did not update assembly controls');
+    socket.emit({ type: 'snapshot', live_displays: [asDisplay(device)] });
+    byId('devSelect').value = device.id;
+    byId('devSelect').dispatchEvent(new Event('change'));
     const mixed = window.calibrationSpans({ strand_count: 3, calibration_counts: [7, 243, 4] }, 254);
     check(mixed.map(s => s.start).join() === '0,7,250' &&
           mixed.map(s => s.end).join() === '7,250,254', 'Mixed calibration boundaries');
@@ -992,7 +1011,9 @@ function homeTransport(editDisplays = false) {
   window.fetch = async (url, options) => {
     const body = options.body && JSON.parse(options.body);
     const json = data => ({ ok: true, json: async () => data });
-    if (url.endsWith('/devices')) return json({ devices });
+    if (url.endsWith('/devices')) return json({ devices, display_states: {
+      'display:tree': { on: true, mixed_power: true, brightness: 63, mixed_brightness: true },
+    }});
     if (editDisplays && url.endsWith('/displays') && !body) return json({
       revision: 'v4', items: window.missingTree ? [lamp] : [tree, lamp], devices: [
         'a', 'b', 'c', 'd', 'e', ...Array.from({length: 20}, (_, i) => 'strip' + i),
@@ -1134,6 +1155,10 @@ async function exerciseHome() {
   try {
     await ready();
     expect(el('name').textContent === 'Tree', 'primary selection');
+    expect(el('power').getAttribute('aria-pressed') === 'mixed' && el('percent').textContent === '63%',
+      'The display should use engine member state instead of inferring it from the layout');
+    expect(new URL(el('designerLink').href).searchParams.get('target') === 'display:tree',
+      'Advanced controls lost the display ID');
     const page = async name => {
       document.querySelector('nav a[href="#' + name + '"]').click();
       await wait(() => document.body.dataset.page === name);

@@ -71,6 +71,26 @@ class TestRuntimePresets(unittest.IsolatedAsyncioTestCase):
                 self.assertNotEqual(state["mode"], "stream")
                 self.assertNotEqual(state["music_visualizer"], "Renamed")
 
+    async def test_deleting_custom_visualizer_resets_offline_explicit_output_map(self):
+        preset = (await self.engine.save_preset(self.draft))["preset"]
+        catalog = await self.engine.display_catalog()
+        device = catalog["devices"][0]
+        saved = await self.engine.save_display(
+            {"name": "Mapped Desk", "kind": "cloud", "outputs": device["outputs"], "points": device["points"]},
+            revision=catalog["revision"],
+        )
+        key = saved["display_id"]
+        await self.engine.display_target(key).command({"music_visualizer": preset["name"]})
+        await self.desk.remove()
+        self.assertNotIn(key, self.engine.live_displays)
+        display = self.engine.manager.displays[key]
+        self.assertFalse(display.live)
+        self.assertEqual(display.music_visualizer, preset["name"])
+        await self.engine.delete_preset(preset["id"])
+        self.assertEqual(display.music_visualizer, DEFAULT_VISUALIZER)
+        await self.engine.add_device({"driver": "virtual", "device_id": "desk", "pixel_count": 4})
+        self.assertEqual((await self.engine.display_target(key).snapshot())["music_visualizer"], DEFAULT_VISUALIZER)
+
     async def test_generated_ids_never_overwrite_existing_presets(self):
         async def create(name):
             return (await self.engine.save_preset({**self.draft, "name": name}))["preset"]

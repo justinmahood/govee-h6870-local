@@ -17,7 +17,7 @@ from ..rendering import Point3D, RGB, generate_cone_spiral
 from ..rendering.audio_features import AudioState
 from ..rendering.composer import STARTER_TEMPLATES, ComposedEffectRenderer, EffectPreset, SyntheticAudioGenerator
 from .device_manager import ManagedDevice
-from .display_assembly import AssemblyLayout
+from .display_definition import DisplayLayoutSnapshot
 from .display_runtime import ManagedDisplay
 
 if TYPE_CHECKING:
@@ -94,7 +94,7 @@ def _parse_changes(engine: EngineRuntime, values: Mapping[str, Any]) -> tuple[di
     return changes, preset
 
 
-def _geometry(target: ManagedDevice | ManagedDisplay) -> tuple[list[Point3D], list[RGB], AssemblyLayout | None]:
+def _geometry(target: ManagedDevice | ManagedDisplay) -> tuple[list[Point3D], list[RGB], DisplayLayoutSnapshot | None]:
     if isinstance(target, ManagedDisplay):
         layout = target.layout_snapshot()
         return layout.render_points(target.front_yaw_deg), target.active_palette_rgb(), layout

@@ -104,17 +104,17 @@ print(preview.last_frame[:3])
 
 `VirtualOutput` retains only the latest frame in memory. [H6870Output](../packages/engine/src/govee_h6870_engine/_h6870_output.py) takes an already armed LAN client. It reverses the logical colors when configured, then uses the control library's mapping to pair the correct LEDs at each end. The managed driver reuses this mapping for logical frames. Camera calibration addresses the 243 controller pixels directly and bypasses both reversal and pairing.
 
-## Displays built from whole devices
+## Display definitions and live controls
 
-[DisplayAssembly](../packages/engine/src/govee_h6870_engine/engine/display_assembly.py) owns the ordered device IDs, arrangement, per-device offsets and joint map of a live display. Its layout snapshot keeps coordinates and output order together, including when interleaving strands of different lengths. The display catalog, Designer and legacy strand controls share that geometry.
+Each configured display has one immutable [DisplayDefinition](../packages/engine/src/govee_h6870_engine/engine/display_definition.py) and one [ManagedDisplay](../packages/engine/src/govee_h6870_engine/engine/display_runtime.py) registration. The geometry can follow whole devices and their joint scan, or bind saved positions to stable output IDs. A layout snapshot keeps sample order separate from device write order. Designer, music, streaming and the catalog use the same geometry.
 
-The engine registers one [ManagedDisplay](../packages/engine/src/govee_h6870_engine/engine/display_runtime.py) per live assembly under its catalog ID. Commands, Designer, speech, calibration and streaming use this registration. The same ID appears in the space catalog and the live inventory. Updates publish the definition after the atomic `displays.json` write. A saved point layout can be played or used in a space. It has no direct hardware command handle.
+A complete display can accept whole-device commands. A partial or unresolved output map stays in the catalog for preview and repair. Removing a bound device retires live handles, releases leases and retains the original map. If the same outputs return, fetch a fresh handle. A map with explicit coordinates uses the layout editor for changes. Joint calibration remains available on supported whole-device arrangements.
 
 ### Display storage
 
-Fixed layouts and whole-device assemblies use one ID namespace. Each public ID combines `display:` with a stable local key. A display's source determines its geometry and available operations. The catalog rejects duplicate keys across sources, including records with missing devices.
+Each public display ID combines `display:` with a stable local key. [DisplayFile](../packages/engine/src/govee_h6870_engine/engine/display_storage.py) translates the version 2 arrays in `displays.json` into a single inventory. It keeps optional preferences for output maps under `settings` by local ID. Device slots are resolved at registration and never persisted. Existing maps default to automatic input off so upgrading cannot start a second music stream. Directed playback remains available.
 
-The engine reads version 2 of `displays.json`. Fixed layouts and whole-device assemblies share a file lock and an atomic writer. An absent catalog starts empty. A damaged or unsupported catalog is left untouched, and devices remain available individually.
+The engine publishes edits after the atomic write. An absent catalog starts empty. A damaged or unsupported catalog is left untouched, and devices remain available individually.
 
 Joint camera maps and scan replays live in `display_maps/`. Spaces and Sendspin settings retain the display IDs that were saved with them. The engine never searches older inventories or reassigns references by name.
 

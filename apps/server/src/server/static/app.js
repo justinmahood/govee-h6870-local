@@ -112,7 +112,9 @@
 
   // Strand management and existing deep links still use local device IDs.
   function controlTarget(row) {
-    return row.kind === 'device' ? { ...row, id: row.local_id } : row;
+    if (row.kind === 'device') return { ...row, id: row.local_id };
+    const state = row.light_state;
+    return state && typeof state.on === 'boolean' ? { ...row, on: state.on, brightness: state.brightness } : row;
   }
 
   function liveId(target) {
@@ -474,6 +476,7 @@
       interleaved: 'Interleaved (Double Density)',
       side_by_side: 'Side-by-Side',
       joint_camera_map: 'Joint Camera 3D',
+      mapped: 'Saved Output Map',
     };
     const assembled = d && d.kind === 'assembly';
     const caps = capabilities(d);
@@ -485,7 +488,9 @@
       ['Arrangement', arrNames[d.arrangement] || d.arrangement],
       ['Member Strands', (d.member_names || d.member_ids || []).join(' + ') || 'None'],
       ['Total LEDs', countLabel],
-      ['3D Geometry', d.has_joint_camera_map && d.arrangement === 'joint_camera_map' ? 'Joint Camera 3D Map' : `Composed (${d.arrangement})`],
+      ['3D Geometry', d.has_joint_camera_map && d.arrangement === 'joint_camera_map'
+        ? 'Joint Camera 3D Map'
+        : d.arrangement === 'mapped' ? 'Saved Output Map' : `Composed (${d.arrangement})`],
       ['Engine mode', `${d.on ? 'ON' : 'OFF'} / ${d.mode}`],
     ] : [
       ['Device', d.name],
@@ -912,6 +917,7 @@
       interleaved: 'Interleaved',
       side_by_side: 'Side-by-Side',
       joint_camera_map: 'Joint 3D',
+      mapped: 'Output Map',
     };
     const mapBadgeText = d.kind === 'assembly'
       ? `${d.led_count || 0} LEDs · ${isCamMap ? 'Joint 3D' : (arrShort[d.arrangement] || 'Unified')}`
@@ -1526,7 +1532,7 @@
         if (msg.version) engineInfo.version = msg.version;
         const liveRows = Array.isArray(msg.live_displays) ? msg.live_displays : [];
         devices = liveRows.filter(d => d && typeof d === 'object' && d.kind === 'device').map(controlTarget);
-        liveDisplays = liveRows.filter(d => d && typeof d === 'object' && d.kind === 'assembly');
+        liveDisplays = liveRows.filter(d => d && typeof d === 'object' && d.kind === 'assembly').map(controlTarget);
         inventoryReady = true;
         streamEffects = msg.stream_effects || [];
         musicVisualizers = msg.music_visualizers || [];
@@ -1569,7 +1575,7 @@
           devices = rows.map(controlTarget);
           renderStrandManagement(true);
         } else if (msg.scope === 'assembly') {
-          liveDisplays = rows;
+          liveDisplays = rows.map(controlTarget);
         } else {
           return;
         }

@@ -76,6 +76,26 @@ class TestBuiltins(unittest.TestCase):
         self.assertEqual((saved["device_id"], saved["ip"], saved["hardware_id"]), ("mine", "192.0.2.8", "AA:01"))
         self.lan.assert_called_once()
 
+    def test_discovering_hardware_identity_revalidates_saved_output_bindings(self):
+        from govee_h6870.engine.displays import DisplayStore
+
+        device = self.manager._add_device("192.0.2.7")
+        store = DisplayStore(self.manager)
+        catalog = store.catalog()
+        row, = catalog["devices"]
+        fields = {key: row[key] for key in ("name", "outputs", "kind", "points")}
+        key = store.edit(catalog["revision"], None, fields)["display_id"]
+        target = self.manager.displays[key]
+        self.assertTrue(target.live)
+        self.manager._accept_discovery("h6870", {"ip": device.ip, "sku": "H6870", "device_id": "AA:01"})
+        self.assertFalse(target.live)
+        with self.assertRaises(ValueError):
+            target.apply_command({"on": True})
+        original, = store.catalog()["displays"]
+        self.assertEqual(original["outputs"], row["outputs"])
+        self.assertEqual(len(original["missing"]), len(row["outputs"]))
+        self.client.set_power.assert_not_called()
+
     def test_failed_dhcp_save_preserves_address_in_memory_on_disk_and_on_driver(self):
         old_ip, new_ip = "192.0.2.7", "192.0.2.8"
         original = self.manager._add_device(old_ip, hardware_id="AA:01")

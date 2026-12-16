@@ -219,7 +219,7 @@ def create_app(
         return web.json_response({"drivers": driver_catalog(runtime)})
 
     async def handle_devices(_req: web.Request) -> web.Response:
-        return web.json_response({"devices": await runtime.list_devices()})
+        return web.json_response(await runtime.light_inventory())
 
     async def handle_candidates(req: web.Request) -> web.Response:
         try:

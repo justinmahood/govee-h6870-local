@@ -5,8 +5,6 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-import hashlib
-import json
 from threading import Lock
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -15,8 +13,10 @@ from ..rendering import PALETTES, Frame, Point3D, RGB
 from ..rendering.audio import SpatialMusicRenderer
 from .animations import FIXED_COLORS, STREAM_NAMES, WAVE, Animation, EffectStyle
 from .commands import MAX_CUSTOM_COLORS
-from .display_assembly import DisplayAssembly, assembly_outputs, validate_assembly_fields
-from .display_storage import DisplayRecords, fixed_definition, saved_display_id, validate_unique
+from .display_definition import (
+    DisplayDefinition, OutputMap, assembly_outputs, catalog_digest, physical_outputs, validate_assembly_fields,
+)
+from .display_storage import fixed_definition, validate_unique
 from .placement import LayoutConflictError
 
 if TYPE_CHECKING:
@@ -64,31 +64,16 @@ def preview_clip(render: Callable[[float], Frame]) -> bytes:
     return bytes(frames)
 
 
-def catalog_digest(value: Any) -> str:
-    return hashlib.sha256(json.dumps(value, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
-
-
 def _source(device: ManagedDevice) -> dict[str, Any]:
     with device._state_lock:
         layout = device.capabilities.display_layout
         points = device.points_3d
         count = len(points)
-        driver = device.driver_type
-        identity = [driver, device.id]
-        if layout and layout.output_ids:
-            keys = layout.output_ids
-        elif driver in ("virtual", "h6870"):
-            # Logical strand slots are fixed. A resized strip is a different set.
-            identity.extend([device.hardware_id, count])
-            keys = tuple(str(i) for i in range(count))
-        else:
-            # An anonymous channel number may mean a different lamp after rediscovery.
-            keys = ()
+        outputs = list(physical_outputs(device))
         labels = list(layout.labels) if layout and layout.labels else [f"Pixel {i + 1}" for i in range(count)]
         reverse = device.reverse
         name = device.name
         kind = device.display_type
-    outputs = [catalog_digest([*identity, key]) for key in keys]
     if reverse:
         outputs.reverse()
         labels.reverse()
@@ -98,23 +83,26 @@ def _source(device: ManagedDevice) -> dict[str, Any]:
 
 
 def _sources(manager: DeviceManager) -> tuple[list[dict], list[dict]]:
+    """Snapshot the registered geometry, including maps waiting for missing lights."""
     with manager._state_lock:
         devices = {d.id: _source(d) for d in manager.ordered_devices()}
-        assemblies = []
-        for display in manager.ordered_displays():
+        rows = []
+        for display in manager.configured_displays():
             with display._state_lock:
                 layout = display.layout_snapshot()
                 members = [devices[d.id] for d in layout.devices]
-                if not members or len(members) != len(display.member_ids):
+                definition = display.definition
+                if definition.output_map is None and (not members or len(members) != len(definition.device_ids)):
                     continue
                 row = layout.definition(display.display_id, display.name, members)
-                row["assembly"] = {
-                    "device_ids": list(display.member_ids), "arrangement": display.arrangement,
-                    "offsets": {k: list(v) for k, v in display.offsets.items()},
-                }
-                row["has_joint_camera_map"] = display.has_joint_camera_map
-                assemblies.append(row)
-    return list(devices.values()), assemblies
+                if definition.output_map is None:
+                    spec = definition.storage_fields()
+                    del spec["name"]
+                    row.update(assembly=spec, has_joint_camera_map=display.has_joint_camera_map)
+                else:
+                    row["missing"] = list(definition.missing)
+                rows.append(row)
+    return list(devices.values()), rows
 
 
 def display_definitions(catalog: dict) -> dict[str, dict]:
@@ -122,14 +110,14 @@ def display_definitions(catalog: dict) -> dict[str, dict]:
     return {row["id"]: row for key in ("devices", "displays") for row in catalog[key]}
 
 
-def _routing_sources(devices: list[dict], assemblies: list[dict]) -> tuple[list[dict], list[dict]]:
+def _routing_sources(devices: list[dict], displays: list[dict]) -> tuple[list[dict], list[dict]]:
     """Address anonymous channels only within a detached catalog snapshot.
 
     These keys cannot be saved as output IDs. Rebuild them with the current
     membership and strand sizes when checking overlaps or compiling a plan.
     """
     if all(d["outputs"] for d in devices):
-        return devices, assemblies
+        return devices, displays
     routed = {}
     for d in devices:
         key = d["device_id"]
@@ -137,7 +125,7 @@ def _routing_sources(devices: list[dict], assemblies: list[dict]) -> tuple[list[
             **d, "outputs": [f"slot:{key}:{i}" for i in range(len(d["points"]))],
         }
     rows = []
-    for row in assemblies:
+    for row in displays:
         if not row["outputs"]:
             spec = row["assembly"]
             members = [routed[key] for key in spec["device_ids"]]
@@ -146,49 +134,49 @@ def _routing_sources(devices: list[dict], assemblies: list[dict]) -> tuple[list[
     return list(routed.values()), rows
 
 
-def _items(devices: list[dict], assemblies: list[dict], saved: list[dict]) -> list[dict]:
+def _items(devices: list[dict], displays: list[dict]) -> list[dict]:
     """Build the small display list used by playback, spaces and music.
 
     Source describes where geometry is edited. It never changes the display
     identity or redirects an existing reference to a different coordinate set.
     """
-    devices, assemblies = _routing_sources(devices, assemblies)
+    devices, displays = _routing_sources(devices, displays)
     sizes = {d["device_id"]: len(d["points"]) for d in devices}
     bindings = {output: d["device_id"] for d in devices for output in d["outputs"]}
-    assembled_outputs = {frozenset(d["outputs"]) for d in assemblies}
+    assembled_outputs = {frozenset(d["outputs"]) for d in displays if "assembly" in d}
     covered: set[str] = set()
     owners: dict[str, list[str]] = {}
     conflicts: dict[str, set[str]] = {}
     items = []
-    for source, rows in (("device", devices), ("assembly", assemblies), ("saved", saved)):
-        for row in rows:
-            key = row["id"]
-            conflicts[key] = set()
-            counts: dict[str, int] = {}
-            for output in row["outputs"]:
-                peers = owners.setdefault(output, [])
-                for other in peers:
-                    conflicts[key].add(other)
-                    conflicts[other].add(key)
-                peers.append(key)
-                if output in bindings:
-                    device = bindings[output]
-                    counts[device] = counts.get(device, 0) + 1
-            missing = len(row.get("missing", ()))
-            complete = not missing and all(size == sizes[device] for device, size in counts.items())
-            if source != "device" and complete:
-                covered.update(counts)
-            items.append({"id": key, "name": row["name"], "kind": row["kind"], "source": source,
-                          "count": len(row["points"]), "automatic": source != "saved",
-                          "device_ids": list(counts), "missing": missing, "complete": complete,
-                          "primary": source != "saved" or frozenset(row["outputs"]) not in assembled_outputs})
-            if "assembly" in row:
-                a = row["assembly"]
-                items[-1].update(
-                    assembly={"device_ids": list(a["device_ids"]), "arrangement": a["arrangement"],
-                              "offsets": {k: list(v) for k, v in a["offsets"].items()}},
-                    has_joint_camera_map=row["has_joint_camera_map"],
-                )
+    for row in (*devices, *displays):
+        source = "device" if "device_id" in row else "assembly" if "assembly" in row else "saved"
+        key = row["id"]
+        conflicts[key] = set()
+        counts: dict[str, int] = {}
+        for output in row["outputs"]:
+            peers = owners.setdefault(output, [])
+            for other in peers:
+                conflicts[key].add(other)
+                conflicts[other].add(key)
+            peers.append(key)
+            if output in bindings:
+                device = bindings[output]
+                counts[device] = counts.get(device, 0) + 1
+        missing = len(row.get("missing", ()))
+        complete = not missing and all(size == sizes[device] for device, size in counts.items())
+        if source != "device" and complete:
+            covered.update(counts)
+        items.append({"id": key, "name": row["name"], "kind": row["kind"], "source": source,
+                      "count": len(row["points"]), "automatic": source != "saved",
+                      "device_ids": list(counts), "missing": missing, "complete": complete,
+                      "primary": source != "saved" or frozenset(row["outputs"]) not in assembled_outputs})
+        if "assembly" in row:
+            a = row["assembly"]
+            items[-1].update(
+                assembly={"device_ids": list(a["device_ids"]), "arrangement": a["arrangement"],
+                          "offsets": {k: list(v) for k, v in a["offsets"].items()}},
+                has_joint_camera_map=row["has_joint_camera_map"],
+            )
     for item in items:
         item["conflicts"] = sorted(conflicts[item["id"]])
         if item["source"] == "device":
@@ -196,7 +184,7 @@ def _items(devices: list[dict], assemblies: list[dict], saved: list[dict]) -> li
     return items
 
 
-def _assembly_fields(values: dict, devices: list[dict], previous: DisplayAssembly | None) -> dict:
+def _assembly_fields(values: dict, devices: list[dict], previous: DisplayDefinition | None) -> dict:
     if not isinstance(values, dict):
         raise ValueError("Provide a display name and an assembly of whole devices")
     data = values.get("assembly")
@@ -236,17 +224,10 @@ class DisplayStore:
         self._lock = Lock()
         self._generation = uuid4().hex
 
-    def _read(self) -> list[dict]:
-        return self.manager.display_file.read().fixed
-
-    def _catalog(self, devices: list[dict], assemblies: list[dict], rows: list[dict]) -> dict:
-        revision = catalog_digest([self._generation, devices, assemblies, rows])
-        available = {key for device in devices for key in device["outputs"]}
-        saved = [{**row, "id": saved_display_id(row["id"]),
-                  "missing": [i for i, key in enumerate(row["outputs"]) if key not in available]}
-                 for row in rows]
-        return {"revision": revision, "items": _items(devices, assemblies, saved),
-                "devices": devices, "displays": [*assemblies, *saved],
+    def _catalog(self, devices: list[dict], rows: list[dict]) -> dict:
+        revision = catalog_digest([self._generation, devices, rows])
+        return {"revision": revision, "items": _items(devices, rows),
+                "devices": devices, "displays": rows,
                 "preview_effects": list(PREVIEW_EFFECTS), "preview_fps": PREVIEW_FPS,
                 "playback_effects": [WAVE, *PREVIEW_EFFECTS], "wave_effect": WAVE,
                 "palettes": {k: [list(c) for c in v] for k, v in PALETTES.items()},
@@ -257,41 +238,12 @@ class DisplayStore:
     def snapshot(self) -> Iterator[dict]:
         """Serialize dependent edits against one detached set of display definitions."""
         with self._lock:
-            yield self._catalog(*_sources(self.manager), self._read())
+            self.manager.display_file.read()  # Report damage rather than presenting an empty catalog.
+            yield self._catalog(*_sources(self.manager))
 
     def catalog(self) -> dict:
         with self.snapshot() as catalog:
             return catalog
-
-    def _edit_fixed(
-        self, records: DisplayRecords, key: str | None, values: dict | None, devices: list[dict],
-    ) -> str:
-        rows = records.fixed
-        if key is None:
-            if values is None:
-                raise ValueError("Expected a new display")
-            index, local_id = len(rows), records.allocate_id()
-        else:
-            index = next((i for i, row in enumerate(rows) if saved_display_id(row["id"]) == key), -1)
-            if index == -1:
-                raise KeyError(key)
-            local_id = rows[index]["id"]
-        if values is None:
-            del rows[index]
-        else:
-            if not isinstance(values, dict) or "id" in values:
-                raise ValueError("The engine assigns display IDs")
-            if "assembly" in values:
-                raise ValueError("A fixed layout cannot be replaced with a device assembly")
-            row = fixed_definition({**values, "id": local_id})
-            available = {key for d in devices for key in d["outputs"]}
-            if not available.issuperset(row["outputs"]):
-                raise ValueError("Replace or remove missing outputs before saving")
-            rows[index:index + 1] = [row]
-        # The writer reloads the current settings under the file lock.
-        with self.manager.display_file.lock:
-            self.manager.display_file.write(fixed=rows)
-        return saved_display_id(local_id)
 
     def edit(self, revision: str, display_id: str | None, values: dict | None) -> dict:
         if not isinstance(revision, str) or not revision:
@@ -303,29 +255,41 @@ class DisplayStore:
         # or a replacement payload. Keep the catalog → inventory lock order.
         with self._lock, manager._state_lock:
             target = manager.displays.get(display_id) if display_id is not None else None
-            previous = target.assembly if target else None
-            devices, assemblies = _sources(manager)
+            previous = target.definition if target else None
+            devices, rows = _sources(manager)
             records = manager.display_file.read()
-            if revision != catalog_digest([self._generation, devices, assemblies, records.fixed]):
+            if revision != catalog_digest([self._generation, devices, rows]):
                 raise LayoutConflictError("Displays or outputs changed. Reload before saving.")
-            if target is not None:
-                if not any(row["id"] == display_id for row in assemblies):
-                    raise KeyError(display_id)
-                with target._state_lock:
-                    # A scan can commit independently of the inventory lock.
-                    if target.assembly is not previous:
-                        raise LayoutConflictError("The display changed. Reload before saving.")
-                    if values is None:
-                        manager.remove_display(target.display_id)
-                    else:
-                        manager.update_display(target.display_id, _assembly_fields(values, devices, previous))
-            elif display_id is None and isinstance(values, dict) and "assembly" in values:
-                created = manager.register_display(**_assembly_fields(values, devices, None))
-                display_id = created.display_id
+            if display_id is not None and not any(row["id"] == display_id for row in rows):
+                raise KeyError(display_id)
+            if values is None:
+                if target is None:
+                    raise ValueError("Expected a new display")
+                manager.remove_display(target.display_id)
+            elif not isinstance(values, dict) or "id" in values:
+                raise ValueError("The engine assigns display IDs")
+            elif "assembly" in values:
+                if previous is not None and previous.output_map is not None:
+                    raise ValueError("A fixed layout cannot be replaced with a device assembly")
+                fields = _assembly_fields(values, devices, previous)
+                if target is None:
+                    display_id = manager.register_display(**fields).display_id
+                else:
+                    with target._state_lock:
+                        if target.definition is not previous:
+                            raise LayoutConflictError("The display changed. Reload before saving.")
+                        manager.update_display(target.display_id, fields)
             else:
-                display_id = self._edit_fixed(records, display_id, values, devices)
+                if previous is not None and previous.output_map is None:
+                    raise ValueError("Provide a display name and an assembly of whole devices")
+                local_id = target.id if target is not None else records.allocate_id()
+                row = fixed_definition({**values, "id": local_id})
+                definition = DisplayDefinition.bind(row["name"], OutputMap.from_fields(row), manager.output_index())
+                if definition.missing:
+                    raise ValueError("Replace or remove missing outputs before saving")
+                display_id = manager.save_definition(local_id, definition).display_id
             self._generation = uuid4().hex
-            result = self._catalog(*_sources(manager), records.fixed)
+            result = self._catalog(*_sources(manager))
             manager.broadcast("displays_update", {"revision": result["revision"]})
             return {**result, "display_id": display_id}
 
@@ -340,11 +304,8 @@ def resolve_displays(catalog: dict, ids: list[str]) -> list[dict]:
 def _resolve_routes(catalog: dict, ids: list[str]) -> tuple[list[dict], list[dict]]:
     if not isinstance(ids, list) or not ids or not all(isinstance(k, str) and k for k in ids):
         raise ValueError("Select at least one display")
-    devices, assemblies = _routing_sources(
-        catalog["devices"], [d for d in catalog["displays"] if "assembly" in d],
-    )
-    choices = display_definitions(catalog)
-    choices.update((row["id"], row) for row in (*devices, *assemblies))
+    devices, displays = _routing_sources(catalog["devices"], catalog["displays"])
+    choices = {row["id"]: row for row in (*devices, *displays)}
     selected = [choices[k] for k in ids]
     validate_unique(selected)
     for row in selected:

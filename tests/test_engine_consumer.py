@@ -963,8 +963,10 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
                 {k: source[k] for k in ("name", "kind", "points", "outputs")},
                 revision=catalog["revision"],
             )
-            with self.assertRaises(KeyError):
-                runtime.display_target(saved["display_id"])
+            copy_target = runtime.display_target(saved["display_id"])
+            self.assertEqual((await copy_target.snapshot())["razer_count"], 0)
+            with self.assertRaisesRegex(ValueError, "layout editor"):
+                await copy_target.reset_calibration(clear_saved=True)
             expected_points = tuple(tuple(p) for p in source["points"])
             # Rescan the display with different positions, then delete the assembly.
             await display.reset_calibration(clear_saved=False)

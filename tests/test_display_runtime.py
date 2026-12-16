@@ -12,7 +12,7 @@ from unittest.mock import Mock, patch
 from govee_h6870.devices import DeviceCapabilities
 from govee_h6870.effects.audio import AudioState, DEFAULT_VISUALIZER
 from govee_h6870.engine.device_manager import DeviceManager
-from govee_h6870.engine.display_assembly import DisplayAssembly, _sanitize_offsets
+from govee_h6870.engine.display_definition import DisplayDefinition, OutputMap, _sanitize_offsets
 from govee_h6870.outputs import H6870Output
 
 
@@ -114,33 +114,53 @@ class TestDisplayRuntime(unittest.TestCase):
         self.display.commit_edit(self.display.plan_edit([self.left.id, "missing"]))
         self.assertEqual(self.display.to_dict()["capabilities"]["calibration_pixel_count"], 0)
 
-    def test_display_assembly_is_published_only_after_a_successful_layout_save(self):
-        original = self.display.assembly
+    def test_display_definition_is_published_only_after_a_successful_layout_save(self):
+        original = self.display.definition
         edit = {"name": "Tree", "member_ids": self.ids[::-1], "arrangement": "side_by_side",
                 "offsets": {self.left.id: [1, 0, 0]}}
         with patch("govee_h6870.engine.display_storage.atomic_write_json", side_effect=OSError("full")):
             with self.assertRaises(OSError):
                 self.manager.update_display(self.display_id, edit)
-        self.assertIs(self.display.assembly, original)
+        self.assertIs(self.display.definition, original)
         self.manager.update_display(self.display_id, edit)
         stored = dict(edit)
         stored["device_ids"] = stored.pop("member_ids")
         self.assertEqual(original.device_ids, tuple(self.ids))
-        self.assertEqual(self.display.assembly.storage_fields(), stored)
+        self.assertEqual(self.display.definition.storage_fields(), stored)
         self.assertEqual(self.display.layout_snapshot().devices, [self.right, self.left])
         self.display.to_storage_dict()["offsets"][self.left.id][0] = 7
         self.display.to_dict()["offsets"][self.left.id][0] = 9
         self.display.offsets[self.left.id][0] = 8
         self.display.member_ids.append("extra")
-        self.assertEqual(self.display.assembly.storage_fields(), stored)
+        self.assertEqual(self.display.definition.storage_fields(), stored)
         with self.assertRaises(TypeError):
-            self.display.assembly.offsets["extra"] = (0.0, 0.0, 0.0)
+            self.display.definition.offsets["extra"] = (0.0, 0.0, 0.0)
         with self.assertRaises(TypeError):
-            self.display.assembly.map_meta["extra"] = 1
+            self.display.definition.map_meta["extra"] = 1
         self.manager.close_all()
         restored = self.start().displays[self.display_id]
-        self.assertEqual(restored.assembly.storage_fields(), stored)
-        self.assertEqual(restored.points_3d, self.display.assembly.layout([self.right, self.left]).points_3d())
+        self.assertEqual(restored.definition.storage_fields(), stored)
+        self.assertEqual(restored.points_3d, self.display.definition.layout([self.right, self.left]).points_3d())
+
+    def test_explicit_geometry_gathers_device_slots_in_sample_order(self):
+        points = tuple((i, 0.0, 1.0) for i in range(4))
+        geometry = OutputMap("cloud", ("b1", "a1", "a0", "b0"), points)
+        definition = DisplayDefinition.bind("Tree", geometry, {"a": ("a0", "a1"), "b": ("b0", "b1")})
+        self.assertEqual(definition.device_ids, ("b", "a"))
+        self.assertTrue(definition.complete)
+        with patch.object(H6870Output, "capabilities", DeviceCapabilities(2)):
+            layout = definition.layout([self.right, self.left])
+            self.assertEqual(layout.base_render_points(), list(points))
+            frame = [(i, 0, 0) for i in range(4)]
+            self.assertEqual(layout.to_physical_frame(frame), [frame[i] for i in (3, 0, 2, 1)])
+        for outputs, missing in (({"a": ("a0", "a1")}, (0, 3)),
+                                 ({"a": ("a0", "a1", "a2"), "b": ("b0", "b1")}, ())):
+            partial = DisplayDefinition.bind("Tree", geometry, outputs)
+            self.assertEqual(partial.missing, missing)
+            self.assertFalse(partial.complete)
+            self.assertEqual(partial.storage_fields(), definition.storage_fields())
+            with self.assertRaises(ValueError):
+                partial.layout([]).to_physical_frame(frame)
 
     def test_sanitize_offsets_rejects_non_finite_and_bool_values(self):
         sanitized = _sanitize_offsets({
@@ -154,11 +174,11 @@ class TestDisplayRuntime(unittest.TestCase):
         })
         self.assertEqual(sanitized, {"valid": (20.0, -20.0, 1.235)})
 
-    def test_display_assembly_layout_falls_back_when_devices_are_reordered(self):
+    def test_display_definition_layout_falls_back_when_devices_are_reordered(self):
         total = self.left.capabilities.pixel_count + self.right.capabilities.pixel_count
         joint = [(float(i), 1.0, 2.0) for i in range(total)]
         meta = {"method": "test", "observed_views": [2] * total}
-        assembly = DisplayAssembly.build(
+        assembly = DisplayDefinition.build(
             "pair", self.ids, "joint_camera_map", None, (joint, meta),
         )
         joint[0] = (99.0, 99.0, 99.0)
@@ -168,7 +188,7 @@ class TestDisplayRuntime(unittest.TestCase):
         self.assertEqual(assembly.layout([self.left, self.right]).points_3d(), list(assembly.joint_points))
         reordered = assembly.layout([self.right, self.left])
         self.assertIsNone(reordered.joint_points)
-        fallback = DisplayAssembly.build("pair", self.ids[::-1], "stacked", None, (None, {}))
+        fallback = DisplayDefinition.build("pair", self.ids[::-1], "stacked", None, (None, {}))
         self.assertEqual(reordered.points_3d(), fallback.layout([self.right, self.left]).points_3d())
 
     def test_solve_releases_display_lock_and_cannot_overwrite_a_new_scan(self):
@@ -377,3 +397,27 @@ class TestDisplayRuntime(unittest.TestCase):
                     with self.assertRaises(KeyError) as ctx:
                         op()
                     self.assertEqual(ctx.exception.args, (key,))
+
+    def test_light_state_preserves_white_when_members_turn_off_and_dim_wake_respects_capabilities(self):
+        self.display.apply_command({"kelvin": 3200, "brightness": 60})
+        self.left.apply_command({"on": False})
+        partial = self.display.light_state([self.left, self.right])
+        self.assertTrue(partial["on"])
+        self.assertTrue(partial["mixed_power"])
+        self.assertEqual(partial["kelvin"], 3200)
+        self.assertIsNone(partial["rgb"])
+        self.assertFalse(partial["mixed_color"])
+
+        self.right.apply_command({"on": False})
+        all_off = self.display.light_state([self.left, self.right])
+        self.assertFalse(all_off["on"])
+        self.assertFalse(all_off["mixed_power"])
+        self.assertEqual(all_off["kelvin"], 3200)
+        self.assertIsNone(all_off["rgb"])
+        self.assertFalse(all_off["mixed_color"])
+
+        # Dimming from off on an RGB-only display must reconcile white -> color.
+        self.display.apply_command({"on": False})
+        with patch.object(H6870Output, "capabilities", DeviceCapabilities(250)):
+            self.display.apply_command({"on": True, "brightness": 50})
+            self.assertEqual((self.display.on, self.display.mode), (True, "color"))

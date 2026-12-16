@@ -24,7 +24,7 @@ from .config import EngineConfig
 from .designer import DEFAULT_PREVIEW_PIXELS, DesignerSession, LiveAudio
 from .events import live_display
 from .device_manager import DeviceManager, ManagedDevice
-from .display_assembly import validate_assembly_fields
+from .display_definition import validate_assembly_fields
 from .displays import DisplayPlan, DisplayStore
 from .driver_registry import DriverInfo, DriverRegistry
 from .display_runtime import DisplayCommandError, ManagedDisplay
@@ -134,14 +134,16 @@ class RuntimeTarget:
     def __init__(self, engine: EngineRuntime, target: ManagedDevice | ManagedDisplay) -> None:
         self._engine = engine
         self._target = target
+        self._binding_epoch = target.binding_epoch if isinstance(target, ManagedDisplay) else None
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, RuntimeTarget):
             return NotImplemented
-        return self._engine is other._engine and self._target is other._target
+        return (self._engine is other._engine and self._target is other._target
+                and self._binding_epoch == other._binding_epoch)
 
     def __hash__(self) -> int:
-        return hash((self._engine, self._target))
+        return hash((self._engine, self._target, self._binding_epoch))
 
     @property
     def id(self) -> str:
@@ -159,6 +161,8 @@ class RuntimeTarget:
 
     def _check_registered(self, manager: DeviceManager) -> None:
         if isinstance(self._target, ManagedDisplay):
+            if not self._target.live or self._target.binding_epoch != self._binding_epoch:
+                raise KeyError(self.id)
             registered = manager.displays.get(self.display_id)
         else:
             registered = manager.devices.get(self.id)
@@ -468,8 +472,8 @@ class EngineRuntime:
     def display_target(self, display_id: str) -> RuntimeTarget:
         """Bind a control or calibration session to a live display registration.
 
-        Fixed point layouts and spaces use the revisioned playback API. They
-        must never silently select a member device for a raw hardware command.
+        Complete selections can control all their devices. Partial and unresolved
+        output maps remain in the catalog for preview and repair.
         """
         self.require_running()
         if not isinstance(display_id, str):
@@ -478,6 +482,8 @@ class EngineRuntime:
             target = self.manager.devices.get(display_id.removeprefix("device:"))
         else:
             target = self.manager.displays.get(display_id)
+            if target is not None and not target.live:
+                raise KeyError(display_id)
         if target is None:
             raise KeyError(display_id)
         return RuntimeTarget(self, target)
@@ -538,6 +544,19 @@ class EngineRuntime:
     async def list_devices(self) -> list[dict[str, Any]]:
         """Read detached device state without waiting on display commands."""
         return await self._call(lambda: self._states(assembled=False))
+
+    async def light_inventory(self) -> dict[str, Any]:
+        """Small polling snapshot for controls. Keep layouts and effect catalogs out."""
+        def read() -> dict[str, Any]:
+            with self.manager._state_lock:
+                return {
+                    "devices": self._states(assembled=False),
+                    "display_states": {
+                        d.display_id: d.light_state(d.members()) for d in self.manager.ordered_displays()
+                    },
+                }
+
+        return await self._call(read)
 
     def publish_bridge_status(self, name: str, status: dict[str, Any]) -> None:
         """Post a public status change from the engine loop or a bridge worker.
@@ -670,7 +689,7 @@ class EngineRuntime:
     async def command_display(
         self, display_id: str, values: Mapping[str, Any], *, revision: str,
     ) -> dict[str, list[str]]:
-        """Apply one power, brightness or color change to a complete display."""
+        """Apply a single combined light command to a complete display."""
         return await self._command_selection(DisplaySelection(display_id), values, revision)
 
     async def command_space(
@@ -704,6 +723,15 @@ class EngineRuntime:
                 outputs.append(devices[key])
             return outputs
 
+        def stop_streams(targets: list[ManagedDevice]) -> list[ManagedDisplay]:
+            target_ids = {d.id for d in targets}
+            stopped: list[ManagedDisplay] = []
+            for display in self.manager.ordered_displays():
+                member_ids = set(display.member_ids)
+                if target_ids & member_ids and display.yield_stream(release_members=member_ids - target_ids):
+                    stopped.append(display)
+            return stopped
+
         def apply(device: ManagedDevice) -> str:
             try:
                 return "succeeded" if device.apply_member_command(command) else "skipped"
@@ -711,10 +739,17 @@ class EngineRuntime:
                 return "failed"
 
         devices = await self._call(resolve)
+        stopped: list[ManagedDisplay] = []
+        if "rgb" in command or command.get("on") is False:
+            stopped = await self._call(lambda: stop_streams(devices))
         outcomes = await asyncio.gather(*(self._call(lambda d=d: apply(d)) for d in devices))
         members = {key: [] for key in ("succeeded", "failed", "skipped")}
         for device, result in zip(devices, outcomes):
             members[result].append(device.id)
+        if stopped:
+            unapplied = {*members["failed"], *members["skipped"]}
+            mode = "color" if "rgb" in command else None
+            await self._call(lambda: [d.finish_stream_yield(release_members=unapplied, mode=mode) for d in stopped])
         if members["failed"] or members["skipped"]:
             raise DisplayCommandError(members)
         return members

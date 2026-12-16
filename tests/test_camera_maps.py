@@ -234,15 +234,15 @@ class TestCameraMaps(unittest.TestCase):
 
     def test_reorder_keeps_published_geometry_while_disk_read_blocks(self):
         entered, proceed = threading.Event(), threading.Event()
-        read_map = self.display._read_joint_map
+        from govee_h6870.engine.display_runtime import read_joint_map
 
-        def delayed(ids):
+        def delayed(manager, key, ids):
             entered.set()
             if not proceed.wait(3):
                 raise TimeoutError
-            return read_map(ids)
+            return read_joint_map(manager, key, ids)
 
-        with ThreadPoolExecutor(2) as pool, patch.object(self.display, "_read_joint_map", delayed):
+        with ThreadPoolExecutor(2) as pool, patch("govee_h6870.engine.display_runtime.read_joint_map", delayed):
             edit = pool.submit(self.display.update_config, member_ids=[self.right, self.left])
             try:
                 self.assertTrue(entered.wait(2))

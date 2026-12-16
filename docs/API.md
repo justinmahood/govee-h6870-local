@@ -61,7 +61,7 @@ Use `Content-Type: application/json` for JSON bodies. Replace `{id}` with the id
 | `WS /ws/designer` | Designer controls, RGB preview, and meters |
 | `WS /ws/mapper` | [Live camera calibration](PYTHON.md#calibrate-from-live-video), preview, and map capture |
 
-For live controls, use the full, URL-encoded display ID from `items`. A live display is a single device or an assembly of whole devices. A direct command returns the target state under `display`. A missing registration or a fixed layout returns HTTP 404. Use the revisioned command or playback API for fixed layouts and spaces.
+For live controls, use the full, URL-encoded display ID from `items`. Live controls are available for devices and configured displays covering every output of their member devices. A direct command returns the target state under `display`. Partial layouts and unresolved bindings return HTTP 404 on live routes. Use revisioned selection commands and playback for spaces.
 
 Use the display endpoints for all whole-device assemblies. To control hardware directly, the same live operation suffixes are available under `/api/devices/{local_id}`.
 
@@ -101,6 +101,8 @@ Send the same direct command body to a device or an assembled display. Check the
 For compatibility, `ddp_enabled` and `music_sync_enabled` also accept booleans. A supplied `sync_source` takes precedence over both.
 
 Live displays [validate a command](../packages/engine/src/govee_h6870_engine/engine/commands.py) before changing settings, stopping streams or writing to controllers. Send a JSON object with at most one of `effect`, `scene`, `rgb` and `kelvin`. The engine rejects unknown fields, unknown effects, conflicting actions and malformed colors with HTTP 400 or a WebSocket `error`. Brightness, speed and other slider values retain their range limits. RGB channels must be integers from 0 to 255. A custom palette accepts up to 15 RGB triples or six-digit hex strings. An explicit `scene` selects an onboard scene. Use `effect` for a stream, custom preset or onboard scene. Non-numeric yaw values are rejected, except that booleans and non-finite values retain the legacy reset to zero.
+
+For a live display, `{"on":true,"brightness":70}` sets each member to 70% and turns on any lights that are off. Each light keeps its own color or white temperature. Send `{"brightness":70}` to adjust brightness alone. When the display is off or showing a solid color, `{"on":true}` by itself recalls the display’s saved solid setting.
 
 Use `{"stop_effect": true}` to restore the last solid color or white temperature. The aliases `{"effect": "Off"}` and `{"scene": null}` do the same. A stop command can include a new RGB or Kelvin value to use instead. A display remembers its last solid mode across restarts.
 
@@ -167,7 +169,7 @@ Treat display IDs as opaque. Deleting a display leaves physical devices and inde
 Choose an ID from `GET /api/displays` → `items`. Use the display catalog's `revision` for both preview and live requests. A display can play independently of any saved space.
 
 - `POST /api/displays/{id}/preview` with only `revision` returns the layout and output coverage. Add an `effect` from `playback_effects` or `music_effects` for a four-second RGB clip using the same placement as live playback.
-- `POST /api/displays/{id}/command` accepts the display `revision` and exactly one of `{"on":true}`, `{"brightness":70}` (integer 1–100) or `{"rgb":[255,120,30]}` (integer channels 0–255). Use `POST /api/spaces/{id}/command` with the space revision for a saved space. Every selected controller must be fully covered across the selection. A stale revision returns 409 and partial coverage returns 400 before any writes. The response lists controller IDs in `members.succeeded`, `members.failed` and `members.skipped`. HTTP 502 means incomplete delivery. Check the lists before retrying, since successful writes remain in effect.
+- `POST /api/displays/{id}/command` accepts the display `revision` plus one or more fields from `{"on":true,"brightness":70,"rgb":[255,120,30]}`. Brightness is an integer from 1 to 100 and RGB uses three integer channels from 0 to 255. Send `{"on":false}` separately. Use `POST /api/spaces/{id}/command` with the space revision for a saved space. Every selected controller must be fully covered across the selection. A stale revision returns 409 and partial coverage returns 400 before any writes. The response lists controller IDs in `members.succeeded`, `members.failed` and `members.skipped`. HTTP 502 means incomplete delivery. Check the lists before retrying, since successful writes remain in effect.
 - `POST /api/displays/{id}/playback` with `revision` and `effect` starts live playback (202). For music include `"audio_source":"sendspin"` when listed in `audio_sources`. The same speed, pulse origin and partial-output consent rules apply as in [coordinated playback](#coordinated-playback). The URL supplies the entire selection.
 - `PATCH /api/playback` takes `session_id`, `effect`, optional `style` and optional Wave `speed_mps`. This replaces the manual animation settings on the original layout without reacquiring outputs. An expired session ID returns 409. For music, edit the Sendspin destination.
 - `GET /api/playback` reports all [manual playback sessions](#coordinated-playback). `DELETE /api/playback` with only a `session_id` releases that session. Both paths share the same sessions with the space playback routes.
@@ -347,7 +349,9 @@ A missing target returns HTTP 404. During shutdown the server can return HTTP 50
 
 ## WebSocket events
 
-Use `GET /api/info` and `WS /ws` for direct control. Both snapshots provide a single `live_displays` array. Each row carries the full `id` for commands, a `local_id` for its local registration, and a `kind` of `device` or `assembly`. The live command and speech endpoints return the same row shape under `display`. Fixed layouts and spaces use the playback API.
+Use `GET /api/info` and `WS /ws` for direct control. Both snapshots provide a single `live_displays` array. Each row carries the full `id` for commands, a `local_id` for its local registration, and a `kind` of `device` or `assembly`. The live command and speech endpoints return the same row shape under `display`. For configured displays, `assembly` identifies a shared control surface. The `geometry_source` field distinguishes `devices` from `outputs` when editing. Spaces use the playback API.
+
+Configured displays include `light_state` with cached member power, average brightness, RGB or white temperature when shared, and `mixed_power`, `mixed_brightness` and `mixed_color` flags. Power is on if any member is on. Top-level brightness and color retain the display preferences. Member changes produce a live update on the maintenance cycle. For polling, `GET /api/devices` includes the same summaries under `display_states`, keyed by display ID.
 
 Replace the full inventory on each snapshot. For a `live_display_update`, upsert the `display` by full ID. For a `live_displays_update`, replace just the rows of the specified `scope` (device or assembly) with `live_displays`, even when empty. A `displays_update` still indicates a layout revision change.
 
