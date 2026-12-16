@@ -215,6 +215,14 @@ class TestHomeAssistantHealth(unittest.TestCase):
 
 @unittest.skipUnless(find_spec("homeassistant"), "requires Home Assistant Core")
 class TestCoordinator(unittest.IsolatedAsyncioTestCase):
+    def make_client(self, **snapshot):
+        from custom_components.govee_h6870 import coordinator
+
+        with patch.object(coordinator, "async_get_clientsession"):
+            client = coordinator.GoveeH6870Client(unittest.mock.Mock(), "http://localhost")
+        client._handle_ws_message({"type": "snapshot", **snapshot})
+        return client
+
     async def test_initial_driver_catalog_precedes_websocket_updates(self):
         from homeassistant.core import HomeAssistant
         from custom_components.govee_h6870 import coordinator
@@ -266,23 +274,23 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         from custom_components.govee_h6870 import _async_dispatch_targets, dr, er
         from custom_components.govee_h6870.const import DOMAIN
 
-        client = unittest.mock.AsyncMock()
         rgb_only = {"capabilities": {"onboard_scenes": False}}
-        client.devices = {"left": {"id": "left"}, "right": {"id": "right", **rgb_only}}
-        client.groups = {"pair": {"id": "pair", "member_ids": ["left", "right"], **rgb_only}}
+        client = self.make_client(devices=[{"id": "left"}, {"id": "right", **rgb_only}],
+                                  groups=[{"id": "pair", "member_ids": ["left", "right"], **rgb_only}])
+        client.async_send_display_command = unittest.mock.AsyncMock()
         hass = unittest.mock.Mock(data={DOMAIN: {"entry": client}})
         scene = {"scene": "Classic Christmas"}
         await _async_dispatch_targets(hass, unittest.mock.Mock(data={}), scene)
-        client.async_send_command.assert_awaited_once_with("left", scene)
-        client.async_send_group_command.assert_not_awaited()
+        client.async_send_display_command.assert_awaited_once_with("device:left", scene)
 
         call = unittest.mock.Mock(data={"device_id": ["left", "right"]})
         with patch.object(dr, "async_get"), patch.object(er, "async_get"):
             with self.assertRaisesRegex(HomeAssistantError, "right does not support"):
                 await _async_dispatch_targets(hass, call, scene)
-        client.async_send_command.assert_awaited_once()
+        client.async_send_display_command.assert_awaited_once()
+        client.async_send_display_command.reset_mock()
         await _async_dispatch_targets(hass, unittest.mock.Mock(data={}), {"stop_effect": True})
-        client.async_send_group_command.assert_awaited_once_with("pair", {"stop_effect": True})
+        client.async_send_display_command.assert_awaited_once_with("group:pair", {"stop_effect": True})
 
     async def test_scene_collections_filter_before_group_dedup_but_explicit_targets_still_fail(self):
         from types import SimpleNamespace
@@ -290,10 +298,10 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         from custom_components.govee_h6870 import _async_dispatch_targets, dr, er
         from custom_components.govee_h6870.const import DOMAIN
 
-        client = unittest.mock.AsyncMock()
         rgb_only = {"capabilities": {"onboard_scenes": False}}
-        client.devices = {"tree": {"id": "tree"}, "desk": {"id": "desk", **rgb_only}}
-        client.groups = {"pair": {"member_ids": ["tree", "desk"], **rgb_only}}
+        client = self.make_client(devices=[{"id": "tree"}, {"id": "desk", **rgb_only}],
+                                  groups=[{"id": "pair", "member_ids": ["tree", "desk"], **rgb_only}])
+        client.async_send_display_command = unittest.mock.AsyncMock()
         hass = unittest.mock.Mock(data={DOMAIN: {"entry": client}})
         devices = {
             key: SimpleNamespace(id=key, identifiers={(DOMAIN, name)}, area_id="room", labels=set())
@@ -309,29 +317,116 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
             for data in ({"area_id": "room"}, {"label_id": "holiday"}, {"device_id": "tree", "area_id": "room"}):
                 for payload in ({"scene": "Classic Christmas"}, {"scene": "Custom", "custom_colors": [[1, 2, 3]]}):
                     await _async_dispatch_targets(hass, SimpleNamespace(data=data), payload)
-                    client.async_send_command.assert_awaited_once_with("tree", payload)
-                    client.async_send_command.reset_mock()
+                    client.async_send_display_command.assert_awaited_once_with("device:tree", payload)
+                    client.async_send_display_command.reset_mock()
             for data in ({"device_id": "pair"}, {"device_id": "c", "label_id": "holiday"},
                          {"entity_id": "light.b", "area_id": "room"}, {"entity_id": "light.c"}):
                 with self.assertRaisesRegex(HomeAssistantError, "does not support"):
                     await _async_dispatch_targets(hass, SimpleNamespace(data=data), {"scene": "Custom"})
-        client.async_send_command.assert_not_awaited()
-        client.async_send_group_command.assert_not_awaited()
+        client.async_send_display_command.assert_not_awaited()
 
     async def test_command_delivery_errors_reach_home_assistant(self):
-        from homeassistant.core import HomeAssistant
         from homeassistant.exceptions import HomeAssistantError
-        from custom_components.govee_h6870 import coordinator
 
-        with patch.object(coordinator, "async_get_clientsession"):
-            client = coordinator.GoveeH6870Client(unittest.mock.Mock(spec=HomeAssistant), "http://localhost")
+        client = self.make_client(devices=[{"id": "tree"}], groups=[{"id": "tree"}])
         response = client.session.post.return_value.__aenter__.return_value
         response.status = 502
-        for send, message in ((client.async_send_command, "Command failed for tree"),
-                              (client.async_send_group_command, "Failed on left")):
+        for key, message in (("device:tree", "Command failed for tree"), ("group:tree", "Failed on left")):
             response.json = unittest.mock.AsyncMock(return_value={"error": message, "members": {"failed": ["left"]}})
             with self.assertRaisesRegex(HomeAssistantError, message):
-                await send("tree", {"brightness": 41})
+                await client.async_send_display_command(key, {"brightness": 41})
+
+    async def test_display_inventory_upgrade_reconnect_and_scoped_removal(self):
+        from homeassistant.exceptions import HomeAssistantError
+
+        client = self.make_client(devices=[{"id": "tree"}], groups=[{"id": "tree"}])
+        post = client._async_post_json = unittest.mock.AsyncMock(return_value={"group": {"id": "tree", "on": True}})
+        await client.async_send_display_command("group:tree", {"on": True})
+        post.assert_awaited_once_with("/api/groups/tree/command", {"on": True})
+        self.assertTrue(client.displays["group:tree"]["on"])
+        self.assertNotIn("on", client.displays["device:tree"])
+        added = []
+        remove = client.add_new_display_listener(lambda d: added.append(d["id"]))
+        rows = list(client.displays.values())
+        client._handle_ws_message({"type": "snapshot", "live_displays": rows})
+        self.assertEqual(added, [])
+        post.return_value = {"display": rows[1], "token": "opaque"}
+        result = await client.async_arm_speech("group:tree")
+        self.assertEqual(result["token"], "opaque")
+        post.assert_awaited_with("/api/displays/group%3Atree/live/speech/arm", {"mood": "cheerful", "ttl_s": 25.0})
+        client._handle_ws_message({"type": "live_displays_update", "scope": "assembly", "live_displays": []})
+        self.assertEqual(list(client.displays), ["device:tree"])
+        post.reset_mock()
+        with self.assertRaisesRegex(HomeAssistantError, "Unknown"):
+            await client.async_send_display_command("group:tree", {"on": False})
+        post.assert_not_awaited()
+        client._handle_ws_message({"type": "live_display_update", "display": rows[1]})
+        self.assertEqual(added, ["group:tree"])
+        remove()
+        client._handle_ws_message({"type": "snapshot", "devices": [{"id": "new"}]})
+        self.assertEqual(added, ["group:tree"])
+        self.assertEqual(list(client.displays), ["device:new"])
+        post.return_value = {"device": {"id": "new"}}
+        await client.async_arm_speech("device:new", disarm=True, token="opaque")
+        post.assert_awaited_once_with("/api/devices/new/speech/arm", {"disarm": True, "token": "opaque"})
+
+    async def test_late_display_reply_cannot_replace_a_recreated_target_or_retry_on_an_alias(self):
+        from homeassistant.exceptions import HomeAssistantError
+
+        row = {"id": "group:tree", "local_id": "tree", "kind": "assembly"}
+        client = self.make_client(live_displays=[row])
+
+        async def recreate(*args):
+            client._handle_ws_message({"type": "live_displays_update", "scope": "assembly", "live_displays": []})
+            client._handle_ws_message({"type": "live_display_update", "display": {**row, "name": "New"}})
+            return {"display": {**row, "name": "Previous"}}
+
+        post = client._async_post_json = unittest.mock.AsyncMock(side_effect=recreate)
+        await client.async_send_display_command(row["id"], {"on": True})
+        self.assertEqual(client.displays[row["id"]]["name"], "New")
+        post.reset_mock()
+        post.side_effect = HomeAssistantError("Unknown display")
+        with self.assertRaisesRegex(HomeAssistantError, "Unknown display"):
+            await client.async_send_display_command(row["id"], {"on": False})
+        post.assert_awaited_once_with("/api/displays/group%3Atree/live/command", {"on": False})
+
+    async def test_exact_display_ids_registry_aliases_and_covered_members(self):
+        from types import SimpleNamespace
+        from custom_components.govee_h6870 import _resolve_targets, dr, er
+        from custom_components.govee_h6870.const import DOMAIN
+
+        client = self.make_client(devices=[{"id": "tree"}, {"id": "left"}],
+                                  groups=[{"id": "tree", "member_ids": ["left"]}])
+        hass = unittest.mock.Mock(data={DOMAIN: {"entry": client}})
+        devices = {
+            key: SimpleNamespace(identifiers={(DOMAIN, name)}) for key, name in (("ha1", "group_tree"), ("ha2", "tree"))
+        }
+        with patch.object(dr, "async_get", return_value=SimpleNamespace(async_get=devices.get)), patch.object(er, "async_get"):
+            def resolve(*keys):
+                return [key for _, key in _resolve_targets(hass, SimpleNamespace(data={"device_id": keys}))]
+            self.assertEqual(resolve("tree", "device:tree", "ha2"), ["device:tree"])
+            self.assertEqual(resolve("group:tree", "group_tree", "ha1", "left"), ["group:tree"])
+            self.assertEqual(resolve("group:tree", "device:tree"), ["group:tree", "device:tree"])
+            client._handle_ws_message({"type": "devices_update", "devices": []})
+            self.assertEqual(resolve("ha2", "device:tree"), [])
+
+    async def test_speech_disarms_previous_display_if_next_arm_fails(self):
+        from custom_components.govee_h6870 import _async_register_services
+        from custom_components.govee_h6870.const import DOMAIN, SERVICE_SPEAK
+        from homeassistant.exceptions import HomeAssistantError
+
+        client = self.make_client(devices=[{"id": "a"}, {"id": "b"}])
+        client.async_arm_speech = unittest.mock.AsyncMock(side_effect=[
+            {"token": "opaque"}, HomeAssistantError("busy"), {},
+        ])
+        hass = unittest.mock.Mock(data={DOMAIN: {"entry": client}})
+        hass.services.has_service.return_value = False
+        _async_register_services(hass)
+        speak = next(c.args[2] for c in hass.services.async_register.call_args_list if c.args[1] == SERVICE_SPEAK)
+        with self.assertRaisesRegex(HomeAssistantError, "busy"):
+            await speak(unittest.mock.Mock(data={"message": "hello", "media_player_entity_id": "media_player.test",
+                                                 "tts_entity_id": "tts.test"}))
+        client.async_arm_speech.assert_awaited_with("device:a", disarm=True, token="opaque")
 
     async def test_config_flow_creates_wavefront_engine_entry_title(self):
         from custom_components.govee_h6870.config_flow import GoveeH6870ConfigFlow

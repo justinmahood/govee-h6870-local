@@ -23,6 +23,7 @@ from .const import (
     SERVICE_STOP_EFFECT,
 )
 from .coordinator import GoveeH6870Client, supports_onboard_scenes
+from .displays import device_display_id, resolve_display_id
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -106,60 +107,49 @@ def _as_str_list(raw: Any) -> list[str]:
 
 def _resolve_targets(
     hass: HomeAssistant, call: ServiceCall, *, require_scenes: bool = False,
-) -> list[tuple[GoveeH6870Client, str, str]]:
-    """Resolve HA service targets to ``(client, kind, target_id)`` where kind is ``device`` or ``group``."""
+) -> list[tuple[GoveeH6870Client, str]]:
+    """Resolve the complete call before dispatching a command to any display."""
     clients: list[GoveeH6870Client] = list(hass.data.get(DOMAIN, {}).values())
     req_devices = _as_str_list(call.data.get("device_id"))
     req_entities = _as_str_list(call.data.get("entity_id"))
     req_areas = set(_as_str_list(call.data.get("area_id")))
     req_labels = set(_as_str_list(call.data.get("label_id")))
 
+    results: dict[tuple[GoveeH6870Client, str], None] = {}
+
+    def add(client: GoveeH6870Client, key: str, *, explicit: bool) -> None:
+        if require_scenes and not supports_onboard_scenes(client.displays[key]):
+            if explicit:
+                raise HomeAssistantError(f"{key} does not support onboard scenes")
+            return
+        results[client, key] = None
+
+    def selected() -> list[tuple[GoveeH6870Client, str]]:
+        # Filter capabilities first so a mixed display cannot hide eligible members.
+        covered = {
+            (client, device_display_id(member))
+            for client, key in results
+            for member in client.displays[key].get("member_ids") or []
+        }
+        return [target for target in results if target not in covered]
+
     if not (req_devices or req_entities or req_areas or req_labels):
-        results_all: list[tuple[GoveeH6870Client, str, str]] = []
-        for c in clients:
-            grouped_members: set[str] = set()
-            for gid, grp in c.groups.items():
-                # A mixed group cannot play a scene. Its H6870 members still can.
-                if require_scenes and not supports_onboard_scenes(grp):
-                    continue
-                results_all.append((c, "group", gid))
-                grouped_members.update(str(m) for m in (grp.get("member_ids") or []))
-            for dev_id, dev in c.devices.items():
-                if dev_id not in grouped_members and (not require_scenes or supports_onboard_scenes(dev)):
-                    results_all.append((c, "device", dev_id))
-        return results_all
+        for client in clients:
+            for key in client.displays:
+                add(client, key, explicit=False)
+        return selected()
 
     dev_reg = dr.async_get(hass)
     ent_reg = er.async_get(hass)
     matched_ha_dev_ids: set[str] = set()
-    results: list[tuple[GoveeH6870Client, str, str]] = []
-    seen: set[tuple[int, str, str]] = set()
 
-    def _add(client: GoveeH6870Client, kind: str, target_id: str, *, explicit: bool = True) -> None:
-        if require_scenes:
-            target = client.groups[target_id] if kind == "group" else client.devices[target_id]
-            if not supports_onboard_scenes(target):
-                if explicit:
-                    raise HomeAssistantError(f"{target_id} does not support onboard scenes")
-                # Ignore unsupported collections before groups can hide eligible members.
-                return
-        key = (id(client), kind, target_id)
-        if key not in seen:
-            seen.add(key)
-            results.append((client, kind, target_id))
-
-    # 1. Direct engine IDs (device or group) or HA Device Registry IDs
+    # 1. Direct engine display IDs, legacy aliases or HA Device Registry IDs
     for item in req_devices:
         direct_hit = False
-        for c in clients:
-            if item in c.devices:
-                _add(c, "device", item)
-                direct_hit = True
-            elif item in c.groups:
-                _add(c, "group", item)
-                direct_hit = True
-            elif item.startswith(("group_", "group:")) and item[6:] in c.groups:
-                _add(c, "group", item[6:])
+        for client in clients:
+            key = resolve_display_id(client.displays, item)
+            if key is not None:
+                add(client, key, explicit=True)
                 direct_hit = True
         if not direct_hit:
             matched_ha_dev_ids.add(item)
@@ -195,24 +185,12 @@ def _resolve_targets(
             continue
         for dom, ident in reg_entry.identifiers:
             if dom == DOMAIN:
-                for c in clients:
-                    if ident in c.devices:
-                        _add(c, "device", ident, explicit=ha_dev_id in explicit_ids)
-                    elif ident.startswith("group_") and ident[6:] in c.groups:
-                        _add(c, "group", ident[6:], explicit=ha_dev_id in explicit_ids)
+                for client in clients:
+                    key = resolve_display_id(client.displays, ident, registry=True)
+                    if key is not None:
+                        add(client, key, explicit=ha_dev_id in explicit_ids)
 
-    # Avoid double-dispatching to a member strand when its parent group is also targeted in the same call.
-    targeted_group_members: set[tuple[int, str]] = set()
-    for client, kind, target_id in results:
-        if kind == "group":
-            grp = client.groups.get(target_id) or {}
-            for mid in grp.get("member_ids") or []:
-                targeted_group_members.add((id(client), str(mid)))
-    return [
-        (client, kind, target_id)
-        for client, kind, target_id in results
-        if not (kind == "device" and (id(client), target_id) in targeted_group_members)
-    ]
+    return selected()
 
 
 async def _async_dispatch_targets(
@@ -221,11 +199,8 @@ async def _async_dispatch_targets(
     payload: dict[str, Any],
 ) -> None:
     targets = _resolve_targets(hass, call, require_scenes="scene" in payload)
-    for client, kind, target_id in targets:
-        if kind == "group":
-            await client.async_send_group_command(target_id, payload)
-        else:
-            await client.async_send_command(target_id, payload)
+    for client, display_id in targets:
+        await client.async_send_display_command(display_id, payload)
 
 
 def _async_register_services(hass: HomeAssistant) -> None:
@@ -279,19 +254,22 @@ def _async_register_services(hass: HomeAssistant) -> None:
                 raise HomeAssistantError("No tts.* entity found in Home Assistant")
             tts_entity = tts_states[0]
 
-        # Resolve target unified groups / single strands via shared resolver
-        targets: list[tuple[GoveeH6870Client, str, bool]] = [
-            (c, tid, kind == "group") for c, kind, tid in _resolve_targets(hass, call)
-        ]
-
+        targets = _resolve_targets(hass, call)
         ttl_s = max(18.0, min(90.0, len(message) * 0.14 + 14.0))
-        armed: list[tuple[GoveeH6870Client, str, bool, str | None]] = []
-        for c, tid, is_grp in targets:
-            res = await c.async_arm_speech(tid, is_group=is_grp, mood=mood, ttl_s=ttl_s)
-            tok = res.get("token") if isinstance(res, dict) else None
-            armed.append((c, tid, is_grp, str(tok) if tok is not None else None))
+        armed: list[tuple[GoveeH6870Client, str, str | None]] = []
+
+        async def disarm() -> None:
+            for client, key, token in armed:
+                try:
+                    await client.async_arm_speech(key, disarm=True, token=token)
+                except Exception as exc:
+                    _LOGGER.debug("Could not disarm speech on %s (%s)", key, exc)
 
         try:
+            for client, key in targets:
+                result = await client.async_arm_speech(key, mood=mood, ttl_s=ttl_s)
+                armed.append((client, key, result.get("token")))
+
             played_via_ma = False
             if hass.services.has_service("music_assistant", "play_announcement"):
                 try:
@@ -333,22 +311,14 @@ def _async_register_services(hass: HomeAssistant) -> None:
                     },
                     blocking=True,
                 )
-        except Exception:
-            for c, tid, is_grp, tok in armed:
-                try:
-                    await c.async_arm_speech(tid, is_group=is_grp, disarm=True, token=tok)
-                except Exception:
-                    pass
+        except (Exception, asyncio.CancelledError):
+            await disarm()
             raise
 
         if played_via_ma and armed:
             async def _delayed_disarm() -> None:
                 await asyncio.sleep(1.2)
-                for c, tid, is_grp, tok in armed:
-                    try:
-                        await c.async_arm_speech(tid, is_group=is_grp, disarm=True, token=tok)
-                    except Exception:
-                        pass
+                await disarm()
 
             hass.async_create_task(_delayed_disarm())
 

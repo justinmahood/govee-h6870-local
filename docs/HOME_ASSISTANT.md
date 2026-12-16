@@ -86,7 +86,9 @@ data:
 
 ### Scenes and targets
 
-The scene and stop actions support `entity_id`, `device_id`, `area_id`, and `label_id` targets. Omit the target to stop effects everywhere or play a scene on every compatible strand, including H6870 members of mixed groups. Area and label targets skip unsupported devices and groups while retaining compatible members in the selected area or label. Explicitly targeting an RGB-only strand or mixed group for a scene returns an error before sending commands.
+The scene and stop actions support `entity_id`, `device_id`, `area_id`, and `label_id` targets. Use a Home Assistant device or entity, or pass a full live display ID from [the engine inventory](API.md#websocket-events) as `device_id`. Existing device and assembly aliases continue to work. When a display and its individual strands are selected together, the display receives one command.
+
+Omit the target to stop effects everywhere or play a scene on every compatible strand. Area and label targets skip unsupported displays while retaining eligible members in the selected area or label. Explicitly targeting an RGB-only strand or mixed display for a scene returns an error before sending commands.
 
 ```yaml
 action: govee_h6870.play_scene
