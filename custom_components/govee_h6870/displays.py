@@ -9,6 +9,21 @@ def device_display_id(local_id: str) -> str:
     return "device:" + local_id
 
 
+def valid_display(row: Any) -> bool:
+    if not isinstance(row, dict) or row.get("kind") not in ("device", "assembly"):
+        return False
+    local_id = row.get("local_id")
+    return isinstance(local_id, str) and bool(local_id) and row.get("id") == row["kind"] + ":" + local_id
+
+
+def inventory(snapshot: dict[str, Any], *, scope: str | None = None) -> list[dict[str, Any]]:
+    """Read only well-formed rows owned by this update."""
+    rows = snapshot.get("live_displays")
+    if not isinstance(rows, list):
+        return []
+    return [row for row in rows if valid_display(row) and (scope is None or row["kind"] == scope)]
+
+
 def registry_id(display: dict[str, Any]) -> str:
     return display["local_id"] if display["kind"] == "device" else display["id"]
 

@@ -14,7 +14,7 @@ from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
 from .const import DOMAIN
-from .displays import device_display_id
+from .displays import device_display_id, inventory, valid_display
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -97,7 +97,7 @@ class GoveeH6870Client:
         rows = snapshot.get("live_displays")
         if not isinstance(rows, list):
             raise HomeAssistantError("Update Wavefront Engine to a version with live display support")
-        self._update_displays(rows, replace="all")
+        self._update_displays(inventory(snapshot), replace="all")
 
     async def _async_post_json(
         self,
@@ -205,8 +205,12 @@ class GoveeH6870Client:
             backoff = min(30.0, backoff * 1.5)
 
     def _handle_ws_message(self, msg: dict[str, Any]) -> None:
+        if not isinstance(msg, dict):
+            return
         mtype = msg.get("type")
         if mtype == "snapshot":
+            if not isinstance(msg.get("live_displays"), list):
+                return
             self.connected = True
             self.version = str(msg.get("version", self.version))
             self._update_drivers(msg)
@@ -227,11 +231,14 @@ class GoveeH6870Client:
             self._sync_inventory(msg)
             self._notify_all()
         elif mtype == "live_displays_update":
-            self._update_displays(msg["live_displays"], replace=msg["scope"])
-            self._notify_all()
+            if isinstance(msg.get("live_displays"), list) and msg.get("scope") in ("device", "assembly"):
+                self._update_displays(inventory(msg, scope=msg["scope"]), replace=msg["scope"])
+                self._notify_all()
         elif mtype == "live_display_update":
-            self._update_displays([msg["display"]])
-            self._notify_all()
+            display = msg.get("display")
+            if valid_display(display):
+                self._update_displays([display])
+                self._notify_all()
         elif mtype == "sendspin_status" and "sendspin" in msg:
             self.sendspin = dict(msg["sendspin"])
             self._notify_all()
@@ -245,14 +252,19 @@ class GoveeH6870Client:
                 self.music_visualizers = list(msg["music_visualizers"] or [])
             if "presets" in msg:
                 self.custom_presets = list(msg["presets"] or [])
-            for dev in self.displays.values():
-                if self.stream_effects:
-                    old_streams = set(dev.get("stream_effects") or [])
-                    favorites = [e for e in (dev.get("effects") or []) if e not in old_streams]
-                    dev["stream_effects"] = list(self.stream_effects)
-                    dev["effects"] = [*self.stream_effects, *favorites]
-                if self.music_visualizers:
-                    dev["music_visualizers"] = list(self.music_visualizers)
+            if self.stream_effects or self.music_visualizers:
+                updated_displays: dict[str, dict[str, Any]] = {}
+                for key, dev in self.displays.items():
+                    updated = dict(dev)
+                    if self.stream_effects:
+                        old_streams = set(dev.get("stream_effects") or [])
+                        favorites = [e for e in (dev.get("effects") or []) if e not in old_streams]
+                        updated["stream_effects"] = list(self.stream_effects)
+                        updated["effects"] = [*self.stream_effects, *favorites]
+                    if self.music_visualizers:
+                        updated["music_visualizers"] = list(self.music_visualizers)
+                    updated_displays[key] = updated
+                self.displays = updated_displays
             self._notify_all()
 
     async def _async_control(

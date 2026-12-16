@@ -380,6 +380,11 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(tree.available)
         self.assertCountEqual([entity.unique_id for entity in entities], expected)
         self.assertIs(type(tree), type(by_id["tree_light"]))
+        client._handle_ws_message({"type": "live_display_update", "display": {**rows[1], "reachable": False}})
+        self.assertFalse(tree.available)
+        self.assertTrue(by_id["assembly:tree_sync_source"].available)
+        client._handle_ws_message({"type": "live_display_update", "display": rows[1]})
+        self.assertTrue(tree.available)
 
         send = client.async_send_display_command = unittest.mock.AsyncMock()
         await tree.async_turn_on(effect="Music (Tree): Bars")
