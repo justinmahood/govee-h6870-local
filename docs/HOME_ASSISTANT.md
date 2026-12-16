@@ -139,6 +139,7 @@ Use **Developer tools → Actions** to test a single action before adding it to 
 | `wavefront.play_scene` | Run a scene by name or scene code. Accepts optional `brightness` (1–100). |
 | `wavefront.play_custom_scene` | Play a customizable scene with optional `speed` (0–100), colors, and `brightness` (1–100). Supply `color_1` through `color_3` or a `colors` list of hex strings or RGB triplets. The list takes precedence. |
 | `wavefront.stop_effect` | End eligible direct effects on the selected displays. With no target, stop all eligible owners once, including nonprimary displays. Idle lights stay unchanged. A replacement animation keeps playing if the request arrives late. |
+| `wavefront.take_control` | [Reclaim one external destination](#take-control-of-one-destination). Select one exact light or device. Broadcast and area targets are rejected. |
 | `wavefront.speak` | Play a TTS announcement on a speaker and arm the selected lights for Sendspin speech animation. |
 | `wavefront.discover` | Start discovery on all configured engines. |
 

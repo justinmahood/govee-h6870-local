@@ -228,6 +228,8 @@ For a manual animation playing on this exact display, `effect`, `speed`, `palett
 
 ### Guarding edits and Stop
 
+While a device is busy, a snapshot can return its last published state with `state_pending: true`. The first read can wait if nothing has been published yet. Keep the last known values visible and wait for a fresh update before treating a pending write as complete. Use `reported_state` for hardware observations.
+
 Read `control` from the live row, a WebSocket snapshot or the corresponding row of `GET /api/devices`. The separate `source` field describes frame delivery. A healthy strand can keep playing while another strand reports an error, so a mixed delivery state can still have a single owner.
 
 - Use `control.owner_target_id` to find the controlling display. Only that target offers the actions in `control.actions`. An alias can show the owner without offering Stop.
