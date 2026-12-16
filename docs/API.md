@@ -102,6 +102,8 @@ For compatibility, `ddp_enabled` and `music_sync_enabled` also accept booleans. 
 
 Live displays [validate a command](../packages/engine/src/govee_h6870_engine/engine/commands.py) before changing settings, stopping streams or writing to controllers. Send a JSON object with at most one of `effect`, `scene`, `rgb` and `kelvin`. The engine rejects unknown fields, unknown effects, conflicting actions and malformed colors with HTTP 400 or a WebSocket `error`. Brightness, speed and other slider values retain their range limits. RGB channels must be integers from 0 to 255. A custom palette accepts up to 15 RGB triples or six-digit hex strings. An explicit `scene` selects an onboard scene. Use `effect` for a stream, custom preset or onboard scene. Non-numeric yaw values are rejected, except that booleans and non-finite values retain the legacy reset to zero.
 
+For a live display, `{"on":true,"brightness":70}` sets each member to 70% and turns on any lights that are off. Each light keeps its own color or white temperature. Send `{"brightness":70}` to adjust brightness alone. When the display is off or showing a solid color, `{"on":true}` by itself recalls the display’s saved solid setting.
+
 Use `{"stop_effect": true}` to restore the last solid color or white temperature. The aliases `{"effect": "Off"}` and `{"scene": null}` do the same. A stop command can include a new RGB or Kelvin value to use instead. A display remembers its last solid mode across restarts.
 
 ## Display geometry

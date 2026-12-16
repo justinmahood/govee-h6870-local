@@ -8,7 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 from uuid import UUID
 
 from aiohttp.test_utils import TestClient, TestServer
@@ -86,6 +86,29 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
             self.bridge.set_light.assert_called_once_with(DESK, on=True)
             await asyncio.to_thread(shelf.apply_command, {"rgb": [255, 0, 0]})
             self.bridge.set_light.assert_called_with(SHELF, on=True, brightness=18, xy=(.3, .4))
+
+    async def test_display_dimming_preserves_native_white_and_wakes_only_off_members(self):
+        self.states[DESK.id] = hue.LightState(True, 100, (.4572, .4099), 366)
+        self.states[SHELF.id] = hue.LightState(False, 70, (.25, .5))
+        app = self.app()
+        async with TestClient(TestServer(app)) as client:
+            engine = app[KEY_RUNTIME]
+            async with asyncio.timeout(3):
+                while not all(d.reachable for d in engine.manager.devices.values()):
+                    await asyncio.sleep(.01)
+            catalog = await engine.display_catalog()
+            saved = await engine.save_display({
+                "name": "Study", "kind": "cloud", "points": [[0, 0, 0], [1, 0, 0]],
+                "outputs": [d["outputs"][0] for d in catalog["devices"]],
+            }, revision=catalog["revision"])
+
+            # Home Assistant includes power-on even for a slider change.
+            response = await client.post(f"/api/displays/{saved['display_id']}/live/command",
+                                         json={"on": True, "brightness": 90})
+            self.assertEqual(response.status, 200)
+            self.assertCountEqual(self.bridge.set_light.call_args_list, [
+                call(DESK, brightness=90), call(SHELF, brightness=90), call(SHELF, on=True),
+            ])
 
     async def test_offline_bridge_recovers_and_slow_read_cannot_undo_a_command(self):
         started, release = threading.Event(), threading.Event()

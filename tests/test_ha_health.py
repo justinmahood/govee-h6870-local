@@ -287,6 +287,13 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
                 await light.async_turn_on(brightness=128, rgb_color=(15, 30, 45))
                 self.assertTrue(light.is_on)
                 self.assertEqual(light.rgb_color, (15, 30, 45))
+                # A member changed outside the display after the last solid was saved.
+                member = "top" if display_id == tree.display_id else "lamp"
+                await engine.devices[member].command({"rgb": [60, 30, 10]})
+                await light.async_turn_on(brightness=255)
+                self.assertEqual(light.brightness, 255)
+                self.assertTrue(light.extra_state_attributes["mixed_color"])
+                self.assertEqual((await engine.devices[member].snapshot())["rgb"], [60, 30, 10])
             async with web.ws_connect("/ws") as ws, asyncio.timeout(4):
                 client._handle_ws_message(await ws.receive_json())
                 response = await web.post(f"/api/displays/{key}/command",
@@ -294,7 +301,7 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(response.status, 200)
                 while client.displays[key]["light_state"]["brightness"] != 75:
                     client._handle_ws_message(await ws.receive_json())
-                self.assertEqual(client.displays[tree.display_id]["light_state"]["brightness"], 50)
+                self.assertEqual(client.displays[tree.display_id]["light_state"]["brightness"], 100)
                 await H6870Light(client, key).async_turn_off()
                 self.assertFalse((await engine.devices["lamp"].snapshot())["on"])
                 self.assertTrue((await engine.devices["top"].snapshot())["on"])

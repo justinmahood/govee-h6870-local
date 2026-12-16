@@ -567,11 +567,9 @@ class ManagedDisplay:
                 next_state = (True, "scene", label)
             elif (
                 cmd.keys() & {"kelvin", "rgb", "stop_effect"}
-                or (cmd.get("on") and self.mode in ("off", "color", "white"))
+                or (cmd.get("on") and "brightness" not in cmd and self.mode in ("off", "color", "white"))
             ):
-                # The display persists its solid setting independently of the
-                # strands. On power-up send that setting, even after a restart
-                # where every member starts with its own default color.
+                # A plain power-on recalls the saved solid, including after a restart.
                 payload = {"on": True, "brightness": brightness}
                 kelvin = cmd.get("kelvin")
                 if capabilities is not None and kelvin is None and "rgb" not in cmd and self._last_solid_mode == "white":
@@ -583,6 +581,8 @@ class ManagedDisplay:
                     payload["rgb"] = list(cmd.get("rgb", self.rgb))
                     next_state = (True, "color", "")
             elif cmd.get("on") is True:
+                # Home Assistant includes on=True when dimming. Let each member
+                # keep its own color or native white temperature and wake if needed.
                 payload = {"on": True, "brightness": brightness}
                 mode = self._last_solid_mode if self.mode == "off" else self.mode
                 next_state = (True, mode, self.effect)
