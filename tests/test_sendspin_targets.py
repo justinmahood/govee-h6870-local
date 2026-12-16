@@ -11,8 +11,9 @@ from unittest.mock import AsyncMock, patch
 from aiohttp.test_utils import TestClient, TestServer
 
 from govee_h6870.bridges import SendspinVisualizerBridge
+from govee_h6870.bridges.music_targets import SendspinTargets
 from govee_h6870.engine import EngineConfig
-from govee_h6870.server import KEY_RUNTIME, create_app
+from govee_h6870.server import KEY_RUNTIME, KEY_SENDSPIN, create_app
 
 
 class SendspinTargetsTest(unittest.IsolatedAsyncioTestCase):
@@ -62,6 +63,45 @@ class SendspinTargetsTest(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn("group:", (root / "settings.json").read_text())
             folder = root / sha256(b"assembly:pine").hexdigest()
             self.assertEqual((folder / "sendspin_identity").read_text(), "test identity")
+
+    async def test_import_conflicting_display_settings_leaves_disk_untouched(self):
+        from hashlib import sha256
+
+        root = self.config.data_dir / "sendspin_targets"
+        old = root / sha256(b"group:pine").hexdigest()
+        target = root / sha256(b"assembly:pine").hexdigest()
+        old.mkdir(parents=True)
+        (old / "sendspin_identity").write_text("test identity")
+        original = json.dumps({"group:pine": {"enabled": False}, "assembly:pine": {"enabled": True}})
+        (root / "settings.json").write_text(original)
+        (self.config.data_dir / "groups.json").write_text(json.dumps([
+            {"id": "pine", "name": "Pine", "member_ids": ["a", "b"]},
+        ]))
+        async with TestClient(TestServer(app := create_app(self.config))) as web:
+            self.assertEqual((await web.get(self.path)).status, 500)
+            targets = SendspinTargets(app[KEY_RUNTIME], app[KEY_SENDSPIN], None)
+            with self.assertRaises(OSError):
+                await targets.catalog()
+            self.assertEqual((old / "sendspin_identity").read_text(), "test identity")
+            self.assertFalse(target.exists())
+            self.assertEqual((root / "settings.json").read_text(), original)
+
+    async def test_import_migrates_pairing_for_loaded_assembly_missing_member(self):
+        from hashlib import sha256
+
+        root = self.config.data_dir / "sendspin_targets"
+        old = root / sha256(b"group:pine").hexdigest()
+        target = root / sha256(b"assembly:pine").hexdigest()
+        old.mkdir(parents=True)
+        (old / "sendspin_identity").write_text("test identity")
+        (self.config.data_dir / "groups.json").write_text(json.dumps([
+            {"id": "pine", "name": "Pine", "member_ids": ["a", "missing"]},
+        ]))
+        async with TestClient(TestServer(create_app(self.config))) as web:
+            data = await self.catalog(web)
+            self.assertNotIn("assembly:pine", {d["id"] for d in data["targets"]})
+            self.assertFalse(old.exists())
+            self.assertEqual((target / "sendspin_identity").read_text(), "test identity")
 
     async def test_reconcile_names_pairing_effects_visibility_removal_and_restart(self):
         key = "device:lamp"
