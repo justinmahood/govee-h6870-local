@@ -63,7 +63,7 @@ Use `Content-Type: application/json` for JSON bodies. Replace `{id}` with the id
 
 For live controls, use the full, URL-encoded display ID from `items`. A live display is a single device or an assembly of whole devices. A direct command returns the target state under `display`. A missing registration or a fixed layout returns HTTP 404. Use the revisioned command or playback API for fixed layouts and spaces.
 
-Use the display endpoints for all whole-device assemblies. The engine no longer provides a separate group resource. To control hardware directly, the same live operation suffixes are available under `/api/devices/{local_id}`.
+Use the display endpoints for all whole-device assemblies. To control hardware directly, the same live operation suffixes are available under `/api/devices/{local_id}`.
 
 For WLED compatibility routes see [Virtual WLED](ARCHITECTURE.md#virtual-wled). For preview messages and preset fields see the [Designer API](PRESETS.md#designer-api).
 
@@ -345,7 +345,7 @@ A missing target returns HTTP 404. During shutdown the server can return HTTP 50
 
 ## WebSocket events
 
-Use `GET /api/info` and `WS /ws` for direct control. Both snapshots provide a single `live_displays` array. Each row carries the full `id` for commands, a `local_id` for hardware or legacy references, and a `kind` of `device` or `assembly`. The live command and speech endpoints return the same row shape under `display`. Fixed layouts and spaces use the playback API.
+Use `GET /api/info` and `WS /ws` for direct control. Both snapshots provide a single `live_displays` array. Each row carries the full `id` for commands, a `local_id` for its local registration, and a `kind` of `device` or `assembly`. The live command and speech endpoints return the same row shape under `display`. Fixed layouts and spaces use the playback API.
 
 Replace the full inventory on each snapshot. For a `live_display_update`, upsert the `display` by full ID. For a `live_displays_update`, replace just the rows of the specified `scope` (device or assembly) with `live_displays`, even when empty. A `displays_update` still indicates a layout revision change.
 

@@ -43,7 +43,7 @@ Inside an isolated container, `localhost` refers to that container. If the same 
 
 A live display can be a single device or a whole assembly such as a tree. Both get one light, speed, palette, music visualizer, live sync priority and stop controls. Individual devices keep their own tuning and diagnostic entities. Saved point layouts and spaces use Wavefront playback. They do not create extra light entities.
 
-Upgrade the integration and engine together, then restart Home Assistant Core. An assembled light now uses its full display ID for registration. Check dashboards and automations that referenced a former group light and select the new display entity if needed. Individual hardware identifiers stay the same.
+Upgrade the integration and engine together, then restart Home Assistant Core. An assembled light now uses its full display ID for registration. Check dashboards and automations that reference an assembled light and select the new display entity if needed. Individual hardware identifiers stay the same.
 
 | Domain | Entities and controls |
 | --- | --- |

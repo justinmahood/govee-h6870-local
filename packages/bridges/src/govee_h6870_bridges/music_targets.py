@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterable
 from contextlib import AsyncExitStack, suppress
 from dataclasses import dataclass
 from hashlib import sha256
@@ -59,7 +58,6 @@ class SendspinTargets:
         self._listeners: dict[str, _Listener] = {}
         self._watcher: asyncio.Task | None = None
         self._closed = False
-        self._imported = False
 
     def _read(self) -> dict:
         try:
@@ -71,36 +69,6 @@ class SendspinTargets:
         if not isinstance(values, dict) or not all(isinstance(v, dict) for v in values.values()):
             raise OSError("Invalid Sendspin settings")
         return values
-
-    def _import_destinations(self, rows: dict, assembly_ids: Iterable[str] = ()) -> dict:
-        """Move each old pairing directory once, before opening any listeners."""
-        prefs = self._read()
-
-        def canonical(key: str) -> str:
-            return "assembly:" + key.removeprefix("group:") if key.startswith("group:") else key
-
-        imported = {}
-        for key, values in prefs.items():
-            if isinstance(values.get("origin_id"), str):
-                values = {**values, "origin_id": canonical(values["origin_id"])}
-            if canonical(key) in imported:
-                raise OSError("Conflicting Sendspin display settings")
-            imported[canonical(key)] = values
-
-        candidates = {
-            key for key in (*rows, *imported, *assembly_ids)
-            if isinstance(key, str) and key.startswith("assembly:")
-        }
-        for key in sorted(candidates):
-            old = "group:" + key.removeprefix("assembly:")
-            source = self._root / sha256(old.encode()).hexdigest()
-            target = self._root / sha256(key.encode()).hexdigest()
-            if source.is_dir() and not target.exists():
-                source.rename(target)
-
-        if imported != prefs:
-            atomic_write_json(self._file, imported)
-        return imported
 
     @property
     def enabled(self) -> bool:
@@ -159,12 +127,7 @@ class SendspinTargets:
     async def _refresh(self, change: dict | None) -> dict:
         data = await self._runtime.music_catalog()
         rows = {r["id"]: r for r in data["targets"]}
-        if self._imported:
-            prefs = await asyncio.to_thread(self._read)
-        else:
-            loaded_assemblies = [key for key in self._runtime.live_displays if key.startswith("assembly:")]
-            prefs = await asyncio.to_thread(self._import_destinations, rows, loaded_assemblies)
-            self._imported = True
+        prefs = await asyncio.to_thread(self._read)
         fingerprint = sha256(json.dumps([data["revision"], prefs], sort_keys=True).encode()).hexdigest()
         if change is not None:
             if change.get("revision") != fingerprint:

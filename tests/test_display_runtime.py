@@ -78,12 +78,12 @@ class TestDisplayRuntime(unittest.TestCase):
             0, -500, True, "bad", None, 3200.5, float("inf"), float("nan"), 1e308,
         ))
         rows = [
-            {"id": f"{kind}_{i}", "member_ids": members, "state": {"kelvin": value}}
+            {"id": f"{kind}_{i}", "name": kind, "device_ids": members, "arrangement": "stacked",
+             "offsets": {}, "state": {"kelvin": value}}
             for kind, members in (("rgb", self.ids), ("empty", ["gone"]))
             for i, (value, _) in enumerate(cases)
         ]
-        self.file.unlink()
-        (self.folder / "groups.json").write_text(json.dumps(rows))
+        self.file.write_text(json.dumps({"version": 2, "displays": [], "assemblies": rows}))
         with patch.object(H6870Output, "capabilities", DeviceCapabilities(250)):
             groups = {d.id: d for d in self.start().ordered_displays()}
             for kind in ("rgb", "empty"):
@@ -266,21 +266,18 @@ class TestDisplayRuntime(unittest.TestCase):
             self.manager.release_source("sendspin")
             save.assert_called_once()
 
-    def test_legacy_activity_and_bad_settings_do_not_block_later_displays(self):
+    def test_transient_activity_and_bad_settings_do_not_block_later_displays(self):
         row = json.loads(self.file.read_text())["assemblies"][0]
-        row["member_ids"] = row.pop("device_ids")
         rows = [{**row, "id": mode, "state": {"on": True, "mode": mode, "effect": "stale", "speed": 65}}
                 for mode in ("stream", "music", "mapper", "ddp", "designer", "unknown")]
         rows += [
-            {**row, "id": "malformed", "member_ids": 123},
             {**row, "id": "bad", "state": {"brightness": "bad", "rgb": [1, None, 3], "custom_colors": 1,
                                             "stream_fps": float("inf"), "speed": 70}},
             {**row, "id": "null", "state": {"mode": "scene", "on": True, "effect": None,
                                               "brightness": True, "rgb": [True, False, True], "music_visualizer": None}},
             {**row, "id": "last", "state": {"on": True, "mode": "color", "rgb": [4, 5, 6]}},
         ]
-        self.file.unlink()
-        (self.folder / "groups.json").write_text(json.dumps(rows))
+        self.file.write_text(json.dumps({"version": 2, "displays": [], "assemblies": rows}))
         groups = {d.id: d for d in self.start().ordered_displays()}
         for entry in rows[:6]:
             current = groups[entry["id"]]

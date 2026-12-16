@@ -146,8 +146,11 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
 
     async def test_partial_group_load_closes_constructed_groups(self):
         manager = self.engine.manager
-        rows = [{"id": gid, "member_ids": ["desk"]} for gid in ("one", "two")]
-        (self.config.data_dir / "groups.json").write_text(json.dumps(rows))
+        rows = [{"id": key, "name": key, "device_ids": ["desk"], "arrangement": "stacked",
+                 "offsets": {}, "state": {}} for key in ("one", "two")]
+        (self.config.data_dir / "displays.json").write_text(json.dumps({
+            "version": 2, "displays": [], "assemblies": rows,
+        }))
 
         def create(gid, *args, **kwargs):
             if gid == "two":
@@ -311,7 +314,7 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(KeyError, "shelf"):
                 await create
             self.assertEqual(set(engine.live_displays), {"device:" + key for key in engine.devices})
-            self.assertFalse((self.config.data_dir / "groups.json").exists())
+            self.assertFalse((self.config.data_dir / "displays.json").exists())
 
     async def test_pending_edits_cannot_reach_a_reused_id(self):
         async with self.engine as engine:

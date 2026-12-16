@@ -151,18 +151,6 @@ def _status(catalog: dict, row: dict) -> dict:
     return {**row, "issue": None}
 
 
-def _import_space(row: dict) -> dict:
-    """Rewrite pre-display references and placement keys together, never by name."""
-    def canonical(key: str) -> str:
-        return "assembly:" + key.removeprefix("group:") if key.startswith("group:") else key
-
-    return _definition({
-        **row,
-        "display_ids": [canonical(key) for key in row["display_ids"]],
-        "placements": {canonical(key): value for key, value in row["placements"].items()},
-    })
-
-
 class SpaceStore:
     """The display store serializes both catalogs. Space writes never rewrite a display."""
 
@@ -180,9 +168,6 @@ class SpaceStore:
             rows = [_definition(row) for row in data["spaces"]]
             if len({row["id"] for row in rows}) != len(rows):
                 raise ValueError("Duplicate space ID")
-            if any(key.startswith("group:") for row in rows for key in row["display_ids"]):
-                rows = [_import_space(row) for row in rows]
-                atomic_write_json(self.path, {"version": 1, "spaces": rows})
             return rows
         except FileNotFoundError:
             return []

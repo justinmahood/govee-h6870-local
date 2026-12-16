@@ -179,16 +179,11 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
             "member_ids": ids, "stats": {"views": [3, 4]}, "cameras": [{"position": [1, 2, 3]}],
             "leds": [dict(x=x, y=y, z=z, observed_views=3 + i // 250) for i, (x, y, z) in enumerate(points)],
         }
-        old = self.config.data_dir / "map_group_pair.json"
-        old.write_text(json.dumps({**saved, "group_id": "pair"}), encoding="utf-8")
-        (self.config.data_dir / "scan_map_group_pair.json").write_text("fixture replay")
-        (self.config.data_dir / "groups.json").write_text(json.dumps([
-            {"id": "pair", "name": "Pair", "member_ids": ids, "arrangement": "joint_camera_map"},
-        ]))
+        async with EngineRuntime(self.config, drivers=registry) as engine:
+            await engine.assemble_display(name="Pair", local_id="pair", member_ids=ids)
+            engine.manager.displays["assembly:pair"].mapper_save_result(saved)
         async with EngineRuntime(self.config, drivers=registry) as engine:
             pair = engine.display_target("assembly:pair")
-            self.assertFalse(old.exists())
-            self.assertEqual((self.config.data_dir / "display_maps" / "scan_map_pair.json").read_text(), "fixture replay")
             info = await pair.map_info()
             self.assertEqual((info["source"], info["led_count"]), ("joint_camera", 500))
             info["stats"]["views"].clear()
@@ -251,7 +246,7 @@ class TestHeadless(unittest.IsolatedAsyncioTestCase):
                 with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                     await engine.assemble_display(name="Room", member_ids=invalid)
             self.assertEqual(set(engine.live_displays), {"device:" + key for key in engine.devices})
-            self.assertFalse((self.config.data_dir / "groups.json").exists())
+            self.assertFalse((self.config.data_dir / "displays.json").exists())
 
     async def test_group_error_reports_member_outcomes(self):
         async with EngineRuntime(self.config) as engine:

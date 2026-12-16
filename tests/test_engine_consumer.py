@@ -167,7 +167,7 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
         async with engine.EngineRuntime(self.config, drivers=registry) as runtime:
             self.assertEqual((await runtime.compile_displays([key])).routes, plan.routes)
 
-    async def test_whole_device_display_keeps_its_identity_across_legacy_edits_and_restart(self):
+    async def test_whole_device_display_keeps_its_identity_across_live_edits_and_restart(self):
         self.config.devices.extend({"driver": "virtual", "device_id": k, "pixel_count": 2}
                                    for k in ("star", "path"))
         assembly = dict(device_ids=["desk", "star"], arrangement="interleaved", offsets={})
@@ -180,7 +180,6 @@ class TestEngineConsumer(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(runtime.display_target(key).display_id, key)
             self.assertTrue(item["primary"])
             self.assertFalse(item["has_joint_camera_map"])
-            self.assertFalse((self.config.data_dir / "groups.json").exists())
             stored = json.loads((self.config.data_dir / "displays.json").read_text())
             self.assertEqual(stored["assemblies"][0]["device_ids"], assembly["device_ids"])
             self.assertEqual(stored["displays"], [])

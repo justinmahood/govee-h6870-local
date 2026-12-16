@@ -191,8 +191,7 @@ class ManagedDisplay:
                 return None, {}
             try:
                 data = json.loads(self.map_file.read_text(encoding="utf-8"))
-                if (not isinstance(data, dict) or data.get("group_id", self.id) != self.id
-                        or data.get("display_id", self.display_id) != self.display_id):
+                if not isinstance(data, dict) or data.get("display_id") != self.display_id:
                     raise ValueError("Camera map belongs to a different display")
                 layouts = tuple(d.calibration_layout() for d in devs)
                 return decode_camera_map(data, sum(_sizes(devs)), member_ids=ids, layouts=layouts)
@@ -982,12 +981,12 @@ class ManagedDisplay:
         with self._state_lock:
             members = self.calibration_members(expected_members)
             ids = [d.id for d in members]
-            if (result.get("group_id", self.id) != self.id
-                    or result.get("display_id", self.display_id) != self.display_id
+            if (result.get("display_id", self.display_id) != self.display_id
+                    or any(key.endswith("_id") and key != "display_id" for key in result)
                     or result.get("member_ids", ids) != ids):
                 raise ValueError("Camera map does not match this display and member order")
             result = {
-                **{k: v for k, v in result.items() if k != "group_id"},
+                **result,
                 "display_id": self.display_id,
                 "member_ids": ids,
                 "arrangement": "joint_camera_map",
