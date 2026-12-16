@@ -260,6 +260,69 @@ class TestUnifiedSpatialAndAudio(unittest.TestCase):
         self.assertNotEqual(mood_frames["cheerful"], mood_frames["mischievous"])
         self.assertNotEqual(mood_frames["cheerful"], mood_frames["sleepy"])
 
+    def test_ha_displays_boundary_validation(self) -> None:
+        import importlib.util
+
+        spec = importlib.util.spec_from_file_location(
+            "ha_displays_standalone",
+            ROOT / "custom_components" / "govee_h6870" / "displays.py",
+        )
+        assert spec is not None and spec.loader is not None
+        displays_mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(displays_mod)
+
+        # inventory() filters malformed live_displays and handles non-list/null values
+        self.assertEqual(displays_mod.inventory({"live_displays": None}), [])
+        self.assertEqual(displays_mod.inventory({"live_displays": "bad"}), [])
+        valid_live = {"id": "device:s1", "kind": "device", "local_id": "s1"}
+        self.assertEqual(
+            displays_mod.inventory({"live_displays": [valid_live, None, {}, "x", {"kind": "device"}]}),
+            [valid_live],
+        )
+        self.assertEqual(displays_mod.inventory({"devices": None, "groups": "bad"}), [])
+
+        # display_event() rejects malformed/null legacy updates without raising
+        for malformed in (
+            {"type": "device_update", "device": None},
+            {"type": "device_update", "device": {"name": "no-id"}},
+            {"type": "device_update"},
+            {"type": "group_update", "group": None},
+            {"type": "group_update", "group": {}},
+            {"type": "devices_update", "devices": None},
+            {"type": "devices_update", "devices": "bad"},
+            {"type": "groups_update", "groups": None},
+            {"type": "groups_update", "groups": 123},
+        ):
+            self.assertEqual(displays_mod.display_event(malformed), malformed)
+
+        # devices_update/groups_update scope strictly to their own field and filter invalid rows
+        dev_ev = displays_mod.display_event({
+            "type": "devices_update",
+            "devices": [{"id": "s1"}, None, {}, "bad"],
+            "groups": [{"id": "g1"}],
+        })
+        self.assertEqual(
+            dev_ev,
+            {
+                "type": "live_displays_update",
+                "scope": "device",
+                "live_displays": [{"id": "device:s1", "kind": "device", "local_id": "s1"}],
+            },
+        )
+        grp_ev = displays_mod.display_event({
+            "type": "groups_update",
+            "groups": [{"id": "g1"}, None, {"missing": "id"}],
+            "devices": [{"id": "s1"}],
+        })
+        self.assertEqual(
+            grp_ev,
+            {
+                "type": "live_displays_update",
+                "scope": "assembly",
+                "live_displays": [{"id": "assembly:g1", "kind": "assembly", "local_id": "g1"}],
+            },
+        )
+
 
 class TestUnifiedGroupsServer(AioHTTPTestCase):
     async def get_application(self):
@@ -929,6 +992,78 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
                         await t
                     except asyncio.CancelledError:
                         pass
+
+                # presets_update shallow-copies display dicts so a late HTTP reply cannot overwrite updated lists
+                preset_client = ha_init.GoveeH6870Client(None, "http://localhost")
+                preset_client._handle_ws_message({
+                    "type": "snapshot",
+                    "live_displays": [
+                        {
+                            "id": "device:s1",
+                            "kind": "device",
+                            "local_id": "s1",
+                            "stream_effects": ["Old Stream"],
+                            "effects": ["Old Stream", "Fav Scene"],
+                            "music_visualizers": ["Old Vis"],
+                        }
+                    ],
+                })
+                original_display = preset_client.displays["device:s1"]
+
+                async def _late_http_post(path, payload, *, timeout_s=10.0):
+                    # Simulate a presets_update arriving while the HTTP command is in flight
+                    preset_client._handle_ws_message({
+                        "type": "presets_update",
+                        "stream_effects": ["New Stream"],
+                        "music_visualizers": ["New Vis"],
+                    })
+                    return {
+                        "display": {
+                            "id": "device:s1",
+                            "kind": "device",
+                            "local_id": "s1",
+                            "stream_effects": ["Stale Stream"],
+                            "effects": ["Stale Stream", "Fav Scene"],
+                            "music_visualizers": ["Stale Vis"],
+                        }
+                    }
+
+                preset_client._async_post_json = _late_http_post
+                await preset_client.async_send_display_command("device:s1", {"brightness": 80})
+                updated_display = preset_client.displays["device:s1"]
+                self.assertIsNot(updated_display, original_display)
+                self.assertEqual(original_display["stream_effects"], ["Old Stream"])
+                self.assertEqual(updated_display["stream_effects"], ["New Stream"])
+                self.assertEqual(updated_display["effects"], ["New Stream", "Fav Scene"])
+                self.assertEqual(updated_display["music_visualizers"], ["New Vis"])
+
+                # Malformed live/legacy WS display messages are safely ignored without clobbering state
+                for bad_msg in (
+                    {"type": "live_displays_update", "scope": "device", "live_displays": None},
+                    {"type": "live_displays_update", "scope": "invalid", "live_displays": []},
+                    {"type": "live_displays_update", "live_displays": []},
+                    {"type": "live_display_update", "display": None},
+                    {"type": "live_display_update", "display": {}},
+                    {"type": "live_display_update"},
+                    {"type": "device_update", "device": None},
+                    {"type": "devices_update", "devices": None},
+                ):
+                    preset_client._handle_ws_message(bad_msg)
+                self.assertIs(preset_client.displays["device:s1"], updated_display)
+
+                # Valid live_displays_update filters malformed rows inside the list
+                preset_client._handle_ws_message({
+                    "type": "live_displays_update",
+                    "scope": "device",
+                    "live_displays": [
+                        {"id": "device:s1", "kind": "device", "local_id": "s1", "brightness": 55},
+                        None,
+                        {},
+                        "bad",
+                    ],
+                })
+                self.assertEqual(list(preset_client.displays.keys()), ["device:s1"])
+                self.assertEqual(preset_client.displays["device:s1"]["brightness"], 55)
         finally:
             for k in [k for k in sys.modules if k.startswith("custom_components")]:
                 sys.modules.pop(k, None)
