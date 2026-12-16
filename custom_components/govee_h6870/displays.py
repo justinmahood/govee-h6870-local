@@ -41,22 +41,42 @@ def legacy_display(row: dict[str, Any], kind: str) -> dict[str, Any]:
 
 def inventory(snapshot: dict[str, Any]) -> list[dict[str, Any]]:
     if "live_displays" in snapshot:
-        return snapshot["live_displays"]
+        rows = snapshot.get("live_displays")
+        if not isinstance(rows, list):
+            return []
+        return [row for row in rows if isinstance(row, dict) and "id" in row]
     return [
         legacy_display(row, kind)
         for field, kind in (("devices", "device"), ("groups", "assembly"))
-        for row in snapshot.get(field) or []
+        for row in (snapshot.get(field) if isinstance(snapshot.get(field), list) else ())
         if isinstance(row, dict) and "id" in row
     ]
 
 
 def display_event(msg: dict[str, Any]) -> dict[str, Any]:
     """Translate legacy deltas at the transport boundary."""
+    if not isinstance(msg, dict):
+        return {}
+    mtype = msg.get("type")
     for field, kind in (("device", "device"), ("group", "assembly")):
-        if msg.get("type") == field + "_update" and field in msg:
-            return {"type": "live_display_update", "display": legacy_display(msg[field], kind)}
-        if msg.get("type") == field + "s_update" and field + "s" in msg:
-            return {"type": "live_displays_update", "scope": kind, "live_displays": inventory(msg)}
+        if mtype == field + "_update":
+            row = msg.get(field)
+            if isinstance(row, dict) and "id" in row:
+                return {"type": "live_display_update", "display": legacy_display(row, kind)}
+            return msg
+        if mtype == field + "s_update":
+            rows = msg.get(field + "s")
+            if isinstance(rows, list):
+                return {
+                    "type": "live_displays_update",
+                    "scope": kind,
+                    "live_displays": [
+                        legacy_display(row, kind)
+                        for row in rows
+                        if isinstance(row, dict) and "id" in row
+                    ],
+                }
+            return msg
     return msg
 
 

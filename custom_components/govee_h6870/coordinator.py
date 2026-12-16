@@ -244,11 +244,14 @@ class GoveeH6870Client:
             self._sync_inventory(msg)
             self._notify_all()
         elif mtype == "live_displays_update":
-            self._update_displays(msg["live_displays"], replace=msg["scope"])
-            self._notify_all()
+            if isinstance(msg.get("live_displays"), list) and msg.get("scope") in ("device", "assembly"):
+                self._update_displays(inventory(msg), replace=msg["scope"])
+                self._notify_all()
         elif mtype == "live_display_update":
-            self._update_displays([msg["display"]])
-            self._notify_all()
+            display = msg.get("display")
+            if isinstance(display, dict) and "id" in display:
+                self._update_displays([display])
+                self._notify_all()
         elif mtype == "sendspin_status" and "sendspin" in msg:
             self.sendspin = dict(msg["sendspin"])
             self._notify_all()
@@ -262,14 +265,19 @@ class GoveeH6870Client:
                 self.music_visualizers = list(msg["music_visualizers"] or [])
             if "presets" in msg:
                 self.custom_presets = list(msg["presets"] or [])
-            for dev in self.displays.values():
-                if self.stream_effects:
-                    old_streams = set(dev.get("stream_effects") or [])
-                    favorites = [e for e in (dev.get("effects") or []) if e not in old_streams]
-                    dev["stream_effects"] = list(self.stream_effects)
-                    dev["effects"] = [*self.stream_effects, *favorites]
-                if self.music_visualizers:
-                    dev["music_visualizers"] = list(self.music_visualizers)
+            if self.stream_effects or self.music_visualizers:
+                updated_displays: dict[str, dict[str, Any]] = {}
+                for key, dev in self.displays.items():
+                    updated = dict(dev)
+                    if self.stream_effects:
+                        old_streams = set(dev.get("stream_effects") or [])
+                        favorites = [e for e in (dev.get("effects") or []) if e not in old_streams]
+                        updated["stream_effects"] = list(self.stream_effects)
+                        updated["effects"] = [*self.stream_effects, *favorites]
+                    if self.music_visualizers:
+                        updated["music_visualizers"] = list(self.music_visualizers)
+                    updated_displays[key] = updated
+                self.displays = updated_displays
             self._notify_all()
 
     async def _async_control(
