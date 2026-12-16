@@ -9,16 +9,16 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-if find_spec("govee_h6870") is None:
-    import govee_h6870_bridges as bridges
-    from govee_h6870_bridges import BridgeConfig, BridgeServices
-    from govee_h6870_engine import AudioState, DriverRegistry, EngineRuntime, RuntimeConfig
-    from govee_h6870_rendering import PALETTES
+if find_spec("wavefront") is None:
+    import wavefront_bridges as bridges
+    from wavefront_bridges import BridgeConfig, BridgeServices
+    from wavefront_engine import AudioState, DriverRegistry, EngineRuntime, RuntimeConfig
+    from wavefront_rendering import PALETTES
 else:
-    from govee_h6870 import bridges
-    from govee_h6870.bridges import BridgeConfig, BridgeServices
-    from govee_h6870.engine import AudioState, DriverRegistry, EngineRuntime, RuntimeConfig
-    from govee_h6870.rendering import PALETTES
+    from wavefront import bridges
+    from wavefront.bridges import BridgeConfig, BridgeServices
+    from wavefront.engine import AudioState, DriverRegistry, EngineRuntime, RuntimeConfig
+    from wavefront.rendering import PALETTES
 
 
 class TestBridgeConsumer(unittest.IsolatedAsyncioTestCase):

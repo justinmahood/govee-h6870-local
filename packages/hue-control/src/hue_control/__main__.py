@@ -8,7 +8,7 @@ from . import HueBridge, Pairing, pair
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--file", type=Path, default=Path.home() / ".config/govee-h6870/hue-pairing.json")
+    parser.add_argument("--file", type=Path, default=Path.home() / ".config/wavefront/hue-pairing.json")
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("pair", help="press the link button first").add_argument("host", help="bridge IPv4 address")
     commands.add_parser("list", help="show Entertainment areas and channel counts")

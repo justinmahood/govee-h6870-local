@@ -3,10 +3,10 @@
 import math
 from importlib.util import find_spec
 
-if find_spec("govee_h6870") is None:
-    from govee_h6870_rendering.spatial import lerp_palette
+if find_spec("wavefront") is None:
+    from wavefront_rendering.spatial import lerp_palette
 else:
-    from govee_h6870.rendering.spatial import lerp_palette
+    from wavefront.rendering.spatial import lerp_palette
 
 
 def diagonal(points, get_speed, get_pal):

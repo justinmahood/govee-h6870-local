@@ -12,9 +12,9 @@ from unittest.mock import AsyncMock, Mock, patch
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-from govee_h6870.bridges import BridgeServices, WledBridge
-from govee_h6870.bridges.wled import _load_mac
-from govee_h6870.engine import EngineConfig, EngineRuntime, atomic_write_json
+from wavefront.bridges import BridgeServices, WledBridge
+from wavefront.bridges.wled import _load_mac
+from wavefront.engine import EngineConfig, EngineRuntime, atomic_write_json
 
 
 class TestWledIdentity(unittest.IsolatedAsyncioTestCase):
@@ -25,7 +25,7 @@ class TestWledIdentity(unittest.IsolatedAsyncioTestCase):
             data_dir=self.root, auto_discover=False, sendspin_enabled=False, ddp_port=0,
             artnet_port=0, wled_mdns=False, wled_port=0, wled_audiosync_port=0,
         )
-        self.enterContext(patch("govee_h6870.bridges.wled.primary_lan_ip", return_value="192.0.2.1"))
+        self.enterContext(patch("wavefront.bridges.wled.primary_lan_ip", return_value="192.0.2.1"))
 
     async def test_empty_start_first_device_removal_and_restart_match_mdns(self):
         self.cfg.wled_mdns = True
@@ -52,13 +52,13 @@ class TestWledIdentity(unittest.IsolatedAsyncioTestCase):
         for call in service.call_args_list:
             self.assertEqual(call.kwargs["properties"]["mac"], mac)
             self.assertEqual(call.kwargs["name"], f"wled-{mac[-6:]}._wled._tcp.local.")
-            self.assertEqual(call.kwargs["server"], f"govee-h6870-{mac[-6:]}.local.")
+            self.assertEqual(call.kwargs["server"], f"wavefront-{mac[-6:]}.local.")
 
     async def test_synchronous_builders_share_identity_but_directories_do_not(self):
         engine = EngineRuntime(self.cfg)
         other = EngineRuntime(EngineConfig(data_dir=self.root / "second", auto_discover=False))
         choices = ["aa01020304", "bb01020304"]
-        with patch("govee_h6870.bridges.wled.secrets.token_hex", side_effect=choices):
+        with patch("wavefront.bridges.wled.secrets.token_hex", side_effect=choices):
             results = await asyncio.gather(*(asyncio.to_thread(WledBridge(engine.manager).build_info) for _ in range(4)))
             self.assertEqual({info["mac"] for info in results}, {"02aa01020304"})
             self.assertEqual(WledBridge(other.manager).build_info()["mac"], "02bb01020304")
@@ -73,13 +73,13 @@ class TestWledIdentity(unittest.IsolatedAsyncioTestCase):
         self.file.write_text('{"mac":"a80102030405"}')
         async with EngineRuntime(self.cfg) as engine:
             services = BridgeServices(engine, self.cfg)
-            with patch("govee_h6870.bridges.wled.atomic_write_json", side_effect=AssertionError("rewrote identity")):
+            with patch("wavefront.bridges.wled.atomic_write_json", side_effect=AssertionError("rewrote identity")):
                 async with services.running():
                     self.assertEqual(services.wled.build_full()["info"]["mac"], "a80102030405")
 
     async def test_migration_accepts_common_formats_without_touching_the_file(self):
         engine = EngineRuntime(self.cfg)
-        with patch("govee_h6870.bridges.wled.atomic_write_json", side_effect=AssertionError("identity changed")):
+        with patch("wavefront.bridges.wled.atomic_write_json", side_effect=AssertionError("identity changed")):
             for text in ("A80102030405", " a80102030405\n", "A8:01:02:03:04:05", "  a8-01-02-03-04-05 "):
                 with self.subTest(text=text):
                     self.file.write_text(json.dumps({"mac": text}))
@@ -93,7 +93,7 @@ class TestWledIdentity(unittest.IsolatedAsyncioTestCase):
             ready.wait()
             atomic_write_json(*args, **kwargs)
 
-        with patch("govee_h6870.bridges.wled.atomic_write_json", side_effect=publish):
+        with patch("wavefront.bridges.wled.atomic_write_json", side_effect=publish):
             first, second = await asyncio.gather(*(asyncio.to_thread(_load_mac, self.file) for _ in range(2)))
         self.assertEqual(first, second)
         self.assertEqual(json.loads(self.file.read_text())["mac"], first)
@@ -108,8 +108,8 @@ class TestWledIdentity(unittest.IsolatedAsyncioTestCase):
             services = BridgeServices(engine, self.cfg)
             app = web.Application()
             services.wled.attach_routes(app)
-            with (patch.dict(sys.modules, modules), patch("govee_h6870.bridges.wled.atomic_write_json") as save,
-                  self.assertLogs("govee_h6870.bridges.wled", level="WARNING") as log):
+            with (patch.dict(sys.modules, modules), patch("wavefront.bridges.wled.atomic_write_json") as save,
+                  self.assertLogs("wavefront.bridges.wled", level="WARNING") as log):
                 async with services.running(), TestClient(TestServer(app)) as client:
                     async with client.get("/json/info") as reply:
                         mac = (await reply.json())["mac"]
@@ -124,14 +124,14 @@ class TestWledIdentity(unittest.IsolatedAsyncioTestCase):
                         b'{"mac":"ffffffffffff"}', b'{"mac":"010203040506"}', b'{"mac":"020304"}',
                         b'{"mac":"02-03:04-05-06-07"}', b'{"mac":"a:80102030405"}'):
             self.file.write_bytes(invalid)
-            with self.subTest(invalid=invalid), self.assertLogs("govee_h6870.bridges.wled", level="WARNING"):
+            with self.subTest(invalid=invalid), self.assertLogs("wavefront.bridges.wled", level="WARNING"):
                 mac = WledBridge(engine.manager).build_info()["mac"]
             self.assertRegex(mac, r"^02[0-9a-f]{10}$")
             self.assertEqual(json.loads(self.file.read_text())["mac"], mac)
         self.file.unlink()
-        with patch("govee_h6870.bridges.wled.atomic_write_json", side_effect=OSError("read-only")) as save:
+        with patch("wavefront.bridges.wled.atomic_write_json", side_effect=OSError("read-only")) as save:
             bridge = WledBridge(engine.manager)
-            with self.assertLogs("govee_h6870.bridges.wled", level="WARNING"):
+            with self.assertLogs("wavefront.bridges.wled", level="WARNING"):
                 mac = bridge.build_info()["mac"]
             self.assertEqual(bridge.build_info()["mac"], mac)
             save.assert_called_once()

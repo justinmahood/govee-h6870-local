@@ -24,7 +24,7 @@ The [unified display model](https://github.com/justinmahood/wavefront/pull/212) 
 
 | Area | Available today | Remaining work |
 | --- | --- | --- |
-| Architecture | The server and Python applications can run the headless engine. Home Assistant is optional. Hardware control, rendering and streaming bridges have separate packages. | Plan the [Python package and stored path migrations](ARCHITECTURE.md#names-and-compatibility) for existing clients. |
+| Architecture | The server and Python applications can run the headless engine. Home Assistant is optional. Hardware control, rendering and streaming bridges have separate packages. | Verify the [migration to Wavefront packages and storage paths](STANDALONE.md#upgrading-to-the-wavefront-names) with existing clients. |
 | Hardware | Govee H6870, virtual outputs and experimental [Philips Hue](HUE.md) support through a shared driver interface. | Exercise outages and recovery on physical devices. |
 | Playback | Displays replaced the legacy Group resource. Independent animations on a mapped tree and Hue lights have run together on hardware, with separate stops and state restoration. | Recheck independent stops and state restoration after the inventory upgrade. |
 | Spatial lighting | The first five [spatial milestones](SPATIAL.md#delivery-order) work, from editing positions to shared effects. Phone scans and joint surveys are available. | Measure accuracy and repeatability. Finish calibration and model import. |

@@ -10,13 +10,13 @@ python -m hue_area_control fixtures
 python -m hue_area_control list
 ```
 
-The bundled module is `govee_h6870.hue_control`. Both accept `--file PATH` before the subcommand. The default is `~/.config/govee-h6870/hue-pairing.json`. Treat it as a password. Pairing trusts the initial certificate and pins it for subsequent HTTPS calls. Use a dedicated pairing per controller.
+The bundled module is `wavefront.hue_control`. Both accept `--file PATH` before the subcommand. The default is `~/.config/wavefront/hue-pairing.json`. Treat it as a password. Pairing trusts the initial certificate and pins it for subsequent HTTPS calls. Use a dedicated pairing per controller.
 
 ```python
 from pathlib import Path
 from hue_area_control import HueBridge, HueStream, Pairing
 
-bridge = HueBridge(Pairing.load(Path.home() / ".config/govee-h6870/hue-pairing.json"))
+bridge = HueBridge(Pairing.load(Path.home() / ".config/wavefront/hue-pairing.json"))
 area = bridge.area("YOUR-AREA-UUID")
 bridge.set_lights(area, on=True, brightness=30)
 stream = HueStream(bridge, area)

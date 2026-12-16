@@ -3,14 +3,14 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "govee-h6870-engine"
+name = "wavefront-engine"
 version = "0.2.1"
 description = "Embeddable lighting engine with device drivers, displays, spaces, effects, calibration and live inputs."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
-dependencies = ["govee-h6870-rendering>=0.1.4,<0.2"]
+dependencies = ["wavefront-rendering>=0.1.4,<0.2"]
 
 [project.optional-dependencies]
 h6870 = ["govee-h6870-control>=0.1.0,<0.2"]
@@ -23,4 +23,4 @@ where = ["src"]
 namespaces = false
 
 [tool.setuptools.package-data]
-govee_h6870_engine = ["py.typed"]
+wavefront_engine = ["py.typed"]

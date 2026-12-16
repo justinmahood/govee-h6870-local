@@ -14,8 +14,8 @@ sys.path.insert(0, str(ROOT))
 
 from aiohttp import WSMsgType
 from aiohttp.test_utils import AioHTTPTestCase
-from govee_h6870.effects.audio import AudioState, MusicEffectEngine
-from govee_h6870.effects.composer import (
+from wavefront.effects.audio import AudioState, MusicEffectEngine
+from wavefront.effects.composer import (
     BLEND_MODES,
     GENERATOR_SCHEMA,
     MODULATOR_CURVES,
@@ -26,9 +26,9 @@ from govee_h6870.effects.composer import (
     SyntheticAudioGenerator,
     designer_schema_dict,
 )
-from govee_h6870.effects.spatial import LED_COUNT, generate_cone_spiral
-from govee_h6870.engine.presets import PresetStore
-from govee_h6870.server import create_app
+from wavefront.effects.spatial import LED_COUNT, generate_cone_spiral
+from wavefront.engine.presets import PresetStore
+from wavefront.server import create_app
 
 
 class TestComposerUnit(unittest.TestCase):
@@ -150,7 +150,7 @@ class TestComposerUnit(unittest.TestCase):
 class TestDesignerServerE2E(AioHTTPTestCase):
     async def get_application(self):
         self._tmpdir = tempfile.TemporaryDirectory()
-        self._patcher = patch("govee_h6870.engine.builtin_drivers.GoveeLanClient")
+        self._patcher = patch("wavefront.engine.builtin_drivers.GoveeLanClient")
         mock_cls = self._patcher.start()
         mock_inst = mock_cls.return_value
         mock_inst.get_status.return_value = {

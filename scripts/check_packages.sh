@@ -48,9 +48,9 @@ from importlib.resources import files
 from importlib.util import find_spec
 import govee_h6870_control as control
 
-assert find_spec("govee_h6870") is None
-assert find_spec("govee_h6870_rendering") is None
-assert find_spec("govee_h6870_engine") is None
+assert find_spec("wavefront") is None
+assert find_spec("wavefront_rendering") is None
+assert find_spec("wavefront_engine") is None
 assert find_spec("govee_h6870_control.ble") is not None
 assert files(control).joinpath("py.typed").is_file()
 for name in ("engine", "effects", "bridges", "server", "rendering", "outputs"):
@@ -63,14 +63,14 @@ control-env/bin/python -I -m unittest discover -s tests -p test_control.py
 rendering-env/bin/python -I - <<'PY'
 from importlib.resources import files
 from importlib.util import find_spec
-import govee_h6870_rendering as rendering
+import wavefront_rendering as rendering
 
-assert find_spec("govee_h6870") is None
+assert find_spec("wavefront") is None
 assert find_spec("govee_h6870_control") is None
-assert find_spec("govee_h6870_engine") is None
+assert find_spec("wavefront_engine") is None
 assert files(rendering).joinpath("py.typed").is_file()
 for name in ("engine", "effects", "bridges", "server", "protocol", "outputs", "devices", "calibration"):
-    assert find_spec(f"govee_h6870_rendering.{name}") is None
+    assert find_spec(f"wavefront_rendering.{name}") is None
 for name in rendering.__all__:
     getattr(rendering, name)
 PY
@@ -79,22 +79,22 @@ rendering-env/bin/python -I -m unittest discover -s tests -p test_rendering.py
 engine-env/bin/python -I - <<'PY'
 from importlib.util import find_spec
 import sys
-import govee_h6870_engine as engine
-from govee_h6870_engine import outputs
+import wavefront_engine as engine
+from wavefront_engine import outputs
 
-for name in ("govee_h6870", "govee_h6870_control", "govee_h6870_bridges"):
+for name in ("wavefront", "govee_h6870_control", "wavefront_bridges"):
     assert find_spec(name) is None, name
 assert engine.DriverRegistry().enabled_builtins == {"virtual"}
-assert {"H6870Device", "ManagedDevice"} <= set(engine.__all__)
+assert "ManagedDevice" in engine.__all__
 assert outputs.VirtualDriver(7).pixel_count == 7
 assert not hasattr(outputs, "H6870Driver")
 for name in engine.__all__:
     getattr(engine, name)
 for name in ("protocol", "_h6870_output", "engine.h6870_recovery"):
-    assert f"govee_h6870_engine.{name}" not in sys.modules
+    assert f"wavefront_engine.{name}" not in sys.modules
 PY
 engine-env/bin/python -I -m unittest discover -s tests -p test_engine_consumer.py
-engine-env/bin/python -I -m govee_h6870_engine.engine.inventory_export --help >/dev/null
+engine-env/bin/python -I -m wavefront_engine.engine.inventory_export --help >/dev/null
 engine-env/bin/python -I rgb_output.py
 engine-env/bin/python -I standalone_engine.py
 
@@ -107,8 +107,8 @@ from tempfile import TemporaryDirectory
 with TemporaryDirectory() as tmp:
     Path(tmp, "govee_h6870_control").mkdir()
     sys.path.insert(0, tmp)
-    import govee_h6870_engine as engine
-    from govee_h6870_engine import outputs
+    import wavefront_engine as engine
+    from wavefront_engine import outputs
 
     assert engine.DriverRegistry().enabled_builtins == {"virtual"}
     assert not hasattr(outputs, "H6870Driver")
@@ -126,7 +126,7 @@ with TemporaryDirectory() as tmp:
     Path(tmp, "govee_h6870_control.py").write_text("import missing_control_dependency\n")
     sys.path.insert(0, tmp)
     try:
-        import govee_h6870_engine
+        import wavefront_engine
     except ModuleNotFoundError as exc:
         assert exc.name == "missing_control_dependency", exc
     else:
@@ -135,7 +135,7 @@ PY
 
 # Exercise the supported upgrade path and require pip to resolve the extra.
 engine-env/bin/python -I -m pip install --no-index --find-links engine-dist --find-links control-dist \
-  --find-links rendering-dist 'govee-h6870-engine[h6870]'
+  --find-links rendering-dist 'wavefront-engine[h6870]'
 engine-env/bin/python -I -m pip check
 engine-env/bin/python -I - <<'PY'
 from importlib.metadata import distribution
@@ -144,19 +144,19 @@ from importlib.util import find_spec
 from pathlib import Path
 import tarfile
 import govee_h6870_control as control
-import govee_h6870_engine as engine
-from govee_h6870_engine import outputs, protocol
-import govee_h6870_rendering as rendering
-from govee_h6870_rendering import FrameOutput
-from govee_h6870_rendering.audio_features import AudioState
+import wavefront_engine as engine
+from wavefront_engine import outputs, protocol
+import wavefront_rendering as rendering
+from wavefront_rendering import FrameOutput
+from wavefront_rendering.audio_features import AudioState
 
-assert find_spec("govee_h6870") is None
-assert find_spec("govee_h6870_bridges") is None
+assert find_spec("wavefront") is None
+assert find_spec("wavefront_bridges") is None
 for optional in ("aiohttp", "homeassistant", "aiosendspin", "zeroconf", "bleak"):
     assert find_spec(optional) is None, optional
 for module in ("bridges", "server", "engine.server"):
-    assert find_spec(f"govee_h6870_engine.{module}") is None
-dist = distribution("govee-h6870-engine")
+    assert find_spec(f"wavefront_engine.{module}") is None
+dist = distribution("wavefront-engine")
 assert not dist.entry_points
 assert files(engine).joinpath("py.typed").is_file()
 # Check the actual files, including assets that would be invisible to find_spec.
@@ -168,12 +168,12 @@ with tarfile.open(next(Path("engine-dist").glob("*.tar.gz"))) as archive:
         parts = Path(member.name).parts[1:]
         assert forbidden.isdisjoint(parts), member.name
 for path in dist.files:
-    if path.parts[0] == f"govee_h6870_engine-{dist.version}.dist-info":
+    if path.parts[0] == f"wavefront_engine-{dist.version}.dist-info":
         continue
-    assert path.parts[0] == "govee_h6870_engine" and ".." not in path.parts, path
+    assert path.parts[0] == "wavefront_engine" and ".." not in path.parts, path
     assert forbidden.isdisjoint(path.parts), path
     assert path.suffix in (".py", ".pyc") or path.name == "py.typed", path
-assert {"H6870Device", "ManagedDevice"} <= set(engine.__all__)
+assert "ManagedDevice" in engine.__all__
 assert engine.AudioState is AudioState
 assert engine.FrameOutput is FrameOutput
 assert engine.rendering.PALETTES is rendering.PALETTES
@@ -186,7 +186,7 @@ for name in engine.__all__:
     getattr(engine, name)
 PY
 engine-env/bin/python -I -m unittest discover -s tests -p test_engine_consumer.py
-engine-env/bin/python -I -m govee_h6870_engine.engine.inventory_export --help >/dev/null
+engine-env/bin/python -I -m wavefront_engine.engine.inventory_export --help >/dev/null
 engine-env/bin/python -I rgb_output.py
 engine-env/bin/python -I standalone_engine.py
 
@@ -195,33 +195,33 @@ from importlib.metadata import distribution
 from importlib.util import find_spec
 from pathlib import Path
 import tarfile
-import govee_h6870_bridges as bridges
-import govee_h6870_engine as engine
+import wavefront_bridges as bridges
+import wavefront_engine as engine
 
-for name in ("govee_h6870", "govee_h6870_control", "aiohttp", "homeassistant", "zeroconf", "aiosendspin", "bleak"):
+for name in ("wavefront", "govee_h6870_control", "aiohttp", "homeassistant", "zeroconf", "aiosendspin", "bleak"):
     assert find_spec(name) is None, name
 assert engine.DriverRegistry().enabled_builtins == {"virtual"}
 assert bridges._bindings.EngineRuntime is engine.EngineRuntime
 assert bridges._bindings.AudioState is engine.AudioState
-assert find_spec("govee_h6870_bridges.ha_speech") is None
+assert find_spec("wavefront_bridges.ha_speech") is None
 for name in bridges.__all__:
     getattr(bridges, name)
-dist = distribution("govee-h6870-bridges")
+dist = distribution("wavefront-bridges")
 assert not dist.entry_points and bridges.ddp.VERSION == bridges.sendspin.VERSION == dist.version
 modules = {"__init__.py", "_api.py", "_bindings.py", "_host.py", "ddp.py", "identity.py", "music_targets.py", "services.py", "sendspin.py", "wled.py", "py.typed"}
 with tarfile.open(next(Path("bridges-dist").glob("*.tar.gz"))) as archive:
     sources = {Path(m.name).relative_to(Path(m.name).parts[0]).as_posix()
                for m in archive.getmembers() if m.isfile()}
-    package_files = {f"src/govee_h6870_bridges/{name}" for name in modules}
+    package_files = {f"src/wavefront_bridges/{name}" for name in modules}
     metadata = {"README.md", "pyproject.toml", "PKG-INFO", "LICENSE", "setup.cfg"}
-    assert {p for p in sources if not p.startswith("src/govee_h6870_bridges.egg-info/")} == (
+    assert {p for p in sources if not p.startswith("src/wavefront_bridges.egg-info/")} == (
         package_files | metadata
     ), sources
 installed = set()
 for path in dist.files:
-    if path.parts[0] == f"govee_h6870_bridges-{dist.version}.dist-info":
+    if path.parts[0] == f"wavefront_bridges-{dist.version}.dist-info":
         continue
-    assert path.parts[0] == "govee_h6870_bridges" and ".." not in path.parts, path
+    assert path.parts[0] == "wavefront_bridges" and ".." not in path.parts, path
     if path.suffix != ".pyc":
         installed.add(path.relative_to(path.parts[0]).as_posix())
 assert installed == modules, installed
@@ -229,22 +229,22 @@ PY
 bridges-env/bin/python -I - <<'PY'
 from importlib.metadata import PackageNotFoundError
 from unittest.mock import patch
-with patch("importlib.metadata.version", side_effect=PackageNotFoundError("govee-h6870-bridges")):
-    import govee_h6870_bridges as bridges
+with patch("importlib.metadata.version", side_effect=PackageNotFoundError("wavefront-bridges")):
+    import wavefront_bridges as bridges
 assert bridges.ddp.VERSION == bridges.sendspin.VERSION == "0+unknown"
 PY
 bridges-env/bin/python -I -m unittest discover -s tests -p 'test_bridge_*.py'
 
 # Adding LAN support must preserve the same bridge contracts.
 bridges-env/bin/python -I -m pip install --no-index --find-links engine-dist --find-links control-dist \
-  --find-links rendering-dist 'govee-h6870-engine[h6870]'
+  --find-links rendering-dist 'wavefront-engine[h6870]'
 bridges-env/bin/python -I -m pip check
 bridges-env/bin/python -I - <<'PY'
 from importlib.util import find_spec
-import govee_h6870_bridges as bridges
-import govee_h6870_engine as engine
+import wavefront_bridges as bridges
+import wavefront_engine as engine
 
-assert find_spec("govee_h6870") is None
+assert find_spec("wavefront") is None
 assert engine.DriverRegistry().enabled_builtins == {"virtual", "h6870"}
 assert bridges._bindings.EngineRuntime is engine.EngineRuntime
 PY
@@ -256,26 +256,26 @@ from importlib.resources import files
 from importlib.util import find_spec
 from pathlib import Path
 import sys
-from govee_h6870.rendering import VirtualOutput, generate_cone_spiral
+from wavefront.rendering import VirtualOutput, generate_cone_spiral
 
-assert "govee_h6870.protocol" not in sys.modules
-from govee_h6870.rendering.spatial import STREAM_EFFECTS
+assert "wavefront.protocol" not in sys.modules
+from wavefront.rendering.spatial import STREAM_EFFECTS
 
 output = VirtualOutput(37)
 render = STREAM_EFFECTS["3D: Double Helix"](generate_cone_spiral(output.pixel_count), lambda: 50, lambda: [])
 output.write_frame(render(0.5))
 assert len(output.last_frame) == 37
 for module in ("protocol", "effects", "devices", "outputs", "engine", "bridges", "server"):
-    assert f"govee_h6870.{module}" not in sys.modules
+    assert f"wavefront.{module}" not in sys.modules
 
-from govee_h6870 import EngineConfig, SceneCatalog
-from govee_h6870 import engine
-from govee_h6870.engine import EngineRuntime, DisplayCommandError, RuntimeTarget
-from govee_h6870.scenes.catalog import SceneCatalog as LegacyCatalog
+from wavefront import EngineConfig, SceneCatalog
+from wavefront import engine
+from wavefront.engine import EngineRuntime, DisplayCommandError, RuntimeTarget
+from wavefront.scenes.catalog import SceneCatalog as LegacyCatalog
 
 assert {"EngineConfig", "RuntimeConfig", "EngineRuntime", "EngineSnapshot", "RuntimeTarget", "DisplayCommandError"} <= set(engine.__all__)
 assert "EngineNotRunningError" in engine.__all__
-assert {"H6870Device", "ManagedDevice"} <= set(engine.__all__)
+assert "ManagedDevice" in engine.__all__
 assert {"PresetCatalog", "PresetChange", "SceneCatalogSnapshot"} <= set(engine.__all__)
 assert "LiveCalibrationSession" in engine.__all__
 assert {"AudioInput", "AudioSource"} <= set(engine.__all__)
@@ -293,27 +293,27 @@ for name in engine.__all__:
     getattr(engine, name)
 assert issubclass(DisplayCommandError, OSError)
 assert find_spec("govee_h6870_control") is None
-assert find_spec("govee_h6870_rendering") is None
-assert find_spec("govee_h6870_engine") is None
-assert find_spec("govee_h6870_bridges") is None
-assert find_spec("govee_h6870.standalone") is None
-for module in ("govee_h6870.engine.server", "govee_h6870.server", "govee_h6870.bridges",
-               "govee_h6870.protocol.ble", "aiohttp", "homeassistant", "aiosendspin", "zeroconf"):
+assert find_spec("wavefront_rendering") is None
+assert find_spec("wavefront_engine") is None
+assert find_spec("wavefront_bridges") is None
+assert find_spec("wavefront.standalone") is None
+for module in ("wavefront.engine.server", "wavefront.server", "wavefront.bridges",
+               "wavefront.protocol.ble", "aiohttp", "homeassistant", "aiosendspin", "zeroconf"):
     assert module not in sys.modules, module
 assert SceneCatalog is LegacyCatalog
 assert len(SceneCatalog().scenes) == 161
-assert files("govee_h6870").joinpath("py.typed").is_file()
-assert not files("govee_h6870").joinpath("pyproject.toml").is_file()
-assert files("govee_h6870.protocol").joinpath("py.typed").is_file()
-assert files("govee_h6870.rendering").joinpath("py.typed").is_file()
-assert find_spec("govee_h6870.server") is not None
+assert files("wavefront").joinpath("py.typed").is_file()
+assert not files("wavefront").joinpath("pyproject.toml").is_file()
+assert files("wavefront.protocol").joinpath("py.typed").is_file()
+assert files("wavefront.rendering").joinpath("py.typed").is_file()
+assert find_spec("wavefront.server") is not None
 for module in ("__main__", "app", "ui", "websockets", "catalog"):
-    assert find_spec(f"govee_h6870.server.{module}") is not None, module
-assert "govee_h6870.server.app" not in sys.modules
-assert find_spec("govee_h6870.bridges.standalone") is None
-from govee_h6870.server import STATIC_DIR
+    assert find_spec(f"wavefront.server.{module}") is not None, module
+assert "wavefront.server.app" not in sys.modules
+assert find_spec("wavefront.bridges.standalone") is None
+from wavefront.server import STATIC_DIR
 assert "aiohttp" not in sys.modules
-assets = files("govee_h6870.server").joinpath("static")
+assets = files("wavefront.server").joinpath("static")
 assert STATIC_DIR == assets.resolve()
 source = Path("bundle/apps/server/src/server/static")
 asset_names = {p.name for p in source.iterdir() if p.suffix in {".html", ".css", ".js", ".svg", ".png"}}
@@ -323,17 +323,17 @@ assert installed_names == asset_names, sorted(installed_names ^ asset_names)
 for name in asset_names:
     assert assets.joinpath(name).read_bytes() == (source / name).read_bytes(), name
 assert not files(engine).joinpath("static").is_dir()
-assert find_spec("govee_h6870.engine.server") is not None
-scripts = distribution("govee-h6870").entry_points.select(group="console_scripts")
-assert scripts["wavefront-server"].value == scripts["govee-h6870-server"].value == "govee_h6870.server:main"
+assert find_spec("wavefront.engine.server") is not None
+scripts = distribution("wavefront").entry_points.select(group="console_scripts")
+assert scripts["wavefront-server"].value == "wavefront.server:main"
 PY
-bundle-env/bin/python -I -m govee_h6870.engine.inventory_export --help >/dev/null
+bundle-env/bin/python -I -m wavefront.engine.inventory_export --help >/dev/null
 bundle-env/bin/python -I -m unittest discover -s tests
 # This application must work outside the checkout using only the installed base wheel.
 bundle-env/bin/python -I rgb_output.py
 
 bundle-env/bin/python -I -m pip install --no-index --find-links control-dist --find-links rendering-dist \
-  --find-links engine-dist hue-dist/*.whl bridges-dist/*.whl 'govee-h6870-engine[h6870]'
+  --find-links engine-dist hue-dist/*.whl bridges-dist/*.whl 'wavefront-engine[h6870]'
 bundle-env/bin/python -I -m pip check
 bundle-env/bin/python -I - <<'PY'
 import asyncio
@@ -343,26 +343,26 @@ from itertools import combinations
 from pathlib import Path
 from runpy import run_path
 from tempfile import TemporaryDirectory
-import govee_h6870
-from govee_h6870 import bridges as bundled_bridges
-import govee_h6870_bridges as standalone_bridges
+import wavefront
+from wavefront import bridges as bundled_bridges
+import wavefront_bridges as standalone_bridges
 import hue_area_control as standalone_hue
-from govee_h6870 import hue_control as bundled_hue
-import govee_h6870.protocol as bundled
+from wavefront import hue_control as bundled_hue
+import wavefront.protocol as bundled
 import govee_h6870_control as standalone
-from govee_h6870 import engine as bundled_engine
-import govee_h6870_engine as standalone_engine
-from govee_h6870_engine import protocol as engine_control
-from govee_h6870 import rendering as bundled_rendering
-from govee_h6870.rendering.audio_features import AudioState as BundledAudio
-import govee_h6870_rendering as standalone_rendering
-from govee_h6870_rendering.audio_features import AudioState as StandaloneAudio
-from govee_h6870_rendering.spatial import STREAM_EFFECTS
+from wavefront import engine as bundled_engine
+import wavefront_engine as standalone_engine
+from wavefront_engine import protocol as engine_control
+from wavefront import rendering as bundled_rendering
+from wavefront.rendering.audio_features import AudioState as BundledAudio
+import wavefront_rendering as standalone_rendering
+from wavefront_rendering.audio_features import AudioState as StandaloneAudio
+from wavefront_rendering.spatial import STREAM_EFFECTS
 
-distributions = ("govee-h6870", "govee-h6870-control", "govee-h6870-rendering", "govee-h6870-engine", "govee-h6870-bridges", "hue-area-control")
+distributions = ("wavefront", "govee-h6870-control", "wavefront-rendering", "wavefront-engine", "wavefront-bridges", "hue-area-control")
 for a, b in combinations(distributions, 2):
     assert set(distribution_files(a)).isdisjoint(distribution_files(b)), (a, b)
-for package in (govee_h6870, bundled, standalone, bundled_rendering, standalone_rendering, bundled_engine,
+for package in (wavefront, bundled, standalone, bundled_rendering, standalone_rendering, bundled_engine,
                 standalone_engine, bundled_bridges, standalone_bridges, bundled_hue, standalone_hue):
     for name in ("pyproject.toml", "README.md", "LICENSE"):
         assert not files(package).joinpath(name).is_file(), (package.__name__, name)
@@ -390,8 +390,8 @@ assert bundled_bridges.__all__ == standalone_bridges.__all__
 assert bundled_bridges._bindings.__all__ == standalone_bridges._bindings.__all__
 assert bundled_bridges._bindings.EngineRuntime is bundled_engine.EngineRuntime
 assert standalone_bridges._bindings.EngineRuntime is standalone_engine.EngineRuntime
-assert bundled_bridges.ddp.VERSION == bundled_bridges.sendspin.VERSION == govee_h6870.__version__
-assert version("govee-h6870") == govee_h6870.__version__
+assert bundled_bridges.ddp.VERSION == bundled_bridges.sendspin.VERSION == wavefront.__version__
+assert version("wavefront") == wavefront.__version__
 bridge_files = payload(files(standalone_bridges))
 app_bridge_files = payload(files(bundled_bridges))
 different_paths = app_bridge_files.keys() ^ bridge_files.keys()
@@ -421,8 +421,8 @@ def runtime_sources(dist):
         if path.parts[1:2] == ("engine",) and path.suffix == ".py"
     }
 
-shared = runtime_sources("govee-h6870") - {Path("engine/server.py")}
-standalone_sources = runtime_sources("govee-h6870-engine")
+shared = runtime_sources("wavefront") - {Path("engine/server.py")}
+standalone_sources = runtime_sources("wavefront-engine")
 assert shared == standalone_sources, shared ^ standalone_sources
 shared.update(Path(name) for name in (
     "_async.py", "_h6870_output.py", "_legacy_calibration.py", "devices.py", "outputs.py",
@@ -431,7 +431,7 @@ shared.update(Path(name) for name in (
 # Each distribution has its own initializer. The public exports are checked above.
 shared.remove(Path("engine/__init__.py"))
 for path in shared:
-    app_source = files(govee_h6870).joinpath(*path.parts)
+    app_source = files(wavefront).joinpath(*path.parts)
     engine_source = files(standalone_engine).joinpath(*path.parts)
     assert app_source.read_bytes() == engine_source.read_bytes(), path
 
@@ -502,28 +502,29 @@ workspace = tomllib.loads((root / "pyproject.toml").read_text())["tool"]["uv"]["
 for project in [root, *(root / member for member in workspace["members"])]:
     ProjectBuilder(project).build("editable", f"{mode}-dist", config_settings=settings)
 PY
-  editable-env/bin/python -I -m pip install --no-index --no-deps --force-reinstall "$mode-dist"/govee_h6870-*.whl
+  editable-env/bin/python -I -m pip install --no-index --no-deps --force-reinstall "$mode-dist"/wavefront-*.whl
   editable-env/bin/python -I - "$mode" <<'PY'
 import importlib
 import importlib.util
 from importlib.resources import files
 import sys
 
-import govee_h6870 as app
-from govee_h6870 import bridges, devices, effects, engine, outputs, protocol, rendering, server
-from govee_h6870.effects import calibration
-from govee_h6870.engine import runtime
+import wavefront as app
+from wavefront import bridges, devices, effects, engine, outputs, protocol, rendering, server
+from wavefront.effects import calibration
+from wavefront.engine import runtime
 
-for project in ("bridges", "engine", "rendering", "control"):
-    assert importlib.util.find_spec(f"govee_h6870_{project}") is None
+assert importlib.util.find_spec("govee_h6870_control") is None
+for project in ("bridges", "engine", "rendering"):
+    assert importlib.util.find_spec(f"wavefront_{project}") is None
 assert bridges._bindings.EngineRuntime is engine.EngineRuntime
 assert engine.FrameOutput is rendering.FrameOutput
-assert importlib.util.find_spec("govee_h6870.bridges.ha_speech") is not None
+assert importlib.util.find_spec("wavefront.bridges.ha_speech") is not None
 assert runtime.EngineRuntime is engine.EngineRuntime
 assert devices.DeviceCapabilities is engine.DeviceCapabilities
 assert outputs.VirtualDriver(5).pixel_count == 5
 assert calibration.triangulate_captures is app.triangulate_captures
-assert importlib.util.find_spec("govee_h6870.engine.server") is not None
+assert importlib.util.find_spec("wavefront.engine.server") is not None
 assert "aiohttp" not in sys.modules
 for name in ("index.html", "icon.png", "styles.css", "light_commands.js", "driver_setup.js", "position_editor.js", "displays.js", "music_targets.js", "playback.js", "spaces.js", "app.js", "mapper_live.js"):
     asset = server.STATIC_DIR / name
@@ -548,31 +549,31 @@ PY
   # Resolve the editable dependency chain from bridges down to rendering.
   python -m venv "$mode-libs"
   python_bin="$mode-libs/bin/python"
-  "$python_bin" -I -m pip install --no-index --find-links "$mode-dist" govee-h6870-bridges
+  "$python_bin" -I -m pip install --no-index --find-links "$mode-dist" wavefront-bridges
   "$python_bin" -I - <<'PY'
 from importlib.util import find_spec
-import govee_h6870_bridges as bridges
-import govee_h6870_engine as engine
-from govee_h6870_rendering.audio_features import AudioState
+import wavefront_bridges as bridges
+import wavefront_engine as engine
+from wavefront_rendering.audio_features import AudioState
 
-for name in ("govee_h6870", "govee_h6870_control", "govee_h6870_engine.engine.server",
-             "govee_h6870_bridges.ha_speech"):
+for name in ("wavefront", "govee_h6870_control", "wavefront_engine.engine.server",
+             "wavefront_bridges.ha_speech"):
     assert find_spec(name) is None, name
 assert engine.DriverRegistry().enabled_builtins == {"virtual"}
 assert bridges._bindings.EngineRuntime is engine.EngineRuntime
 assert bridges._bindings.AudioState is engine.AudioState is AudioState
 PY
-  "$python_bin" -I -m pip install --no-index --find-links "$mode-dist" govee-h6870 hue-area-control 'govee-h6870-engine[h6870]'
+  "$python_bin" -I -m pip install --no-index --find-links "$mode-dist" wavefront hue-area-control 'wavefront-engine[h6870]'
   "$python_bin" -I -m pip check
   "$python_bin" -I - <<'PY'
-import govee_h6870_bridges as bridges
+import wavefront_bridges as bridges
 import govee_h6870_control as control
-import govee_h6870_engine as engine
-from govee_h6870_engine import protocol
+import wavefront_engine as engine
+from wavefront_engine import protocol
 import hue_area_control
-from govee_h6870 import hue_control
+from wavefront import hue_control
 assert hue_area_control.__all__ == hue_control.__all__
-from govee_h6870 import bridges as app_bridges, engine as app_engine, protocol as app_protocol
+from wavefront import bridges as app_bridges, engine as app_engine, protocol as app_protocol
 
 assert engine.DriverRegistry().enabled_builtins == {"virtual", "h6870"}
 assert protocol.SceneCatalog is control.SceneCatalog

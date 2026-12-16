@@ -8,7 +8,7 @@ from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource, SourceLease
 from .camera_map import CalibrationConflictError
 from .config import EngineConfig, atomic_write_json, atomic_write_text, parse_cli_args
 from .designer import DesignerFrame, DesignerSession
-from .device_manager import DeviceManager, H6870Device, ManagedDevice
+from .device_manager import DeviceManager, ManagedDevice
 from .displays import DisplayPlan
 from .driver_registry import DriverDiscovery, DriverFactory, DriverInfo, DriverOption, DriverRegistry, DriverValidator
 from .display_runtime import DisplayCommandError
@@ -60,7 +60,6 @@ __all__ = [
     "FrameOutput",
     "FrameSource",
     "DisplayCommandError",
-    "H6870Device",
     "LiveCalibrationSession",
     "LayoutConflictError",
     "ManagedDevice",

@@ -169,7 +169,7 @@ class WledBridge:
     ) -> None:
         check_identity(identity)
         self._identity = identity
-        self._mdns_prefix = identity.mdns_prefix if identity else "govee-h6870"
+        self._mdns_prefix = identity.mdns_prefix if identity else "wavefront"
         self._host = manager
         self._runtime = resolve_runtime(manager, "WledBridge")
         self._publish = status_publisher(manager, "wled")

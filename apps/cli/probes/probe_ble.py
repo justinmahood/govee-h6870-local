@@ -66,7 +66,7 @@ async def cmd_inspect(address: str, timeout: float) -> int:
 
 
 async def cmd_write(address: str, hex_frames: list[str], listen_s: float) -> int:
-    from govee_h6870.protocol import build_ble_frame
+    from wavefront.protocol import build_ble_frame
 
     frames = []
     for h in hex_frames:

@@ -1,4 +1,4 @@
-"""Compatibility imports for audio visualizers. Use govee_h6870.rendering.audio."""
+"""Compatibility imports for audio visualizers. Use wavefront.rendering.audio."""
 
 from ..rendering import PALETTES, RGB, Point3D
 from ..rendering.audio import (

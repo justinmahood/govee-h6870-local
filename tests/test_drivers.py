@@ -8,19 +8,19 @@ import threading
 import unittest
 from unittest.mock import Mock, call, patch
 
-from govee_h6870.devices import DeviceCapabilities, DeviceDriver
-from govee_h6870.effects.audio import AudioState
-from govee_h6870.engine.device_manager import H6870Device
-from govee_h6870.outputs import H6870Driver
-from govee_h6870.protocol import GoveeLanClient, SceneCatalog
-from govee_h6870.rendering import VirtualOutput
+from wavefront.devices import DeviceCapabilities, DeviceDriver
+from wavefront.effects.audio import AudioState
+from wavefront.engine.device_manager import ManagedDevice
+from wavefront.outputs import H6870Driver
+from wavefront.protocol import GoveeLanClient, SceneCatalog
+from wavefront.rendering import VirtualOutput
 
 
 class TestH6870Driver(unittest.TestCase):
     def setUp(self):
         self.client = Mock(spec=GoveeLanClient)
         self.driver = H6870Driver(self.client, reverse=True)
-        self.clock = self.enterContext(patch("govee_h6870._h6870_output.time"))
+        self.clock = self.enterContext(patch("wavefront._h6870_output.time"))
         self.clock.monotonic.return_value = 0.0
         self.trace = Mock()
         self.trace.attach_mock(self.client, "lan")
@@ -122,7 +122,7 @@ class TestH6870Driver(unittest.TestCase):
         self.clock.sleep.assert_called_once_with(0.45)
 
     def test_scene_and_calibration_start_the_same_solid_wake_interval(self):
-        with patch("govee_h6870._h6870_output.build_scene_frames", return_value=[]):
+        with patch("wavefront._h6870_output.build_scene_frames", return_value=[]):
             self.driver.play_scene({}, speed=50, colors=[])
         self.clock.monotonic.return_value = 0.2
         self.driver.set_rgb((1, 2, 3))
@@ -235,7 +235,7 @@ class TestH6870Driver(unittest.TestCase):
         self.assertEqual(self.clock.sleep.call_args_list, [call(0.03), call(0.45)])
 
     def test_white_uses_remaining_wake_time_after_scene(self):
-        with patch("govee_h6870._h6870_output.build_scene_frames", return_value=[]):
+        with patch("wavefront._h6870_output.build_scene_frames", return_value=[]):
             self.driver.play_scene({}, speed=50, colors=[])
         self.clock.monotonic.return_value = 0.2
         self.driver.set_white(3500)
@@ -261,7 +261,7 @@ class TestH6870Driver(unittest.TestCase):
             self.driver.ensure_stream(80)
             self.client.reset_mock()
             scene = {"customizable": customizable}
-            with patch("govee_h6870._h6870_output.build_scene_frames", return_value=[b"frame"]) as build:
+            with patch("wavefront._h6870_output.build_scene_frames", return_value=[b"frame"]) as build:
                 self.driver.play_scene(scene, speed=60, colors=colors)
                 build.assert_called_once_with(scene, speed=60 if customizable else None,
                                               colors=colors if customizable and colors else None)
@@ -348,7 +348,7 @@ class TestH6870Driver(unittest.TestCase):
     def test_partial_calibration_start_restores_brightness_and_disarms_on_release(self):
         self.client.get_status.return_value = {"onOff": 1, "brightness": 80}
         folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        dev = H6870Device("tree", "192.0.2.1", "Tree", SceneCatalog(), folder, Mock(), driver=self.driver)
+        dev = ManagedDevice("tree", "192.0.2.1", "Tree", SceneCatalog(), folder, Mock(), driver=self.driver)
         self.addCleanup(dev.close)
         self.client.razer_arm.side_effect = [None, OSError("second arm failed"), None]
         with self.assertRaisesRegex(OSError, "second arm"):
@@ -363,7 +363,7 @@ class TestH6870Driver(unittest.TestCase):
 class TestInjectedDriver(unittest.TestCase):
     def setUp(self):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.lan = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
+        self.lan = self.enterContext(patch("wavefront.engine.builtin_drivers.GoveeLanClient"))
         self.preview = VirtualOutput(37)
         self.driver = Mock(spec=DeviceDriver)
         self.driver.pixel_count = self.preview.pixel_count
@@ -373,7 +373,7 @@ class TestInjectedDriver(unittest.TestCase):
         self.changed = Mock()
 
     def create_device(self, *, schedule=True):
-        dev = H6870Device("preview", "", "Preview", SceneCatalog(), self.folder, self.changed,
+        dev = ManagedDevice("preview", "", "Preview", SceneCatalog(), self.folder, self.changed,
                           sku="preview", request_readback=self.readback if schedule else None, driver=self.driver)
         self.addCleanup(dev.close)
         return dev

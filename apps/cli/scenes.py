@@ -17,7 +17,7 @@ from typing import Any
 if __spec__ is None:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from govee_h6870.protocol import (
+from wavefront.protocol import (
     GoveeLanClient,
     SceneCatalog,
     build_ble_frame,

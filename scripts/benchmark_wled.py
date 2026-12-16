@@ -15,14 +15,14 @@ from unittest.mock import patch
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
 
-if find_spec("govee_h6870") is None:
-    from govee_h6870_bridges import BridgeConfig, BridgeServices, ddp
-    from govee_h6870_engine import DriverRegistry, EngineRuntime, RuntimeConfig
-    from govee_h6870_engine.outputs import VirtualDriver
+if find_spec("wavefront") is None:
+    from wavefront_bridges import BridgeConfig, BridgeServices, ddp
+    from wavefront_engine import DriverRegistry, EngineRuntime, RuntimeConfig
+    from wavefront_engine.outputs import VirtualDriver
 else:
-    from govee_h6870.bridges import BridgeConfig, BridgeServices, ddp
-    from govee_h6870.engine import DriverRegistry, EngineRuntime, RuntimeConfig
-    from govee_h6870.outputs import VirtualDriver
+    from wavefront.bridges import BridgeConfig, BridgeServices, ddp
+    from wavefront.engine import DriverRegistry, EngineRuntime, RuntimeConfig
+    from wavefront.outputs import VirtualDriver
 
 
 class TimedDriver(VirtualDriver):

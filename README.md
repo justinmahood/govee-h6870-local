@@ -54,11 +54,13 @@ In [Control](docs/USER_GUIDE.md#control-a-display), you can rotate the 3D previe
 
 [Install the standalone server](docs/STANDALONE.md#install-from-a-checkout) to run the engine and Web UI on your own computer. Then [connect a Govee strand](docs/STANDALONE.md#connect-a-physical-strand), [pair a Hue Bridge](docs/HUE.md#pair-once) or [try a virtual display](docs/STANDALONE.md#try-a-virtual-tree) without hardware.
 
+For existing installations, [update the launch command, Python imports, storage and WLED hostname](docs/STANDALONE.md#upgrading-to-the-wavefront-names).
+
 ## Run with Home Assistant
 
 **Wavefront Engine** runs the lights and serves the Web UI. The optional **Wavefront integration** adds Home Assistant entities and actions. Run one engine for the lights you want to coordinate.
 
-**Already using Govee H6870 Local or Wavefront Engine?** The app and integration now both use the ID `wavefront`. [Move existing data before starting the new app and reconnect the integration](docs/HOME_ASSISTANT.md#upgrading-an-existing-installation).
+**Already using an earlier version?** The app and integration now both use the ID `wavefront`. [Move existing data before starting the new app and reconnect the integration](docs/HOME_ASSISTANT.md#upgrading-an-existing-installation).
 
 1. On Home Assistant OS, [add the stable app repository][wavefront-app] or [use beta](docs/HOME_ASSISTANT.md#beta-releases-and-changing-channels), install **Wavefront** and choose **Start → Open Web UI**. With Home Assistant Container, [run the engine separately](docs/STANDALONE.md#connect-from-another-host).
 2. In **Setup → Add lights**, [connect an H6870](docs/USER_GUIDE.md#connect-an-h6870), [select paired Hue lights](docs/HUE.md#choose-individual-lights) or [add a virtual tree](docs/USER_GUIDE.md#add-a-virtual-tree). Try **Control → Color → Set color**.

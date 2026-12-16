@@ -8,7 +8,7 @@ import tempfile
 import unittest
 from unittest.mock import Mock
 
-from govee_h6870.engine.inventory import Inventory, InventoryStore, read_inventory
+from wavefront.engine.inventory import Inventory, InventoryStore, read_inventory
 
 
 class TestInventoryStore(unittest.TestCase):

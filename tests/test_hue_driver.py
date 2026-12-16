@@ -17,14 +17,14 @@ from uuid import UUID
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from govee_h6870.engine.inventory import read_inventory
-from govee_h6870 import hue_control
-from govee_h6870.engine import AudioState, DisplayLayout, DriverRegistry, EngineConfig
-from govee_h6870.engine.device_manager import DeviceManager
-from govee_h6870.hue import _HueDriver
-from govee_h6870.protocol import map_250_to_243
-from govee_h6870.server import KEY_OPTIONS, KEY_RUNTIME, KEY_SENDSPIN, create_app, main
-from govee_h6870.server.app import _host_drivers
+from wavefront.engine.inventory import read_inventory
+from wavefront import hue_control
+from wavefront.engine import AudioState, DisplayLayout, DriverRegistry, EngineConfig
+from wavefront.engine.device_manager import DeviceManager
+from wavefront.hue import _HueDriver
+from wavefront.protocol import map_250_to_243
+from wavefront.server import KEY_OPTIONS, KEY_RUNTIME, KEY_SENDSPIN, create_app, main
+from wavefront.server.app import _host_drivers
 
 
 KEY = hue_control.Pairing("192.0.2.4", "0" * 64, "private-user", "ab" * 16)
@@ -93,7 +93,7 @@ class TestHueHost(unittest.IsolatedAsyncioTestCase):
 
         self.enterContext(patch.object(hue_control.bridge, "_request", side_effect=request))
         if hue_control.stream.version("hue-entertainment") == "0.7.0":
-            from govee_h6870.hue_control import _dtls
+            from wavefront.hue_control import _dtls
 
             transport = self.enterContext(patch.object(_dtls, "_Connection"))
         else:
@@ -323,7 +323,7 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
             body = {"points": [[-0.9, 0, 1], [0.7, 0, 0.4]], "revision": info["placement"]["revision"]}
             for invalid in ({}, {"revision": body["revision"]}, {**body, "points": [1, 2]}):
                 self.assertEqual((await client.put(base + "/layout", json=invalid)).status, 400)
-            with patch("govee_h6870.engine.placement.atomic_write_json", side_effect=OSError):
+            with patch("wavefront.engine.placement.atomic_write_json", side_effect=OSError):
                 self.assertEqual((await client.put(base + "/layout", json=body)).status, 500)
             self.assertEqual(await (await client.get(base + "/map")).json(), info)
             saved = await (await client.put(base + "/layout", json=body)).json()
@@ -383,7 +383,7 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
                                {"driver": "test_panel", "device_id": DEVICE_ID, "reverse": True}]
         drivers = DriverRegistry()
         register_panel(drivers, self.bridge)
-        lan = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient")).return_value
+        lan = self.enterContext(patch("wavefront.engine.builtin_drivers.GoveeLanClient")).return_value
         lan.get_status.return_value = {"onOff": 0, "brightness": 100}
         return create_app(self.config, drivers=drivers), lan
 
@@ -566,8 +566,8 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
             for invalid in (dict(body, origin_id=42), dict(body, origin_id="gone"), dict(body, audio_source=None),
                             dict(body, audio_source="unknown"), dict(body, effect="3D: Spin")):
                 self.assertEqual((await client.post(url, json=invalid)).status, 400)
-            with (patch("govee_h6870.engine.playback.time") as clock,
-                  patch("govee_h6870.engine.inputs.time") as inputs):
+            with (patch("wavefront.engine.playback.time") as clock,
+                  patch("wavefront.engine.inputs.time") as inputs):
                 clock.monotonic.return_value = 10.5
                 inputs.monotonic.return_value = 10.0
                 response = await client.post(url, json=body)
@@ -617,7 +617,7 @@ class TestHueDriver(unittest.IsolatedAsyncioTestCase):
             self.bridge.start.assert_not_called()
             lan.razer_colors.assert_not_called()
             # Freeze only the timeline, leaving both driver schedules and handshakes intact.
-            with patch("govee_h6870.engine.playback.time") as clock:
+            with patch("wavefront.engine.playback.time") as clock:
                 clock.monotonic.return_value = 42.0
                 response = await client.post(url, json=body)
                 self.assertEqual(response.status, 202)

@@ -3,7 +3,7 @@ requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "govee-h6870"
+name = "wavefront"
 version = "0.3.6"
 description = "Wavefront renders spatial lighting effects and music visualizers locally across displays."
 readme = "README.md"
@@ -27,12 +27,11 @@ all = [
 ]
 
 [project.scripts]
-wavefront-server = "govee_h6870.server:main"
-govee-h6870-server = "govee_h6870.server:main"
+wavefront-server = "wavefront.server:main"
 
 [dependency-groups]
 dev = [
-    "govee-h6870[server]",
+    "wavefront[server]",
     "build",
     "pytest>=8",
     "setuptools>=77",
@@ -47,15 +46,15 @@ cache-keys = [
     { file = "pyproject.toml" },
     { file = "setup.py" },
     { file = "setup.cfg" },
-    { file = "govee_h6870/_workspace.py" },
+    { file = "wavefront/_workspace.py" },
 ]
 
 [tool.uv.workspace]
 members = ["packages/rendering", "packages/govee-h6870-control", "packages/engine", "packages/bridges", "packages/hue-control"]
 
 [tool.uv.sources]
-govee-h6870-engine = { workspace = true }
-govee-h6870-rendering = { workspace = true }
+wavefront-engine = { workspace = true }
+wavefront-rendering = { workspace = true }
 govee-h6870-control = { workspace = true }
 
 [tool.pytest.ini_options]
@@ -64,20 +63,20 @@ testpaths = ["tests"]
 [tool.setuptools]
 include-package-data = false
 packages = [
-    "govee_h6870",
-    "govee_h6870.bridges",
-    "govee_h6870.effects",
-    "govee_h6870.engine",
-    "govee_h6870.hue_control",
-    "govee_h6870.protocol",
-    "govee_h6870.rendering",
-    "govee_h6870.scenes",
-    "govee_h6870.server",
+    "wavefront",
+    "wavefront.bridges",
+    "wavefront.effects",
+    "wavefront.engine",
+    "wavefront.hue_control",
+    "wavefront.protocol",
+    "wavefront.rendering",
+    "wavefront.scenes",
+    "wavefront.server",
 ]
 
 [tool.setuptools.package-data]
-govee_h6870 = ["py.typed", "bridges/py.typed"]
-"govee_h6870.server" = ["static/*.html", "static/*.css", "static/*.js", "static/*.svg", "static/*.png"]
-"govee_h6870.protocol" = ["py.typed", "scenes_h6870_raw.json"]
-"govee_h6870.hue_control" = ["py.typed"]
-"govee_h6870.rendering" = ["py.typed"]
+wavefront = ["py.typed", "bridges/py.typed"]
+"wavefront.server" = ["static/*.html", "static/*.css", "static/*.js", "static/*.svg", "static/*.png"]
+"wavefront.protocol" = ["py.typed", "scenes_h6870_raw.json"]
+"wavefront.hue_control" = ["py.typed"]
+"wavefront.rendering" = ["py.typed"]

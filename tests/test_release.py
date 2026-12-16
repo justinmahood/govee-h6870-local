@@ -41,13 +41,13 @@ class TestRelease(unittest.TestCase):
         git("remote", "add", "origin", str(tmp / "remote"))
         files = {
             Path("pyproject.toml"): '[project]\nversion = "0.3.6"',
-            Path("uv.lock"): '[[package]]\nname = "govee-h6870"\nversion = "0.3.6"',
-            Path("govee_h6870/__init__.py"): '__version__ = "0.3.6"',
+            Path("uv.lock"): '[[package]]\nname = "wavefront"\nversion = "0.3.6"',
+            Path("wavefront/__init__.py"): '__version__ = "0.3.6"',
             Path("repository.yaml"): 'name: Wavefront\nmaintainer: test',
             release.INTEGRATION / "manifest.json": '{"version": "0.3.6"}',
             release.INTEGRATION / "translations/en.json": '{}',
             release.CONFIG: 'version: "0.3.6"',
-            release.DOCKER: 'ARG WAVEFRONT_REF=' + 'a' * 40 + '\nARG WAVEFRONT_TAG=',
+            release.DOCKER: 'ARG WAVEFRONT_REF=\nARG WAVEFRONT_TAG=',
         }
         for path, content in files.items():
             path.parent.mkdir(exist_ok=True, parents=True)
@@ -75,6 +75,7 @@ class TestRelease(unittest.TestCase):
         self.assertIn("--generate-notes", args)
         self.assertIn("--latest=false" if "b" in tag else "--latest", args)
         asset = args[6]
+        self.assertEqual(asset.name, "wavefront.zip")
         self.assertEqual(asset.name, json.loads((ROOT / "hacs.json").read_text())["filename"])
         with ZipFile(asset) as archive:
             self.assertEqual(json.loads(archive.read("manifest.json"))["version"], tag[1:])
@@ -107,6 +108,20 @@ class TestRelease(unittest.TestCase):
         dockerfile = git("show", f"{ref}:{release.DOCKER}")
         self.assertIn(f"ARG WAVEFRONT_REF={self.sha}", dockerfile)
         self.assertIn(f"ARG WAVEFRONT_TAG={tag}", dockerfile)
+
+    def test_channel_advances_across_an_app_directory_rename(self):
+        self.tag("v0.4.0b2")
+        self.publish("v0.4.0b2")
+        git("switch", "-c", "beta", "origin/beta")
+        git("mv", release.APP, "previous_app")
+        git("commit", "-m", "Simulate the previous app directory")
+        git("push", "origin", "beta")
+        previous = git("rev-parse", "HEAD")
+        git("switch", "main")
+        self.tag("v0.4.0b3")
+        self.publish("v0.4.0b3")
+        self.check_channel("beta", "v0.4.0b3")
+        self.assertEqual(git("rev-parse", "origin/beta^"), previous)
 
     def test_tagged_beta_then_stable_and_newer_beta(self):
         self.tag("v0.4.0b3")

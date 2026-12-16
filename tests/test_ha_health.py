@@ -264,8 +264,8 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
         from aiohttp.test_utils import TestClient, TestServer
         from custom_components.wavefront import coordinator
         from custom_components.wavefront.light import WavefrontLight
-        from govee_h6870.engine import EngineConfig
-        from govee_h6870.server import KEY_RUNTIME, create_app
+        from wavefront.engine import EngineConfig
+        from wavefront.server import KEY_RUNTIME, create_app
 
         config = EngineConfig(
             data_dir=Path(self.enterContext(TemporaryDirectory())), auto_discover=False,

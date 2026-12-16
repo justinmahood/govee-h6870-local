@@ -2,22 +2,22 @@
 
 from pathlib import Path
 
-# Each entry is a direct child of govee_h6870. Its directory must match
+# Each entry is a direct child of wavefront. Its directory must match
 # the child's name because checkout imports search the directory's parent.
 PACKAGE_DIRS = {
-    "govee_h6870.hue_control": "packages/hue-control/src/hue_control",
-    "govee_h6870.protocol": "packages/govee-h6870-control/src/protocol",
-    "govee_h6870.rendering": "packages/rendering/src/rendering",
-    "govee_h6870.server": "apps/server/src/server",
+    "wavefront.hue_control": "packages/hue-control/src/hue_control",
+    "wavefront.protocol": "packages/govee-h6870-control/src/protocol",
+    "wavefront.rendering": "packages/rendering/src/rendering",
+    "wavefront.server": "apps/server/src/server",
 }
 
 # These directories provide additional modules alongside application-owned files.
-_ENGINE = Path("packages/engine/src/govee_h6870_engine")
+_ENGINE = Path("packages/engine/src/wavefront_engine")
 SHARED_MODULES = {
-    "govee_h6870": _ENGINE,
-    "govee_h6870.engine": _ENGINE / "engine",
-    "govee_h6870.effects": _ENGINE / "effects",
-    "govee_h6870.bridges": Path("packages/bridges/src/govee_h6870_bridges"),
+    "wavefront": _ENGINE,
+    "wavefront.engine": _ENGINE / "engine",
+    "wavefront.effects": _ENGINE / "effects",
+    "wavefront.bridges": Path("packages/bridges/src/wavefront_bridges"),
 }
 
 
@@ -30,7 +30,7 @@ def extend_package(paths: list[str], name: str) -> None:
 
     root = Path(__file__).resolve().parents[1]
     folders = []
-    if name == "govee_h6870":
+    if name == "wavefront":
         # Prefer the bundled libraries over the engine's standalone adapters.
         folders.extend(Path(folder).parent for folder in PACKAGE_DIRS.values())
     folders.append(SHARED_MODULES[name])

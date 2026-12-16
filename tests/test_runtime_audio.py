@@ -8,9 +8,9 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.engine import AudioInput, EngineConfig, EngineRuntime
-from govee_h6870.engine.runtime import EngineNotRunningError
-from govee_h6870.rendering.audio_features import AudioState
+from wavefront.engine import AudioInput, EngineConfig, EngineRuntime
+from wavefront.engine.runtime import EngineNotRunningError
+from wavefront.rendering.audio_features import AudioState
 
 
 class TestAudioInput(unittest.IsolatedAsyncioTestCase):

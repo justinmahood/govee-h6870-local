@@ -6,12 +6,12 @@ import shutil
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from govee_h6870.engine.config import env_key
-from govee_h6870.engine.inventory import DATABASE, read_inventory
-from govee_h6870.engine.inventory_json import read_json_inventory
-from govee_h6870.hue import parse_light_ids
-from govee_h6870.hue_control import Pairing
-from govee_h6870.server import main
+from wavefront.engine.config import env_key
+from wavefront.engine.inventory import DATABASE, read_inventory
+from wavefront.engine.inventory_json import read_json_inventory
+from wavefront.hue import parse_light_ids
+from wavefront.hue_control import Pairing
+from wavefront.server import main
 
 
 def _read_pairing(folder: Path) -> tuple[Pairing, str | None]:

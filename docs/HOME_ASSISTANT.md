@@ -18,7 +18,7 @@ The **Wavefront app** runs the lights and serves the Web UI. The **Wavefront int
 
 ### Move the app data
 
-Skip this step for a standalone server. Keep its existing data directory. On Home Assistant OS, the new app starts with separate [private storage](https://contributors.home-assistant.io/apps/reference/configuration/#folders). Keep the original app installed for rollback. Never run both engines at once.
+For a standalone server, follow the [standalone upgrade instructions](STANDALONE.md#upgrading-to-the-wavefront-names) instead. On Home Assistant OS, the new app starts with separate [private storage](https://contributors.home-assistant.io/apps/reference/configuration/#folders). Keep the original app installed for rollback. Never run both engines at once.
 
 1. Save the old app's Configuration options. Disable **Start on boot** and **Watchdog**, stop the old app and [back up Home Assistant](https://www.home-assistant.io/common-tasks/general/backups/) including Core, the app and its data. Keep the backup private.
 2. [Install Wavefront](#home-assistant-os) and **leave it stopped**. Reuse your existing repository URL if it already offers the new app. Match the old options, including drivers, ports and device order. The app page URL shows the full ID, such as `local_wavefront` or `<repository_id>_wavefront`.
@@ -31,10 +31,12 @@ The importer leaves existing databases alone. If you already started the new app
 ### Reconnect the integration
 
 1. Back up Core. Record the engine URL, entity IDs, custom names, areas and labels. Pause affected automations. Remove the old integration entry in **Settings → Devices & services** while its code is installed. This releases the old entity IDs and leaves the engine inventory intact.
-2. Remove the old integration download in HACS, then [install and add Wavefront](#install-the-integration) with the same engine URL. For a manual install, replace `custom_components/wavefront/` with `custom_components/wavefront/` and restart Core before adding it. Keep only one copy.
+2. Remove the old integration download in HACS, then [install and add Wavefront](#install-the-integration) with the same engine URL. For a manual install, replace `custom_components/govee_h6870/` with `custom_components/wavefront/` and restart Core before adding it. Keep only one copy.
 3. Change the action prefix in scripts, automations and dashboards. For example, `govee_h6870.stop_effect` becomes `wavefront.stop_effect`. Check entity IDs, restore customizations and reselect Home Assistant device targets. The new integration creates new registry entries. Test an action on one light before resuming automations.
 
 ### Other upgrade considerations
+
+- **Virtual WLED.** Update clients that saved a hostname to `wavefront-<suffix>.local` or rediscover the controller. Transferring `wled_identity.json` keeps the same MAC and suffix.
 
 - **Older group or assembly IDs.** Configured displays now use `display:<id>`. If you're migrating from older IDs, reselect displays in spaces, review Sendspin pairings and pulse origins, and update dashboards and automations that referred to the retired entities. Joint maps bound to an old ID require a new capture. Individual hardware identifiers stay the same. [Reclaim a suffixed entity ID](#reclaim-an-entity-id-after-replacing-a-display) only after identifying the retired display.
 - **Hue areas.** The engine can reuse your Bridge pairing. [Choose individual lights again](HUE.md#upgrading-from-an-area) and repair affected layouts and music destinations.

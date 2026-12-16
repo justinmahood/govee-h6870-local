@@ -8,13 +8,13 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from govee_h6870.engine.inventory import read_inventory
-from govee_h6870.devices import DeviceCapabilities, DeviceDriver
-from govee_h6870.engine import DeviceManager, EngineConfig, EngineRuntime, H6870Device
-from govee_h6870.engine.registration import DriverConfig
-from govee_h6870.outputs import VirtualDriver
-from govee_h6870.protocol import SceneCatalog
-from govee_h6870.protocol.lan import GoveeDevice
+from wavefront.engine.inventory import read_inventory
+from wavefront.devices import DeviceCapabilities, DeviceDriver
+from wavefront.engine import DeviceManager, EngineConfig, EngineRuntime, ManagedDevice
+from wavefront.engine.registration import DriverConfig
+from wavefront.outputs import VirtualDriver
+from wavefront.protocol import SceneCatalog
+from wavefront.protocol.lan import GoveeDevice
 
 
 class TestBuiltins(unittest.TestCase):
@@ -22,7 +22,7 @@ class TestBuiltins(unittest.TestCase):
         self.folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.manager = DeviceManager({"auto_discover": False}, self.folder)
         self.addCleanup(self.manager.close_all)
-        self.lan = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
+        self.lan = self.enterContext(patch("wavefront.engine.builtin_drivers.GoveeLanClient"))
         self.client = self.lan.return_value
         self.client.get_status.return_value = {"onOff": 0}
 
@@ -47,8 +47,8 @@ class TestBuiltins(unittest.TestCase):
         original = self.manager._add_device("192.0.2.7", hardware_id="AA:01")
         replies = [GoveeDevice(ip=ip, sku="H6870", device_id=hw) for ip, hw in
                    (("bad", "XX"), ("192.0.2.7", "BB:02"), ("192.0.2.8", ""))]
-        with (patch("govee_h6870.engine.builtin_drivers.discover", return_value=replies),
-              self.assertLogs("govee_h6870.engine.device_manager", level="WARNING")):
+        with (patch("wavefront.engine.builtin_drivers.discover", return_value=replies),
+              self.assertLogs("wavefront.engine.device_manager", level="WARNING")):
             self.manager.run_discovery()
         self.assertEqual(original.hardware_id, "AA:01")
         other = self.manager.ordered_devices()[1]
@@ -77,7 +77,7 @@ class TestBuiltins(unittest.TestCase):
         self.lan.assert_called_once()
 
     def test_discovering_hardware_identity_revalidates_saved_output_bindings(self):
-        from govee_h6870.engine.displays import DisplayStore
+        from wavefront.engine.displays import DisplayStore
 
         device = self.manager._add_device("192.0.2.7")
         store = DisplayStore(self.manager)
@@ -139,9 +139,9 @@ class TestBuiltins(unittest.TestCase):
 
     def test_cleanup_does_not_mask_construction_or_storage_errors(self):
         self.client.close.side_effect = OSError("close failed")
-        for fail in (patch("govee_h6870.engine.device_manager.ManagedDevice", side_effect=ValueError("primary")),
+        for fail in (patch("wavefront.engine.device_manager.ManagedDevice", side_effect=ValueError("primary")),
                      patch.object(self.manager, "_save_inventory", side_effect=ValueError("primary"))):
-            with (fail, self.assertLogs("govee_h6870.engine.driver_registry", level="WARNING"),
+            with (fail, self.assertLogs("wavefront.engine.driver_registry", level="WARNING"),
                   self.assertRaisesRegex(ValueError, "primary") as caught):
                 self.manager._add_device("192.0.2.7")
             self.assertIn("close failed", caught.exception.__notes__[0])
@@ -175,11 +175,11 @@ class TestBuiltins(unittest.TestCase):
         args = ("strip", "192.0.2.7", "Strip", SceneCatalog(), self.folder, Mock())
         config = DriverConfig("panel", "strip", "Strip", "RGB")
         with self.assertRaisesRegex(ValueError, "explicit driver"):
-            H6870Device(*args, driver_config=config)
+            ManagedDevice(*args, driver_config=config)
         self.lan.assert_not_called()
         custom = Mock(spec=DeviceDriver, pixel_count=5, capabilities=DeviceCapabilities(5))
         for driver, cfg, expected in ((None, None, "h6870"), (custom, None, "custom"),
                                       (VirtualDriver(5), None, "virtual"), (VirtualDriver(5), config, "panel")):
-            dev = H6870Device(*args, driver=driver, driver_config=cfg)
+            dev = ManagedDevice(*args, driver=driver, driver_config=cfg)
             self.addCleanup(dev.close)
             self.assertEqual(dev.driver_type, expected)

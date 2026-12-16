@@ -19,7 +19,7 @@ For a Govee strand, include the control library and the `h6870` extra.
 python -m pip install ./packages/govee-h6870-control ./packages/rendering "./packages/engine[h6870]"
 ```
 
-**Upgrading from 0.1** — Use `govee-h6870-engine[h6870]` in requirements
+**Upgrading from 0.1** — Use `wavefront-engine[h6870]` in requirements
 for hosts that need LAN control. Starting in 0.2, a fresh installation of the
 engine alone omits the control library. If the library is already installed,
 the engine still enables the driver by default. Restart the Python process
@@ -41,7 +41,7 @@ import asyncio
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from govee_h6870_engine import EngineRuntime, RuntimeConfig
+from wavefront_engine import EngineRuntime, RuntimeConfig
 
 
 async def main():
@@ -87,8 +87,8 @@ A host can declare public fields when registering a factory. This example
 uses an in-memory driver so you can test the registration without hardware.
 
 ```python
-from govee_h6870_engine import DriverOption, DriverRegistry
-from govee_h6870_engine.outputs import VirtualDriver
+from wavefront_engine import DriverOption, DriverRegistry
+from wavefront_engine.outputs import VirtualDriver
 
 
 def open_panel(config):
@@ -124,8 +124,8 @@ pixel in frame order. The renderer uses x and y from −1 to 1 and height z
 from 0 to 1. A strand without an explicit layout keeps the cone default.
 
 ```python
-from govee_h6870_engine import DisplayLayout
-from govee_h6870_engine.outputs import VirtualDriver
+from wavefront_engine import DisplayLayout
+from wavefront_engine.outputs import VirtualDriver
 
 room = DisplayLayout("area", ((-1, 0, 0.3), (0, 1, 0.8), (1, 0, 0.3)))
 output = VirtualDriver(3, display_layout=room)
@@ -142,7 +142,7 @@ preserve the frame ranges of the members.
 
 A driver that supports camera scans can declare its address order with
 `DeviceCapabilities(60, calibration_layout=CalibrationLayout.one_to_one(60))`.
-Import both types from `govee_h6870_engine`. Implement `prepare_calibration`
+Import both types from `wavefront_engine`. Implement `prepare_calibration`
 and `write_calibration` to display raw scan frames before reversal. For paired
 LEDs, supply one tuple of logical indices per address. For example,
 `CalibrationLayout(3, ((0, 1), (2,)))` describes two addresses lighting three LEDs.
@@ -150,11 +150,11 @@ Displays can combine different layouts and lengths.
 
 ## Network inputs and HTTP
 
-For network inputs, install `govee-h6870-bridges` alongside the standalone engine.
+For network inputs, install `wavefront-bridges` alongside the standalone engine.
 Starting with bridges 0.2, virtual and custom outputs need only the engine,
 renderer and bridges. Keep the engine's `h6870` extra for Govee LAN devices.
 For the HTTP server and browser UI, install the full
-`govee-h6870[server]` distribution and use its `govee_h6870.engine` API.
+`wavefront[server]` distribution and use its `wavefront.engine` API.
 Keep engine classes and their input types together within one installation.
 See the [Python guide](https://github.com/justinmahood/wavefront/blob/main/docs/PYTHON.md)
 for more examples.

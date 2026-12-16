@@ -9,9 +9,9 @@ from unittest.mock import patch
 from aiohttp import WSCloseCode, WSMsgType, web
 from aiohttp.test_utils import TestClient, TestServer
 
-from govee_h6870.bridges import BridgeServices
-from govee_h6870.engine import EngineConfig, EngineRuntime
-from govee_h6870.server.websockets import attach_websockets
+from wavefront.bridges import BridgeServices
+from wavefront.engine import EngineConfig, EngineRuntime
+from wavefront.server.websockets import attach_websockets
 
 
 class TestSocketHost(unittest.IsolatedAsyncioTestCase):

@@ -8,9 +8,9 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.engine.inventory import read_inventory
-from govee_h6870.engine import EngineConfig, EngineRuntime
-from govee_h6870.engine.display_runtime import ManagedDisplay
+from wavefront.engine.inventory import read_inventory
+from wavefront.engine import EngineConfig, EngineRuntime
+from wavefront.engine.display_runtime import ManagedDisplay
 
 if __package__:
     from .lock_helpers import pause_before_first_lock
@@ -158,7 +158,7 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
                 raise OSError("invalid display")
             return ManagedDisplay(display_id, *args, **kwargs)
 
-        with patch("govee_h6870.engine.device_manager.ManagedDisplay", side_effect=create):
+        with patch("wavefront.engine.device_manager.ManagedDisplay", side_effect=create):
             with self.assertRaisesRegex(OSError, "invalid display"):
                 await self.engine.start()
         self.assertTrue(manager.displays["display:one"]._closed)
@@ -383,7 +383,7 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
 
             with (
                 patch.object(ManagedDisplay, "close", record),
-                patch("govee_h6870.engine.inventory.InventoryStore.save", side_effect=OSError("full")),
+                patch("wavefront.engine.inventory.InventoryStore.save", side_effect=OSError("full")),
                 self.assertRaisesRegex(OSError, "full"),
             ):
                 await engine.assemble_display(name="Room", member_ids=["desk"])

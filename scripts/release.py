@@ -49,8 +49,8 @@ def stage(tag, source):
         raise ValueError(f"Release must be newer than {old}")
     edits = {
         Path("pyproject.toml"): f'version = "{old}"',
-        Path("uv.lock"): f'name = "govee-h6870"\nversion = "{old}"',
-        Path("govee_h6870/__init__.py"): f'__version__ = "{old}"',
+        Path("uv.lock"): f'name = "wavefront"\nversion = "{old}"',
+        Path("wavefront/__init__.py"): f'__version__ = "{old}"',
         INTEGRATION / "manifest.json": f'"version": "{old}"',
         CONFIG: f'version: "{old}"',
     }
@@ -60,7 +60,7 @@ def stage(tag, source):
         if text.count(token) != 1:
             raise ValueError(f"Check version in {path}")
         changes[path] = text.replace(token, token.replace(old, version))
-    dockerfile, count = re.subn(r"^ARG WAVEFRONT_REF=[0-9a-f]{40}\nARG WAVEFRONT_TAG=$",
+    dockerfile, count = re.subn(r"^ARG WAVEFRONT_REF=\nARG WAVEFRONT_TAG=$",
                                 f"ARG WAVEFRONT_REF={source}\nARG WAVEFRONT_TAG={tag}",
                                 DOCKER.read_text(), flags=re.MULTILINE)
     if count != 1:

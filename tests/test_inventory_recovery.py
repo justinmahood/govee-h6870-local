@@ -12,10 +12,10 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.engine import EngineConfig, EngineRuntime, LayoutConflictError
-from govee_h6870.engine import inventory
-from govee_h6870.engine.inventory import InventoryStore, read_inventory
-from govee_h6870.engine.inventory_export import export_inventory
+from wavefront.engine import EngineConfig, EngineRuntime, LayoutConflictError
+from wavefront.engine import inventory
+from wavefront.engine.inventory import InventoryStore, read_inventory
+from wavefront.engine.inventory_export import export_inventory
 
 
 # os._exit skips close, context managers and the normal exception rollback.
@@ -23,7 +23,7 @@ _CRASH = """
 import os
 from pathlib import Path
 import sys
-from govee_h6870.engine import DeviceManager, inventory
+from wavefront.engine import DeviceManager, inventory
 
 directory, phase = sys.argv[1:]
 manager = DeviceManager({"auto_discover": False}, Path(directory))
@@ -126,7 +126,7 @@ class TestInventoryRecovery(unittest.IsolatedAsyncioTestCase):
     async def test_failed_export_does_not_publish_an_incomplete_directory(self):
         async with EngineRuntime(self.config):
             destination = self.root / "incomplete"
-            with (patch("govee_h6870.engine.inventory_export.atomic_write_json", side_effect=[None, OSError("full")]),
+            with (patch("wavefront.engine.inventory_export.atomic_write_json", side_effect=[None, OSError("full")]),
                   self.assertRaisesRegex(OSError, "full")):
                 export_inventory(self.root, destination)
             self.assertFalse(destination.exists())

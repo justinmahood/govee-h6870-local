@@ -21,7 +21,7 @@ _T = TypeVar("_T")
 # Both names stay reserved, including in virtual-only installations.
 BUILTIN_DRIVERS = frozenset({"h6870", "virtual"})
 AVAILABLE_BUILTINS = BUILTIN_DRIVERS if CONTROL_AVAILABLE else frozenset({"virtual"})
-CONTROL_REQUIRED = "Install govee-h6870-engine[h6870] to enable the H6870 driver"
+CONTROL_REQUIRED = "Install wavefront-engine[h6870] to enable the H6870 driver"
 
 
 def configured_builtins(value: Any) -> list[str]:

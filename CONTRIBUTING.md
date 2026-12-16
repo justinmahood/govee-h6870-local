@@ -138,10 +138,10 @@ updates with a virtual device and a temporary data directory.
 The standalone bridges build from `packages/bridges/`. The standalone `_bindings.py` imports the engine and rendering packages. The application keeps its own local bindings. Keep optional HTTP and Sendspin imports lazy and the Supervisor speech adapter in the bundle. `test_bridge_consumer.py` and `test_bridge_identity.py` exercise the bundled bridges and the standalone wheel, first without control and again with the engine's `h6870` extra. Keep the bridge bindings independent of control so these inputs work with third-party drivers.
 
 The engine builds from `packages/engine` with standard setuptools package discovery.
-Its `src/govee_h6870_engine` tree includes the runtime, drivers, solvers and lightweight
+Its `src/wavefront_engine` tree includes the runtime, drivers, solvers and lightweight
 imports of the standalone renderer and optional control package. The application
 keeps the legacy server launcher and its own compatibility exports. Its
-[build command](setup.py) and [checkout imports](govee_h6870/_workspace.py) share a
+[build command](setup.py) and [checkout imports](wavefront/_workspace.py) share a
 source map so they use the same runtime files. The packaging checks exercise
 both default and strict editable installs. They start with the application in
 one environment and the standalone bridges in another, then install all six
@@ -152,7 +152,7 @@ In a fresh environment use `python -m pip install -e ./packages/rendering -e ./p
 ## Where changes belong
 
 Each project under `packages/` owns its source tree. The root `pyproject.toml` lists
-the application packages and their data files. In `govee_h6870/_workspace.py`,
+the application packages and their data files. In `wavefront/_workspace.py`,
 `PACKAGE_DIRS` maps whole packages and `SHARED_MODULES` maps directories that
 contribute Python modules alongside application code. Application modules and
 complete packages take precedence over standalone adapters. The architecture
@@ -161,11 +161,11 @@ tests check for unintended name collisions. Shared contract tests stay in
 
 - Keep device protocols, onboard scenes and physical pixel mapping in `packages/govee-h6870-control/src/protocol/`. Use relative imports within it and keep Bluetooth dependencies in `ble.py`.
 - Keep geometry, effects, audio features, preset rendering and logical frame interfaces in `packages/rendering/src/rendering/`. Use relative imports for its own modules. Derive frame length from the points. Keep its `colors.py` in sync with `protocol/colors.py`. Use `FrameOutput` for frame-only consumers.
-- Keep camera solvers in `packages/engine/src/govee_h6870_engine/effects/` and the historical map format in `packages/engine/src/govee_h6870_engine/_legacy_calibration.py`. Use the renderer directly for new effects. Audio acquisition belongs in bridges and preset persistence belongs in the engine.
-- Keep managed device contracts in `packages/engine/src/govee_h6870_engine/devices.py` and the public output imports in `packages/engine/src/govee_h6870_engine/outputs.py`. Keep the optional H6870 adapter in `packages/engine/src/govee_h6870_engine/_h6870_output.py`. In `packages/engine/src/govee_h6870_engine/engine/`, keep inventory validation in `registration.py`, application factory registration in `driver_registry.py` and built-in factories and catalog selection in `builtin_drivers.py`. Run `test_drivers.py`, `test_driver_registry.py` and `test_runtime_drivers.py` when changing controller sequencing, registration or lifecycle handling.
+- Keep camera solvers in `packages/engine/src/wavefront_engine/effects/` and the historical map format in `packages/engine/src/wavefront_engine/_legacy_calibration.py`. Use the renderer directly for new effects. Audio acquisition belongs in bridges and preset persistence belongs in the engine.
+- Keep managed device contracts in `packages/engine/src/wavefront_engine/devices.py` and the public output imports in `packages/engine/src/wavefront_engine/outputs.py`. Keep the optional H6870 adapter in `packages/engine/src/wavefront_engine/_h6870_output.py`. In `packages/engine/src/wavefront_engine/engine/`, keep inventory validation in `registration.py`, application factory registration in `driver_registry.py` and built-in factories and catalog selection in `builtin_drivers.py`. Run `test_drivers.py`, `test_driver_registry.py` and `test_runtime_drivers.py` when changing controller sequencing, registration or lifecycle handling.
 - Keep direct-control tools and probes in [apps/cli](apps/cli/). The root `cli/` directory preserves script paths and module imports. Run `tests/test_cli_entrypoints.py` when moving an entry point.
 - Route server-mode frame sources through the device engine so bridges share the same arbitration policy.
-- Keep the aiohttp application, HTTP routes, WebSocket sessions and browser files in `apps/server/src/server/`. Use the public `govee_h6870.engine` exports. Keep `govee_h6870/engine/server.py` as a compatibility entry point and keep server dependencies out of headless imports.
+- Keep the aiohttp application, HTTP routes, WebSocket sessions and browser files in `apps/server/src/server/`. Use the public `wavefront.engine` exports. Keep `wavefront/engine/server.py` as a compatibility entry point and keep server dependencies out of headless imports.
 - Keep Home Assistant imports in `custom_components/wavefront/`. The add-on runs the bundled server.
 - Use the existing JSON write helpers for persisted settings. The Web UI is served as HTML, CSS, and JavaScript without a build step.
 

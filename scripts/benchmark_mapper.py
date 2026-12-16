@@ -7,8 +7,8 @@ import math
 import random
 from statistics import median
 
-from govee_h6870.effects.mapper_sfm import RedBlueCodebook, solve_sfm_keyframes
-from govee_h6870.effects.spatial import (
+from wavefront.effects.mapper_sfm import RedBlueCodebook, solve_sfm_keyframes
+from wavefront.effects.spatial import (
     LED_COUNT,
     RAZER_COUNT,
     compose_unified_points,

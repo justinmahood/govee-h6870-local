@@ -5,12 +5,12 @@ from types import MappingProxyType
 import unittest
 from unittest.mock import MagicMock, Mock
 
-from govee_h6870.devices import CalibrationLayout, DeviceCapabilities
-from govee_h6870.outputs import (
+from wavefront.devices import CalibrationLayout, DeviceCapabilities
+from wavefront.outputs import (
     H6870_CAPABILITIES, H6870_LAYOUT, H6870Driver, H6870Output, calibration_layout_for,
 )
-from govee_h6870.protocol import GoveeLanClient, RAZER_COUNT, razer_index_to_physical_250
-from govee_h6870.rendering import FrameOutput
+from wavefront.protocol import GoveeLanClient, RAZER_COUNT, razer_index_to_physical_250
+from wavefront.rendering import FrameOutput
 
 
 class TestCalibrationLayout(unittest.TestCase):

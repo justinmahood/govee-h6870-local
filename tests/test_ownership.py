@@ -7,13 +7,13 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.engine.device_manager import DeviceManager
+from wavefront.engine.device_manager import DeviceManager
 
 
 class TestOwnership(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
-        transport = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
+        transport = self.enterContext(patch("wavefront.engine.builtin_drivers.GoveeLanClient"))
         self.client = transport.return_value
         self.client.get_status.return_value = {"onOff": 1}
         self.manager = DeviceManager({}, Path(directory))
@@ -91,7 +91,7 @@ class TestOwnership(unittest.TestCase):
         sent = threading.Event()
         self.client.razer_colors.side_effect = lambda _: sent.set()
         self.dev.update_config(reverse=True)
-        with patch.dict("govee_h6870.engine.device_manager.STREAM_EFFECTS",
+        with patch.dict("wavefront.engine.device_manager.STREAM_EFFECTS",
                         {"ramp": lambda *_: lambda _t: colors}):
             self.dev.apply_command({"effect": "ramp"})
             self.assertTrue(sent.wait(2))
@@ -163,7 +163,7 @@ class TestOwnership(unittest.TestCase):
             resume.wait(5)
             return self.frame
 
-        with patch.dict("govee_h6870.engine.device_manager.STREAM_EFFECTS",
+        with patch.dict("wavefront.engine.device_manager.STREAM_EFFECTS",
                         {"stalled": lambda *_: stalled_renderer}):
             self.dev.apply_command({"effect": "stalled"})
             try:

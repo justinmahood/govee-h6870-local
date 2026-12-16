@@ -13,12 +13,12 @@ from uuid import UUID
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from govee_h6870.engine.inventory import read_inventory
-from govee_h6870 import hue_control as hue
-from govee_h6870._hue_session import FixtureStream, HueSession
-from govee_h6870.engine import AudioState, EngineConfig
-from govee_h6870.server import KEY_RUNTIME, create_app
-from govee_h6870.server.app import _host_drivers
+from wavefront.engine.inventory import read_inventory
+from wavefront import hue_control as hue
+from wavefront._hue_session import FixtureStream, HueSession
+from wavefront.engine import AudioState, EngineConfig
+from wavefront.server import KEY_RUNTIME, create_app
+from wavefront.server.app import _host_drivers
 
 
 KEY = hue.Pairing("192.0.2.4", "0" * 64, "private-user", "ab" * 16)
@@ -437,7 +437,7 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
         white = hue.LightState(True, 22.42, (.436, .384), 317)
         self.states[DESK.id] = white
         app = self.app()
-        with patch("govee_h6870.hue.time") as clock:
+        with patch("wavefront.hue.time") as clock:
             clock.monotonic.return_value = 10
             async with TestClient(TestServer(app)):
                 desk = next(d for d in app[KEY_RUNTIME].manager.devices.values() if d.name == "Desk")
@@ -456,8 +456,8 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
                 self.bridge.set_light.assert_called_once_with(DESK, mirek=317, expected=observed)
 
     def test_early_xy_report_can_settle_once_without_chasing_a_moving_color(self):
-        from govee_h6870.engine import DriverConfig, DriverRegistry
-        from govee_h6870.hue import _device_id, register_hue_fixtures
+        from wavefront.engine import DriverConfig, DriverRegistry
+        from wavefront.hue import _device_id, register_hue_fixtures
 
         self.bridge.areas.return_value = (replace(AREA, channels=AREA.channels[1:], light_ids=(DESK.id,)),)
         registry = DriverRegistry()
@@ -473,7 +473,7 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
             (white, replace(white, mirek=365), False),
             (white, replace(terminal, on=False), False),
         ):
-            with self.subTest(first=first, last=last), patch("govee_h6870.hue.time") as clock:
+            with self.subTest(first=first, last=last), patch("wavefront.hue.time") as clock:
                 driver = create(DriverConfig(driver="hue_light", device_id=_device_id(DESK.id), name="Desk", sku=""))
                 self.states[DESK.id] = white
                 clock.monotonic.return_value = 0
@@ -491,8 +491,8 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
                 driver.close()
 
     def test_white_follow_up_yields_to_new_owners_edits_misses_and_expiry(self):
-        from govee_h6870.engine import DriverConfig, DriverRegistry
-        from govee_h6870.hue import _device_id, register_hue_fixtures
+        from wavefront.engine import DriverConfig, DriverRegistry
+        from wavefront.hue import _device_id, register_hue_fixtures
 
         self.bridge.areas.return_value = (replace(AREA, channels=AREA.channels[1:], light_ids=(DESK.id,)),)
         registry = DriverRegistry()
@@ -500,7 +500,7 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
         create = registry._lookup("hue_light")[0]
         white = hue.LightState(True, 22.42, (.436, .384), 317)
         for case in ("off", "xy", "brightness", "color", "missing", "external", "dim", "rejoin", "expired", "close"):
-            with self.subTest(case=case), patch("govee_h6870.hue.time") as clock:
+            with self.subTest(case=case), patch("wavefront.hue.time") as clock:
                 driver = create(DriverConfig(driver="hue_light", device_id=_device_id(DESK.id), name="Desk", sku=""))
                 saved = self.states[DESK.id] = replace(white, on=case != "off", mirek=None if case == "xy" else 317)
                 clock.monotonic.return_value = 0
@@ -564,8 +564,8 @@ class TestHueFixtures(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(session._route.close.call_count, 2)
 
     async def test_stale_renderer_cache_invalidates_and_recovers_on_retry(self):
-        from govee_h6870.engine import DriverConfig, DriverRegistry, StreamUnavailableError
-        from govee_h6870.hue import _device_id, register_hue_fixtures
+        from wavefront.engine import DriverConfig, DriverRegistry, StreamUnavailableError
+        from wavefront.hue import _device_id, register_hue_fixtures
 
         updated_desk = replace(DESK, renderer=str(UUID(int=99)))
         updated_area = hue.Area(

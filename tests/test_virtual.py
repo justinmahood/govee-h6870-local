@@ -9,13 +9,13 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from govee_h6870.engine.inventory import read_inventory
-from govee_h6870.devices import DeviceCapabilities
-from govee_h6870.effects.audio import AudioState
-from govee_h6870.engine.config import EngineConfig
-from govee_h6870.engine.device_manager import DeviceManager, H6870Device
-from govee_h6870.outputs import VirtualDriver
-from govee_h6870.protocol import SceneCatalog, map_250_to_243
+from wavefront.engine.inventory import read_inventory
+from wavefront.devices import DeviceCapabilities
+from wavefront.effects.audio import AudioState
+from wavefront.engine.config import EngineConfig
+from wavefront.engine.device_manager import DeviceManager, ManagedDevice
+from wavefront.outputs import VirtualDriver
+from wavefront.protocol import SceneCatalog, map_250_to_243
 
 
 class TestVirtualDriver(unittest.TestCase):
@@ -147,9 +147,9 @@ class TestVirtualDriver(unittest.TestCase):
 
     def test_real_engine_stream_and_restore(self):
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        lan = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
+        lan = self.enterContext(patch("wavefront.engine.builtin_drivers.GoveeLanClient"))
         driver = VirtualDriver(37)
-        dev = H6870Device("demo", "", "Demo", SceneCatalog(), directory, Mock(), sku="virtual", driver=driver)
+        dev = ManagedDevice("demo", "", "Demo", SceneCatalog(), directory, Mock(), sku="virtual", driver=driver)
         self.addCleanup(dev.close)
         dev.apply_command({"rgb": [10, 20, 30], "brightness": 50})
         dev.apply_command({"on": False})
@@ -188,7 +188,7 @@ class TestVirtualDriver(unittest.TestCase):
 class TestVirtualInventory(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.lan = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
+        self.lan = self.enterContext(patch("wavefront.engine.builtin_drivers.GoveeLanClient"))
         self.lan.return_value.get_status.return_value = {"onOff": 1}
         self.demo = {"driver": "virtual", "device_id": "demo", "pixel_count": 37}
 
@@ -227,13 +227,13 @@ class TestVirtualInventory(unittest.TestCase):
 
     def test_factory_output_is_closed_if_strand_construction_or_persistence_fails(self):
         manager = self.start()
-        with patch("govee_h6870.engine.device_manager.ManagedDevice", side_effect=ValueError("strand")):
+        with patch("wavefront.engine.device_manager.ManagedDevice", side_effect=ValueError("strand")):
             with self.assertRaisesRegex(ValueError, "strand"):
                 manager._add_device("192.0.2.1")
         self.lan.return_value.close.assert_called_once()
         driver = VirtualDriver(37)
         with (
-            patch("govee_h6870.engine.builtin_drivers.VirtualDriver", return_value=driver),
+            patch("wavefront.engine.builtin_drivers.VirtualDriver", return_value=driver),
             patch.object(manager, "_save_inventory", side_effect=OSError("storage full")),
             self.assertRaisesRegex(OSError, "storage full"),
         ):
@@ -320,8 +320,8 @@ class TestVirtualInventory(unittest.TestCase):
 
 class TestMixedDisplay(unittest.TestCase):
     def setUp(self):
-        self.enterContext(patch("govee_h6870._h6870_output.time.sleep"))
-        lan = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
+        self.enterContext(patch("wavefront._h6870_output.time.sleep"))
+        lan = self.enterContext(patch("wavefront.engine.builtin_drivers.GoveeLanClient"))
         self.client = lan.return_value
         self.client.get_status.return_value = {"onOff": 1}
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -352,7 +352,7 @@ class TestMixedDisplay(unittest.TestCase):
             rendered.append(len(points))
             return lambda _: self.frame
 
-        with patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"probe": build}):
+        with patch.dict("wavefront.engine.display_runtime.STREAM_EFFECTS", {"probe": build}):
             self.display.apply_command({"effect": "probe"})
             self.assertTrue(wrote.wait(2))
             self.assertTrue(delivered.wait(2))
@@ -415,7 +415,7 @@ class TestMixedDisplay(unittest.TestCase):
         with (
             patch.object(self.display, "_on_runtime_change", observe),
             patch.object(self.virtual, "push_display_frame", side_effect=OSError("offline")) as send,
-            patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"probe": build}),
+            patch.dict("wavefront.engine.display_runtime.STREAM_EFFECTS", {"probe": build}),
         ):
             self.display.apply_command({"effect": "probe"})
             self.assertTrue(failed.wait(2))

@@ -1535,10 +1535,6 @@ class ManagedDevice:
                 self._stream_thread = None
 
 
-# Preserve direct construction and isinstance checks for existing applications.
-H6870Device = ManagedDevice
-
-
 class DeviceManager:
     """Manages device registrations and broadcasts state changes to async listeners."""
 

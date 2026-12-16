@@ -20,10 +20,10 @@ This migration preserves current `device:`, `display:` and `space:` identities. 
 Run the following in the server's Python environment. Substitute the engine data directory and a new destination with an existing parent directory.
 
 ```bash
-python -m govee_h6870.engine.inventory_export --data-dir ./lights-state ./saved-inventory
+python -m wavefront.engine.inventory_export --data-dir ./lights-state ./saved-inventory
 ```
 
-For the standalone engine wheel, use `python -m govee_h6870_engine.engine.inventory_export` with the same arguments. The command reads one committed snapshot without starting drivers. It writes all three JSON files together and refuses an existing destination. Driver options are included. Protect the export accordingly.
+For the standalone engine wheel, use `python -m wavefront_engine.engine.inventory_export` with the same arguments. The command reads one committed snapshot without starting drivers. It writes all three JSON files together and refuses an existing destination. Driver options are included. Protect the export accordingly.
 
 To import, put the three files in a **fresh** data directory. Copy matching [maps, placement files, settings and identities](ARCHITECTURE.md#saved-files) from a stopped installation as needed. Restore the same driver configuration and start Wavefront against that directory. Existing databases always take precedence over JSON. A second running copy with the same identities can compete for lights or audio.
 

@@ -8,8 +8,8 @@ import unittest
 from unittest.mock import patch
 
 from examples.rgb_output import RGBStreamDriver, main, validate_strip
-from govee_h6870.engine import DriverConfig, DriverRegistry, EngineConfig, EngineRuntime
-from govee_h6870.rendering.spatial import STREAM_EFFECTS
+from wavefront.engine import DriverConfig, DriverRegistry, EngineConfig, EngineRuntime
+from wavefront.rendering.spatial import STREAM_EFFECTS
 
 
 class TestExternalRGBOutput(unittest.IsolatedAsyncioTestCase):

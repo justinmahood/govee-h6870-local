@@ -6,17 +6,17 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.engine.inventory import read_inventory
-from govee_h6870.devices import DeviceCapabilities
-from govee_h6870.engine.device_manager import DeviceManager
-from govee_h6870.outputs import H6870Output
-from govee_h6870.protocol.lan import GoveeDevice
+from wavefront.engine.inventory import read_inventory
+from wavefront.devices import DeviceCapabilities
+from wavefront.engine.device_manager import DeviceManager
+from wavefront.outputs import H6870Output
+from wavefront.protocol.lan import GoveeDevice
 
 
 class TestStrandHealth(unittest.TestCase):
     def setUp(self):
         self.directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
-        self.transport = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
+        self.transport = self.enterContext(patch("wavefront.engine.builtin_drivers.GoveeLanClient"))
         self.client = self.transport.return_value
         self.client.get_status.return_value = {"onOff": 1, "brightness": 67}
         self.options = {"auto_discover": False}
@@ -67,7 +67,7 @@ class TestStrandHealth(unittest.TestCase):
         old, = manager.ordered_devices()
         for ip in (old.ip, "192.0.2.9"):
             found = GoveeDevice(ip=ip, sku="H6870", device_id="AA:01")
-            with patch("govee_h6870.engine.builtin_drivers.discover", return_value=[found]):
+            with patch("wavefront.engine.builtin_drivers.discover", return_value=[found]):
                 manager.run_discovery()
         self.assertTrue(old.reachable)
         self.assertEqual(self.client.get_status.call_count, 2)
@@ -160,7 +160,7 @@ class TestStrandHealth(unittest.TestCase):
             return reply
 
         self.client.get_status.side_effect = overlapping_write
-        with patch("govee_h6870._h6870_output.time.sleep"), patch.object(dev, "_on_change") as changed:
+        with patch("wavefront._h6870_output.time.sleep"), patch.object(dev, "_on_change") as changed:
             for reply in (None, {"onOff": 0}):
                 changed.reset_mock()
                 dev.poll_status_once(address_changed=True)
@@ -171,7 +171,7 @@ class TestStrandHealth(unittest.TestCase):
 
     def test_readbacks_follow_fields_in_the_burst_and_forget_completed_edits(self):
         dev = self.manager._add_device("192.0.2.7")
-        with patch("govee_h6870._h6870_output.time.sleep"):
+        with patch("wavefront._h6870_output.time.sleep"):
             dev.apply_command({"rgb": [20, 40, 60]})
             dev.apply_command({"brightness": 51})
         self.client.get_status.return_value = {"onOff": 1, "brightness": 51, "colorTemInKelvin": 3500}
@@ -186,7 +186,7 @@ class TestStrandHealth(unittest.TestCase):
         # Replay the H6870's two wake-up replies before the next display edit.
         self.client.get_status.return_value = {"onOff": 0}
         dev = self.manager._add_device("192.0.2.7")
-        with patch("govee_h6870._h6870_output.time") as clock:
+        with patch("wavefront._h6870_output.time") as clock:
             clock.monotonic.return_value = 0.0
             dev.apply_command({"kelvin": 3200, "brightness": 16})
             clock.sleep.assert_called_once_with(0.45)
@@ -224,7 +224,7 @@ class TestStrandHealth(unittest.TestCase):
     def test_scene_replay_and_missing_preset_restore_request_readbacks(self):
         dev = self.manager._add_device("192.0.2.7")
         scene = next(item for item in self.manager.catalog.scenes if item["customizable"])
-        with patch.object(self.manager, "request_readback") as read, patch("govee_h6870._h6870_output.time.sleep"):
+        with patch.object(self.manager, "request_readback") as read, patch("wavefront._h6870_output.time.sleep"):
             dev.apply_command({"scene": scene["label"]})
             read.reset_mock()
             dev.apply_command({"speed": 70})
@@ -240,7 +240,7 @@ class TestStrandHealth(unittest.TestCase):
             self.client.get_status.return_value = data
             return dev.poll_status_once(after_command=True)
 
-        with patch("govee_h6870._h6870_output.time.sleep"):
+        with patch("wavefront._h6870_output.time.sleep"):
             dev.apply_command({"kelvin": 3200, "brightness": 16})
             self.assertIs(confirm(onOff=0, brightness=16), False)
             self.assertIs(confirm(onOff=1, brightness=16, colorTemInKelvin=0), False)

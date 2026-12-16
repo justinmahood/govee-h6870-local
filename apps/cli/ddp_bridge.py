@@ -24,9 +24,9 @@ from dataclasses import dataclass, field
 if __spec__ is None:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from govee_h6870.outputs import H6870Output
-from govee_h6870.protocol import LED_COUNT, RAZER_COUNT, GoveeLanClient, RGB, discover
-from govee_h6870.rendering import Frame
+from wavefront.outputs import H6870Output
+from wavefront.protocol import LED_COUNT, RAZER_COUNT, GoveeLanClient, RGB, discover
+from wavefront.rendering import Frame
 
 DDP_PORT = 4048
 ARTNET_PORT = 6454
@@ -156,7 +156,7 @@ class H6870Bridge:
             if dest_id == DDP_ID_STATUS:
                 reply_obj = {
                     "status": {
-                        "man": "GoveeBridge",
+                        "man": "Wavefront",
                         "mod": "H6870",
                         "ver": "1.0",
                         "push": True,
@@ -337,7 +337,7 @@ def main() -> int:
     signal.signal(signal.SIGTERM, handle_sig)
 
     bridge.arm_all()
-    print(f"Govee H6870 Bridge ready ({bridge.total_leds} LEDs across {len(strands)} strand(s)):")
+    print(f"Wavefront bridge ready for H6870 ({bridge.total_leds} LEDs across {len(strands)} strand(s)):")
     for i, s in enumerate(strands):
         print(
             f"  Strand {i}: {s.ip}  LEDs {s.start_led}..{s.start_led + s.led_count - 1} "

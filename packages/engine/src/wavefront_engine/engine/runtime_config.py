@@ -8,7 +8,16 @@ from .registration import configured_builtins, copy_config
 
 
 def default_data_dir() -> Path:
-    return Path("/data") if Path("/data").is_dir() else Path("/tmp/h6870_data")
+    if Path("/data").is_dir():
+        return Path("/data")
+    current = Path("/tmp/wavefront_data")
+    legacy = Path("/tmp/h6870_data")
+    # Keep an existing standalone inventory in place until its owner moves it.
+    if not current.exists() and any((legacy / name).is_file() for name in (
+        "inventory.sqlite3", "devices.json", "wled_identity.json", "sendspin_identity",
+    )):
+        return legacy
+    return current
 
 
 @dataclass(kw_only=True)

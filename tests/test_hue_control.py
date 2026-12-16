@@ -17,10 +17,10 @@ import unittest
 from unittest.mock import Mock, call, patch
 from uuid import UUID
 
-if find_spec("govee_h6870") is None:
+if find_spec("wavefront") is None:
     import hue_area_control as hue
 else:
-    from govee_h6870 import hue_control as hue
+    from wavefront import hue_control as hue
 
 
 HOST = "192.0.2.1"
@@ -123,6 +123,14 @@ class TestPairing(unittest.TestCase):
             context = https.call_args.kwargs["context"]
             self.assertEqual(context.minimum_version, ssl.TLSVersion.TLSv1_2)
         self.conn.request.assert_not_called()
+
+    def test_cli_defaults_to_wavefront_config_directory(self):
+        cli = importlib.import_module(f"{hue.__name__}.__main__")
+        home = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        with patch.object(Path, "home", return_value=home), patch.object(cli, "pair", return_value=KEY), \
+                patch.object(sys, "argv", ["hue_control", "pair", HOST]), patch.object(sys, "stdout", io.StringIO()):
+            cli.main()
+        self.assertEqual(hue.Pairing.load(home / ".config/wavefront/hue-pairing.json"), KEY)
 
     def test_cli_pair_prints_fingerprint_without_secrets(self):
         self.response.read.return_value = json.dumps([{"success": {

@@ -15,7 +15,7 @@ BRIDGE_PID=$!
 
 cleanup() {
   echo ""
-  echo "Stopping LedFx and Govee DDP bridge..."
+  echo "Stopping LedFx and the Wavefront DDP bridge..."
   kill "$BRIDGE_PID" 2>/dev/null || true
 }
 trap cleanup EXIT INT TERM

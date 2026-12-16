@@ -1,4 +1,4 @@
-"""Compatibility imports for presets. Use govee_h6870.rendering.composer."""
+"""Compatibility imports for presets. Use wavefront.rendering.composer."""
 
 from ..rendering import PALETTES, RGB, Point3D
 from ..rendering.audio_features import AudioState, SPECTRUM_BINS

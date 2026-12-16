@@ -9,13 +9,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any, BinaryIO
 
-if find_spec("govee_h6870") is None:
-    from govee_h6870_engine import (
+if find_spec("wavefront") is None:
+    from wavefront_engine import (
         DeviceCapabilities, DeviceDriver, DriverConfig, DriverRegistry, EngineRuntime, RuntimeConfig,
         Frame, RGB, check_frame_size,
     )
 else:
-    from govee_h6870.engine import (
+    from wavefront.engine import (
         DeviceCapabilities, DeviceDriver, DriverConfig, DriverRegistry, EngineRuntime, RuntimeConfig,
         Frame, RGB, check_frame_size,
     )

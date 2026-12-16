@@ -23,7 +23,7 @@ import asyncio
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from govee_h6870_engine import EngineRuntime, RuntimeConfig
+from wavefront_engine import EngineRuntime, RuntimeConfig
 
 
 async def main():
@@ -60,7 +60,7 @@ The temporary directory is removed on exit. Use a stable [data directory](ARCHIT
 
 ## Devices and displays
 
-The bundled application exports the same API from `govee_h6870.engine`. Use `async with EngineRuntime(config) as engine` or pair `await engine.start()` with `await engine.stop()` in a `finally` block. Use one event loop and a new runtime for each lifetime.
+The bundled application exports the same API from `wavefront.engine`. Use `async with EngineRuntime(config) as engine` or pair `await engine.start()` with `await engine.stop()` in a `finally` block. Use one event loop and a new runtime for each lifetime.
 
 `engine.devices` lists hardware by local ID. `engine.live_displays` lists all directly controllable displays by full ID. Both mappings are read-only snapshots. Each `RuntimeTarget` supports `await target.command({...})` with the [same command fields as HTTP](API.md#light-commands) and `await target.snapshot()` for cached state. Both return independent dictionaries. Use `await device.virtual_frame()` on an individual virtual device for a tuple of RGB pixels in display order.
 
@@ -111,7 +111,7 @@ Virtual WLED builds each dynamic JSON response from one snapshot so segment boun
 An embedded application can send normalized audio features directly to the engine. Choose the `"sendspin"` channel (default) for music and speech, or `"wled_audiosync"` for lower-priority music. Both follow the existing Live Sync policies. Each channel has one producer per runtime. Opening a second producer for that channel raises `RuntimeError`.
 
 ```python
-from govee_h6870_engine import AudioState
+from wavefront_engine import AudioState
 
 await engine.devices["desk"].command({"rgb": [20, 40, 60]})
 async with engine.audio_input() as music:
@@ -306,7 +306,7 @@ For independent producers, get target IDs from `await engine.music_catalog()`. U
 For the whole-engine producer, arm one display or a saved space with `audio_source="sendspin"`. A single producer supplies this shared input. If a Sendspin bridge is already running, use its channel and omit the `audio_input` block below. Insert this after [saving the space](#save-a-space) to supply a test beat through the same public interface.
 
 ```python
-from govee_h6870_engine import AudioState
+from wavefront_engine import AudioState
 
 catalog = await engine.space_catalog()
 music = await engine.start_space(

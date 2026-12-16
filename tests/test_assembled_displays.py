@@ -16,10 +16,10 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from aiohttp.test_utils import AioHTTPTestCase
-from govee_h6870.engine.inventory import read_inventory
-from govee_h6870.effects.audio import MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState, MusicEffectEngine
-from govee_h6870.effects.composer import ComposedEffectRenderer, EffectPreset, STARTER_TEMPLATES
-from govee_h6870.effects.spatial import (
+from wavefront.engine.inventory import read_inventory
+from wavefront.effects.audio import MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState, MusicEffectEngine
+from wavefront.effects.composer import ComposedEffectRenderer, EffectPreset, STARTER_TEMPLATES
+from wavefront.effects.spatial import (
     LED_COUNT,
     RAZER_COUNT,
     STREAM_EFFECTS,
@@ -29,7 +29,7 @@ from govee_h6870.effects.spatial import (
     rotate_points_z,
     triangulate_captures,
 )
-from govee_h6870.server import KEY_MANAGER, create_app
+from wavefront.server import KEY_MANAGER, create_app
 
 
 class TestUnifiedSpatialAndAudio(unittest.TestCase):
@@ -62,7 +62,7 @@ class TestUnifiedSpatialAndAudio(unittest.TestCase):
         self.assertAlmostEqual(inter[0][0], -inter[250][0], places=4)
         self.assertAlmostEqual(inter[0][1], -inter[250][1], places=4)
 
-        from govee_h6870.rendering.geometry import deinterleave, interleave
+        from wavefront.rendering.geometry import deinterleave, interleave
 
         phys_ids = list(range(500))
         gathered = interleave(phys_ids, 2)
@@ -210,7 +210,7 @@ class TestUnifiedSpatialAndAudio(unittest.TestCase):
 
         # Verify normalize_yaw_deg & rotate_points_z handle Inf/NaN/bool/boundary angles safely
         import math
-        from govee_h6870.effects.spatial import normalize_yaw_deg
+        from wavefront.effects.spatial import normalize_yaw_deg
 
         for bad in ("inf", "-inf", "Infinity", "nan", float("inf"), float("-inf"), float("nan"), True, False, None, "abc"):
             self.assertEqual(normalize_yaw_deg(bad), 0, f"Expected 0 for {bad!r}")
@@ -297,7 +297,7 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
     async def get_application(self):
         self._tmp = tempfile.TemporaryDirectory()
         self._data_dir = Path(self._tmp.name)
-        self._patcher = patch("govee_h6870.engine.builtin_drivers.GoveeLanClient")
+        self._patcher = patch("wavefront.engine.builtin_drivers.GoveeLanClient")
         mock_cls = self._patcher.start()
         self._mock_clients: list[unittest.mock.MagicMock] = []
 
@@ -446,7 +446,7 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
         def render(points, *args, **kwargs):
             return [(i % 256, i // 256, 0) for i in range(len(points))]
 
-        with patch("govee_h6870.rendering.composer.ComposedEffectRenderer.render", side_effect=render):
+        with patch("wavefront.rendering.composer.ComposedEffectRenderer.render", side_effect=render):
             async with self.client.ws_connect("/ws/designer") as ws:
                 await ws.send_json({"type": "config", "display_id": display_id, "paused": False})
                 for _ in range(10):
@@ -546,7 +546,7 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
         self.assertEqual((await rd_180.json())["device"]["front_yaw_deg"], 180)
 
         # Reload via a fresh DeviceManager to confirm persisted yaw survives restart (and Infinity doesn't crash)
-        from govee_h6870.engine.device_manager import DeviceManager
+        from wavefront.engine.device_manager import DeviceManager
 
         reloaded = DeviceManager(self.app[KEY_MANAGER].options, self._data_dir)
         reloaded.initialize_devices()
@@ -715,7 +715,7 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
 
         # 5. Concurrent atomic_write_json calls never collide on a shared temp filename
         import concurrent.futures
-        from govee_h6870.engine.config import atomic_write_json
+        from wavefront.engine.config import atomic_write_json
 
         target_json = self._data_dir / "concurrent_test.json"
 

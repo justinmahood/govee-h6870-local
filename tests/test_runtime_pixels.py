@@ -7,8 +7,8 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.engine import EngineConfig, EngineRuntime, PixelInput, PixelTarget
-from govee_h6870.rendering.audio_features import AudioState
+from wavefront.engine import EngineConfig, EngineRuntime, PixelInput, PixelTarget
+from wavefront.rendering.audio_features import AudioState
 
 
 class TestPixels(unittest.IsolatedAsyncioTestCase):

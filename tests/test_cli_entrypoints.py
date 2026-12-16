@@ -75,7 +75,7 @@ class TestCheckoutTools(unittest.TestCase):
 
 class TestBluetoothProbe(unittest.IsolatedAsyncioTestCase):
     async def test_probe_uses_the_bundled_frame_encoder(self):
-        from govee_h6870.protocol import build_ble_frame
+        from wavefront.protocol import build_ble_frame
 
         bleak = MagicMock()
         client = bleak.BleakClient.return_value.__aenter__.return_value

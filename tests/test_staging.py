@@ -9,7 +9,7 @@ import tempfile
 import tomllib
 import unittest
 
-from govee_h6870 import __version__
+from wavefront import __version__
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,7 +20,7 @@ class TestReleaseVersion(unittest.TestCase):
         version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
         self.assertEqual(__version__, version)
         lock = tomllib.loads((ROOT / "uv.lock").read_text())
-        self.assertEqual([p["version"] for p in lock["package"] if p["name"] == "govee-h6870"], [version])
+        self.assertEqual([p["version"] for p in lock["package"] if p["name"] == "wavefront"], [version])
         integration = ROOT / "custom_components/wavefront/manifest.json"
         self.assertEqual(json.loads(integration.read_text())["version"], version)
         config = (ROOT / "addon_wavefront/config.yaml").read_text().splitlines()
@@ -58,7 +58,7 @@ class TestStaging(unittest.TestCase):
         (repo / server / "static").mkdir(parents=True)
         (repo / server / "app.py").touch()
         (repo / server / "static/index.html").touch()
-        nested = repo / "govee_h6870" / "nested"
+        nested = repo / "wavefront" / "nested"
         nested.mkdir(parents=True)
         (nested / "module.py").touch()
         for name in (".env", ".env.local", "hue-pairing.json", ".hue-provision/area-id", ".wavefront-import/devices.json",

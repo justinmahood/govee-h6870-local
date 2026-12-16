@@ -8,10 +8,10 @@ from unittest.mock import patch
 from aiohttp import WSCloseCode, WSMsgType, web
 from aiohttp.test_utils import AioHTTPTestCase
 
-from govee_h6870.bridges import BridgeServices
-from govee_h6870.engine import DesignerSession, EngineConfig
-from govee_h6870.server import KEY_RUNTIME, create_app
-from govee_h6870.rendering.audio_features import AudioState
+from wavefront.bridges import BridgeServices
+from wavefront.engine import DesignerSession, EngineConfig
+from wavefront.server import KEY_RUNTIME, create_app
+from wavefront.rendering.audio_features import AudioState
 
 
 class TestDesignerSocket(AioHTTPTestCase):

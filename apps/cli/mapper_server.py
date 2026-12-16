@@ -34,7 +34,7 @@ from typing import Any
 if __spec__ is None:
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-from govee_h6870.protocol import (
+from wavefront.protocol import (
     LED_COUNT,
     RAZER_COUNT,
     RGB,
@@ -672,7 +672,7 @@ def main() -> int:
     ssl_ctx: ssl.SSLContext | None = None
 
     if not args.no_https:
-        cert_dir = Path(tempfile.gettempdir()) / "govee_h6870_mapper_tls"
+        cert_dir = Path(tempfile.gettempdir()) / "wavefront_mapper_tls"
         cert_dir.mkdir(exist_ok=True)
         cert_path, key_path = generate_self_signed_cert(cert_dir)
         ssl_ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

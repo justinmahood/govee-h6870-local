@@ -7,7 +7,7 @@ from setuptools.command.build_py import build_py
 
 
 # Read the checkout's source map without importing the application.
-workspace = run_path("govee_h6870/_workspace.py")
+workspace = run_path("wavefront/_workspace.py")
 
 
 class BundleModules(build_py):

@@ -1,4 +1,4 @@
-"""Launch the local lighting server with python -m govee_h6870.server."""
+"""Launch the local lighting server with python -m wavefront.server."""
 
 from .app import main
 

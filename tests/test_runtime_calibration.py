@@ -7,10 +7,10 @@ import threading
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.effects.calibration import triangulate_captures
-from govee_h6870.engine import CalibrationLayout, EngineConfig, EngineRuntime
-from govee_h6870.engine.camera_map import decode_camera_map
-from govee_h6870.protocol import LED_COUNT, RAZER_COUNT
+from wavefront.effects.calibration import triangulate_captures
+from wavefront.engine import CalibrationLayout, EngineConfig, EngineRuntime
+from wavefront.engine.camera_map import decode_camera_map
+from wavefront.protocol import LED_COUNT, RAZER_COUNT
 
 
 class TestCalibrationGeometry(unittest.TestCase):
@@ -43,7 +43,7 @@ class TestCalibrationGeometry(unittest.TestCase):
 
 class TestRuntimeCalibration(unittest.IsolatedAsyncioTestCase):
     async def asyncSetUp(self):
-        client = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
+        client = self.enterContext(patch("wavefront.engine.builtin_drivers.GoveeLanClient"))
         client.return_value.get_status.return_value = {"onOff": 0}
         directory = Path(self.enterContext(tempfile.TemporaryDirectory()))
         self.config = EngineConfig(
@@ -190,7 +190,7 @@ class TestRuntimeCalibration(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(finish_close.wait(5))
                 original()
 
-            with patch(f"govee_h6870.engine.{module}.triangulate_captures", solve), patch.object(obj, "close", close):
+            with patch(f"wavefront.engine.{module}.triangulate_captures", solve), patch.object(obj, "close", close):
                 solving = asyncio.create_task(target.solve_calibration())
                 try:
                     self.assertTrue(await asyncio.to_thread(entered.wait, 2))
@@ -226,7 +226,7 @@ class TestRuntimeCalibration(unittest.IsolatedAsyncioTestCase):
                     self.assertTrue(resume.wait(5))
                 return triangulate_captures(*args, **kwargs)
 
-            with patch(f"govee_h6870.engine.{module}.triangulate_captures", solve):
+            with patch(f"wavefront.engine.{module}.triangulate_captures", solve):
                 solving = asyncio.create_task(target.solve_calibration())
                 try:
                     self.assertTrue(await asyncio.to_thread(entered.wait, 2))
@@ -245,7 +245,7 @@ class TestRuntimeCalibration(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(resume.wait(5))
             return triangulate_captures(*args, **kwargs)
 
-        with patch("govee_h6870.engine.device_manager.triangulate_captures", solve):
+        with patch("wavefront.engine.device_manager.triangulate_captures", solve):
             solving = asyncio.create_task(self.left.solve_calibration())
             try:
                 self.assertTrue(await asyncio.to_thread(entered.wait, 2))

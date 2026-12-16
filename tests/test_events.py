@@ -8,8 +8,8 @@ from types import MappingProxyType
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.engine import live_display
-from govee_h6870.engine import DeviceManager, EngineConfig, EngineRuntime
+from wavefront.engine import live_display
+from wavefront.engine import DeviceManager, EngineConfig, EngineRuntime
 
 
 class TestRuntimeEvents(unittest.IsolatedAsyncioTestCase):
@@ -255,7 +255,7 @@ class TestRuntimeEvents(unittest.IsolatedAsyncioTestCase):
             reader = asyncio.create_task(anext(events))
             await asyncio.sleep(0)
             # Delay notification until the worker has published the entire burst.
-            with patch("govee_h6870.engine.events.post_to_loop") as wake:
+            with patch("wavefront.engine.events.post_to_loop") as wake:
                 await asyncio.to_thread(burst)
                 wake.assert_called_once()
                 wake.call_args.args[1]()

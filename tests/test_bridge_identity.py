@@ -11,12 +11,12 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import AsyncMock, MagicMock, Mock, call, patch
 
-if find_spec("govee_h6870") is None:
-    import govee_h6870_bridges as bridges
-    from govee_h6870_engine import EngineRuntime, RuntimeConfig
+if find_spec("wavefront") is None:
+    import wavefront_bridges as bridges
+    from wavefront_engine import EngineRuntime, RuntimeConfig
 else:
-    from govee_h6870 import bridges
-    from govee_h6870.engine import EngineRuntime, RuntimeConfig
+    from wavefront import bridges
+    from wavefront.engine import EngineRuntime, RuntimeConfig
 
 
 class TestBridgeIdentity(unittest.IsolatedAsyncioTestCase):
@@ -102,7 +102,7 @@ class TestBridgeIdentity(unittest.IsolatedAsyncioTestCase):
             original = bridges.WledBridge(engine)
             info = original.build_info()
             self.assertEqual((info["name"], info["product"]), ("Wavefront Engine", "Wavefront Engine"))
-            self.assertEqual(original.build_cfg()["id"]["mdns"], "govee-h6870")
+            self.assertEqual(original.build_cfg()["id"]["mdns"], "wavefront")
             self.assertEqual(original.build_state()["seg"][0]["n"], "Christmas Tree")
             config = bridges.BridgeConfig(identity=self.identity, wled_enabled=True, wled_mdns=True,
                                           wled_fallback_port=8099)

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.bridges import ha_speech
+from wavefront.bridges import ha_speech
 
 
 class TestSpeechSettings(unittest.IsolatedAsyncioTestCase):

@@ -10,9 +10,9 @@ from unittest.mock import patch
 from aiohttp import web
 from aiohttp.test_utils import AioHTTPTestCase, TestServer, make_mocked_request
 
-from govee_h6870.engine import EngineConfig, RuntimeTarget
-from govee_h6870.server import KEY_HA_SPEECH, KEY_RUNTIME, create_app
-from govee_h6870.server.app import _arm_announcement, _delayed_disarm
+from wavefront.engine import EngineConfig, RuntimeTarget
+from wavefront.server import KEY_HA_SPEECH, KEY_RUNTIME, create_app
+from wavefront.server.app import _arm_announcement, _delayed_disarm
 
 
 class TestSpeechHTTP(AioHTTPTestCase):
@@ -136,7 +136,7 @@ class TestSpeechHTTP(AioHTTPTestCase):
         self.assertIn("error", failed)
 
     async def test_no_supervisor_still_allows_headless_speech_control(self):
-        with patch("govee_h6870.bridges.ha_speech._supervisor", return_value=None):
+        with patch("wavefront.bridges.ha_speech._supervisor", return_value=None):
             info = await (await self.client.get("/api/info")).json()
             options = await (await self.client.get("/api/speech/options")).json()
             self.assertFalse(info["ha_speech_available"])
@@ -188,8 +188,8 @@ class TestSpeechHTTP(AioHTTPTestCase):
 
         with (
             patch.object(bridge, "_settings", settings),
-            patch("govee_h6870.bridges.ha_speech.atomic_write_json", write),
-            self.assertLogs("govee_h6870.bridges.ha_speech", "WARNING"),
+            patch("wavefront.bridges.ha_speech.atomic_write_json", write),
+            self.assertLogs("wavefront.bridges.ha_speech", "WARNING"),
         ):
             response = await self.client.post("/api/speech/say", json=self.payload)
         self.assertEqual(response.status, 200)
@@ -324,7 +324,7 @@ class TestSpeechHTTP(AioHTTPTestCase):
             return result
 
         with (
-            patch("govee_h6870.server.app._ANNOUNCEMENT_TAIL", 0),
+            patch("wavefront.server.app._ANNOUNCEMENT_TAIL", 0),
             patch.object(RuntimeTarget, "disarm_speech", observe),
         ):
             request = asyncio.create_task(self.client.post("/api/speech/say", json=self.payload))
@@ -368,7 +368,7 @@ class TestSpeechHTTP(AioHTTPTestCase):
             # The handler still makes real HTTP requests to the blocked service.
             request = make_mocked_request("POST", "/api/speech/say", app=self.app)
             route = await self.app.router.resolve(request)
-            with patch("govee_h6870.server.app._json_object", return_value=self.payload):
+            with patch("wavefront.server.app._json_object", return_value=self.payload):
                 caller = asyncio.create_task(route.handler(request))
                 try:
                     await asyncio.wait_for(self.started.wait(), 2)
@@ -399,7 +399,7 @@ class TestSpeechHTTP(AioHTTPTestCase):
         target = self.app[KEY_RUNTIME].devices["desk"]
         token = (await target.arm_speech())["token"]
         stopping = asyncio.Event()
-        with patch("govee_h6870.server.app._ANNOUNCEMENT_TAIL", 60):
+        with patch("wavefront.server.app._ANNOUNCEMENT_TAIL", 60):
             tail = asyncio.create_task(_delayed_disarm(target, token, stopping))
             stopping.set()
             await asyncio.wait_for(tail, 2)
@@ -416,7 +416,7 @@ class TestSpeechHTTP(AioHTTPTestCase):
             return result
 
         with (
-            patch("govee_h6870.server.app._ANNOUNCEMENT_TAIL", 60),
+            patch("wavefront.server.app._ANNOUNCEMENT_TAIL", 60),
             patch.object(RuntimeTarget, "disarm_speech", observe),
         ):
             response = await self.client.post("/api/speech/say", json=self.payload)

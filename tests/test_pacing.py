@@ -7,9 +7,9 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from govee_h6870.engine.device_manager import DeviceManager
-from govee_h6870.engine.pacing import FramePacer
-from govee_h6870.engine.streaming import StreamRunner
+from wavefront.engine.device_manager import DeviceManager
+from wavefront.engine.pacing import FramePacer
+from wavefront.engine.streaming import StreamRunner
 
 
 class FakeClock:
@@ -172,7 +172,7 @@ class TestFramePacer(unittest.TestCase):
 class TestStreamWorkers(unittest.TestCase):
     def setUp(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())
-        clients = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
+        clients = self.enterContext(patch("wavefront.engine.builtin_drivers.GoveeLanClient"))
         self.clients = [Mock(), Mock()]
         for client in self.clients:
             client.get_status.return_value = {"onOff": 1}
@@ -185,7 +185,7 @@ class TestStreamWorkers(unittest.TestCase):
         self.display = display
 
     def test_next_frame_time_uses_the_same_source_alias_as_delivery(self):
-        with patch("govee_h6870.engine.device_manager.time") as device_time:
+        with patch("wavefront.engine.device_manager.time") as device_time:
             device_time.monotonic.return_value = 1000.0
             self.left.push_music_frame([(1, 2, 3)] * 250, source="wled")
         expected = 1000.0 + 1 / self.left.max_fps
@@ -198,8 +198,8 @@ class TestStreamWorkers(unittest.TestCase):
         self.display.stream_fps = 50
         pacer = FramePacer(50, clock=clock)
         for module in ("device_manager", "display_runtime", "arbiter"):
-            self.enterContext(patch(f"govee_h6870.engine.{module}.time")).monotonic = clock
-        self.enterContext(patch("govee_h6870.engine.display_runtime.FramePacer", return_value=pacer))
+            self.enterContext(patch(f"wavefront.engine.{module}.time")).monotonic = clock
+        self.enterContext(patch("wavefront.engine.display_runtime.FramePacer", return_value=pacer))
         return clock, pacer
 
     def _run_display(self, clock, pacer, frames, *, render_cost=0.0, wait=None):
@@ -214,7 +214,7 @@ class TestStreamWorkers(unittest.TestCase):
             return [(1, 2, 3)] * 500
 
         with (
-            patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"probe": lambda *_: render}),
+            patch.dict("wavefront.engine.display_runtime.STREAM_EFFECTS", {"probe": lambda *_: render}),
             patch.object(pacer._changed, "wait", wait or clock.advance),
         ):
             self.display._start_stream("probe")

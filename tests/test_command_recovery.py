@@ -7,8 +7,8 @@ import threading
 import unittest
 from unittest.mock import call, patch
 
-from govee_h6870.engine import DeviceManager, EngineConfig, EngineRuntime
-from govee_h6870.engine.maintenance import maintain_devices
+from wavefront.engine import DeviceManager, EngineConfig, EngineRuntime
+from wavefront.engine.maintenance import maintain_devices
 
 
 WHITE = dict(onOff=1, brightness=16, colorTemInKelvin=3200, color=dict(r=0, g=0, b=0))
@@ -20,14 +20,14 @@ OLD_COLOR = dict(WHITE, brightness=20)
 class TestCommandRecovery(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         tmp = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch("govee_h6870._h6870_output.time.sleep"))
-        self.enterContext(patch("govee_h6870.engine.maintenance._READBACK_RETRY_DELAYS", (0, 0)))
+        self.enterContext(patch("wavefront._h6870_output.time.sleep"))
+        self.enterContext(patch("wavefront.engine.maintenance._READBACK_RETRY_DELAYS", (0, 0)))
         self.manager = DeviceManager({}, Path(tmp))
         self.addCleanup(self.manager.close_all)
         self.dev, self.client = self.add("192.0.2.1", WHITE)
 
     def add(self, ip, status):
-        with patch("govee_h6870.engine.builtin_drivers.GoveeLanClient") as make:
+        with patch("wavefront.engine.builtin_drivers.GoveeLanClient") as make:
             client = make.return_value
             client.get_status.return_value = status
             dev = self.manager._add_device(ip)
@@ -46,7 +46,7 @@ class TestCommandRecovery(unittest.IsolatedAsyncioTestCase):
         self.client.get_status.side_effect = [None, None, OLD_COLOR]
         callbacks = []
         async with maintain_devices(self.manager, readback_delay=0):
-            with patch("govee_h6870.engine.maintenance.post_to_loop",
+            with patch("wavefront.engine.maintenance.post_to_loop",
                        side_effect=lambda loop, callback: callbacks.append(callback)):
                 await asyncio.to_thread(self.dev.apply_command, {"brightness": 17})
                 await asyncio.to_thread(self.dev.apply_command, COMMAND)
@@ -65,7 +65,7 @@ class TestCommandRecovery(unittest.IsolatedAsyncioTestCase):
     async def test_failed_resend_consumes_budget_and_maintenance_continues(self):
         self.client.get_status.return_value = OLD_COLOR
         self.client.set_color.side_effect = [None, OSError("write failed")]
-        with self.assertLogs("govee_h6870.engine.maintenance", "ERROR"):
+        with self.assertLogs("wavefront.engine.maintenance", "ERROR"):
             async with maintain_devices(self.manager, readback_delay=0):
                 self.dev.apply_command(COMMAND)
                 generation = self.dev._readback_generation
@@ -85,7 +85,7 @@ class TestCommandRecovery(unittest.IsolatedAsyncioTestCase):
         engine = EngineRuntime(EngineConfig(data_dir=self.manager.data_dir, auto_discover=False))
         await engine.start()
         self.addAsyncCleanup(engine.stop)
-        with patch("govee_h6870.engine.builtin_drivers.GoveeLanClient") as make:
+        with patch("wavefront.engine.builtin_drivers.GoveeLanClient") as make:
             client = make.return_value
             client.get_status.return_value = WHITE
             dev = engine.manager._add_device("192.0.2.3")
@@ -140,7 +140,7 @@ class TestCommandRecovery(unittest.IsolatedAsyncioTestCase):
                     return plan
 
                 with (patch.object(self.dev, "_recovery", broken),
-                      self.assertLogs("govee_h6870.engine.recovery", "ERROR")):
+                      self.assertLogs("wavefront.engine.recovery", "ERROR")):
                     generation = self.failed_edit()
                 self.dev._recover_command(generation, lambda: True)
                 self.assertEqual(self.dev.brightness, 20)
@@ -353,7 +353,7 @@ class TestCommandRecovery(unittest.IsolatedAsyncioTestCase):
                 self.client.set_color.assert_not_called()
 
     def test_expired_prior_edit_cannot_establish_a_baseline(self):
-        with patch("govee_h6870.engine.h6870_recovery.time") as clock:
+        with patch("wavefront.engine.h6870_recovery.time") as clock:
             clock.monotonic.return_value = float("inf")
             self.overlap(RGB, [dict(RGB, brightness=16)] * 3)
         self.client.set_color.assert_not_called()
@@ -455,8 +455,8 @@ class TestCommandRecovery(unittest.IsolatedAsyncioTestCase):
         for index, edit_time in enumerate((102.9, 103.0), start=2):
             with (
                 self.subTest(edit_time=edit_time),
-                patch("govee_h6870.engine.device_manager.time") as clock,
-                patch("govee_h6870.engine.arbiter.time", clock),
+                patch("wavefront.engine.device_manager.time") as clock,
+                patch("wavefront.engine.arbiter.time", clock),
             ):
                 self.dev, self.client = self.add(f"192.0.2.{index}", WHITE)
                 clock.monotonic.return_value = 100.0
@@ -599,7 +599,7 @@ class TestCommandRecovery(unittest.IsolatedAsyncioTestCase):
                 self.client.set_color.assert_called_once()
 
     def test_expiry_and_identity_change_cancel_recovery(self):
-        with patch("govee_h6870.engine.h6870_recovery._RECOVERY_WINDOW", 0):
+        with patch("wavefront.engine.h6870_recovery._RECOVERY_WINDOW", 0):
             generation = self.failed_edit()
         self.dev._recover_command(generation, lambda: True)
         self.client.set_color.assert_called_once()

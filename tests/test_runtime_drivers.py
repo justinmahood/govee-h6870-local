@@ -8,12 +8,12 @@ import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from govee_h6870.engine.inventory import read_inventory
-from govee_h6870.devices import DeviceCapabilities, DeviceDriver
-from govee_h6870.engine.registration import validate_device_entry
-from govee_h6870.engine import live_display
-from govee_h6870.engine import DriverConfig, DriverRegistry, EngineConfig, EngineRuntime
-from govee_h6870.outputs import VirtualDriver
+from wavefront.engine.inventory import read_inventory
+from wavefront.devices import DeviceCapabilities, DeviceDriver
+from wavefront.engine.registration import validate_device_entry
+from wavefront.engine import live_display
+from wavefront.engine import DriverConfig, DriverRegistry, EngineConfig, EngineRuntime
+from wavefront.outputs import VirtualDriver
 
 
 class TestRuntimeDrivers(unittest.IsolatedAsyncioTestCase):
@@ -94,7 +94,7 @@ class TestRuntimeDrivers(unittest.IsolatedAsyncioTestCase):
             {"options": {"sizes": [float("nan")]}}, {"options": {"sizes": (3, 2)}},
             {"options": {"sizes": [1], 2: "value"}},
         ]
-        with patch("govee_h6870.engine.builtin_drivers.GoveeLanClient") as client:
+        with patch("wavefront.engine.builtin_drivers.GoveeLanClient") as client:
             for fields in invalid:
                 self.config.devices = [
                     {"ip": "192.0.2.1"}, {**self.entry, "device_id": "valid"}, {**self.entry, **fields},
@@ -182,7 +182,7 @@ class TestRuntimeDrivers(unittest.IsolatedAsyncioTestCase):
                 with self.assertRaisesRegex(ValueError, "frame size"):
                     await engine.add_device({**self.entry, "driver": "broken"})
                 broken.close.assert_called_once()
-                for failure in (patch("govee_h6870.engine.device_manager.ManagedDevice", side_effect=OSError("init")),
+                for failure in (patch("wavefront.engine.device_manager.ManagedDevice", side_effect=OSError("init")),
                                 patch.object(engine.manager, "_save_inventory", side_effect=OSError("storage"))):
                     with failure, self.assertRaises(OSError):
                         await engine.add_device(self.entry)
@@ -194,7 +194,7 @@ class TestRuntimeDrivers(unittest.IsolatedAsyncioTestCase):
 
     async def test_explicit_lan_identity_cannot_rebind_or_move_an_existing_strand(self):
         entry = {"ip": "192.0.2.1", "hardware_id": "aa", "device_id": "tree"}
-        with patch("govee_h6870.engine.builtin_drivers.GoveeLanClient") as lan:
+        with patch("wavefront.engine.builtin_drivers.GoveeLanClient") as lan:
             lan.return_value.get_status.return_value = {"onOff": 1}
             async with EngineRuntime(self.config) as engine:
                 await engine.add_device(entry)

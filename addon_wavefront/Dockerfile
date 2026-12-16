@@ -1,7 +1,7 @@
 ARG BUILD_FROM=python:3.12-alpine
 FROM ${BUILD_FROM}
 
-ARG WAVEFRONT_REF=84fe5536581a1607166fa363a1a1dce579793f34
+ARG WAVEFRONT_REF=
 ARG WAVEFRONT_TAG=
 WORKDIR /opt/wavefront
 
@@ -15,8 +15,9 @@ RUN apk add --no-cache python3 py3-pip py3-cryptography \
 COPY . /tmp/wavefront_ctx
 RUN set -eu; \
     package=/tmp/wavefront_ctx; \
-    if [ ! -f "$package/pyproject.toml" ] && [ ! -d "$package/govee_h6870" ] && [ ! -d "$package/apps" ]; then \
-      echo "$WAVEFRONT_REF" | grep -Eq '^[a-f0-9]{40}$'; \
+    if [ ! -f "$package/pyproject.toml" ] && [ ! -d "$package/wavefront" ] && [ ! -d "$package/apps" ]; then \
+      echo "$WAVEFRONT_REF" | grep -Eq '^[a-f0-9]{40}$' || \
+        { echo "Install a Wavefront release channel or run scripts/stage_bundle.sh DEST --addon for a local build" >&2; exit 1; }; \
       printf '%s' "$WAVEFRONT_REF" > /opt/wavefront/revision; \
       package="https://github.com/justinmahood/wavefront/archive/$WAVEFRONT_REF.tar.gz"; \
       if [ -n "$WAVEFRONT_TAG" ]; then \
@@ -28,8 +29,8 @@ RUN set -eu; \
       fi; \
     fi; \
     pip3 install --no-cache-dir --no-deps --break-system-packages "$package" \
- && python3 -I -c 'from hue_entertainment import HueDtlsStreamer; from govee_h6870.server import STATIC_DIR, create_app; (STATIC_DIR / "home.html").stat(); (STATIC_DIR / "index.html").stat()' \
- && version="$(python3 -I -c 'from govee_h6870.server import VERSION; print(VERSION)')" \
+ && python3 -I -c 'from hue_entertainment import HueDtlsStreamer; from wavefront.server import STATIC_DIR, create_app; (STATIC_DIR / "home.html").stat(); (STATIC_DIR / "index.html").stat()' \
+ && version="$(python3 -I -c 'from wavefront.server import VERSION; print(VERSION)')" \
  && { grep -Fxq "version: \"$version\"" /tmp/wavefront_ctx/config.yaml || \
       { echo "Installed Wavefront $version does not match the app manifest" >&2; exit 1; }; } \
  && rm -rf /tmp/wavefront_ctx /tmp/wavefront-src /tmp/wavefront.tar.gz

@@ -17,16 +17,16 @@ sys.path.insert(0, str(ROOT))
 
 from aiohttp import WSMsgType, web
 from aiohttp.test_utils import AioHTTPTestCase
-from govee_h6870.engine.inventory import read_inventory
-from govee_h6870 import __version__ as VERSION
-from govee_h6870.bridges.ddp import (
+from wavefront.engine.inventory import read_inventory
+from wavefront import __version__ as VERSION
+from wavefront.bridges.ddp import (
     DDP_FLAG_PUSH, DDP_FLAG_QUERY, DDP_FLAG_VER1, DDP_ID_CONFIG, DDP_ID_STATUS, DdpArtnetReceiver,
 )
-from govee_h6870.bridges.wled import WledBridge
-from govee_h6870.devices import DeviceCapabilities
-from govee_h6870.engine import DeviceManager, RuntimeTarget
-from govee_h6870.server import KEY_RUNTIME, KEY_SENDSPIN, KEY_WLED, create_app
-from govee_h6870.outputs import H6870_CAPABILITIES
+from wavefront.bridges.wled import WledBridge
+from wavefront.devices import DeviceCapabilities
+from wavefront.engine import DeviceManager, RuntimeTarget
+from wavefront.server import KEY_RUNTIME, KEY_SENDSPIN, KEY_WLED, create_app
+from wavefront.outputs import H6870_CAPABILITIES
 
 
 class _FakeSock:
@@ -243,7 +243,7 @@ class TestMultiStrandDdp(unittest.TestCase):
 
 class TestMultiStrandWled(unittest.TestCase):
     def test_wled_mixed_segments_share_only_supported_controls(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp, patch("govee_h6870.bridges.wled.primary_lan_ip", return_value=None):
+        with tempfile.TemporaryDirectory() as tmp, patch("wavefront.bridges.wled.primary_lan_ip", return_value=None):
             short, long = _FakeStrand("short"), _FakeStrand("long")
             short.capabilities = DeviceCapabilities(37)
             mgr = _FakeManager([short, long], Path(tmp))
@@ -264,7 +264,7 @@ class TestMultiStrandWled(unittest.TestCase):
             self.assertEqual(long.commands, [{"kelvin": 9000}])
 
     def test_wled_response_uses_one_inventory_and_per_segment_light_masks(self):
-        with tempfile.TemporaryDirectory() as tmp, patch("govee_h6870.bridges.wled.primary_lan_ip", return_value=None):
+        with tempfile.TemporaryDirectory() as tmp, patch("wavefront.bridges.wled.primary_lan_ip", return_value=None):
             short, long = _FakeStrand("short"), _FakeStrand("long")
             short.capabilities = DeviceCapabilities(37)
             long.capabilities = DeviceCapabilities(250, kelvin_range=(2700, 6500))
@@ -288,7 +288,7 @@ class TestMultiStrandWled(unittest.TestCase):
             self.assertEqual(bridge.build_info()["leds"]["lc"], 1)
 
     def test_empty_inventory_preserves_wled_and_ddp_fallback(self):
-        with tempfile.TemporaryDirectory() as tmp, patch("govee_h6870.bridges.wled.primary_lan_ip", return_value=None):
+        with tempfile.TemporaryDirectory() as tmp, patch("wavefront.bridges.wled.primary_lan_ip", return_value=None):
             mgr = _FakeManager([], Path(tmp))
             data = WledBridge(mgr).build_full()
             leds = data["info"]["leds"]
@@ -356,7 +356,7 @@ class TestMultiStrandServer(AioHTTPTestCase):
     async def get_application(self):
         self._tmp = tempfile.TemporaryDirectory()
         self._data_dir = Path(self._tmp.name)
-        self._patcher = patch("govee_h6870.engine.builtin_drivers.GoveeLanClient")
+        self._patcher = patch("wavefront.engine.builtin_drivers.GoveeLanClient")
         mock_cls = self._patcher.start()
         self.controller = mock_cls.return_value
         self.controller.get_status.return_value = {
@@ -757,7 +757,7 @@ class TestMultiStrandServer(AioHTTPTestCase):
         self.controller.get_status.assert_not_called()
 
     async def test_generated_id_and_frame_inspection(self):
-        from govee_h6870.server import KEY_MANAGER
+        from wavefront.server import KEY_MANAGER
 
         base = "/api/devices"
         for row in ({"driver": "h6870", "ip": "192.0.2.1", "pixel_count": 37},
@@ -930,7 +930,7 @@ class TestMultiStrandServer(AioHTTPTestCase):
         self.assertTrue(persisted[1]["top_down"])
 
         # DELETE dev2 while holding a reference (simulating in-flight Sendspin/WLED/poll callers)
-        from govee_h6870.server import KEY_MANAGER
+        from wavefront.server import KEY_MANAGER
         mgr = self.app[KEY_MANAGER]
         stale_dev2 = mgr.devices[dev2["id"]]
         self.controller.razer_colors.side_effect = OSError(9, "Bad file descriptor")

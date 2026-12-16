@@ -10,9 +10,9 @@ from unittest.mock import AsyncMock, patch
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from govee_h6870.bridges import SendspinVisualizerBridge
-from govee_h6870.engine import EngineConfig
-from govee_h6870.server import KEY_RUNTIME, create_app
+from wavefront.bridges import SendspinVisualizerBridge
+from wavefront.engine import EngineConfig
+from wavefront.server import KEY_RUNTIME, create_app
 
 
 class SendspinTargetsTest(unittest.IsolatedAsyncioTestCase):

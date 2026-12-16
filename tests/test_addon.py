@@ -18,23 +18,23 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from aiohttp.test_utils import AioHTTPTestCase
-from govee_h6870.bridges.sendspin import (
+from wavefront.bridges.sendspin import (
     decode_sendspin_loudness,
     decode_sendspin_peak,
     decode_sendspin_spectrum,
 )
-from govee_h6870.bridges.wled import WLED_AUDIOSYNC_V2_FMT, parse_wled_audiosync_v2
-from govee_h6870.effects.audio import MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
-from govee_h6870.effects.spatial import STREAM_EFFECTS, export_xlights_xml, generate_cone_spiral
-from govee_h6870.server import create_app
-from govee_h6870.protocol.lan import map_250_to_243
+from wavefront.bridges.wled import WLED_AUDIOSYNC_V2_FMT, parse_wled_audiosync_v2
+from wavefront.effects.audio import MUSIC_VISUALIZERS, AudioState, MusicEffectEngine
+from wavefront.effects.spatial import STREAM_EFFECTS, export_xlights_xml, generate_cone_spiral
+from wavefront.server import create_app
+from wavefront.protocol.lan import map_250_to_243
 
 
 class TestStaticAndCatalog(unittest.TestCase):
     def test_all_python_files_compile(self) -> None:
         py_files = [
             ROOT / "setup.py",
-            *ROOT.glob("govee_h6870/**/*.py"),
+            *ROOT.glob("wavefront/**/*.py"),
             *ROOT.glob("apps/**/*.py"),
             *ROOT.glob("packages/*/src/**/*.py"),
             *ROOT.glob("custom_components/wavefront/*.py"),
@@ -177,10 +177,10 @@ class TestServerMaintenance(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(path.read_bytes(), before)
 
     async def test_cleanup_drains_readbacks_before_closing_devices(self):
-        from govee_h6870.server import KEY_MANAGER
+        from wavefront.server import KEY_MANAGER
 
         tmp = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
+        self.enterContext(patch("wavefront.engine.builtin_drivers.GoveeLanClient"))
         app = create_app({
             "auto_discover": False, "ddp_port": 0, "artnet_port": 0,
             "sendspin_enabled": False, "wled_enabled": False,
@@ -223,7 +223,7 @@ class TestServerMaintenance(unittest.IsolatedAsyncioTestCase):
 class TestAddonServerAPI(AioHTTPTestCase):
     async def get_application(self):
         self._tmpdir = tempfile.TemporaryDirectory()
-        self._patcher = patch("govee_h6870.engine.builtin_drivers.GoveeLanClient")
+        self._patcher = patch("wavefront.engine.builtin_drivers.GoveeLanClient")
         mock_cls = self._patcher.start()
         mock_inst = mock_cls.return_value
         mock_inst.get_status.return_value = {
@@ -253,7 +253,7 @@ class TestAddonServerAPI(AioHTTPTestCase):
         self._tmpdir.cleanup()
 
     async def test_sendspin_pairing_token_scoped_to_unpaired_endpoint(self) -> None:
-        from govee_h6870.server import KEY_SENDSPIN
+        from wavefront.server import KEY_SENDSPIN
 
         sendspin = self.app[KEY_SENDSPIN]
         sendspin.pairing_token = "SP:TESTTOKEN123"

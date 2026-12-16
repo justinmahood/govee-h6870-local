@@ -6,9 +6,9 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from govee_h6870.engine import DeviceManager, EngineConfig
-from govee_h6870.engine.inventory import read_inventory
-from govee_h6870.server import hue_upgrade
+from wavefront.engine import DeviceManager, EngineConfig
+from wavefront.engine.inventory import read_inventory
+from wavefront.server import hue_upgrade
 
 
 class TestAreaUpgrade(unittest.TestCase):
@@ -53,7 +53,7 @@ class TestAreaUpgrade(unittest.TestCase):
         importer = hue_upgrade.paired_importer(self.config)
         manager = DeviceManager(self.config.to_dict(), self.root)
         manager.import_inventory = importer
-        with patch("govee_h6870.engine.builtin_drivers.GoveeLanClient") as client:
+        with patch("wavefront.engine.builtin_drivers.GoveeLanClient") as client:
             client.return_value.get_status.return_value = {"onOff": 1}
             manager.initialize_devices()
             manager.close_all()
@@ -82,7 +82,7 @@ class TestAreaUpgrade(unittest.TestCase):
         self.assertEqual(self.config.devices, [])
 
     def test_interrupted_upgrade_can_resume(self):
-        with patch("govee_h6870.engine.inventory.os.link", side_effect=OSError("disk full")):
+        with patch("wavefront.engine.inventory.os.link", side_effect=OSError("disk full")):
             with self.assertRaisesRegex(OSError, "disk full"):
                 self.start()
         self.assertFalse((self.root / "inventory.sqlite3").exists())

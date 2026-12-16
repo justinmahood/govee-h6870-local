@@ -7,12 +7,12 @@ import time
 import unittest
 from unittest.mock import Mock, patch
 
-from govee_h6870.effects.audio import AudioState
-from govee_h6870.engine.arbiter import FrameSource
-from govee_h6870.engine.device_manager import DeviceManager
-from govee_h6870.engine.pacing import FramePacer
-from govee_h6870.engine.streaming import StreamRunner
-from govee_h6870.protocol import build_razer_frame
+from wavefront.effects.audio import AudioState
+from wavefront.engine.arbiter import FrameSource
+from wavefront.engine.device_manager import DeviceManager
+from wavefront.engine.pacing import FramePacer
+from wavefront.engine.streaming import StreamRunner
+from wavefront.protocol import build_razer_frame
 
 EFFECT = "3D: Rings"
 
@@ -20,8 +20,8 @@ EFFECT = "3D: Rings"
 class TestStreamFailures(unittest.TestCase):
     def setUp(self):
         directory = self.enterContext(tempfile.TemporaryDirectory())
-        self.enterContext(patch("govee_h6870._h6870_output.time.sleep"))
-        clients = self.enterContext(patch("govee_h6870.engine.builtin_drivers.GoveeLanClient"))
+        self.enterContext(patch("wavefront._h6870_output.time.sleep"))
+        clients = self.enterContext(patch("wavefront.engine.builtin_drivers.GoveeLanClient"))
         self.clients = [Mock(), Mock()]
         for client in self.clients:
             client.get_status.return_value = {"onOff": 1}
@@ -73,7 +73,7 @@ class TestStreamFailures(unittest.TestCase):
             return [(0, 1, 2)] * 500
 
         self.display.apply_command({"kelvin": 3200})
-        with patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"probe": lambda *_: render}):
+        with patch.dict("wavefront.engine.display_runtime.STREAM_EFFECTS", {"probe": lambda *_: render}):
             self.display.apply_command({"effect": "probe"})
             self.display._stream_thread.join(2)
         self.assertFalse(self.display._stream_thread.is_alive())
@@ -92,7 +92,7 @@ class TestStreamFailures(unittest.TestCase):
             stopped.wait(2)
             raise ValueError("retired renderer")
 
-        with patch.dict("govee_h6870.engine.device_manager.STREAM_EFFECTS", {"old": lambda *_: stalled}):
+        with patch.dict("wavefront.engine.device_manager.STREAM_EFFECTS", {"old": lambda *_: stalled}):
             self.left.apply_command({"effect": "old"})
             self.assertTrue(entered.wait(1))
             pacer = self.left._stream_pacer
@@ -123,7 +123,7 @@ class TestStreamFailures(unittest.TestCase):
         frame = [(1, 2, 3)] * 250 + [(4, 5, 6)] * 250
         with (
             patch.object(self.display, "_on_runtime_change", observe),
-            patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"probe": lambda *_: lambda _t: frame}),
+            patch.dict("wavefront.engine.display_runtime.STREAM_EFFECTS", {"probe": lambda *_: lambda _t: frame}),
         ):
             self.display.apply_command({"kelvin": 3200})
             self.display.apply_command({"effect": "probe"})
@@ -221,7 +221,7 @@ class TestStreamFailures(unittest.TestCase):
             for i in range(count):
                 frame[100 + 250 * i] = invalid
             renderer = Mock(return_value=frame)
-            with patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"bad": lambda *_: renderer}):
+            with patch.dict("wavefront.engine.display_runtime.STREAM_EFFECTS", {"bad": lambda *_: renderer}):
                 self.display.apply_command({"effect": "bad"})
                 self.display._stream_thread.join(2)
             self.assertFalse(self.display._stream_thread.is_alive())
@@ -231,7 +231,7 @@ class TestStreamFailures(unittest.TestCase):
 
     def test_strand_renderer_arm_and_restore_failures(self):
         self.clients[0].set_color.side_effect = OSError("restore error")
-        with patch.dict("govee_h6870.engine.device_manager.STREAM_EFFECTS",
+        with patch.dict("wavefront.engine.device_manager.STREAM_EFFECTS",
                         {"bad": lambda *_: Mock(side_effect=ValueError("bad pixels"))}):
             self.left.apply_command({"effect": "bad"})
             self.left._stream_thread.join(2)
@@ -281,7 +281,7 @@ class TestStreamFailures(unittest.TestCase):
             raise ValueError("bad renderer")
 
         self.display.apply_command({"kelvin": 3500})
-        with patch.dict("govee_h6870.engine.display_runtime.STREAM_EFFECTS", {"bad": lambda *_: render}):
+        with patch.dict("wavefront.engine.display_runtime.STREAM_EFFECTS", {"bad": lambda *_: render}):
             self.display.apply_command({"effect": "bad"})
             self.assertTrue(ready.wait(2))
             self.manager.push_display_audio(AudioState(playing=True), "sendspin", time.monotonic())

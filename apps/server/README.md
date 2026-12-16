@@ -1,6 +1,6 @@
 # Lighting server
 
-The [server package](src/server/) owns HTTP routes, WebSocket sessions and [browser assets](src/server/static/). The repository root builds it as `govee_h6870.server`. The [Home Assistant app](../../addon_wavefront/DOCS.md) runs this same distribution.
+The [server package](src/server/) owns HTTP routes, WebSocket sessions and [browser assets](src/server/static/). The repository root builds it as `wavefront.server`. The [Home Assistant app](../../addon_wavefront/DOCS.md) runs this same distribution.
 
 ## Run from a checkout
 
@@ -11,7 +11,7 @@ python -m pip install -e ".[server]"
 wavefront-server --help
 ```
 
-Follow the [virtual tree walkthrough](../../docs/STANDALONE.md#try-a-virtual-tree) for a complete configuration. Both `python -m govee_h6870.server` and the legacy `python -m govee_h6870.engine.server` use the same application factory.
+Follow the [virtual tree walkthrough](../../docs/STANDALONE.md#try-a-virtual-tree) for a complete configuration. Both `python -m wavefront.server` and the legacy `python -m wavefront.engine.server` use the same application factory.
 
 ## Register a custom driver
 
@@ -21,9 +21,9 @@ A Python host can supply its own registry. This example registers an RGB panel t
 from pathlib import Path
 
 from aiohttp import web
-from govee_h6870.engine import DriverOption, DriverRegistry, EngineConfig
-from govee_h6870.outputs import VirtualDriver
-from govee_h6870.server import create_app
+from wavefront.engine import DriverOption, DriverRegistry, EngineConfig
+from wavefront.outputs import VirtualDriver
+from wavefront.server import create_app
 
 
 def open_panel(config):

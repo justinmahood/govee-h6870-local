@@ -12,9 +12,9 @@ from uuid import UUID
 
 from aiohttp.test_utils import TestClient, TestServer
 
-from govee_h6870.engine.inventory import InventoryStore, read_inventory
-from govee_h6870.hue_control import Pairing
-from govee_h6870.server import KEY_RUNTIME
+from wavefront.engine.inventory import InventoryStore, read_inventory
+from wavefront.hue_control import Pairing
+from wavefront.server import KEY_RUNTIME
 
 ENTRY = Path(os.environ.get("TEST_ADDON_RUN", Path(__file__).resolve().parents[1] / "addon_wavefront/run.py"))
 entrypoint = runpy.run_path(str(ENTRY))
