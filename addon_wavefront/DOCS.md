@@ -1,6 +1,8 @@
-# Wavefront Engine
+# Wavefront
 
 The app runs the engine and Web UI on your Home Assistant host. Use one engine for all the lights you want to coordinate. The [HACS integration](https://github.com/justinmahood/wavefront/blob/main/docs/HOME_ASSISTANT.md#install-the-integration) adds entities and actions and is optional.
+
+**Moving from Wavefront Engine or Govee H6870 Local?** [Transfer your data before the first start](https://github.com/justinmahood/wavefront/blob/main/docs/HOME_ASSISTANT.md#move-the-app-data). The new `wavefront` app has separate storage. Stop the old app and keep its backup for rollback.
 
 1. Review the [network ports](#network-ports). Keep the app on a trusted LAN. The direct API accepts commands without a login.
 2. Select **Start → Open Web UI**. Enable **Show in sidebar** for quick access.
