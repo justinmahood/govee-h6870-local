@@ -30,6 +30,7 @@ from .camera_map import CalibrationConflictError, camera_metadata, decode_camera
 from .commands import MAX_CUSTOM_COLORS, normalize_command, resolve_stop
 from .config import atomic_write_json
 from .delivery import DirectSession, Output
+from .programs import Program
 from .display_definition import DisplayLayoutSnapshot, DisplayDefinition, VALID_ARRANGEMENTS
 from .display_storage import saved_display_id
 from .pacing import FramePacer
@@ -798,30 +799,16 @@ class ManagedDisplay:
                 )
 
             if is_speech:
-                viz_name = "3D Singing Tree"
                 label = f"Speaking ({self.name}): {mood}"
-                custom_preset = None
             else:
-                viz_name = self.music_visualizer
                 prefix = "Music" if request.kind == "sendspin" else "WLED Sync"
-                label = f"{prefix} ({self.name}): {viz_name}"
-                custom_preset = self.preset_store.find_by_name(viz_name)
-
-            frame = layout.to_physical_frame(
-                self._music_engine_for(request.kind).render(
-                    viz_name,
-                    audio,
-                    pts,
-                    self.active_palette_rgb(),
-                    now,
-                    sensitivity=self.music_sensitivity / 100.0,
-                    smoothing=self.music_smoothing / 100.0,
-                    speed=float(self.speed),
-                    custom_preset=custom_preset,
-                    speech_mode=is_speech,
-                    speech_mood=mood or "cheerful",
-                )
+                label = f"{prefix} ({self.name}): {self.music_visualizer}"
+            program = Program.live_music(
+                self._music_engine_for(request.kind), pts, self.active_palette_rgb(), effect=self.music_visualizer,
+                preset=None if is_speech else self.preset_store.find_by_name(self.music_visualizer),
+                speed=self.speed, sensitivity=self.music_sensitivity, smoothing=self.music_smoothing, mood=mood,
             )
+            frame = layout.to_physical_frame(program.sample(now, audio))
 
             def _push(_idx: int, d: ManagedDevice) -> bool:
                 return d.push_display_frame(frame[positions[d.id]], source=request, mode="music", label=label)

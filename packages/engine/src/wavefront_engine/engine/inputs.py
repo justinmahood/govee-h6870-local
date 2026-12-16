@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
+import re
 import threading
 import time
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any
 
 from .._async import drain
 from ..rendering import Frame, RGB
@@ -16,7 +17,48 @@ from ..rendering.audio_features import AudioState, SPECTRUM_BINS
 if TYPE_CHECKING:
     from .device_manager import DeviceManager, ManagedDevice
 
-AudioSource = Literal["sendspin", "wled_audiosync"]
+AudioSource = str
+
+
+@dataclass(frozen=True, slots=True)
+class AudioProvider:
+    id: str
+    label: str
+    automatic: bool = False
+
+
+class AudioProviders:
+    """Runtime-local provider metadata. Only built-in bridges also drive Live Sync."""
+
+    def __init__(self) -> None:
+        self._items: dict[str, AudioProvider] = {}
+        self.register("sendspin", "Sendspin", automatic=True)
+        self.register("wled_audiosync", "WLED AudioSync", automatic=True)
+
+    def register(self, key: str, label: str, *, automatic: bool = False) -> None:
+        if not isinstance(key, str) or not re.fullmatch(r"[a-z][a-z0-9_-]{0,63}", key):
+            raise ValueError("Expected a stable audio provider ID")
+        if not isinstance(label, str) or not label.strip() or len(label) > 100:
+            raise ValueError("Expected an audio provider label")
+        if key in self._items:
+            raise ValueError("Audio provider already registered")
+        self._items[key] = AudioProvider(key, label.strip(), automatic)
+
+    def resolve(self, key: str) -> AudioProvider:
+        if not isinstance(key, str) or key not in self._items:
+            raise ValueError("Unknown audio provider")
+        return self._items[key]
+
+    def binding(self, inputs: dict | None) -> str | None:
+        if inputs is None or inputs == {}:
+            return None
+        if not isinstance(inputs, dict) or inputs.keys() != {"audio"}:
+            raise ValueError("Expected an audio input binding")
+        return self.resolve(inputs["audio"]).id
+
+    def describe(self, opened: dict) -> list[dict]:
+        return [{"id": p.id, "label": p.label, "signal": "audio", "available": p.id in opened}
+                for p in self._items.values()]
 
 
 def _rgb(color: Any) -> RGB:
@@ -52,11 +94,11 @@ def _sample(audio: AudioState) -> AudioState:
 class AudioInput:
     """One producer on a music channel. Open with EngineRuntime.audio_input()."""
 
-    def __init__(self, manager: DeviceManager, source: AudioSource, check: Callable[[], None] | None = None) -> None:
-        if source not in ("sendspin", "wled_audiosync"):
-            raise ValueError("Expected sendspin or wled_audiosync")
+    def __init__(self, manager: DeviceManager, source: AudioProvider | str, check: Callable[[], None] | None = None) -> None:
+        provider = source if isinstance(source, AudioProvider) else AudioProviders().resolve(source)
         self._manager = manager
-        self._source = source
+        self._source = provider.id
+        self._automatic = provider.automatic
         self._check = check
         self._lock = asyncio.Lock()
         self._closed = False
@@ -75,7 +117,9 @@ class AudioInput:
         async with self._lock:
             self._require_open()
             self._active = True
-            await drain(asyncio.to_thread(self._manager.push_music_audio, sample, self._source, time.monotonic()))
+            route = self._manager.push_music_audio if self._automatic else self._manager.route_audio
+            if route:
+                await drain(asyncio.to_thread(route, sample, self._source, time.monotonic()))
 
     async def release(self) -> None:
         """End the current stream. This producer can start another with push()."""
@@ -87,7 +131,9 @@ class AudioInput:
     async def _release(self) -> None:
         if self._active:
             self._active = False
-            await drain(asyncio.to_thread(self._manager.release_source, self._source))
+            release = self._manager.release_source if self._automatic else self._manager.pause_audio
+            if release:
+                await drain(asyncio.to_thread(release, self._source))
 
     def _begin_close(self) -> None:
         # Reject ready tasks before drain() schedules the cleanup coroutine.

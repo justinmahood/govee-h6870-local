@@ -676,7 +676,10 @@ async function exerciseSpaces() {
   try {
     const fetch = window.fetch;
     const catalog = { revision: 'one', display_revision: 'base', preview_effects: ['Wave'], wave_effect: 'Wave', preview_fps: 15,
-      music_effects: ['Bass Pulse', '3D Spectrum', 'Album Pulse'], pulse_effect: 'Bass Pulse', audio_sources: ['sendspin'],
+      music_effects: ['Bass Pulse', '3D Spectrum', 'Album Pulse'], pulse_effect: 'Bass Pulse',
+      stream_presets: [{id: 'preset:candy', name: 'Candy Cane Vortex'}],
+      input_providers: [{id: 'sendspin', label: 'Sendspin', signal: 'audio', available: true},
+                        {id: 'second', label: 'Desk audio', signal: 'audio', available: true}],
       spaces: [], displays: [
         { id: 'display:tree', name: 'Tree <b>outside</b>', primary: true, complete: false, count: 2, conflicts: ['device:a'] },
         { id: 'display:lamp', name: 'Yard lamp', primary: true, complete: true, count: 1, conflicts: [] },
@@ -715,7 +718,11 @@ async function exerciseSpaces() {
           }
           started = body;
           live = { ...body, display_ids: direct ? ['display:lamp'] : body.display_ids,
-            session_id: 'session-1', state: body.audio_source ? 'waiting' : 'playing' };
+            session_id: 'session-1', state: body.inputs?.audio ? 'waiting' : 'playing',
+            input_guard: 'guard', audio_requirement: body.inputs?.audio ? 'required' : 'none' };
+        } else if (options.method === 'PATCH') {
+          check(body.session_id === live.session_id && body.if_control === live.input_guard, 'Wrong input guard');
+          live.inputs = body.inputs;
         } else if (options.method === 'DELETE') {
           stopped = body;
           live = { state: 'stopped' };
@@ -774,13 +781,29 @@ async function exerciseSpaces() {
     el('Music').click();
     el('Start').click();
     await tick();
-    check(started?.audio_source === 'sendspin' && !started.display_ids && started.revision === 'base' &&
+    check(started?.inputs?.audio === 'sendspin' && !started.display_ids && started.revision === 'base' &&
           !el('Stop').hidden, 'Direct display sync failed');
+    check(!el('Input').disabled && el('Input').options.length === 2, 'Audio inputs missing');
+    el('Input').value = 'second';
+    el('Input').dispatchEvent(new Event('change'));
+    await tick();
+    check(live.inputs.audio === 'second' && el('Live').textContent.includes('Desk audio'),
+      'Changing input must retain the session and update the provider label');
+    el('Input').value = 'sendspin';
+    el('Input').dispatchEvent(new Event('change'));
+    await tick();
     el('Stop').click();
     await tick();
     check(stopped.session_id === 'session-1', 'Stop did not release direct display');
     started = stopped = undefined;
     el('Effects').click();
+    el('Effect').value = 'preset:candy';
+    el('Effect').dispatchEvent(new Event('change'));
+    check(!el('InputRow').hidden && el('Input').value === '',
+      'A preset must not inherit the audio feed of the previous music effect');
+    el('Effect').value = 'Wave';
+    el('Effect').dispatchEvent(new Event('change'));
+    check(el('InputRow').hidden, 'Wave does not take an audio input');
     boxes()[0].click();
     await tick();
     check(!el('Placement').hidden && el('Library').value === '', 'Did not expand into a draft');
@@ -816,11 +839,11 @@ async function exerciseSpaces() {
     input('Speed', '4');
     el('Play').click();
     await tick();
-    check(!started && !played.audio_source && played.origin_id === 'display:lamp' && played.speed_mps === 4,
+    check(!started && !played.inputs && played.origin_id === 'display:lamp' && played.speed_mps === 4,
           'Test beat reserved audio or lost pulse configuration');
     el('Start').click();
     await tick();
-    check(started.audio_source === 'sendspin' && started.effect === 'Bass Pulse' && started.origin_id === 'display:lamp' &&
+    check(started.inputs?.audio === 'sendspin' && started.effect === 'Bass Pulse' && started.origin_id === 'display:lamp' &&
           started.speed_mps === 4 && !el('Stop').hidden && el('Live').textContent.includes('Waiting for Sendspin'),
           'Cannot arm and stop music while waiting');
     for (const state of ['playing', 'pausing', 'waiting']) {
@@ -930,14 +953,14 @@ async function exerciseSpaces() {
     el('Delete').click();
     await tick();
     check(catalog.spaces.length === 0 && written.revision === 'onexxx' && boxes().length === 3, 'Delete affected displays');
-    catalog.audio_sources = [];
+    catalog.input_providers = [];
     el('Reload').click();
     await tick();
     boxes()[0].click();
     boxes()[1].click();
     await tick();
     el('Music').click();
-    check(el('Start').disabled && !el('Play').disabled && el('MusicNote').textContent.includes('Enable Sendspin'),
+    check(el('Start').disabled && !el('Play').disabled && el('MusicNote').textContent.includes('Enable an audio input'),
           'A disabled bridge should only support the test beat');
     // Deleting an open direct display falls back cleanly on reload and tab switch.
     el('Library').value = 'display:lamp';

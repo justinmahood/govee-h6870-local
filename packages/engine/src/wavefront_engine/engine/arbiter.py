@@ -38,7 +38,7 @@ class FrameSource:
     session_id: str
     display_id: str | None = None
     override: Literal["speech", "designer", "mapper", "stream"] | None = None
-    coordinated: bool = False
+    controller: Literal["direct", "live_sync", "destination"] = "direct"
     target_id: str | None = None
     playback: PlaybackSource | None = None
     # A style change on the same direct stream does not change ownership.
@@ -56,7 +56,7 @@ class FrameSource:
             return 32 if self.display_id is None else 31
         if self.override is not None:
             return {"mapper": 40, "designer": 30, "stream": 5}[self.override]
-        if self.coordinated and self.kind == "sendspin":
+        if self.controller in ("live_sync", "destination") and self.kind == "sendspin":
             base = policy.get("sendspin_targets", policy.get("sendspin"))
             # Explicit playback takes precedence over automatic subscriptions.
             return None if base is None else base + (2 if self.target_id else 3)

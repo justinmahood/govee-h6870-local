@@ -5,6 +5,7 @@ from io import BytesIO
 import math
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -148,6 +149,37 @@ class TestProgramPlayback(unittest.IsolatedAsyncioTestCase):
 
     async def test_same_show_on_independent_strip(self):
         await self.exercise(True)
+
+    async def test_strip_connecting_across_fade_joins_the_current_wave(self):
+        await self.room(True)
+        clock = self.enterContext(patch("wavefront.engine.playback.time"))
+        clock.monotonic.return_value = 50.
+        entered, unblock = threading.Event(), threading.Event()
+        driver = self.engine.manager.devices["strip"]._output
+        connect = driver.ensure_stream
+
+        def stall(level):
+            entered.set()
+            if not unblock.wait(4):
+                raise TimeoutError()
+            connect(level)
+
+        with patch.object(driver, "ensure_stream", side_effect=stall), patch.object(
+                driver, "write_frame", wraps=driver.write_frame) as writes:
+            try:
+                key = (await self.start())["session_id"]
+                self.assertTrue(await asyncio.to_thread(entered.wait, 1))
+                await self.wait(lambda s: s["frames"]["upper"] >= 2)
+                clock.monotonic.return_value = 66.
+                await self.wait(lambda s: 16 in self.trace and s["frames"]["lower"] >= 4)
+                writes.assert_not_called()
+            finally:
+                unblock.set()
+            await self.wait(lambda s: s["state"] == "playing")
+            expected = [lerp_palette(EffectStyle().colors, (x - 6) / 4) for x, _, _ in self.plan.points]
+            self.assertEqual(writes.call_args_list[0].args[0], expected[-17:])
+            await self.check_outputs(expected)
+            await self.engine.stop_playback(key)
 
     async def test_invalid_scope_stop_during_fade_and_late_completion(self):
         await self.room()

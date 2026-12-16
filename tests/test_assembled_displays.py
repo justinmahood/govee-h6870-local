@@ -513,13 +513,24 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
         # Start single-pass 500-LED stream and confirm both physical controllers receive Razer frames
         rcmd = await self.client.post(f"/api/displays/{display_id}/live/command", json={"effect": "3D: Tree Face"})
         self.assertEqual(rcmd.status, 200)
-        await asyncio.sleep(0.12)
+        # The writers start independently. Exercise a live edit only once both
+        # have delivered a frame, then require both to keep delivering.
+        strands = self._mock_clients[:2]
+        self.assertEqual(len(strands), 2)
+
+        async def wait_for_frames(previous):
+            async with asyncio.timeout(2):
+                while any(c.razer_colors.call_count <= n for c, n in zip(strands, previous, strict=True)):
+                    await asyncio.sleep(0.01)
+
+        await wait_for_frames([0, 0])
         # Rotate Facing Angle live on the fly without interrupting the active stream
         ryaw = await self.client.post(f"/api/displays/{display_id}/live/command", json={"front_yaw_deg": 45})
         self.assertEqual(ryaw.status, 200)
         yaw_state = (await ryaw.json())["display"]
         self.assertEqual(yaw_state["front_yaw_deg"], 45)
         self.assertEqual(yaw_state["mode"], "stream")
+        await wait_for_frames([c.razer_colors.call_count for c in strands])
         persisted_yaw = read_inventory(self._data_dir).displays
         self.assertEqual(persisted_yaw[0]["state"]["front_yaw_deg"], 45)
         # Also verify single-device front_yaw_deg command, disk persistence, and non-finite rejection
@@ -556,10 +567,6 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
             d.close()
         for g in list(reloaded.ordered_displays()):
             g.close()
-
-        await asyncio.sleep(0.10)
-        self.assertGreater(self._mock_clients[0].razer_colors.call_count, 0)
-        self.assertGreater(self._mock_clients[1].razer_colors.call_count, 0)
 
         # Single-pass unified audio dispatch claims both strands
         mgr = self.app[KEY_MANAGER]

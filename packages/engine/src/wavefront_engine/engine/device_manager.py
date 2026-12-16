@@ -40,6 +40,7 @@ from .config import atomic_write_json
 from .driver_registry import DriverDiscovery, DriverRegistry, close_after_failure, discovery_replies
 from .events import EventBuffer, live_display
 from .delivery import DirectSession, Output
+from .programs import Program
 from .display_definition import DisplayDefinition, OutputMap, physical_outputs
 from .display_runtime import DisplayEdit, ManagedDisplay, read_joint_map
 from .display_storage import DisplayRecords, allocate_display_id, saved_display_id
@@ -1166,7 +1167,7 @@ class ManagedDevice:
             return None
         if not first and (self._owner != key or not self.has_lease(key)):
             return None
-        mode = "music" if source.coordinated else "stream"
+        mode = "music" if source.controller != "direct" else "stream"
         if not self._push_live_frame(sample, source, mode, label, 2.5):
             return None
         return self._control_revision, self.next_frame_time(key)
@@ -1199,19 +1200,12 @@ class ManagedDevice:
             return
         if request.kind not in self._music_engines:
             self._music_engines[request.kind] = MusicEffectEngine(led_count=self._output.pixel_count)
-        leds = self._music_engines[request.kind].render(
-            "3D Singing Tree" if mood else self.music_visualizer,
-            audio,
-            self.render_points(),
-            self.active_palette_rgb(),
-            now,
-            sensitivity=self.music_sensitivity / 100.0,
-            smoothing=self.music_smoothing / 100.0,
-            speed=float(self.speed),
-            custom_preset=None if mood else self.preset_store.find_by_name(self.music_visualizer),
-            speech_mode=mood is not None,
-            speech_mood=mood or "cheerful",
+        program = Program.live_music(
+            self._music_engines[request.kind], self.render_points(), self.active_palette_rgb(),
+            effect=self.music_visualizer, preset=None if mood else self.preset_store.find_by_name(self.music_visualizer),
+            speed=self.speed, sensitivity=self.music_sensitivity, smoothing=self.music_smoothing, mood=mood,
         )
+        leds = program.sample(now, audio)
         self.push_music_frame(leds, request, label=f"Speaking: {mood}" if mood else None)
 
     def forget_stream_preset(self, name: str) -> None:

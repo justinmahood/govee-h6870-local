@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING
 
 from ..devices import StreamUnavailableError
 from ..rendering import Frame
-from ..rendering.audio import AudioState, SpatialMusicRenderer
+from ..rendering.audio import AudioState
 from ..rendering.spatial import EffectRenderer
 from .animations import Animation, WAVE
 from .pacing import FramePacer
@@ -47,17 +47,18 @@ class Timeline:
                 self._program.observe(audio, now - self._origin)
             self._audio = audio
 
-    def reset(self, *, keep_stream: bool = False) -> None:
+    def reset(self, *, keep_stream: bool = False, neutral: bool = False, next_tick: bool = False) -> None:
         with self._lock:
             if self._program.reset:
                 self._program.reset()
             if keep_stream and self._audio is not None:
                 self._audio = AudioState(album_colors=self._audio.album_colors)
             else:
-                self._audio = None
-            self._tick = -1
+                self._audio = AudioState() if neutral else None
+            if not next_tick:
+                self._tick = -1
 
-    def set_animation(self, render: Animation) -> None:
+    def set_animation(self, render: Animation) -> Program:
         with self._lock:
             previous = self._program.animation
             if previous and previous.effect == render.effect != WAVE:
@@ -66,10 +67,11 @@ class Timeline:
                 self._program = Program.effect(render)
                 self._origin = self._clock()
             self._tick = -1
+            return self._program
 
-    def set_music_renderer(self, render: SpatialMusicRenderer) -> None:
+    def set_program(self, program: Program) -> None:
         with self._lock:
-            self._program = Program.music(render)
+            self._program = program
             self._tick = -1
 
     def sample(self) -> Frame:

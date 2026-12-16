@@ -472,6 +472,36 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([s["session_id"] for s in result["sessions"]], [first_id])
             self.assertEqual(result["recent"][0]["session_id"], other_id)
 
+    async def test_direct_audio_binding_preview_and_guarded_switch_without_live_sync(self):
+        self.config.devices = [dict(driver="virtual", device_id="a", pixel_count=3)]
+        app = create_app(self.config)
+        runtime = app[KEY_RUNTIME]
+        runtime.register_audio_provider("line_in", "Line in")
+        async with TestClient(TestServer(app)) as client, runtime.audio_input("line_in"):
+            await runtime.devices["a"].command({"sync_source": "off"})
+            catalog = await (await client.get("/api/displays")).json()
+            self.assertIn({"id": "line_in", "label": "Line in", "signal": "audio", "available": True},
+                          catalog["input_providers"])
+            base = "/api/displays/device:a/"
+            play = dict(revision=catalog["revision"], effect="Bass Pulse", inputs={"audio": "line_in"})
+            preview = await client.post(base + "preview", json=play)
+            self.assertEqual(preview.status, 200)
+            self.assertEqual((await runtime.playback_status())["state"], "idle")
+            for bad in (None, {"audio": "unknown"}, {"midi": "line_in"}):
+                self.assertEqual((await client.post(base + "playback", json=dict(play, inputs=bad))).status, 400)
+            started = await client.post(base + "playback", json=play)
+            self.assertEqual(started.status, 202)
+            waiting = await started.json()
+            self.assertEqual(waiting["state"], "waiting")
+            patch_input = dict(session_id=waiting["session_id"], inputs={"audio": "sendspin"})
+            for fields, code in (({}, 400), ({"if_control": "old"}, 409), ({"if_control": waiting["input_guard"]}, 200)):
+                result = await client.patch("/api/playback", json={**patch_input, **fields})
+                self.assertEqual(result.status, code)
+            changed = await result.json()
+            self.assertEqual(changed["inputs"], patch_input["inputs"])
+            self.assertEqual(changed["session_id"], waiting["session_id"])
+            self.assertEqual((await runtime.devices["a"].snapshot())["control"]["mode"], "direct")
+
     async def test_patch_playback_rejects_coordinated_sendspin_session(self):
         import asyncio
         from wavefront.bridges import SendspinVisualizerBridge

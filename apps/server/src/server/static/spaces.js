@@ -58,7 +58,7 @@ function createSpaces({ relUrl }) {
       const session = selectedPlayback().match;
       if (session) {
         if (session.speed_mps) speeds.set(session.effect, session.speed_mps);
-        showEffects(!!session.audio_source, session.effect);
+        showEffects(session.audio_requirement === 'required' || !!session.audio_source, session.effect);
         if (session.origin_id && ids.includes(session.origin_id)) el('Origin').value = session.origin_id;
       }
     }
@@ -71,7 +71,7 @@ function createSpaces({ relUrl }) {
     el('MusicNote').hidden = !music;
     el('MusicNote').textContent = canSync()
       ? 'Preview uses a 120 BPM beat. Sync follows your music.'
-      : 'Preview uses a 120 BPM test beat. Enable Sendspin in the engine to sync your lights.';
+      : 'Preview uses a 120 BPM test beat. Enable an audio input to sync your lights.';
     el('Speed').disabled = locked || !ready;
     el('Play').disabled = locked || !ready || !!issue || badSpeed();
     liveControls();
@@ -140,7 +140,38 @@ function createSpaces({ relUrl }) {
   const pulse = () => music && el('Effect').value === catalog?.pulse_effect;
   const speedEffect = () => pulse() || (!!catalog?.wave_effect && el('Effect').value === catalog.wave_effect);
   const badSpeed = () => speedEffect() && !(el('Speed').valueAsNumber > 0 && el('Speed').valueAsNumber <= 100);
-  const canSync = () => catalog?.audio_sources?.includes('sendspin');
+  const feeds = () => (catalog?.input_providers || []).filter(p => p.signal === 'audio' && p.available);
+  const inputLabel = id => catalog?.input_providers?.find(p => p.id === id)?.label || id;
+  const canSync = () => feeds().length > 0;
+  const optionalAudio = () => catalog?.stream_presets?.some(p => p.id === el('Effect').value);
+  function inputControls(session, blocked) {
+    const picker = el('Input');
+    const optional = optionalAudio();
+    const compatible = session?.effect === el('Effect').value && session.input_guard;
+    const changed = picker.dataset.effect !== el('Effect').value;
+    picker.dataset.effect = el('Effect').value;
+    const selected = compatible ? session.inputs?.audio || '' : (optional && changed ? '' : picker.value);
+    const choices = feeds().map(p => new Option(p.label, p.id));
+    if (compatible && selected && !choices.some(o => o.value === selected)) {
+      choices.push(new Option(inputLabel(selected) + ' (offline)', selected));
+    }
+    if (optional) choices.unshift(new Option('No audio', ''));
+    const signature = JSON.stringify(choices.map(o => [o.value, o.text]));
+    if (picker.dataset.options !== signature) {
+      picker.replaceChildren(...choices);
+      picker.dataset.options = signature;
+    }
+    if (choices.some(o => o.value === selected)) picker.value = selected;
+    el('InputRow').hidden = !(music || optional) || !choices.length;
+    picker.disabled = busy || !ready || offline || !!liveAction || (blocked && !compatible);
+    picker.onchange = () => {
+      stopClip();
+      if (compatible) {
+        changePlayback('PATCH', { session_id: session.session_id, if_control: session.input_guard,
+          inputs: picker.value ? { audio: picker.value } : {} });
+      }
+    };
+  }
 
   function showEffects(useMusic, preferred) {
     music = useMusic && !!catalog.music_effects?.length;
@@ -148,7 +179,12 @@ function createSpaces({ relUrl }) {
     el('Effects').setAttribute('aria-pressed', String(!music));
     const names = music ? catalog.music_effects : catalog.preview_effects;
     el('Effect').replaceChildren(...names.map(k => new Option(k === catalog.wave_effect ? 'Wave' : k, k)));
-    if (names.includes(preferred)) el('Effect').value = preferred;
+    if (!music) {
+      for (const p of catalog.stream_presets || []) el('Effect').add(new Option(p.name, p.id));
+    }
+    if (names.includes(preferred) || (!music && catalog.stream_presets?.some(p => p.id === preferred))) {
+      el('Effect').value = preferred;
+    }
     el('Speed').value = speeds.get(el('Effect').value) ?? (pulse() ? 3 : 1);
   }
 
@@ -160,9 +196,11 @@ function createSpaces({ relUrl }) {
   }
 
   function describe(row) {
-    const state = { waiting: 'Waiting for Sendspin', starting: 'Connecting', pausing: 'Pausing',
-      playing: row.audio_source ? 'Sendspin live' : 'Live', stopping: 'Stopping' }[row.state];
-    const label = row.effect === catalog?.wave_effect ? 'Wave' : row.effect;
+    const provider = inputLabel(row.inputs?.audio || row.audio_source);
+    const state = { waiting: 'Waiting for ' + (provider || 'audio'), starting: 'Connecting', pausing: 'Pausing',
+      playing: provider ? provider + ' live' : 'Live', stopping: 'Stopping' }[row.state];
+    const label = row.effect === catalog?.wave_effect ? 'Wave' :
+      catalog?.stream_presets?.find(p => p.id === row.effect)?.name || row.effect;
     const effect = row.speed_mps ? label + ' · ' + row.speed_mps + ' m/s' : label;
     const space = catalog?.spaces.find(s => 'space:' + s.id === row.target_id);
     const names = space?.name || row.display_ids.map(id =>
@@ -191,7 +229,7 @@ function createSpaces({ relUrl }) {
       old.delete(key);
       node.firstChild.textContent = describe(row);
       const stop = node.lastChild;
-      stop.textContent = row.audio_source ? 'Stop sync' : 'Stop live';
+      stop.textContent = row.inputs?.audio || row.audio_source ? 'Stop sync' : 'Stop live';
       stop.setAttribute('aria-label', stop.textContent + ' · ' + node.firstChild.textContent);
       stop.disabled = !!liveAction || row.state === 'stopping';
     }
@@ -202,6 +240,7 @@ function createSpaces({ relUrl }) {
     const { sessions, match, conflicts, failure } = selectedPlayback();
     const session = match || (!playback?.sessions && conflicts[0]);
     const blocked = !!session || conflicts.length > 0;
+    inputControls(session, blocked);
     otherSessions(sessions.filter(row => row !== session));
     const partial = ready && layout.outputs?.filter(o => o.selected < o.total);
     const needsConsent = !!partial?.length;
@@ -220,7 +259,7 @@ function createSpaces({ relUrl }) {
       (music && !canSync()) || (needsConsent && !el('Blackout').checked);
     el('Stop').hidden = !session;
     el('Stop').dataset.session = session?.session_id || '';
-    el('Stop').textContent = session?.audio_source ? 'Stop sync' : 'Stop live';
+    el('Stop').textContent = session?.inputs?.audio || session?.audio_source ? 'Stop sync' : 'Stop live';
     el('Stop').disabled = !!liveAction || session?.state === 'stopping';
     let text = offline ? 'Playback status unavailable' : liveError ||
       (badSpeed() ? 'Enter a speed above 0 and up to 100 m/s.' : '');
@@ -286,7 +325,7 @@ function createSpaces({ relUrl }) {
       delete body.placements;
       body.space_id = current;
     }
-    if (music) body.audio_source = 'sendspin';
+    if ((music || optionalAudio()) && el('Input').value) body.inputs = { audio: el('Input').value };
     if (!el('Partial').hidden && el('Blackout').checked) body.blackout_unselected = true;
     changePlayback('POST', body);
   };
@@ -555,6 +594,7 @@ function createSpaces({ relUrl }) {
     el('Hint').hidden = el('Top').getAttribute('aria-pressed') === 'true';
     try {
       const body = effectRequest();
+      if (optionalAudio() && el('Input').value) body.inputs = { audio: el('Input').value };
       const bytes = await request('/preview', 'POST', body, controller.signal, true);
       if (controller !== playing) return;
       cancelFrames = playDisplayClip(bytes, catalog.preview_fps, layout.points.length, stage.frame, stopClip);

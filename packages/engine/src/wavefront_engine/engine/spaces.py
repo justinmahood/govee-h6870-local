@@ -19,7 +19,8 @@ from .displays import (
     OutputRoutes, display_definitions, resolve_displays,
 )
 from .placement import LayoutConflictError
-from .programs import Geometry
+from .programs import BoundEffect, Geometry, Program, TimedProgram
+from .sources import PlaybackSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -71,15 +72,36 @@ class PlaybackPlan(DisplayPlan):
         return SpatialMusicRenderer(self.points, effect, speed_mps=speed_mps, origin=origin,
                                     palette=settings.colors, speed=settings.speed)
 
-    def preview(self, effect: str, *, speed_mps: float | None = None, origin_id: str | None = None,
-                style: dict | None = None) -> bytes:
+    def bind(self, effect: str | TimedProgram, *, speed_mps: float | None = None,
+             origin_id: str | None = None, style: dict | None = None) -> BoundEffect:
+        """Bind from the effect definition. A provider never selects the renderer."""
+        if isinstance(effect, TimedProgram):
+            if speed_mps is not None or origin_id is not None:
+                raise ValueError("A timed program defines its own cues")
+            return BoundEffect(effect.bind(self.geometry),
+                               PlaybackSettings(effect.name, effect.name, EffectStyle(), None))
         if effect in SpatialMusicRenderer.EFFECTS:
-            render = self.music_renderer(effect, speed_mps=speed_mps, origin_id=origin_id, style=style)
-            demo = SyntheticAudioGenerator()
-            return preview_clip(lambda t: render.render(demo.sample("beat_120", t), t))
+            music = self.music_renderer(effect, speed_mps=speed_mps, origin_id=origin_id, style=style)
+            if music.effect == SpatialMusicRenderer.PULSE and origin_id is None:
+                origin_id = self.spans[0][0]
+            return BoundEffect(Program.music(music), PlaybackSettings(
+                effect, effect, EffectStyle.parse(style), music.speed_mps), origin_id)
         if origin_id is not None:
             raise ValueError("Choose Bass Pulse to set a pulse origin")
-        return preview_clip(self.renderer(effect, speed_mps=speed_mps, style=style))
+        render = self.renderer(effect, speed_mps=speed_mps, style=style)
+        return BoundEffect(Program.effect(render), PlaybackSettings(
+            effect, render.name, render.style, render.speed_mps))
+
+    def preview(self, effect: str, *, speed_mps: float | None = None, origin_id: str | None = None,
+                style: dict | None = None, inputs: dict | None = None) -> bytes:
+        bound = self.bind(effect, speed_mps=speed_mps, origin_id=origin_id, style=style)
+        if inputs is not None:
+            if not isinstance(inputs, dict) or (inputs and (inputs.keys() != {"audio"}
+                    or not isinstance(inputs["audio"], str) or not inputs["audio"])):
+                raise ValueError("Expected an audio input binding")
+            bound.validate_audio(inputs.get("audio"))
+        demo = SyntheticAudioGenerator() if inputs or bound.program.audio == "required" else None
+        return preview_clip(lambda t: bound.program.sample(t, demo.sample("beat_120", t) if demo else None))
 
 
 # Preserve the public type used by existing space clients.

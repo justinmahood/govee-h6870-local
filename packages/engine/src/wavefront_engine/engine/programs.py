@@ -4,12 +4,14 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import dataclass
-import math
+from threading import TIMEOUT_MAX
 from typing import Literal
 
-from ..rendering import Frame, Point3D
-from ..rendering.audio import AudioState, SpatialMusicRenderer
+from ..rendering import Frame, Point3D, RGB
+from ..rendering.audio import AudioState, MusicEffectEngine, SpatialMusicRenderer
+from ..rendering.composer import EffectPreset
 from .animations import Animation
+from .sources import PlaybackSettings
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,12 +48,43 @@ class Program:
         return cls(render.sample, "optional" if render.accepts_audio else "none", animation=render)
 
     @classmethod
+    def live_music(cls, renderer: MusicEffectEngine, points: list[Point3D], palette: list[RGB], *,
+                   effect: str, preset: EffectPreset | None, speed: int, sensitivity: int,
+                   smoothing: int, mood: str | None) -> Program:
+        """Bind a live settings snapshot without losing this input's envelope."""
+        def sample(elapsed: float, audio: AudioState | None) -> Frame:
+            assert audio is not None
+            return renderer.render(
+                "3D Singing Tree" if mood else effect, audio, points, palette, elapsed,
+                sensitivity=sensitivity / 100, smoothing=smoothing / 100, speed=float(speed),
+                custom_preset=None if mood else preset, speech_mode=mood is not None,
+                speech_mood=mood or "cheerful",
+            )
+
+        return cls(sample, "required")
+
+    @classmethod
     def music(cls, render: SpatialMusicRenderer) -> Program:
         def sample(elapsed: float, audio: AudioState | None) -> Frame:
             assert audio is not None
             return render.render(audio, elapsed)
 
         return cls(sample, "required", render.observe, render.reset)
+
+
+@dataclass(frozen=True, slots=True)
+class BoundEffect:
+    """Pinned renderer, its controls and the input it accepts."""
+
+    program: Program
+    settings: PlaybackSettings
+    origin_id: str | None = None
+
+    def validate_audio(self, provider: str | None) -> None:
+        if self.program.audio == "required" and provider is None:
+            raise ValueError("This effect requires an audio input")
+        if self.program.audio == "none" and provider is not None:
+            raise ValueError("This effect does not accept audio")
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,7 +97,7 @@ class TimedProgram:
 
     def bind(self, geometry: Geometry) -> Program:
         if (not isinstance(self.name, str) or not self.name.strip() or type(self.duration) not in (int, float)
-                or not 0 < self.duration < math.inf):
+                or not 0 < self.duration <= TIMEOUT_MAX):
             raise ValueError("Provide a name and a positive finite program duration")
         render = self.compile(geometry)
         if not callable(render):
