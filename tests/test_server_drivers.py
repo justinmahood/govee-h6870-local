@@ -162,7 +162,19 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             row = catalog["devices"][0]
             fixed = await engine.save_display(dict(name="Fixed", kind="strip", points=row["points"],
                                                    outputs=row["outputs"]), revision=catalog["revision"])
-            for key in ("tree", "display:missing", fixed["display_id"]):
+            base = "/api/displays/" + fixed["display_id"] + "/live"
+            self.assertEqual((await client.get(base + "/map")).status, 200)
+            payload = {"on": True, "brightness": 42, "rgb": [4, 8, 16]}
+            response = await client.post(base + "/command", json=payload)
+            self.assertEqual(response.status, 200)
+            live = (await response.json())["display"]
+            self.assertEqual((live["id"], live["member_ids"]), (fixed["display_id"], ["tree"]))
+            for field, value in payload.items():
+                self.assertEqual(live[field], value)
+            partial = await engine.save_display(dict(name="Part", kind="point",
+                points=row["points"][:1], outputs=row["outputs"][:1]),
+                display_id=fixed["display_id"], revision=fixed["revision"])
+            for key in ("tree", "display:missing", partial["display_id"]):
                 base = "/api/displays/" + key + "/live"
                 self.assertEqual((await client.get(base + "/map")).status, 404)
                 self.assertEqual((await client.post(base + "/command", json={"on": False})).status, 404)

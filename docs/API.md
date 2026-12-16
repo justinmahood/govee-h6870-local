@@ -61,7 +61,7 @@ Use `Content-Type: application/json` for JSON bodies. Replace `{id}` with the id
 | `WS /ws/designer` | Designer controls, RGB preview, and meters |
 | `WS /ws/mapper` | [Live camera calibration](PYTHON.md#calibrate-from-live-video), preview, and map capture |
 
-For live controls, use the full, URL-encoded display ID from `items`. A live display is a single device or an assembly of whole devices. A direct command returns the target state under `display`. A missing registration or a fixed layout returns HTTP 404. Use the revisioned command or playback API for fixed layouts and spaces.
+For live controls, use the full, URL-encoded display ID from `items`. Live controls are available for devices and configured displays covering every output of their member devices. A direct command returns the target state under `display`. Partial layouts and unresolved bindings return HTTP 404 on live routes. Use revisioned selection commands and playback for spaces.
 
 Use the display endpoints for all whole-device assemblies. To control hardware directly, the same live operation suffixes are available under `/api/devices/{local_id}`.
 
@@ -347,7 +347,7 @@ A missing target returns HTTP 404. During shutdown the server can return HTTP 50
 
 ## WebSocket events
 
-Use `GET /api/info` and `WS /ws` for direct control. Both snapshots provide a single `live_displays` array. Each row carries the full `id` for commands, a `local_id` for its local registration, and a `kind` of `device` or `assembly`. The live command and speech endpoints return the same row shape under `display`. Fixed layouts and spaces use the playback API.
+Use `GET /api/info` and `WS /ws` for direct control. Both snapshots provide a single `live_displays` array. Each row carries the full `id` for commands, a `local_id` for its local registration, and a `kind` of `device` or `assembly`. The live command and speech endpoints return the same row shape under `display`. For configured displays, `assembly` identifies a shared control surface. The `geometry_source` field distinguishes `devices` from `outputs` when editing. Spaces use the playback API.
 
 Replace the full inventory on each snapshot. For a `live_display_update`, upsert the `display` by full ID. For a `live_displays_update`, replace just the rows of the specified `scope` (device or assembly) with `live_displays`, even when empty. A `displays_update` still indicates a layout revision change.
 

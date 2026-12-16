@@ -41,7 +41,7 @@ Inside an isolated container, `localhost` refers to that container. If the same 
 
 ## Entities
 
-A live display can be a single device or a whole assembly such as a tree. Both get one light, speed, palette, music visualizer, live sync priority and stop controls. Individual devices keep their own tuning and diagnostic entities. Saved point layouts and spaces use Wavefront playback. They do not create extra light entities.
+A live display can be a device, a tree built from several strands, or a saved layout covering all outputs of its devices. Each gets one light, speed, palette, music visualizer, live sync priority and stop controls. Individual devices keep their own tuning and diagnostic entities. Partial layouts, maps with missing lights and spaces have no direct light entity.
 
 Upgrade the integration and engine together, then restart Home Assistant Core. Configured displays use `display:<id>` across Wavefront. Earlier destination IDs are not translated. Re-select displays in spaces, review Sendspin pairings and pulse origins, and update any automation or dashboard referencing a previous assembled light. Joint maps bound to an old ID need a new capture. Individual hardware identifiers stay the same.
 

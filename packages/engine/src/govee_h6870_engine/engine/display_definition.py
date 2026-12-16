@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from copy import deepcopy
 from dataclasses import dataclass, replace
+import hashlib
+import json
 import math
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any
@@ -17,6 +19,26 @@ if TYPE_CHECKING:
 
 
 VALID_ARRANGEMENTS = ("stacked", "interleaved", "side_by_side", "joint_camera_map")
+
+
+def catalog_digest(value: Any) -> str:
+    return hashlib.sha256(json.dumps(value, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
+
+
+def physical_outputs(device: ManagedDevice) -> tuple[str, ...]:
+    """Stable keys in original hardware order, independent of strand reversal."""
+    layout = device.capabilities.display_layout
+    identity = [device.driver_type, device.id]
+    if layout and layout.output_ids:
+        keys = layout.output_ids
+    elif device.driver_type in ("virtual", "h6870"):
+        count = device.capabilities.pixel_count
+        identity.extend([device.hardware_id, count])
+        keys = (str(i) for i in range(count))
+    else:
+        # Anonymous channels can only participate through a whole device.
+        return ()
+    return tuple(catalog_digest([*identity, key]) for key in keys)
 
 
 def assembly_outputs(members: list[dict], arrangement: str) -> list[str]:
@@ -174,9 +196,10 @@ class DisplayDefinition:
 
     def layout(self, devices: list[ManagedDevice]) -> DisplayLayoutSnapshot:
         joint_points = self.joint_points if [d.id for d in devices] == list(self.device_ids) else None
-        return DisplayLayoutSnapshot(devices, tuple(d.capabilities.pixel_count for d in devices),
-                              self.arrangement, self.offsets, joint_points, [d.points_3d for d in devices],
-                              self.output_map, self.sample_indices)
+        return DisplayLayoutSnapshot(
+            devices, tuple(d.capabilities.pixel_count for d in devices), self.arrangement, self.offsets,
+            joint_points, [d.points_3d for d in devices], self.output_map, self.sample_indices,
+        )
 
 
 @dataclass(frozen=True, slots=True)
@@ -194,7 +217,9 @@ class DisplayLayoutSnapshot:
 
     def points_3d(self) -> list[Point3D]:
         if self.output_map is not None:
-            return list(self.output_map.points)
+            if not self.sample_indices:
+                return list(self.output_map.points)
+            return [self.output_map.points[i] for i in self._slot_order()]
         devs = self.devices
         arr, joint, offsets = self.arrangement, self.joint_points, self.offsets
         if not devs:
@@ -218,6 +243,8 @@ class DisplayLayoutSnapshot:
         return compose_unified_points(self.member_points, arrangement=eff_arr, offsets=offsets_list)
 
     def base_render_points(self) -> list[Point3D]:
+        if self.output_map is not None:
+            return list(self.output_map.points)
         points = self.points_3d()
         if self.arrangement == "interleaved":
             return interleave(points, self.sizes)
@@ -226,12 +253,16 @@ class DisplayLayoutSnapshot:
     def render_points(self, yaw: float) -> list[Point3D]:
         return rotate_points_z(self.base_render_points(), yaw)
 
+    def _slot_order(self) -> Iterator[int]:
+        for dev, indices in zip(self.devices, self.sample_indices):
+            yield from reversed(indices) if dev.reverse else indices
+
     def to_physical_frame(self, frame: list[RGB]) -> list[RGB]:
         if self.output_map is not None:
             if (not self.sample_indices or len(frame) != len(self.output_map.points)
                     or tuple(map(len, self.sample_indices)) != self.sizes):
                 raise ValueError("A complete output map is required for a device frame")
-            return [frame[i] for indices in self.sample_indices for i in indices]
+            return [frame[i] for i in self._slot_order()]
         if self.arrangement == "interleaved":
             return deinterleave(frame, self.sizes)
         return frame

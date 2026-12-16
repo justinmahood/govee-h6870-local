@@ -36,8 +36,9 @@ from .commands import OnboardScenes, normalize_command
 from .config import atomic_write_json
 from .driver_registry import DriverDiscovery, DriverRegistry, close_after_failure, discovery_replies
 from .events import EventBuffer, live_display
-from .display_runtime import DisplayEdit, ManagedDisplay
-from .display_storage import DisplayFile
+from .display_definition import DisplayDefinition, OutputMap, physical_outputs
+from .display_runtime import DisplayEdit, ManagedDisplay, read_joint_map
+from .display_storage import DisplayFile, saved_display_id
 from .pacing import FramePacer
 from .placement import DisplayPlacement, LayoutConflictError
 from .presets import PresetStore
@@ -1642,7 +1643,7 @@ class DeviceManager:
         self._publish_display(display)
 
     def _publish_display(self, display: ManagedDisplay) -> None:
-        if self.displays.get(display.display_id) is display:
+        if display.live and self.displays.get(display.display_id) is display:
             self.broadcast("live_display_update", {"display": live_display(display.to_dict())})
 
     def publish_inventory(self, scope: str, rows: list[dict[str, Any]]) -> None:
@@ -1709,7 +1710,7 @@ class DeviceManager:
                 releasing.callback(self.pause_audio, source_id)
             for dev in reversed(self.ordered_devices()):
                 releasing.callback(dev.release_realtime_source, source_id)
-            for display in reversed(self.ordered_displays()):
+            for display in reversed(self.configured_displays()):
                 releasing.callback(display.release_music_source, source_id)
 
     def broadcast_all_devices(self) -> None:
@@ -1879,6 +1880,7 @@ class DeviceManager:
             close_after_failure(dev.close, exc)
             raise
         self._broadcast_device(dev)
+        self._rebind_missing_outputs()
         _LOGGER.info("Registered %s (%s, id=%s)", dev.name, dev.ip or dev.driver_type, dev.id)
         return dev
 
@@ -1943,7 +1945,7 @@ class DeviceManager:
             for display, row in zip(displays, rows):
                 if display in changes:
                     row.update(changes[display].definition.storage_fields())
-            self.display_file.write(assemblies=rows)
+            self.display_file.write(rows)
             # No delayed preference save can write the previous layout back
             # between the file replacement and the in-memory swap.
             for display, edit in changes.items():
@@ -1963,24 +1965,41 @@ class DeviceManager:
             # be operated separately while the user repairs the file.
             _LOGGER.warning("Cannot load displays: %s", exc)
             return
-        for row in catalog.assemblies:
-            display = ManagedDisplay(
-                row["id"],
-                row["name"],
-                row["device_ids"],
-                manager=self,
-                catalog=self.catalog,
-                preset_store=self.preset_store,
-                data_dir=self.data_dir,
-                on_change=self._broadcast_display,
-                on_runtime_change=self._publish_display,
-                arrangement=row["arrangement"],
-                offsets=row["offsets"],
-                state=row["state"],
-            )
+        outputs = self.output_index() if any("outputs" in row for row in catalog.rows) else {}
+        for row in catalog.rows:
+            if "outputs" in row:
+                definition = DisplayDefinition.bind(row["name"], OutputMap.from_fields(row), outputs)
+            else:
+                ids = row["device_ids"]
+                definition = DisplayDefinition.build(row["name"], ids, row["arrangement"], row["offsets"],
+                                                     read_joint_map(self, row["id"], ids))
+            display = ManagedDisplay(row["id"], definition, manager=self, state=row["state"])
             self.displays[display.display_id] = display
             # Failed startup must still close every display constructed so far.
             self._display_order = (*self._display_order, display)
+
+    def output_index(self, *, excluding: str | None = None) -> dict[str, tuple[str, ...]]:
+        """Inventory edits resolve stable physical addresses outside of render workers."""
+        return {d.id: physical_outputs(d) for d in self._inventory if d.id != excluding}
+
+    @serialized
+    def _rebind_missing_outputs(self) -> None:
+        pending = [d for d in self._display_order if d.definition.missing]
+        if not pending:
+            return
+        outputs = self.output_index()
+        changed = False
+        for display in pending:
+            with display._state_lock:
+                geometry = display.definition.output_map
+                if geometry is None:
+                    continue
+                new = DisplayDefinition.bind(display.name, geometry, outputs)
+                if new != display.definition:
+                    display.commit_edit(display.plan_definition(new))
+                    changed = True
+        if changed:
+            self.publish_inventory("assembly", self.assembly_states())
 
     @serialized
     def register_display(
@@ -1999,26 +2018,27 @@ class DeviceManager:
         if len(cleaned_members) < 1:
             raise ValueError("Select at least one registered strand")
         key = self.display_file.read().allocate_id(local_id)
-        display = ManagedDisplay(
-            key,
-            cleaned_name[:80],
-            cleaned_members,
-            manager=self,
-            catalog=self.catalog,
-            preset_store=self.preset_store,
-            data_dir=self.data_dir,
-            on_change=self._broadcast_display,
-            on_runtime_change=self._publish_display,
-            arrangement=arrangement,
-            offsets=offsets,
-        )
-        new_order = (*self._display_order, display)
+        definition = DisplayDefinition.build(cleaned_name[:80], cleaned_members, arrangement, offsets,
+                                             read_joint_map(self, key, cleaned_members))
+        return self.save_definition(key, definition)
+
+    @serialized
+    def save_definition(self, key: str, definition: DisplayDefinition) -> ManagedDisplay:
+        display = self.displays.get(saved_display_id(key))
+        if display is not None:
+            with display._state_lock:
+                display.save_edit(display.plan_definition(definition))
+            return display
+        display = ManagedDisplay(key, definition, manager=self)
+        # Preserve catalog order across a v2 round trip.
+        new_order = tuple(sorted((*self._display_order, display), key=lambda d: d.definition.output_map is not None))
         try:
             self._save_displays(new_order, added=display)
         except BaseException:
             display.close()
             raise
-        self.publish_inventory("assembly", self.assembly_states())
+        if display.live:
+            self.publish_inventory("assembly", self.assembly_states())
         _LOGGER.info("Created display %s (%s) with members=%s", display.name, display.id, display.member_ids)
         return display
 
@@ -2047,12 +2067,18 @@ class DeviceManager:
             del self.displays[display_id]
             display.close()
         payload = self.assembly_states()
-        self.publish_inventory("assembly", payload)
+        if display.live:
+            self.publish_inventory("assembly", payload)
         _LOGGER.info("Removed display %s (%s)", display.name, display.id)
         return payload
 
-    def ordered_displays(self) -> list[ManagedDisplay]:
+    def configured_displays(self) -> list[ManagedDisplay]:
+        """All registrations, including incomplete maps awaiting repair."""
         return list(self._display_order)
+
+    def ordered_displays(self) -> list[ManagedDisplay]:
+        """Only whole-output registrations may drive lights."""
+        return [d for d in self._display_order if d.live]
 
     def assembly_states(self) -> list[dict[str, Any]]:
         return [g.to_dict() for g in self.ordered_displays()]
@@ -2066,10 +2092,20 @@ class DeviceManager:
         with ExitStack() as locks:
             edits: dict[ManagedDisplay, DisplayEdit] = {}
             dropped = []
+            outputs = None
             for display in self._display_order:
                 if device_id not in display.member_ids:
                     continue
                 locks.enter_context(display._state_lock)
+                geometry = display.definition.output_map
+                if geometry is not None:
+                    # Retain the original map for repair. Do not shrink it to
+                    # the remaining devices or let them inherit the old lease.
+                    if outputs is None:
+                        outputs = self.output_index(excluding=device_id)
+                    definition = DisplayDefinition.bind(display.name, geometry, outputs)
+                    edits[display] = display.plan_definition(definition)
+                    continue
                 remaining = [mid for mid in display.member_ids if mid != device_id]
                 if remaining:
                     edits[display] = display.plan_edit(remaining)
@@ -2187,5 +2223,5 @@ class DeviceManager:
         with self._registration_lock, ExitStack() as closing:
             for device in reversed(self.ordered_devices()):
                 closing.callback(device.close)
-            for display in reversed(self.ordered_displays()):
+            for display in reversed(self.configured_displays()):
                 closing.callback(display.close)

@@ -61,7 +61,7 @@ class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):
         store = DisplayFile(self.root)
         duplicate = {**self.pine, "id": self.fixed["id"]}
         with self.assertRaisesRegex(ValueError, "Duplicate display ID"):
-            store.write(assemblies=[duplicate])
+            store.write([duplicate, {**self.fixed, "state": {}}])
         self.assertEqual(self.path.read_text(), self.original)
         self.path.write_text(json.dumps({"version": 2, "assemblies": [duplicate], "displays": [self.fixed]}))
         with self.assertRaisesRegex(OSError, "Cannot read displays"):
@@ -91,6 +91,49 @@ class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):
             self.assertEqual((await rt.display_target("display:pine").snapshot())["brightness"], 62)
             self.assertEqual([d["name"] for d in (await rt.display_catalog())["displays"]], ["Pine", "Copy", "First"])
 
+    async def test_live_map_rebinds_only_when_all_original_outputs_return(self):
+        async with EngineRuntime(self.config) as rt:
+            catalog = await rt.display_catalog()
+            upper, lower = catalog["devices"]
+            order = [(upper, 1), (lower, 0), (upper, 2), (lower, 1), (lower, 2), (upper, 0)]
+            fields = dict(name="Shelf", kind="cloud", outputs=[d["outputs"][i] for d, i in order],
+                          points=[[i / 6, 0, 0] for i in range(6)])
+            saved = await rt.save_display(fields, revision=catalog["revision"])
+            key = saved["display_id"]
+            target = rt.display_target(key)
+            await target.command({"on": True, "brightness": 40, "rgb": [9, 8, 7]})
+            self.assertEqual((await rt.display_catalog())["revision"], saved["revision"])
+            for reverse in (False, True):
+                await rt.devices["upper"].update_config({"reverse": reverse})
+                plan = await rt.compile_displays([key])
+                layout = rt.manager.displays[key].layout_snapshot()
+                frame = [(i, 2, 3) for i in range(6)]
+                buffers = {k: [None] * 3 for k in rt.devices}
+                plan.scatter(frame, buffers)
+                self.assertEqual(layout.to_physical_frame(frame), buffers["upper"] + buffers["lower"])
+                self.assertEqual(layout.base_render_points(), list(plan.points))
+            await rt.devices["upper"].remove()
+            self.assertNotIn(key, rt.live_displays)
+            row = next(d for d in (await rt.display_catalog())["displays"] if d["id"] == key)
+            self.assertEqual(row["missing"], [0, 2, 5])
+            self.assertEqual(row["outputs"], fields["outputs"])
+            with self.assertRaises(KeyError):
+                await target.command({"on": False})
+            self.assertTrue((await rt.devices["lower"].snapshot())["on"])
+            wrong = await rt.add_device({"driver": "virtual", "device_id": "upper", "pixel_count": 4})
+            self.assertNotIn(key, rt.live_displays)
+            await wrong.remove()
+            await rt.add_device({"driver": "virtual", "device_id": "upper", "pixel_count": 3})
+            self.assertIn(key, rt.live_displays)
+            with self.assertRaises(KeyError):
+                await target.command({"on": False})
+            await rt.display_target(key).command({"brightness": 57})
+        async with EngineRuntime(self.config) as rt:
+            target = rt.display_target(key)
+            self.assertEqual((await target.snapshot())["brightness"], 57)
+            self.assertEqual((await target.snapshot())["sync_source"], "off")
+            self.assertEqual([d["id"] for d in (await rt.display_catalog())["displays"]].count(key), 1)
+
     async def test_invalid_or_unsupported_catalog_is_never_overwritten(self):
         store = DisplayFile(self.root)
         payloads = (
@@ -113,7 +156,7 @@ class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):
                     with self.assertRaises(OSError):
                         await rt.assemble_display(name="Replacement", member_ids=["upper"])
                     with self.assertRaises(OSError):
-                        store.write(fixed=[self.fixed])
+                        store.write([{**self.fixed, "state": {}}])
                 self.assertEqual(self.path.read_bytes(), raw)
 
     async def test_legacy_groups_file_is_ignored_and_untouched(self):
@@ -133,7 +176,7 @@ class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):
                  "arrangement": "stacked", "offsets": {}, "state": {}}
         for bad in ({**valid, "name": "   "}, {**valid, "name": "x" * 81}, {**valid, "device_ids": ["upper", ""]}):
             with self.assertRaises(ValueError):
-                store.write(assemblies=[bad])
+                store.write([bad])
             self.assertEqual(self.path.read_text(), self.original)
 
     async def test_camera_map_requires_the_correct_display_id(self):

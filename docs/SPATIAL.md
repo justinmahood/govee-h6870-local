@@ -19,7 +19,7 @@ The engine keeps local coordinates in the existing rendering convention. X runs 
 | Space | Shared axes, physical dimensions and each display's position, orientation and size | A yard containing a tree and path lights |
 | Effect | Color as a function of time and local or shared coordinates | A wave moving across the yard |
 
-The [display catalog](API.md#logical-displays) separates geometry from connections. A saved display can use a subset of a device or span several devices. Whole-device assemblies support power, brightness and live playback. They can also supply a starting layout, including a joint tree scan.
+The [display catalog](API.md#logical-displays) separates geometry from connections. A saved display can use a subset of a device or span several devices. Displays covering all outputs of their devices support power, brightness and live playback. A joint tree scan can also supply the starting positions for an independent map.
 
 ## Delivery order
 

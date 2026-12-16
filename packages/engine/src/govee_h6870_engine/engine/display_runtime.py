@@ -1,4 +1,4 @@
-"""Commands, streaming, speech and calibration for an assembled display."""
+"""Commands, streaming, speech and calibration for a configured display."""
 
 from __future__ import annotations
 
@@ -25,12 +25,11 @@ from ..rendering.geometry import (
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 from .arbiter import SYNC_POLICIES, FrameSource
 from .camera_map import CalibrationConflictError, camera_metadata, decode_camera_map, encode_layouts, replay_path
-from .commands import MAX_CUSTOM_COLORS, OnboardScenes, normalize_command
+from .commands import MAX_CUSTOM_COLORS, normalize_command
 from .config import atomic_write_json
 from .display_definition import DisplayLayoutSnapshot, DisplayDefinition, VALID_ARRANGEMENTS
 from .display_storage import saved_display_id
 from .pacing import FramePacer
-from .presets import PresetStore
 from .speech import SpeechOverride, new_speech_override, speech_mood
 from .streaming import FrameDeliveryError, StreamEvent, StreamRunner, StreamStatus
 
@@ -89,6 +88,33 @@ def _sizes(devs: list[ManagedDevice]) -> tuple[int, ...]:
     return tuple(d.capabilities.pixel_count for d in devs)
 
 
+def _map_file(manager: DeviceManager, key: str) -> Path:
+    return manager.data_dir / "display_maps" / f"map_{key}.json"
+
+
+def _calibration_size(devs: list[ManagedDevice], expected: int) -> int:
+    if len(devs) != expected or any(calibration_layout_for(d.capabilities) is None for d in devs):
+        return 0
+    return sum(d.capabilities.calibration_pixel_count for d in devs)
+
+
+def read_joint_map(manager: DeviceManager, key: str, ids: list[str]) -> tuple[list[Point3D] | None, dict[str, Any]]:
+    path = _map_file(manager, key)
+    if ids and path.is_file():
+        devs = [d for mid in ids if (d := manager.devices.get(mid)) is not None]
+        if not _calibration_size(devs, len(ids)):
+            return None, {}
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+            if not isinstance(data, dict) or data.get("display_id") != saved_display_id(key):
+                raise ValueError("Camera map belongs to a different display")
+            layouts = tuple(d.calibration_layout() for d in devs)
+            return decode_camera_map(data, sum(_sizes(devs)), member_ids=ids, layouts=layouts)
+        except (OSError, ValueError, RecursionError) as exc:
+            _LOGGER.warning("Ignoring joint 3D map %s: %s", path, exc)
+    return None, {}
+
+
 @dataclass(frozen=True, slots=True)
 class DisplayEdit:
     """Resolved layout and calibration, ready to persist before changing a live display."""
@@ -104,35 +130,26 @@ class ManagedDisplay:
     def __init__(
         self,
         local_id: str,
-        name: str,
-        member_ids: list[str],
+        definition: DisplayDefinition,
         *,
         manager: DeviceManager,
-        catalog: OnboardScenes,
-        preset_store: PresetStore,
-        data_dir: Path,
-        on_change: Callable[[ManagedDisplay], None],
-        on_runtime_change: Callable[[ManagedDisplay], None] | None = None,
-        arrangement: str = "stacked",
-        offsets: dict[str, list[float]] | None = None,
         state: dict[str, Any] | None = None,
     ) -> None:
         self.id = local_id
-        ids = list(dict.fromkeys(str(m) for m in member_ids if m))
         self._manager = manager
-        self.catalog = catalog
-        self.preset_store = preset_store
-        self.data_dir = data_dir
-        self._on_change = on_change
-        self._on_runtime_change = on_runtime_change or on_change
-        self.map_file = self.data_dir / "display_maps" / f"map_{self.id}.json"
-
-        self.definition = DisplayDefinition.build(name, ids, arrangement, offsets, self._read_joint_map(ids))
+        self.catalog = manager.catalog
+        self.preset_store = manager.preset_store
+        self.data_dir = manager.data_dir
+        self._on_change = manager._broadcast_display
+        self._on_runtime_change = manager._publish_display
+        self.map_file = _map_file(manager, local_id)
+        self.definition = definition
+        self.binding_epoch = 0
         self._state_lock = threading.RLock()
         self._closed: bool = False
         self._stream_thread: threading.Thread | None = None
         self._stream_status = StreamStatus()
-        self._executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix=f"grp-{self.id[:8]}")
+        self._executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix=f"display-{self.id[:8]}")
         self._music_engines: dict[str, MusicEffectEngine] = {}
 
         st = state or {}
@@ -169,7 +186,9 @@ class ManagedDisplay:
             self.custom_colors = [rgb for c in colors[:MAX_CUSTOM_COLORS] if (rgb := _saved_rgb(c)) is not None]
         self._stream_pacer = FramePacer(_saved_int(st.get("stream_fps"), 30, 10, 50))
         self.front_yaw_deg: int = self._normalize_yaw_deg(st.get("front_yaw_deg", 0))
-        src = str(st.get("sync_source", "sendspin")).strip().lower()
+        # Existing coordinate maps have never opted into untargeted audio.
+        default_sync = "off" if self.definition.output_map is not None else "sendspin"
+        src = str(st.get("sync_source", default_sync)).strip().lower()
         self.sync_source: str = src if src in SYNC_POLICIES else "sendspin"
         vis = st.get("music_visualizer")
         self.music_visualizer = vis if isinstance(vis, str) and vis in self.music_visualizer_names() else DEFAULT_VISUALIZER
@@ -184,21 +203,6 @@ class ManagedDisplay:
         # Readers on the event loop must not wait on the state lock during
         # controller writes or file I/O. Only hold this lock to swap snapshots.
         self._geometry_lock = threading.Lock()
-
-    def _read_joint_map(self, ids: list[str]) -> tuple[list[Point3D] | None, dict[str, Any]]:
-        if ids and self.map_file.is_file():
-            devs = [d for mid in ids if (d := self._manager.devices.get(mid)) is not None]
-            if not self._calibration_size(devs, len(ids)):
-                return None, {}
-            try:
-                data = json.loads(self.map_file.read_text(encoding="utf-8"))
-                if not isinstance(data, dict) or data.get("display_id") != self.display_id:
-                    raise ValueError("Camera map belongs to a different display")
-                layouts = tuple(d.calibration_layout() for d in devs)
-                return decode_camera_map(data, sum(_sizes(devs)), member_ids=ids, layouts=layouts)
-            except (OSError, ValueError, RecursionError) as exc:
-                _LOGGER.warning("Ignoring joint 3D map %s: %s", self.map_file, exc)
-        return None, {}
 
     @property
     def name(self) -> str:
@@ -220,8 +224,15 @@ class ManagedDisplay:
     def has_joint_camera_map(self) -> bool:
         return self.definition.joint_points is not None
 
+    @property
+    def live(self) -> bool:
+        return self.definition.complete
+
     def members(self) -> list[ManagedDevice]:
-        return [d for mid in self.definition.device_ids if (d := self._manager.devices.get(mid)) is not None]
+        definition = self.definition
+        if not definition.complete:
+            return []
+        return [d for mid in definition.device_ids if (d := self._manager.devices.get(mid)) is not None]
 
     @staticmethod
     def _control_capabilities(devs: list[ManagedDevice]) -> DeviceCapabilities | None:
@@ -501,6 +512,8 @@ class ManagedDisplay:
         with self._state_lock:
             if self._closed:
                 return self.to_dict()
+            if not self.live:
+                raise ValueError("Include every output of each device before controlling the lights")
             devs = self.members()
             capabilities = self._control_capabilities(devs)
             cmd = normalize_command(
@@ -845,7 +858,7 @@ class ManagedDisplay:
         layout = layout or self.layout_snapshot()
         devs, sizes = layout.devices, layout.sizes
         # Discard a stale preview instead of sending its pixels to different members.
-        if not devs or devs != self.members():
+        if not devs or devs != self.members() or layout.output_map is not self.definition.output_map:
             return
         spans = pixel_spans(sizes)
 
@@ -943,6 +956,8 @@ class ManagedDisplay:
 
     def mapper_add_capture(self, angle_deg: float, points: list[dict[str, Any]]) -> int:
         with self._state_lock:
+            if self.definition.output_map is not None:
+                raise ValueError("Use the layout editor to change a saved output map")
             self._captures = [c for c in self._captures if c["angle_deg"] != angle_deg]
             self._captures.append({"angle_deg": angle_deg, "points": points})
             self._calibration_revision += 1
@@ -953,12 +968,6 @@ class ManagedDisplay:
             self._captures = []
             self._calibration_revision += 1
 
-    @staticmethod
-    def _calibration_size(devs: list[ManagedDevice], expected: int) -> int:
-        if len(devs) != expected or any(calibration_layout_for(d.capabilities) is None for d in devs):
-            return 0
-        return sum(d.capabilities.calibration_pixel_count for d in devs)
-
     def calibration_members(
         self, expected: tuple[ManagedDevice, ...] | None = None
     ) -> tuple[ManagedDevice, ...]:
@@ -966,6 +975,8 @@ class ManagedDisplay:
         with self._state_lock:
             if self._closed:
                 raise ValueError("Display has been removed")
+            if self.definition.output_map is not None:
+                raise ValueError("Use the layout editor to change a saved output map")
             members = tuple(self.members())
             if not members or len(members) != len(self.member_ids):
                 raise CalibrationConflictError("All display members must be registered to calibrate")
@@ -1022,6 +1033,8 @@ class ManagedDisplay:
         with self._state_lock:
             if self._closed:
                 return
+            if self.definition.output_map is not None:
+                raise ValueError("Use the layout editor to change a saved output map")
             replay_path(self.map_file).unlink(missing_ok=True)
             if self.map_file.is_file():
                 self.map_file.unlink()
@@ -1033,6 +1046,13 @@ class ManagedDisplay:
 
     # ---------- Config, Maps, Export, Serialization ----------
 
+    def plan_definition(self, definition: DisplayDefinition) -> DisplayEdit:
+        """Retire old output leases before a different binding can start writing."""
+        current = self.definition
+        rebind = (current.device_ids != definition.device_ids or current.sample_indices != definition.sample_indices)
+        return DisplayEdit(definition, self.members() if rebind else None,
+                           rebind or replace(current, name=definition.name) != definition)
+
     def plan_edit(
         self, ids: list[str], *, name: str | None = None, arrangement: str | None = None,
         offsets: dict[str, list[float]] | None = None,
@@ -1040,18 +1060,35 @@ class ManagedDisplay:
         """Resolve changes under the display lock without disturbing leases or captures."""
         changed = ids != self.member_ids
         current = self.definition
+        if current.output_map is not None:
+            if changed or arrangement is not None or offsets is not None:
+                raise ValueError("Edit the saved output bindings through the display catalog")
+            return self.plan_definition(replace(current, name=current.name if name is None else name))
         assembly = DisplayDefinition.build(
             current.name if name is None else name, ids,
             current.arrangement if arrangement is None else arrangement,
             current.offsets if offsets is None else offsets,
-            self._read_joint_map(ids) if changed else (current.joint_points, current.map_meta),
+            read_joint_map(self._manager, self.id, ids) if changed else (current.joint_points, current.map_meta),
         )
-        return DisplayEdit(assembly, self.members() if changed else None,
-                         changed or assembly.arrangement != current.arrangement or offsets is not None)
+        return self.plan_definition(assembly)
+
+    def save_edit(self, edit: DisplayEdit) -> None:
+        """Publish an edit only after the same registration has been persisted."""
+        was_live = self.live
+        self._manager._save_displays(edits={self: edit})
+        self.finish_edit(edit)
+        if self.live != was_live:
+            self._manager.publish_inventory("assembly", self._manager.assembly_states())
+        else:
+            self._on_runtime_change(self)
 
     def commit_edit(self, edit: DisplayEdit) -> None:
         """Swap the saved definition while preference writes are still excluded."""
         with self._geometry_lock:
+            if self.live != edit.definition.complete or (
+                edit.previous_members is not None and self.definition.output_map is not None
+            ):
+                self.binding_epoch += 1
             self.definition = edit.definition
             if edit.previous_members is not None:
                 self._calibration_revision += 1
@@ -1062,7 +1099,11 @@ class ManagedDisplay:
         if edit.previous_members is not None:
             self._stop_stream()
             self._release_display_leases([d for d in edit.previous_members if not d._closed])
-        if edit.rebuild:
+        if not self.live or (edit.previous_members is not None and self.definition.output_map is not None):
+            # Rebinding an explicit map never transfers an effect to replacement lights.
+            self._speech_override = None
+            self._restore_mode(self._manual_state)
+        elif edit.rebuild:
             self._rebuild_stream(sync_brightness=True)
 
     def _rebuild_stream(self, *, sync_brightness: bool = False) -> None:
@@ -1103,13 +1144,11 @@ class ManagedDisplay:
                 ):
                     raise ValueError("Display members must be registered strands")
                 cleaned_ids = list(dict.fromkeys(member_ids))
-            arr = self.arrangement if arrangement is None else str(arrangement).strip().lower()
-            if arr not in VALID_ARRANGEMENTS:
+            arr = None if arrangement is None else str(arrangement).strip().lower()
+            if arr is not None and arr not in VALID_ARRANGEMENTS:
                 raise ValueError(f"Invalid arrangement {arr!r}. Expected one of {VALID_ARRANGEMENTS}")
             edit = self.plan_edit(cleaned_ids, name=cleaned, arrangement=arr, offsets=offsets)
-            self._manager._save_displays(edits={self: edit})
-            self.finish_edit(edit)
-            self._on_runtime_change(self)
+            self.save_edit(edit)
             return self.to_dict()
 
     def get_map_info(self) -> dict[str, Any]:
@@ -1144,7 +1183,7 @@ class ManagedDisplay:
             "member_display_types": [d.display_type for d in devs],
             "strand_count": len(devs),
             "led_count": len(leds),
-            "razer_count": self._calibration_size(devs, len(self.member_ids)),
+            "razer_count": 0 if self.definition.output_map else _calibration_size(devs, len(self.member_ids)),
             **camera_metadata(self.definition.map_meta),
             "offsets": {key: list(value) for key, value in self.offsets.items()},
             "pending_captures": [
@@ -1193,7 +1232,7 @@ class ManagedDisplay:
         member_ids = list(assembly.device_ids)
         mood = speech_mood(self._speech_override) or ""
         capabilities = DeviceCapabilities.combined([d.capabilities for d in devs])
-        calibration_size = self._calibration_size(devs, len(member_ids))
+        calibration_size = 0 if assembly.output_map else _calibration_size(devs, len(member_ids))
         if capabilities and not calibration_size:
             capabilities = replace(capabilities, calibration_pixel_count=0, calibration_layout=None)
         any_reachable = any(d.reachable for d in devs)
@@ -1204,6 +1243,7 @@ class ManagedDisplay:
             "name": assembly.name,
             "display_id": self.display_id,
             "kind": "assembly",
+            "geometry_source": "outputs" if assembly.output_map else "devices",
             "capabilities": capabilities.to_dict() if capabilities else None,
             "member_ids": member_ids,
             "member_names": [d.name for d in devs],

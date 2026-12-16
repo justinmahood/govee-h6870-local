@@ -134,14 +134,16 @@ class RuntimeTarget:
     def __init__(self, engine: EngineRuntime, target: ManagedDevice | ManagedDisplay) -> None:
         self._engine = engine
         self._target = target
+        self._binding_epoch = target.binding_epoch if isinstance(target, ManagedDisplay) else None
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, RuntimeTarget):
             return NotImplemented
-        return self._engine is other._engine and self._target is other._target
+        return (self._engine is other._engine and self._target is other._target
+                and self._binding_epoch == other._binding_epoch)
 
     def __hash__(self) -> int:
-        return hash((self._engine, self._target))
+        return hash((self._engine, self._target, self._binding_epoch))
 
     @property
     def id(self) -> str:
@@ -159,6 +161,8 @@ class RuntimeTarget:
 
     def _check_registered(self, manager: DeviceManager) -> None:
         if isinstance(self._target, ManagedDisplay):
+            if not self._target.live or self._target.binding_epoch != self._binding_epoch:
+                raise KeyError(self.id)
             registered = manager.displays.get(self.display_id)
         else:
             registered = manager.devices.get(self.id)
@@ -468,8 +472,8 @@ class EngineRuntime:
     def display_target(self, display_id: str) -> RuntimeTarget:
         """Bind a control or calibration session to a live display registration.
 
-        Fixed point layouts and spaces use the revisioned playback API. They
-        must never silently select a member device for a raw hardware command.
+        Complete selections can control all their devices. Partial and unresolved
+        output maps remain in the catalog for preview and repair.
         """
         self.require_running()
         if not isinstance(display_id, str):
@@ -478,6 +482,8 @@ class EngineRuntime:
             target = self.manager.devices.get(display_id.removeprefix("device:"))
         else:
             target = self.manager.displays.get(display_id)
+            if target is not None and not target.live:
+                raise KeyError(display_id)
         if target is None:
             raise KeyError(display_id)
         return RuntimeTarget(self, target)

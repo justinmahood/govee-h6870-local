@@ -1,4 +1,4 @@
-"""One atomic catalog for fixed point layouts and live display assemblies."""
+"""One inventory of configured displays. Isolate the version 2 file format here."""
 
 from __future__ import annotations
 
@@ -86,11 +86,10 @@ def _validate_assemblies(assemblies: object) -> list[dict]:
 
 @dataclass(frozen=True, slots=True)
 class DisplayRecords:
-    fixed: list[dict]
-    assemblies: list[dict]
+    rows: list[dict]
 
     def __post_init__(self) -> None:
-        if {row["id"] for row in self.fixed}.intersection(row["id"] for row in self.assemblies):
+        if len({row["id"] for row in self.rows}) != len(self.rows):
             raise ValueError("Duplicate display ID")
 
     def allocate_id(self, suggested: str | None = None) -> str:
@@ -100,7 +99,7 @@ class DisplayRecords:
             or len(suggested) > 80 or not slugify_id(suggested)
         ):
             raise ValueError("Expected a printable ASCII display ID of at most 80 characters")
-        used = {row["id"] for row in (*self.fixed, *self.assemblies)}
+        used = {row["id"] for row in self.rows}
         if suggested is None:
             # Recreating a name must not recover an old space, pairing or camera map.
             key = uuid4().hex
@@ -137,24 +136,35 @@ class DisplayFile:
                 raise ValueError("Unknown display catalog format")
             fixed = [fixed_definition(row) for row in data["displays"]]
             validate_unique(fixed)
-            return DisplayRecords(fixed, _validate_assemblies(data.get("assemblies")))
+            settings = data.get("settings", {})
+            if not isinstance(settings, dict) or any(not isinstance(v, dict) for v in settings.values()):
+                raise ValueError("Expected display settings by ID")
+            rows = _validate_assemblies(data.get("assemblies"))
+            rows.extend({**row, "state": settings.get(row["id"], {})} for row in fixed)
+            return DisplayRecords(rows)
         except FileNotFoundError:
-            return DisplayRecords([], [])
+            return DisplayRecords([])
         except (ValueError, RecursionError) as exc:
             _LOGGER.warning("Cannot read %s: %s", self.path.name, exc)
             raise OSError(f"Cannot read {self.path.name}") from exc
 
-    def write(self, *, fixed: list[dict] | None = None, assemblies: list[dict] | None = None) -> None:
-        current = self.read()
-        if fixed is None:
-            next_fixed = current.fixed
-        else:
-            if not isinstance(fixed, list):
-                raise ValueError("Expected a list of displays")
-            next_fixed = [fixed_definition(row) for row in fixed]
-            validate_unique(next_fixed)
-        next_assemblies = current.assemblies if assemblies is None else _validate_assemblies(assemblies)
-        records = DisplayRecords(next_fixed, next_assemblies)
+    def write(self, rows: list[dict]) -> None:
+        """Use the deployed v2 envelope, including optional preferences by map ID."""
+        self.read()  # Never replace a corrupt or unknown file.
+        DisplayRecords(rows)
+        assemblies, fixed, settings = [], [], {}
+        for row in rows:
+            if "outputs" in row:
+                geometry = dict(row)
+                state = geometry.pop("state")
+                if not isinstance(state, dict):
+                    raise ValueError("Expected display settings")
+                settings[row["id"]] = state
+                fixed.append(fixed_definition(geometry))
+            else:
+                assemblies.append(row)
+        validate_unique(fixed)
         atomic_write_json(self.path, {
-            "version": 2, "displays": records.fixed, "assemblies": records.assemblies,
+            "version": 2, "displays": fixed, "assemblies": _validate_assemblies(assemblies),
+            **({"settings": settings} if settings else {}),
         })
