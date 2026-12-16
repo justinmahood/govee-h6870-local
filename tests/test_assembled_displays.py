@@ -1,4 +1,4 @@
-"""Phase 3 tests: Unified 500-LED 3D canvas groups, single-pass rendering, Designer & joint calibration."""
+"""Assembled displays, single-pass rendering, Designer and joint calibration."""
 
 from __future__ import annotations
 
@@ -157,7 +157,7 @@ class TestUnifiedSpatialAndAudio(unittest.TestCase):
             self.assertIn(name, STREAM_EFFECTS)
             builder = STREAM_EFFECTS[name]
 
-            # Works on both 250-LED single strand and 500-LED interleaved group
+            # Works on both 250-LED single strand and 500-LED interleaved display
             for pts in (cone, pts_500):
                 fn = builder(pts, lambda: 55.0, lambda: pal_a)
                 f1 = fn(0.05)
@@ -261,7 +261,7 @@ class TestUnifiedSpatialAndAudio(unittest.TestCase):
         self.assertNotEqual(mood_frames["cheerful"], mood_frames["sleepy"])
 
 
-class TestUnifiedGroupsServer(AioHTTPTestCase):
+class TestAssembledDisplayServer(AioHTTPTestCase):
     async def get_application(self):
         self._tmp = tempfile.TemporaryDirectory()
         self._data_dir = Path(self._tmp.name)
@@ -325,6 +325,26 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
             **body, "name": row["name"], "assembly": {**row["assembly"], **changes},
         })
 
+    async def test_retired_endpoints_and_commands_cannot_control_a_display(self):
+        ids = [d["id"] for d in (await (await self.client.get("/api/devices")).json())["devices"]]
+        pair = await self.create_display("Pair", ids)
+        self.assertEqual((await self.client.get("/api/groups")).status, 404)
+        command = {"brightness": 14}
+        stale = pair["local_id"]
+        response = await self.client.post(f"/api/groups/{stale}/command", json=command)
+        self.assertEqual(response.status, 404)
+        async with self.client.ws_connect("/ws") as ws:
+            snapshot = await ws.receive_json()
+            self.assertNotIn("groups", snapshot)
+            self.assertNotIn("devices", snapshot)
+            self.assertIn(pair["id"], [row["id"] for row in snapshot["live_displays"]])
+            await ws.send_json({"type": "group_command", "group_id": stale, "data": command})
+            self.assertEqual((await ws.receive_json(timeout=2))["type"], "error")
+            await ws.send_json({"type": "display_command", "display_id": "group:" + stale, "data": command})
+            self.assertEqual((await ws.receive_json(timeout=2))["type"], "error")
+        for client in self._mock_clients:
+            client.set_brightness.assert_not_called()
+
     async def test_invalid_light_commands_return_errors_without_writing(self) -> None:
         devices = (await (await self.client.get("/api/devices")).json())["devices"]
         ids = [d["id"] for d in devices]
@@ -353,7 +373,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         for client in self._mock_clients:
             client.set_brightness.assert_not_called()
 
-    async def test_group_command_reports_partial_failure_on_http_and_ws(self) -> None:
+    async def test_display_command_reports_partial_failure_on_http_and_ws(self) -> None:
         devices = (await (await self.client.get("/api/devices")).json())["devices"]
         left, right = [d["id"] for d in devices]
         gid = (await self.create_display("Pair", [left, right]))["id"]
@@ -405,7 +425,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
                         return
         self.fail("Expected a 287-pixel Designer frame")
 
-    async def test_unified_group_lifecycle_streaming_designer_and_joint_calibration(self) -> None:
+    async def test_unified_display_lifecycle_streaming_designer_and_joint_calibration(self) -> None:
         devs = (await (await self.client.get("/api/devices")).json())["devices"]
         self.assertEqual(len(devs), 2)
         d0, d1 = devs[0]["id"], devs[1]["id"]
@@ -544,12 +564,12 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         self.assertEqual(ropts.status, 200)
         self.assertIn("moods", await ropts.json())
 
-        # Turn off group
+        # Turn off display
         roff = await self.client.post(f"/api/displays/{gid}/live/command", json={"on": False})
         self.assertEqual(roff.status, 200)
         self.assertFalse((await roff.json())["display"]["on"])
 
-        # Designer WS streams 1500-byte (500-LED) frames for the unified group
+        # Designer WS streams 1500-byte (500-LED) frames for the unified display
         dws = await self.client.ws_connect("/ws/designer")
         await dws.send_json({"type": "config", "display_id": gid, "audio_mode": "beat_120", "paused": False})
         got_1500 = False
@@ -558,7 +578,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
             if isinstance(msg.data, (bytes, bytearray)) and len(msg.data) == 1500:
                 got_1500 = True
                 break
-        self.assertTrue(got_1500, "Expected 1500-byte binary RGB frame for 500-LED unified group")
+        self.assertTrue(got_1500, "Expected 1500-byte binary RGB frame for 500-LED unified display")
         await dws.close()
 
         # Joint 500-LED calibration pattern (matching UI flow: off+arm -> single -> release), capture, and solve
@@ -600,14 +620,14 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         self.assertEqual(solved["led_count"], 500)
         self.assertTrue((self._data_dir / "display_maps" / f"map_{gid.removeprefix('assembly:')}.json").is_file())
 
-        # DELETE group
+        # DELETE display
         rdel = await self.edit_display(gid)
         self.assertEqual(rdel.status, 200)
         self.assertEqual((await rdel.json())["displays"], [])
 
         await ws.close()
 
-    async def test_group_onboard_scenes_hex_colors_priorities_and_clean_delete(self) -> None:
+    async def test_display_onboard_scenes_hex_colors_priorities_and_clean_delete(self) -> None:
         devs = (await (await self.client.get("/api/devices")).json())["devices"]
         d0, d1 = devs[0]["id"], devs[1]["id"]
         gid = (await self.create_display("Left & Right", [d0, d1], "interleaved"))["id"]
@@ -650,13 +670,13 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         self.assertEqual(grp.mode, "stream")
         self.assertGreater(self._mock_clients[0].razer_colors.call_count, 0)
 
-        # 4. Higher-priority WLED AudioSync / Sendspin can preempt the group stream (prio 5) and resume on release
+        # 4. Higher-priority WLED AudioSync / Sendspin can preempt the display stream (prio 5) and resume on release
         claimed_wled = await asyncio.to_thread(mgr.push_display_audio, audio, "wled_audiosync", time.monotonic())
         self.assertEqual(claimed_wled, {d0, d1})
         self.assertEqual(grp.mode, "music")
         await asyncio.sleep(0.18)
         self.assertIsNotNone(grp._stream_thread)
-        self.assertTrue(grp._stream_thread.is_alive(), "Group stream worker should yield on preemption, not die")
+        self.assertTrue(grp._stream_thread.is_alive(), "Display stream worker should yield on preemption, not die")
         await asyncio.to_thread(mgr.release_source, "wled_audiosync")
         self.assertEqual(grp.mode, "stream")
         self.assertEqual(grp.effect, "3D: Rings")
@@ -676,7 +696,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
                 f.result()
         self.assertIn("n", json.loads(target_json.read_text(encoding="utf-8")))
 
-        # 6. Deleting an active group while Designer targets it stops stream first, leaves no leases,
+        # 6. Deleting an active display while Designer targets it stops stream first, leaves no leases,
         #    never raises RuntimeError on release, and never resurrects over WS
         ws = await self.client.ws_connect("/ws")
         await ws.receive_json()  # snapshot
@@ -707,7 +727,7 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
                 break
             if ev.get("type") == "live_display_update" and (ev.get("display") or {}).get("id") == gid:
                 seen_zombie = True
-        self.assertFalse(seen_zombie, "Deleted group resurrected via live_display_update")
+        self.assertFalse(seen_zombie, "Deleted display resurrected via live_display_update")
         await ws.close()
 
     async def test_ha_external_prefix_and_service_display_targeting(self) -> None:
@@ -772,8 +792,8 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
         fake_vol.Length = lambda **kw: kw
         fake_vol.ExactSequence = lambda x: x
 
-        # Build fake registries with a unified group device + entity
-        group_ha_dev = types.SimpleNamespace(
+        # Build fake registries with a unified display device + entity
+        display_ha_dev = types.SimpleNamespace(
             id="ha_dev_grp_1",
             identifiers={("govee_h6870", "assembly:tree")},
             area_id="living_room",
@@ -786,19 +806,19 @@ class TestUnifiedGroupsServer(AioHTTPTestCase):
             labels=set(),
         )
         fake_dr.async_get = lambda hass: types.SimpleNamespace(
-            devices={group_ha_dev.id: group_ha_dev, strand_ha_dev.id: strand_ha_dev},
-            async_get=lambda did: {group_ha_dev.id: group_ha_dev, strand_ha_dev.id: strand_ha_dev}.get(did),
+            devices={display_ha_dev.id: display_ha_dev, strand_ha_dev.id: strand_ha_dev},
+            async_get=lambda did: {display_ha_dev.id: display_ha_dev, strand_ha_dev.id: strand_ha_dev}.get(did),
         )
-        group_ent = types.SimpleNamespace(
+        display_ent = types.SimpleNamespace(
             entity_id="light.megatree",
-            device_id=group_ha_dev.id,
+            device_id=display_ha_dev.id,
             platform="govee_h6870",
             area_id="living_room",
             labels=set(),
         )
         fake_er.async_get = lambda hass: types.SimpleNamespace(
-            entities={group_ent.entity_id: group_ent},
-            async_get=lambda eid: {group_ent.entity_id: group_ent}.get(eid),
+            entities={display_ent.entity_id: display_ent},
+            async_get=lambda eid: {display_ent.entity_id: display_ent}.get(eid),
         )
 
         fake_ms = types.ModuleType("homeassistant.components.media_source")

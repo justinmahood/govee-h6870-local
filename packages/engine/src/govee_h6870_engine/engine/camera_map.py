@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Container
 from copy import deepcopy
 import math
 from pathlib import Path
@@ -20,9 +21,13 @@ class CalibrationConflictError(ValueError):
     """The target layout or current control lease prevents calibration."""
 
 
-def import_display_map(directory: Path, local_id: str) -> None:
+def import_display_map(directory: Path, local_id: str, device_ids: Container[str]) -> None:
     """Move a previous installation's camera map and replay into the display directory."""
-    source = directory / f"map_group_{local_id}.json"
+    # The former map prefix is now also valid in a physical device ID.
+    old_id = "group_" + local_id
+    if old_id in device_ids:
+        return
+    source = directory / f"map_{old_id}.json"
     target = directory / "display_maps" / f"map_{local_id}.json"
     for old, new in ((source, target), (replay_path(source), replay_path(target))):
         if old.is_file() and not new.exists():

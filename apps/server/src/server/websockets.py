@@ -20,12 +20,19 @@ from .catalog import catalog_fields
 _LOGGER = logging.getLogger("h6870.server")
 
 
+def _unknown_target_field(payload: dict[str, Any]) -> bool:
+    # Never route a stale client's selection to a previous or default light.
+    return any(key.endswith("_id") and key not in ("display_id", "device_id") for key in payload)
+
+
 def _designer_changes(runtime: EngineRuntime, payload: dict[str, Any]) -> dict[str, Any]:
     changes = {key: payload[key] for key in ("preset", "audio_mode", "bpm", "manual", "paused", "speed")
                if key in payload}
     if "send_to_tree" in payload:
         changes["live_output"] = payload["send_to_tree"]
-    if "display_id" in payload:
+    if _unknown_target_field(payload):
+        changes["target"] = None
+    elif "display_id" in payload:
         try:
             changes["target"] = runtime.display_target(payload["display_id"])
         except KeyError:
@@ -231,6 +238,8 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
                                     reference=payload.get("reference"), height_m=payload.get("height_m"), slot_ms=slot_ms,
                                 )
                             else:
+                                if _unknown_target_field(payload):
+                                    raise KeyError("Unknown scan target")
                                 if "display_id" in payload:
                                     target = runtime.display_target(payload["display_id"])
                                 else:

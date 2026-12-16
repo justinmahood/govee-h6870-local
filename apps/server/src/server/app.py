@@ -84,20 +84,20 @@ def _registration_error(message: str, exc: OSError) -> web.Response:
     return web.json_response({"error": message}, status=502)
 
 
-async def _inventory_response(target: RuntimeTarget, kind: str, *, created: bool = False) -> web.Response:
+async def _device_response(target: RuntimeTarget, *, created: bool = False) -> web.Response:
     # The write already succeeded. Distinguish a lost follow-up read from
     # rejecting the original request, so clients know to refresh before retrying.
     try:
         rows = await target.inventory()
     except KeyError:
         when = "during registration" if created else "after update"
-        return web.json_response({"error": f"{kind.title()} removed {when}"}, status=404)
+        return web.json_response({"error": f"Device removed {when}"}, status=404)
     except EngineNotRunningError:
         return web.json_response(
-            {"error": f"{kind.title()} saved before shutdown. Refresh the inventory after restart."}, status=503,
+            {"error": "Device saved before shutdown. Refresh the inventory after restart."}, status=503,
         )
     current = next(row for row in rows if row["id"] == target.id)
-    return web.json_response({kind: current, kind + "s": rows})
+    return web.json_response({"device": current, "devices": rows})
 
 
 async def _command_body(request: web.Request) -> Any:
@@ -264,7 +264,7 @@ def create_app(
             return web.json_response({"error": str(exc)}, status=400)
         except OSError as exc:
             return _registration_error("Could not open or save device", exc)
-        return await _inventory_response(target, "device", created=True)
+        return await _device_response(target, created=True)
 
     async def handle_virtual_frame(req: web.Request) -> web.Response:
         try:
@@ -330,7 +330,7 @@ def create_app(
             return web.json_response({"error": f"Unknown device {target_id}"}, status=404)
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
-        return await _inventory_response(target, "device")
+        return await _device_response(target)
 
     async def handle_reorder_devices(req: web.Request) -> web.Response:
         try:

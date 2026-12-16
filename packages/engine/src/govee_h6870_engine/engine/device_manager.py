@@ -1979,8 +1979,7 @@ class DeviceManager:
             members = list(dict.fromkeys(m for m in row[membership] if isinstance(m, str) and m))
             if not members:
                 continue
-            if "group_" + gid not in self.devices:
-                import_display_map(self.data_dir, gid)
+            import_display_map(self.data_dir, gid, self.devices)
             display = ManagedDisplay(
                 gid,
                 name,

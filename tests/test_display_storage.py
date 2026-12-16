@@ -32,6 +32,16 @@ class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):
         self.original = json.dumps({"version": 1, "displays": [self.fixed]}, indent=4)
         self.path.write_text(self.original)
 
+    async def test_assembly_import_leaves_a_device_map_with_the_former_prefix_alone(self):
+        self.config.devices.append({"driver": "virtual", "device_id": "group_pine", "pixel_count": 3})
+        path = self.root / "map_group_pine.json"
+        path.write_text('{"device_id":"group_pine"}')
+        async with EngineRuntime(self.config) as rt:
+            self.assertIn("device:group_pine", rt.live_displays)
+            self.assertIn("assembly:pine", rt.live_displays)
+            self.assertEqual(path.read_text(), '{"device_id":"group_pine"}')
+            self.assertFalse((self.root / "display_maps" / "map_pine.json").exists())
+
     async def test_import_space_members_and_placements_together(self):
         path = self.root / "spaces.json"
         row = {"id": "c" * 32, "name": "Yard", "display_ids": ["group:pine", self.fixed["id"]],
