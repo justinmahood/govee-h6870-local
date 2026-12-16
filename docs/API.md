@@ -236,6 +236,26 @@ For a multi-display Stop, send a nonempty list to `POST /api/control/stop`. A ma
 
 The response has one `results` entry per distinct pair in request order. Each entry echoes both fields and sets `status` to `stopped`, `stale` or `failed`. A missing or replaced run or a conflict produces `stale`. Check for failed restorations even on HTTP 200. Incomplete display writes include the member outcomes. Use the session-specific playback endpoint for a space or temporary selection.
 
+### Reclaim an external destination
+
+For an active named Sendspin destination or a DDP/Art-Net output, read the exact owner's `control` from the live display, `GET /api/info` → `external_controls`, or the destination's `playback.control` in `GET /api/sendspin/targets`. Offer **Take control** only when `actions` includes `take_control`. A member of a larger destination points to the owner. Show the entire scope before acting on a space.
+
+Send `POST /api/control/take` with all three fields from that observation.
+
+```json
+{
+  "target_id": "display:tree",
+  "control_session_id": "<control_session_id>",
+  "if_control": "<guard>"
+}
+```
+
+The Python equivalent is `await engine.take_control(target_id, control_session_id=session, if_control=guard)`. A malformed body returns 400. A stale owner, alias, session or guard returns 409. Refresh the view and require a new user action before trying again.
+
+The response includes `operation_id`, `target_id`, `control_session_id`, `local` and `departure`. Local reclaim drains the interrupted writers first. `local` is `reclaimed` on success or `degraded` with an error if the named destination could not restore a member. A remote leave gets up to two seconds. A successful send with no proof of departure returns `unconfirmed`. A one-way input returns `not_applicable` and stays suppressed until three seconds pass without valid traffic on that output. A remote failure leaves local control intact.
+
+Direct sessions keep their original playback IDs. Look for `suspended_device_ids` in playback status. A fully interrupted playing session reports `suspended`. A partial interruption leaves the other outputs playing. Direct Stop by playback ID cancels the return without stopping the external writer.
+
 ### Incomplete writes and delayed state
 
 Manual member writes on assembled displays and revisioned display or space selections share one three-second budget per group. Direct display Stop also bounds its member restoration. On HTTP 502, inspect `members.succeeded`, `members.failed` and `members.skipped`. Skipped includes queued work cancelled before it started. A running call can still change a light after the response.

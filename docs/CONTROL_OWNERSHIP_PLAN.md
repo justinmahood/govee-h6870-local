@@ -10,7 +10,7 @@ The [current stack](images/wavefront-stack.svg) shows the journey from clients t
 
 [![Current and proposed component paths inside the Wavefront engine](images/control-ownership.svg)](images/control-ownership.svg)
 
-At the baseline, a fresh Spin from Home Assistant (HA) could start a display worker, while Play in Control used `SpacePlayback`. M1 keeps both renderers and puts [one control coordinator](../packages/engine/src/wavefront_engine/engine/control.py) above them. It records the owner even if a strand is unreachable. The [M2 checkpoint](#m2-implementation-checkpoint) shares frame sampling and scheduling under that coordinator. The [M3 checkpoint](#m3-implementation-checkpoint) adds timed programs and audio bindings to the same player.
+At the baseline, a fresh Spin from Home Assistant (HA) could start a display worker, while Play in Control used `SpacePlayback`. M1 keeps both renderers and puts [one control coordinator](../packages/engine/src/wavefront_engine/engine/control.py) above them. It records the owner even if a strand is unreachable. The [M2 checkpoint](#m2-implementation-checkpoint) shares frame sampling and scheduling under that coordinator. The [M3 checkpoint](#m3-implementation-checkpoint) adds timed programs and audio bindings to the same player. The [M4 checkpoint](#m4-implementation-checkpoint) covers external takeover and reclaim.
 
 Read the right side in two steps. First the engine authorizes a direct command or external session. Then it selects an execution path. Wavefront executes a program using any bound inputs, xLights supplies finished RGB frames, and device firmware runs native scenes. Only the first path needs the Wavefront playback clock. Every physical write needs current permission. The diagram omits readback, inventory publication and temporary calibration work.
 
@@ -153,6 +153,24 @@ On 16 December 2026, took a Wavefront-only backup, preserved the M2 source bundl
 All measured runs reported zero delivery errors. The numbers measure driver delivery and API response times. Visual alignment was not measured. The test used a real WLED receiver with generated input and a connected but idle Sendspin client. No speakers, playback groups or Music Assistant memberships were changed. The [M4 checks](#7-external-sessions-and-take-control) still need active music, interruption and confirmed departure.
 
 **Restoration.** Resumed the original coordinated Spin with speed 50 and the Default palette. Ten samples over 180 seconds matched the starting readbacks on all 13 reachable devices. Both Hue accents supplied fresh readings at each check. Each tree strand reached 5,696 frames with zero delivery errors. The final comparison found unchanged layouts, placements, presets, sync permissions and destination settings, with three enabled destinations connected and idle. The M3 app remains on automatic startup.
+
+### M4 implementation checkpoint
+
+The [M3 draft](https://github.com/justinmahood/wavefront/pull/223) is based on the M2 branch. Work on `codex/m4-external-control` starts at `dc9e7db`. This checkpoint covers the engine, adapters and local clients. The running installation remains on M3.
+
+The [coordinator](../packages/engine/src/wavefront_engine/engine/control.py) now indexes two things for each physical registration. A direct run records what can resume. The external session records who currently controls delivery. A named destination can cover several outputs. Each active DDP or Art-Net range belongs to one device. A passive audio feed carries no permission to take control.
+
+| Trial | Local observation |
+|---|---|
+| [Interrupted show](../tests/test_program_playback.py) | Before the change the direct player reported `Control changed on upper` and failed. The new test lends all 517 pixels to a named room at 11 seconds. At 16 seconds it verifies the original playback ID, six seconds of Wave, the edited brightness and no intermediate solid write. Stopping or reaching 30 seconds under the borrower prevents resumption and restores each device once on release. |
+| [Admission and recovery](../tests/test_music_targets.py) | A room with a blocked member leaves an existing Tree session running. A failed first write on Spot releases the other outputs. Direct Rings, armed Bass Pulse, an audio gap and a dual-purpose preset exercise separate controller and input lifetimes. |
+| [Group interaction](../tests/test_sendspin_targets.py) | A fake Music Assistant connection drives the real bridge clock and server. Duplicate reclaim coalesces. Old guards, queued frames and reconnect replay cannot take control back. A changed group prevents a delayed leave. The installed client wire test checks the leave message separately. |
+| [Raw input](../tests/test_program_playback.py) | Upper yields to finished RGB while Lower advances. After reclaim, seven seconds of valid suppressed packets do no work on the light. A new update after three idle seconds receives a new session. A separate test sends 501 asymmetric samples in Spot-first order through the route compiler without binding a renderer. |
+| [Clients](API.md#reclaim-an-external-destination) | Home and Advanced use the observed action and guard. HA requires a single exact target. WLED Solid, effect and color writes cannot implicitly reclaim a named destination. |
+
+**Local verification.** The full application run passed 1,229 tests and 3,000 subtests. The additional 501-sample routing trial passed separately. The isolated Home Assistant suite passed 33 tests and the Node suite passed 29. Package checks built and installed the engine, bridge variants and application. The arbitration tests caught a regression when Sendspin took over from DDP. Preserving the original DDP deadline allows a still-valid range to return on a policy change without extending its lifetime.
+
+**Still open before M4 acceptance.** Exercise an isolated Music Assistant destination with a real speaker group. Verify departure, sustained speaker playback, reselection, restart and restoration on the installation. The adapter reports an unconfirmed remote outcome when it can only prove the send. Extend interval suppression to the legacy automatic audio subscriptions and finish the temporary tool trials in steps 7c and 8. Record physical observations separately from loopback results.
 
 ### First implementation check
 

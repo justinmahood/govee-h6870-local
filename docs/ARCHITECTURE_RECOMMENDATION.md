@@ -1,6 +1,6 @@
 # Stable abstractions for Wavefront
 
-**Phase 1 recommendation · 16 December 2026 · Baseline at `e069409` · [Progress through M3](CONTROL_OWNERSHIP_PLAN.md#m3-implementation-checkpoint)**
+**Phase 1 recommendation · 16 December 2026 · Baseline at `e069409` · [M4 progress](CONTROL_OWNERSHIP_PLAN.md#m4-implementation-checkpoint)**
 
 [Product model](#the-product-model) · [Take control](#who-controls-the-tree) · [Code evidence](#what-the-code-tells-us) · [Engine contracts](#three-contracts-to-stabilize) · [Milestones](#delivery-plan) · [Proving exercises](#three-proving-exercises) · [Exit criteria](#when-to-stop-rearchitecting)
 
@@ -29,7 +29,7 @@ Make that the visible rule for enabled destinations. Keep the current headless e
 | xLights streams pixels over DDP | External session inferred by the bridge | xLights | Finished RGB frames |
 | I select a supported onboard scene | Direct command from a client | Device firmware | A scene selection and settings |
 
-[Direct playback](API.md#direct-audio-inputs) now accepts separate effect and input choices. The timed show is an internal fixture. Music Assistant group reclaim and interruption are M4 goals. A direct command survives the client closing. An external controller retains an ongoing relationship with the target. A microphone or a passive Sendspin feed can influence the colors without requesting that relationship.
+[Direct playback](API.md#direct-audio-inputs) now accepts separate effect and input choices. The timed show is an internal fixture. M4 adds local reclaim and interruption tests. Live group departure still needs verification. A direct command survives the client closing. An external controller retains an ongoing relationship with the target. A microphone or a passive Sendspin feed can influence the colors without requesting that relationship.
 
 ### What belongs in the product
 
@@ -96,7 +96,7 @@ For Sendspin, implement departure with [`client/leave` in the protocol specifica
 ### Rendering and control are already partly separable
 
 - [Candy Cane Vortex](../packages/rendering/src/rendering/composer.py#L984) is tagged `both`. I ran its [composed renderer](../packages/rendering/src/rendering/composer.py#L514) for 90 ticks on 500 virtual points. With no audio it matched a silent reference. During the middle second bass changed all 500 samples by tick 60. After audio stopped it retained its accumulated phase. A neutral fallback matched supplying no audio throughout the quiet intervals. This was a renderer experiment.
-- At the baseline `audio_source` selected both the renderer and control behavior. In M3 [effect binding](../packages/engine/src/wavefront_engine/engine/spaces.py) defines the renderer and its audio requirement. [Playback admission](../packages/engine/src/wavefront_engine/engine/playback.py) validates the chosen provider separately. A direct request can play the preset with or without audio. The Music Assistant destination picker still uses the spatial visualizer list.
+- At the baseline `audio_source` selected both the renderer and control behavior. In M3 [effect binding](../packages/engine/src/wavefront_engine/engine/spaces.py) defines the renderer and its audio requirement. [Playback admission](../packages/engine/src/wavefront_engine/engine/playback.py) validates the chosen provider separately. A direct request can play the preset with or without audio. The M4 destination picker also offers animations such as Rings and dual-purpose Designer presets.
 - [Named listeners](../packages/bridges/src/wavefront_bridges/music_targets.py#L103) bind individual destinations. [TargetAudioInput.push](../packages/engine/src/wavefront_engine/engine/target_audio.py#L125) currently claims control when a playing sample arrives. [The bridge](../packages/bridges/src/wavefront_bridges/sendspin.py#L363) observes group pauses and stops. It infers activity from incoming frames and has no outbound leave action today. Keep that inference in the adapter.
 - [External RGB delivery](../packages/bridges/src/wavefront_bridges/ddp.py#L97) already supplies finished frames. [Native scenes](../packages/engine/src/wavefront_engine/engine/device_manager.py#L828) call the driver. Both need the same permission checks as a Wavefront effect, with their own execution paths.
 

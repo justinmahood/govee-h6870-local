@@ -49,7 +49,7 @@ Choose **Setup → Add lights → Virtual RGB**. If the Hue picker opens, choose
 
 **Control** also follows effects started from Home Assistant. The status by the display name shows what is running while you preview another effect. Other clients can change the running effect without discarding your unapplied preview. To switch from a direct effect to Wave, stop the direct effect first.
 
-Power and brightness act immediately. When only some lights are on, tapping power turns them all on. **Avg. brightness** shows the mean across devices. Release the slider to set a common level. **Color → Set color** takes manual control of the selected lights.
+Power and brightness act immediately. When only some lights are on, tapping power turns them all on. **Avg. brightness** shows the mean across devices. Release the slider to set a common level. If a music destination or pixel sender owns the lights, use **Take control** before setting a color.
 
 ### Save a look
 
@@ -193,6 +193,10 @@ Choose **Music** to try a visualizer with a sample beat. Music Assistant uses Se
 5. Start music on that speaker. Check for **Playing** under **Setup → Music Assistant**. You can close the browser or change the effect while music plays. Pausing or stopping the group releases the lights.
 
 A space takes priority over its member displays. Unrelated displays can play independently. Automatic music needs every output on each participating device. An exact copy of a tree keeps its original positions. Choose the original to follow future scans. Renaming a destination keeps its pairing. Hiding it disconnects the client and keeps its settings and identity.
+
+A linked speaker can also run an effect like **Rings** that needs no audio. Choosing the destination gives Music Assistant control. Dimming or changing its effect keeps it connected. When music ends, an interrupted animation resumes at its current time if it is still running.
+
+To switch back yourself, open the destination in Control and choose **Take control**. If a space owns the lights, open that space first. Wavefront releases the lights locally and asks Music Assistant to remove just that destination. If the app cannot confirm departure, check the group in Music Assistant. You can still control the lights locally.
 
 ### Use the original whole-engine connection
 

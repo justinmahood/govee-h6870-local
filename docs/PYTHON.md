@@ -341,6 +341,20 @@ Call `engine.audio_providers()` for registered feeds and producer availability. 
 
 For independent producers, get target IDs from `await engine.music_catalog()`. Use `async with engine.target_audio_input(target_id, effect="Bass Pulse") as channel` and `await channel.push(audio)` for each live sample. Call `await channel.release()` when playback stops. The application server reserves inputs for published Music Assistant displays. Avoid opening a second producer on the same target.
 
+For a producer with explicit activity boundaries, use `session = await channel.begin(leave=leave)` on a genuine start. If admitted, call `channel.feed(session, audio)` with each live sample and `await channel.release(session)` at the end. Audio levels may be zero. The optional async `leave` callback belongs to this interval and should verify that the observed connection and group still match before sending anything. Return true only when departure is confirmed. The callback runs on the producer loop after local delivery drains.
+
+To reclaim an exact destination, capture an entry from `(await engine.snapshot())["external_controls"]` when the user chooses it. Keep that observed entry until the action completes.
+
+```python
+result = await engine.take_control(
+    owner["owner_target_id"],
+    control_session_id=owner["control_session_id"],
+    if_control=owner["guard"],
+)
+```
+
+Check [local and remote results](API.md#reclaim-an-external-destination) separately. A stale action raises `LayoutConflictError`. For a one-way pixel input the action affects a single physical registration. Incoming frames on that registration stay suppressed until the sender is idle for three seconds.
+
 For the older whole-engine Live Sync mode, arm one display or a saved space with `audio_source="sendspin"`. A single producer supplies this shared input. If a Sendspin bridge is already running, use its channel and omit the `audio_input` block below. Insert this after [saving the space](#save-a-space) to supply a test beat through the same public interface.
 
 ```python

@@ -291,14 +291,14 @@ Each strand's [FrameArbiter](../packages/engine/src/wavefront_engine/engine/arbi
 
 | Live Sync Priority | Eligible automatic sources, highest first |
 | --- | --- |
-| `sendspin` (H6870 and virtual default) | Armed selection (23), published destination (22), whole-engine Sendspin (20), DDP/Art-Net (12), WLED AudioSync (10) |
-| `sendspin_targets` (Hue default) | Manually armed Sendspin selections (23), published displays and spaces (22) |
+| `sendspin` (H6870 and virtual default) | Published destination (23), armed selection (22), whole-engine Sendspin (20), DDP/Art-Net (12), WLED AudioSync (10) |
+| `sendspin_targets` (Hue default) | Published displays and spaces (23), manually armed Sendspin selections (22) |
 | `wled_ddp` | DDP/Art-Net (15), WLED AudioSync (10) |
 | `off` | None |
 
 Sendspin and WLED AudioSync renew 2.5-second leases and DDP/Art-Net renews a 3-second lease. DDP/Art-Net always targets strands directly. A display can render music only where both the display and the strand allow that input. Display `off` disables unified music for that display alone. Strand `off` blocks all automatic inputs, including music from every display.
 
-Each [audio input](PYTHON.md#supply-live-audio) routes one sample at a time. [Spatial music](PYTHON.md#coordinate-music-across-displays) uses priority 22 for published music destinations and 23 for a manually armed Sendspin selection. A display or space receives a separate Sendspin connection and renderer. The engine lets a space suspend its member displays, which resume on their next live sample after release. Equal-priority destinations sharing a device wait for their turn. Device policy still applies. Music on an assembled display adds one point (21). Speech retains priority over both. Ordinary displays process remaining outputs in registry order, keeping the original sample positions of skipped members. Unclaimed devices can render individually. An existing equal-priority lease wins a tie.
+Each [audio input](PYTHON.md#supply-live-audio) routes one sample at a time. [Spatial music](PYTHON.md#coordinate-music-across-displays) uses priority 23 for published music destinations and 22 for a manually armed Sendspin selection. A display or space receives a separate Sendspin connection and renderer. The engine lets a space suspend its member displays, which resume on their next live sample after release. Equal-priority destinations sharing a device wait for their turn. Device policy still applies. Music on an assembled display adds one point (21). Speech retains priority over both. Ordinary displays process remaining outputs in registry order, keeping the original sample positions of skipped members. Unclaimed devices can render individually. An existing equal-priority lease wins a tie.
 
 For automatic music, [LiveSession](../packages/engine/src/wavefront_engine/engine/delivery.py) waits for the first delivery decision on each member so an eligible individual light can take a declined slice. A slow first connection can delay that routing call. Once admitted, writers pull the current frame independently. Each tick consumes pending peak and downbeat values once. Release, expiry, manual control and speech transitions invalidate the affected writer. A late cleanup checks the exact output instance so it cannot release a replacement with the same input name. Failed writes retry after 50 and 100 ms. An exhausted writer releases its output and can try a fresh admission on a later input.
 
