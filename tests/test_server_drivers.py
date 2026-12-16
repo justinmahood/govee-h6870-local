@@ -10,6 +10,7 @@ from unittest.mock import Mock, patch
 
 from aiohttp.test_utils import TestClient, TestServer
 
+from govee_h6870.engine.inventory import read_inventory
 from govee_h6870.engine import DriverOption, DriverRegistry, EngineConfig, parse_cli_args
 from govee_h6870.outputs import VirtualDriver
 from govee_h6870.server import KEY_OPTIONS, KEY_RUNTIME, create_app
@@ -68,7 +69,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             await app[KEY_RUNTIME].start()
         factory.assert_not_called()
         self.lan.assert_not_called()
-        self.assertFalse((self.config.data_dir / "devices.json").exists())
+        self.assertFalse((self.config.data_dir / "inventory.sqlite3").exists())
 
     def client(self):
         return TestClient(TestServer(create_app(self.config, drivers=self.registry)))
@@ -86,7 +87,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                             {"device_ids": ["a"], "offsets": {"a": [1, 2, True]}}):
                 with self.subTest(invalid=invalid):
                     self.assertEqual((await client.post(path, json={**request, "assembly": invalid})).status, 400)
-            with patch("govee_h6870.engine.display_storage.atomic_write_json", side_effect=OSError("full")):
+            with patch("govee_h6870.engine.inventory.InventoryStore.save", side_effect=OSError("full")):
                 self.assertEqual((await client.post(path, json=request)).status, 500)
             self.assertEqual(await (await client.get(path)).json(), initial)
             created = await client.post(path, json=request)
@@ -260,7 +261,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                             {"id": "device:desk"}, {"extra": True}):
                 with self.subTest(invalid=invalid):
                     self.assertEqual((await client.post(path, json={**request, **invalid})).status, 400)
-            with (patch("govee_h6870.engine.display_storage.atomic_write_json", side_effect=OSError("private path")),
+            with (patch("govee_h6870.engine.inventory.InventoryStore.save", side_effect=OSError("private path")),
                   self.assertLogs("h6870.server", level="WARNING") as logs):
                 failure = await client.post(path, json=request)
                 self.assertEqual(failure.status, 500)
@@ -308,7 +309,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                             {"display_ids": [ids[0], "ghost"]}, {"unexpected": True}):
                 with self.subTest(invalid=invalid):
                     self.assertEqual((await client.post(path, json={**values, **invalid})).status, 400)
-            with patch("govee_h6870.engine.spaces.atomic_write_json", side_effect=OSError("private path")):
+            with patch("govee_h6870.engine.inventory.InventoryStore.save", side_effect=OSError("private path")):
                 failed = await client.post(path, json=values)
                 self.assertEqual(failed.status, 500)
                 self.assertNotIn("private path", await failed.text())
@@ -505,7 +506,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             for bad in (dict(pulse, origin_id="missing"), dict(pulse, origin_id=None),
                         dict(pulse, effect="Album Pulse"), dict(draft, origin_id=ids[0])):
                 self.assertEqual((await client.post(url, json=bad)).status, 400)
-            self.assertFalse((self.config.data_dir / "spaces.json").exists())
+            self.assertEqual(read_inventory(self.config.data_dir).spaces, [])
             for bad in (dict(draft, space_id="fake"), dict(draft, revision=None), dict(draft, effect="unknown")):
                 self.assertEqual((await client.post(url, json=bad)).status, 400)
             saved = await (await client.post("/api/spaces", json=dict(draft, name="Holiday lights"))).json()
@@ -604,25 +605,19 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                 stopped = await client.delete(url, json={"session_id": active["session_id"]})
                 self.assertEqual((await stopped.json())["state"], "stopped")
 
-    async def test_bad_space_file_is_isolated_from_displays(self):
-        path = self.config.data_dir / "spaces.json"
-        path.write_text('{"version":2,"spaces":[]}')
-        async with self.client() as client:
-            self.assertEqual((await client.get("/api/displays")).status, 200)
-            self.assertEqual((await client.get("/api/spaces")).status, 500)
-            self.assertEqual((await client.post("/api/spaces", json={})).status, 500)
-        self.assertEqual(path.read_text(), '{"version":2,"spaces":[]}')
-
-    async def test_bad_display_file_does_not_block_devices_or_get_overwritten(self):
-        path = self.config.data_dir / "displays.json"
-        for payload in ("corrupt", json.dumps({"version": True, "displays": []})):
-            path.write_text(payload)
-            async with self.client() as client:
-                self.assertEqual((await client.get("/api/info")).status, 200)
-                with self.assertLogs("h6870.server", level="WARNING"):
-                    self.assertEqual((await client.get("/api/displays")).status, 500)
-                self.assertEqual((await client.post("/api/displays", json={"revision": "old"})).status, 500)
-            self.assertEqual(path.read_text(), payload)
+    async def test_invalid_import_prevents_partial_app_start_and_preserves_sources(self):
+        for name, payload in (("spaces.json", '{"version":2,"spaces":[]}'),
+                              ("displays.json", "corrupt"),
+                              ("displays.json", json.dumps({"version": True, "displays": []}))):
+            with self.subTest(name=name, payload=payload):
+                path = self.config.data_dir / name
+                path.write_text(payload)
+                app = create_app(self.config, drivers=self.registry)
+                with self.assertRaisesRegex(ValueError, name):
+                    await app[KEY_RUNTIME].start()
+                self.assertEqual(path.read_text(), payload)
+                self.assertFalse((self.config.data_dir / "inventory.sqlite3").exists())
+                path.unlink()
 
     async def test_display_preview_conflict_layout_errors_and_shutdown_503(self):
         from govee_h6870.engine import DisplayLayout
@@ -695,7 +690,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                 await server.close()
             close.assert_called_once()
         self.assertFalse(app[KEY_RUNTIME].running)
-        self.assertFalse((self.config.data_dir / "devices.json").exists())
+        self.assertEqual(read_inventory(self.config.data_dir).devices, [])
 
     def test_builtin_selection_precedence_and_invalid_values(self):
         path = self.config.data_dir / "options.json"
@@ -734,7 +729,7 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await (await client.post("/api/discover")).json(), {"devices": []})
             demo = {"driver": "virtual", "pixel_count": 3}
             self.assertEqual((await client.post("/api/devices", json=demo)).status, 200)
-        inventory = self.config.data_dir / "devices.json"
+        inventory = self.config.data_dir / "inventory.sqlite3"
         saved = inventory.read_bytes()
         with self.assertRaisesRegex(ValueError, "Unknown device driver"):
             await create_app(raw)[KEY_RUNTIME].start()

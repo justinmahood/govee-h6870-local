@@ -145,6 +145,13 @@ class InventoryStore:
         """Replace just the supplied collections together. An empty list clears one."""
         revision = uuid4().hex
         with self._lock:
+            if self._revision is None:
+                # Low-level DeviceManager callers may register directly in a
+                # fresh directory. Never bypass startup for saved catalogs.
+                if any((self.path.parent / f"{kind}.json").exists() for kind in _KEYS):
+                    raise OSError("Initialize the saved inventory before editing.")
+                self._revision = _create(self.path, Inventory(devices or [], displays or [], spaces or []))
+                return
             with _transaction(self.path, write=True) as db:
                 if _revision(db) != self._revision:
                     raise OSError("Inventory changed in another engine. Restart before editing.")

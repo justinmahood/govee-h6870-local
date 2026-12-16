@@ -8,6 +8,7 @@ import threading
 import unittest
 from unittest.mock import patch
 
+from govee_h6870.engine.inventory import read_inventory
 from govee_h6870.engine import EngineConfig, EngineRuntime
 from govee_h6870.engine.display_runtime import ManagedDisplay
 
@@ -314,7 +315,7 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
             with self.assertRaisesRegex(KeyError, "shelf"):
                 await create
             self.assertEqual(set(engine.live_displays), {"device:" + key for key in engine.devices})
-            self.assertFalse((self.config.data_dir / "displays.json").exists())
+            self.assertEqual(read_inventory(self.config.data_dir).displays, [])
 
     async def test_pending_edits_cannot_reach_a_reused_id(self):
         async with self.engine as engine:
@@ -382,7 +383,7 @@ class TestEngineRuntime(unittest.IsolatedAsyncioTestCase):
 
             with (
                 patch.object(ManagedDisplay, "close", record),
-                patch("govee_h6870.engine.display_storage.atomic_write_json", side_effect=OSError("full")),
+                patch("govee_h6870.engine.inventory.InventoryStore.save", side_effect=OSError("full")),
                 self.assertRaisesRegex(OSError, "full"),
             ):
                 await engine.assemble_display(name="Room", member_ids=["desk"])

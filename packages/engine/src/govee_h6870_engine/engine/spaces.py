@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
-import json
+import logging
 import re
 from typing import Any
 from uuid import uuid4
@@ -13,7 +13,6 @@ from ..rendering.audio import SpatialMusicRenderer
 from ..rendering.composer import EffectPreset, SyntheticAudioGenerator
 from ..rendering.geometry import SpaceTransform
 from .animations import Animation, EffectStyle
-from .config import atomic_write_json
 from .displays import (
     WAVE, DisplayPlan, DisplayStore, catalog_digest, compile_plan, preview_clip,
     display_definitions, resolve_displays,
@@ -140,8 +139,17 @@ def _definition(raw: dict) -> dict:
     return {"id": key, "name": name.strip(), **_selection(raw)}
 
 
+def space_records(rows: list[dict]) -> list[dict]:
+    if not isinstance(rows, list):
+        raise ValueError("Expected a list of spaces")
+    result = [_definition(row) for row in rows]
+    if len({row["id"] for row in result}) != len(result):
+        raise ValueError("Duplicate space ID")
+    return result
+
+
 def _status(catalog: dict, row: dict) -> dict:
-    # Missing members stay in the file. Never silently drop them or match by name.
+    # Keep missing members for repair. Never silently drop them or match by name.
     try:
         resolve_displays(catalog, row["display_ids"])
     except KeyError:
@@ -156,23 +164,11 @@ class SpaceStore:
 
     def __init__(self, displays: DisplayStore) -> None:
         self.displays = displays
-        self.path = displays.manager.data_dir / "spaces.json"
         self._generation = uuid4().hex
 
     def _read(self) -> list[dict]:
-        try:
-            data = json.loads(self.path.read_bytes())
-            if (not isinstance(data, dict) or data.keys() != {"version", "spaces"}
-                    or type(data["version"]) is not int or data["version"] != 1 or not isinstance(data["spaces"], list)):
-                raise ValueError("Invalid space catalog")
-            rows = [_definition(row) for row in data["spaces"]]
-            if len({row["id"] for row in rows}) != len(rows):
-                raise ValueError("Duplicate space ID")
-            return rows
-        except FileNotFoundError:
-            return []
-        except (ValueError, RecursionError) as exc:
-            raise OSError("Cannot read spaces.json") from exc
+        # Catalog clients and edit proposals own detached copies.
+        return deepcopy(self.displays.manager.space_rows)
 
     def _revision(self, catalog: dict, rows: list[dict]) -> str:
         return catalog_digest([self._generation, catalog["revision"], rows])
@@ -250,7 +246,7 @@ class SpaceStore:
     def _compile(self, selection: DisplaySelection | str | dict, revision: str | None) -> PlaybackPlan:
         if isinstance(selection, DisplaySelection):
             # A display depends only on its own catalog, even if a saved
-            # space was changed or its file is unavailable.
+            # space was changed or deleted.
             catalog = self.displays.catalog()
             if revision is not None and revision != catalog["revision"]:
                 raise LayoutConflictError("Displays or outputs changed. Reload before continuing.")
@@ -271,7 +267,7 @@ class SpaceStore:
         return _compile(catalog, row, current)
 
     def edit(self, revision: str, space_id: str | None, values: dict[str, Any] | None) -> dict:
-        with self.displays.snapshot() as catalog:
+        with self.displays.snapshot(editing=True) as catalog:
             rows = self._read()
             self._check(catalog, rows, revision)
             if space_id is None:
@@ -294,9 +290,16 @@ class SpaceStore:
                 row = _definition({**values, "id": space_id})
                 _compile(catalog, row, revision)
                 rows[index:index + 1] = [row]
-            atomic_write_json(self.path, {"version": 1, "spaces": rows})
+            manager = self.displays.manager
+            manager.inventory_store.save(spaces=rows)
+            manager.space_rows = deepcopy(rows)
             if values is None:
-                (self.displays.manager.data_dir / f"scan_space_{space_id}.json").unlink(missing_ok=True)
+                try:
+                    (manager.data_dir / f"scan_space_{space_id}.json").unlink(missing_ok=True)
+                except OSError as exc:
+                    # The deletion already committed. An unreferenced replay
+                    # must not suppress the revision change or invite a retry.
+                    logging.getLogger(__name__).warning("Could not remove retired space scan: %s", exc)
             self._generation = uuid4().hex
             result = self._catalog(catalog, rows)
             self.displays.manager.broadcast("spaces_update", {"revision": result["revision"]})

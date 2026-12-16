@@ -268,7 +268,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         description="Wavefront Engine for local spatial lighting, effects and music sync.",
     )
     p.add_argument("--config", metavar="PATH", help="JSON options file (default: H6870_OPTIONS_FILE or /data/options.json)")
-    p.add_argument("--data-dir", metavar="DIR", help="Directory for persistent devices.json, 3D maps, and pairing state")
+    p.add_argument("--data-dir", metavar="DIR", help="Directory for the inventory, 3D maps, and pairing state")
     p.add_argument("--host", dest="api_host", help="HTTP/WS bind host (default: 0.0.0.0)")
     p.add_argument("--port", dest="api_port", type=int, help="HTTP/WS API & Web UI port (default: 8099)")
     p.add_argument("--ip", dest="extra_ips", action="append", metavar="IP", help="Seed H6870 LAN IP (repeatable)")

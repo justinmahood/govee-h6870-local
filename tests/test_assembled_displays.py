@@ -16,6 +16,7 @@ ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT))
 
 from aiohttp.test_utils import AioHTTPTestCase
+from govee_h6870.engine.inventory import read_inventory
 from govee_h6870.effects.audio import MUSIC_VISUALIZERS, SPEECH_MOODS, AudioState, MusicEffectEngine
 from govee_h6870.effects.composer import ComposedEffectRenderer, EffectPreset, STARTER_TEMPLATES
 from govee_h6870.effects.spatial import (
@@ -476,7 +477,7 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
         self.assertEqual(len(ws_ev["live_displays"]), 1)
 
         # The layout editor persisted a live assembly
-        persisted = json.loads((self._data_dir / "displays.json").read_text(encoding="utf-8"))["assemblies"]
+        persisted = read_inventory(self._data_dir).displays
         self.assertEqual(len(persisted), 1)
         self.assertEqual(persisted[0]["device_ids"], [d0, d1])
 
@@ -519,7 +520,7 @@ class TestAssembledDisplayServer(AioHTTPTestCase):
         yaw_state = (await ryaw.json())["display"]
         self.assertEqual(yaw_state["front_yaw_deg"], 45)
         self.assertEqual(yaw_state["mode"], "stream")
-        persisted_yaw = json.loads((self._data_dir / "displays.json").read_text(encoding="utf-8"))["assemblies"]
+        persisted_yaw = read_inventory(self._data_dir).displays
         self.assertEqual(persisted_yaw[0]["state"]["front_yaw_deg"], 45)
         # Also verify single-device front_yaw_deg command, disk persistence, and non-finite rejection
         rdyaw = await self.client.post(f"/api/devices/{d0}/command", json={"front_yaw_deg": -30})

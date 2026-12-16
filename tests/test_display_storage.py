@@ -8,7 +8,9 @@ import unittest
 
 from govee_h6870.devices import CalibrationLayout, DeviceCapabilities
 from govee_h6870.engine import DriverRegistry, EngineConfig, EngineRuntime
-from govee_h6870.engine.display_storage import DisplayFile
+from govee_h6870.engine.display_storage import DisplayRecords
+from govee_h6870.engine.inventory import read_inventory
+from govee_h6870.engine.inventory_json import read_json_inventory
 from govee_h6870.outputs import VirtualDriver
 
 
@@ -40,7 +42,10 @@ class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):
         async with EngineRuntime(self.config) as rt:
             self.assertNotIn("display:pine", rt.live_displays)
             self.assertEqual([d["name"] for d in (await rt.display_catalog())["displays"]], ["Copy"])
-        self.assertEqual(json.loads(self.path.read_text())["displays"], [self.fixed])
+        self.assertEqual(self.path.read_text(), self.original)
+        fixed, = read_inventory(self.root).displays
+        self.assertEqual(fixed.pop("state")["sync_source"], "off")
+        self.assertEqual(fixed, self.fixed)
 
     async def test_ids_are_unique_across_sources_even_when_a_saved_layout_is_missing_outputs(self):
         fixed_id = "display:" + self.fixed["id"]
@@ -58,14 +63,13 @@ class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):
             self.assertNotIn(fixed_id, [d["id"] for d in (await rt.display_catalog())["displays"]])
 
     def test_cross_source_id_collision_cannot_overwrite_either_record(self):
-        store = DisplayFile(self.root)
         duplicate = {**self.pine, "id": self.fixed["id"]}
         with self.assertRaisesRegex(ValueError, "Duplicate display ID"):
-            store.write([duplicate, {**self.fixed, "state": {}}])
+            DisplayRecords([duplicate, {**self.fixed, "state": {}}]).to_json()
         self.assertEqual(self.path.read_text(), self.original)
         self.path.write_text(json.dumps({"version": 2, "assemblies": [duplicate], "displays": [self.fixed]}))
-        with self.assertRaisesRegex(OSError, "Cannot read displays"):
-            store.read()
+        with self.assertRaisesRegex(ValueError, "Duplicate display ID"):
+            read_json_inventory(self.root)
 
     async def test_recreating_a_display_by_name_does_not_reuse_its_identity(self):
         async with EngineRuntime(self.config) as rt:
@@ -135,7 +139,6 @@ class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):
             self.assertEqual([d["id"] for d in (await rt.display_catalog())["displays"]].count(key), 1)
 
     async def test_invalid_or_unsupported_catalog_is_never_overwritten(self):
-        store = DisplayFile(self.root)
         payloads = (
             json.dumps({"version": 1, "displays": [], "assemblies": []}).encode(),
             json.dumps({"version": 2, "displays": [], "assemblies": [{}]}).encode(),
@@ -148,15 +151,9 @@ class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):
         for raw in payloads:
             with self.subTest(raw=raw):
                 self.path.write_bytes(raw)
-                async with EngineRuntime(self.config) as rt:
-                    self.assertEqual(set(rt.live_displays), {"device:" + key for key in rt.devices})
-                    self.assertEqual(len(rt.devices), 2)
-                    state = await rt.devices["upper"].command({"brightness": 55})
-                    self.assertEqual(state["brightness"], 55)
-                    with self.assertRaises(OSError):
-                        await rt.assemble_display(name="Replacement", member_ids=["upper"])
-                    with self.assertRaises(OSError):
-                        store.write([{**self.fixed, "state": {}}])
+                with self.assertRaisesRegex(ValueError, "displays.json"):
+                    await EngineRuntime(self.config).start()
+                self.assertFalse((self.root / "inventory.sqlite3").exists())
                 self.assertEqual(self.path.read_bytes(), raw)
 
     async def test_legacy_groups_file_is_ignored_and_untouched(self):
@@ -171,7 +168,6 @@ class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(legacy.read_text(), legacy_content)
 
     def test_write_rejects_invalid_v2_assembly_without_touching_files(self):
-        store = DisplayFile(self.root)
         valid = {"id": "pine", "name": "Pine", "device_ids": ["upper"],
                  "arrangement": "stacked", "offsets": {}, "state": {}}
         for bad in (
@@ -181,7 +177,7 @@ class TestDisplayStorage(unittest.IsolatedAsyncioTestCase):
             dict(self.fixed),
         ):
             with self.assertRaises(ValueError):
-                store.write([bad])
+                DisplayRecords([bad]).to_json()
             self.assertEqual(self.path.read_text(), self.original)
 
     async def test_invalid_saved_sync_source_on_output_map_falls_back_to_off(self):

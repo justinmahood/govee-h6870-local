@@ -3,18 +3,12 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-import json
-import logging
-from pathlib import Path
 import re
-from threading import Lock
 from uuid import uuid4
 
-from .config import atomic_write_json
 from .display_definition import validate_assembly_fields
 from .registration import slugify_id
 
-_LOGGER = logging.getLogger(__name__)
 _MAX_COORDINATE = 10_000
 
 
@@ -84,76 +78,57 @@ def _validate_assemblies(assemblies: object) -> list[dict]:
     return assemblies
 
 
+def allocate_display_id(used: set[str], suggested: str | None = None) -> str:
+    """Allocate from one namespace, including displays with missing hardware."""
+    if suggested is not None and (
+        not isinstance(suggested, str) or not suggested.isascii() or not suggested.isprintable()
+        or len(suggested) > 80 or not slugify_id(suggested)
+    ):
+        raise ValueError("Expected a printable ASCII display ID of at most 80 characters")
+    if suggested is None:
+        # Recreating a name must not recover an old space, pairing or camera map.
+        key = uuid4().hex
+        while key in used:
+            key = uuid4().hex
+        return key
+    stem = slugify_id(suggested)
+    key = stem
+    index = 2
+    while key in used:
+        suffix = f"_{index}"
+        key = stem[:80 - len(suffix)].rstrip("_") + suffix
+        index += 1
+    return key
+
+
 @dataclass(frozen=True, slots=True)
 class DisplayRecords:
     rows: list[dict]
 
     def __post_init__(self) -> None:
+        if any(not isinstance(row.get("id"), str) for row in self.rows):
+            raise ValueError("Invalid display ID")
         if len({row["id"] for row in self.rows}) != len(self.rows):
             raise ValueError("Duplicate display ID")
 
-    def allocate_id(self, suggested: str | None = None) -> str:
-        """Allocate from one namespace, including displays with missing hardware."""
-        if suggested is not None and (
-            not isinstance(suggested, str) or not suggested.isascii() or not suggested.isprintable()
-            or len(suggested) > 80 or not slugify_id(suggested)
-        ):
-            raise ValueError("Expected a printable ASCII display ID of at most 80 characters")
-        used = {row["id"] for row in self.rows}
-        if suggested is None:
-            # Recreating a name must not recover an old space, pairing or camera map.
-            key = uuid4().hex
-            while key in used:
-                key = uuid4().hex
-            return key
-        stem = slugify_id(suggested)
-        key = stem
-        index = 2
-        while key in used:
-            suffix = f"_{index}"
-            key = stem[:80 - len(suffix)].rstrip("_") + suffix
-            index += 1
-        return key
+    @classmethod
+    def from_json(cls, data: dict) -> DisplayRecords:
+        if (not isinstance(data, dict) or type(data.get("version")) is not int
+                or data["version"] != 2 or not isinstance(data.get("displays"), list)):
+            raise ValueError("Unknown display catalog format")
+        fixed = [fixed_definition(row) for row in data["displays"]]
+        validate_unique(fixed)
+        settings = data.get("settings", {})
+        if not isinstance(settings, dict) or any(not isinstance(v, dict) for v in settings.values()):
+            raise ValueError("Expected display settings by ID")
+        rows = list(_validate_assemblies(data.get("assemblies")))
+        rows.extend({**row, "state": settings.get(row["id"], {})} for row in fixed)
+        return cls(rows)
 
-
-class DisplayFile:
-    """Read and atomically replace the display catalog.
-
-    Writers hold lock through the read, file replacement and publication of
-    any new registrations. Readers always see a complete file. No code holding
-    this lock waits on a device, display, or catalog lock.
-    """
-
-    def __init__(self, directory: Path) -> None:
-        self.path = directory / "displays.json"
-        self.lock = Lock()
-
-    def read(self) -> DisplayRecords:
-        try:
-            data = json.loads(self.path.read_bytes())
-            if (not isinstance(data, dict) or type(data.get("version")) is not int
-                    or data["version"] != 2 or not isinstance(data.get("displays"), list)):
-                raise ValueError("Unknown display catalog format")
-            fixed = [fixed_definition(row) for row in data["displays"]]
-            validate_unique(fixed)
-            settings = data.get("settings", {})
-            if not isinstance(settings, dict) or any(not isinstance(v, dict) for v in settings.values()):
-                raise ValueError("Expected display settings by ID")
-            rows = _validate_assemblies(data.get("assemblies"))
-            rows.extend({**row, "state": settings.get(row["id"], {})} for row in fixed)
-            return DisplayRecords(rows)
-        except FileNotFoundError:
-            return DisplayRecords([])
-        except (ValueError, RecursionError) as exc:
-            _LOGGER.warning("Cannot read %s: %s", self.path.name, exc)
-            raise OSError(f"Cannot read {self.path.name}") from exc
-
-    def write(self, rows: list[dict]) -> None:
-        """Use the deployed v2 envelope, including optional preferences by map ID."""
-        self.read()  # Never replace a corrupt or unknown file.
-        DisplayRecords(rows)
+    def validated_parts(self) -> tuple[list[dict], list[dict], dict]:
+        """Check all registrations together, including incomplete output maps."""
         assemblies, fixed, settings = [], [], {}
-        for row in rows:
+        for row in self.rows:
             if "outputs" in row:
                 geometry = dict(row)
                 state = geometry.pop("state", None)
@@ -164,7 +139,9 @@ class DisplayFile:
             else:
                 assemblies.append(row)
         validate_unique(fixed)
-        atomic_write_json(self.path, {
-            "version": 2, "displays": fixed, "assemblies": _validate_assemblies(assemblies),
-            **({"settings": settings} if settings else {}),
-        })
+        return _validate_assemblies(assemblies), fixed, settings
+
+    def to_json(self) -> dict:
+        assemblies, fixed, settings = self.validated_parts()
+        return {"version": 2, "displays": fixed, "assemblies": assemblies,
+                **({"settings": settings} if settings else {})}
