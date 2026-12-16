@@ -33,6 +33,7 @@ class GoveeH6870Client:
         self.hass = hass
         self.base_url = base_url.rstrip("/")
         self.entry_id = entry_id
+        self.hub_device_id: str | None = None
         self.session: aiohttp.ClientSession = async_get_clientsession(hass)
 
         self.connected: bool = False
@@ -133,15 +134,18 @@ class GoveeH6870Client:
                 f"Could not communicate with Wavefront Engine at {self.base_url}: {exc}"
             ) from exc
 
-    async def async_fetch_initial(self) -> dict[str, Any]:
-        """Fetch /api/info and /api/scenes on setup to populate initial displays before WS connects."""
+    async def async_read_info(self) -> dict[str, Any]:
+        """Read a full snapshot without replacing newer WebSocket state."""
         async with self.session.get(
             f"{self.base_url}/api/info",
             timeout=aiohttp.ClientTimeout(total=10),
         ) as resp:
             resp.raise_for_status()
-            info = await resp.json()
+            return await resp.json()
 
+    async def async_fetch_initial(self) -> dict[str, Any]:
+        """Fetch /api/info and /api/scenes on setup to populate initial displays before WS connects."""
+        info = await self.async_read_info()
         self.version = str(info.get("version", ""))
         self._update_drivers(info)
         self.palettes = list(info.get("palettes", []))

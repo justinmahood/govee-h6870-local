@@ -157,7 +157,8 @@ class TestHomeAssistantHealth(unittest.TestCase):
             }
         )
 
-        # Hub entities stay available even if devices list is empty; strand links via_device to hub
+        # A hub's registry ID is distinct from its Wavefront identifier.
+        client.hub_device_id = "hub_registry_id"
         discover = H6870DiscoverButton(client, "entry_1")
         latency = H6870MusicLatencyNumber(client, "entry_1")
         light1 = H6870Light(client, "device:s1")
@@ -168,7 +169,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertEqual(device_info_field(discover, "identifiers"), {client.hub_identifier})
         self.assertEqual(device_info_field(light1, "manufacturer"), "Govee")
         self.assertEqual(latency.native_value, 150.0)
-        self.assertEqual(device_info_field(light1, "via_device"), client.hub_identifier)
+        self.assertEqual(device_info_field(light1, "via_device_id"), client.hub_device_id)
 
         # Per-strand sync sensor respects sync_source
         sens1 = H6870MusicStatusSensor(client, "device:s1")
@@ -204,7 +205,7 @@ class TestHomeAssistantHealth(unittest.TestCase):
         self.assertEqual(tree_light.effect, "3D: Rings")
         self.assertEqual(tree_light.extra_state_attributes["led_count"], 500)
         self.assertEqual(device_info_field(tree_light, "manufacturer"), "Wavefront")
-        self.assertEqual(device_info_field(tree_light, "via_device"), client.hub_identifier)
+        self.assertEqual(device_info_field(tree_light, "via_device_id"), client.hub_device_id)
         for name in ("", None):
             with self.subTest(name=name):
                 client._handle_ws_message({"type": "live_displays_update", "scope": "assembly",
@@ -554,3 +555,170 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
                 await client.async_send_display_command("device:tree", {"on": True})
         post.return_value = {"ok": True}
         self.assertEqual(await client.async_send_display_command("device:tree", {"on": True}), {"ok": True})
+
+
+@unittest.skipUnless(find_spec("homeassistant"), "requires Home Assistant Core")
+class TestDisplayRegistry(unittest.IsolatedAsyncioTestCase):
+    """Exercise real Core registries and entity lifecycle without starting a server."""
+
+    async def asyncSetUp(self):
+        from tempfile import TemporaryDirectory
+        from types import MappingProxyType
+
+        from homeassistant import config_entries, core, loader
+        from homeassistant.helpers import device_registry as dr, entity_registry as er, frame, translation
+        from custom_components.govee_h6870 import DOMAIN, async_setup_entry, coordinator
+
+        hass = self.hass = core.HomeAssistant(self.enterContext(TemporaryDirectory()))
+        self.addAsyncCleanup(hass.async_stop, force=True)
+        frame.async_setup(hass)
+        loader.async_setup(hass)
+        translation.async_setup(hass)
+        self.entry = config_entries.ConfigEntry(
+            domain=DOMAIN, title="Wavefront", data={"url": "http://localhost"},
+            options={}, version=1, minor_version=1, unique_id=None, source="user",
+            discovery_keys=MappingProxyType({}), subentries_data=None,
+        )
+        hass.config_entries = unittest.mock.Mock(spec=config_entries.ConfigEntries)
+        hass.config_entries.async_get_entry.return_value = self.entry
+        dr.async_setup(hass)
+        await dr.async_load(hass, load_empty=True)
+        await er.async_load(hass, load_empty=True)
+        self.devices, self.entities = dr.async_get(hass), er.async_get(hass)
+        with (
+            patch.object(coordinator, "async_get_clientsession"),
+            patch.object(coordinator.GoveeH6870Client, "async_fetch_initial"),
+            patch.object(coordinator.GoveeH6870Client, "start_ws"),
+        ):
+            await async_setup_entry(hass, self.entry)
+
+        self.client = hass.data[DOMAIN][self.entry.entry_id]
+        self.tree = display({"id": "tree", "name": "MEGATREE", "on": True, "mode": "color",
+                             "led_count": 500, "member_ids": ["base", "top"]}, "assembly")
+        self.info = {"live_displays": [self.tree, display({"id": "base", "reachable": False})]}
+        self.client._handle_ws_message({"type": "snapshot", **self.info})
+        self.client.async_read_info = unittest.mock.AsyncMock(return_value=self.info)
+
+    def device(self, identifier, **kwargs):
+        return self.devices.async_get_or_create(
+            config_entry_id=self.entry.entry_id, identifiers={(self.entry.domain, identifier)}, **kwargs
+        )
+
+    async def can_remove(self, device):
+        from custom_components.govee_h6870 import async_remove_config_entry_device
+
+        return await async_remove_config_entry_device(self.hass, self.entry, device)
+
+    async def test_reclaim_entity_id_without_readding_or_losing_state(self):
+        from datetime import timedelta
+        import logging
+
+        from homeassistant.helpers.entity_platform import EntityPlatform
+        from homeassistant.helpers.typing import Undefined
+        from custom_components.govee_h6870 import DOMAIN, light
+
+        stale = self.device("group_grp_megatree")
+        old = self.entities.async_get_or_create(
+            "light", DOMAIN, "old_light", config_entry=self.entry, device_id=stale.id,
+            suggested_object_id="megatree",
+        )
+        platform = EntityPlatform(
+            hass=self.hass, logger=logging.getLogger(__name__), domain="light", platform_name=DOMAIN,
+            platform=light, scan_interval=timedelta(seconds=30), entity_namespace=None,
+        )
+        platform.config_entry = self.entry
+        self.addAsyncCleanup(platform.async_reset)
+        lamp = light.H6870Light(self.client, self.tree["id"])
+        await platform.async_add_entities([lamp])
+        self.assertEqual(lamp.entity_id, "light.megatree_2")
+        hub = self.devices.async_get(self.client.hub_device_id)
+        self.assertEqual(hub.identifiers, {self.client.hub_identifier})
+        self.assertEqual(lamp.device_entry.via_device_id, hub.id)
+        self.assertIs(getattr(lamp.device_info, "via_device", Undefined), Undefined)
+        self.assertFalse(await self.can_remove(stale))
+        self.entities.async_remove(old.entity_id)
+        self.assertTrue(await self.can_remove(stale))
+        self.devices.async_remove_device(stale.id)
+
+        with patch.object(lamp, "async_added_to_hass", wraps=lamp.async_added_to_hass) as added:
+            self.entities.async_update_entity(lamp.entity_id, new_entity_id="light.megatree")
+            await self.hass.async_block_till_done()
+            added.assert_not_called()
+        self.assertIsNone(self.hass.states.get("light.megatree_2"))
+        self.assertEqual(self.hass.states.get("light.megatree").state, "on")
+        self.assertEqual(self.entities.async_get("light.megatree").unique_id, "display:tree_light")
+        self.client._handle_ws_message({"type": "live_display_update", "display": {**self.tree, "on": False}})
+        self.assertEqual(self.hass.states.get("light.megatree").state, "off")
+        self.client.async_send_display_command = unittest.mock.AsyncMock()
+        await lamp.async_turn_off()
+        self.client.async_send_display_command.assert_awaited_once_with("display:tree", {"on": False})
+
+    async def test_removal_protects_hub_live_and_dependent_devices(self):
+        from homeassistant.helpers import entity_registry as er
+
+        self.assertFalse(await self.can_remove(self.devices.async_get(self.client.hub_device_id)))
+        self.assertFalse(await self.can_remove(self.device("display:tree")))
+        self.assertFalse(await self.can_remove(self.device("base")))  # Offline strand
+        occupied = self.device("retired")
+        self.entities.async_get_or_create(
+            "light", self.entry.domain, "disabled", config_entry=self.entry, device_id=occupied.id,
+            disabled_by=er.RegistryEntryDisabler.USER,
+        )
+        self.assertFalse(await self.can_remove(occupied))
+        parent = self.device("parent")
+        self.device("dependent", via_device_id=parent.id)
+        self.assertFalse(await self.can_remove(parent))
+        other = self.device("other")
+        self.devices.async_get_or_create_child(
+            config_entry_id=self.entry.entry_id, parent_device_id=other.id,
+            identifiers={(self.entry.domain, "child")}, name="Child",
+        )
+        self.assertFalse(await self.can_remove(other))
+        self.client.async_read_info.assert_not_awaited()
+
+    async def test_removal_rechecks_registry_after_fetch(self):
+        candidate = self.device("retired")
+
+        async def gained_entity():
+            self.entities.async_get_or_create(
+                "light", self.entry.domain, "restored", config_entry=self.entry, device_id=candidate.id
+            )
+            return self.info
+
+        self.client.async_read_info.side_effect = gained_entity
+        self.assertFalse(await self.can_remove(candidate))
+        self.client.async_read_info.assert_awaited_once()
+
+    async def test_removal_requires_exclusive_ownership(self):
+        from homeassistant.helpers import device_registry as dr
+
+        foreign = dr.DeviceEntry(config_entry_id="other", identifiers={(self.entry.domain, "old")})
+        self.assertFalse(await self.can_remove(foreign))
+        for identifiers in ({("other", "old")}, {(self.entry.domain, "old"), ("other", "shared")}):
+            with self.subTest(identifiers=identifiers):
+                device = self.devices.async_get_or_create(
+                    config_entry_id=self.entry.entry_id, identifiers=identifiers,
+                )
+                self.assertFalse(await self.can_remove(device))
+        self.client.async_read_info.assert_not_awaited()
+
+    async def test_removal_requires_current_inventory_and_unchanged_ownership(self):
+        empty = self.device("reused")
+        self.client.connected = False
+        self.assertFalse(await self.can_remove(empty))
+        self.client.connected = True
+        self.client.async_read_info.side_effect = TimeoutError
+        self.assertFalse(await self.can_remove(empty))
+        self.client.async_read_info.side_effect = None
+        for info in (None, {}, {"live_displays": [{}]}, {"live_displays": [display({"id": "reused"})]}):
+            with self.subTest(info=info):
+                self.client.async_read_info.return_value = info
+                self.assertFalse(await self.can_remove(empty))
+        self.assertNotIn("device:reused", self.client.displays)
+
+        async def reappeared():
+            self.client._handle_ws_message({"type": "live_display_update", "display": display({"id": "reused"})})
+            return self.info
+
+        self.client.async_read_info.side_effect = reappeared
+        self.assertFalse(await self.can_remove(empty))

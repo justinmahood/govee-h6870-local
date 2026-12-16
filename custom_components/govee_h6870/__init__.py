@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterable, Mapping
 import logging
 from typing import Any
 
+import aiohttp
 import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, ServiceCall
@@ -23,7 +25,8 @@ from .const import (
     SERVICE_STOP_EFFECT,
 )
 from .coordinator import GoveeH6870Client, supports_onboard_scenes
-from .displays import device_display_id, resolve_display_id
+from .displays import device_display_id, registry_id, resolve_display_id, valid_display
+from .entity import hub_device_fields
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -48,6 +51,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     except Exception as exc:
         raise ConfigEntryNotReady(f"Could not reach Wavefront Engine at {entry.data[CONF_URL]}: {exc}") from exc
 
+    # Platforms load concurrently. Every display needs the registry ID even
+    # if it is added before the first engine-wide control.
+    hub = dr.async_get(hass).async_get_or_create(
+        config_entry_id=entry.entry_id, **hub_device_fields(client)
+    )
+    client.hub_device_id = hub.id
     client.start_ws()
     hass.data.setdefault(DOMAIN, {})[entry.entry_id] = client
 
@@ -76,6 +85,69 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
     _async_register_services(hass)
     return True
+
+
+def _devices(registry: dr.DeviceRegistry) -> Iterable[dr.DeviceEntry]:
+    """Core now iterates devices directly. Earlier registries mapped IDs to entries."""
+    entries = registry.devices
+    return entries.values() if isinstance(entries, Mapping) else entries
+
+
+def _has_dependents(hass: HomeAssistant, device_id: str) -> bool:
+    """Core can cascade device removal to children, including disabled entities."""
+    if er.async_entries_for_device(er.async_get(hass), device_id, include_disabled_entities=True):
+        return True
+    devices = dr.async_get(hass)
+    if hasattr(dr, "async_entries_for_parent_device") and dr.async_entries_for_parent_device(devices, device_id):
+        return True
+    return any(device.via_device_id == device_id for device in _devices(devices))
+
+
+async def async_remove_config_entry_device(
+    hass: HomeAssistant, entry: ConfigEntry, device_entry: dr.DeviceEntry,
+) -> bool:
+    """Let Core remove an empty, retired registry device on explicit request."""
+    client = hass.data.get(DOMAIN, {}).get(entry.entry_id)
+    if not client or not client.connected or not isinstance(device_entry, dr.DeviceEntry):
+        return False
+    if hasattr(device_entry, "config_entry_id"):
+        if device_entry.config_entry_id != entry.entry_id:
+            return False
+    elif device_entry.config_entries != {entry.entry_id}:
+        return False
+    if len(device_entry.identifiers) != 1 or device_entry.connections:
+        return False
+    domain, identifier = next(iter(device_entry.identifiers))
+    if (
+        domain != DOMAIN
+        or not identifier
+        or device_entry.id == client.hub_device_id
+        or client.hub_identifier in device_entry.identifiers
+        or resolve_display_id(client.displays, identifier, registry=True) is not None
+        or _has_dependents(hass, device_entry.id)
+    ):
+        return False
+
+    # A missed push or a reconnect must not allow removal of a real device.
+    # Read without publishing a potentially older snapshot to the coordinator.
+    try:
+        info = await client.async_read_info()
+    except (aiohttp.ClientError, TimeoutError, ValueError):
+        return False
+    rows = info.get("live_displays") if isinstance(info, dict) else None
+    if not isinstance(rows, list) or any(
+        not valid_display(row) or registry_id(row) == identifier for row in rows
+    ):
+        return False
+
+    # Recheck ownership, live updates and dependents after the network await.
+    return (
+        hass.data.get(DOMAIN, {}).get(entry.entry_id) is client
+        and client.connected
+        and dr.async_get(hass).async_get(device_entry.id) is device_entry
+        and resolve_display_id(client.displays, identifier, registry=True) is None
+        and not _has_dependents(hass, device_entry.id)
+    )
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
@@ -164,7 +236,7 @@ def _resolve_targets(
 
     # 3. Areas & Labels -> matching HA devices and entities
     if req_areas or req_labels:
-        for reg_dev in dev_reg.devices.values():
+        for reg_dev in _devices(dev_reg):
             if not any(dom == DOMAIN for dom, _ in reg_dev.identifiers):
                 continue
             if req_areas and reg_dev.area_id in req_areas:
