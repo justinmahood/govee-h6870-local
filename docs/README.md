@@ -33,7 +33,9 @@ Start with [Extend Wavefront](EXTENDING.md) to try a custom driver and two spati
 | Goal | Start here |
 | --- | --- |
 | Control a running server | [REST walkthrough](API.md#try-the-api-without-hardware) · [Target IDs and revisions](API.md#choose-a-target) · [WebSocket events](API.md#websocket-events) |
+| Change playback or ownership | [Current architecture](ARCHITECTURE.md#control-during-playback) · [Guarded commands](API.md#guarding-edits-and-stop) · [Take control](API.md#reclaim-an-external-destination) · [Regression tests and installation results](CONTROL_OWNERSHIP_PLAN.md#m4-implementation-checkpoint) |
 | Run the engine inside Python | [Virtual engine](PYTHON.md#run-a-virtual-engine) · [Display playback](PYTHON.md#play-one-display) · [Audio](PYTHON.md#supply-live-audio) · [RGB frames](PYTHON.md#supply-rgb-frames) |
+| Add an input or extend playback | [Integration points](EXTENDING.md#choose-an-integration-point) · [Register audio](PYTHON.md#register-an-audio-input) · [Controller and effect model](ARCHITECTURE_RECOMMENDATION.md#the-product-model) |
 | Add a hardware driver | [Write and register a driver](EXTENDING.md#add-a-driver) · [Give the lights positions](EXTENDING.md#give-the-lights-positions) · [Serve it in the Web UI](../apps/server/README.md#register-a-custom-driver) |
 | Write an effect in Python | [2D diagonal sweep](EXTENDING.md#2d-diagonal-sweep) · [3D spherical ripple](EXTENDING.md#3d-spherical-ripple) · [Add it to the picker](EXTENDING.md#add-an-effect-to-the-picker) |
 | Work directly with hardware | [Checkout CLI tools](../apps/cli/README.md) · [H6870 protocol](PROTOCOL.md) · [Hue client](../packages/hue-control/README.md). Stop other controllers for the same lights first. |

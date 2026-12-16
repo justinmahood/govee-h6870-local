@@ -154,13 +154,13 @@ Save the space as **Porch**. Select **Wave** at 1 m/s and press **Play preview**
 
 ## Play on lights
 
-For independent animations, play an effect on the tree in **Control**, switch to a different display and start another effect. Switch back to adjust or stop the tree alone. If you select a space that includes the tree, **Manage playback** shows which sessions already use those lights. Pause Music Assistant if music is using them.
+For independent animations, play an effect on the tree in **Control**, switch to a different display and start another effect. Switch back to adjust or stop the tree alone. If you select a space that includes the tree, **Manage playback** shows which sessions already use those lights. If music is using the lights, [take control](#choose-lights-from-music-assistant) to leave the speaker playing.
 
 For a temporary selection, choose **Setup → Playback**, select displays and try **Play preview**. **Play on lights** starts the effect. **Stop live** releases that session. Editing a layout leaves existing sessions on their starting layout. Stop and restart to use new positions.
 
 **Partial selections** are preview-only in **Control**. In **Setup → Playback**, you can explicitly allow the remaining pixels on a strand to go dark. This reserves the entire strand for that session. Individually registered Hue lights count as separate devices.
 
-A disconnect, a manual color change or a higher-priority input can end a coordinated effect. Wavefront tries to restore previous settings on the devices it still controls. See [Hue restoration limits](HUE.md#behavior-and-limits).
+Closing the browser leaves the effect running. A temporary takeover can suspend delivery on some or all devices. A still-active effect resumes at its current time when the other controller releases the lights. A new solid color or power-off can end direct playback. Wavefront tries to restore previous settings on the devices it still controls. See [Hue restoration limits](HUE.md#behavior-and-limits).
 
 ## Map your lights
 

@@ -6,23 +6,31 @@ Start with the [architecture overview](docs/ARCHITECTURE.md) for package boundar
 
 To [add a driver](docs/EXTENDING.md#add-a-driver) or [write a 2D or 3D effect](docs/EXTENDING.md#write-a-2d-or-3d-effect), start with the [hardware-free examples](docs/EXTENDING.md#try-the-python-examples). The guide covers output mapping, registration and previewing a new effect in Control.
 
+## Working on playback
+
+Read the [current playback architecture](docs/ARCHITECTURE.md#control-during-playback), the [client contract](docs/API.md#guarding-edits-and-stop) and the [extension guide](docs/EXTENDING.md#choose-an-integration-point). The [decision record](docs/ARCHITECTURE_RECOMMENDATION.md) explains the model. The [milestone record](docs/CONTROL_OWNERSHIP_PLAN.md) preserves failure cases and installation measurements.
+
+For ownership changes, test the same effect started directly and through a named destination. Check the actions offered to the exact owner, a member and an alias. Exercise late packets, stale guards, interruption and release with a second display running. Assert playback IDs, driver writes and restoration as well as API responses. Start with [control](tests/test_control_contract.py), [music](tests/test_music_targets.py) and [show interruption](tests/test_program_playback.py). Keep live checks separate from deterministic tests. Record the tested revision, original configuration and restored state.
+
 ## Check a documentation change
 
 Use the [standalone demo](docs/STANDALONE.md#try-a-virtual-tree) to follow a guide without hardware. The [API walkthrough](docs/API.md#try-the-api-without-hardware) checks the RGB values the engine sends to that same tree. For a change to playback across displays, [add a virtual lamp](docs/USER_GUIDE.md#try-it-on-the-virtual-tree) and check the time it takes the wave to reach it.
 
 ## Release checks
 
-Push one version tag on a reviewed commit from `main`. These examples show the next beta and its optional promotion to stable. Push the stable tag only after validating the beta.
+Push one unused version tag on a reviewed, tested commit from `main`. Check existing tags and choose the next beta number for the target version. The following example prompts for the full tag and refuses to replace an existing local tag.
 
 ```bash
 git fetch origin main --tags
-git tag v0.4.0b3 origin/main
-git push origin v0.4.0b3
-
-# Later, release the exact tested commit.
-git tag v0.4.0 'v0.4.0b3^{commit}'
-git push origin v0.4.0
+git tag --list 'v*' --sort=-version:refname | head
+git log -1 --oneline origin/main
+read -r -p 'Beta tag (vX.Y.ZbN) ' beta
+if [[ $beta =~ ^v[0-9]+[.][0-9]+[.][0-9]+b[1-9][0-9]*$ ]]; then
+  git tag "$beta" origin/main && git push origin "refs/tags/$beta"
+fi
 ```
+
+For a later stable promotion, tag the exact tested beta commit with the corresponding `vX.Y.Z` after validating that beta. Push only the stable tag in that separate release.
 
 Lightweight and annotated tags both work. Push the tag itself and let [Release checks](.github/workflows/release-checks.yml) create the GitHub release. A branch push, an edited tag or a deleted tag cannot publish a release.
 

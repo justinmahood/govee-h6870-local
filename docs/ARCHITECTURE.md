@@ -38,9 +38,14 @@ flowchart TD
     subgraph Engine["Headless engine"]
         Runtime["EngineRuntime"] --> Manager["DeviceManager"]
         Registry["DriverRegistry"] -->|Creates drivers| Manager
-        Manager --> Device["Managed devices and displays"]
+        Manager --> Coordinator["ControlCoordinator · direct runs and external sessions"]
+        Coordinator -->|Permitted outputs| Device["Managed devices and displays"]
+        Runtime -->|Display or space| Plan["Compiled geometry and routes"]
+        Plan --> Playback["Wavefront program and frame timeline"]
+        Playback -->|Paced output writers| Device
+        Runtime -->|Finished RGB by registration| Device
     end
-    Rendering["Rendering library"] -->|Logical RGB frames| Device
+    Rendering["Rendering library"] -->|Logical RGB frames| Playback
     Device --> Virtual["Virtual driver"]
     Device --> Custom["Application driver"]
     Device --> Hue["Hue light driver"]
@@ -287,6 +292,8 @@ An assembled light reports the session's effect only when its ID and complete ou
 
 ### Control during playback
 
+Start with the [product model](ARCHITECTURE_RECOMMENDATION.md#the-product-model) for terminology and the [extension guide](EXTENDING.md#choose-an-integration-point) for code and tests. The [migration record](CONTROL_OWNERSHIP_PLAN.md#m4-implementation-checkpoint) documents the old paths and live trials.
+
 The [control coordinator](../packages/engine/src/wavefront_engine/engine/control.py) tracks a direct run and the current external controller for each device registration. The [playback clock](../packages/engine/src/wavefront_engine/engine/playback.py) keeps advancing while an output is suspended. An eligible writer rejoins at the current tick. Ending the program or switching off a device can remove its right to resume. Disjoint displays remain independent.
 
 | How playback started | What runs | How control returns |
@@ -297,6 +304,24 @@ The [control coordinator](../packages/engine/src/wavefront_engine/engine/control
 | A DDP or Art-Net sender supplies finished pixels | The receiver writes the addressed device range directly. | Reclaim ignores that range until three seconds without valid traffic. |
 
 Clients use the [observed controller, guard and exact scope](API.md#reclaim-an-external-destination) for Take control. The engine revokes local permission before any remote request. The bridge confirms exit from the previous group only upon observing a different stopped group on the same connection. A group change before dispatch cancels the send. The bridge never sends a group Stop or retries against another group.
+
+#### Following a command through the code
+
+1. [EngineRuntime](../packages/engine/src/wavefront_engine/engine/runtime.py) exposes device and display commands, selection playback, input channels and guarded operations. [SpaceStore](../packages/engine/src/wavefront_engine/engine/spaces.py) compiles a playback selection into positions and output routes.
+2. [ControlCoordinator](../packages/engine/src/wavefront_engine/engine/control.py) records registered runs and interruptions. Its view determines which actions a client can offer. [FrameArbiter](../packages/engine/src/wavefront_engine/engine/arbiter.py) checks per-device priority and lease expiry.
+3. [DirectSession and LiveSession](../packages/engine/src/wavefront_engine/engine/delivery.py) handle local streams and automatic audio. [SpacePlayback](../packages/engine/src/wavefront_engine/engine/playback.py) handles coordinated playback, including a single display started through the playback API. These paths share frame sampling and pacing. A [program](../packages/engine/src/wavefront_engine/engine/programs.py) declares its audio requirement independently of who started it.
+4. The [managed device](../packages/engine/src/wavefront_engine/engine/device_manager.py) serializes delivery, releases the exact source and restores eligible state through its driver. Native scenes execute on firmware. External RGB bypasses Wavefront rendering.
+
+Keep these identifiers separate when writing clients.
+
+| Observed value | Use |
+|---|---|
+| Catalog `revision` | Validate the layout used for a selection or edit. |
+| `control.owner_target_id` and `control.guard` | [Edit or stop](API.md#guarding-edits-and-stop) the exact direct owner when the action is offered. |
+| Playback `session_id` and `input_guard` | Address one coordinated session. [Rebind audio](API.md#direct-audio-inputs) with that session's current input guard. |
+| External `control_session_id`, target and guard | [Reclaim](API.md#reclaim-an-external-destination) only the observed external session. |
+
+A stale operation needs a fresh snapshot and new intent. A rejected command must never be replayed automatically against a replacement.
 
 ### Live input priority
 

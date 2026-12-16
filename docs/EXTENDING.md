@@ -11,6 +11,20 @@ A **driver** turns an ordered list of RGB colors into commands for one controlle
 | Invent a new pattern | [Write a 2D or 3D renderer](#write-a-2d-or-3d-effect) and test it in memory. |
 | Make that renderer selectable in Control | [Add it to the built-in effect catalog](#add-an-effect-to-the-picker) in a source checkout. |
 
+## Choose an integration point
+
+Decide who controls the display and who produces the pixels. The same effect can run under direct control or as a Music Assistant destination. The engine checks ownership for every device in the selected display or space.
+
+| Goal | Implementation path | Regression to preserve |
+|---|---|---|
+| Add a passive audio feed | [Register the provider](PYTHON.md#register-an-audio-input) before starting the runtime. Open one producer with `audio_input(id)`. Bind a compatible effect with `inputs={"audio": id}`. | [Switch providers](../tests/test_input_providers.py) without replacing playback or letting old samples through. |
+| Let a controller temporarily direct a display or space | For a targeted audio session, adapt explicit activity to [`target_audio_input`](PYTHON.md#coordinate-music-across-displays). Keep connection and group checks in the adapter. | [Reclaim](../tests/test_sendspin_targets.py) must survive queued frames, a failed leave and a changed group. |
+| Accept finished RGB frames | Decode the protocol in the bridge. Use [`pixel_input()`](PYTHON.md#supply-rgb-frames) and pin each device registration. DDP and Art-Net share one receiver input. | [Pixel delivery](../tests/test_runtime_pixels.py) must respect device order, removal and replacement. |
+| Extend native animation or timed composition | Bind an internal [program](../packages/engine/src/wavefront_engine/engine/programs.py) to existing geometry and sample it on the [shared timeline](../packages/engine/src/wavefront_engine/engine/delivery.py). The timed show is a test fixture. There is no public show file format or scheduler. | [Interrupt the show](../tests/test_program_playback.py) during a crossfade. Rejoin at the current tick or stay stopped after expiry. |
+| Drive a new kind of hardware | [Register a driver](#add-a-driver). Keep device addressing, streaming and native restoration behind its interface. | [Run the reusable checks](../tests/driver_contract.py), [exercise registration](../tests/test_runtime_drivers.py) and repeat the mixed-device show with a slow output. |
+
+For an API client, follow the [guarded control contract](API.md#guarding-edits-and-stop). Read the actions on the observed owner before offering Stop or Take control. A rendering label such as Bass Pulse cannot tell you which action is valid.
+
 ## Try the Python examples
 
 From the root of a [checkout](STANDALONE.md#install-from-a-checkout) with a Python 3.11+ virtual environment active, install the application in editable mode. This lets the server pick up your source changes on restart.

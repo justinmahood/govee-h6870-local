@@ -8,6 +8,8 @@ The **Wavefront app** runs the lights and serves the Web UI. The **Wavefront int
 
 ## Upgrading an existing installation
 
+Use the same release for the app and the HACS integration. [Back up the installation](INVENTORY.md#before-and-after-an-upgrade), update both components, restart Core after updating HACS and reload open browser tabs. The playback actions depend on the current engine's control fields. A local development app is a separate installation from the [beta channel](#beta-releases-and-changing-channels).
+
 **Check the IDs even if the old installation already says Wavefront.** Home Assistant tracks the [app by repository and slug](https://contributors.home-assistant.io/apps/how-apps-work/) and the [integration by domain](https://contributors.home-assistant.io/core/integrations/manifest/#domain). Each change below needs a one-time migration. If both IDs already use `wavefront`, use **Settings → Apps → Wavefront → Update** and update the integration through HACS and restart Core after the HACS update.
 
 | Component | Previous ID | Current ID |
@@ -153,6 +155,16 @@ data:
   media_player_entity_id: media_player.living_room
   tts_entity_id: tts.example
   mood: cheerful
+```
+
+### Take control of one destination
+
+Use the exact destination currently following a group. For a space, enable its light entity and target that entity. A member cannot reclaim the whole space. The action requires one explicit entity or device and rejects areas, labels and empty targets.
+
+```yaml
+action: wavefront.take_control
+target:
+  entity_id: light.christmas_tree
 ```
 
 ### Scenes and targets
