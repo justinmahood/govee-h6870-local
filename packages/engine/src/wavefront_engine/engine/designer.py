@@ -15,7 +15,10 @@ from uuid import uuid4
 from .._async import drain
 from ..rendering import Point3D, RGB, generate_cone_spiral
 from ..rendering.audio_features import AudioState
-from ..rendering.composer import STARTER_TEMPLATES, ComposedEffectRenderer, EffectPreset, SyntheticAudioGenerator
+from ..rendering.composer import STARTER_TEMPLATES, EffectPreset, SyntheticAudioGenerator
+from ..rendering.geometry import effect_coordinates
+from .animations import PresetSampler
+from .programs import Program
 from .device_manager import ManagedDevice
 from .display_definition import DisplayLayoutSnapshot
 from .display_runtime import ManagedDisplay
@@ -112,8 +115,9 @@ class DesignerSession:
         self._engine = engine
         self._live_audio = live_audio
         self._synth = SyntheticAudioGenerator()
-        self._renderer = ComposedEffectRenderer(EffectPreset.from_dict(STARTER_TEMPLATES[0]))
         self._fallback = generate_cone_spiral(preview_pixels)
+        self._draft = PresetSampler(EffectPreset.from_dict(STARTER_TEMPLATES[0]), self._fallback)
+        self._program = Program(self._draft.sample, "optional")
         self._settings = _Settings()
         self._source = f"designer:{uuid4()}"
         self._members: tuple[ManagedDevice, ...] = ()
@@ -141,7 +145,7 @@ class DesignerSession:
                 settings.target is None or previous._target is not settings.target._target
             )
             if preset is not None:
-                self._renderer.update_preset(preset)
+                self._draft.renderer.update_preset(preset)
             self._settings = settings
             if settings.paused:
                 self._resumed.clear()
@@ -184,8 +188,10 @@ class DesignerSession:
 
         # Rendering can take longer than a frame period. Leave inventory and
         # target locks free and recheck registration before any actual write.
-        pixels = self._renderer.render(points or self._fallback, now, palette=palette,
-                                       audio=audio, speed_pct=settings.speed)
+        self._draft.points = effect_coordinates(points or self._fallback)
+        self._draft.colors = palette
+        self._draft.speed = settings.speed
+        pixels = self._program.sample(now, audio)
         if layout is not None and layout.devices:
             pixels = layout.to_physical_frame(pixels)
 
@@ -203,7 +209,7 @@ class DesignerSession:
             if not self._closed and self._engine.running:
                 if members != self._members:
                     self._release(members)
-                label = f"Designer: {self._renderer.preset.name}"
+                label = f"Designer: {self._draft.renderer.preset.name}"
                 if isinstance(target, ManagedDisplay):
                     target.push_designer_frame(pixels, label, self._source, layout=layout)
                 else:

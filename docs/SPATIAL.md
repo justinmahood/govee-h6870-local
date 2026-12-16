@@ -68,7 +68,9 @@ Changing the layout takes effect on the next start. Reversing a route, losing an
 
 **Wave and Bass Pulse use different distances.** With a tree anchored at (0, 0, 0) and a lamp at (3, 4, 0), Wave travels three meters along X to reach the lamp from the tree's center. Bass Pulse starts at the tree's base and travels five meters to the same lamp. At 1 m/s the delays are three seconds and five seconds respectively.
 
-With [Sendspin sync](USER_GUIDE.md#sync-a-display-or-space-to-music), one beat can reach lights at different times. Bass Pulse uses the selected display's placement anchor as its origin. Each sample's delay is the three-dimensional distance to that anchor divided by the selected speed. Lights the same distance away share the same phase across controllers. The renderer timestamps incoming beats before the outputs request frames, so a delayed device joins a pulse already in flight. It stores at most 512 recent beats. Very long travel times can outlast this history.
+With a [direct audio input](USER_GUIDE.md#choose-an-audio-input-for-direct-playback) or [Music Assistant destination](USER_GUIDE.md#sync-a-display-or-space-to-music), one beat can reach lights at different times. Bass Pulse uses the selected display's placement anchor as its origin. Each sample's delay is the three-dimensional distance to that anchor divided by the selected speed. Lights the same distance away share the same phase across controllers. The renderer timestamps incoming beats before the outputs request frames, so a delayed device joins a pulse already in flight. It stores at most 512 recent beats. Very long travel times can outlast this history.
+
+Changing the [audio binding](API.md#direct-audio-inputs) on a direct session clears the previous feed’s beat history. The origin, placed points, speed and playback clock stay in place. A second display listening to the original feed keeps its own history.
 
 ## Keeping playback predictable
 

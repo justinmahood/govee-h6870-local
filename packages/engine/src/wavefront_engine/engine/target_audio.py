@@ -11,6 +11,7 @@ from uuid import uuid4
 from .._async import drain
 from ..rendering.audio_features import AudioState
 from .animations import EffectStyle
+from .arbiter import FrameSource
 from .inputs import _sample
 from .playback import SpacePlayback
 from .spaces import DisplaySelection, SpaceStore
@@ -96,8 +97,9 @@ class TargetAudioInput:
             raise ValueError("Display or space changed")
         selection = self.key.removeprefix("space:") if self.space else DisplaySelection(self.key)
         revision = catalog["revision" if self.space else "display_revision"]
-        self.player.start("target:" + uuid4().hex, selection, revision, self.effect,
-                          self.speed, False, "sendspin", self.origin, self.style)
+        source = FrameSource("sendspin", "target:" + uuid4().hex, controller="destination", target_id=self.key)
+        self.player.start(source, selection, revision, self.effect, self.speed, False,
+                          self.origin, self.style, provider="sendspin")
 
     def status(self) -> dict[str, Any]:
         if self.failure:

@@ -214,6 +214,8 @@ If an assembled display reports a non-null `unsaved_preferences` token, the sett
 
 For a direct stream on a device or display, `speed`, `palette` and `custom_colors` supplied at start or during playback apply to that run. Edit those settings while idle to change the saved defaults. While the run is active, the target's `direct_delivery` object maps each device ID to `frames`, `first_frame_ms`, `max_gap_ms` and `delivery_errors`. It returns to `{}` after Stop.
 
+For automatic Sendspin or WLED AudioSync, read `devices[].live_sync_delivery` from `GET /api/devices`. It holds the same four counters for that device and returns to `null` on release. A direct effect with a bound input reports its counters under `GET /api/playback`. These measure driver deliveries. Visual synchronization still needs a separate observation.
+
 For a manual animation playing on this exact display, `effect`, `speed`, `palette` and `custom_colors` edit the running session. Omitted settings stay unchanged. Use the playback API for Wave's speed in meters per second. Brightness changes keep playback running. `stop_effect` releases the session and restores the previous output. Power off, RGB, white and onboard scenes take manual control. Edit a space, temporary selection or coordinated music stream at its own source.
 
 ### Guarding edits and Stop
@@ -322,8 +324,8 @@ Choose an ID from `GET /api/displays` → `items`. Use the display catalog's `re
 
 - `POST /api/displays/{id}/preview` with only `revision` returns the layout and output coverage. Add an `effect` from `playback_effects` or `music_effects` for a four-second RGB clip using the same placement as live playback.
 - `POST /api/displays/{id}/command` accepts the display `revision` plus one or more fields from `{"on":true,"brightness":70,"rgb":[255,120,30]}`. Brightness is an integer from 1 to 100 and RGB uses three integer channels from 0 to 255. Send `{"on":false}` separately. Use `POST /api/spaces/{id}/command` with the space revision for a saved space. Every selected controller must be fully covered across the selection. A stale revision returns 409 and partial coverage returns 400 before any writes. The response lists controller IDs in `members.succeeded`, `members.failed` and `members.skipped`. HTTP 502 means incomplete delivery. Check the [member lists and pending writes](#incomplete-writes-and-delayed-state) before retrying, since successful writes remain in effect.
-- `POST /api/displays/{id}/playback` with `revision` and `effect` starts live playback (202). For music include `"audio_source":"sendspin"` when listed in `audio_sources`. The same speed, pulse origin and partial-output consent rules apply as in [coordinated playback](#coordinated-playback). The URL supplies the entire selection.
-- `PATCH /api/playback` takes `session_id`, `effect`, optional `style` and optional Wave `speed_mps`. This replaces the manual animation settings on the original layout without reacquiring outputs. An expired session ID returns 409. For music, edit the Sendspin destination.
+- `POST /api/displays/{id}/playback` with `revision` and `effect` starts live playback (202). Bind audio with `"inputs":{"audio":"sendspin"}` using an ID from `input_providers`. The same speed, pulse origin and partial-output consent rules apply as in [coordinated playback](#coordinated-playback). The URL supplies the entire selection.
+- `PATCH /api/playback` takes `session_id`, `effect`, optional `style` and optional Wave `speed_mps`. This replaces the manual animation settings on the original layout without reacquiring outputs. An expired session ID returns 409. To change the audio feed on a direct session, use a separate [input edit](#direct-audio-inputs). For destination settings, edit the Sendspin destination.
 - `GET /api/playback` reports all [manual playback sessions](#coordinated-playback). `DELETE /api/playback` with only a `session_id` releases that session. Both paths share the same sessions with the space playback routes.
 
 An unknown display returns 404. A stale display revision or competing playback returns 409. Space-only edits do not invalidate the display revision.
@@ -399,9 +401,25 @@ Coordinated playback status at `GET /api/playback` and `GET /api/spaces/playback
 
 Send `DELETE /api/spaces/playback` with `{"session_id":"space:…"}` to stop the session and wait for cleanup. A browser disconnect leaves playback running. Stop needs no catalog revision. An expired or incorrect session ID, overlapping start, stale catalog or busy device returns 409. Invalid input returns 400 and a missing saved space returns 404. Driver failures after acceptance appear in session status. See [playback behavior](SPATIAL.md#placement-in-a-space) for takeover and restoration behavior.
 
+### Direct audio inputs
+
+`GET /api/displays` and `GET /api/spaces` return `input_providers` entries with `id`, `label`, `signal` and `available`. Availability means that the producer channel is open. A registered feed can still be silent or disconnected. The input picker lists open channels. A direct request can bind a known feed before its producer opens. Automatic Live Sync can be off.
+
+```json
+{"revision":"space-catalog-revision","display_ids":["device:tree","device:strip"],"effect":"Bass Pulse","inputs":{"audio":"sendspin"},"origin_id":"device:tree","speed_mps":3}
+```
+
+A session reports `audio_requirement` as `none`, `optional` or `required`. Rings rejects an audio binding. A saved stream preset accepts one and continues without audio. Bass Pulse waits for a playing sample, including a quiet one. On release or a 2.5 s input timeout it restores its outputs and waits for fresh audio. Stop remains available. Previews use synthetic audio and never subscribe to a live feed.
+
+Send `PATCH /api/playback` with the selected session's `session_id`, its current `input_guard` as `if_control`, and the full replacement `inputs`. For an optional input send `{}` to detach. The binding change preserves the session, timeline and other listeners. Old beat history is cleared. A stale guard returns 409. An incompatible or unknown binding returns 400.
+
+```json
+{"session_id":"space:…","if_control":"…","inputs":{"audio":"wled_audiosync"}}
+```
+
 ### Sendspin playback
 
-When the application has Sendspin enabled and a server URL, `GET /api/spaces` includes `"sendspin"` in `audio_sources`. Use `POST /api/spaces/playback` with `audio_source` and an effect from `music_effects`. The same selection and partial-device consent rules apply. This example follows Sendspin across two displays.
+The older `audio_source` command explicitly arms Sendspin Live Sync and retains device opt-in checks. Use `inputs` for direct playback. When the application has Sendspin enabled and a server URL, `GET /api/spaces` includes `"sendspin"` in `audio_sources`. Use `POST /api/spaces/playback` with `audio_source` and an effect from `music_effects`. The same selection and partial-device consent rules apply. This example follows Sendspin across two displays.
 
 ```json
 {"revision":"space-catalog-revision","display_ids":["device:tree","device:strip"],"effect":"Bass Pulse","audio_source":"sendspin","origin_id":"device:tree","speed_mps":3}

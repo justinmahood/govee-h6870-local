@@ -349,6 +349,9 @@ def create_app(
     def audio_sources() -> list[str]:
         return ["sendspin"] if sendspin.enabled and sendspin.url else []
 
+    def input_catalog() -> dict:
+        return {"audio_sources": audio_sources(), "input_providers": runtime.audio_providers()}
+
     async def handle_displays(req: web.Request) -> web.Response:
         try:
             if req.method in ("GET", "HEAD"):
@@ -364,7 +367,7 @@ def create_app(
                         clip = await drain(asyncio.to_thread(plan.preview, req.query.get("effect", "")))
                     return web.Response(body=clip, content_type="application/octet-stream",
                                         headers={"Cache-Control": "no-store"})
-                return web.json_response({**await runtime.display_catalog(), "audio_sources": audio_sources()})
+                return web.json_response({**await runtime.display_catalog(), **input_catalog()})
             body = await _json_object(req)
             revision = body.pop("revision", None)
             if req.method == "DELETE":
@@ -373,7 +376,7 @@ def create_app(
                 result = await runtime.delete_display(req.match_info["id"], revision=revision)
             else:
                 result = await runtime.save_display(body, revision=revision, display_id=req.match_info.get("id"))
-            return web.json_response({**result, "audio_sources": audio_sources()},
+            return web.json_response({**result, **input_catalog()},
                                      status=201 if req.method == "POST" else 200)
         except KeyError:
             return web.json_response({"error": "Display not found"}, status=404)
@@ -426,7 +429,19 @@ def create_app(
                 if body.keys() != {"session_id"}:
                     raise ValueError("Expected only the playback session ID")
                 return web.json_response(await runtime.stop_playback(body["session_id"]), headers=uncached)
+            editing_inputs = req.method == "PATCH" and "inputs" in body
+            inputs = body.pop("inputs", {})
+            if not isinstance(inputs, dict):
+                raise ValueError("Provide a binding object")
+            runtime.resolve_audio(inputs)
+            if editing_inputs:
+                if body.keys() != {"session_id", "if_control"} or not isinstance(body["if_control"], str):
+                    raise ValueError("Specify the session and input guard")
+                session = await runtime.update_inputs(body["session_id"], inputs=inputs, if_control=body["if_control"])
+                return web.json_response(session, headers=uncached)
             effect = body.pop("effect", None)
+            if inputs and not effect:
+                raise ValueError("Bind inputs to an effect")
             if "style" in body and (not isinstance(body["style"], dict) or not effect):
                 raise ValueError("Provide an effect and style object")
             style = body.pop("style", None)
@@ -474,13 +489,14 @@ def create_app(
             if playback:
                 session = await start(selection, revision=revision, effect=effect, speed_mps=speed,
                                       origin_id=origin, audio_source=audio_source, blackout_unselected=blackout,
-                                      style=style)
+                                      style=style, inputs=inputs or None)
                 return web.json_response(session, status=202, headers=uncached)
             async with preview_slot:
                 plan = await compile_plan(selection, revision=revision)
                 if effect is None:
                     return web.json_response(plan.layout(), headers=uncached)
-                clip = await drain(asyncio.to_thread(plan.preview, effect, speed_mps=speed, origin_id=origin, style=style))
+                clip = await drain(asyncio.to_thread(plan.preview, effect, speed_mps=speed, origin_id=origin,
+                                                     style=style, inputs=inputs or None))
             return web.Response(body=clip, content_type="application/octet-stream", headers=uncached)
         except KeyError:
             error = "Display not found" if display_id is not None else "Saved space not found"
@@ -506,7 +522,7 @@ def create_app(
     async def handle_spaces(req: web.Request) -> web.Response:
         try:
             if req.method in ("GET", "HEAD"):
-                return web.json_response({**await runtime.space_catalog(), "audio_sources": audio_sources()})
+                return web.json_response({**await runtime.space_catalog(), **input_catalog()})
             body = await _json_object(req)
             revision = body.pop("revision", None)
             if req.method == "DELETE":
@@ -515,7 +531,7 @@ def create_app(
                 result = await runtime.delete_space(req.match_info["id"], revision=revision)
             else:
                 result = await runtime.save_space(body, revision=revision, space_id=req.match_info.get("id"))
-            return web.json_response({**result, "audio_sources": audio_sources()},
+            return web.json_response({**result, **input_catalog()},
                                      status=201 if req.method == "POST" else 200)
         except KeyError:
             return web.json_response({"error": "Saved space not found"}, status=404)

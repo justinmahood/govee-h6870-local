@@ -99,7 +99,8 @@
   function animation() {
     const { match, conflicts } = playback();
     if (match || conflicts.length) {
-      return match?.target_id === selected.key && match.session_id && !match.audio_source ? match : null;
+      return match?.target_id === selected.key && match.session_id && !match.audio_source &&
+        match.audio_requirement !== 'required' ? match : null;
     }
     const live = controls();
     const control = live?.control;

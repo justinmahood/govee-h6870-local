@@ -1,6 +1,6 @@
 # Stable abstractions for Wavefront
 
-**Phase 1 recommendation · 16 December 2026 · Current code at `e069409` · Proposed behavior**
+**Phase 1 recommendation · 16 December 2026 · Baseline at `e069409` · [Progress through M3](CONTROL_OWNERSHIP_PLAN.md#m3-implementation-checkpoint)**
 
 [Product model](#the-product-model) · [Take control](#who-controls-the-tree) · [Code evidence](#what-the-code-tells-us) · [Engine contracts](#three-contracts-to-stabilize) · [Milestones](#delivery-plan) · [Proving exercises](#three-proving-exercises) · [Exit criteria](#when-to-stop-rearchitecting)
 
@@ -29,7 +29,7 @@ Make that the visible rule for enabled destinations. Keep the current headless e
 | xLights streams pixels over DDP | External session inferred by the bridge | xLights | Finished RGB frames |
 | I select a supported onboard scene | Direct command from a client | Device firmware | A scene selection and settings |
 
-These are target behaviors. The two independent choices of effect and audio binding still require changes to today's playback API. A direct command survives the client closing. An external controller retains an ongoing relationship with the target. A microphone or a passive Sendspin feed can influence the colors without requesting that relationship.
+[Direct playback](API.md#direct-audio-inputs) now accepts separate effect and input choices. The timed show is an internal fixture. Music Assistant group reclaim and interruption are M4 goals. A direct command survives the client closing. An external controller retains an ongoing relationship with the target. A microphone or a passive Sendspin feed can influence the colors without requesting that relationship.
 
 ### What belongs in the product
 
@@ -96,7 +96,7 @@ For Sendspin, implement departure with [`client/leave` in the protocol specifica
 ### Rendering and control are already partly separable
 
 - [Candy Cane Vortex](../packages/rendering/src/rendering/composer.py#L984) is tagged `both`. I ran its [composed renderer](../packages/rendering/src/rendering/composer.py#L514) for 90 ticks on 500 virtual points. With no audio it matched a silent reference. During the middle second bass changed all 500 samples by tick 60. After audio stopped it retained its accumulated phase. A neutral fallback matched supplying no audio throughout the quiet intervals. This was a renderer experiment.
-- [Playback admission](../packages/engine/src/wavefront_engine/engine/playback.py#L420) selects a renderer and control behavior from `audio_source`. [The spatial music list](../packages/rendering/src/rendering/audio.py#L639) excludes that preset. The renderer already supports a combination that the destination picker cannot express.
+- At the baseline `audio_source` selected both the renderer and control behavior. In M3 [effect binding](../packages/engine/src/wavefront_engine/engine/spaces.py) defines the renderer and its audio requirement. [Playback admission](../packages/engine/src/wavefront_engine/engine/playback.py) validates the chosen provider separately. A direct request can play the preset with or without audio. The Music Assistant destination picker still uses the spatial visualizer list.
 - [Named listeners](../packages/bridges/src/wavefront_bridges/music_targets.py#L103) bind individual destinations. [TargetAudioInput.push](../packages/engine/src/wavefront_engine/engine/target_audio.py#L125) currently claims control when a playing sample arrives. [The bridge](../packages/bridges/src/wavefront_bridges/sendspin.py#L363) observes group pauses and stops. It infers activity from incoming frames and has no outbound leave action today. Keep that inference in the adapter.
 - [External RGB delivery](../packages/bridges/src/wavefront_bridges/ddp.py#L97) already supplies finished frames. [Native scenes](../packages/engine/src/wavefront_engine/engine/device_manager.py#L828) call the driver. Both need the same permission checks as a Wavefront effect, with their own execution paths.
 
@@ -199,7 +199,7 @@ Keep controller identity, effect settings, delivered frames, last valid [hardwar
 |---|---|---|
 | M1 · One owner per display | Start in HA, inspect and stop from a phone, then reverse the clients. | An off lamp receives zero writes. A stale Stop cannot end a replacement. Both clients identify the owning target even if a strand fails. |
 | M2 · One playback and delivery path | Direct effects on devices and displays share the frame clock, scheduling and driver write path with spaces. | A blocked strand cannot stall healthy outputs. Dim and Stop restore the right states on a real Govee tree and Hue fixtures. See [M2 measurements](CONTROL_OWNERSHIP_PLAN.md#m2-hardware-repeat). |
-| M3 · Extensible programs and inputs | The same player runs an effect or a timed show. A host can supply a new audio feed or driver. | The direct show, provider swap and mixed-driver trials in [T27–T29](#three-proving-exercises) pass without fixture-specific engine changes. |
+| M3 · Extensible programs and inputs | The same player runs an effect or a timed show. A host can supply a new audio feed or driver. | The direct show, provider swap and mixed-driver trials in [T27–T29](#three-proving-exercises) pass without fixture-specific engine changes. See [M3 results](CONTROL_OWNERSHIP_PLAN.md#m3-implementation-checkpoint). |
 | M4 · External control and reclaim | Music Assistant can borrow a display or space. Take control restores eligible playback. One-way senders respect reclaim. | Verify actual group departure, uninterrupted speakers and fresh rejoin. Interrupt the show on both driver configurations and verify restart on the active deployment. |
 
 The [implementation plan](CONTROL_OWNERSHIP_PLAN.md#what-should-ship) maps the eight engineering steps and regression tests to these milestones. During M1, test the uncertain Music Assistant leave behavior using a separate test destination. Use virtual devices to force races and real hardware for timing, native restoration and membership. Keep a [recoverable deployment](CONTROL_OWNERSHIP_PLAN.md#rollout) between milestones. Defer portable look storage, hardware replacement UI and changes to discovery defaults.

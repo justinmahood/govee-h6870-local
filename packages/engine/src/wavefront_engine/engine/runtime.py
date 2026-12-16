@@ -19,6 +19,7 @@ from ..devices import DeviceCapabilities
 from ..rendering import RGB
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
 from .animations import EffectStyle
+from .arbiter import FrameSource
 from .commands import display_command
 from .config import EngineConfig
 from .control import Run
@@ -30,7 +31,7 @@ from .displays import DisplayPlan, DisplayStore, bind_outputs
 from .driver_registry import DriverInfo, DriverRegistry
 from .display_runtime import ManagedDisplay
 from .member_commands import DisplayCommandError, dispatch
-from .inputs import AudioInput, AudioSource, PixelInput
+from .inputs import AudioInput, AudioProviders, AudioSource, PixelInput
 from .live_calibration import FixtureScan, LiveCalibrationSession, read_replay
 from .maintenance import maintain_devices
 from .placement import LayoutConflictError
@@ -464,6 +465,7 @@ class EngineRuntime:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._closed = False
         self._pending: set[asyncio.Task[Any]] = set()
+        self._providers = AudioProviders()
         self._audio_inputs: dict[AudioSource, AudioInput] = {}
         self._pixels: PixelInput | None = None
         self._scans: set[LiveCalibrationSession] = set()
@@ -629,15 +631,27 @@ class EngineRuntime:
             self.require_running()
             yield changes({"type": "snapshot", **initial})
 
+    def register_audio_provider(self, provider_id: str, label: str) -> None:
+        """Declare a passive normalized audio feed before the engine starts."""
+        if self._loop is not None or self._closed:
+            raise RuntimeError("Register audio providers before starting the engine")
+        self._providers.register(provider_id, label)
+
+    def audio_providers(self) -> list[dict]:
+        """Return detached descriptors. Availability means a producer is open."""
+        return self._providers.describe(self._audio_inputs)
+
+    def resolve_audio(self, inputs: dict | None) -> str | None:
+        return self._providers.binding(inputs)
+
     @asynccontextmanager
     async def audio_input(self, source: AudioSource = "sendspin") -> AsyncIterator[AudioInput]:
         """Reserve one music channel until exit, including pauses between streams."""
         self.require_running()
-        if not isinstance(source, str) or source not in ("sendspin", "wled_audiosync"):
-            raise ValueError("Expected sendspin or wled_audiosync")
+        provider = self._providers.resolve(source)
         if source in self._audio_inputs:
             raise RuntimeError(f"Audio input {source} already has a producer")
-        channel = AudioInput(self.manager, source, self.require_running)
+        channel = AudioInput(self.manager, provider, self.require_running)
         self._audio_inputs[source] = channel
         try:
             yield channel
@@ -769,11 +783,11 @@ class EngineRuntime:
     async def start_display(
         self, display_id: str, *, revision: str, effect: str = WAVE, speed_mps: float | None = None,
         blackout_unselected: bool = False, audio_source: str | None = None, origin_id: str | None = None,
-        style: dict | None = None,
+        style: dict | None = None, inputs: dict | None = None,
     ) -> dict[str, Any]:
         """Start one display using its display catalog revision and a dedicated session."""
         return await self._start_playback(DisplaySelection(display_id), revision, effect, speed_mps,
-                                          blackout_unselected, audio_source, origin_id, style)
+                                          blackout_unselected, audio_source, origin_id, style, inputs)
 
     @staticmethod
     def normalize_effect_style(style: dict | None) -> dict:
@@ -870,27 +884,46 @@ class EngineRuntime:
         self, selection: str | Mapping[str, Any], *, revision: str, effect: str = WAVE,
         speed_mps: float | None = None, blackout_unselected: bool = False,
         audio_source: str | None = None, origin_id: str | None = None, style: dict | None = None,
+        inputs: dict | None = None,
     ) -> dict[str, Any]:
         """Start one engine-owned playback session using the preview's exact routing."""
         self.require_running()
         snapshot = copy_config(dict(selection)) if isinstance(selection, Mapping) else selection
         return await self._start_playback(snapshot, revision, effect, speed_mps, blackout_unselected,
-                                          audio_source, origin_id, style)
+                                          audio_source, origin_id, style, inputs)
 
     async def _start_playback(
         self, selection: DisplaySelection | str | dict, revision: str, effect: str, speed_mps: float | None,
         blackout_unselected: bool, audio_source: str | None, origin_id: str | None, style: dict | None,
+        inputs: dict | None,
     ) -> dict[str, Any]:
         self.require_running()
         settings = EffectStyle.parse(style).as_dict()
+        provider = self.resolve_audio(inputs)
         key = f"space:{uuid4().hex}"
+        source = FrameSource("space", key, override="stream")
+        # Older Live Sync clients explicitly arm the bridge and require
+        # per-device opt-in. Never infer this policy from a passive binding.
+        if audio_source is not None:
+            if audio_source != "sendspin" or inputs is not None:
+                raise ValueError("Choose either a direct input or Sendspin Live Sync")
+            provider = audio_source
+            source = FrameSource(audio_source, key, controller="live_sync")
         try:
             return await self._call(lambda: self._playback.start(
-                key, selection, revision, effect, speed_mps, blackout_unselected, audio_source, origin_id, settings,
+                source, selection, revision, effect, speed_mps, blackout_unselected, origin_id, settings,
+                provider=provider,
             ))
         except asyncio.CancelledError:
             await drain(asyncio.to_thread(self._playback.close, only=key))
             raise
+
+    async def update_inputs(self, session_id: str, *, inputs: dict, if_control: str) -> dict[str, Any]:
+        """Edit the signal binding of one exact direct playback."""
+        if not isinstance(inputs, dict):
+            raise ValueError("Provide a binding object")
+        provider = self.resolve_audio(inputs)
+        return await self._call(lambda: self._playback.update_inputs(session_id, provider, if_control))
 
     async def update_animation(self, session_id: str, *, effect: str, speed_mps: float | None = None,
                                style: dict | None = None) -> dict[str, Any]:

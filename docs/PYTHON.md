@@ -132,7 +132,7 @@ async with engine.audio_input() as music:
         await asyncio.sleep(0.05)
 ```
 
-Supply levels in the range 0–1, 16 spectrum bins and optional RGB album colors. Each push copies mutable data and waits for routing on a worker thread. The producer supplies the cadence. The engine applies per-strand rate limits and arbitration, so completion does not guarantee a physical write. A driver I/O error on one output can skip that frame while other outputs continue.
+Supply levels in the range 0–1, 16 spectrum bins and optional RGB album colors. Each push copies mutable data and waits for routing on a worker thread. The first automatic sample waits for the initial delivery decision on each participating light. Subsequent samples update the program on the engine clock. A slow writer can skip ticks while its peers continue. Use the device's `live_sync_delivery` counters to see automatic frame progress. A successful push alone does not confirm a physical write.
 
 Use `await music.release()` when playback ends. This releases the channel's device and display leases and clears Sendspin speech when that stream ends. You can push again within the same context. An idle release does nothing. Use all audio methods on the engine's event loop.
 
@@ -258,7 +258,7 @@ For a manual change use `await engine.command_display(key, {"brightness": 65}, r
 
 Pass `style={"speed": 70, "palette": "Aurora"}` to `plan.preview`, `start_display` or `start_space`. Use `await engine.update_animation(session["session_id"], effect="3D: Gyroid", style={"custom_colors": ["#28d1ff", "#de42fb"]})` during manual playback to change the animation without releasing its writers. To change only speed or palette, supply the current effect and the complete new style.
 
-Use `effect="Bass Pulse", audio_source="sendspin"` to arm music playback instead. A `PlaybackPlan` uses the same transforms, effect, preview and routing code for a display or a space. The name `SpacePlan` remains available. Keep using `compile_displays` to access raw local coordinates for editing.
+Use `effect="Bass Pulse", inputs={"audio": "sendspin"}` for a visualizer with a required audio input. A `PlaybackPlan` uses the same transforms, effect, preview and routing code for a display or a space. The name `SpacePlan` remains available. Keep using `compile_displays` to access raw local coordinates for editing.
 
 ## Save a space
 
@@ -311,11 +311,37 @@ finally:
 
 Inspect `plan.layout()["outputs"]` before starting a subset. If `selected` is less than `total` for any device, the engine rejects playback unless you explicitly pass `blackout_unselected=True`. That sends black to all unselected slots on the affected controllers. An unrelated controller receives no commands.
 
+## Register an audio input
+
+Declare a normalized audio provider on the runtime before startup. A provider supplies data to interested programs. The direct playback request chooses the display. Multiple playbacks can consume one feed independently.
+
+```python
+from wavefront_engine import AudioState, EngineRuntime
+
+engine = EngineRuntime(config)
+engine.register_audio_provider("line_in", "Line in")
+async with engine:
+    catalog = await engine.display_catalog()
+    run = await engine.start_display(
+        "device:desk", revision=catalog["revision"], effect="Bass Pulse",
+        inputs={"audio": "line_in"},
+    )
+    async with engine.audio_input("line_in") as producer:
+        await producer.push(AudioState(playing=True, bass=0.9))
+        # A host would keep submitting normalized samples here.
+        await engine.update_inputs(
+            run["session_id"], if_control=run["input_guard"], inputs={"audio": "sendspin"},
+        )
+    await engine.stop_playback(run["session_id"])
+```
+
+Call `engine.audio_providers()` for registered feeds and producer availability. Each ID allows one open producer. Leaving the context drains pending work and releases only that producer's subscriptions to live samples. The listening programs keep their bindings. A required effect waits after a gap. Saved stream presets allow `inputs={}` to continue without modulation. An invalid binding or stale guard leaves playback unchanged.
+
 ## Coordinate music across displays
 
 For independent producers, get target IDs from `await engine.music_catalog()`. Use `async with engine.target_audio_input(target_id, effect="Bass Pulse") as channel` and `await channel.push(audio)` for each live sample. Call `await channel.release()` when playback stops. The application server reserves inputs for published Music Assistant displays. Avoid opening a second producer on the same target.
 
-For the whole-engine producer, arm one display or a saved space with `audio_source="sendspin"`. A single producer supplies this shared input. If a Sendspin bridge is already running, use its channel and omit the `audio_input` block below. Insert this after [saving the space](#save-a-space) to supply a test beat through the same public interface.
+For the older whole-engine Live Sync mode, arm one display or a saved space with `audio_source="sendspin"`. A single producer supplies this shared input. If a Sendspin bridge is already running, use its channel and omit the `audio_input` block below. Insert this after [saving the space](#save-a-space) to supply a test beat through the same public interface.
 
 ```python
 from wavefront_engine import AudioState

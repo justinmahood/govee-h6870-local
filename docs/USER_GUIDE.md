@@ -182,7 +182,7 @@ Use **Setup → Scan space** to [measure distances between displays](MAPPING.md#
 
 ## Sync a display or space to music
 
-Choose **Music** to try a visualizer with a sample beat. Live music requires Sendspin. Check the [Home Assistant app settings](../addon_wavefront/DOCS.md#sendspin) or [enable Sendspin on the standalone server](STANDALONE.md#enable-only-the-inputs-you-use).
+Choose **Music** to try a visualizer with a sample beat. Music Assistant uses Sendspin. Check the [Home Assistant app settings](../addon_wavefront/DOCS.md#sendspin) or [enable Sendspin on the standalone server](STANDALONE.md#enable-only-the-inputs-you-use).
 
 ### Choose lights from Music Assistant
 
@@ -198,9 +198,13 @@ A space takes priority over its member displays. Unrelated displays can play ind
 
 The original **Christmas Tree Lights** client remains available for existing links, visualizers and speech. [Pair that client](../addon_wavefront/DOCS.md#sendspin) and choose **Sendspin (Clock + Art)** on each participating device.
 
-To direct that audio to a temporary selection, open **Setup → Playback**, choose displays or a space and tap **Music · Sendspin**. **Play preview** uses a synthetic 120 BPM beat. **Sync lights** starts listening. If the status says **Waiting for Sendspin**, play music through the linked speaker.
+### Choose an audio input for direct playback
 
-Pausing releases the lights but leaves the selection ready for the next track. **Stop sync** ends the shared effect, even while paused. Devices with automatic sync enabled can still react independently.
+Open **Setup → Playback**, choose displays or a space and tap **Music**. Under **Audio input**, pick an available feed such as Sendspin or WLED AudioSync. **Play preview** uses a synthetic 120 BPM beat. **Sync lights** starts listening. If the status says **Waiting for Sendspin**, play music through the linked speaker.
+
+You can change the input while the visualizer is playing. Other displays keep their own input. For a saved Designer preset under **Effects**, choose a feed to drive its audio controls, or **No audio** to run it on its own. These direct choices work with automatic Live Sync switched off.
+
+For visualizers that require audio, pausing releases the lights but leaves the selection ready for the next track. **Stop sync** ends the shared effect, even while paused. Devices with automatic sync enabled can still react independently.
 
 ## Choose a live input
 

@@ -29,7 +29,8 @@ from .arbiter import SYNC_POLICIES, FrameSource
 from .camera_map import CalibrationConflictError, camera_metadata, decode_camera_map, encode_layouts, replay_path
 from .commands import MAX_CUSTOM_COLORS, normalize_command, resolve_stop
 from .config import atomic_write_json
-from .delivery import DirectSession, Output
+from .delivery import DirectSession, LiveSession, Output
+from .programs import Program
 from .display_definition import DisplayLayoutSnapshot, DisplayDefinition, VALID_ARRANGEMENTS
 from .display_storage import saved_display_id
 from .pacing import FramePacer
@@ -148,6 +149,7 @@ class ManagedDisplay:
         self._stream_style: EffectStyle | None = None
         self._executor = ThreadPoolExecutor(max_workers=8, thread_name_prefix=f"display-{self.id[:8]}")
         self._music_engines: dict[str, MusicEffectEngine] = {}
+        self._live_sessions: dict[str, LiveSession] = {}
 
         st = state or {}
         # Older files may have captured a worker or lease mid-frame. Loading
@@ -402,6 +404,9 @@ class ManagedDisplay:
         src = self.display_id
         sessions = list(self._music_sessions.values())
         self._music_sessions.clear()
+        for session in self._live_sessions.values():
+            session.stop()
+        self._live_sessions.clear()
         self._restore_music_baseline()
 
         def _rel(_i: int, d: ManagedDevice) -> None:
@@ -762,6 +767,11 @@ class ManagedDisplay:
             self._update_music_state()
             self._on_runtime_change(self)
 
+    def _live_idle(self, session: LiveSession) -> None:
+        with self._state_lock:
+            if self._live_sessions.get(session.request.kind) is session:
+                self._retire_unused_music(session.request, self.members())
+
     def render_and_push_music(
         self, audio: AudioState, source: str, now: float, *, exclude: set[str] | None = None
     ) -> set[str]:
@@ -778,9 +788,12 @@ class ManagedDisplay:
             devs = layout.devices
             # Do not compact the canvas when a member is ineligible or already claimed.
             sizes = layout.sizes
+            current = self._live_sessions.get(request.kind)
             positions = {
                 d.id: span for d, span in zip(devs, pixel_spans(sizes))
-                if (not exclude or d.id not in exclude) and d.can_accept_source(request)
+                if (not exclude or d.id not in exclude) and (
+                    (current and current.owns(d) and current.request == request and d._speech_override is None)
+                    or d.can_accept_source(request))
             }
             if not positions:
                 self._retire_unused_music(request, devs)
@@ -798,39 +811,31 @@ class ManagedDisplay:
                 )
 
             if is_speech:
-                viz_name = "3D Singing Tree"
                 label = f"Speaking ({self.name}): {mood}"
-                custom_preset = None
             else:
-                viz_name = self.music_visualizer
                 prefix = "Music" if request.kind == "sendspin" else "WLED Sync"
-                label = f"{prefix} ({self.name}): {viz_name}"
-                custom_preset = self.preset_store.find_by_name(viz_name)
-
-            frame = layout.to_physical_frame(
-                self._music_engine_for(request.kind).render(
-                    viz_name,
-                    audio,
-                    pts,
-                    self.active_palette_rgb(),
-                    now,
-                    sensitivity=self.music_sensitivity / 100.0,
-                    smoothing=self.music_smoothing / 100.0,
-                    speed=float(self.speed),
-                    custom_preset=custom_preset,
-                    speech_mode=is_speech,
-                    speech_mood=mood or "cheerful",
-                )
+                label = f"{prefix} ({self.name}): {self.music_visualizer}"
+            program = Program.live_music(
+                self._music_engine_for(request.kind), pts, self.active_palette_rgb(), effect=self.music_visualizer,
+                preset=None if is_speech else self.preset_store.find_by_name(self.music_visualizer),
+                speed=self.speed, sensitivity=self.music_sensitivity, smoothing=self.music_smoothing, mood=mood,
             )
-
-            def _push(_idx: int, d: ManagedDevice) -> bool:
-                return d.push_display_frame(frame[positions[d.id]], source=request, mode="music", label=label)
-
             targets = [d for d in devs if d.id in positions]
-            # A timed-out future could acquire the lease after the source was released.
-            results = self._dispatch_parallel(targets, _push, timeout=None)
+            if current and current.feed(program, audio, request, label, targets):
+                return set(positions)
+            if current:
+                current.stop()
+            slots = layout.to_physical_frame(list(range(len(pts))))
+            outputs = [Output(d, d._control_revision, FramePacer(d.stream_fps, clock=time.monotonic),
+                              slots[positions[d.id]])
+                       for d in targets]
+            session = LiveSession(program, outputs, request, label, audio, on_idle=self._live_idle)
+            self._live_sessions[request.kind] = session
+            # Settle first-frame arbitration before trying an individual fallback.
+            results = self._dispatch_parallel(targets, session.admit, timeout=None)
             accepted = {d.id for d, ok in zip(targets, results) if ok}
             if not accepted:
+                self._live_sessions.pop(request.kind, None)
                 self._retire_unused_music(request, devs)
                 return set()
             if self._music_baseline is None:
@@ -879,6 +884,9 @@ class ManagedDisplay:
 
     def _release_music_session(self, kind: str, *, raise_errors: bool = False) -> None:
         request, _ = self._music_sessions.pop(kind)
+        session = self._live_sessions.pop(kind, None)
+        if session:
+            session.stop()
         self._dispatch_parallel(
             self.members(), lambda _i, d: d.release_realtime_source(request.session_id),
             timeout=None, raise_errors=raise_errors,

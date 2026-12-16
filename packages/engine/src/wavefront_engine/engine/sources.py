@@ -72,7 +72,7 @@ def effective_controls(target: ManagedDevice | ManagedDisplay, target_id: str,
         if playback is not None:
             if device or playback.matches(target_id, devices):
                 settings = playback.settings
-                controls.update(mode="music" if request.coordinated else "stream",
+                controls.update(mode="music" if request.controller != "direct" else "stream",
                                 effect=settings.label, **settings.style.as_dict())
                 source.update(effect_id=settings.effect, speed_mps=settings.speed_mps)
             else:
@@ -105,7 +105,7 @@ def effective_controls(target: ManagedDevice | ManagedDisplay, target_id: str,
 
 def describe_source(request: FrameSource, device_id: str | None) -> dict[str, Any]:
     if request.playback:
-        return {"kind": request.kind if request.coordinated else "playback",
+        return {"kind": request.kind if request.controller != "direct" else "playback",
                 "target_id": request.playback.target_id, "session_id": request.session_id}
     kind = "speech" if request.override == "speech" else request.kind
     return {"kind": "direct" if kind == "stream" else kind,

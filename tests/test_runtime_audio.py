@@ -25,6 +25,112 @@ class TestAudioInput(unittest.IsolatedAsyncioTestCase):
         self.original = await self.desk.virtual_frame()
         self.audio = AudioState(playing=True, loudness=0.65, mids=0.8, album_colors=[(100, 20, 30)])
 
+    async def test_sparse_live_sync_uses_display_clock_and_stops_on_release(self):
+        await self._blocked_writer(assembled=True)
+
+    async def test_slow_solo_writer_does_not_block_another_display(self):
+        await self._blocked_writer(assembled=False)
+
+    async def _blocked_writer(self, *, assembled):
+        other = await self.engine.add_device(dict(driver="virtual", device_id="other", pixel_count=17))
+        solid = {"rgb": [11, 22, 33], "brightness": 100}
+        if assembled:
+            display = await self.engine.assemble_display(name="Pair", member_ids=["desk", "other"])
+            await display.command(solid)
+        else:
+            display = self.desk
+            await display.command(solid)
+            await other.command(solid)
+        devices = self.engine.manager.devices
+        slow, fast = (devices[k]._output for k in ("desk", "other"))
+        entered, resume, advanced = threading.Event(), threading.Event(), threading.Event()
+        writes = [[], []]
+        write_slow, write_fast = slow.write_frame, fast.write_frame
+
+        def stall(frame):
+            if len(writes[0]) == 1:
+                entered.set()
+                if not resume.wait(4):
+                    raise TimeoutError("test did not unblock writer")
+            writes[0].append(frame[0])
+            write_slow(frame)
+
+        def record(frame):
+            writes[1].append(frame[0])
+            if entered.is_set() and frame[0][0] == 191:
+                advanced.set()
+            write_fast(frame)
+
+        def render(effect, audio, points, *args, **kwargs):
+            return [(round(audio.bass * 255), 0, 0)] * len(points)
+
+        async with self.engine.audio_input() as producer:
+            with patch.object(slow, "write_frame", side_effect=stall), \
+                    patch.object(fast, "write_frame", side_effect=record), \
+                    patch("wavefront.rendering.audio.MusicEffectEngine.render", side_effect=render):
+                try:
+                    await producer.push(replace(self.audio, bass=.25))
+                    self.assertTrue(await asyncio.to_thread(entered.wait, 1), "one input must advance multiple ticks")
+                    await asyncio.wait_for(producer.push(replace(self.audio, bass=.75)), 1)
+                    self.assertTrue(await asyncio.to_thread(advanced.wait, 1))
+                finally:
+                    resume.set()
+                async with asyncio.timeout(1):
+                    while not writes[0] or writes[0][-1][0] != 191:
+                        await asyncio.sleep(.01)
+                await producer.release()
+                counts = list(map(len, writes))
+                await asyncio.sleep(.12)
+                self.assertEqual(list(map(len, writes)), counts)
+            self.assertEqual((await display.snapshot())["mode"], "color")
+            self.assertEqual(await self.desk.virtual_frame(), ((11, 22, 33),) * 37)
+            self.assertEqual(await other.virtual_frame(), ((11, 22, 33),) * 17)
+
+    async def test_automatic_gap_drops_edges_and_cannot_release_the_next_admission(self):
+        dev = self.engine.manager.devices["desk"]
+        flashes = []
+
+        def render(effect, audio, points, *args, **kwargs):
+            flashes.append((audio.peak_flash, audio.downbeat_flash))
+            return [(100, 0, 0)] * len(points)
+
+        async with self.engine.audio_input("wled_audiosync") as producer:
+            with patch("wavefront.engine.delivery.AUDIO_TIMEOUT", .25), \
+                    patch("wavefront.rendering.audio.MusicEffectEngine.render", side_effect=render):
+                await producer.push(replace(self.audio, peak_flash=1., downbeat_flash=.8))
+                old, request = dev._live_output, dev.frame_source
+                self.assertIsNotNone(old)
+                async with asyncio.timeout(2):
+                    while (await self.desk.snapshot())["mode"] == "music":
+                        await asyncio.sleep(.01)
+                self.assertEqual(await self.desk.virtual_frame(), self.original)
+                self.assertGreater(len(flashes), 2)
+                self.assertEqual(flashes[0], (1., .8))
+                self.assertTrue(all(f == (0., 0.) for f in flashes[1:]))
+            await producer.push(self.audio)
+            self.assertIsNot(old, dev._live_output)
+            dev.finish_music(old, request)
+            self.assertEqual((await self.desk.snapshot())["mode"], "music")
+            await self.desk.command({"on": False})
+            await asyncio.sleep(.1)
+            self.assertIsNone(dev._live_output)
+            self.assertFalse((await self.desk.snapshot())["on"])
+
+    async def test_terminal_live_sync_write_failure_restores_then_allows_new_admission(self):
+        dev = self.engine.manager.devices["desk"]
+        async with self.engine.audio_input() as producer:
+            await producer.push(self.audio)
+            with patch.object(dev._output, "write_frame", side_effect=OSError("lost link")) as writes:
+                async with asyncio.timeout(2):
+                    while dev._live_output is not None:
+                        await asyncio.sleep(.01)
+                self.assertEqual(writes.call_count, 3)
+            self.assertEqual(await self.desk.virtual_frame(), self.original)
+            self.assertIn("lost link", (await self.desk.snapshot())["last_stream_error"])
+            await producer.push(self.audio)
+            self.assertEqual((await self.desk.snapshot())["mode"], "music")
+        self.assertEqual(await self.desk.virtual_frame(), self.original)
+
     async def test_one_producer_per_channel_across_pauses_and_exit(self):
         async with self.engine.audio_input() as producer:
             self.assertIsInstance(producer, AudioInput)
