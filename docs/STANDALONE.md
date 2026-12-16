@@ -95,6 +95,6 @@ For Virtual WLED, `--wled-port 0` shares the API port. Use `--no-wled-mdns` to d
 - Run `govee-h6870-server --help` for all flags. Both `python -m govee_h6870.server` and the older `python -m govee_h6870.engine.server` launch the same server.
 - Settings apply in increasing priority from defaults through JSON, environment variables and command-line arguments. `--config` selects a JSON file. The server otherwise checks `H6870_OPTIONS_FILE` or `/data/options.json`. Relative paths resolve from the working directory.
 - `H6870_IP`, `GOVEE_H6870_IP` and repeated `--ip` flags add device addresses. Remove any such environment variables before a virtual-only demo. `--no-discover` still loads saved devices. Use [built-in driver selection](ARCHITECTURE.md#select-built-in-drivers) to restrict the available drivers.
-- Before upgrading, stop the engine and back up its [data directory](ARCHITECTURE.md#runtime-and-storage). It contains maps, settings and private pairing information. Keep the same directory when moving the server. For older WLED pairings, [save the current identity](ARCHITECTURE.md#virtual-wled) first.
+- Before upgrading, stop the engine and [back up its data directory](INVENTORY.md). It contains maps, settings and private pairing information. Keep the same directory when moving the server. For older WLED pairings, [save the current identity](ARCHITECTURE.md#virtual-wled) first.
 
 [Using the Web UI](USER_GUIDE.md) · [Troubleshooting](TROUBLESHOOTING.md)

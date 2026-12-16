@@ -605,6 +605,36 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                 stopped = await client.delete(url, json={"session_id": active["session_id"]})
                 self.assertEqual((await stopped.json())["state"], "stopped")
 
+    async def test_app_migrates_once_and_websocket_sees_committed_edit_after_restart(self):
+        self.registry = DriverRegistry(builtins=("virtual",))
+        path = self.config.data_dir
+        old = {
+            "devices.json": [dict(driver="virtual", device_id=k, pixel_count=2) for k in ("a", "b", "c")],
+            "displays.json": {"version": 2, "displays": [], "assemblies": [
+                dict(id="tree", name="Tree", device_ids=["b", "a"], arrangement="stacked", offsets={}, state={}),
+            ]},
+            "spaces.json": {"version": 1, "spaces": [
+                dict(id="a" * 32, name="Show", display_ids=["device:c", "display:tree"]),
+            ]},
+        }
+        for name, data in old.items():
+            (path / name).write_text(json.dumps(data))
+        async with self.client() as client:
+            catalog = await (await client.get("/api/displays")).json()
+            self.assertEqual(catalog["displays"][0]["assembly"]["device_ids"], ["b", "a"])
+            self.assertEqual((await client.delete("/api/devices/a")).status, 200)
+        async with self.client() as client:
+            async with client.ws_connect("/ws") as ws:
+                snapshot = await ws.receive_json(timeout=3)
+                self.assertEqual([d["id"] for d in snapshot["live_displays"]],
+                                 ["device:b", "device:c", "display:tree"])
+                self.assertEqual(snapshot["live_displays"][-1]["member_ids"], ["b"])
+            spaces = await (await client.get("/api/spaces")).json()
+            self.assertIsNone(spaces["spaces"][0]["issue"])
+            self.assertEqual(spaces["spaces"][0]["display_ids"], ["device:c", "display:tree"])
+        for name, data in old.items():
+            self.assertEqual((path / name).read_text(), json.dumps(data))
+
     async def test_invalid_import_prevents_partial_app_start_and_preserves_sources(self):
         for name, payload in (("spaces.json", '{"version":2,"spaces":[]}'),
                               ("displays.json", "corrupt"),
