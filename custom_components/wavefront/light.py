@@ -82,6 +82,12 @@ class WavefrontLight(WavefrontDisplayEntity, LightEntity):
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
+        source = self._display.get("source") or {}
+        engine = {
+            "engine_mode": self._display.get("mode"),
+            "engine_source": source.get("kind"),
+            "engine_target_id": source.get("target_id"),
+        }
         if self._assembled:
             state = self._display.get("light_state") or {}
             return {
@@ -90,11 +96,11 @@ class WavefrontLight(WavefrontDisplayEntity, LightEntity):
                 "member_names": list(self._display.get("member_names") or []),
                 "led_count": self._display.get("led_count"),
                 "arrangement": self._display.get("arrangement"),
-                "engine_mode": self._display.get("mode"),
+                **engine,
             }
         return {
             "last_seen": self._display.get("last_seen"),
-            "engine_mode": self._display.get("mode"),
+            **engine,
             "engine_power": self._display.get("on"),
             "engine_brightness_pct": self._display.get("brightness"),
         }
@@ -155,7 +161,9 @@ class WavefrontLight(WavefrontDisplayEntity, LightEntity):
             eff = str(kwargs[ATTR_EFFECT])
             if eff.lower() in (EFFECT_OFF, "none", ""):
                 payload["stop_effect"] = True
-            elif eff.startswith(_EXTERNAL_EFFECT_PREFIXES):
+            elif eff.startswith(_EXTERNAL_EFFECT_PREFIXES) or (
+                eff == self.effect and eff not in self._display.get("effects", [])
+            ):
                 # Synthetic display label for an active external/live driver — keep current driver active
                 pass
             else:

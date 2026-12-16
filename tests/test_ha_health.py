@@ -308,6 +308,96 @@ class TestCoordinator(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse((await engine.devices["lamp"].snapshot())["on"])
                 self.assertTrue((await engine.devices["top"].snapshot())["on"])
 
+    async def test_control_session_and_home_assistant_share_live_state_across_reconnect(self):
+        import asyncio
+        from tempfile import TemporaryDirectory
+
+        from aiohttp.test_utils import TestClient, TestServer
+        from custom_components.wavefront import coordinator
+        from custom_components.wavefront.button import WavefrontStopEffectButton
+        from custom_components.wavefront.light import WavefrontLight
+        from custom_components.wavefront.number import WavefrontSpeedNumber
+        from custom_components.wavefront.select import WavefrontPaletteSelect
+        from wavefront.engine import EngineConfig
+        from wavefront.server import KEY_RUNTIME, create_app
+
+        config = EngineConfig(
+            data_dir=Path(self.enterContext(TemporaryDirectory())), auto_discover=False,
+            ddp_port=0, artnet_port=0, sendspin_enabled=False, wled_enabled=False,
+            devices=[{"driver": "virtual", "device_id": key, "pixel_count": 250} for key in ("a", "b")],
+        )
+        async with TestClient(TestServer(create_app(config))) as web, asyncio.timeout(8):
+            engine = web.app[KEY_RUNTIME]
+            tree = await engine.assemble_display(name="MEGATREE", member_ids=["a", "b"])
+            key = tree.display_id
+            await tree.command({"rgb": [12, 34, 56], "speed": 65, "palette": "Christmas Classic"})
+            with patch.object(coordinator, "async_get_clientsession", return_value=web.session):
+                client = coordinator.WavefrontClient(unittest.mock.Mock(), str(web.make_url("/")))
+            await client.async_fetch_initial()
+            light, speed, palette = (cls(client, key) for cls in (
+                WavefrontLight, WavefrontSpeedNumber, WavefrontPaletteSelect))
+            async with web.ws_connect("/ws") as ws:
+                client._handle_ws_message(await ws.receive_json())
+                path = f"/api/displays/{key}"
+                body = {"revision": (await engine.display_catalog())["revision"], "effect": "3D: Spin"}
+                session = await (await web.post(path + "/playback", json=body)).json()
+                while light.effect != "3D: Spin":
+                    client._handle_ws_message(await ws.receive_json())
+                self.assertEqual(light.extra_state_attributes["engine_source"], "playback")
+                self.assertEqual(light.extra_state_attributes["engine_target_id"], key)
+                self.assertEqual((speed.native_value, palette.current_option), (50, "Default"))
+                await web.patch("/api/playback", json={"session_id": session["session_id"],
+                    "effect": "3D: Spin", "style": {"palette": "Aurora", "speed": 32}})
+                while speed.native_value != 32:
+                    client._handle_ws_message(await ws.receive_json())
+                self.assertEqual(palette.current_option, "Aurora")
+            async with web.ws_connect("/ws") as ws:
+                client._handle_ws_message(await ws.receive_json())
+                self.assertEqual((light.effect, speed.native_value), ("3D: Spin", 32))
+                await light.async_turn_on(effect="3D: Rings", brightness=128)
+                await speed.async_set_native_value(73)
+                await palette.async_select_option("Winter Ice")
+                active = await (await web.get("/api/playback")).json()
+                self.assertEqual(session["session_id"], active["session_id"])
+                self.assertEqual((active["effect"], active["style"]["speed"], active["style"]["palette"]),
+                                 ("3D: Rings", 73, "Winter Ice"))
+                levels = (await (await web.get("/api/devices")).json())["display_states"][key]
+                self.assertEqual((levels["effect"], levels["speed"], levels["palette"]),
+                                 ("3D: Rings", 73, "Winter Ice"))
+                await WavefrontStopEffectButton(client, key).async_press()
+                self.assertEqual((light.effect, speed.native_value, palette.current_option),
+                                 ("off", 65, "Christmas Classic"))
+                self.assertEqual((await engine.playback_status())["state"], "stopped")
+                await light.async_turn_on(effect="3D: Spin")
+                stale = await web.post(path + "/live/command", json={
+                    "if_source": session["session_id"], "stop_effect": True})
+                self.assertEqual(stale.status, 409)
+                self.assertEqual((await tree.snapshot())["effect"], "3D: Spin")
+
+    async def test_stop_broadcast_skips_other_names_for_the_same_outputs(self):
+        from custom_components.wavefront import _async_dispatch_targets
+        from custom_components.wavefront.const import DOMAIN
+
+        for kind in ("playback", "direct"):
+            source = {"kind": kind, "target_id": "display:tree"}
+            if kind == "playback":
+                source["session_id"] = "space:spin"
+            client = self.make_client(
+                devices=[{"id": "left", "source": source}, {"id": "right", "source": source},
+                         {"id": "music", "source": {"kind": "sendspin", "target_id": "device:music",
+                                                    "session_id": "space:music"}},
+                         {"id": "other", "source": {"kind": "playback", "target_id": None,
+                                                    "session_id": "space:temporary"}}],
+                assemblies=[{"id": key, "source": source, "member_ids": ["left", "right"], "mode": mode}
+                            for key, mode in (("alias", "shared"), ("tree", "stream"))],
+            )
+            client._async_control = unittest.mock.AsyncMock()
+            hass = unittest.mock.Mock(data={DOMAIN: {"entry": client}})
+            await _async_dispatch_targets(hass, unittest.mock.Mock(data={}), {"stop_effect": True})
+            client._async_control.assert_awaited_once_with("display:tree", "command", {
+                "if_source": source.get("session_id", "direct"), "stop_effect": True,
+            })
+
     async def test_initial_driver_catalog_precedes_websocket_updates(self):
         from homeassistant.core import HomeAssistant
         from custom_components.wavefront import coordinator

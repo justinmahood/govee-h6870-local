@@ -178,7 +178,7 @@ def _as_str_list(raw: Any) -> list[str]:
 
 
 def _resolve_targets(
-    hass: HomeAssistant, call: ServiceCall, *, require_scenes: bool = False,
+    hass: HomeAssistant, call: ServiceCall, *, require_scenes: bool = False, stopping: bool = False,
 ) -> list[tuple[WavefrontClient, str]]:
     """Resolve the complete call before dispatching a command to any display."""
     clients: list[WavefrontClient] = list(hass.data.get(DOMAIN, {}).values())
@@ -190,6 +190,15 @@ def _resolve_targets(
     results: dict[tuple[WavefrontClient, str], None] = {}
 
     def add(client: WavefrontClient, key: str, *, explicit: bool) -> None:
+        if stopping and not explicit:
+            # Stop broadcasts must reach the owner once, even if another
+            # layout with the same members appears first in the inventory.
+            row = client.displays[key]
+            source = row.get("source") or {}
+            if (row.get("mode") in ("mixed", "shared")
+                    or source.get("target_id", key) != key
+                    or (source.get("session_id") and source.get("kind") != "playback")):
+                return
         if require_scenes and not supports_onboard_scenes(client.displays[key]):
             if explicit:
                 raise HomeAssistantError(f"{key} does not support onboard scenes")
@@ -270,7 +279,7 @@ async def _async_dispatch_targets(
     call: ServiceCall,
     payload: dict[str, Any],
 ) -> None:
-    targets = _resolve_targets(hass, call, require_scenes="scene" in payload)
+    targets = _resolve_targets(hass, call, require_scenes="scene" in payload, stopping=bool(payload.get("stop_effect")))
     for client, display_id in targets:
         await client.async_send_display_command(display_id, payload)
 

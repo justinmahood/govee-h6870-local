@@ -533,6 +533,8 @@ def create_app(
             return web.json_response({kind: live_display(state) if kind == "display" else state})
         except KeyError:
             return web.json_response({"error": f"Unknown {kind} {key}"}, status=404)
+        except LayoutConflictError as exc:
+            return web.json_response({"error": str(exc)}, status=409)
         except ValueError as exc:
             return web.json_response({"error": str(exc)}, status=400)
         except DisplayCommandError as exc:

@@ -23,6 +23,7 @@ from ..rendering.geometry import (
     rotate_points_z,
 )
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
+from .animations import EffectStyle
 from .arbiter import SYNC_POLICIES, FrameSource
 from .camera_map import CalibrationConflictError, camera_metadata, decode_camera_map, encode_layouts, replay_path
 from .commands import MAX_CUSTOM_COLORS, normalize_command
@@ -31,6 +32,7 @@ from .display_definition import DisplayLayoutSnapshot, DisplayDefinition, VALID_
 from .display_storage import saved_display_id
 from .pacing import FramePacer
 from .speech import SpeechOverride, new_speech_override, speech_mood
+from .sources import effective_controls
 from .streaming import FrameDeliveryError, StreamEvent, StreamRunner, StreamStatus
 
 if TYPE_CHECKING:
@@ -460,7 +462,7 @@ class ManagedDisplay:
         retry_after: dict[str, float] = {}
 
         def step(elapsed: float) -> float | None:
-            nonlocal last_yaw, layout, base_pts
+            nonlocal last_yaw, layout, base_pts, request
             cur_devs = self.members()
             if self._closed or cur_devs != devs or spans[-1].stop != len(pts):
                 # Inventory edits own the next worker and its state. This
@@ -477,6 +479,9 @@ class ManagedDisplay:
             if changed or cur_yaw != last_yaw:
                 pts[:] = rotate_points_z(base_pts, cur_yaw)
                 last_yaw = cur_yaw
+            style = EffectStyle(self.speed, self.palette, tuple(tuple(c) for c in self.custom_colors))
+            if request.direct_style != style:
+                request = replace(request, direct_style=style)
             frame = layout.to_physical_frame(renderer(elapsed))
             if pacer.stopped or self._closed:
                 return None
@@ -901,7 +906,7 @@ class ManagedDisplay:
             chunk = leds[spans[idx]]
             if len(chunk) < sizes[idx]:
                 chunk = [*chunk, *((0, 0, 0),) * (sizes[idx] - len(chunk))]
-            d.push_designer_frame(chunk, label=label, source=source)
+            d.push_designer_frame(chunk, label=label, source=source, display_id=self.display_id)
 
         # A queued frame must finish before a preview can release its lease.
         self._dispatch_parallel(devs, _push, timeout=None)
@@ -1278,9 +1283,12 @@ class ManagedDisplay:
         finally:
             self._state_lock.release()
 
+    def light_state(self, devices: list[ManagedDevice]) -> dict[str, Any]:
+        """The same compact state is used by the phone controls and live inventory."""
+        return {**self._levels(devices), **effective_controls(self, self.display_id, devices)}
+
     @staticmethod
-    def light_state(devices: list[ManagedDevice]) -> dict[str, Any]:
-        """Summarize the same cached levels as the phone controls, once per device."""
+    def _levels(devices: list[ManagedDevice]) -> dict[str, Any]:
         if not devices:
             return {}
         powered = sum(d.on for d in devices)
@@ -1315,14 +1323,15 @@ class ManagedDisplay:
             capabilities = replace(capabilities, calibration_pixel_count=0, calibration_layout=None)
         any_reachable = any(d.reachable for d in devs)
         all_reachable = bool(devs) and all(d.reachable for d in devs)
-        any_on = any(d.on for d in devs) if devs else self.on
+        levels = self._levels(devs)
+        controls = effective_controls(self, self.display_id, devs)
         return {
             "id": self.id,
             "name": assembly.name,
             "display_id": self.display_id,
             "kind": "assembly",
             "geometry_source": "outputs" if assembly.output_map else "devices",
-            "light_state": self.light_state(devs),
+            "light_state": {**levels, **controls},
             "capabilities": capabilities.to_dict() if capabilities else None,
             "member_ids": member_ids,
             "member_names": [d.name for d in devs],
@@ -1335,15 +1344,11 @@ class ManagedDisplay:
             "has_joint_camera_map": assembly.joint_points is not None,
             "reachable": any_reachable,
             "all_reachable": all_reachable,
-            "on": self.on and any_on if devs else self.on,
+            "on": levels.get("on", self.on),
             "brightness": self.brightness,
-            "mode": self.mode,
+            **controls,
             "rgb": list(self.rgb),
             "kelvin": self.kelvin,
-            "effect": self.effect,
-            "speed": self.speed,
-            "palette": self.palette,
-            "custom_colors": list(self.custom_colors),
             "stream_fps": self.stream_fps,
             "stream_error_count": self._stream_status.errors,
             "last_stream_error": self._stream_status.last_error,

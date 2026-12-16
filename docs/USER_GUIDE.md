@@ -45,7 +45,9 @@ Choose **Setup → Add lights → Virtual RGB**. If the Hue picker opens, choose
 
 1. Select a display in **Control**. Choose **Effects → Wave** or search **All effects**. Drag the preview to rotate it. The pause icon freezes only the preview.
 2. Turn the lights on and choose **Play on lights**. While the effect runs, preview a different effect or change its settings. Tap **Apply** to update the running session.
-3. Choose **Stop** to end that session. Closing the page leaves playback running. If you started it elsewhere, use **Setup → Playback → Stop live**.
+3. Choose **Stop** to end that session. Closing the page leaves playback running. Open the same display again to adjust or stop it, even from a different browser. For temporary selections use **Setup → Playback → Stop live**.
+
+**Control** also follows effects started from Home Assistant. The status by the display name shows what is running while you preview another effect. Other clients can change the running effect without discarding your unapplied preview. To switch from a direct effect to Wave, stop the direct effect first.
 
 Power and brightness act immediately. When only some lights are on, tapping power turns them all on. **Avg. brightness** shows the mean across devices. Release the slider to set a common level. **Color → Set color** takes manual control of the selected lights.
 

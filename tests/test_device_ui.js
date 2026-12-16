@@ -1006,13 +1006,14 @@ function homeTransport(editDisplays = false) {
     id: 'space:test', enabled: true, effect: 'Bass Pulse', connected: true, playback: {}, devices: [],
     client_name: 'Test', speed_mps: 2, origin_id: lamp.id,
   }] };
-  const sessions = [];
+  const sessions = window.liveSessions = [];
+  window.treeControls = { on: true, mixed_power: true, brightness: 63, mixed_brightness: true };
   window.writes = [];
   window.fetch = async (url, options) => {
     const body = options.body && JSON.parse(options.body);
     const json = data => ({ ok: true, json: async () => data });
     if (url.endsWith('/devices')) return json({ devices, display_states: {
-      'display:tree': { on: true, mixed_power: true, brightness: 63, mixed_brightness: true },
+      'display:tree': window.treeControls,
     }});
     if (editDisplays && url.endsWith('/displays') && !body) return json({
       revision: 'v4', items: window.missingTree ? [lamp] : [tree, lamp], devices: [
@@ -1087,6 +1088,64 @@ function homeTransport(editDisplays = false) {
     if (window.stale) return { ok: false, status: 409, json: async () => ({ error: 'Layout changed' }) };
     return json({});
   };
+}
+
+async function exerciseSharedControls() {
+  const el = id => document.getElementById(id);
+  const check = (ok, message) => { if (!ok) throw Error(message); };
+  async function wait(condition) {
+    for (let i = 0; i < 100; i++) {
+      if (condition()) return;
+      await new Promise(resolve => setTimeout(resolve, 5));
+    }
+    throw Error('Timed out at ' + el('current').textContent + ' ' + el('feedback').textContent);
+  }
+  const refresh = () => document.dispatchEvent(new Event('visibilitychange'));
+  try {
+    await wait(() => !el('action').disabled);
+    const key = 'display:tree';
+    Object.assign(treeControls, {source: {kind: 'direct', target_id: key}, mode: 'stream',
+      effect: '3D: Rings', speed: 74, palette: 'Aurora', custom_colors: []});
+    refresh();
+    await wait(() => !el('action').disabled && el('current').textContent === 'Rings');
+    check(el('action').textContent === 'Apply' && !el('stop').hidden &&
+      el('paletteName').textContent === 'Aurora' && el('speed').value === '74', 'Missing direct controls');
+    document.querySelector('.tile[value="3D: Spin"]').click();
+    await wait(() => !el('action').disabled);
+    el('action').click();
+    await wait(() => !el('action').disabled);
+    check(writes.at(-1).url === './api/displays/display%3Atree/live/command' &&
+      writes.at(-1).body.if_source === 'direct' && writes.at(-1).body.effect === '3D: Spin',
+      'Apply must address the direct source');
+    el('stop').click();
+    await wait(() => !el('stop').disabled);
+    check(writes.at(-1).body.stop_effect && writes.at(-1).body.if_source === 'direct', 'Direct Stop');
+    Object.assign(treeControls, {mode: 'color', effect: ''});
+    const session = {state: 'playing', session_id: 'from-another-tab', target_id: key, display_ids: [key],
+      device_ids: ['b'], effect: '3D: Spin', style: {speed: 41, palette: 'Default', custom_colors: []}};
+    liveSessions.push(session);
+    refresh();
+    await wait(() => el('stop').dataset.session === session.session_id && !el('action').disabled);
+    check(el('speed').value === '41' && el('paletteName').textContent === 'Default', 'Resumed session');
+    session.style.speed = 33;
+    refresh();
+    await wait(() => el('speed').value === '33' && !el('action').disabled);
+    document.querySelector('.tile[value="3D: Rings"]').click();
+    session.effect = 'Stream: Rainbow';
+    refresh();
+    await wait(() => el('detail').textContent.includes('Rainbow') && !el('action').disabled);
+    check(el('current').textContent === 'Rings' && writes.length === 2, 'A poll overwrote a preview');
+    el('action').click();
+    await wait(() => !el('stop').disabled);
+    check(writes.at(-1).method === 'PATCH' && writes.at(-1).body.session_id === session.session_id,
+      'The original session should keep its writers');
+    el('stop').click();
+    await wait(() => el('stop').hidden);
+    check(writes.at(-1).method === 'DELETE' && writes.at(-1).body.session_id === session.session_id, 'Wrong stop');
+    document.body.dataset.result = 'pass';
+  } catch (err) {
+    document.body.dataset.result = String(err);
+  }
 }
 
 async function exerciseConcurrentHome() {
@@ -1850,6 +1909,9 @@ test('canonical device: deep links resolve, reject malformed empty IDs, and do n
   runBrowser(t, exerciseDeviceTargetLink, false, 'index.html', installTransport, '?target=#mapper');
   runBrowser(t, exerciseDeviceTargetLink, false, 'index.html', installTransport, '?target=group%3Amissing#mapper');
 });
+
+test('Home follows HA effects and remote session changes without discarding a local preview',
+  browser, t => runBrowser(t, exerciseSharedControls, false, 'home.html', homeTransport));
 
 test('Home runs independent displays and explains why a space using both is busy',
   browser, t => runBrowser(t, exerciseConcurrentHome, false, 'home.html', homeTransport));

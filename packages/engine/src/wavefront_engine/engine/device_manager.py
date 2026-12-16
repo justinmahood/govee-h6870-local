@@ -25,6 +25,7 @@ from ..rendering.audio import DEFAULT_VISUALIZER, MUSIC_VISUALIZERS, AudioState,
 from ..rendering.composer import ComposedEffectRenderer, EffectPreset
 from ..rendering.geometry import normalize_yaw_deg
 from ..rendering.spatial import STREAM_EFFECTS, export_xlights_xml
+from .animations import EffectStyle
 from .arbiter import SYNC_POLICIES, FrameArbiter, FrameSource
 from .builtin_drivers import (
     bind_builtin_drivers, builtin_name, builtin_recovery, open_h6870, readback_lock,
@@ -52,6 +53,7 @@ from .registration import (
     plan_inventory, slugify_id as slugify_id,
     validate_device_entry as validate_device_entry, validate_device_metadata, virtual_config,
 )
+from .sources import PlaybackSettings, effective_controls
 from .speech import SpeechOverride, new_speech_override, speech_mood
 from .streaming import StreamEvent, StreamRunner, StreamStatus
 
@@ -170,6 +172,7 @@ class ManagedDevice:
         self._speech_override: SpeechOverride | None = None
         self._manual_off = False
         self._owner: str | None = None
+        self._last_frame_settings: PlaybackSettings | EffectStyle | None = None
         self._control_revision = 0
         self._baseline: dict[str, Any] | None = None
         self._last_live_frame: float = 0.0
@@ -467,6 +470,10 @@ class ManagedDevice:
         favorites = self.catalog.favorite_labels() if self.capabilities.onboard_scenes else []
         return [*self.stream_effect_names(), *favorites]
 
+    @property
+    def frame_source(self) -> FrameSource | None:
+        return self._arbiter.request_for(self._owner)
+
     @serialized
     def to_dict(self) -> dict[str, Any]:
         mood = self.active_speech_mood()
@@ -488,13 +495,9 @@ class ManagedDevice:
             "reported_state": dict(self.reported_state),
             "on": self.on,
             "brightness": self.brightness,
-            "mode": self.mode,
+            **effective_controls(self, "device:" + self.id, [self]),
             "rgb": self.rgb,
             "kelvin": self.kelvin,
-            "effect": self.effect,
-            "speed": self.speed,
-            "palette": self.palette,
-            "custom_colors": self.custom_colors,
             "stream_fps": self.stream_fps,
             "stream_error_count": self._stream_status.errors,
             "last_stream_error": self._stream_status.last_error,
@@ -686,7 +689,9 @@ class ManagedDevice:
             if self._baseline and self._baseline["on"]:
                 self._pre_off_mode = self._baseline["mode"]
                 self._pre_off_effect = self._baseline["effect"]
-            elif self.on and self.mode in ("color", "white", "scene", "stream"):
+            elif self._baseline is None and self.on and self.mode in ("color", "white", "scene", "stream"):
+                # Restoring an off baseline must not remember a temporary
+                # playback label as a local effect for the next power-on.
                 self._pre_off_mode = self.mode
                 self._pre_off_effect = self.effect
             self._stop_stream()
@@ -926,6 +931,7 @@ class ManagedDevice:
         self._control_revision += 1
         self._arbiter.clear()
         self._owner = None
+        self._last_frame_settings = None
         self._baseline = None
         self.ddp_fps = 0.0
         self._ddp_frame_times.clear()
@@ -966,8 +972,7 @@ class ManagedDevice:
                 self._restore_dimmed_brightness()
                 self._owner = successor
                 self._last_live_frame = 0.0
-                if had_speech and source == "sendspin":
-                    self._notify()
+                self._notify()
                 return
             baseline = self._baseline
             try:
@@ -1045,6 +1050,7 @@ class ManagedDevice:
         # Serialized from eligibility through acquisition. Failed writes must
         # not refresh the previous lease or strand a new owner without a lease.
         idle = self._owner is None and self.mode != "stream"
+        previous = self.frame_source
         self._take_owner(source)
         try:
             self._stop_stream()
@@ -1079,7 +1085,12 @@ class ManagedDevice:
             self._ddp_frame_times = [t for t in self._ddp_frame_times if t >= now - 2.0]
             self.ddp_fps = len(self._ddp_frame_times) / 2.0
 
-        changed = not self.on or self.mode != mode or self.effect != effect
+        # A style-only edit changes the effective controls without changing
+        # the stream label. Publish it once on the next successful frame.
+        settings = request.playback.settings if request.playback else request.direct_style
+        changed = (not self.on or self.mode != mode or self.effect != effect
+                   or previous != request or self._last_frame_settings is not settings)
+        self._last_frame_settings = settings
         self.on = True
         self.mode = mode
         self.effect = effect
@@ -1105,8 +1116,8 @@ class ManagedDevice:
         return self._control_revision, self.next_frame_time(key)
 
     def push_designer_frame(self, leds_250: Frame, label: str = "Designer Preview",
-                            source: str = "designer") -> None:
-        request = FrameSource("designer", source, override="designer")
+                            source: str = "designer", *, display_id: str | None = None) -> None:
+        request = FrameSource("designer", source, display_id, override="designer")
         self._push_live_frame(leds_250, request, "designer", label, 2.0)
 
     def push_external_ddp_frame(self, leds_250: Frame) -> None:

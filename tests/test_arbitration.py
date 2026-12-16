@@ -293,8 +293,11 @@ class TestMusicRouting(unittest.TestCase):
         self.assertIsNot(engines["sendspin"], engines["wled_audiosync"])
         with patch.object(self.manager, "broadcast") as publish:
             self.pair.apply_command({"sync_source": "off"})
+            # The saved assembly is off, but both powered strands returned
+            # to solid color. Publish one update describing the actual lights.
+            self.assertEqual(self.pair.mode, "off")
             self.assertEqual([c.args[1]["display"]["mode"] for c in publish.call_args_list
-                              if c.args[0] == "live_display_update" and c.args[1]["display"]["id"] == self.pair.display_id], ["off"])
+                              if c.args[0] == "live_display_update" and c.args[1]["display"]["id"] == self.pair.display_id], ["color"])
         self.pair.arm_speech()
         self.route_audio()
         self.pair.release_music_source("speech")

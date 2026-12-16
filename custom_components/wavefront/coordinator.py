@@ -289,6 +289,13 @@ class WavefrontClient:
         return data
 
     async def async_send_display_command(self, display_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        source = self.displays.get(display_id, {}).get("source") or {}
+        if (source.get("target_id") == display_id
+                and payload.keys() & {"effect", "stop_effect", "speed", "palette", "custom_colors"}):
+            if source.get("kind") == "playback" and source.get("session_id"):
+                payload = {**payload, "if_source": source["session_id"]}
+            elif source.get("kind") == "direct":
+                payload = {**payload, "if_source": "direct"}
         return await self._async_control(display_id, "command", payload)
 
     async def async_discover(self) -> list[dict[str, Any]]:

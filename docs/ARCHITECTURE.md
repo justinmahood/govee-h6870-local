@@ -269,6 +269,12 @@ A display reports the last manual mode after terminal failure when that mode was
 
 Device and display snapshots report `stream_error_count` and `last_stream_error` for the latest local animation. Displays also report `failed_stream_members` and publish changes when members fail or recover. Starting a new animation resets its diagnostics. These describe software delivery attempts. Device status polling provides separate evidence of what reached a controller.
 
+### Effective light state
+
+[Effective light state](../packages/engine/src/wavefront_engine/engine/sources.py) comes from the sources driving the member devices. A playback session shares one set of settings across its leases. Replacing those settings changes the effect shown in inventory snapshots and triggers a live update on frame delivery, even when only the speed changed. A session waiting for audio owns no frames. The display's stored settings stay separate so release can restore them.
+
+An assembled light reports the session's effect only when its ID and complete output coverage match. A second layout using the same strands reports shared control. Members with different owners report mixed control. A live command can edit or stop the matching manual session through the [runtime](../packages/engine/src/wavefront_engine/engine/runtime.py). The engine releases the target lock before waiting for a stop, since the workers need device locks to restore the lights.
+
 ### Live input priority
 
 Each strand's [FrameArbiter](../packages/engine/src/wavefront_engine/engine/arbiter.py) gives live inputs priority and time-limited leases. A `FrameSource` describes the input kind, session ID, optional display and explicit override. The strand checks the input kind against its Live Sync policy and releases leases by session ID. Changing policy also revokes ineligible leases hidden behind a higher-priority session.
