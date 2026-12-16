@@ -27,7 +27,7 @@ from .arbiter import SYNC_POLICIES, FrameSource
 from .camera_map import CalibrationConflictError, camera_metadata, decode_camera_map, encode_layouts, replay_path
 from .commands import MAX_CUSTOM_COLORS, OnboardScenes, normalize_command
 from .config import atomic_write_json
-from .display_assembly import AssemblyLayout, DisplayAssembly, VALID_ARRANGEMENTS
+from .display_definition import DisplayLayoutSnapshot, DisplayDefinition, VALID_ARRANGEMENTS
 from .display_storage import saved_display_id
 from .pacing import FramePacer
 from .presets import PresetStore
@@ -93,7 +93,7 @@ def _sizes(devs: list[ManagedDevice]) -> tuple[int, ...]:
 class DisplayEdit:
     """Resolved layout and calibration, ready to persist before changing a live display."""
 
-    assembly: DisplayAssembly
+    definition: DisplayDefinition
     previous_members: list[ManagedDevice] | None
     rebuild: bool
 
@@ -127,7 +127,7 @@ class ManagedDisplay:
         self._on_runtime_change = on_runtime_change or on_change
         self.map_file = self.data_dir / "display_maps" / f"map_{self.id}.json"
 
-        self.assembly = DisplayAssembly.build(name, ids, arrangement, offsets, self._read_joint_map(ids))
+        self.definition = DisplayDefinition.build(name, ids, arrangement, offsets, self._read_joint_map(ids))
         self._state_lock = threading.RLock()
         self._closed: bool = False
         self._stream_thread: threading.Thread | None = None
@@ -202,26 +202,26 @@ class ManagedDisplay:
 
     @property
     def name(self) -> str:
-        return self.assembly.name
+        return self.definition.name
 
     @property
     def member_ids(self) -> list[str]:
-        return list(self.assembly.device_ids)
+        return list(self.definition.device_ids)
 
     @property
     def arrangement(self) -> str:
-        return self.assembly.arrangement
+        return self.definition.arrangement
 
     @property
     def offsets(self) -> dict[str, list[float]]:
-        return {k: list(v) for k, v in self.assembly.offsets.items()}
+        return {k: list(v) for k, v in self.definition.offsets.items()}
 
     @property
     def has_joint_camera_map(self) -> bool:
-        return self.assembly.joint_points is not None
+        return self.definition.joint_points is not None
 
     def members(self) -> list[ManagedDevice]:
-        return [d for mid in self.assembly.device_ids if (d := self._manager.devices.get(mid)) is not None]
+        return [d for mid in self.definition.device_ids if (d := self._manager.devices.get(mid)) is not None]
 
     @staticmethod
     def _control_capabilities(devs: list[ManagedDevice]) -> DeviceCapabilities | None:
@@ -251,10 +251,10 @@ class ManagedDisplay:
     def led_count(self) -> int:
         return sum(_sizes(self.members()))
 
-    def layout_snapshot(self) -> AssemblyLayout:
+    def layout_snapshot(self) -> DisplayLayoutSnapshot:
         # Copy references only. Point lists, maps and offsets are replaced on edit.
         with self._geometry_lock:
-            assembly = self.assembly
+            assembly = self.definition
             devs = [d for mid in assembly.device_ids if (d := self._manager.devices.get(mid)) is not None]
             return assembly.layout(devs)
 
@@ -838,7 +838,7 @@ class ManagedDisplay:
 
     def push_designer_frame(
         self, leds: list[RGB], label: str = "Designer Preview", source: str = "designer",
-        *, layout: AssemblyLayout | None = None,
+        *, layout: DisplayLayoutSnapshot | None = None,
     ) -> None:
         if self._closed:
             return
@@ -999,7 +999,7 @@ class ManagedDisplay:
             points, meta = decode_camera_map(result, count, member_ids=ids, layouts=layouts)
             atomic_write_json(self.map_file, result)
             with self._geometry_lock:
-                self.assembly = self.assembly.with_camera_map(points, meta)
+                self.definition = self.definition.with_camera_map(points, meta)
                 self._calibration_revision += 1
             self._rebuild_stream()
             self._on_change(self)
@@ -1026,7 +1026,7 @@ class ManagedDisplay:
             if self.map_file.is_file():
                 self.map_file.unlink()
             with self._geometry_lock:
-                self.assembly = self.assembly.with_camera_map(None, {})
+                self.definition = self.definition.with_camera_map(None, {})
                 self._calibration_revision += 1
             self._rebuild_stream()
             self._on_change(self)
@@ -1039,8 +1039,8 @@ class ManagedDisplay:
     ) -> DisplayEdit:
         """Resolve changes under the display lock without disturbing leases or captures."""
         changed = ids != self.member_ids
-        current = self.assembly
-        assembly = DisplayAssembly.build(
+        current = self.definition
+        assembly = DisplayDefinition.build(
             current.name if name is None else name, ids,
             current.arrangement if arrangement is None else arrangement,
             current.offsets if offsets is None else offsets,
@@ -1052,7 +1052,7 @@ class ManagedDisplay:
     def commit_edit(self, edit: DisplayEdit) -> None:
         """Swap the saved definition while preference writes are still excluded."""
         with self._geometry_lock:
-            self.assembly = edit.assembly
+            self.definition = edit.definition
             if edit.previous_members is not None:
                 self._calibration_revision += 1
                 self._captures.clear()
@@ -1121,7 +1121,7 @@ class ManagedDisplay:
         pts = layout.points_3d()
         devs = layout.devices
         spans = pixel_spans(layout.sizes)
-        obs = self.assembly.map_meta.get("observed_views") or []
+        obs = self.definition.map_meta.get("observed_views") or []
         leds = [
             {
                 "index": i,
@@ -1145,7 +1145,7 @@ class ManagedDisplay:
             "strand_count": len(devs),
             "led_count": len(leds),
             "razer_count": self._calibration_size(devs, len(self.member_ids)),
-            **camera_metadata(self.assembly.map_meta),
+            **camera_metadata(self.definition.map_meta),
             "offsets": {key: list(value) for key, value in self.offsets.items()},
             "pending_captures": [
                 {"angle_deg": c["angle_deg"], "points": len(c.get("points", []))}
@@ -1165,7 +1165,7 @@ class ManagedDisplay:
         on, mode, effect = self._manual_state
         return {
             "id": self.id,
-            **self.assembly.storage_fields(),
+            **self.definition.storage_fields(),
             "state": {
                 "on": on,
                 "brightness": self.brightness,
@@ -1188,7 +1188,7 @@ class ManagedDisplay:
 
     def to_dict(self) -> dict[str, Any]:
         with self._geometry_lock:
-            assembly = self.assembly
+            assembly = self.definition
             devs = [d for mid in assembly.device_ids if (d := self._manager.devices.get(mid)) is not None]
         member_ids = list(assembly.device_ids)
         mood = speech_mood(self._speech_override) or ""

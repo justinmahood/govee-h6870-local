@@ -24,7 +24,7 @@ from .config import EngineConfig
 from .designer import DEFAULT_PREVIEW_PIXELS, DesignerSession, LiveAudio
 from .events import live_display
 from .device_manager import DeviceManager, ManagedDevice
-from .display_assembly import validate_assembly_fields
+from .display_definition import validate_assembly_fields
 from .displays import DisplayPlan, DisplayStore
 from .driver_registry import DriverInfo, DriverRegistry
 from .display_runtime import DisplayCommandError, ManagedDisplay

@@ -11,7 +11,7 @@ from threading import Lock
 from uuid import uuid4
 
 from .config import atomic_write_json
-from .display_assembly import validate_assembly_fields
+from .display_definition import validate_assembly_fields
 from .registration import slugify_id
 
 _LOGGER = logging.getLogger(__name__)

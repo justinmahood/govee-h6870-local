@@ -1,4 +1,4 @@
-"""Live display geometry, ordered device membership and joint camera maps."""
+"""Display geometry and ordered output bindings, independent of the control surface."""
 
 from __future__ import annotations
 
@@ -89,8 +89,24 @@ def _freeze_meta(meta: Mapping[str, Any] | None) -> Mapping[str, Any]:
 
 
 @dataclass(frozen=True, slots=True)
-class DisplayAssembly:
-    """A whole-device display. Replace the definition on edit or calibration."""
+class OutputMap:
+    """Explicit samples in display order. Only stable output IDs go to disk."""
+
+    kind: str
+    outputs: tuple[str, ...]
+    points: tuple[Point3D, ...]
+
+    @classmethod
+    def from_fields(cls, row: dict) -> OutputMap:
+        return cls(row["kind"], tuple(row["outputs"]), tuple(tuple(p) for p in row["points"]))
+
+    def fields(self) -> dict:
+        return {"kind": self.kind, "outputs": list(self.outputs), "points": [list(p) for p in self.points]}
+
+
+@dataclass(frozen=True, slots=True)
+class DisplayDefinition:
+    """One immutable definition per display. Replace on edit, calibration or rebinding."""
 
     name: str
     device_ids: tuple[str, ...]
@@ -98,11 +114,33 @@ class DisplayAssembly:
     offsets: Mapping[str, tuple[float, float, float]]
     joint_points: tuple[Point3D, ...] | None
     map_meta: Mapping[str, Any]
+    output_map: OutputMap | None = None
+    # For each device in first-sample order, index the render frame by device slot.
+    # An empty binding on an explicit map prevents whole-device writes.
+    sample_indices: tuple[tuple[int, ...], ...] = ()
+    missing: tuple[int, ...] = ()
+
+    @property
+    def complete(self) -> bool:
+        return bool(self.device_ids) and (self.output_map is None or bool(self.sample_indices))
+
+    @classmethod
+    def bind(cls, name: str, geometry: OutputMap, outputs: Mapping[str, Sequence[str]]) -> DisplayDefinition:
+        """Bind once per inventory edit. Keep unresolved samples available for repair."""
+        owners = {key: device for device, keys in outputs.items() for key in keys}
+        ids = tuple(dict.fromkeys(owners[k] for k in geometry.outputs if k in owners))
+        missing = tuple(i for i, key in enumerate(geometry.outputs) if key not in owners)
+        indices = ()
+        if not missing and sum(len(outputs[k]) for k in ids) == len(geometry.outputs):
+            samples = {key: i for i, key in enumerate(geometry.outputs)}
+            indices = tuple(tuple(samples[key] for key in outputs[k]) for k in ids)
+        return cls(name, ids, "mapped", MappingProxyType({}), None, MappingProxyType({}),
+                   geometry, indices, missing)
 
     @classmethod
     def build(cls, name: str, device_ids: Sequence[str], arrangement: str,
               offsets: Mapping[str, Sequence[float]] | None,
-              camera_map: tuple[Sequence[Point3D] | None, Mapping[str, Any]]) -> DisplayAssembly:
+              camera_map: tuple[Sequence[Point3D] | None, Mapping[str, Any]]) -> DisplayDefinition:
         points, meta = camera_map
         frozen_points = _freeze_points(points)
         if arrangement not in VALID_ARRANGEMENTS or (arrangement == "joint_camera_map" and frozen_points is None):
@@ -118,7 +156,9 @@ class DisplayAssembly:
             _freeze_meta(meta),
         )
 
-    def with_camera_map(self, points: Sequence[Point3D] | None, meta: Mapping[str, Any]) -> DisplayAssembly:
+    def with_camera_map(self, points: Sequence[Point3D] | None, meta: Mapping[str, Any]) -> DisplayDefinition:
+        if self.output_map is not None:
+            raise ValueError("A saved output map cannot be overwritten by joint calibration")
         frozen_points = _freeze_points(points)
         arrangement = "joint_camera_map" if frozen_points is not None else (
             "stacked" if self.arrangement == "joint_camera_map" else self.arrangement
@@ -126,18 +166,21 @@ class DisplayAssembly:
         return replace(self, joint_points=frozen_points, map_meta=_freeze_meta(meta), arrangement=arrangement)
 
     def storage_fields(self) -> dict[str, Any]:
-        """Return a detached version 2 assembly definition."""
+        """Persist geometry inputs, never the resolved device slots."""
+        if self.output_map is not None:
+            return {"name": self.name, **self.output_map.fields()}
         return {"name": self.name, "device_ids": list(self.device_ids),
                 "arrangement": self.arrangement, "offsets": {k: list(v) for k, v in self.offsets.items()}}
 
-    def layout(self, devices: list[ManagedDevice]) -> AssemblyLayout:
+    def layout(self, devices: list[ManagedDevice]) -> DisplayLayoutSnapshot:
         joint_points = self.joint_points if [d.id for d in devices] == list(self.device_ids) else None
-        return AssemblyLayout(devices, tuple(d.capabilities.pixel_count for d in devices),
-                              self.arrangement, self.offsets, joint_points, [d.points_3d for d in devices])
+        return DisplayLayoutSnapshot(devices, tuple(d.capabilities.pixel_count for d in devices),
+                              self.arrangement, self.offsets, joint_points, [d.points_3d for d in devices],
+                              self.output_map, self.sample_indices)
 
 
 @dataclass(frozen=True, slots=True)
-class AssemblyLayout:
+class DisplayLayoutSnapshot:
     """One member order for gathering points, scattering colors and routing slices."""
 
     devices: list[ManagedDevice]
@@ -146,8 +189,12 @@ class AssemblyLayout:
     offsets: Mapping[str, tuple[float, float, float]]
     joint_points: tuple[Point3D, ...] | None
     member_points: list[list[Point3D]]
+    output_map: OutputMap | None
+    sample_indices: tuple[tuple[int, ...], ...]
 
     def points_3d(self) -> list[Point3D]:
+        if self.output_map is not None:
+            return list(self.output_map.points)
         devs = self.devices
         arr, joint, offsets = self.arrangement, self.joint_points, self.offsets
         if not devs:
@@ -180,12 +227,19 @@ class AssemblyLayout:
         return rotate_points_z(self.base_render_points(), yaw)
 
     def to_physical_frame(self, frame: list[RGB]) -> list[RGB]:
+        if self.output_map is not None:
+            if (not self.sample_indices or len(frame) != len(self.output_map.points)
+                    or tuple(map(len, self.sample_indices)) != self.sizes):
+                raise ValueError("A complete output map is required for a device frame")
+            return [frame[i] for indices in self.sample_indices for i in indices]
         if self.arrangement == "interleaved":
             return deinterleave(frame, self.sizes)
         return frame
 
     def definition(self, display_id: str, name: str, sources: list[dict]) -> dict:
         """Use the same detached sources for both positions and channel bindings."""
+        if self.output_map is not None:
+            return {"id": display_id, "name": name, **self.output_map.fields()}
         outputs = assembly_outputs(sources, self.arrangement)
         layout = replace(self, member_points=[m["points"] for m in sources])
         return {"id": display_id, "name": name, "kind": "cloud", "outputs": outputs,

@@ -15,7 +15,7 @@ from ..rendering import PALETTES, Frame, Point3D, RGB
 from ..rendering.audio import SpatialMusicRenderer
 from .animations import FIXED_COLORS, STREAM_NAMES, WAVE, Animation, EffectStyle
 from .commands import MAX_CUSTOM_COLORS
-from .display_assembly import DisplayAssembly, assembly_outputs, validate_assembly_fields
+from .display_definition import DisplayDefinition, OutputMap, assembly_outputs, validate_assembly_fields
 from .display_storage import DisplayRecords, fixed_definition, saved_display_id, validate_unique
 from .placement import LayoutConflictError
 
@@ -196,7 +196,7 @@ def _items(devices: list[dict], assemblies: list[dict], saved: list[dict]) -> li
     return items
 
 
-def _assembly_fields(values: dict, devices: list[dict], previous: DisplayAssembly | None) -> dict:
+def _assembly_fields(values: dict, devices: list[dict], previous: DisplayDefinition | None) -> dict:
     if not isinstance(values, dict):
         raise ValueError("Provide a display name and an assembly of whole devices")
     data = values.get("assembly")
@@ -241,10 +241,12 @@ class DisplayStore:
 
     def _catalog(self, devices: list[dict], assemblies: list[dict], rows: list[dict]) -> dict:
         revision = catalog_digest([self._generation, devices, assemblies, rows])
-        available = {key for device in devices for key in device["outputs"]}
-        saved = [{**row, "id": saved_display_id(row["id"]),
-                  "missing": [i for i, key in enumerate(row["outputs"]) if key not in available]}
-                 for row in rows]
+        outputs = {device["device_id"]: device["outputs"] for device in devices}
+        saved = []
+        for row in rows:
+            definition = DisplayDefinition.bind(row["name"], OutputMap.from_fields(row), outputs)
+            saved.append({"id": saved_display_id(row["id"]), **definition.storage_fields(),
+                          "missing": list(definition.missing)})
         return {"revision": revision, "items": _items(devices, assemblies, saved),
                 "devices": devices, "displays": [*assemblies, *saved],
                 "preview_effects": list(PREVIEW_EFFECTS), "preview_fps": PREVIEW_FPS,
@@ -303,7 +305,7 @@ class DisplayStore:
         # or a replacement payload. Keep the catalog → inventory lock order.
         with self._lock, manager._state_lock:
             target = manager.displays.get(display_id) if display_id is not None else None
-            previous = target.assembly if target else None
+            previous = target.definition if target else None
             devices, assemblies = _sources(manager)
             records = manager.display_file.read()
             if revision != catalog_digest([self._generation, devices, assemblies, records.fixed]):
@@ -313,7 +315,7 @@ class DisplayStore:
                     raise KeyError(display_id)
                 with target._state_lock:
                     # A scan can commit independently of the inventory lock.
-                    if target.assembly is not previous:
+                    if target.definition is not previous:
                         raise LayoutConflictError("The display changed. Reload before saving.")
                     if values is None:
                         manager.remove_display(target.display_id)

@@ -106,7 +106,7 @@ print(preview.last_frame[:3])
 
 ## Displays built from whole devices
 
-[DisplayAssembly](../packages/engine/src/govee_h6870_engine/engine/display_assembly.py) owns the ordered device IDs, arrangement, per-device offsets and joint map of a live display. Its layout snapshot keeps coordinates and output order together, including when interleaving strands of different lengths. The display catalog, Designer and legacy strand controls share that geometry.
+[DisplayDefinition](../packages/engine/src/govee_h6870_engine/engine/display_definition.py) owns the ordered device IDs, arrangement, per-device offsets and joint map of a live display. Its layout snapshot keeps coordinates and output order together, including when interleaving strands of different lengths. The display catalog, Designer and legacy strand controls share that geometry.
 
 The engine registers one [ManagedDisplay](../packages/engine/src/govee_h6870_engine/engine/display_runtime.py) per live assembly under its catalog ID. Commands, Designer, speech, calibration and streaming use this registration. The same ID appears in the space catalog and the live inventory. Updates publish the definition after the atomic `displays.json` write. A saved point layout can be played or used in a space. It has no direct hardware command handle.
 

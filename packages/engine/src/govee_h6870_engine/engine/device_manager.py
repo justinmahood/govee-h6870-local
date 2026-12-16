@@ -1942,7 +1942,7 @@ class DeviceManager:
             rows = [g.to_storage_dict() for g in displays]
             for display, row in zip(displays, rows):
                 if display in changes:
-                    row.update(changes[display].assembly.storage_fields())
+                    row.update(changes[display].definition.storage_fields())
             self.display_file.write(assemblies=rows)
             # No delayed preference save can write the previous layout back
             # between the file replacement and the in-memory swap.
