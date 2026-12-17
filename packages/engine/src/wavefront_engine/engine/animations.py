@@ -20,7 +20,8 @@ if TYPE_CHECKING:
 WAVE = "Wave · 1 m/s"
 # Keep the familiar first choices and include the rest of the stream registry.
 STREAM_NAMES = tuple(dict.fromkeys(("3D: Spin", "3D: Rings", "Stream: Rainbow", *STREAM_EFFECTS)))
-FIXED_COLORS = ("3D: Aurora", "3D: Campfire", "3D: Matrix", "3D: Snow", "3D: Storm", "Stream: Fire")
+FIXED_COLORS = ("3D: Aurora", "3D: Campfire", "3D: Matrix", "3D: Snow", "3D: Storm", "Stream: Fire",
+                "Stream: Sync Beat")
 
 
 @dataclass(frozen=True, slots=True)

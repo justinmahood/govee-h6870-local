@@ -2150,8 +2150,16 @@ function exerciseControlEdits(initial, replacement, catalog) {
       get('editCopy').click();
       await wait();
       check(!get('studio').hidden && !get('previewState').textContent, 'private stage unavailable');
+      get('browse').click();
+      get('findEffect').value = 'sync';
+      get('findEffect').dispatchEvent(new Event('input'));
+      get('collections').querySelector('[value="Stream: Sync Beat"]').click();
+      await wait();
+      check(!get('syncBeatNote').hidden && get('rate').hidden && get('palette').hidden &&
+        !writes.length, 'private timing test changed lights or exposed unrelated controls');
       get('effects').querySelector('[value="3D: Rings"]').click();
       await wait();
+      check(get('syncBeatNote').hidden && !get('rate').hidden, 'timing test controls leaked to Rings');
       check(!get('useLook').disabled, 'compatible effect unavailable');
       get('lookName').value = 'My copy';
       get('saveLook').requestSubmit();
@@ -2185,7 +2193,7 @@ test('Control sends a guarded brightness edit and Undo, dropping a drag interrup
   const assets = path.resolve(__dirname, '../apps/server/src/server/static');
   const initial = snapshot(wave);
   for (const row of initial.live_displays) row.brightness = 75;
-  const catalog = {display_revision: 'd1', revision: 'v1', preview_effects: [wave.effect, '3D: Rings'],
+  const catalog = {display_revision: 'd1', revision: 'v1', preview_effects: [wave.effect, '3D: Rings', 'Stream: Sync Beat'],
     preview_fps: 1, wave_effect: wave.effect, displays: [{id: tree, device_ids: strands, complete: true}],
     spaces: [], palettes: {Default: []}};
   const data = [initial, snapshot(null, music), catalog].map(v => JSON.stringify(v)).join(',');

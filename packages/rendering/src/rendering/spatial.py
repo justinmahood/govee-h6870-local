@@ -1151,6 +1151,20 @@ def _eff_2d_rainbow(points: list[Point3D], get_speed, get_pal) -> EffectRenderer
     return render
 
 
+def _eff_sync_beat(points: list[Point3D], _get_speed, _get_pal) -> EffectRenderer:
+    """One pulse per second, with a distinct first beat in every four."""
+    count = len(points)
+
+    def render(t: float) -> list[RGB]:
+        # Sample the session clock directly. A late writer skips missed frames
+        # and rejoins the same beat, regardless of geometry or frame rate.
+        beat = math.floor(t)
+        color = (0, 160, 180) if beat % 4 == 0 else (128, 128, 128)
+        return [color if t - beat < 0.25 else (0, 0, 0)] * count
+
+    return render
+
+
 STREAM_EFFECTS: dict[str, EffectBuilder] = {
     "3D: Tree Face": _eff_3d_tree_face,
     "3D: Metaballs": _eff_3d_metaballs,
@@ -1172,4 +1186,5 @@ STREAM_EFFECTS: dict[str, EffectBuilder] = {
     "Stream: Twinkle": _eff_2d_twinkle,
     "Stream: Comet": _eff_2d_comet,
     "Stream: Rainbow": _eff_2d_rainbow,
+    "Stream: Sync Beat": _eff_sync_beat,
 }

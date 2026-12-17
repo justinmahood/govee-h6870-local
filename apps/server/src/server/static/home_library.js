@@ -30,6 +30,7 @@ function createEffectLibrary(select, preview) {
 
   function update() {
     const music = mode === 'music';
+    get('syncBeatNote').hidden = mode !== 'effects' || effect !== 'Stream: Sync Beat';
     const button = get('palette');
     const count = groups.reduce((n, [, names]) => n + names.length, 0);
     get('browse').textContent = (music ? 'Visualizers' : 'All effects') + ' · ' + count;
@@ -189,7 +190,8 @@ function createEffectLibrary(select, preview) {
       groups = mode === 'music' ? [['Music', catalog.music_effects]] : [
         ['Designer', (catalog.stream_presets || []).map(p => p.id)],
         ['Spatial', names.filter(name => !name.startsWith('Stream:'))],
-        ['Along the strand', names.filter(name => name.startsWith('Stream:'))],
+        ['Along the strand', names.filter(name => name.startsWith('Stream:') && name !== 'Stream: Sync Beat')],
+        ['Timing test', names.filter(name => name === 'Stream: Sync Beat')],
       ];
     },
     setEffect(name) { effect = name; update(); },

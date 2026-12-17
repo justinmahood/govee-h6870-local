@@ -352,7 +352,8 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
     get('music').textContent = c?.take && !c.visitors[0].one_way ? 'Edit music response' : 'Music response';
     get('music').disabled = busy || !c?.ready;
     get('pulseOrigin').hidden = true;
-    get('tuning').hidden = copying || !c?.tuning;
+    const syncBeat = c?.effect === 'Stream: Sync Beat';
+    get('tuning').hidden = copying || !c?.tuning || syncBeat;
     if (!get('tuning').hidden) {
       get('audioTuning').hidden = !music;
       get('tuneTitle').textContent = 'Shared across effects · ' + view.name;
@@ -418,7 +419,7 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
     if (copy) get('copyName').textContent = library.label(copy.effect);
     const fixed = !c.editable && !c.free;
     get('browse').disabled = fixed;
-    get('palette').hidden = !!c.free || !c.effect || !music && !copying && (!!c.visitors.length || view.mixed);
+    get('palette').hidden = syncBeat || !!c.free || !c.effect || !music && !copying && (!!c.visitors.length || view.mixed);
     get('palette').disabled ||= fixed;
     if (music) showMusicResponse(get, {...music, live: c.visitors.some(v => v.owner_target_id === id &&
       !v.one_way && v.controller === 'sendspin')}, state, library.label(music.effect));
@@ -428,6 +429,7 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
         '3D Candy Spin', '3D Rotating Radar', 'Beat Strobe & Glow'].includes(c.effect) :
       !c.effect || !!c.free || view.mixed || c.run?.execution === 'device_native' ||
         !!c.visitors.length && c.metric == null;
+    if (syncBeat) get('rate').hidden = true;
     get('speed').disabled = !c.editable;
     if (c.metric != null) slider('speed', c.metric, Math.min(0.1, c.metric), Math.max(10, c.metric), 0.1);
     else slider('speed', c.style.speed, 0, 100, 1);

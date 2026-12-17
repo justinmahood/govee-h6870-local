@@ -11,6 +11,7 @@ function paintCover(canvas, effect, small = false) {
     '3D: Spin': ['#da3267', '#ff9b31', '#fff3a4'],
     '3D: Rings': ['#1768ef', '#28f4d5', '#a2fff5'],
     'Stream: Rainbow': ['#6a33d5', '#ff486f', '#ffca4c'],
+    'Stream: Sync Beat': ['#117797', '#4edffb', '#f0fdff'],
     'Bass Pulse': ['#5f36f0', '#ff49a8', '#ffe4fa'],
     '3D Spectrum': ['#0da788', '#15d3ff', '#f0fdff'],
     'Album Pulse': ['#c6396f', '#ff8c67', '#ffebaf'],
@@ -38,7 +39,17 @@ function paintCover(canvas, effect, small = false) {
   };
   for (let j = 0; j < 5; j++) {
     ctx.beginPath();
-    if (/Double Helix|Candy Spin|Barber/.test(effect)) {
+    if (effect === 'Stream: Sync Beat') {
+      if (j === 4) break;
+      const x = (j - 1.5) * 62;
+      const top = j ? -38 : -74;
+      ctx.moveTo(x - 31, 38);
+      ctx.lineTo(x - 14, 38);
+      ctx.lineTo(x - 14, top);
+      ctx.lineTo(x + 14, top);
+      ctx.lineTo(x + 14, 38);
+      ctx.lineTo(x + 31, 38);
+    } else if (/Double Helix|Candy Spin|Barber/.test(effect)) {
       for (let x = -180; x < 185; x += 4) {
         const y = 57 * Math.sin(x / 40);
         if (j < 2) ctx.lineTo(x, j ? -y : y);
@@ -82,7 +93,8 @@ function paintCover(canvas, effect, small = false) {
       ctx.moveTo(-210, y + 40);
       ctx.bezierCurveTo(-55, y + 95, j * 20, y - 152, 195, y + 33);
     }
-    const color = effect === 'Stream: Rainbow' ? ['#8964ff','#15adef','#32cd88','#ffb238','#ec317e'][j] : mid;
+    const color = effect === 'Stream: Rainbow' ? ['#8964ff','#15adef','#32cd88','#ffb238','#ec317e'][j] :
+      effect === 'Stream: Sync Beat' && j ? light : mid;
     ctx.shadowColor = color;
     ctx.shadowBlur = small ? 4 : 24;
     line(color + '35', 21);
