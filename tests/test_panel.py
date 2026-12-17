@@ -1,11 +1,27 @@
 """Run the Home Assistant web panel against a controlled upstream."""
 
-from unittest import IsolatedAsyncioTestCase
+from pathlib import Path
+import subprocess
+from tempfile import TemporaryDirectory
+from unittest import IsolatedAsyncioTestCase, TestCase
 
 from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestClient, TestServer
 
 from apps.panel.panel import check_connection, create_panel
+
+
+class TestPanelStaging(TestCase):
+    def test_non_root_panel_can_read_assets_staged_with_private_umask(self):
+        script = Path(__file__).resolve().parents[1] / "apps/panel/stage.sh"
+        with TemporaryDirectory() as folder:
+            dest = Path(folder)
+            subprocess.run(["bash", str(script), str(dest)], umask=0o077, check=True)
+            static = dest / "static"
+            self.assertTrue((static / "home_layout.js").is_file())
+            for path in (dest / "panel.py", dest / "ui.py", dest / "icon.png", static, *static.rglob("*")):
+                required = 0o005 if path.is_dir() else 0o004
+                self.assertEqual(path.stat().st_mode & required, required, path.name)
 
 
 class TestPanel(IsolatedAsyncioTestCase):
