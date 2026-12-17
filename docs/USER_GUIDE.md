@@ -71,6 +71,18 @@ In the advanced **Control** tab, choose **3D & 2D Live Streams → 3D: Double He
 
 To give the whole display one color, use **Recall solid** in Advanced. This action becomes available after you set a solid color or white temperature for the whole display. It recalls the brightness saved with that color. If you see **Applied, could not save**, choose **Retry** to save the settings without sending the light command again.
 
+### Try the tree effects
+
+Choose a [virtual tree](#add-a-virtual-tree) or [mapped tree](MAPPING.md#map-a-tree), then open **Control → Effects → All effects → Spatial**. Start with the **Default** palette and **50%** speed to see a full cycle in the four-second preview.
+
+| Effect | What to watch for |
+| --- | --- |
+| **Collider** | Blue and orange waves twist in from the ends. At impact, sparks shoot past the waves as they trade places. |
+| **Starfall** | Gold spirals race to the tip. Stars spill down the branches, bounce at the base and leave colored lights glowing until the next launch. |
+| **Kaleidoscope** | Pink and turquoise diamonds fold around the tree. White highlights dart along their edges. |
+
+The preview runs at 15 FPS. For smoother motion on the lights, try **Stream FPS** at 40 or 50 in **Advanced controls → Control** if your controller and network can keep up. Leave **Effect Speed** unchanged to compare the same motion at different frame rates.
+
 ## Build a display
 
 To mix a strand and individual bulbs, follow [Combine Govee and Hue](#combine-govee-and-hue). For a group of strands or a row of bulbs, use the shortcuts below.

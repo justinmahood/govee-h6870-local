@@ -1062,7 +1062,8 @@ function homeTransport(editDisplays = false) {
     });
     if (url.endsWith('/spaces')) return json({
       displays: window.missingTree ? [lamp, half] : [lamp, half, tree], spaces, revision: 'spaces', display_revision: 'display',
-      preview_effects: ['Wave', '3D: Spin', '3D: Rings', 'Stream: Rainbow', '3D: Double Helix', '3D: Snow'],
+      preview_effects: ['Wave', '3D: Spin', '3D: Rings', 'Stream: Rainbow', '3D: Double Helix', '3D: Snow',
+        '3D: Collider', '3D: Starfall', '3D: Kaleidoscope'],
       music_effects: ['Bass Pulse', 'Album Pulse', '3D Candy Spin'],
       palettes: {Default: [], Aurora: [[12, 34, 56], [78, 90, 123]]}, max_custom_colors: 15,
       fixed_color_effects: ['3D: Snow'], stream_presets: [{id: 'preset:123', name: 'My effect'}],
@@ -1311,7 +1312,10 @@ async function exerciseHome() {
     await wait(() => !el('stop').hidden && !el('stop').disabled);
     expect(writes[0].body.effect === '3D: Spin' && writes[0].body.revision === 'display', 'start effect');
     el('allEffects').click();
-    expect(document.querySelectorAll('.effect-option').length === 7, 'complete library');
+    expect(document.querySelectorAll('.effect-option').length === 10, 'complete library');
+    const treeCovers = ['Collider', 'Starfall', 'Kaleidoscope'].map(name =>
+      document.querySelector('.effect-option[value="3D: ' + name + '"] canvas').toDataURL());
+    expect(new Set(treeCovers).size === 3, 'tree effects need distinct covers');
     el('findEffect').value = 'helix';
     el('findEffect').dispatchEvent(new Event('input'));
     expect(document.querySelectorAll('.effect-option').length === 1, 'effect search');
