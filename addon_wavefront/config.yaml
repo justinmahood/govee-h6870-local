@@ -1,5 +1,5 @@
 name: "Wavefront"
-version: "0.4.0b5"
+version: "0.4.0b6"
 slug: "wavefront"
 description: "Map your lights in 3D, play effects across displays and sync them to music on your local network."
 url: "https://github.com/justinmahood/wavefront"
