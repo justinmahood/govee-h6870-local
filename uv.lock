@@ -1322,7 +1322,7 @@ provides-extras = ["h6870"]
 
 [[package]]
 name = "wavefront-rendering"
-version = "0.1.5"
+version = "0.1.6"
 source = { editable = "packages/rendering" }
 
 [[package]]
