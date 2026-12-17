@@ -70,8 +70,14 @@ function musicOwnsTarget(c) {
 // never the tab that the user is editing.
 function createEffectTabs(get, render) {
   const tabs = [get('regular'), get('music')];
-  const panel = get('effectPanel');
-  let tab, request, response, error, scope;
+  const panel = get('effectPanel'), strip = get('effectTabs'), grid = get('effects');
+  const positions = [];
+  let tab, request, response, error, scope, restore;
+
+  // On narrow screens the target can wrap above the sticky tabs.
+  new ResizeObserver(([entry]) => {
+    strip.style.setProperty('--selection-height', entry.target.offsetHeight + 'px');
+  }).observe(document.querySelector('.selection'));
 
   function resetMusic() {
     request?.abort();
@@ -80,6 +86,19 @@ function createEffectTabs(get, render) {
 
   function select(next) {
     if (tab === next) return;
+    // Save before loading music hides the old grid. Keep a first visit at
+    // the start of the list even when the user switches from several rows down.
+    if (!get('controls').hidden) positions[tab] = {page: window.scrollY, grid: grid.scrollTop};
+    const bottom = strip.getBoundingClientRect().bottom;
+    const overlap = Math.max(0, bottom - panel.getBoundingClientRect().top);
+    const start = Math.max(0, window.scrollY - overlap);
+    restore = positions[next] || {page: start, grid: 0};
+    if (next === 1 && getComputedStyle(grid).overflowY === 'visible') {
+      // Reserve the visible area so neither a pending request nor a shorter
+      // music list pulls the tab strip down as the document shrinks.
+      panel.style.minHeight = 'calc(100dvh - ' + bottom + 'px)';
+      if (overlap) window.scrollTo(0, start);
+    }
     resetMusic();
     tab = next;
     get('adjust').setAttribute('aria-expanded', 'false');
@@ -122,12 +141,16 @@ function createEffectTabs(get, render) {
   function update(c, active, reset, busy) {
     if (reset) {
       tab = null;
+      positions.length = 0;
+      restore = null;
+      grid.scrollTop = 0;
       resetMusic();
     }
     if (active && c?.ready && tab == null) tab = musicOwnsTarget(c) ? 1 : 0;
     if (scope && scope !== c?.scope) resetMusic();
     if (tab === 1 && c?.ready && !scope) load(c);
-    get('effectTabs').hidden = !active;
+    if (tab !== 1) panel.style.minHeight = '';
+    strip.hidden = !active;
     if (active) {
       const index = tab ?? 0;
       panel.setAttribute('role', 'tabpanel');
@@ -150,6 +173,14 @@ function createEffectTabs(get, render) {
   return {
     update,
     get musicSelected() { return tab === 1; },
+    restoreScroll() {
+      // Only run after the requested tab has rendered its tiles. Playback
+      // updates and late responses must never scroll to the selected effect.
+      if (!restore) return;
+      if (getComputedStyle(grid).overflowY === 'auto') grid.scrollTop = restore.grid;
+      else window.scrollTo(0, restore.page);
+      restore = null;
+    },
     saved(previous, data, c) {
       if (response === previous) response = musicResponse(data, c);
     },

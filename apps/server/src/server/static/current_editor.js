@@ -224,7 +224,6 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
     if (key !== tileKey) {
       tileKey = key;
       effects.replaceChildren();
-      effects.scrollTop = 0;
       if (canIgnore) {
         const ignore = get('ignoreTemplate').content.firstElementChild.cloneNode(true);
         ignore.onclick = () => {
@@ -232,9 +231,6 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
         };
         effects.append(ignore);
       }
-      // Surface a saved choice on entry without moving tiles after each edit.
-      const index = names.indexOf(c.effect);
-      if (index >= (canIgnore ? 5 : 6)) names.unshift(...names.splice(index, 1));
       for (const name of names) {
         const button = element('button', library.label(name));
         const canvas = element('canvas');
@@ -474,6 +470,7 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
     get('speed').disabled = !c.editable;
     if (c.metric != null) slider('speed', c.metric, Math.min(0.1, c.metric), Math.max(10, c.metric), 0.1);
     else slider('speed', c.style.speed, 0, 100, 1);
+    tabs.restoreScroll();
   }
 
   return render;

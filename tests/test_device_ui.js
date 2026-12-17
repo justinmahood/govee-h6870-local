@@ -2011,7 +2011,7 @@ test('Advanced UI #add relocates driver form and .home-link targets the right Ho
   }
 });
 
-async function runBrowserPages(t, pages, urls, prefix = '') {
+async function runBrowserPages(t, pages, urls, prefix = '', size) {
   const assets = path.resolve(__dirname, '../apps/server/src/server/static');
   const mime = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css' };
   const server = http.createServer((req, res) => {
@@ -2039,6 +2039,7 @@ async function runBrowserPages(t, pages, urls, prefix = '') {
     const { stdout: dom } = await execFileAsync(chrome, [
       '--headless', '--disable-background-networking', '--no-first-run', '--disable-gpu',
       '--user-data-dir=' + path.join(dir, 'profile'), '--virtual-time-budget=2000',
+      ...(size ? ['--window-size=' + size] : []),
       '--dump-dom', 'http://127.0.0.1:' + server.address().port + prefix + route,
     ], { encoding: 'utf8', timeout: chromeTimeout() });
     assert.equal(dom.match(/<body[^>]*data-result="([^"]+)"/)?.[1], 'pass', route);
@@ -2549,15 +2550,29 @@ function exerciseEffectTabs(playing, incoming, catalog, music) {
       socket.publish(playing);
       await wait();
       check(selected('regular') && pick('Stream: Sync Beat') && !pick('Bass Pulse'), 'initial catalog');
+      const grid = get('effects');
+      const order = () => Array.from(grid.children, b => b.value).join('|');
+      const regular = order();
+      check(regular.startsWith(catalog.wave_effect + '|') && regular.endsWith('|Stream: Comet') &&
+        pick('Stream: Comet').getAttribute('aria-pressed') === 'true', 'promoted the playing effect');
+      const scroll = innerWidth >= 1260 ? grid : document.scrollingElement;
+      check(scroll.scrollTop === 0, 'scrolled to the playing effect');
+      const regularTop = innerWidth >= 1260 ? 97 : 245;
+      scroll.scrollTop = regularTop;
+      check(scroll.scrollTop === regularTop, 'regular grid should scroll');
+      const stripTop = () => get('effectTabs').getBoundingClientRect().top;
+      const beforeLoad = stripTop();
       let release;
       delay = new Promise(resolve => { release = resolve; });
       get('music').click();
       check(selected('music') && get('controls').hidden, 'exposed regular effects while loading music');
+      check(Math.abs(stripTop() - beforeLoad) <= 1, 'tabs shifted while waiting for music');
       get('regular').click();
       release();
       delay = null;
       await wait(10);
       check(selected('regular') && !pick('Bass Pulse'), 'late target response replaced the tab');
+      check(scroll.scrollTop === regularTop && order() === regular, 'lost place when cancelling music load');
       fail = true;
       get('music').click();
       await wait(10);
@@ -2566,7 +2581,9 @@ function exerciseEffectTabs(playing, incoming, catalog, music) {
       get('retryMusic').click();
       await wait(10);
       check(selected('music') && pick('Bass Pulse') && !pick('Stream: Sync Beat'), 'wrong music catalog');
-      check(get('effect').textContent === 'Wave' && !get('stop').hidden && !writes.length, 'lost live header');
+      check(get('effect').textContent === 'Comet' && !get('stop').hidden && !writes.length, 'lost live header');
+      const reactive = ['', ...catalog.music_effects].join('|');
+      check(order() === reactive, 'promoted the saved visualizer');
       const first = get('effects').querySelector('button');
       check(first.classList.contains('ignoreMusic') && pick('Bass Pulse').getAttribute('aria-pressed') === 'true' &&
         !pick('3D: Rings') && !get('effects').querySelector('p'), 'non-reactive choice in music');
@@ -2576,12 +2593,19 @@ function exerciseEffectTabs(playing, incoming, catalog, music) {
       get('libraryDialog').close();
       pick('3D Spectrum').click();
       await wait(20);
-      check(get('effects').querySelector('button') === first, 'catalog moved after an edit');
+      check(get('effects').querySelector('button') === first && order() === reactive, 'catalog moved after an edit');
       check(writes.length === 1 && writes[0].path === 'sendspin/targets' && writes[0].method === 'PUT' &&
         writes[0].body.id === 'display:tree' && writes[0].body.enabled && writes[0].body.revision === 'm1' &&
-        writes[0].body.effect === '3D Spectrum' && get('effect').textContent === 'Wave', 'changed playback');
+        writes[0].body.effect === '3D Spectrum' && get('effect').textContent === 'Comet', 'changed playback');
+      scroll.scrollTop = 42;
+      check(scroll.scrollTop === 42, 'music grid should scroll');
       get('music').dispatchEvent(new KeyboardEvent('keydown', {key: 'ArrowLeft'}));
       check(selected('regular') && document.activeElement === get('regular'), 'tab keyboard navigation');
+      check(order() === regular && scroll.scrollTop === regularTop, 'regular position changed on return');
+      get('music').click();
+      await wait(20);
+      check(order() === reactive && scroll.scrollTop === 42, 'music position changed on return');
+      get('regular').click();
       socket.publish(incoming);
       await wait();
       check(selected('regular') && get('controls').disabled && get('take').hidden, 'unexpected member controls');
@@ -2632,17 +2656,23 @@ test('Control tabs separate current playback from music preferences and follow e
   const catalog = {display_revision: 'd1', revision: 'v1', preview_effects: [wave.effect, '3D: Rings', 'Stream: Sync Beat'],
     wave_effect: wave.effect, pulse_effect: 'Bass Pulse', displays: [{id: tree, device_ids: strands, complete: true}],
     spaces: [{id: 'holiday'}], palettes: {Default: []}};
+  catalog.preview_effects.push('3D: Aurora', '3D: Spin', 'Stream: Twinkle', 'Stream: Fire', '3D: Matrix',
+    '3D: Snow', '3D: Collider', '3D: Starfall', '3D: Kaleidoscope', 'Stream: Comet');
   const destination = (id, members, display_ids) => ({id, name: id, enabled: true, ignore_music: false, display_ids,
     devices: members.map(id => ({id, sync_source: 'sendspin'})), effect: 'Bass Pulse',
     style: {speed: 50, palette: 'Default', custom_colors: []}});
   const preferences = {revision: 'm1', display_revision: 'd1', enabled: true,
     effects: ['3D Spectrum', '3D Singing Tree', 'Album Pulse', 'Center Burst', 'Beat Scroll', '3D Bass VU',
+      '3D Bass Ripples', '3D Candy Spin', '3D Rotating Radar', 'Beat Strobe & Glow', '3D Sparkle Twinkle',
       'Bass Pulse', '3D: Rings'], targets: [destination(tree, strands, [tree]),
       destination(group.id, group.member_ids, [tree, 'device:lamp'])]};
   catalog.music_effects = preferences.effects.slice(0, -1);
-  const data = [snapshot(wave), snapshot(null, music), catalog, preferences].map(v => JSON.stringify(v)).join(',');
+  const playing = snapshot({...wave, effect: 'Stream: Comet'});
+  const data = [playing, snapshot(null, music), catalog, preferences].map(v => JSON.stringify(v)).join(',');
   const script = '(' + exerciseEffectTabs + ')(' + data + ')';
   const html = fs.readFileSync(path.join(assets, 'current.html'), 'utf8')
     .replace('<head>', '<head><script>' + script + '</script>');
-  await runBrowserPages(t, {'/next': html}, ['/next?target=display%3Atree'], '/ingress/key');
+  for (const size of ['390,800', '1366,768']) {
+    await runBrowserPages(t, {'/next': html}, ['/next?target=display%3Atree'], '/ingress/key', size);
+  }
 });
