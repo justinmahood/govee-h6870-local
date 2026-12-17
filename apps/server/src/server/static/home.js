@@ -300,7 +300,7 @@
     const active = animation();
     lastAnimation = sourceKey(active);
     const source = music ? target() : draft || active;
-    const names = music ? status.music?.effects || catalog.music_effects : catalog.preview_effects;
+    const names = music ? status.music?.music_effects || catalog.music_effects : catalog.preview_effects;
     library.configure(music ? { ...catalog, music_effects: names } : catalog, mode,
       source?.style || (music ? undefined : controlStyle(controls())));
     effect = source?.effect || names[0];
@@ -311,7 +311,9 @@
 
   function drawTiles() {
     const names = (mode === 'music' ? catalog.music_effects : catalog.preview_effects).slice(0, 6);
-    if (!names.includes(effect)) names.splice(0, 1, effect);
+    if (!names.includes(effect) && (mode !== 'music' || catalog.music_effects.includes(effect))) {
+      names.splice(0, 1, effect);
+    }
     const tiles = get('tiles');
     tiles.replaceChildren();
     tiles.classList.toggle('effects', mode === 'effects');
@@ -429,7 +431,7 @@
     const shared = live?.mode === 'shared' || (owner && owner !== selected.key);
     const mixedStreams = live?.mode === 'mixed' && devices.some(d => !['off', 'color', 'white', 'scene'].includes(d.mode));
     const blocked = conflicts.length > 0 || !!state || !!active || shared || mixedStreams;
-    const playing = status.music?.targets.find(t => t.streaming && t.playback?.state !== 'reclaimed' &&
+    const playing = status.music?.targets.find(t => !t.ignore_music && t.streaming && t.playback?.state !== 'reclaimed' &&
       t.devices.some(d => devices.some(device => device.id === d.id)));
     const source = state || conflicts[0] || playing || active;
     const power = lights ? (lights.mixed_power ? 'Partly on' : lights.on ? 'On' : 'Off') :
@@ -472,6 +474,7 @@
       const conflict = musicRevision !== status.music?.revision;
       const issue = !status.music ? 'Music status unavailable.' : !status.music.enabled ? 'Sendspin is disabled.' :
         !row?.enabled ? 'Choose Manage to enable this destination.' : row.issue || row.settings_error ||
+        (row.ignore_music ? 'Ignoring music. Choose Manage to select a music effect.' : '') ||
         (conflict ? 'Settings changed. Reopen Music to load them.' : '');
       const connection = row?.streaming ? (row.playback?.state || 'Streaming') : row?.connected ? 'Connected' : 'Connecting…';
       get('destination').textContent = issue || (blocked ? 'Choose Manage to allow display input.' :

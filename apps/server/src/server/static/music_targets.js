@@ -24,6 +24,7 @@ function setupMusicTargets(api) {
     if (!data.enabled) return 'Sendspin disabled';
     if (row.issue || row.settings_error) return row.issue || row.settings_error;
     if (!row.enabled) return 'Hidden';
+    if (row.ignore_music) return 'Ignoring music';
     const blocked = row.devices.filter(d => !['sendspin', 'sendspin_targets'].includes(d.sync_source));
     if (blocked.length) return 'Input disabled on ' + blocked.map(d => d.name).join(', ');
     if (row.playback?.error) return row.playback.error;
@@ -53,8 +54,15 @@ function setupMusicTargets(api) {
       fields.append(wrap);
       return wrap;
     }
-    effect.replaceChildren(...data.effects.map(e => new Option(data.preset_names?.[e] || e, e)));
-    effect.value = row.effect;
+    const choices = data.music_effects || data.effects;
+    effect.replaceChildren(...choices.map(e => new Option(data.preset_names?.[e] || e, e)));
+    if (typeof row.ignore_music === 'boolean') effect.prepend(new Option('Ignore music', ''));
+    if (!row.ignore_music && !choices.includes(row.effect)) {
+      const current = new Option('Previously saved · ' + (data.preset_names?.[row.effect] || row.effect), row.effect);
+      current.disabled = true;
+      effect.prepend(current);
+    }
+    effect.value = row.ignore_music ? '' : row.effect;
     field(effect, 'Music effect');
     origin.replaceChildren(...row.display_ids.map(id => new Option(names.get(id) || 'Unavailable', id)));
     origin.value = row.origin_id || row.display_ids[0];
@@ -73,7 +81,12 @@ function setupMusicTargets(api) {
     effect.onchange = controls;
     controls();
     fields.append(button('Save', () => {
-      const body = { id: row.id, revision: data.revision, enabled: show.checked, effect: effect.value };
+      const body = { id: row.id, revision: data.revision, enabled: show.checked, effect: effect.value || row.effect };
+      if (typeof row.ignore_music === 'boolean') body.ignore_music = !effect.value;
+      if (body.ignore_music) {
+        body.speed_mps = row.speed_mps;
+        body.origin_id = row.origin_id;
+      }
       if (!rate.hidden) {
         if (!speed.reportValidity() || !(speed.valueAsNumber > 0)) {
           status.textContent = 'Use a speed above 0 and at most 100 m/s.';

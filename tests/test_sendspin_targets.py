@@ -85,7 +85,7 @@ class SendspinTargetsTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(self.clients["device:a"].connected)
             self.assertIs(self.clients[key], lamp)
             change = dict(id=key, revision=data["revision"], enabled=True, effect="3D Spectrum")
-            for update in ({"speed_mps": 2}, {"enabled": 1}, {"effect": "broken"}, {"origin_id": "missing"},
+            for update in ({"speed_mps": 2}, {"enabled": 1}, {"ignore_music": 1}, {"effect": "broken"}, {"origin_id": "missing"},
                            {"revision": first["revision"]}, {"other": 1}):
                 self.assertEqual((await web.put(self.path, json={**change, **update})).status, 400)
             self.assertEqual((await web.put(self.path, json=change)).status, 200)
@@ -107,6 +107,118 @@ class SendspinTargetsTest(unittest.IsolatedAsyncioTestCase):
             self.assertFalse(lamp["enabled"])
             self.assertEqual(lamp["effect"], "3D Spectrum")
             self.assertNotIn(key, self.clients)
+
+    async def test_ignore_music_survives_restart_and_never_interrupts_a_member(self):
+        async with TestClient(TestServer(app := create_app(self.config))) as web:
+            runtime = app[KEY_RUNTIME]
+            result = await runtime.save_space(dict(name="Porch", display_ids=["device:a", "device:b"]),
+                                              revision=(await runtime.space_catalog())["revision"])
+            key = "space:" + result["space_id"]
+            data = await self.catalog(web)
+            self.assertIn("3D: Rings", data["effects"])
+            self.assertNotIn("3D: Rings", data["music_effects"])
+            self.assertIn("3D Spectrum", data["music_effects"])
+            preferences = dict(id=key, enabled=True, effect="Bass Pulse", speed_mps=7, origin_id="device:b")
+            for patch_values in ({"ignore_music": True}, {}):  # An older client saves visibility.
+                reply = await web.put(self.path, json=dict(preferences, revision=data["revision"], **patch_values))
+                self.assertEqual(reply.status, 200)
+                data = await reply.json()
+                self.assertTrue(next(t for t in data["targets"] if t["id"] == key)["ignore_music"])
+
+        self.clients.clear()
+        async with TestClient(TestServer(app := create_app(self.config))) as web:
+            runtime = app[KEY_RUNTIME]
+            data = await self.catalog(web)
+            await asyncio.sleep(.01)
+            bridge, member = self.clients[key], self.clients["device:a"]
+            client = bridge._client
+            client.send_leave = AsyncMock()
+            sample = SimpleNamespace(loudness=64000, spectrum=None, is_downbeat=True, peak_strength=None)
+            member._on_visualizer_frames([sample])
+            async with asyncio.timeout(2):
+                while not member.audio_input.claimed:
+                    await asyncio.sleep(.01)
+            session = member.audio_input.session_id
+            with patch.object(bridge.audio_input, "begin", wraps=bridge.audio_input.begin) as begin:
+                bridge._on_visualizer_frames([sample])
+                await asyncio.sleep(.12)
+                row = next(t for t in (await self.catalog(web))["targets"] if t["id"] == key)
+                self.assertTrue(row["connected"] and row["streaming"] and row["ignore_music"])
+                self.assertEqual(row["playback"]["state"], "idle")
+                self.assertEqual((row["speed_mps"], row["origin_id"]), (7, "device:b"))
+                self.assertEqual(member.audio_input.session_id, session)
+                self.assertTrue(member.audio_input.claimed)
+                self.assertIsNone(runtime.manager.devices["b"]._owner)
+                begin.assert_not_awaited()
+            self.assertIs(bridge._client, client)
+            client.send_leave.assert_not_awaited()
+
+    async def test_ignore_during_a_song_restores_direct_playback_and_reenables_in_place(self):
+        async with TestClient(TestServer(app := create_app(self.config))) as web:
+            runtime = app[KEY_RUNTIME]
+            data = await self.catalog(web)
+            key = "device:lamp"
+            await runtime.devices["lamp"].command({"effect": "3D: Rings"})
+            lamp = runtime.manager.devices["lamp"]
+            direct = runtime.manager.control.direct(lamp)
+            self.assertIsNotNone(direct)
+            bridge = self.clients[key]
+            client = bridge._client
+            client.send_leave = AsyncMock()
+            sample = SimpleNamespace(loudness=64000, spectrum=None, is_downbeat=True, peak_strength=None)
+            bridge._on_visualizer_frames([sample])
+            async with asyncio.timeout(2):
+                while not bridge.audio_input.claimed:
+                    await asyncio.sleep(.01)
+            for ignore in (True, False, True):
+                reply = await web.put(self.path, json=dict(id=key, revision=data["revision"], enabled=True,
+                                                           effect="3D Spectrum", ignore_music=ignore))
+                self.assertEqual(reply.status, 200)
+                data = await reply.json()
+                self.assertTrue(bridge.streaming)
+                self.assertIs(bridge._client, client)
+                if ignore:
+                    bridge._on_visualizer_frames([sample])
+                    await asyncio.sleep(.12)
+                    self.assertFalse(bridge.audio_input.claimed)
+                    self.assertIs(runtime.manager.control.direct(lamp), direct)
+                    self.assertFalse(direct.pacer.stopped)
+                    self.assertTrue(lamp.effect.endswith("Rings"))
+                else:
+                    async with asyncio.timeout(2):
+                        while not bridge.audio_input.claimed:
+                            await asyncio.sleep(.01)
+                    self.assertEqual(bridge.audio_input.status()["effect"], "3D Spectrum")
+            client.send_leave.assert_not_awaited()
+
+    async def test_ignore_serializes_with_an_inflight_claim(self):
+        async with TestClient(TestServer(create_app(self.config))) as web:
+            await self.catalog(web)
+            await asyncio.sleep(.01)
+            bridge = self.clients["device:lamp"]
+            channel = bridge.audio_input
+            original = channel.begin
+            entering, resume = asyncio.Event(), asyncio.Event()
+
+            async def slow_claim(**kwargs):
+                entering.set()
+                await resume.wait()
+                return await original(**kwargs)
+
+            sample = SimpleNamespace(loudness=64000, spectrum=None, is_downbeat=True, peak_strength=None)
+            with patch.object(channel, "begin", slow_claim):
+                bridge._on_visualizer_frames([sample])
+                async with asyncio.timeout(2):
+                    await entering.wait()
+                    pending = asyncio.create_task(bridge.set_ignore_music(True))
+                    await asyncio.sleep(0)
+                    resume.set()
+                    await pending
+            bridge._on_visualizer_frames([sample])
+            await asyncio.sleep(.12)
+            self.assertTrue(bridge.streaming)
+            self.assertFalse(channel.claimed)
+            self.assertIsNone(bridge._session)
 
     async def test_real_bridge_clock_routes_only_to_the_selected_space_and_stops_when_hidden(self):
         async with TestClient(TestServer(app := create_app(self.config))) as web:

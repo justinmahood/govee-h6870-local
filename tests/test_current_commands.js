@@ -201,13 +201,29 @@ test('saved displays are selected by ID, use revisioned commands and reject inco
 test('destination edits preserve visibility, scope and style, with origin only for pulse', () => {
   const row = {id: space, devices: group.member_ids.map(id => ({id})), enabled: false, style, effect: 'Bass Pulse',
     origin_id: tree, speed_mps: 2};
-  const data = {revision: 'music-v2', display_revision: 'd1', targets: [row]};
+  const data = {revision: 'music-v2', display_revision: 'd1', targets: [row],
+    music_effects: ['Bass Pulse', '3D Spectrum'], effects: ['Bass Pulse', '3D Spectrum', animation.effect]};
   const response = ui.musicResponse(data, observe(space, wave));
-  assert.deepEqual(plain(ui.musicRequest(response, animation, 'Bass Pulse')), {method: 'PUT',
-    path: 'sendspin/targets', body: {id: space, enabled: false, revision: 'music-v2', ...animation}});
+  assert.deepEqual(plain(response.effects), data.music_effects);
+  assert.throws(() => ui.musicRequest(response, animation, 'Bass Pulse'));
+  assert.throws(() => ui.musicRequest(response, null, 'Bass Pulse'));
+  const reactive = {effect: '3D Spectrum', style};
+  assert.deepEqual(plain(ui.musicRequest(response, reactive, 'Bass Pulse')), {method: 'PUT',
+    path: 'sendspin/targets', body: {id: space, enabled: false, revision: 'music-v2', ...reactive}});
   const pulse = ui.musicRequest(response, {effect: 'Bass Pulse', style}, 'Bass Pulse');
   assert.equal(pulse.body.speed_mps, 2);
   assert.equal(pulse.body.origin_id, tree);
+  row.ignore_music = false;
+  const off = ui.musicRequest(response, null, 'Bass Pulse');
+  assert.deepEqual(plain(off.body), {...plain(pulse.body), ignore_music: true});
+  row.ignore_music = true;
+  const ignored = ui.musicResponse(data, observe(space, wave));
+  assert.equal(ignored.effect, '');
+  assert.deepEqual(plain(ui.musicRequest(ignored, {effect: 'Bass Pulse', style}, 'Bass Pulse').body),
+    {...plain(pulse.body), ignore_music: false});
+  Object.assign(row, {ignore_music: false, effect: animation.effect});
+  const legacy = ui.musicResponse(data, observe(space, wave));
+  assert.ok(legacy.legacy && !legacy.effect && !legacy.effects.includes(row.effect));
   assert.throws(() => ui.musicResponse(data, observe(tree)));
   assert.throws(() => ui.musicResponse({...data, display_revision: 'd2'}, observe(space)));
 });

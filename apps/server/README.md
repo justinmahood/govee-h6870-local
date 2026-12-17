@@ -21,6 +21,8 @@ Start an effect on a Space and open one member. **View Space** follows the curre
 
 Open **Effects** to play an effect immediately. Switch to **Music effects** to choose what runs when Music Assistant sends music to this display or Space. With music playing, a choice applies to this song and future music. Control opens on Music effects when the selected destination is already playing music. The tabs stay put when playback changes. Switching tabs leaves playback alone.
 
+The grid and search list only audio-reactive effects. **Ignore music** keeps the destination connected to Music Assistant and leaves its lights alone. Selecting it mid-song releases that destination and lets interrupted playback resume. Select a music effect to respond again, including during the current song. Each display and Space has its own choice. Ignoring a display still lets a Space containing it control those lights.
+
 On a phone, tap the map to expand it and **Adjust** to change the selected effect’s settings. On a wide screen, the settings sit beside the catalog. A slider sends one change on release. **Undo** is available for reversible brightness and effect changes while the target and playback still match. A removed selection stays unavailable until you choose another one.
 
 **Virtual output** uses sampled RGB frames from up to four virtual devices. **Saved layout** shows geometry only, including for physical devices and when reduced motion is enabled. The map uses the latest saved coordinates. A running program can still have earlier placements or membership.
