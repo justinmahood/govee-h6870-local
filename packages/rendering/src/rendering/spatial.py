@@ -1036,6 +1036,133 @@ def _eff_3d_tree_face(points: list[Point3D], get_speed, get_pal) -> EffectRender
     return render
 
 
+def _timed_effect(draw: Callable[[list[Point3D], float, Sequence[RGB]], list[RGB]]) -> EffectBuilder:
+    """Sample a continuous choreography at any frame rate, including after a skipped tick."""
+    def build(points: list[Point3D], get_speed, get_pal) -> EffectRenderer:
+        rate = 1.0
+        offset = previous = 0.0
+
+        def render(t: float) -> list[RGB]:
+            nonlocal rate, offset, previous
+            # Anchor speed edits at the last sample. At 50% one second of
+            # choreography takes one second on both the preview and live clocks.
+            speed = _speed_factor(get_speed()) / _speed_factor(50)
+            offset += previous * (rate - speed)
+            rate, previous = speed, t
+            return draw(points, offset + t * rate, get_pal())
+
+        return render
+
+    return build
+
+
+def _lights(a: RGB, wa: float, b: RGB, wb: float, glint: float) -> RGB:
+    """Add two colored lights and a white highlight, respecting a dim or black palette."""
+    white = max(a[0], a[1], a[2], b[0], b[1], b[2]) * glint
+    return (clamp8(a[0] * wa + b[0] * wb + white),
+            clamp8(a[1] * wa + b[1] * wb + white),
+            clamp8(a[2] * wa + b[2] * wb + white))
+
+
+def _collider(points: list[Point3D], t: float, palette: Sequence[RGB]) -> list[RGB]:
+    """Opposing fronts accelerate into a tilted collision, ejecting faster jets."""
+    colors = palette or ((0, 158, 255), (255, 46, 4))
+    ice, fire = colors[0], colors[len(colors) // 2]
+    impact = t - 0.52
+    phase = impact * math.pi / 2
+    front, velocity = math.sin(phase), math.cos(phase)
+    tilt_x, tilt_y = 0.13 * velocity, 0.13 * front
+    age = (impact + 1) % 2 - 1  # Time relative to the nearest collision.
+    out = []
+    for x, y, z in points:
+        # Stretch either side independently so both fronts reach the ends
+        # of the tree together even when the collision plane tilts.
+        center = 0.44 + 0.08 * velocity + x * tilt_x + y * tilt_y
+        h = (z - center) / (1 - center if z > center else center)
+        # Wind up at each end and flatten just as the two fronts meet.
+        angle = math.atan2(y, x)
+        twist = 0.5 + 0.5 * math.cos(2 * angle + 5 * h - 6 * phase)
+        reach = front * (1 - 0.26 * front * front * twist)
+        a, b = h - reach, h + reach
+        cold, hot = math.exp(-64 * a * a), math.exp(-64 * b * b)
+        blue = cold + 0.52 * math.exp(-12 * (a + 0.24 * velocity) ** 2)
+        red = hot + 0.52 * math.exp(-12 * (b - 0.24 * velocity) ** 2)
+        glint = (0.20 + 0.48 * twist ** 3) * (cold ** 3 + hot ** 3)
+        if -0.25 < age < 0.72:
+            jet = 0.5 + 0.5 * math.cos(7 * angle + 3 * h + phase)
+            speed = 2.5 + 0.65 * math.sin(3 * angle - phase)
+            glint += jet * math.exp(-90 * (abs(h) - speed * age) ** 2) * (1 - age / 0.72)
+        out.append(_lights(ice, blue + 0.035, fire, red + 0.015, glint))
+    return out
+
+
+def _starfall(points: list[Point3D], t: float, palette: Sequence[RGB]) -> list[RGB]:
+    """Corkscrews ignite the crown, then a shower of stars falls and bounces."""
+    colors = palette or ((255, 137, 12), (255, 22, 54), (0, 232, 125), (255, 190, 35))
+    period = 4.0
+    age = (t + 0.62) % period - 1.38  # Seconds since the crown burst.
+    # Stagger the streams so the shower separates into individual falling stars.
+    flights = (1.12, 1.58, 1.32, 1.67, 1.20, 1.49, 1.08, 1.61, 1.25, 1.42)
+    out = []
+    for x, y, z in points:
+        angle = math.atan2(y, x)
+        drop = max(0.0, 1 - z)
+        climb = 1.08 * drop
+        launch = age + climb
+        spiral = (0.5 + 0.5 * math.cos(3 * angle + 11 * z - 2 * age)) ** 3
+        head = math.exp(-68 * launch * launch)
+        rise = (head + 0.64 * math.exp(-13 * (launch - 0.24) ** 2)) * (0.12 + spiral)
+        crown = math.exp(-18 * age * age - 26 * drop * drop)
+
+        # Unwrap the cone into gently curved paths. Sample time of arrival
+        # from distance = g*t²/2, so the trails lengthen as the stars speed up.
+        path = len(flights) * (angle / math.tau + 0.14 * drop)
+        lane = round(path) % len(flights)
+        width = math.cos(math.pi * path) ** 2
+        flight = flights[lane]
+        arrival = flight * math.sqrt(drop)
+        lag = age - arrival
+        star = math.exp(-100 * lag * lag)
+        glitter = (0.5 + 0.5 * math.sin(73 * x + 41 * y + 53 * z + 3 * math.tau * age)) ** 4
+        dust = glitter * math.exp(-12 * (age - 0.65 * drop) ** 2 - 2.8 * drop * drop)
+        trail = math.exp(-11 * (lag - 0.24) ** 2) * (0.16 + 0.84 * glitter)
+        bounce = 0.0
+        u = (age - flight) / flight
+        if 0 < u < 0.55:
+            bounce = math.exp(-480 * (z - u * (0.55 - u)) ** 2) * math.sin(math.pi * u / 0.55)
+        # Each passing star leaves an ornament lit until the next launch.
+        since_star = lag % period
+        until_launch = period - arrival - climb - since_star
+        lit = max(0.0, min(1.0, 5 * since_star, 5 * until_launch))
+        shower = width * (star + trail + bounce)
+        ornaments = (0.40 + 0.52 * glitter) * lit
+        glint = 0.6 * head * spiral + crown + 0.7 * dust + width * (0.68 * star + 0.4 * bounce)
+        color = colors[lane % len(colors)]
+        out.append(_lights(colors[0], rise + crown + dust + 0.018, color, shower + ornaments + 0.055 * glitter, glint))
+    return out
+
+
+def _kaleidoscope(points: list[Point3D], t: float, palette: Sequence[RGB]) -> list[RGB]:
+    """Fold two intersecting waves into mirrored facets with traveling highlights."""
+    colors = palette or ((255, 0, 93), (108, 0, 255), (0, 246, 219), (20, 64, 255))
+    phase = t * math.pi / 2
+    pink = lerp_palette(colors, 0.09 * math.sin(phase))
+    teal = lerp_palette(colors, 0.5 + 0.11 * math.sin(phase))
+    out = []
+    for x, y, z in points:
+        angle = math.atan2(y, x)
+        across = 3 * angle - 2 * phase + 1.65 * math.sin(4 * z + phase)
+        along = 4 * math.pi * z + phase + 0.55 * math.cos(3 * angle + phase)
+        facet = math.cos(across) + math.cos(along)
+        # Light opposite faces independently and sweep a glint along the bevel.
+        bevel = math.exp(-12 * facet * facet)
+        sweep = (0.5 + 0.5 * math.cos(across - along + 3 * phase)) ** 4
+        a = max(0.0, facet) ** 2 * 0.31 + bevel * 0.36
+        b = max(0.0, -facet) ** 2 * 0.31 + bevel * 0.36
+        out.append(_lights(pink, a, teal, b, bevel * sweep))
+    return out
+
+
 def _eff_2d_fire(points: list[Point3D], get_speed, _get_pal) -> EffectRenderer:
     n = len(points)
     # As with the particle effects, start each preview and live run from the same seed.
@@ -1187,4 +1314,7 @@ STREAM_EFFECTS: dict[str, EffectBuilder] = {
     "Stream: Comet": _eff_2d_comet,
     "Stream: Rainbow": _eff_2d_rainbow,
     "Stream: Sync Beat": _eff_sync_beat,
+    "3D: Collider": _timed_effect(_collider),
+    "3D: Starfall": _timed_effect(_starfall),
+    "3D: Kaleidoscope": _timed_effect(_kaleidoscope),
 }

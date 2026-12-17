@@ -139,6 +139,9 @@ class TestUnifiedSpatialAndAudio(unittest.TestCase):
             "3D: Gyroid",
             "3D: Storm",
             "3D: Campfire",
+            "3D: Collider",
+            "3D: Starfall",
+            "3D: Kaleidoscope",
         )
         palette_driven = {
             "3D: Tree Face",
@@ -147,6 +150,9 @@ class TestUnifiedSpatialAndAudio(unittest.TestCase):
             "3D: Torus",
             "3D: Orbit",
             "3D: Gyroid",
+            "3D: Collider",
+            "3D: Starfall",
+            "3D: Kaleidoscope",
         }
         cone = generate_cone_spiral(LED_COUNT)
         pts_500 = compose_unified_points([cone, cone], arrangement="interleaved")

@@ -10,6 +10,9 @@ function paintCover(canvas, effect, small = false) {
     'Wave': ['#4932e5', '#b85bff', '#ffffff'],
     '3D: Spin': ['#da3267', '#ff9b31', '#fff3a4'],
     '3D: Rings': ['#1768ef', '#28f4d5', '#a2fff5'],
+    '3D: Collider': ['#2339b2', '#14cfff', '#fff8ee'],
+    '3D: Starfall': ['#9e321f', '#ffad25', '#fff7b9'],
+    '3D: Kaleidoscope': ['#6415ae', '#ff2397', '#fdeaff'],
     'Stream: Rainbow': ['#6a33d5', '#ff486f', '#ffca4c'],
     'Stream: Sync Beat': ['#117797', '#4edffb', '#f0fdff'],
     'Bass Pulse': ['#5f36f0', '#ff49a8', '#ffe4fa'],
@@ -39,8 +42,10 @@ function paintCover(canvas, effect, small = false) {
   };
   for (let j = 0; j < 5; j++) {
     ctx.beginPath();
+    let color = mid;
     if (effect === 'Stream: Sync Beat') {
       if (j === 4) break;
+      if (j) color = light;
       const x = (j - 1.5) * 62;
       const top = j ? -38 : -74;
       ctx.moveTo(x - 31, 38);
@@ -49,6 +54,32 @@ function paintCover(canvas, effect, small = false) {
       ctx.lineTo(x + 14, top);
       ctx.lineTo(x + 14, 38);
       ctx.lineTo(x + 31, 38);
+    } else if (effect === '3D: Collider') {
+      if (j === 2) {
+        color = light;
+        ctx.moveTo(-115, 0);
+        ctx.lineTo(115, 0);
+      } else {
+        if (j < 2) color = '#ff521b';
+        const y = (j - 2) * 31;
+        ctx.moveTo(-140, y);
+        ctx.bezierCurveTo(-45, y, -60, y * .2, 0, y * .2);
+        ctx.bezierCurveTo(60, y * .2, 45, y, 140, y);
+      }
+    } else if (effect === '3D: Starfall') {
+      const x = (j - 2) * 47;
+      const y = [24, 61, -6, 82, 34][j];
+      ctx.moveTo(x, y - 105);
+      ctx.lineTo(x, y + 18);
+      ctx.moveTo(x - 15, y);
+      ctx.lineTo(x + 15, y);
+    } else if (effect === '3D: Kaleidoscope') {
+      if (j % 2) color = '#10e5d9';
+      for (let i = 0; i <= 4; i++) {
+        const angle = j * Math.PI / 5 + i * Math.PI / 2;
+        const radius = i % 2 ? 43 : 103;
+        ctx.lineTo(radius * Math.cos(angle), radius * Math.sin(angle));
+      }
     } else if (/Double Helix|Candy Spin|Barber/.test(effect)) {
       for (let x = -180; x < 185; x += 4) {
         const y = 57 * Math.sin(x / 40);
@@ -89,12 +120,11 @@ function paintCover(canvas, effect, small = false) {
       }
     } else {
       const rainbow = effect === 'Stream: Rainbow';
+      if (rainbow) color = ['#8964ff','#15adef','#32cd88','#ffb238','#ec317e'][j];
       const y = (j - 2) * (rainbow ? 33 : 10);
       ctx.moveTo(-210, y + 40);
       ctx.bezierCurveTo(-55, y + 95, j * 20, y - 152, 195, y + 33);
     }
-    const color = effect === 'Stream: Rainbow' ? ['#8964ff','#15adef','#32cd88','#ffb238','#ec317e'][j] :
-      effect === 'Stream: Sync Beat' && j ? light : mid;
     ctx.shadowColor = color;
     ctx.shadowBlur = small ? 4 : 24;
     line(color + '35', 21);

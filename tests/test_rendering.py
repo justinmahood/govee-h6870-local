@@ -20,6 +20,9 @@ else:
     from wavefront.rendering.spatial import STREAM_EFFECTS, export_xlights_xml, traveling_wave
 
 
+TREE_EFFECTS = ("3D: Collider", "3D: Starfall", "3D: Kaleidoscope")
+
+
 class TestRendering(unittest.TestCase):
     def test_pulse_arrivals_use_euclidean_meters_and_the_original_album_color(self):
         anchor = (1, 2, 3)
@@ -166,6 +169,39 @@ class TestRendering(unittest.TestCase):
         for step in range(12):
             self.assert_rgb_frame(output, render(step * 0.1))
 
+    def test_tree_effects_animate_at_50_fps_and_skip_to_the_same_instant(self):
+        points = generate_cone_spiral(250)
+        for name in TREE_EFFECTS:
+            with self.subTest(effect=name):
+                build = STREAM_EFFECTS[name]
+                live = build(points, lambda: 50, lambda: [])
+                sparse = build(points, lambda: 50, lambda: [])
+                first = previous = live(0)
+                for tick in range(1, 201):
+                    frame = live(tick / 50)
+                    self.assertNotEqual(previous, frame)
+                    if tick % 10 == 0:
+                        self.assertEqual(frame, sparse(tick / 50))
+                    previous = frame
+                # The four-second preview loops at default speed.
+                self.assertEqual(first, frame)
+
+    def test_tree_effects_keep_phase_during_live_speed_and_palette_edits(self):
+        points = generate_cone_spiral(37)
+        for name in TREE_EFFECTS:
+            with self.subTest(effect=name):
+                speed, colors = 50, []
+                build = STREAM_EFFECTS[name]
+                live = build(points, lambda: speed, lambda: colors)
+                before = live(1.25)
+                speed = 90
+                self.assertEqual(before, live(1.25))
+                self.assertNotEqual(live(1.4), build(points, lambda: 50, lambda: [])(1.4))
+                colors = [(0, 0, 0)]
+                self.assertEqual(live(1.4), [(0, 0, 0)] * len(points))
+                colors = [(255, 0, 0)]
+                self.assertTrue(any(r > g for r, g, b in live(1.4)))
+
     def test_export_custom_xlights_model(self):
         from xml.etree.ElementTree import fromstring
 
@@ -259,7 +295,7 @@ class TestRendering(unittest.TestCase):
     def test_spatial_effects_reflect_in_place_point_updates(self):
         initial = [(0.0, 0.0, 0.1), (0.6, -0.4, 0.9)]
         moved = [(0.52, 0.0, 0.46), (-0.45, 0.35, 0.55)]
-        for name in ("3D: Metaballs", "3D: Torus", "3D: Orbit", "3D: Gyroid"):
+        for name in ("3D: Metaballs", "3D: Torus", "3D: Orbit", "3D: Gyroid", *TREE_EFFECTS):
             with self.subTest(effect=name):
                 live = list(initial)
                 render_live = STREAM_EFFECTS[name](live, lambda: 50, lambda: [])
