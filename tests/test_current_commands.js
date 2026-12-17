@@ -43,6 +43,33 @@ test('start uses catalog revisions and separate typed display and raw Space IDs'
     path: 'spaces/holiday/command', body: {revision: 'v1', brightness: 90}});
 });
 
+test('tuning is scoped to the owner, with no stop, input or playback replacement', async () => {
+  const preferences = {front_yaw_deg: -25, music_sensitivity: 45, music_smoothing: 35};
+  const data = {...catalog, playback_tuning: true};
+  const display = yaw => observe(tree, wave, null, {catalog: data, sessions: [session(wave)], change(info) {
+    Object.assign(info.live_displays.find(d => d.id === tree), preferences, {front_yaw_deg: yaw});
+  }});
+  const destination = observe(space, null, music, {catalog: data, change(info) {
+    info.light_targets = {...info.light_targets, spaces: [{...group, ...preferences}]};
+  }});
+  const angle = {tuning: {key: 'front_yaw_deg', value: 90}};
+  const gain = {tuning: {key: 'music_sensitivity', value: 200}};
+  const before = display(-25);
+  assert.deepEqual(plain(ui.controlRequest(before, angle)), {method: 'POST',
+    path: 'displays/display%3Atree/live/command', body: {front_yaw_deg: 90}});
+  assert.deepEqual(plain(ui.controlRequest(destination, gain)), {method: 'PATCH',
+    path: 'spaces/holiday/tuning', body: {revision: 'v1', music_sensitivity: 200}});
+  const undo = ui.controlUndo(before, angle);
+  assert(undo.matches(display(90)));
+  assert.equal(undo.action.tuning.value, -25);
+  assert.throws(() => ui.controlRequest(observe(tree), gain));
+  assert.throws(() => ui.controlRequest(before, {tuning: {key: 'on', value: 1}}));
+  let writes = 0;
+  await assert.rejects(ui.runControl(before, angle, () => before, async () => display(45), () => writes++));
+  await assert.rejects(ui.runControl(before, angle, () => destination, async () => before, () => writes++));
+  assert.equal(writes, 0);
+});
+
 test('a guarded direct run never inherits the latest unrelated playback ID', () => {
   const direct = {...wave, effect: '3D: Spin', guard: 'opaque'};
   const unrelated = {...session(wave), target_id: 'device:lamp', device_ids: ['lamp'], session_id: 'latest'};

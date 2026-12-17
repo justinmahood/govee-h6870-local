@@ -106,7 +106,7 @@ function createWorkspaceLibrary(get, redraw, use) {
       remember(id, !startFresh && valid ? existing : copy(c));
     }
     draft = drafts.get(id);
-    const signature = JSON.stringify([c.scope, draft]);
+    const signature = JSON.stringify([c.scope, c.tuning, draft]);
     if (shown !== id) {
       shown = id;
       get('lookName').value = get('saveHint').textContent = '';

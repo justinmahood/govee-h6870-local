@@ -139,6 +139,24 @@
             <input type="range" id="speed">
           </div>
           <label id="pulseOrigin" hidden>Pulse from<select id="origin"></select></label>
+          <section id="tuning" hidden aria-labelledby="tuneTitle">
+            <h3 class="eyebrow" id="tuneTitle"></h3>
+            <div id="audioTuning" hidden>
+              <div class="level">
+                <label for="music_sensitivity">Sensitivity</label><output for="music_sensitivity" id="gainValue"></output>
+                <input type="range" min="10" max="300" id="music_sensitivity">
+              </div>
+              <div class="level">
+                <label for="music_smoothing">Smoothing</label><output for="music_smoothing" id="smoothValue"></output>
+                <input type="range" min="0" max="95" id="music_smoothing">
+              </div>
+            </div>
+            <div class="level">
+              <label for="front_yaw_deg">Facing angle</label><output for="front_yaw_deg" id="yawValue"></output>
+              <input type="range" min="-180" max="180" id="front_yaw_deg">
+            </div>
+            <p>Rotates directional effects. The saved map stays in place.</p>
+          </section>
           <section class="solids" id="solids">
             <div class="eyebrow">Solid color</div>
             <div id="colors">

@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Sequence
 
 from ..rendering import PALETTES, Point3D, RGB
+from ..rendering.audio import AudioEnvelope, RenderTuning
 from ..rendering.audio_features import AudioState
 from ..rendering.composer import ComposedEffectRenderer, EffectPreset
 from ..rendering.geometry import effect_coordinates, rotate_points_z
@@ -77,6 +78,11 @@ def apply_style(target: ManagedDisplay | ManagedDevice, cmd: dict[str, Any]) -> 
     return None
 
 
+def target_tuning(target: ManagedDisplay | ManagedDevice) -> RenderTuning:
+    # Frame callbacks must not acquire inventory or driver locks.
+    return RenderTuning(target.front_yaw_deg, target.music_sensitivity, target.music_smoothing)
+
+
 class PresetSampler:
     """The same normalized canvas and layer state for drafts and saved effects."""
 
@@ -85,8 +91,12 @@ class PresetSampler:
         self.points = effect_coordinates(points)
         self.colors: Sequence[RGB] = ()
         self.speed = 50.0
+        self.tuning = RenderTuning()
+        self.envelope = AudioEnvelope()
 
     def sample(self, t: float, audio: AudioState | None) -> list[RGB]:
+        if audio is not None:
+            audio = self.envelope.shape(audio, self.tuning.gain, self.tuning.smoothing)
         return self.renderer.render(self.points, t, palette=self.colors, speed_pct=self.speed, audio=audio)
 
 
@@ -94,7 +104,13 @@ class Animation:
     """One stateful renderer. Stream callbacks read new settings without losing phase."""
 
     def __init__(self, points: tuple[Point3D, ...], effect: str, style: EffectStyle,
-                 speed_mps: float | None = None, preset: EffectPreset | None = None) -> None:
+                 speed_mps: float | None = None, preset: EffectPreset | None = None,
+                 tuning: Callable[[], RenderTuning] = RenderTuning) -> None:
+        self._base = points
+        self._tuning = tuning
+        self._yaw = tuning().front_yaw_deg
+        if self._yaw:
+            points = tuple(rotate_points_z(list(points), self._yaw))
         self.effect = effect
         self.style = style
         self.speed_mps = speed_mps
@@ -122,6 +138,9 @@ class Animation:
     def orient(self, points: list[Point3D], yaw: int) -> None:
         """Keep the same renderer and time origin while updating its local coordinates."""
         rotated = rotate_points_z(points, yaw)
+        if self.effect == WAVE:
+            self._render = traveling_wave(rotated, self.speed_mps, palette=self.style.colors)
+            return
         self._geometry[:] = (rotated if self.effect in ("3D: Spin", "3D: Rings")
                              else effect_coordinates(rotated))
 
@@ -129,8 +148,17 @@ class Animation:
     def accepts_audio(self) -> bool:
         return self._composed is not None
 
-    def sample(self, t: float, audio: AudioState | None = None) -> list[RGB]:
+    def reset_audio(self) -> None:
         if self._composed is not None:
+            self._composed.envelope = AudioEnvelope()
+
+    def sample(self, t: float, audio: AudioState | None = None) -> list[RGB]:
+        tuning = self._tuning()
+        if tuning.front_yaw_deg != self._yaw:
+            self._yaw = tuning.front_yaw_deg
+            self.orient(list(self._base), self._yaw)
+        if self._composed is not None:
+            self._composed.tuning = tuning
             self._composed.colors = self.style.colors
             self._composed.speed = self.style.speed
             return self._composed.sample(t, audio)

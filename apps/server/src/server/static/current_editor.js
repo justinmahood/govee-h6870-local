@@ -93,7 +93,7 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
     inverse = null;
     message('');
     try {
-      if (observed.music) {
+      if (observed.music && !action.tuning) {
         if (!context?.ready || observed.signature !== context.signature || !action.animation) {
           throw new Error('Music settings changed. Reopen the response.');
         }
@@ -108,12 +108,14 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
       const result = await runControl(observed, action, () => context);
       if (action.animation && result.session_id && observed.view.id === selected) started = result.session_id;
       if (!reverting) inverse = controlUndo(observed, action);
-      if (action.take) message(takeControlMessage(result), result.local !== 'reclaimed' ||
+      if (action.tuning && result.display?.unsaved_preferences) {
+        message('Applied on ' + observed.view.name + ' but could not save. Retry from Control.', true);
+      } else if (action.take) message(takeControlMessage(result), result.local !== 'reclaimed' ||
         result.departure === 'unconfirmed');
       else if (reverting) message('Undone on ' + observed.view.name);
       else if (result.display?.state_pending) message('Waiting for the lights to respond…');
     } catch (error) {
-      if (observed.music) music = null;
+      if (observed.music && !action.tuning) music = null;
       const reason = error.name === 'TimeoutError' || error.name === 'TypeError' ?
         'Couldn’t confirm the result. Check the lights before trying again.' : error.message;
       message(observed.view.name + ' · ' + reason, true);
@@ -164,7 +166,7 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
   function gestureStart(input) {
     gesture = {input, observed: context};
   }
-  for (const id of ['speed', 'brightness', 'kelvin', 'color', 'scene']) {
+  for (const id of ['speed', 'brightness', 'kelvin', 'color', 'scene', ...Object.keys(tuningFields)]) {
     const input = get(id);
     input.onpointerdown = () => gestureStart(input);
     input.onkeydown = () => { gestureStart(input); };
@@ -183,7 +185,9 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
       gesture = null;
       if (!c) return;
       const value = input.valueAsNumber;
-      if (id === 'speed') {
+      if (Object.hasOwn(tuningFields, id)) {
+        commit(c, {tuning: {key: id, value}});
+      } else if (id === 'speed') {
         const style = c.metric != null ? c.style : {...c.style, speed: value};
         commit(c, {animation: animation(c, c.effect, style, value)});
       } else {
@@ -193,8 +197,9 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
   }
 
   function readout(id, mixed = false) {
-    const output = {speed: 'units', brightness: 'level', kelvin: 'temperature'}[id];
-    const unit = id === 'kelvin' ? ' K' : id === 'speed' && context.metric != null ? ' m/s' : '%';
+    const output = tuningFields[id]?.[2] || {speed: 'units', brightness: 'level', kelvin: 'temperature'}[id];
+    const unit = id === 'front_yaw_deg' ? '°' : id === 'kelvin' ? ' K' :
+      id === 'speed' && context.metric != null ? ' m/s' : '%';
     get(output).value = mixed ? 'Mixed' : get(id).value + unit;
   }
 
@@ -335,7 +340,7 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
     if (music && context?.scope !== music.scope) music = null;
     if (music) {
       context = {...context, music, effect: music.effect, style: music.style, metric: music.metric,
-        signature: JSON.stringify([music.scope, music.revision]), canWrite: true, editable: true, free: false,
+        signature: JSON.stringify([music.scope, music.revision, context.tuningSignature]), canWrite: true, editable: true, free: false,
         stop: false, take: false, takeover: false};
     }
     const c = context;
@@ -347,6 +352,12 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
     get('music').textContent = c?.take && !c.visitors[0].one_way ? 'Edit music response' : 'Music response';
     get('music').disabled = busy || !c?.ready;
     get('pulseOrigin').hidden = true;
+    get('tuning').hidden = copying || !c?.tuning;
+    if (!get('tuning').hidden) {
+      get('audioTuning').hidden = !music;
+      get('tuneTitle').textContent = 'Shared across effects · ' + view.name;
+      for (const [key, [min, max]] of Object.entries(tuningFields)) slider(key, c.tuning[key], min, max, 1);
+    }
     const locked = busy || !c?.ready;
     const dialogs = [review, get('paletteDialog'), get('libraryDialog')];
     if (dialogs.some(d => d.open) && (!state.connected || !c || c.signature !== modal?.signature)) {

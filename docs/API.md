@@ -421,6 +421,16 @@ For a music preview choose a name from `music_effects`. The same preview endpoin
 
 `3D Spectrum` maps low to high frequencies along the widest axis of the entire selection. `Album Pulse` responds to track colors and loudness. Both use the engine palette when album colors are absent.
 
+### Target tuning
+
+When `GET /api/spaces` reports `playback_tuning: true`, Wavefront uses the target's facing angle, sensitivity and smoothing for direct rendering, coordinated playback, Music Assistant and private previews. Audio-reactive presets use the same gain and smoothing. The settings are independent of the selected effect, input and session.
+
+- Read the three fields on a live display or on a saved Space in `light_targets.spaces`. Use the live display command for a device or display.
+- For a saved Space, send `PATCH /api/spaces/{id}/tuning` with the current Space catalog `revision` and one or more integer fields. Use `front_yaw_deg` from −180 to 180, `music_sensitivity` from 10 to 300 and `music_smoothing` from 0 to 95. The response contains the three saved values. Invalid edits return 400 and stale revisions return 409.
+- A Space update emits `space_tuning_update` with fresh light targets. It preserves geometry, revision, destination identity and playback. Tuning a Space leaves its members' own settings intact. A temporary selection containing one display uses that display's settings. An unsaved group uses defaults until saved and played as a Space.
+
+Turning an effect changes the render coordinates only. Height-only patterns or effects based on pixel order can look identical at different angles. Device-native scenes, incoming DDP and Art-Net frames, and externally authored show frames retain their original pixels.
+
 ### Coordinated playback
 
 `POST /api/spaces/playback` sends **live frames**. Use the same body as an effect preview, including an explicit `effect` and the current space catalog `revision`. Supply either a saved `space_id` or temporary `display_ids` with optional `placements`.

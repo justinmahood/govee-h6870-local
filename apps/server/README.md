@@ -23,6 +23,8 @@ Effect choices apply immediately. A slider sends one change on release. **Undo**
 
 **Virtual output** uses sampled RGB frames from up to four virtual devices. **Saved layout** shows geometry only, including for physical devices and when reduced motion is enabled. The map uses the latest saved coordinates. A running program can still have earlier placements or membership.
 
+**Facing angle** turns directional effects on the selected target. In **Music response**, raise **Sensitivity** to react to quieter passages or raise **Smoothing** to soften changes in level. These controls save on release. A Space has its own tuning. Editing it keeps the song and playback session running.
+
 **Edit a copy** opens Library. Pick a palette and speed, rotate the private preview and save a look. Only **Use on** changes the named target. The separate Designer tool has an explicit live output switch for testing layered presets. Changing its destination turns that switch off.
 
 **Maps & devices** contains discovery, registration, camera mapping, display building, Space placement, diagnostics, music destinations and input settings. Inspecting another device here leaves the Control selection intact. A [separate Home Assistant panel](../panel/README.md) can host the same client while the original app continues running.

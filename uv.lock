@@ -1302,7 +1302,7 @@ provides-extras = ["server", "sendspin"]
 
 [[package]]
 name = "wavefront-engine"
-version = "0.2.1"
+version = "0.2.2"
 source = { editable = "packages/engine" }
 dependencies = [
     { name = "wavefront-rendering" },
@@ -1322,7 +1322,7 @@ provides-extras = ["h6870"]
 
 [[package]]
 name = "wavefront-rendering"
-version = "0.1.4"
+version = "0.1.5"
 source = { editable = "packages/rendering" }
 
 [[package]]

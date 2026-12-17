@@ -5,14 +5,14 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from threading import Lock
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from ..rendering import PALETTES, Frame, Point3D, RGB
-from ..rendering.audio import SpatialMusicRenderer
-from .animations import FIXED_COLORS, STREAM_NAMES, WAVE, Animation, EffectStyle
+from ..rendering.audio import RenderTuning, SpatialMusicRenderer
+from .animations import FIXED_COLORS, STREAM_NAMES, WAVE, Animation, EffectStyle, target_tuning
 from .commands import MAX_CUSTOM_COLORS
 from .display_definition import (
     DisplayDefinition, OutputMap, assembly_outputs, catalog_digest, physical_outputs, validate_assembly_fields,
@@ -38,9 +38,10 @@ class DisplayPlan:
     points: tuple[Point3D, ...]
     spans: tuple[tuple[str, slice], ...]
     routes: OutputRoutes
+    tuning: Callable[[], RenderTuning] = field(default=RenderTuning, kw_only=True, repr=False, compare=False)
 
     def renderer(self, effect: str, *, style: dict | None = None) -> Animation:
-        return Animation(self.points, effect, EffectStyle.parse(style))
+        return Animation(self.points, effect, EffectStyle.parse(style), tuning=self.tuning)
 
     def preview(self, effect: str, *, style: dict | None = None) -> bytes:
         """Render a four-second RGB clip in sample order, without a device lease."""
@@ -340,9 +341,22 @@ class DisplayStore:
             manager.broadcast("displays_update", {"revision": result["revision"]})
             return {**deepcopy(result), "display_id": display_id}
 
+    def tuning_for(self, ids: list[str]) -> Callable[[], RenderTuning]:
+        """Capture the original registration, never a fresh lookup in the frame loop."""
+        if len(ids) != 1:
+            return RenderTuning
+        key = ids[0]
+        target = (self.manager.devices.get(key[7:]) if key.startswith("device:")
+                  else self.manager.displays.get(key))
+        if target is None:
+            return RenderTuning
+        return lambda: target_tuning(target)
+
     def compile(self, ids: list[str]) -> DisplayPlan:
         with self.snapshot() as catalog:
-            return compile_plan(catalog, ids)
+            plan = compile_plan(catalog, ids)
+            settings = self.tuning_for(ids)()
+            return replace(plan, tuning=lambda: settings)
 
 
 def resolve_displays(catalog: dict, ids: list[str]) -> list[dict]:

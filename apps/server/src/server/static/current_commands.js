@@ -76,7 +76,11 @@ function currentControl(state, id, catalog) {
   // Exclude frame counters, delivery latency and other continuously changing telemetry.
   const identity = JSON.stringify([scope, visitors.map(v => [v.owner_target_id, v.control_session_id, v.guard]),
     claims.map(c => [c.run.owner_target_id, c.run.playback_id, c.run.guard, c.run.device_ids])]);
-  const signature = JSON.stringify([identity, target.unsaved_preferences, effect, style, metric,
+  const tuning = catalog.playback_tuning && !target.fixed && !view.actual && layout &&
+    Object.keys(tuningFields).every(key => Number.isInteger(target[key])) ?
+    Object.fromEntries(Object.keys(tuningFields).map(key => [key, target[key]])) : null;
+  const tuningSignature = JSON.stringify([identity, tuning]);
+  const signature = JSON.stringify([identity, tuning, target.unsaved_preferences, effect, style, metric,
     visitors.map(v => v.effect),
     claims.map(({run, session}) => [run.phase, run.effect, run.actions, session?.input_guard, session?.style]),
     members.map(m => [m.owner, m.session, m.source?.kind, m.title, m.row?.brightness, m.row?.on, m.row?.rgb,
@@ -84,8 +88,14 @@ function currentControl(state, id, catalog) {
   return {view, catalog, claims, session, run, effect, style, metric, brightness, free, stop, takeover,
     take: available && take, editable, canWrite: free || stop && !view.problem && run.phase === 'playing',
     available, visitors,
-    scope, identity, signature, ready: state.ready};
+    scope, identity, signature, tuning, tuningSignature, ready: state.ready};
 }
+
+const tuningFields = {
+  music_sensitivity: [10, 300, 'gainValue', 'sensitivity'],
+  music_smoothing: [0, 95, 'smoothValue', 'smoothing'],
+  front_yaw_deg: [-180, 180, 'yawValue', 'facing angle'],
+};
 
 function controlRequest(context, action) {
   if (!context.ready) throw new Error('Waiting for an up-to-date view of the lights.');
@@ -95,6 +105,14 @@ function controlRequest(context, action) {
   const live = body => ({method: 'POST', path: base + '/live/command',
     body: run?.guard ? {...body, if_control: run.guard} : body});
   const revision = space ? catalog.revision : catalog.display_revision;
+  if (action.tuning) {
+    const {key, value} = action.tuning;
+    if (!context.tuning || !Object.hasOwn(tuningFields, key) || !Number.isInteger(value) ||
+        value < tuningFields[key][0] || value > tuningFields[key][1]) throw new Error('Check the tuning settings.');
+    // A preference is independent of who owns the lights. Never stop or rebind a source.
+    return space ? {method: 'PATCH', path: 'spaces/' + encodeURIComponent(id.slice(6)) + '/tuning',
+      body: {revision, [key]: value}} : {method: 'POST', path: base + '/live/command', body: {[key]: value}};
+  }
   if (action.retry && view.target.unsaved_preferences && !space) {
     return {method: 'POST', path: base + '/live/command', body: {retry_save: view.target.unsaved_preferences}};
   }
@@ -174,7 +192,8 @@ async function inspectControl(id) {
 
 async function runControl(observed, action, current, inspect = inspectControl, send = sendControl) {
   const changed = 'The selection or playback changed. Review the lights again.';
-  const matches = c => c?.ready && c.signature === observed.signature;
+  const matches = c => c?.ready && (action.tuning ? c.tuningSignature === observed.tuningSignature :
+    c.signature === observed.signature);
   if (!matches(current())) throw new Error(changed);
   const fresh = await inspect(observed.view.id);
   if (!matches(fresh) || !matches(current())) throw new Error(changed);
@@ -200,6 +219,11 @@ async function runControl(observed, action, current, inspect = inspectControl, s
 // Only offer an inverse when one command restores the exact prior value.
 // Never attempt to resurrect a stopped session or rejoin a music group.
 function controlUndo(before, action) {
+  if (action.tuning && before.tuning) {
+    const {key, value} = action.tuning;
+    return {identity: before.identity, label: tuningFields[key][3],
+      action: {tuning: {key, value: before.tuning[key]}}, matches: c => c.tuning?.[key] === value};
+  }
   if (action.light?.brightness && before.brightness != null) {
     return {identity: before.identity, label: 'brightness', action: {light: {brightness: before.brightness}},
       matches: c => c.brightness === action.light.brightness};
