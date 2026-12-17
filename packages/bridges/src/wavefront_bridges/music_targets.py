@@ -26,9 +26,13 @@ class _Listener:
 
 
 def _settings(row: dict, values: dict, effects: list[str]) -> dict:
-    if not isinstance(values, dict) or values.keys() - {"enabled", "effect", "speed_mps", "origin_id", "style"}:
+    allowed = {"enabled", "ignore_music", "effect", "speed_mps", "origin_id", "style"}
+    if not isinstance(values, dict) or values.keys() - allowed:
         raise ValueError("Unknown Music Assistant setting")
     enabled = values.get("enabled", row["default_enabled"])
+    ignore_music = values.get("ignore_music", False)
+    if type(ignore_music) is not bool:
+        raise ValueError("Choose a boolean ignore_music setting")
     effect = values.get("effect", "Bass Pulse")
     if type(enabled) is not bool or effect not in effects:
         raise ValueError("Choose a music effect and a boolean enabled setting")
@@ -41,7 +45,8 @@ def _settings(row: dict, values: dict, effects: list[str]) -> dict:
     if effect != "Bass Pulse" and (speed is not None or origin is not None):
         raise ValueError("Only Bass Pulse has a speed and origin")
     style = EngineRuntime.normalize_effect_style(values.get("style"))
-    return dict(enabled=enabled, effect=effect, speed_mps=speed, origin_id=origin, style=style)
+    return dict(enabled=enabled, ignore_music=ignore_music, effect=effect,
+                speed_mps=speed, origin_id=origin, style=style)
 
 
 class SendspinTargets:
@@ -114,6 +119,7 @@ class SendspinTargets:
             if channel.signature != row["signature"]:
                 raise ValueError("Destination changed during startup")
             bridge.audio_input = channel
+            await bridge.set_ignore_music(row["ignore_music"])
             stack.push_async_callback(bridge.stop)
             bridge.start()
             return _Listener(binding, bridge, channel, stack.pop_all())
@@ -136,6 +142,9 @@ class SendspinTargets:
             if not isinstance(key, str) or key not in rows:
                 raise KeyError("Unknown destination")
             values = {k: v for k, v in change.items() if k not in ("id", "revision")}
+            # A visibility edit by an older client must never opt a destination back in.
+            if "ignore_music" not in values and prefs.get(key, {}).get("ignore_music") is True:
+                values["ignore_music"] = True
             # Clients predating the style editor still update visibility and pulse settings.
             if "style" not in values and key in prefs and isinstance(prefs[key], dict):
                 saved_style = prefs[key].get("style")
@@ -175,13 +184,18 @@ class SendspinTargets:
                     continue
             listener = self._listeners[key]
             # A reconnect can detach the display from its speaker group.
-            channel = listener.channel
+            channel, bridge = listener.channel, listener.bridge
+            # Close admission before changing a dormant effect. Reopen only
+            # after installing the chosen effect, even in the middle of a song.
+            if row["ignore_music"]:
+                await bridge.set_ignore_music(True)
             if (channel.effect, channel.speed, channel.origin, channel.style) != (
                 row["effect"], row["speed_mps"], row["origin_id"], row["style"]
             ):
                 await channel.set_effect(row["effect"], speed_mps=row["speed_mps"],
                                          origin_id=row["origin_id"], style=row["style"])
-            bridge = listener.bridge
+            if not row["ignore_music"]:
+                await bridge.set_ignore_music(False)
             bridge.set_latency_ms(self._primary.latency_ms)
             if (channel.failure and channel.failure.startswith("Enable Sendspin")
                     and all(d["sync_source"] in ("sendspin", "sendspin_targets") for d in row["devices"])):

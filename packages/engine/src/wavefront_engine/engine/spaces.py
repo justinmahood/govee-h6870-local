@@ -335,6 +335,7 @@ class SpaceStore:
             append(space, "space", True)
         presets = {key: p.name for key, p in self._presets() if p.category == "both"}
         return {"targets": targets, "revision": revision, "display_revision": catalog["revision"],
+                "music_effects": catalog["music_effects"],
                 "effects": list(dict.fromkeys([*SpatialMusicRenderer.EFFECTS, *catalog["preview_effects"], *presets])),
                 "preset_names": presets}
 

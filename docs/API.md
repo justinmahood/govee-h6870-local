@@ -483,13 +483,15 @@ The response starts in `waiting`. This reserves the selection against other manu
 
 ### Music Assistant displays
 
-`GET /api/sendspin/targets` returns `enabled`, `legacy_name`, `revision`, `effects` and `targets`. Each target has a stable ID, visibility, member device policies, layout issues, connection and playback status. Use the returned ID verbatim. Saved space IDs have a `space:` prefix here. The original whole-engine client and its explicitly armed playback session keep their existing endpoints.
+`GET /api/sendspin/targets` returns `enabled`, `legacy_name`, `revision`, `music_effects`, `effects` and `targets`. Use `music_effects` for the audio-reactive picker. The broader `effects` list remains available for existing configurations and API clients. Each target has a stable ID, visibility, member device policies, layout issues, connection and playback status. Use the returned ID verbatim. Saved space IDs have a `space:` prefix here. The original whole-engine client and its explicitly armed playback session keep their existing endpoints.
 
-Replace one destination's preferences with `PUT /api/sendspin/targets`. Use the latest revision and include the full preferences. Omitting a setting restores its default, except that clients omitting `style` retain the current style. Pass `style: {}` to reset it. Use `speed_mps` and `origin_id` only with Bass Pulse.
+Replace one destination's preferences with `PUT /api/sendspin/targets`. Use the latest revision and include the full preferences. Omitting a setting restores its default, except that `style` and `ignore_music` retain their current values when omitted. Pass `style: {}` to reset it. Use `speed_mps` and `origin_id` only with Bass Pulse.
 
 ```json
 {"id":"display:tree","revision":"current-target-revision","enabled":true,"effect":"Bass Pulse","speed_mps":3}
 ```
+
+Each destination defaults to `ignore_music: false`. Set `ignore_music: true` alongside the existing preferences to keep the destination connected without acquiring lights. An active destination releases its playback immediately. The speaker group and other destinations remain independent. The row can report `streaming: true` with idle playback while music is ignored. Set `ignore_music: false` with the selected effect to resume responding to incoming music, even mid-song. Use `enabled` separately to control visibility.
 
 A stale revision or invalid setting returns 400. Reload before retrying. Unknown destinations return 404. Changing an effect, speed or pulse origin updates the active renderer in place. Renaming or hiding the destination changes the connection. Membership or geometry changes are reconciled within a few seconds. A separate `POST /api/sendspin/targets/pairing` with only `{"id":"display:tree"}` returns its private pairing token when available. The catalog and broadcast status never include pairing tokens.
 

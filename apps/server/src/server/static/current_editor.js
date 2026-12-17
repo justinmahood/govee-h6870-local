@@ -86,14 +86,14 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
     message('');
     try {
       if (observed.music && !action.tuning) {
-        if (!context?.ready || observed.signature !== context.signature || !action.animation) {
+        if (!context?.ready || observed.signature !== context.signature || (!action.animation && !action.ignoreMusic)) {
           throw new Error('Music settings changed. Check Music effects.');
         }
-        const request = musicRequest(observed.music, action.animation, catalog.pulse_effect);
+        const request = musicRequest(observed.music, action.ignoreMusic ? null : action.animation, catalog.pulse_effect);
         const data = await sendControl(request);
         if (context?.music === observed.music) {
           tabs.saved(observed.music, data, context);
-          message('Music effect saved for ' + observed.view.name);
+          message((action.ignoreMusic ? 'Ignoring music on ' : 'Music effect saved for ') + observed.view.name);
         }
         return;
       }
@@ -145,7 +145,8 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
       effect === c.catalog.pulse_effect ? speed ?? 3 : undefined});
   function choose(c, effect) {
     if (!c || effect === c.effect && c.editable) return;
-    commit(c, {animation: animation(c, effect, c.style)});
+    const speed = c.music?.row.effect === effect ? c.music.row.speed_mps : undefined;
+    commit(c, {animation: animation(c, effect, c.style, speed)});
   }
   const library = createEffectLibrary(effect => choose(modal, effect), () => {
     if (modal) commit(modal, {animation: animation(modal, modal.effect, {...library.style}, modal.metric)});
@@ -218,24 +219,23 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
       names.length = 6;
       if (options.includes(c.effect) && !names.includes(c.effect)) names[5] = c.effect;
     }
-    const key = JSON.stringify([c.view.id, !!c.music, names]);
+    const canIgnore = typeof c.music?.row.ignore_music === 'boolean';
+    const key = JSON.stringify([c.view.id, !!c.music, canIgnore, names]);
     if (key !== tileKey) {
       tileKey = key;
       effects.replaceChildren();
       effects.scrollTop = 0;
-      // Music Assistant also accepts ordinary animations. Keep them available
-      // after the reactive choices without suggesting that they follow the beat.
-      const plain = c.music ? names.filter(name => catalog.preview_effects.includes(name)) : [];
-      const firstPlain = plain[0];
-      const reactive = plain.length ? names.filter(name => !plain.includes(name)) : names;
-      // Surface an existing choice on entry without moving the next button
-      // under a finger after each edit. Keep ordinary animations in their group.
-      const index = reactive.indexOf(c.effect);
-      if (index >= 6) reactive.unshift(...reactive.splice(index, 1));
-      for (const name of [...reactive, ...plain]) {
-        if (name === firstPlain) {
-          effects.append(element('p', 'Also available during music · These effects run independently of the beat.'));
-        }
+      if (canIgnore) {
+        const ignore = get('ignoreTemplate').content.firstElementChild.cloneNode(true);
+        ignore.onclick = () => {
+          if (!context.music.row.ignore_music) commit(context, {ignoreMusic: true});
+        };
+        effects.append(ignore);
+      }
+      // Surface a saved choice on entry without moving tiles after each edit.
+      const index = names.indexOf(c.effect);
+      if (index >= (canIgnore ? 5 : 6)) names.unshift(...names.splice(index, 1));
+      for (const name of names) {
         const button = element('button', library.label(name));
         const canvas = element('canvas');
         canvas.setAttribute('aria-hidden', 'true');
@@ -247,7 +247,8 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
       }
     }
     for (const tile of effects.querySelectorAll('button')) {
-      tile.setAttribute('aria-pressed', String(tile.value === c.effect));
+      const selected = tile.value ? tile.value === c.effect : c.music.row.ignore_music;
+      tile.setAttribute('aria-pressed', String(selected));
       tile.disabled = locked;
     }
   }
@@ -368,7 +369,7 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
     get('saveCurrent').hidden = !live || tabs.musicSelected || !c?.editable;
     get('pulseOrigin').hidden = true;
     const syncBeat = c?.effect === 'Stream: Sync Beat';
-    get('tuning').hidden = copying || !c?.tuning || syncBeat;
+    get('tuning').hidden = copying || !c?.tuning || syncBeat || !!music && !c.effect;
     if (!get('tuning').hidden) {
       get('audioTuning').hidden = !music;
       get('tuneTitle').textContent = 'Shared across effects · ' + view.name;
@@ -450,7 +451,8 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
     get('browse').setAttribute('aria-label', music ? 'Search music effects' : 'Search effects');
     get('browse').title = get('browse').getAttribute('aria-label');
     const label = c.effect && !fixed && !c.free ? library.label(c.effect) : '';
-    get('choice').textContent = label || 'All effects';
+    get('choice').textContent = music?.row.ignore_music ? 'Ignore music' :
+      music?.legacy ? library.label(music.row.effect) : label || 'All effects';
     const options = music ? music.effects : allEffects(data);
     get('effectCount').textContent = options.length + (music ? ' music effects' : ' effects');
     get('adjustTitle').textContent = label || 'Adjust';
@@ -461,7 +463,7 @@ function createCurrentEditor(state, get, element, refresh, navigate, redraw) {
     if (music) showMusicResponse(get, {...music, live: playingMusic}, state);
     effects.classList.toggle('future', !!music && !playingMusic);
     tiles(c, options, fixed);
-    get('rate').hidden = copying ? false : music ? !catalog.preview_effects.includes(c.effect) && !c.effect.startsWith('preset:') &&
+    get('rate').hidden = copying ? false : music ?
       ![catalog.pulse_effect, '3D Singing Tree', 'Beat Scroll', 'Center Burst', '3D Bass Ripples',
         '3D Candy Spin', '3D Rotating Radar', 'Beat Strobe & Glow'].includes(c.effect) :
       !c.effect || !!c.free || view.mixed || c.run?.execution === 'device_native' ||

@@ -147,6 +147,8 @@ class SendspinVisualizerBridge:
         self._interval = 0
         self._ended = False
         self._new_selection = False
+        self._destination_lock = asyncio.Lock()
+        self._ignore_music = False
         self._session: str | None = None
         self._store: Any = None
         self._last_pair_check_t: float = 0.0
@@ -286,6 +288,18 @@ class SendspinVisualizerBridge:
         receipt, self._departure = self._departure, None
         if receipt is not None and not receipt.done():
             receipt.set_result(confirmed)
+
+    async def set_ignore_music(self, ignore: bool) -> None:
+        """Keep receiving Sendspin without claiming lights or leaving the group."""
+        if self._ignore_music == ignore:
+            return
+        async with self._destination_lock:
+            self._ignore_music = ignore
+            if ignore:
+                self._session = None
+                channel = self.audio_input
+                if channel and not channel.reclaimed and (channel.claimed or channel.blocked or channel.failure):
+                    await channel.release()
 
     async def _deliver_destination(self, channel: Any) -> None:
         if self._new_selection:
@@ -608,7 +622,7 @@ class SendspinVisualizerBridge:
                 try:
                     if not self.target_id:
                         await audio_input.release()
-                    elif not audio_input.reclaimed:
+                    elif not self._ignore_music and not audio_input.reclaimed:
                         await audio_input.release(session)
                 except EngineNotRunningError:
                     return
@@ -626,7 +640,11 @@ class SendspinVisualizerBridge:
                     self.audio.playing = True
                     try:
                         if self.target_id:
-                            await self._deliver_destination(audio_input)
+                            # Serialize opt-out with an in-flight claim. A late
+                            # frame must never reacquire a released destination.
+                            async with self._destination_lock:
+                                if not self._ignore_music:
+                                    await self._deliver_destination(audio_input)
                         else:
                             await audio_input.push(self.audio)
                     except EngineNotRunningError:

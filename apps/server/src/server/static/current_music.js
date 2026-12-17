@@ -8,17 +8,29 @@ function musicResponse(data, control) {
     row.devices.length === control.view.members.length &&
     control.view.members.every(m => row.devices.some(d => d.id === m.row?.local_id));
   if (!valid) throw new Error(row?.issue || 'This music destination is unavailable. Check its layout.');
-  return {row, enabled: data.enabled, effects: data.effects, revision: data.revision,
-    scope: control.scope, effect: row.effect, style: row.style,
-    metric: row.effect === control.catalog.pulse_effect ? row.speed_mps ?? 3 : null};
+  const effects = (data.music_effects || control.catalog.music_effects || []).filter(name => data.effects.includes(name));
+  const legacy = !row.ignore_music && !effects.includes(row.effect);
+  const effect = row.ignore_music || legacy ? '' : row.effect;
+  return {row, enabled: data.enabled, effects, legacy, revision: data.revision,
+    scope: control.scope, effect, style: row.style,
+    metric: effect === control.catalog.pulse_effect ? row.speed_mps ?? 3 : null};
 }
 
 function musicRequest(response, animation, pulse) {
   const {row, revision} = response;
-  const {effect, style} = animation;
+  // Ignoring a destination retains its last effect and tuning. Never send a
+  // synthetic effect name or confuse opting out with hiding the destination.
+  const ignore = animation === null;
+  if (ignore && typeof row.ignore_music !== 'boolean') throw new Error('Update the engine to ignore music.');
+  if (!ignore && !response.effects.includes(animation.effect)) throw new Error('Choose a music effect.');
+  const {effect, style} = ignore ? row : animation;
   const body = {id: row.id, enabled: row.enabled, revision, effect, style};
-  if (effect === pulse) {
-    body.speed_mps = animation.speed_mps ?? response.metric ?? 3;
+  if (typeof row.ignore_music === 'boolean') body.ignore_music = ignore;
+  if (ignore) {
+    if (row.speed_mps != null) body.speed_mps = row.speed_mps;
+    if (row.origin_id) body.origin_id = row.origin_id;
+  } else if (effect === pulse) {
+    body.speed_mps = animation.speed_mps ?? row.speed_mps ?? 3;
     const origin = animation.origin_id || row.origin_id;
     if (origin) body.origin_id = origin;
   }
@@ -28,7 +40,10 @@ function musicRequest(response, animation, pulse) {
 function showMusicResponse(get, response, state) {
   const {row} = response;
   const excluded = row.devices.filter(d => !['sendspin', 'sendspin_targets'].includes(d.sync_source));
-  get('effectHint').textContent = response.live ? 'Changes apply to this song and future music.' :
+  get('effectHint').textContent = row.ignore_music ?
+    'Music sent to ' + row.name + ' leaves the lights alone. Choose an effect to respond again.' :
+    response.legacy ? 'Your saved effect runs without reacting to music. Choose a music effect to replace it.' :
+    response.live ? 'Changes apply to this song and future music.' :
     !response.enabled ? 'Sendspin is disabled. Changes are saved for later.' :
     !row.enabled ? 'This destination is hidden. Changes are saved for later.' :
     excluded.length ? 'Check Live Sync on ' + excluded.map(d => d.name).join(', ') + '.' :

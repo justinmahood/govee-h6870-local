@@ -254,7 +254,10 @@ select { width:100%; margin:10px 0 22px }
   content:"✓"; position:absolute; right:8px; top:8px; display:grid; place-items:center; width:20px;
   height:20px; border-radius:50%; background:var(--selected); color:var(--bg); font-weight:700;
 }
-#effects p { grid-column:1/-1; margin:10px 0 2px; font-size:13px; color:var(--muted) }
+#effects .ignoreMusic svg {
+  width:100%; height:clamp(55px,5vw,78px); padding:10px; border-radius:7px;
+  fill:none; stroke:currentColor; stroke-width:2; stroke-linecap:round; background:#10111b80;
+}
 #now #take { flex:none }
 #effects button:enabled:hover { outline:1px solid var(--accent) }
 #effects button:focus-visible { outline:2px solid var(--accent) }
