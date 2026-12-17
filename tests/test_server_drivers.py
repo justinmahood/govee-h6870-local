@@ -358,7 +358,8 @@ class TestServerDrivers(unittest.IsolatedAsyncioTestCase):
                                          "light_targets": {
                                              "primary": ids, "revision": saved["revision"],
                                              "spaces": [{"id": "space:" + saved["space_id"], "name": "Patio",
-                                                         "member_ids": ["tree", "strip"]}],
+                                                         "member_ids": ["tree", "strip"], "front_yaw_deg": 0,
+                                                         "music_sensitivity": 100, "music_smoothing": 35}],
                                          }})
             url = path + "/" + saved["space_id"]
             self.assertEqual((await client.put(url, json=values)).status, 409)

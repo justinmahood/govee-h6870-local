@@ -2,18 +2,21 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from copy import deepcopy
 from dataclasses import asdict, dataclass, field, replace
+import json
 import logging
 import re
 from typing import Any
 from uuid import uuid4
 
 from ..rendering import Point3D
-from ..rendering.audio import SpatialMusicRenderer
+from ..rendering.audio import RenderTuning, SpatialMusicRenderer
 from ..rendering.composer import EffectPreset, SyntheticAudioGenerator
 from ..rendering.geometry import SpaceTransform
 from .animations import Animation, EffectStyle
+from .config import atomic_write_json
 from .displays import (
     WAVE, DisplayPlan, DisplayStore, catalog_digest, compile_plan, preview_clip,
     OutputRoutes, display_definitions, resolve_displays,
@@ -43,6 +46,11 @@ class PlaybackPlan(DisplayPlan):
 
     local_points: tuple[Point3D, ...] = field(default=(), repr=False)
 
+    def snapshot(self) -> PlaybackPlan:
+        """Detach preview settings from the live registration and running sessions."""
+        tuning = self.tuning()
+        return replace(self, tuning=lambda: tuning)
+
     @property
     def geometry(self) -> Geometry:
         return Geometry(self.local_points or self.points, self.points, self.spans)
@@ -57,7 +65,7 @@ class PlaybackPlan(DisplayPlan):
 
     def renderer(self, effect: str, *, speed_mps: float | None = None, style: dict | None = None) -> Animation:
         preset = next((p for key, p in self.presets if key == effect), None)
-        return Animation(self.points, effect, EffectStyle.parse(style), speed_mps, preset)
+        return Animation(self.points, effect, EffectStyle.parse(style), speed_mps, preset, tuning=self.tuning)
 
     def music_renderer(self, effect: str, *, speed_mps: float | None = None,
                        origin_id: str | None = None, style: dict | None = None) -> SpatialMusicRenderer:
@@ -70,7 +78,7 @@ class PlaybackPlan(DisplayPlan):
             origin = self.transforms[0 if origin_id is None else ids.index(origin_id)].position
         settings = EffectStyle.parse(style)
         return SpatialMusicRenderer(self.points, effect, speed_mps=speed_mps, origin=origin,
-                                    palette=settings.colors, speed=settings.speed)
+                                    palette=settings.colors, speed=settings.speed, tuning=self.tuning)
 
     def bind(self, effect: str | TimedProgram, *, speed_mps: float | None = None,
              origin_id: str | None = None, style: dict | None = None) -> BoundEffect:
@@ -189,12 +197,52 @@ def _status(catalog: dict, row: dict) -> dict:
     return {**row, "issue": None}
 
 
+def _tuning_changes(values: dict) -> dict:
+    limits = {"front_yaw_deg": (-180, 180), "music_sensitivity": (10, 300), "music_smoothing": (0, 95)}
+    if not isinstance(values, dict) or not values or values.keys() - limits.keys():
+        raise ValueError("Choose facing angle, sensitivity or smoothing")
+    for key, value in values.items():
+        low, high = limits[key]
+        if type(value) is not int or not low <= value <= high:
+            raise ValueError(f"{key} must be an integer between {low} and {high}")
+    return values
+
+
 class SpaceStore:
     """The display store serializes both catalogs. Space writes never rewrite a display."""
 
     def __init__(self, displays: DisplayStore) -> None:
         self.displays = displays
         self._generation = uuid4().hex
+        self._tuning: dict[str, RenderTuning] = {}
+
+    def _preferences(self, key: str) -> RenderTuning:
+        # Call only under the catalog lock, for an existing saved Space ID.
+        if key not in self._tuning:
+            path = self.displays.manager.data_dir / f"tuning_space_{key}.json"
+            try:
+                tuning = RenderTuning(**_tuning_changes(json.loads(path.read_bytes())))
+            except FileNotFoundError:
+                tuning = RenderTuning()
+            except (OSError, ValueError, RecursionError) as exc:
+                logging.getLogger(__name__).warning("Could not read Space tuning: %s", exc)
+                tuning = RenderTuning()
+            self._tuning[key] = tuning
+        return self._tuning[key]
+
+    def tune(self, key: str, revision: str, values: dict) -> dict:
+        # Tuning does not change geometry, pairing signatures or output membership.
+        with self.displays.snapshot(editing=True) as catalog:
+            rows = self._read()
+            self._check(catalog, rows, revision)
+            if not any(row["id"] == key for row in rows):
+                raise KeyError(key)
+            tuning = replace(self._preferences(key), **_tuning_changes(values))
+            manager = self.displays.manager
+            atomic_write_json(manager.data_dir / f"tuning_space_{key}.json", asdict(tuning))
+            self._tuning[key] = tuning
+            manager.broadcast("space_tuning_update", {"space_id": key, **asdict(tuning)})
+            return asdict(tuning)
 
     def _read(self) -> list[dict]:
         # Catalog clients and edit proposals own detached copies.
@@ -212,6 +260,7 @@ class SpaceStore:
     def _catalog(self, catalog: dict, rows: list[dict]) -> dict:
         presets = self._presets()
         return {"revision": self._revision(catalog, rows), "display_revision": catalog["revision"],
+                "playback_tuning": True,
                 "preview_effects": catalog["playback_effects"], "wave_effect": WAVE,
                 "stream_presets": [{"id": key, "name": p.name, "fixed_palette": bool(
                     p.custom_colors or p.palette != "Default")} for key, p in presets],
@@ -230,6 +279,7 @@ class SpaceStore:
         with self.displays.snapshot() as catalog:
             spaces = self._read()
             revision = self._revision(catalog, spaces)
+            tuning = {row["id"]: self._preferences(row["id"]) for row in spaces}
         # Use Control's primary layouts. If several whole-device assemblies
         # cover exactly the same hardware, prefer the first in inventory order.
         primary = {}
@@ -244,7 +294,7 @@ class SpaceStore:
                 continue  # A saved space may be waiting for a missing output.
             if routes and all(len(pairs) == count for _, count, pairs in routes):
                 groups.append({"id": "space:" + row["id"], "name": row["name"],
-                               "member_ids": [key for key, _, _ in routes]})
+                               "member_ids": [key for key, _, _ in routes], **asdict(tuning[row["id"]])})
         return {"primary": list(primary.values()), "spaces": groups, "revision": revision}
 
     def music_catalog(self) -> dict:
@@ -300,7 +350,20 @@ class SpaceStore:
             plan = _place(compile_plan(catalog, row["display_ids"]), {}, current)
         else:
             plan = _compile(catalog, row, current)
-        return replace(plan, presets=self._presets())
+        # Snapshots for private clips, a live preference reader for running sessions.
+        reader: Callable[[], RenderTuning]
+        with self.displays.snapshot() as latest:
+            if latest is not catalog:
+                raise LayoutConflictError("Displays changed. Reload before continuing.")
+            if isinstance(selection, str):
+                self._check(latest, self._read(), current)
+                initial = self._preferences(selection)
+
+                def reader() -> RenderTuning:
+                    return self._tuning.get(selection, initial)
+            else:
+                reader = self.displays.tuning_for(row["display_ids"])
+        return replace(plan, presets=self._presets(), tuning=reader)
 
     def routes(self, selection: DisplaySelection | str, revision: str) -> OutputRoutes:
         catalog, row, _ = self._resolve(selection, revision)
@@ -363,6 +426,7 @@ class SpaceStore:
             manager.space_rows = deepcopy(rows)
             if values is None:
                 try:
+                    (manager.data_dir / f"tuning_space_{space_id}.json").unlink(missing_ok=True)
                     (manager.data_dir / f"scan_space_{space_id}.json").unlink(missing_ok=True)
                 except OSError as exc:
                     # The deletion already committed. An unreferenced replay

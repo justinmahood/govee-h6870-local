@@ -111,7 +111,9 @@ function createDisplayEditor(request, refresh, canScan) {
       order.value = item?.assembly.arrangement || 'side_by_side';
       positions.open = false;
       remove.hidden = !item;
-      if (item) map.href = './advanced?target=' + encodeURIComponent(id) + '#mapper';
+      if (item) map.href = document.body.dataset.workspace ?
+        workspacePath('mapper', new URLSearchParams(location.search).get('target'), id) :
+        './advanced?target=' + encodeURIComponent(id) + '#mapper';
       list.replaceChildren();
       for (const key of new Set([...ids, ...devices.keys()])) {
         const button = document.createElement('button'), index = document.createElement('b');

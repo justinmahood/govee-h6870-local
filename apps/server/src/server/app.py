@@ -413,6 +413,9 @@ def create_app(
         try:
             body = await _json_object(req)
             revision = body.pop("revision", None)
+            if not display and req.method == "PATCH":
+                settings = await runtime.tune_space(req.match_info["id"], body, revision=revision)
+                return web.json_response(settings, headers={"Cache-Control": "no-store"})
             command = runtime.command_display if display else runtime.command_space
             members = await command(req.match_info["id"], body, revision=revision)
             return web.json_response({"members": members}, headers={"Cache-Control": "no-store"})
@@ -844,6 +847,7 @@ def create_app(
             web.post("/api/spaces/playback", handle_playback),
             web.delete("/api/spaces/playback", handle_playback),
             web.post("/api/spaces/{id}/command", handle_selection_command, name="space-command"),
+            web.patch("/api/spaces/{id}/tuning", handle_selection_command),
             web.get("/api/spaces/{id}/scan", handle_space_replay),
             web.put("/api/spaces/{id}", handle_spaces),
             web.delete("/api/spaces/{id}", handle_spaces),

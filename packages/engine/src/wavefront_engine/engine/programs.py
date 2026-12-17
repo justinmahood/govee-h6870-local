@@ -45,7 +45,8 @@ class Program:
 
     @classmethod
     def effect(cls, render: Animation) -> Program:
-        return cls(render.sample, "optional" if render.accepts_audio else "none", animation=render)
+        return cls(render.sample, "optional" if render.accepts_audio else "none",
+                   reset=render.reset_audio if render.accepts_audio else None, animation=render)
 
     @classmethod
     def live_music(cls, renderer: MusicEffectEngine, points: list[Point3D], palette: list[RGB], *,

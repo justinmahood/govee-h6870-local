@@ -19,7 +19,8 @@
   // A faster /info reply can render an empty picker before the first
   // inventory snapshot. Resolve the requested target only against that snapshot.
   const MISSING_SELECTION = Symbol('missing');
-  const rawTarget = new URLSearchParams(location.search).get('target');
+  const workspace = workspaceTools();
+  const rawTarget = workspace ? workspace.focus : new URLSearchParams(location.search).get('target');
   let selectedId = rawTarget === '' || rawTarget === 'device:'
     ? MISSING_SELECTION
     : rawTarget?.startsWith('device:') ? rawTarget.slice(7) : rawTarget;
@@ -567,6 +568,12 @@
     yawDragging = false;
     if (liveMapper?.isRunning()) liveMapper.cancel();
     selectedId = devId;
+    if (workspace) {
+      const url = new URL(location.href);
+      const focus = liveId(currentDev());
+      url.searchParams.set('focus', focus);
+      history.replaceState(null, '', url);
+    }
     renderUI();
   }
 
@@ -797,7 +804,11 @@
 
     const scenes = document.querySelector('.tab[data-tab="scenes"]');
     scenes.hidden = !caps.onboard_scenes;
-    if (inventoryReady && scenes.hidden && scenes.classList.contains('active')) switchTab('control');
+    if (workspace?.page === 'scenes') {
+      $('tab-scenes').inert = scenes.hidden;
+      $('tab-scenes').hidden = scenes.hidden;
+      $('noScenes').hidden = !scenes.hidden;
+    } else if (inventoryReady && scenes.hidden && scenes.classList.contains('active')) switchTab('control');
     const canScan = caps.calibration_pixel_count > 0;
     $('mapGrid').hidden = !caps.pixel_count;
     $('mapGrid').classList.toggle('without-scanner', !canScan && !d?.layout_revision);
@@ -863,7 +874,7 @@
     renderDiagnostics(d);
     renderDeviceControls(d);
     $('btnDesTree').disabled = !d?.on;
-    const stopDesigner = !d?.on && desSendToTree;
+    const stopDesigner = desSendToTree && (!d?.on || liveId(d) !== desLiveTarget);
     if (stopDesigner) desSendToTree = false;
     const targetChanged = syncMapTarget(d);
     if (targetChanged || stopDesigner) pushDesignerConfig();
@@ -1067,7 +1078,7 @@
     } else if (syncSrc === 'sendspin' && showPair) {
       if (cachedPairingToken) {
         $('txtPairToken').value = cachedPairingToken;
-      } else if (!pairingTokenLoading) {
+      } else if (!pairingTokenLoading && (!workspace || workspace.page === 'inputs')) {
         pairingTokenLoading = true;
         api('./api/sendspin').then(res => {
           const tok = res?.sendspin?.pairing_token || '';
@@ -2475,7 +2486,7 @@
   let desEditingSavedId = null;
   let desWs = null;
   let desFrameBytes = null;
-  let desSendToTree = false;
+  let desSendToTree = false, desLiveTarget = '';
   let desPaused = false;
   let desYaw = 0.6, desPitch = 0.25, desAutoSpin = true, desDrag = null;
 
@@ -2503,7 +2514,16 @@
 
   function updateDesTreeBtn() {
     $('btnDesTree').classList.toggle('live-on', desSendToTree);
-    $('desTreeText').textContent = currentDev()?.on ? (desSendToTree ? 'Send Live to Tree: ON' : 'Send Live to Tree: OFF') : 'Turn on the strand to send live';
+    const display = currentDev();
+    if (workspace) {
+      $('desTreeText').textContent = !display ? 'Select a display' :
+        !display.on ? 'Turn on ' + display.name + ' in Control first' :
+        (desSendToTree ? 'Stop sending to ' : 'Send live to ') + display.name;
+      $('btnDesSaveApply').disabled = !display;
+      $('btnDesSaveApply').textContent = display ? 'Save & use on ' + display.name : 'Save & apply';
+    } else {
+      $('desTreeText').textContent = display?.on ? (desSendToTree ? 'Send Live to Tree: ON' : 'Send Live to Tree: OFF') : 'Turn on the strand to send live';
+    }
     $('desTreeDot').className = 'dot' + (desSendToTree ? ' ok' : '');
   }
 
@@ -2864,7 +2884,7 @@
         highs: +$('rngManHighs').value / 100,
         loudness: (+$('rngManBass').value + +$('rngManMids').value + +$('rngManHighs').value) / 300,
       },
-      send_to_tree: desSendToTree,
+      send_to_tree: desSendToTree && !!d && liveId(d) === desLiveTarget,
       paused: desPaused,
       speed: +$('rngDesSpeed').value,
     }));
@@ -2894,7 +2914,8 @@
                 : `Live: ${msg.live_source}`;
             }
           } else if (msg.type === 'tree_output') {
-            desSendToTree = msg.enabled;
+            // A late acknowledgement must never enable output on a new selection.
+            desSendToTree = desSendToTree && msg.enabled && liveId(currentDev()) === desLiveTarget;
             updateDesTreeBtn();
             $('desStatus').textContent = msg.message;
           } else if (msg.type === 'error') {
@@ -2903,7 +2924,13 @@
         } catch {}
       }
     };
-    desWs.onclose = () => { desWs = null; };
+    desWs.onclose = event => {
+      if (desWs !== event.target) return;
+      desWs = null;
+      desSendToTree = false;
+      updateDesTreeBtn();
+      if (workspace) $('desStatus').textContent = 'Designer disconnected. Reload to reconnect.';
+    };
   }
 
   function closeDesigner() {
@@ -3021,7 +3048,9 @@
   $('btnDesTop').onclick = () => { desAutoSpin = false; setDesCameraActive('btnDesTop'); desYaw = 0; desPitch = 1.45; drawDesigner3D(); };
 
   $('btnDesTree').onclick = () => {
+    if (!desDraft || desWs?.readyState !== 1 || !currentDev()?.on) return;
     desSendToTree = !desSendToTree;
+    desLiveTarget = desSendToTree ? liveId(currentDev()) : '';
     updateDesTreeBtn();
     pushDesignerConfig();
   };
@@ -3103,6 +3132,12 @@
   };
 
   async function saveDesignerPreset(andApply) {
+    const target = liveId(currentDev());
+    const sameTarget = () => {
+      if (target && liveId(currentDev()) === target) return true;
+      $('desStatus').textContent = 'Preset saved. The selected display changed, so nothing was applied.';
+      return false;
+    };
     collectDraftMeta();
     const payload = deepClone(desDraft);
     if (desEditingSavedId) payload.id = desEditingSavedId;
@@ -3116,12 +3151,13 @@
     $('btnDesDelete').disabled = false;
     renderDesPresetPicker();
     $('desStatus').textContent = `Saved "${r.preset.name}" — now available in Control & Home Assistant.`;
-    if (andApply) {
+    if (andApply && sameTarget()) {
       if (desSendToTree) {
         desSendToTree = false;
         updateDesTreeBtn();
         pushDesignerConfig();
         await sleep(80);
+        if (!sameTarget()) return;
       }
       if (r.preset.category === 'music') await sendCmd({ music_visualizer: r.preset.name });
       else await sendCmd({ effect: r.preset.name });
@@ -3164,29 +3200,45 @@
   };
 
   // ---------- Boot ----------
-  const displays = createDisplays({ relUrl, openPlayback: display => switchTab('spaces', display) });
+  const displays = createDisplays({ relUrl, openPlayback: display => {
+    if (workspace) location.href = workspacePath('playback', workspace.target, display.id);
+    else switchTab('spaces', display);
+  }});
   const spaces = createSpaces({ relUrl });
   setupMusicTargets(api);
   initQuickSwatches();
-  if (location.hash === '#designer') switchTab('designer');
-  if (location.hash === '#scenes') switchTab('scenes');
-  if (['#mapper', '#add'].includes(location.hash)) switchTab('mapper');
-  if (location.hash === '#add') {
-    // Keep the form in view as the inventory and map load above Diagnostics.
-    const form = $('driverSetup');
-    $('driverDivider').hidden = true;
-    form.classList.add('card');
-    $('mapGrid').before(form);
-  }
-  if (location.hash === '#displays') switchTab('displays', { id: new URLSearchParams(location.search).get('display') });
-  if (['#playback', '#spaces', '#destinations', '#new-space'].includes(location.hash)) switchTab('spaces');
-  if (location.hash === '#destinations') $('musicDestinations').open = true;
-  const back = document.querySelector('.home-link');
-  if (location.hash === '#designer') back.href = './home#create';
-  else if (location.hash === '#destinations' && new URLSearchParams(location.search).has('destination')) {
-    back.href = './home#music';
-  } else if (['#mapper', '#add', '#new-space', '#displays', '#destinations', '#playback', '#spaces'].includes(location.hash)) {
-    back.href = './home#setup';
+  if (workspace) {
+    if (workspace.page === 'scenes') {
+      const unavailable = document.createElement('p');
+      unavailable.id = 'noScenes';
+      unavailable.hidden = true;
+      unavailable.textContent = 'Select a display that supports onboard scenes.';
+      $('tab-scenes').before(unavailable);
+    }
+    if (workspace.page === 'destinations') $('musicDestinations').open = true;
+    switchTab(workspace.tab, workspace.tab === 'displays' ? {id: workspace.focus} : undefined);
+  } else {
+    if (location.hash === '#designer') switchTab('designer');
+    if (location.hash === '#scenes') switchTab('scenes');
+    if (['#mapper', '#add'].includes(location.hash)) switchTab('mapper');
+    if (location.hash === '#add') {
+      // Keep the form in view as the inventory and map load above Diagnostics.
+      const form = $('driverSetup');
+      $('driverDivider').hidden = true;
+      form.classList.add('card');
+      $('mapGrid').before(form);
+    }
+    if (location.hash === '#displays') switchTab('displays', { id: new URLSearchParams(location.search).get('display') });
+    if (['#playback', '#spaces', '#destinations', '#new-space'].includes(location.hash)) switchTab('spaces');
+    if (location.hash === '#destinations') $('musicDestinations').open = true;
+    const back = document.querySelector('.home-link');
+    if (location.hash === '#designer') back.href = './home#create';
+    else if (location.hash === '#destinations' && new URLSearchParams(location.search).has('destination')) {
+      back.href = './home#music';
+    } else if (['#mapper', '#add', '#new-space', '#displays', '#destinations', '#playback', '#spaces'].includes(location.hash)) {
+      back.href = './home#setup';
+    }
+
   }
 
   api('./api/scenes').then(r => {
@@ -3210,6 +3262,6 @@
     renderUI();
   }).catch(() => {});
 
-  loadSpeechOptions();
+  if (!workspace || workspace.page === 'speech') loadSpeechOptions();
   connectWS();
 })();

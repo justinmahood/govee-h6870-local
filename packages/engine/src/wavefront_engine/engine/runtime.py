@@ -736,13 +736,20 @@ class EngineRuntime:
 
     async def compile_display(self, display_id: str, *, revision: str | None = None) -> PlaybackPlan:
         """Build an effect or music preview for one display without opening an output."""
-        return await self._call(lambda: self._spaces.compile(DisplaySelection(display_id), revision))
+        return await self._call(lambda: self._spaces.compile(DisplaySelection(display_id), revision).snapshot())
 
     async def command_display(
         self, display_id: str, values: Mapping[str, Any], *, revision: str,
     ) -> dict[str, list[str]]:
         """Apply a single combined light command to a complete display."""
         return await self._command_selection(DisplaySelection(display_id), values, revision)
+
+    async def tune_space(self, space_id: str, values: Mapping[str, Any], *, revision: str) -> dict:
+        """Update only this Space's render settings while keeping any playback alive."""
+        if not isinstance(values, Mapping):
+            raise ValueError("Expected Space tuning settings")
+        settings = dict(values)
+        return await self._call(lambda: self._spaces.tune(space_id, revision, settings))
 
     async def command_space(
         self, space_id: str, values: Mapping[str, Any], *, revision: str,
@@ -881,7 +888,7 @@ class EngineRuntime:
         """Compile a saved ID or a temporary placement without persisting or playing it."""
         self.require_running()
         snapshot = copy_config(dict(selection)) if isinstance(selection, Mapping) else selection
-        return await self._call(lambda: self._spaces.compile(snapshot, revision))
+        return await self._call(lambda: self._spaces.compile(snapshot, revision).snapshot())
 
     @asynccontextmanager
     async def _track_scan(self, scan: LiveCalibrationSession) -> AsyncIterator[None]:

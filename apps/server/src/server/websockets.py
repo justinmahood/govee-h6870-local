@@ -321,7 +321,7 @@ def attach_websockets(app: web.Application, runtime: EngineRuntime, bridges: Bri
                 event = {**event, **await catalog_fields(runtime, all_scenes=True), **bridges.status()}
                 if not runtime.running:
                     raise EngineNotRunningError("The engine is not running")
-            elif (event["type"] in ("live_displays_update", "displays_update", "spaces_update")
+            elif (event["type"] in ("live_displays_update", "displays_update", "spaces_update", "space_tuning_update")
                   or (event["type"] == "live_display_update" and layout_changed(event["display"]))):
                 event = {**event, "light_targets": await runtime.light_targets()}
             await send_json(event)

@@ -5,7 +5,11 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import STATIC_DIR
+# Also staged by the ingress-only panel, independently of the engine package.
+if __package__:
+    from . import STATIC_DIR
+else:
+    STATIC_DIR = Path(__file__).resolve().with_name("static")
 
 _STATIC_MIME = {
     ".css": "text/css",
@@ -51,6 +55,15 @@ async def handle_home(_req: web.Request) -> web.Response:
     return await _serve_asset("home.html", "text/html")
 
 
+async def handle_next(req: web.Request) -> web.Response:
+    """Choose a workspace document without exposing the original entry points."""
+    tool = req.query.get("tool")
+    if tool in {"designer", "scenes", "mapper", "devices", "displays", "spaces", "new-space",
+                "playback", "inputs", "speech", "destinations", "stream"}:
+        return await _serve_asset("index.html", "text/html")
+    return await _serve_asset("current.html", "text/html")
+
+
 async def handle_static(req: web.Request) -> web.Response:
     filename = req.match_info["filename"]
     if "/" in filename or "\\" in filename or ".." in filename or "\x00" in filename:
@@ -67,5 +80,6 @@ def attach_ui(app: web.Application) -> None:
         web.get("/", handle_index),
         web.get("/home", handle_home),
         web.get("/advanced", handle_advanced),
+        web.get("/next", handle_next),
         web.get("/static/{filename}", handle_static),
     ])

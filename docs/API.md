@@ -421,6 +421,16 @@ For a music preview choose a name from `music_effects`. The same preview endpoin
 
 `3D Spectrum` maps low to high frequencies along the widest axis of the entire selection. `Album Pulse` responds to track colors and loudness. Both use the engine palette when album colors are absent.
 
+### Target tuning
+
+When `GET /api/spaces` reports `playback_tuning: true`, Wavefront uses the target's facing angle, sensitivity and smoothing for direct rendering, coordinated playback, Music Assistant and private previews. Audio-reactive presets use the same gain and smoothing. The settings are independent of the selected effect, input and session.
+
+- Read the three fields on a live display or on a saved Space in `light_targets.spaces`. Use the live display command for a device or display.
+- For a saved Space, send `PATCH /api/spaces/{id}/tuning` with the current Space catalog `revision` and one or more integer fields. Use `front_yaw_deg` from −180 to 180, `music_sensitivity` from 10 to 300 and `music_smoothing` from 0 to 95. The response contains the three saved values. Invalid edits return 400 and stale revisions return 409.
+- A Space update emits `space_tuning_update` with fresh light targets. It preserves geometry, revision, destination identity and playback. Tuning a Space leaves its members' own settings intact. A temporary selection containing one display uses that display's settings. An unsaved group uses defaults until saved and played as a Space.
+
+Turning an effect changes the render coordinates only. Height-only patterns or effects based on pixel order can look identical at different angles. Device-native scenes, incoming DDP and Art-Net frames, and externally authored show frames retain their original pixels.
+
 ### Coordinated playback
 
 `POST /api/spaces/playback` sends **live frames**. Use the same body as an effect preview, including an explicit `effect` and the current space catalog `revision`. Supply either a saved `space_id` or temporary `display_ids` with optional `placements`.
@@ -481,7 +491,7 @@ Replace one destination's preferences with `PUT /api/sendspin/targets`. Use the 
 
 A stale revision or invalid setting returns 400. Reload before retrying. Unknown destinations return 404. Changing an effect, speed or pulse origin updates the active renderer in place. Renaming or hiding the destination changes the connection. Membership or geometry changes are reconciled within a few seconds. A separate `POST /api/sendspin/targets/pairing` with only `{"id":"display:tree"}` returns its private pairing token when available. The catalog and broadcast status never include pairing tokens.
 
-Each targeted stream uses its own renderer. At a visualizer stream boundary, a playing destination keeps its writers open for up to 650 ms for the next track. An explicit group stop, pause or disconnect skips this delay. A shared space takes precedence over its member displays, and an explicit playback request takes precedence over automatic music. An invalid or incomplete layout cannot silently take over the rest of a device. `sync_source: "sendspin_targets"` admits only coordinated Sendspin, including explicitly armed selections. `off` blocks automatic sources.
+Each targeted stream uses its own renderer. At a visualizer stream boundary, a playing destination keeps its writers open for up to 650 ms for the next track. An explicit group stop, pause or disconnect skips this delay. A shared space takes precedence over its member displays. An eligible named destination can interrupt direct playback. Check each output's `source`, the owner's `control` and the interrupted run's `suspended_device_ids` before offering actions. When the destination releases control, a surviving run can resume with its original playback ID. An invalid or incomplete layout cannot silently take over the rest of a device. `sync_source: "sendspin_targets"` admits only coordinated Sendspin, including explicitly armed selections. `off` blocks automatic sources.
 
 `BridgeServices.status()` returns the current public `sendspin` and `wled` objects. The HTTP host uses these for `/api/info` and every WebSocket snapshot. Between snapshots the bridges publish `sendspin_status` and `wled_status` changes, including stream timeouts and changes to WLED listeners. For the original whole-engine client, only `GET /api/sendspin` includes its private pairing token. Use the destination-specific pairing route for displays and spaces.
 

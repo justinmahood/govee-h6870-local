@@ -78,6 +78,8 @@ class TestInputProviders(unittest.IsolatedAsyncioTestCase):
                     before = (await self.runtime.playback_status())["frames"]["a"]
                     self.tick(t)
                     await self.wait(key, after=before + 1)
+                    # Each new provider starts with a fresh envelope, retaining animation phase.
+                    reference.reset_audio()
                     self.assertEqual(await self.a.virtual_frame(), tuple(reference.sample(t, audio)))
                     self.assertIs(device._baseline, baseline)
                     self.assertEqual(device._control_revision, start_revision)

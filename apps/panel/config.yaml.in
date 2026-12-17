@@ -1,0 +1,17 @@
+name: "Wavefront Next"
+version: "0.1.2"
+slug: wavefront_next
+description: "Parallel Wavefront client for the existing engine on this Home Assistant host."
+arch:
+  - amd64
+  - aarch64
+  - armv7
+startup: application
+boot: auto
+init: false
+ingress: true
+ingress_port: 8099
+panel_icon: "mdi:led-strip-variant"
+panel_title: "Wavefront Next"
+options: {}
+schema: {}

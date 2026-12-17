@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "wavefront-rendering"
-version = "0.1.4"
+version = "0.1.5"
 description = "Device-independent RGB rendering for point clouds, layered presets and audio visualizers"
 readme = "README.md"
 license = "MIT"

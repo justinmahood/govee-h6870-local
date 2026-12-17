@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from bisect import bisect_right
+from collections.abc import Callable
+from dataclasses import dataclass
 import math
 import random
 from typing import Any, Sequence
@@ -10,7 +12,7 @@ from typing import Any, Sequence
 from .audio_features import AudioState, SPECTRUM_BINS
 from .colors import PALETTES, RGB
 from .composer import ComposedEffectRenderer, EffectPreset
-from .geometry import Point3D, effect_coordinates
+from .geometry import Point3D, effect_coordinates, rotate_points_z
 from .spatial import (
     clamp8,
     compute_face_frame,
@@ -22,7 +24,7 @@ from .spatial import (
 
 __all__ = [
     "AudioState", "DEFAULT_VISUALIZER", "MUSIC_VISUALIZERS", "MusicEffectEngine", "SPECTRUM_BINS", "SPEECH_MOODS",
-    "SpatialMusicRenderer",
+    "SpatialMusicRenderer", "AudioEnvelope", "RenderTuning",
 ]
 
 MUSIC_VISUALIZERS = [
@@ -45,62 +47,34 @@ DEFAULT_VISUALIZER = "Beat Scroll"
 SPEECH_MOODS: tuple[str, ...] = ("cheerful", "santa", "mischievous", "surprised", "sleepy")
 
 
-class MusicEffectEngine:
-    """Stateful per-device or per-display audio-reactive renderer producing N-LED RGB frames."""
+@dataclass(frozen=True, slots=True)
+class RenderTuning:
+    """Target preferences in degrees and percentages, independent of the effect."""
+    front_yaw_deg: int = 0
+    music_sensitivity: int = 100
+    music_smoothing: int = 35
 
-    def __init__(self, led_count: int = 0) -> None:
-        n = max(0, int(led_count))
-        self._scroll_buf: list[RGB] = [(0, 0, 0)] * n
-        self._center_buf: list[RGB] = [(0, 0, 0)] * (n // 2 + 1)
-        self._bursts: list[dict[str, Any]] = []
-        self._ripples: list[dict[str, Any]] = []
-        self._sparkles: list[float] = [0.0] * n
-        self._rng = random.Random(2026)
-        self._last_beat_burst_t: float = 0.0
-        self._last_ripple_t: float = 0.0
-        self._last_dir_flip_t: float = 0.0
-        self._last_render_t: float = 0.0
-        self._spin_phase: float = 0.0
-        self._spin_dir: float = 1.0
-        self._radar_angle: float = 0.0
-        self._vu_peak: float = 0.0
+    @property
+    def gain(self) -> float:
+        return self.music_sensitivity / 100
 
+    @property
+    def smoothing(self) -> float:
+        return self.music_smoothing / 100
+
+
+class AudioEnvelope:
+    """Continuous levels belong to one renderer, never to the shared input."""
+
+    def __init__(self) -> None:
         # Smoothed per-device audio envelope state
         self._env_loud: float = 0.0
         self._env_bass: float = 0.0
         self._env_mids: float = 0.0
         self._env_highs: float = 0.0
         self._env_spec: list[float] = [0.0] * SPECTRUM_BINS
-        self._custom_renderers: dict[str, ComposedEffectRenderer] = {}
-        # 3D Singing Tree animation state
-        self._face_frame_key: tuple[int, float, float] | None = None
-        self._face_frame: tuple[float, float, float] = (0.0, 0.35, 1.0)
-        self._mouth_env: float = 0.0
-        self._vocal_floor: float = 0.08
-        self._next_blink_t: float = 0.0
-        self._blink_start_t: float = -10.0
 
-    def _ensure_led_count(self, n: int) -> int:
-        n = max(1, int(n))
-        if len(self._scroll_buf) != n:
-            if len(self._scroll_buf) < n:
-                self._scroll_buf.extend([(0, 0, 0)] * (n - len(self._scroll_buf)))
-            else:
-                self._scroll_buf = self._scroll_buf[:n]
-        half = n // 2 + 1
-        if len(self._center_buf) != half:
-            if len(self._center_buf) < half:
-                self._center_buf.extend([(0, 0, 0)] * (half - len(self._center_buf)))
-            else:
-                self._center_buf = self._center_buf[:half]
-        if len(self._sparkles) != n:
-            if len(self._sparkles) < n:
-                self._sparkles.extend([0.0] * (n - len(self._sparkles)))
-            else:
-                self._sparkles = self._sparkles[:n]
-        return n
-
-    def _shape_audio(
+    def shape(
         self,
         raw: AudioState,
         sensitivity: float,
@@ -138,6 +112,57 @@ class MusicEffectEngine:
             playing=raw.playing,
         )
 
+
+class MusicEffectEngine:
+    """Stateful per-device or per-display audio-reactive renderer producing N-LED RGB frames."""
+
+    def __init__(self, led_count: int = 0) -> None:
+        n = max(0, int(led_count))
+        self._scroll_buf: list[RGB] = [(0, 0, 0)] * n
+        self._center_buf: list[RGB] = [(0, 0, 0)] * (n // 2 + 1)
+        self._bursts: list[dict[str, Any]] = []
+        self._ripples: list[dict[str, Any]] = []
+        self._sparkles: list[float] = [0.0] * n
+        self._rng = random.Random(2026)
+        self._last_beat_burst_t: float = 0.0
+        self._last_ripple_t: float = 0.0
+        self._last_dir_flip_t: float = 0.0
+        self._last_render_t: float = 0.0
+        self._spin_phase: float = 0.0
+        self._spin_dir: float = 1.0
+        self._radar_angle: float = 0.0
+        self._vu_peak: float = 0.0
+
+        self._envelope = AudioEnvelope()
+        self._custom_renderers: dict[str, ComposedEffectRenderer] = {}
+        # 3D Singing Tree animation state
+        self._face_frame_key: tuple[int, float, float] | None = None
+        self._face_frame: tuple[float, float, float] = (0.0, 0.35, 1.0)
+        self._mouth_env: float = 0.0
+        self._vocal_floor: float = 0.08
+        self._next_blink_t: float = 0.0
+        self._blink_start_t: float = -10.0
+
+    def _ensure_led_count(self, n: int) -> int:
+        n = max(1, int(n))
+        if len(self._scroll_buf) != n:
+            if len(self._scroll_buf) < n:
+                self._scroll_buf.extend([(0, 0, 0)] * (n - len(self._scroll_buf)))
+            else:
+                self._scroll_buf = self._scroll_buf[:n]
+        half = n // 2 + 1
+        if len(self._center_buf) != half:
+            if len(self._center_buf) < half:
+                self._center_buf.extend([(0, 0, 0)] * (half - len(self._center_buf)))
+            else:
+                self._center_buf = self._center_buf[:half]
+        if len(self._sparkles) != n:
+            if len(self._sparkles) < n:
+                self._sparkles.extend([0.0] * (n - len(self._sparkles)))
+            else:
+                self._sparkles = self._sparkles[:n]
+        return n
+
     def render(
         self,
         effect_name: str,
@@ -156,7 +181,7 @@ class MusicEffectEngine:
             return []
         dt = 0.03 if self._last_render_t <= 0 else min(0.15, max(0.005, now - self._last_render_t))
         self._last_render_t = now
-        shaped = self._shape_audio(audio, sensitivity, smoothing)
+        shaped = self._envelope.shape(audio, sensitivity, smoothing)
         if custom_preset is not None and not speech_mode:
             rend = self._custom_renderers.get(custom_preset.id)
             if rend is None:
@@ -643,7 +668,11 @@ class SpatialMusicRenderer:
     EFFECTS = tuple(dict.fromkeys((PULSE, "3D Spectrum", "Album Pulse", *MUSIC_VISUALIZERS)))
 
     def __init__(self, points: Sequence[Point3D], effect: str, *, origin: Point3D | None = None,
-                 speed_mps: float | None = None, palette: Sequence[RGB] = (), speed: int = 50) -> None:
+                 speed_mps: float | None = None, palette: Sequence[RGB] = (), speed: int = 50,
+                 tuning: Callable[[], RenderTuning] = RenderTuning) -> None:
+        self._tuning = tuning
+        self._base = tuple(points)
+        self._yaw = 0
         self._palette = tuple(palette)
         self._speed = speed
         if not points or effect not in self.EFFECTS:
@@ -661,20 +690,30 @@ class SpatialMusicRenderer:
                 raise ValueError("Pulse travel time must be finite")
         elif speed_mps is not None or origin is not None:
             raise ValueError("Only Bass Pulse takes a music origin or speed")
-        elif effect == "3D Spectrum" or (effect == "3D Bass VU" and len({p[2] for p in points}) == 1):
+        else:
+            self._orient(0)
+        self.reset()
+
+    def _orient(self, yaw: int) -> None:
+        self._yaw = yaw
+        points = rotate_points_z(list(self._base), yaw)
+        self._points = points
+        if self.effect == "3D Spectrum" or (self.effect == "3D Bass VU" and len({p[2] for p in points}) == 1):
             # The existing visualizer expects frequency on [0, 1]. Use the
             # widest axis of the whole installation, including flat paths.
             spans = [max(axis) - min(axis) for axis in zip(*points)]
             axis = spans.index(max(spans))
             low = min(p[axis] for p in points)
             self._points = [(p[0], p[1], (p[axis] - low) / (spans[axis] or 1.0)) for p in points]
-        elif effect != "Album Pulse":
+        elif self.effect != "Album Pulse":
             self._points = effect_coordinates(points)
-        self.reset()
 
     def reset(self) -> None:
         """Forget the previous song's envelope and any pulses still in flight."""
         self._engine = MusicEffectEngine(len(self._points))
+        self._pulse_envelope = AudioEnvelope()
+        self._last_input: AudioState | None = None
+        self._pulse_audio = AudioState()
         self._times: list[float] = []
         self._colors: list[RGB] = []
         self._high = self._peak = False
@@ -684,6 +723,9 @@ class SpatialMusicRenderer:
         """Record short beats at input time, even between two output frames."""
         if self.effect != self.PULSE:
             return
+        tuning = self._tuning()
+        self._last_input = audio
+        audio = self._pulse_audio = self._pulse_envelope.shape(audio, tuning.gain, tuning.smoothing)
         palette = self._palette or audio.album_colors or PALETTES["Christmas Classic"]
         high = audio.bass >= 0.62
         peak = audio.peak_flash >= 0.5 or audio.downbeat_flash >= 0.55
@@ -700,8 +742,16 @@ class SpatialMusicRenderer:
 
     def render(self, audio: AudioState, now: float) -> list[RGB]:
         if self.effect != self.PULSE:
-            return self._engine.render(self.effect, audio, self._points, self._palette, now, speed=self._speed)
-        self.observe(audio, now)
+            tuning = self._tuning()
+            if self._yaw != tuning.front_yaw_deg:
+                self._orient(tuning.front_yaw_deg)
+            return self._engine.render(self.effect, audio, self._points, self._palette, now,
+                                       sensitivity=tuning.gain, smoothing=tuning.smoothing, speed=self._speed)
+        # Input handlers already observed this packet before the output tick.
+        # A preview without an input subscription arrives directly in render().
+        if audio is not self._last_input:
+            self.observe(audio, now)
+        audio = self._pulse_audio
         palette = self._palette or audio.album_colors or PALETTES["Christmas Classic"]
         ambient = scale_rgb(palette[0], 0.035 + 0.1 * audio.loudness)
         frame = []

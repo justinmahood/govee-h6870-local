@@ -17,7 +17,8 @@ from ..rendering import Point3D, RGB, generate_cone_spiral
 from ..rendering.audio_features import AudioState
 from ..rendering.composer import STARTER_TEMPLATES, EffectPreset, SyntheticAudioGenerator
 from ..rendering.geometry import effect_coordinates
-from .animations import PresetSampler
+from .animations import PresetSampler, target_tuning
+from ..rendering.audio import AudioEnvelope, RenderTuning
 from .programs import Program
 from .device_manager import ManagedDevice
 from .display_definition import DisplayLayoutSnapshot
@@ -144,6 +145,8 @@ class DesignerSession:
             switched = previous is not None and (
                 settings.target is None or previous._target is not settings.target._target
             )
+            if switched or settings.audio_mode != self._settings.audio_mode:
+                self._draft.envelope = AudioEnvelope()
             if preset is not None:
                 self._draft.renderer.update_preset(preset)
             self._settings = settings
@@ -191,6 +194,7 @@ class DesignerSession:
         self._draft.points = effect_coordinates(points or self._fallback)
         self._draft.colors = palette
         self._draft.speed = settings.speed
+        self._draft.tuning = target_tuning(handle._target) if handle else RenderTuning()
         pixels = self._program.sample(now, audio)
         if layout is not None and layout.devices:
             pixels = layout.to_physical_frame(pixels)

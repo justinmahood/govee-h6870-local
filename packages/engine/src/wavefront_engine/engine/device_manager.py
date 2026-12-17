@@ -226,6 +226,10 @@ class ManagedDevice:
                 settings = json.loads(self._settings_file.read_text(encoding="utf-8"))
                 if isinstance(settings, dict):
                     self._set_sync_source(settings.get("sync_source", default_sync_source), persist=False)
+                    for key, low, high in (("music_sensitivity", 10, 300), ("music_smoothing", 0, 95)):
+                        value = settings.get(key)
+                        if type(value) is int and low <= value <= high:
+                            setattr(self, key, value)
                     if "front_yaw_deg" in settings:
                         self.front_yaw_deg = self._normalize_yaw_deg(settings["front_yaw_deg"])
             except (OSError, ValueError, OverflowError) as exc:
@@ -240,7 +244,8 @@ class ManagedDevice:
     def _save_preferences(self) -> None:
         atomic_write_json(
             self._settings_file,
-            {"sync_source": self.sync_source, "front_yaw_deg": self.front_yaw_deg},
+            {"sync_source": self.sync_source, "front_yaw_deg": self.front_yaw_deg,
+             "music_sensitivity": self.music_sensitivity, "music_smoothing": self.music_smoothing},
         )
 
     @property
@@ -716,16 +721,21 @@ class ManagedDevice:
             if self.mode == "music":
                 prefix = "WLED Sync" if self.effect.startswith("WLED Sync:") else "Music"
                 self.effect = f"{prefix}: {self.music_visualizer}"
-        if "music_sensitivity" in cmd:
-            self.music_sensitivity = cmd["music_sensitivity"]
-        if "music_smoothing" in cmd:
-            self.music_smoothing = cmd["music_smoothing"]
+        tuning = {key: cmd[key] for key in ("music_sensitivity", "music_smoothing", "front_yaw_deg")
+                  if key in cmd and cmd[key] != getattr(self, key)}
+        if tuning:
+            previous = {key: getattr(self, key) for key in tuning}
+            for key, value in tuning.items():
+                setattr(self, key, value)
+            try:
+                self._save_preferences()
+            except OSError:
+                for key, value in previous.items():
+                    setattr(self, key, value)
+                raise
         if "stream_fps" in cmd:
             self.stream_fps = cmd["stream_fps"]
         style = apply_style(self, cmd)
-        if "front_yaw_deg" in cmd and cmd["front_yaw_deg"] != self.front_yaw_deg:
-            self.front_yaw_deg = cmd["front_yaw_deg"]
-            self._save_preferences()
 
         # Power OFF takes immediate priority
         if cmd.get("on") is False:

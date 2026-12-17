@@ -43,7 +43,8 @@ function createSavedLooks(studioPath, apply) {
     }
     if (store([{ name, ...structuredClone(settings) }, ...local], hint)) {
       field.value = '';
-      hint.textContent = 'Saved ' + name + ' in Control → Saved on this browser.';
+      hint.textContent = document.body.dataset.workspace ? 'Saved ' + name + ' in Library on this browser.' :
+        'Saved ' + name + ' in Control → Saved on this browser.';
     }
   }
 
@@ -61,7 +62,7 @@ function createSavedLooks(studioPath, apply) {
       link.href = '#create';
       link.className = 'combine';
       link.textContent = 'Create a look';
-      list.append(link);
+      if (!document.body.dataset.workspace) list.append(link);
     }
     for (const look of [...local, ...presets]) {
       const row = document.createElement('div');
